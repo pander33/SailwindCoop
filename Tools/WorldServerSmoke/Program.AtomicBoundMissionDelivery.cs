@@ -12,8 +12,16 @@ internal static partial class Program
     {
         Test("Freight private ingress is dormant on the exact standard profile and on marker-only worlds",
             () => { TestAtomicMissionIngress(root, standard: true); TestAtomicMissionIngress(root, standard: false, staged: false); });
-        Test("Freight private ingress follows observed drops, fences old delivery, and recovers one receipt",
+        Test("Freight private ingress restores a still-live Ready after a fresh scoped binding, and recovers one receipt",
             () => TestAtomicMissionIngress(root, standard: false, staged: true));
+        Test("Freight private ingress refuses a busy queue without falling through to ordinary settlement",
+            () => TestAtomicMissionIngress(root, standard: false, staged: true, claimLimit: 0));
+        Test("Freight private ingress cannot settle a disconnected Ready from the restored loose pose",
+            () => TestAtomicMissionIngress(root, standard: false, staged: true, restart: MissionIngressRestart.Ready));
+        Test("Freight private ingress replays a durable Open without ordinary settlement or a live ticket",
+            () => TestAtomicMissionIngress(root, standard: false, staged: true, restart: MissionIngressRestart.Open));
+        Test("Freight private ingress replays a durable Cancel without ordinary settlement",
+            () => TestAtomicMissionIngress(root, standard: false, staged: true, restart: MissionIngressRestart.Cancelled));
         Test("Staged bound freight commands conflict at the last closed sequence, unlike read-only recovery",
             () => TestAtomicBoundMissionCommandConflict(root));
         Test("Staged bound freight: exact custody and membership; cancel and requote leave both cargo and treasury alone",

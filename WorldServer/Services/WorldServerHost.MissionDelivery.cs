@@ -474,6 +474,16 @@ namespace SailwindCoop.WorldServer
                 !EconomyEngine.TryPreparedFreightRewardInputs(prior, out int price, out float baseRep) ||
                 prior.DeliveredGoods < 0 || prior.DeliveredGoods >= prior.GoodCount) return false;
 
+            // Staging permits ordinary settlement here only for a currently
+            // witnessed Drop. A loose pose replayed from a checkpoint cannot
+            // replace consent when a Ready or a closed attempt kept no live route.
+            // The staged proof currently covers crew members observed by a
+            // different leader; don't enable it as a production parity path.
+            if (AtomicMissionStageConfigured && route.Freight != Guid.Empty &&
+                prior.DestinationPort == AtomicBoundMissionDelivery.DestinationPort &&
+                (route.Release?.Witnessed != true || route.Release.Revision == 0))
+                return false;
+
             if (route.Release != null && (!StillReleasedForSettlement(session, actor, cargo, route) ||
                 !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) || !VanillaMissionPeers(session, leader)))
                 return false;

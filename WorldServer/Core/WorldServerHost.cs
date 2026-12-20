@@ -144,10 +144,13 @@ namespace SailwindCoop.WorldServer
             CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false,
             IVerifiedSteamAccountResolver steamResolver = null, bool qualifyStagedRescueLayoutForTests = false,
             bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false,
-            Action<string> publishStartupConfig = null, bool qualifyAtomicBoundMissionForTests = false)
+            Action<string> publishStartupConfig = null, bool qualifyAtomicBoundMissionForTests = false,
+            int atomicBoundMissionClaimLimitForTests = MaximumAtomicMissionClaims)
         {
             bool productionWorld = standardStandaloneWorlds && !offlineMaintenanceMode;
             _qualifiedAtomicBoundMissionStage = qualifyAtomicBoundMissionForTests && !standardStandaloneWorlds && !offlineMaintenanceMode;
+            _atomicMissionClaimLimit = _qualifiedAtomicBoundMissionStage
+                ? Math.Max(0, Math.Min(MaximumAtomicMissionClaims, atomicBoundMissionClaimLimitForTests)) : MaximumAtomicMissionClaims;
             bool allowRescueLayout = offlineMaintenanceMode || qualifyStagedRescueLayoutForTests;
             _qualifiedNativeLampRuntime = qualifyNativeLampLayoutForTests && !offlineMaintenanceMode;
             Checkpoints = prelockedCheckpoints;
@@ -516,6 +519,7 @@ namespace SailwindCoop.WorldServer
                 if (!offlineMaintenanceMode && !deferModSharingScan)
                     ModSharing.GetSnapshot(0L);
 
+                RestoreAtomicMissionOpenFences();
                 if (_transport is LiteNetLibWorldTransport liteNet)
                 {
                     liteNet.PeerConnected += OnPeerConnected;

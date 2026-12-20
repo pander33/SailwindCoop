@@ -11,6 +11,7 @@ namespace SailwindCoop.WorldServer
     {
         private readonly bool _qualifiedAtomicBoundMissionStage;
         private const int MaximumAtomicMissionClaims = 4096;
+        private readonly int _atomicMissionClaimLimit;
         private readonly Dictionary<uint, AtomicMissionClaim> _atomicMissionClaims = new Dictionary<uint, AtomicMissionClaim>();
 
         private sealed class AtomicMissionClaim
@@ -42,61 +43,125 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, T.PackBinding(binding));
         }
 
+        private void RestoreAtomicMissionOpenFences()
+        {
+            if (!AtomicMissionStageConfigured) return;
+            foreach (var open in WalTx.AtomicIntents.CopyCommittedOpensForDomain(AtomicBoundMissionDelivery.Kind))
+            {
+                if (!AtomicBoundMissionDelivery.TryRequest(open.Request, out var freight, out uint id) ||
+                    !Database.Items.TryGetValue(id, out var item) || item.Placement == ItemPlacementKind.Tombstone) continue;
+                var terms = AtomicBoundMissionDelivery.Terms.Read(open.Terms);
+                if (item.PrefabIndex != terms.Prior.GoodPrefabIndex || item.MissionIndex != terms.Prior.MissionIndex ||
+                    item.LifecycleRevision > terms.Lifecycle ||
+                    Economy.FreightId(terms.Crew, terms.Prior.MissionIndex) != freight ||
+                    !EconomyEngine.MatchesFreight(Database, terms.Crew, terms.Prior, item)) continue;
+                item.AtomicMissionFenceLifecycle = terms.Lifecycle;
+                item.AtomicMissionFenceRevision = terms.ItemRevision;
+                item.AtomicMissionRecoveryFence = true;
+            }
+        }
+
         private bool BlocksLegacyAtomicBoundMission(uint itemId)
         {
             if (!_qualifiedAtomicBoundMissionStage) return false;
-            lock (Economy.TxSyncRoot) return _atomicMissionClaims.ContainsKey(itemId);
+            lock (Economy.TxSyncRoot)
+                return Database.Items.TryGetValue(itemId, out var cargo) && cargo.Placement != ItemPlacementKind.Tombstone &&
+                    cargo.AtomicMissionFenceRevision != 0;
         }
 
         // A selected drop cannot fall back to a legacy payment on timeout,
-        // Cancel, route loss or duplicate observations. Only a genuinely new
-        // server-witnessed release can supersede it (even in a different mode).
+        // Cancel, resource refusal or route loss. The fence lives on the
+        // existing crate, independently of the bounded live offer cache.
         private bool TryStageAtomicBoundMission(WorldClientSession source, DeliveryRoute proof, bool positionConfirmed)
         {
             if (!_qualifiedAtomicBoundMissionStage || proof.Item <= 0) return false;
-            T.Ready ready;
+            T.Ready ready = default;
+            string refusal = null;
+            Guid chosenRoute;
             lock (Economy.TxSyncRoot)
             {
                 uint item = (uint)proof.Item;
-                _atomicMissionClaims.TryGetValue(item, out var prior);
-                bool exactRelease = positionConfirmed && proof.PrepareOnly && proof.CheckGoldRock &&
-                    proof.Release?.Witnessed == true && proof.Release.Revision != 0 &&
-                    TryResolveMissionDeliveryRoute(proof, out var current, out _, out var actor, out _, out _) &&
-                    ReferenceEquals(current, source) && Database.Items.TryGetValue(item, out var cargo) &&
-                    StillReleasedForSettlement(source, actor, cargo, proof) && MeetsPreparedMissionPosition(proof);
-                if (!exactRelease || prior?.Proof.Release == proof.Release) return prior != null;
-                if (prior != null)
+                if (!Database.Items.TryGetValue(item, out var cargo) || cargo.Placement == ItemPlacementKind.Tombstone) return false;
+                bool fenced = cargo.AtomicMissionFenceRevision != 0;
+                // Revision is set only by the actual authority's accepted
+                // hand-to-loose transition, never by the submitter's packet.
+                if (!positionConfirmed || !proof.PrepareOnly || !proof.CheckGoldRock ||
+                    proof.Release?.Witnessed != true || proof.Release.Revision == 0 ||
+                    !TryResolveMissionDeliveryRoute(proof, out var current, out _, out var actor, out _, out _) ||
+                    !ReferenceEquals(current, source) || !StillReleasedForSettlement(source, actor, cargo, proof) ||
+                    !MeetsPreparedMissionPosition(proof)) return fenced;
+                if (fenced)
                 {
-                    if (prior.Proof.Lifecycle == proof.Lifecycle && prior.Proof.Release.Revision == proof.Release.Revision) return true;
-                    _atomicMissionClaims.Remove(item); // old consent cannot address this new observation
+                    if (!cargo.AtomicMissionRecoveryFence && cargo.AtomicMissionFenceLifecycle == proof.Lifecycle &&
+                        cargo.AtomicMissionFenceRevision == proof.Release.Revision) return true;
+                    _atomicMissionClaims.Remove(item);
+                    cargo.AtomicMissionFenceLifecycle = cargo.AtomicMissionFenceRevision = 0;
+                    cargo.AtomicMissionRecoveryFence = false; // a fresh physical observation supersedes old consent
                 }
                 if (!TryGetAtomicMissionBinding(source, out var binding)) return false;
                 var captured = ResolveAtomicBoundMissionWitness(source, proof, CurrentLogicMs(), out _);
-                if (captured == null) return false;
+                if (captured == null || cargo.Placement != ItemPlacementKind.WorldShore ||
+                    Economy.ResolveActiveWallet(actor, out var shared) == null || shared?.CrewId != proof.Crew) return false;
+                chosenRoute = binding.Route;
+                cargo.AtomicMissionFenceLifecycle = proof.Lifecycle;
+                cargo.AtomicMissionFenceRevision = proof.Release.Revision;
                 Guid witness = Guid.NewGuid();
                 var scope = binding.Scope;
                 var preview = new AtomicIntentKey(scope.World, scope.Epoch, scope.Lineage, scope.Actor, 1, witness);
                 if (Economy.QuoteAtomicBoundMission(preview, AtomicBoundMissionDelivery.Request(proof.Freight, item), captured) == null)
-                    return false; // no state or user intent is created by this read-only qualification
-                if (_atomicMissionClaims.Count >= MaximumAtomicMissionClaims)
+                    refusal = "The hand-in terms changed. Pick up the cargo and try again.";
+                else
                 {
-                    var retired = new List<uint>();
-                    foreach (var claim in _atomicMissionClaims)
-                        if (!Database.Items.TryGetValue(claim.Key, out var row) || row.Placement == ItemPlacementKind.Tombstone)
-                            retired.Add(claim.Key);
-                    foreach (uint id in retired) _atomicMissionClaims.Remove(id);
-                    if (_atomicMissionClaims.Count >= MaximumAtomicMissionClaims) return false;
+                    long now = CurrentLogicMs();
+                    if (_atomicMissionClaims.Count >= _atomicMissionClaimLimit) PruneAtomicMissionClaims(now);
+                    long remaining = Math.Min(proof.Expires, proof.Release.Route.Expires) - now;
+                    if (remaining <= 0) refusal = "The hand-in observation expired. Pick up the cargo and try again.";
+                    else if (_atomicMissionClaims.Count >= _atomicMissionClaimLimit)
+                        refusal = "The hand-in queue is busy. Pick up the cargo and try again.";
+                    else
+                    {
+                        _atomicMissionClaims.Add(item, new AtomicMissionClaim { Proof = proof, Witness = witness, Route = binding.Route });
+                        source.LatestAtomicBoundMissionReadyItem = item;
+                        ready = new T.Ready(binding.Route, witness, proof.Freight, item, (int)remaining);
+                    }
                 }
-                long remaining = Math.Min(proof.Expires, proof.Release.Route.Expires) - CurrentLogicMs();
-                if (remaining <= 0) return true; // do not hand an expired proven drop to the legacy path
-                _atomicMissionClaims.Add(item, new AtomicMissionClaim { Proof = proof, Witness = witness, Route = binding.Route });
-                ready = new T.Ready(binding.Route, witness, proof.Freight, item, (int)remaining);
             }
 
-            if (TryGetAtomicMissionBinding(source, out var currentBinding) && currentBinding.Route == ready.Route)
-                _transport.SendToPeer(source.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, T.PackReady(ready));
-            SendReleasedMissionObserverResult(proof.ObserverReceipt, false, "The cargo owner must confirm this hand-in.");
+            if (TryGetAtomicMissionBinding(source, out var currentBinding) && currentBinding.Route == chosenRoute)
+            {
+                if (ready.Valid)
+                    _transport.SendToPeer(source.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, T.PackReady(ready));
+                else
+                    SendGameplayNoticeExternal(source.NetId, 0, GameplayNoticeKind.ActionUnavailable, refusal);
+            }
+            SendReleasedMissionObserverResult(proof.ObserverReceipt, false, "This drop belongs to the cargo owner's hand-in.");
             return true;
+        }
+
+        private void PruneAtomicMissionClaims(long now)
+        {
+            var retired = new List<uint>();
+            foreach (var claim in _atomicMissionClaims)
+                if (claim.Value.Proof.Expires <= now || !_missionReleases.TryGetValue(claim.Key, out var release) ||
+                    release != claim.Value.Proof.Release || !Database.Items.TryGetValue(claim.Key, out var row) ||
+                    row.Placement == ItemPlacementKind.Tombstone)
+                    retired.Add(claim.Key);
+            foreach (uint id in retired) _atomicMissionClaims.Remove(id); // never remove the crate's legacy fence here
+        }
+
+        private void ReplayLatestAtomicMissionReady(WorldClientSession session)
+        {
+            T.Ready ready;
+            lock (Economy.TxSyncRoot)
+            {
+                if (!TryGetAtomicMissionBinding(session, out var binding) ||
+                    !_atomicMissionClaims.TryGetValue(session.LatestAtomicBoundMissionReadyItem, out var claim) ||
+                    claim.Route != binding.Route || claim.OpenKey.HasValue ||
+                    ResolveAtomicBoundMissionWitness(session, claim.Proof, CurrentLogicMs(), out long remaining) == null) return;
+                ready = new T.Ready(binding.Route, claim.Witness, claim.Proof.Freight, (uint)claim.Proof.Item, (int)remaining);
+            }
+            if (TryGetAtomicMissionBinding(session, out var current) && current.Route == ready.Route)
+                _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, T.PackReady(ready));
         }
 
         private AtomicMissionClaim FindAtomicMissionClaim(WorldClientSession source, Guid route, byte[] request)
@@ -118,6 +183,9 @@ namespace SailwindCoop.WorldServer
             {
                 session.AtomicBoundMissionBindNonce = nonce;
                 SendAtomicBoundMissionBinding(session);
+                // Market is ordered: a freshly authenticated binding is
+                // delivered before its one still-current physical offer.
+                ReplayLatestAtomicMissionReady(session);
                 return;
             }
             if (!T.TryReadRequest(packet, out var cookie, out var witness, out var request)) return;

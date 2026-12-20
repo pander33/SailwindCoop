@@ -11,7 +11,10 @@ using W = SailwindCoop.Net.AtomicIntentWire;
 
 internal static partial class Program
 {
-    private static void TestAtomicMissionIngress(string root, bool standard, bool staged = false)
+    private enum MissionIngressRestart { None, Ready, Open, Cancelled }
+
+    private static void TestAtomicMissionIngress(string root, bool standard, bool staged = false,
+        int claimLimit = 4096, MissionIngressRestart restart = MissionIngressRestart.None)
     {
         var world = Guid.NewGuid();
         var db = WorldDatabase.CreateDefault(world.ToString("N"));
@@ -52,7 +55,7 @@ internal static partial class Program
         }
         var wire = new CapturingTransport();
         using var host = new WorldServerHost(path, wire, cfg, prelockedCheckpoints: null, standardStandaloneWorlds: standard,
-            qualifyAtomicBoundMissionForTests: standard || staged); // standard host overrides even an explicit test request
+            qualifyAtomicBoundMissionForTests: standard || staged, atomicBoundMissionClaimLimitForTests: claimLimit);
         crew = host.Database.Crews[crew.CrewId];
 
         const HelloExtClientFeatures nativeMission = HelloExtClientFeatures.MissionPortPolicy |
@@ -63,16 +66,16 @@ internal static partial class Program
         Guid nonce = Guid.NewGuid();
         bool OurPacket(INetMessage message) => message is WorldAdminEnvelopeMsg env && T.IsOurSubtype(env.SubType);
         void SendMarket(uint sid, WorldAdminEnvelopeMsg message) => ScopedSend(host, sid, message, PeerExt.MarketChannel);
-        void Join(uint sid, ClientIdentity identity)
+        void Join(WorldServerHost joiningHost, CapturingTransport joiningWire, uint sid, ClientIdentity identity)
         {
-            host.OnPeerConnected(sid, "127.0.0.1:" + (9000 + sid));
-            ScopedSend(host, sid, new HelloExtMsg
+            joiningHost.OnPeerConnected(sid, "127.0.0.1:" + (9000 + sid));
+            ScopedSend(joiningHost, sid, new HelloExtMsg
             {
                 ProtocolVersion = Protocol.Version, RequestedMode = 0, WorldId = cfg.WorldId,
                 PlayerName = "Freighter", IdentityPubKey = identity.PublicKey, Avatar = "npc:auto|scoped",
             });
-            var challenge = wire.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<HelloExtAckMsg>().Single(a => a.Mode == 0);
-            ScopedSend(host, sid, new HelloExtMsg
+            var challenge = joiningWire.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<HelloExtAckMsg>().Single(a => a.Mode == 0);
+            ScopedSend(joiningHost, sid, new HelloExtMsg
             {
                 ProtocolVersion = Protocol.Version, RequestedMode = 1, WorldId = cfg.WorldId,
                 PlayerName = "Freighter", IdentityPubKey = identity.PublicKey, Avatar = "npc:auto|scoped",
@@ -84,23 +87,23 @@ internal static partial class Program
                         HelloExtClientFeatures.ScopedItemStreamsV1 : HelloExtClientFeatures.None),
                 AuthSignature = IdentityCrypto.Sign(identity.PrivateKey,
                     IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, cfg.WorldId, identity.PublicKey, challenge.ChallengeOrAck)),
-                CachedTemplateSha256 = host.Checkpoints.TemplateSha256
+                CachedTemplateSha256 = joiningHost.Checkpoints.TemplateSha256
             });
-            ScopedSend(host, sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
-            Assert(ScopedAuthorityWire.TryKey(ScopedSent(wire, sid, ScopedAuthorityOp.JoinBegin).Single(), out var scoped),
+            ScopedSend(joiningHost, sid, new TemplateRequestMsg { TemplateSha256 = joiningHost.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+            Assert(ScopedAuthorityWire.TryKey(ScopedSent(joiningWire, sid, ScopedAuthorityOp.JoinBegin).Single(), out var scoped),
                 "real scoped handshake reached the join cut");
-            int before = wire.Sent.Count(p => p.SessionId == sid && OurPacket(p.Msg));
-            SendMarket(sid, T.PackBind(nonce));
-            Assert(wire.Sent.Count(p => p.SessionId == sid && OurPacket(p.Msg)) == before,
+            int before = joiningWire.Sent.Count(p => p.SessionId == sid && OurPacket(p.Msg));
+            ScopedSend(joiningHost, sid, T.PackBind(nonce), PeerExt.MarketChannel);
+            Assert(joiningWire.Sent.Count(p => p.SessionId == sid && OurPacket(p.Msg)) == before,
                 "correctly framed staging request before Playing receives nothing");
-            ScopedSceneReady(host, scoped);
-            ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, scoped)));
-            Assert(host.Sessions.ById[sid].Stage == PeerJoinStage.Playing &&
-                host.Sessions.ById[sid].SupportsReleasedMissionDelivery, "real admission and native mission cohort");
+            ScopedSceneReady(joiningHost, scoped);
+            ScopedSend(joiningHost, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(joiningWire, scoped)));
+            Assert(joiningHost.Sessions.ById[sid].Stage == PeerJoinStage.Playing &&
+                joiningHost.Sessions.ById[sid].SupportsReleasedMissionDelivery, "real admission and native mission cohort");
         }
 
-        Join(61, ids[0]);
-        Join(62, ids[1]);
+        Join(host, wire, 61, ids[0]);
+        Join(host, wire, 62, ids[1]);
         var participants = new[] { host.Sessions.ById[61], host.Sessions.ById[62] };
         var area = host.Clusterer.CurrentBubbles.Values.Single();
         WorldClientSession leader = participants.Single(p => p.NetId == area.LeaderNetId);
@@ -120,29 +123,30 @@ internal static partial class Program
         Guid freight = host.Economy.FreightId(crew.CrewId, 0);
 
 
-        uint rev = 2;
-        MissionDeliverMsg ObserveDrop(uint itemId, uint req)
+        MissionDeliverMsg ObserveDropOn(WorldServerHost live, WorldClientSession claimant, uint simulatorSid, uint itemId, uint req)
         {
-            var item = host.Database.Items[itemId];
+            var item = live.Database.Items[itemId];
+            uint rev = item.ItemRevision;
             void Pose(uint holder, uint request)
             {
                 var update = new ItemStateMsg
                 {
                     InstanceId = (int)itemId, PrefabIndex = prefab, Sold = true, Frame = CoordFrame.World,
                     Pos = center, Rot = Quaternion.identity, Revision = ++rev, HolderNetId = holder,
-                    Requester = actor.NetId, RequestId = request
+                    Requester = claimant.NetId, RequestId = request
                 };
-                ScopedSend(host, leaderSid, update);
+                ScopedSend(live, simulatorSid, update);
                 Assert(item.ItemRevision == rev && item.Placement == (holder == 0 ? ItemPlacementKind.WorldShore : ItemPlacementKind.PlayerHand),
                     "the actual leader applied the matching accepted item transition");
             }
-            Pose(actor.NetId, req - 1);
-            ScopedSend(host, actorSid, new ItemRequestMsg { Action = ItemAction.Drop, RequestId = req, InstanceId = (int)itemId,
+            Pose(claimant.NetId, req - 1);
+            ScopedSend(live, claimant.SessionId, new ItemRequestMsg { Action = ItemAction.Drop, RequestId = req, InstanceId = (int)itemId,
                 PrefabIndex = prefab, Frame = CoordFrame.World, Pos = center, Rot = Quaternion.identity, Sold = true });
             Pose(0, req);
             return new MissionDeliverMsg { InstanceId = (int)itemId, PrefabIndex = prefab, PortIndex = 0,
-                RequestId = req, ReleaseActor = actor.NetId, ReleaseRevision = rev };
+                RequestId = req, ReleaseActor = claimant.NetId, ReleaseRevision = rev };
         }
+        MissionDeliverMsg ObserveDrop(uint itemId, uint req) => ObserveDropOn(host, actor, leaderSid, itemId, req);
         WorldAdminEnvelopeMsg OnlyTo(uint sid, ushort subtype)
         {
             var sent = wire.Sent.Where(p => p.Msg is WorldAdminEnvelopeMsg e && e.SubType == subtype).ToArray();
@@ -165,20 +169,62 @@ internal static partial class Program
         if (!staged)
         {
             Assert(!wire.Sent.Any(p => OurPacket(p.Msg)), "the ordinary or marker-only profile cannot open private ingress");
-            ScopedSend(host, leaderSid, ObserveDrop(idsCargo[1], 12));
+            ScopedSend(host, leaderSid, new MissionDeliverMsg { InstanceId = (int)idsCargo[1], PrefabIndex = prefab,
+                PortIndex = 0, RequestId = 12, PrepareOnly = true });
             Assert(crew.Treasury[0] == 197 && crew.SavedMissions.Count == 0 &&
                 host.Database.Items[idsCargo[1]].Placement == ItemPlacementKind.Tombstone &&
-                !wire.Sent.Any(p => OurPacket(p.Msg)), "valid old hand-in is unchanged on a disabled host");
+                wire.Sent.Any(p => p.SessionId == leaderSid && p.Msg is MissionDeliverResultMsg m &&
+                    m.RequestId == 12 && m.Delivered) && !wire.Sent.Any(p => OurPacket(p.Msg)),
+                "the ordinary leader's native direct hand-in is unchanged on a disabled host");
             return;
         }
         Assert(T.TryReadBinding(OnlyTo(actorSid, T.BindingReply), out var binding) && binding.Nonce == nonce &&
             binding.Scope.Actor == actor.PlayerId && binding.Scope.World == world, "private authority and current scope came from the admitted route");
         uint id = idsCargo[1];
+        bool rebind = claimLimit != 0 && restart == MissionIngressRestart.None;
+        if (rebind)
+        {
+            wire.Sent.Clear();
+            var previous = binding;
+            // Rotate the server-owned scope exactly like an admitted resnapshot,
+            // without replacing it with a new connection.
+            var join = actor.ScopedJoin;
+            actor.SubscriptionId = join.Subscription + 1;
+            actor.ScopedJoin = new ScopedJoinKey(join.Run, join.Session, actor.SubscriptionId, join.WorldEpoch,
+                join.Tick, join.OpId, join.DomainRevision);
+            host.RefreshScopedAtomicIntentRoute(actor);
+            Assert(T.TryReadBinding(OnlyTo(actorSid, T.BindingReply), out binding) && binding.Nonce == nonce &&
+                binding.Route != previous.Route, "scope rotation retires the previous cookie");
+        }
+
         wire.Sent.Clear();
         var witness = ObserveDrop(id, 12);
         ScopedSend(host, leaderSid, witness);
+        if (claimLimit == 0)
+        {
+            Assert(!wire.Sent.Any(p => OurPacket(p.Msg)) && wire.Sent.Count(p => p.SessionId == actorSid &&
+                p.Msg is GameplayNoticeMsg n && n.Detail.Contains("queue is busy")) == 1,
+                "a valid staged Drop at capacity receives exactly one private busy notice");
+            TryLegacy(witness);
+            return;
+        }
         Assert(T.TryReadReady(OnlyTo(actorSid, T.ReadyNotice), out var offer) && offer.Route == binding.Route &&
             offer.Item == id && offer.Freight == freight, "only the accepted physical observation produces Ready");
+        if (rebind)
+        {
+            wire.Sent.Clear();  // the client has not accepted the new cookie yet
+            nonce = Guid.NewGuid();
+            SendMarket(actorSid, T.PackBind(nonce));
+            Assert(T.TryReadBinding(OnlyTo(actorSid, T.BindingReply), out binding) && binding.Nonce == nonce &&
+                binding.Route == offer.Route, "explicit Bind accepts the new authenticated cookie");
+            Assert(T.TryReadReady(OnlyTo(actorSid, T.ReadyNotice), out var resumed) &&
+                resumed.Route == offer.Route && resumed.Witness == offer.Witness && resumed.Freight == freight &&
+                resumed.Item == id && resumed.RemainingMs <= offer.RemainingMs &&
+                wire.Sent.FindIndex(p => p.Msg is WorldAdminEnvelopeMsg e && e.SubType == T.BindingReply) <
+                    wire.Sent.FindIndex(p => p.Msg is WorldAdminEnvelopeMsg e && e.SubType == T.ReadyNotice),
+                "Binding precedes one replay of the exact latest pre-Open Ready without extending the native deadline");
+            offer = resumed;
+        }
 
         void TryLegacy(MissionDeliverMsg observed)
         {
@@ -205,12 +251,100 @@ internal static partial class Program
             kind: AtomicBoundMissionDelivery.Kind, payload: quote.CopyBody(), handle: quote.Handle));
 
         var firstKey = Key(1);
+        if (restart != MissionIngressRestart.None)
+        {
+            Assert(host.WriteEmbeddedCheckpoint() != null, "durable baseline contains the now-loose cargo before the decision");
+            if (restart == MissionIngressRestart.Ready)
+            {
+                RecoverAfterCrash(W.Tag.NotOpenAtCut);
+                return;
+            }
+        }
         var heldQuote = Prepare(firstKey, offer);
         Assert(heldQuote.Type == W.Tag.Quoted && crew.Treasury[0] == 107 && heldQuote.LifetimeMs <= offer.RemainingMs,
             "a real Open has no effect and cannot extend the native witness");
+        if (restart == MissionIngressRestart.Open)
+        {
+            RecoverAfterCrash(W.Tag.PendingNoLiveTicket, heldQuote);
+            return;
+        }
         Assert(Command(new W.Frame(W.Tag.CancelOrGetResult, binding.Run, firstKey)).Type == W.Tag.NoEffect,
             "Cancel closes the exact typed attempt");
+        if (restart == MissionIngressRestart.Cancelled)
+        {
+            RecoverAfterCrash(W.Tag.NoEffect);
+            return;
+        }
         TryLegacy(witness);
+
+        void RecoverAfterCrash(W.Tag expected, W.Frame oldQuote = null)
+        {
+            ulong closedCut = host.Database.LastOperationId;
+            host.SimulateCrashDispose(); // no final checkpoint; reopen the baseline plus the real committed WAL tail
+            var restoredWire = new CapturingTransport();
+            using var restored = new WorldServerHost(path, restoredWire, cfg, prelockedCheckpoints: null,
+                qualifyAtomicBoundMissionForTests: true);
+            var restoredItem = restored.Database.Items[id];
+            var restoredCrew = restored.Database.Crews[crew.CrewId];
+            Assert(restored.Database.LastOperationId == closedCut && restoredItem.Placement == ItemPlacementKind.WorldShore &&
+                (restoredItem.LocalPos - center).sqrMagnitude <= 1f && restoredCrew.Treasury[0] == 107 &&
+                restoredItem.AtomicMissionRecoveryFence == (expected == W.Tag.PendingNoLiveTicket),
+                "writer recovery reconstructs the loose item and the current-lineage Open if it exists");
+            Join(restored, restoredWire, 71, ids[0]);
+            Join(restored, restoredWire, 72, ids[1]);
+            var playing = restored.Sessions.ById.Values.Single(p => p.PlayerId == identityForActor.PlayerId);
+            var restoredLeader = restored.Sessions.ByNetId[restored.Clusterer.CurrentBubbles.Values.Single().LeaderNetId];
+            ulong beforeLegacy = restored.Database.LastOperationId;
+            restoredWire.Sent.Clear();
+            // The legitimate ordinary native command has no new physical Drop.
+            ScopedSend(restored, restoredLeader.SessionId, new MissionDeliverMsg { InstanceId = (int)id,
+                PrefabIndex = prefab, PortIndex = 0, RequestId = 100, PrepareOnly = true });
+            Assert(restored.Database.LastOperationId == beforeLegacy && restoredCrew.Treasury[0] == 107 &&
+                restoredCrew.SavedMissions.Single().DeliveredGoods == 1 && restoredItem.Placement == ItemPlacementKind.WorldShore &&
+                restoredWire.Sent.Any(p => p.SessionId == restoredLeader.SessionId && p.Msg is MissionDeliverResultMsg m &&
+                    m.RequestId == 100 && !m.Delivered),
+                "a restored loose pose with no new witnessed Drop cannot silently enter the old payout route");
+            restoredWire.Sent.Clear();
+            Guid newNonce = Guid.NewGuid();
+            ScopedSend(restored, playing.SessionId, T.PackBind(newNonce), PeerExt.MarketChannel);
+            var envelope = restoredWire.Sent.Where(p => p.SessionId == playing.SessionId).Select(p => p.Msg)
+                .OfType<WorldAdminEnvelopeMsg>().Single(e => e.SubType == T.BindingReply);
+            Assert(T.TryReadBinding(envelope, out var recovered) && recovered.Nonce == newNonce &&
+                recovered.Run != binding.Run && recovered.Scope.Equals(firstKey.Stream) &&
+                !restoredWire.Sent.Any(p => p.Msg is WorldAdminEnvelopeMsg e && e.SubType == T.ReadyNotice),
+                "recovery uses a fresh authenticated route with the exact actor scope, no old Ready");
+            W.Frame SendRecovered(W.Frame frame)
+            {
+                restoredWire.Sent.Clear();
+                ScopedSend(restored, playing.SessionId, T.PackRequest(recovered.Route, Guid.Empty, frame), PeerExt.MarketChannel);
+                var privateReply = restoredWire.Sent.Where(p => p.SessionId == playing.SessionId).Select(p => p.Msg)
+                    .OfType<WorldAdminEnvelopeMsg>().Single(e => e.SubType == T.IntentReply);
+                Assert(T.TryReadReply(privateReply, out var cookie, out var decoded) && cookie == recovered.Route, "private recovery reply");
+                return decoded;
+            }
+            var status = SendRecovered(new W.Frame(W.Tag.Status, recovered.Run, firstKey));
+            Assert(status.Type == expected && (expected != W.Tag.NoEffect || status.Reason == (ushort)AtomicNoEffect.Cancelled),
+                "an authenticated Status distinguishes no Open, a durable Open, and a durable Cancel");
+            if (oldQuote != null)
+                Assert(SendRecovered(new W.Frame(W.Tag.Confirm, recovered.Run, firstKey,
+                    kind: AtomicBoundMissionDelivery.Kind, payload: oldQuote.CopyBody(), handle: oldQuote.Handle)).Type == W.Tag.Refused,
+                    "the recovered Open did not restore the confirmation ticket");
+            Assert(restoredCrew.Treasury[0] == 107, "recovery did not pay the mission");
+
+            restoredWire.Sent.Clear();
+            var freshClaimant = restored.Sessions.ById.Values.Single(p => p != restoredLeader);
+            var freshDrop = ObserveDropOn(restored, freshClaimant, restoredLeader.SessionId, id, 102);
+            ScopedSend(restored, restoredLeader.SessionId, freshDrop);
+            if (freshClaimant == playing)
+                Assert(!restoredItem.AtomicMissionRecoveryFence && restoredCrew.Treasury[0] == 107 &&
+                    restoredItem.Placement == ItemPlacementKind.WorldShore && restoredWire.Sent.Count(p =>
+                        p.SessionId == playing.SessionId && p.Msg is WorldAdminEnvelopeMsg e &&
+                        T.TryReadReady(e, out var nextOffer) && nextOffer.Item == id && nextOffer.Route == recovered.Route) == 1,
+                    "a fresh witnessed Drop can offer a new hand-in without replaying the old attempt");
+            else
+                Assert(restoredCrew.Treasury[0] == 197 && restoredItem.Placement == ItemPlacementKind.Tombstone &&
+                    !restoredWire.Sent.Any(p => OurPacket(p.Msg)), "a fresh witnessed Drop by an unbound player uses the ordinary settlement");
+        }
         wire.Sent.Clear();
         ScopedSend(host, leaderSid, ObserveDrop(id, 14));
         Assert(T.TryReadReady(OnlyTo(actorSid, T.ReadyNotice), out var fresh) && fresh.Witness != offer.Witness,
@@ -236,7 +370,7 @@ internal static partial class Program
         Guid superseded = binding.Route;
         host.OnPeerDisconnected(actorSid, "fixture readmission");
         actorSid = 64;
-        Join(actorSid, identityForActor);
+        Join(host, wire, actorSid, identityForActor);
         wire.Sent.Clear();
         SendMarket(actorSid, T.PackRequest(superseded, Guid.Empty, new W.Frame(W.Tag.Status, binding.Run, secondKey)));
         Assert(!wire.Sent.Any(p => OurPacket(p.Msg)), "a superseded session cannot assert an old private route");
@@ -269,7 +403,7 @@ internal static partial class Program
         superseded = binding.Route;
         host.OnPeerDisconnected(actorSid, "fixture loses a live quote");
         actorSid = 65;
-        Join(actorSid, identityForActor);
+        Join(host, wire, actorSid, identityForActor);
         actor = host.Sessions.ById[actorSid];
         wire.Sent.Clear();
         SendMarket(actorSid, T.PackRequest(superseded, Guid.Empty, oldConfirm));
@@ -284,7 +418,7 @@ internal static partial class Program
 
         host.OnPeerDisconnected(actorSid, "fixture opts out on a later connection");
         actorSid = 66;
-        Join(actorSid, identityForActor);
+        Join(host, wire, actorSid, identityForActor);
         actor = host.Sessions.ById[actorSid];
         wire.Sent.Clear();
         ScopedSend(host, leaderSid, ObserveDrop(id, 18));

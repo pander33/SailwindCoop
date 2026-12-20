@@ -43,6 +43,7 @@ namespace SailwindCoop.WorldServer
         // authority scope, not the player GUID alone. Never serialized.
         private Guid _atomicRoute;
         internal Guid AtomicBoundMissionBindNonce;
+        internal uint LatestAtomicBoundMissionReadyItem;
         private uint _atomicBubble, _atomicEpoch;
         private ScopedJoinKey _atomicJoin;
         internal Guid CurrentAtomicIntentRoute() =>
