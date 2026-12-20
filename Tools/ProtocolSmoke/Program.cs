@@ -446,6 +446,13 @@ namespace ProtocolSmoke
                 .OrderBy(t => t.Name)
                 .ToList();
 
+            if (args.Contains("--routing-matrix"))
+            {
+                foreach (string row in RoutingMatrix(messageTypes)) Console.WriteLine(row);
+                return 0;
+            }
+            CheckRoutingMatrix(messageTypes, failures);
+
             foreach (var type in messageTypes)
             {
                 try

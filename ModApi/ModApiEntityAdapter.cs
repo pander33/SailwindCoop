@@ -248,7 +248,7 @@ namespace SailwindCoop.ModApi
             PlayerSync players = coop != null ? coop.Players : null;
             CoopNet net = coop != null ? coop.Net : null;
 
-            uint localNet = SessionGateway.LocalNetId(net);
+            uint localNet = SessionGateway.LocalNetId();
             bool isLocal = netId == localNet;
             Transform root = null;
             ushort aboard = BoatLocator.NoBoat;

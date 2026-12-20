@@ -102,12 +102,12 @@ namespace SailwindCoop.Sync
             if (self == null || btn == null) return false;
             if (self._fleet != null)
                 foreach (var existing in self._fleet.Existing) if (existing._replaying) return false;
-            if (!SessionGateway.IsGameplayConnected(self._net)) return false;
+            if (!SessionGateway.IsGameplayConnected()) return false;
             // GoPointer assigns clickedButton inside LateUpdate, then calls OnActivate
             // immediately. The outer input fence cannot see the new target yet.
             if (DedicatedBoatAccess.BlocksLocalHatch(btn)) return true;
             var context = self._fleet != null ? self.ForButton(btn) : self;
-            if (context != null ? SessionGateway.SimulatesBoat(self._net, context._boatId) : SessionGateway.IsP2PHost(self._net)) return false;
+            if (context != null ? SessionGateway.SimulatesBoat(context._boatId) : CoopNet.IsP2PHost(self._net)) return false;
             // The real hatch awaits the host; the click postfix starts a visual preview.
             // Harmony still runs the postfix when this prefix skips the original method.
             // A hatch outside the owned fleet has no host replay, so it stays a local toggle.
@@ -179,7 +179,7 @@ namespace SailwindCoop.Sync
         {
             var self = Instance;
             if (self == null || btn == null || !IsPushButton(btn)) return false;
-            if (!SessionGateway.IsGameplayConnected(self._net))
+            if (!SessionGateway.IsGameplayConnected())
             {
                 RestoreSuppressedSailPushers();
                 return false;
@@ -214,15 +214,15 @@ namespace SailwindCoop.Sync
                 _hatchPreview.Tick();
                 return;
             }
-            if (!SessionGateway.IsConnected(_net)) return;
+            if (!SessionGateway.IsConnected()) return;
             RefreshButtons();
-            if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) ApplyHatchTargets();
-            else if (SessionGateway.SimulatesBoat(_net, _boatId) && !_sentInitialHatches)
+            if (SessionGateway.DrivesRemoteBoat(_boatId)) ApplyHatchTargets();
+            else if (SessionGateway.SimulatesBoat(_boatId) && !_sentInitialHatches)
             {
                 SendInitialHatches();
                 _sentInitialHatches = true;
             }
-            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) && _push.Seconds > 0f &&
+            if (SessionGateway.DrivesRemoteBoat(_boatId) && _push.Seconds > 0f &&
                 Time.fixedTime - _lastPushFixedTime >= 2f * Time.fixedDeltaTime - 0.0001f) FlushPush();
         }
 
@@ -294,7 +294,7 @@ namespace SailwindCoop.Sync
             if (InteractionContext.Suppressed) return;
             if (_fleet != null) { ForButton(btn)?.NotifyLocalInteract(btn, kind); return; }
             if (_replaying || !InteractionContext.HasInput) return;
-            if (!SessionGateway.IsGameplayConnected(_net)) return;
+            if (!SessionGateway.IsGameplayConnected()) return;
             if (btn == null || DedicatedBoatAccess.BlocksLocalHatch(btn)) return;
             // The postfix can run when the prefix prevented the native click.
             if (InteractionPolicy.Classify(btn) != InteractPolicy.Shared) return;  // only SHARED is forwarded
@@ -308,12 +308,12 @@ namespace SailwindCoop.Sync
                 // Only the no-argument overload toggles a hatch. GoPointer also calls
                 // the empty pointer overload during the same click; don't send it twice.
                 if (kind != InteractKind.ActivateNoArg) return;
-                if (SessionGateway.SimulatesBoat(_net, _boatId)) { SendHatchState(hatch, idx); return; }
+                if (SessionGateway.SimulatesBoat(_boatId)) { SendHatchState(hatch, idx); return; }
                 try { if (!Instance._hatchPreview.Begin(hatch)) return; }
                 catch (Exception e) { Plugin.Logger.LogWarning("[HatchPreview] " + e.Message); }
             }
 
-            SessionGateway.Send(_net, new ControlEventMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx, Kind = kind },
+            SessionGateway.Send(new ControlEventMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx, Kind = kind },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("out " + kind + " #" + idx + " '" + ButtonLabel(btn) + "'");
         }
@@ -323,24 +323,24 @@ namespace SailwindCoop.Sync
         public void OnControlEvent(ControlEventMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             if (SessionGateway.IsDedicatedPlaying &&
-                SessionGateway.SenderNetId(_net, fromPeer) == SessionGateway.LocalNetId(_net) &&
-                SessionGateway.LocalNetId(_net) != 0u) return;
+                SessionGateway.SenderNetId() == SessionGateway.LocalNetId() &&
+                SessionGateway.LocalNetId() != 0u) return;
             if (_fleet != null)
             {
-                if (!SessionGateway.SimulatesBoat(_net, msg.BoatIndex) && SessionGateway.IsFromServerOrHost(_net, fromPeer) && msg.Kind == InteractKind.HatchState)
+                if (!SessionGateway.SimulatesBoat(msg.BoatIndex) && SessionGateway.IsFromServer(fromPeer) && msg.Kind == InteractKind.HatchState)
                 {
                     QueueHatchState(msg.BoatIndex, msg.LayoutHash, msg.Index, msg.HatchOpen, interaction: true);
                     return;
                 }
                 if (!GameState.playing || GameState.currentlyLoading) return;
-                bool simulates = SessionGateway.SimulatesBoat(_net, msg.BoatIndex);
-                if (simulates ? SessionGateway.SenderNetId(_net, fromPeer) == 0 : !SessionGateway.IsFromServerOrHost(_net, fromPeer)) return;
+                bool simulates = SessionGateway.SimulatesBoat(msg.BoatIndex);
+                if (simulates ? SessionGateway.SenderNetId() == 0 : !SessionGateway.IsFromServer(fromPeer)) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "InteractionSync")) c.OnControlEvent(msg, fromPeer);
                 return;
             }
-            bool simChild = SessionGateway.SimulatesBoat(_net, _boatId);
-            if (!simChild && !(SessionGateway.DrivesRemoteBoat(_net, _boatId) && SessionGateway.IsFromServerOrHost(_net, fromPeer))) return;
+            bool simChild = SessionGateway.SimulatesBoat(_boatId);
+            if (!simChild && !(SessionGateway.DrivesRemoteBoat(_boatId) && SessionGateway.IsFromServer(fromPeer))) return;
             RefreshButtons();
 
             int i = msg.Index;
@@ -387,7 +387,7 @@ namespace SailwindCoop.Sync
                 mi.Invoke(btn, invokeArgs);
                 if (simChild)
                 {
-                    SessionGateway.RelayBubbleOrP2P(_net, msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    SessionGateway.RelayBubble(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
             }
             catch (Exception e)
@@ -405,29 +405,29 @@ namespace SailwindCoop.Sync
         {
             var state = new ControlEventMsg { BoatIndex = _boatId, LayoutHash = _layoutHash,
                 Index = (ushort)index, Kind = InteractKind.HatchState, HatchOpen = hatch.IsOpen() };
-            if (peer == null) SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            if (peer == null) SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             else peer.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         /// <summary>One baseline for a joining peer or newly bound hull; no interaction is invented.</summary>
         public void SendInitialHatches(LiteNetLib.NetPeer peer = null)
         {
-            if (!SessionGateway.IsConnected(_net)) return;
+            if (!SessionGateway.IsConnected()) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.SendInitialHatches(peer); return; }
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (!SessionGateway.SimulatesBoat(_boatId)) return;
             for (int i = 0; i < _buttons.Length; i++)
             {
                 if (!(_buttons[i] is GPButtonTrapdoor hatch)) continue;
                 var state = new HatchSnapshotMsg { BoatIndex = _boatId, LayoutHash = _layoutHash,
                     Index = (ushort)i, Open = hatch.IsOpen() };
-                if (peer == null) SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (peer == null) SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 else peer.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
         }
 
         public void OnHatchSnapshot(HatchSnapshotMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!SessionGateway.IsFromServerOrHost(_net, fromPeer) || SessionGateway.SimulatesBoat(_net, msg.BoatIndex)) return;
+            if (!SessionGateway.IsFromServer(fromPeer) || SessionGateway.SimulatesBoat(msg.BoatIndex)) return;
             QueueHatchState(msg.BoatIndex, msg.LayoutHash, msg.Index, msg.Open, interaction: false);
         }
 
@@ -486,12 +486,12 @@ namespace SailwindCoop.Sync
             if (_fleet != null)
             {
                 if (!GameState.playing || GameState.currentlyLoading) return;
-                if (!SessionGateway.SimulatesBoat(_net, msg.BoatIndex) || SessionGateway.SenderNetId(_net, fromPeer) == 0) return;
+                if (!SessionGateway.SimulatesBoat(msg.BoatIndex) || SessionGateway.SenderNetId() == 0) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "InteractionSync")) c.OnPushRequest(msg, fromPeer);
                 return;
             }
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (!SessionGateway.SimulatesBoat(_boatId)) return;
             RefreshButtons();
 
             int i = msg.Index;
@@ -511,14 +511,14 @@ namespace SailwindCoop.Sync
                 : PushTargetBody(btn);
             if (body == null) return;
 
-            Instance._forces.Enqueue(SessionGateway.SenderNetId(_net, fromPeer), _boundBoat, body, msg);
+            Instance._forces.Enqueue(SessionGateway.SenderNetId(), _boundBoat, body, msg);
             RememberPush("in #" + i + " '" + (dockPush ? "dock" : ButtonLabel(btn)) + "'");
         }
 
         internal void OnOarStroke(OarStrokeMsg msg, LiteNetLib.NetPeer peer)
         {
-            if (!SessionGateway.SimulatesBoat(_net, msg.BoatIndex) || !GameState.playing || GameState.currentlyLoading) return;
-            uint actor = SessionGateway.SenderNetId(_net, peer);
+            if (!SessionGateway.SimulatesBoat(msg.BoatIndex) || !GameState.playing || GameState.currentlyLoading) return;
+            uint actor = SessionGateway.SenderNetId();
             if (actor == 0) return;
             var hull = BoatLocator.FindByIndex(msg.BoatIndex);
             if (hull == null) return;
@@ -530,7 +530,7 @@ namespace SailwindCoop.Sync
 
         internal void ApplyForces(float dt)
         {
-            if (!SessionGateway.IsConnected(_net) || (!SessionGateway.IsP2PHost(_net) && !SessionGateway.IsBubbleLeader(_net)) || !GameState.playing || GameState.currentlyLoading) return;
+            if (!SessionGateway.IsConnected() || (!CoopNet.IsP2PHost(_net) && !SessionGateway.IsBubbleLeader()) || !GameState.playing || GameState.currentlyLoading) return;
             _forces.Apply(dt);
         }
 
@@ -561,7 +561,7 @@ namespace SailwindCoop.Sync
 
         internal void CapturePush(GoPointerButton button, Rigidbody body, Vector3 force, Vector3 point)
         {
-            if (!SessionGateway.IsGameplayConnected(_net) || !GameState.playing ||
+            if (!SessionGateway.IsGameplayConnected() || !GameState.playing ||
                 GameState.currentlyLoading || InteractionContext.Suppressed || force.sqrMagnitude == 0f) return;
             InteractionSync context;
             ushort index;
@@ -580,7 +580,7 @@ namespace SailwindCoop.Sync
                 if (context == null || !context._index.TryGetValue(button, out int found)) return;
                 index = (ushort)found;
             }
-            if (context == null || context._boundBoat == null || !SessionGateway.DrivesRemoteBoat(_net, context._boatId)) return;
+            if (context == null || context._boundBoat == null || !SessionGateway.DrivesRemoteBoat(context._boatId)) return;
             if (context._pushIndex != index) context.FlushPush();
             context._pushIndex = index;
             context._lastPushFixedTime = Time.fixedTime;
@@ -593,11 +593,11 @@ namespace SailwindCoop.Sync
         /// nothing; it goes to the host like a dock push: the boat's own context, no button index.</summary>
         internal void CaptureBodyPush(Rigidbody body, Vector3 force, Vector3 point)
         {
-            if (_fleet == null || body == null || !SessionGateway.IsGameplayConnected(_net) ||
+            if (_fleet == null || body == null || !SessionGateway.IsGameplayConnected() ||
                 !GameState.playing || GameState.currentlyLoading || InteractionContext.Suppressed || force.sqrMagnitude == 0f) return;
             foreach (var context in _fleet.Values)
             {
-                if (context._boundBoat == null || BoatForceBody(context._boundBoat) != body || !SessionGateway.DrivesRemoteBoat(_net, context._boatId)) continue;
+                if (context._boundBoat == null || BoatForceBody(context._boundBoat) != body || !SessionGateway.DrivesRemoteBoat(context._boatId)) continue;
                 if (context._pushIndex != ushort.MaxValue) context.FlushPush();
                 context._pushIndex = ushort.MaxValue;
                 context._lastPushFixedTime = Time.fixedTime;
@@ -612,7 +612,7 @@ namespace SailwindCoop.Sync
             if (_push.Seconds <= 0f) return;
             var msg = new PushRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = _pushIndex };
             _push.Write(msg);
-            SessionGateway.Send(_net, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             _push = default;
             RememberPush("out #" + _pushIndex);
         }

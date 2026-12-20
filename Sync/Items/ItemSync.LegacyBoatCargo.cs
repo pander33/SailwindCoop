@@ -92,7 +92,7 @@ namespace SailwindCoop.Sync
             // Only a current journal with no exact membership establishes the legacy fallback.
             // In particular, do not sanitize native rows on exact servers with canonical acceptance off.
             if (!marked && (row.itemMissionIndex < 0 || missionsSync?.HasLegacyCargoJournal(ded) != true ||
-                !SessionGateway.IsBubbleMember(_net) || !_hostIds.Contains(row.instanceId))) return false;
+                !SessionGateway.IsBubbleMember() || !_hostIds.Contains(row.instanceId))) return false;
             try
             {
                 if (save == null || row.prefabIndex != save.prefabIndex)

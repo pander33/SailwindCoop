@@ -138,16 +138,16 @@ namespace SailwindCoop.Sync
 
         public void TickHost()
         {
-            if (!SessionGateway.IsConnected(_net))
+            if (!SessionGateway.IsConnected())
             {
                 _sent.Clear();
                 if (_client.Count > 0) ReleaseSlavedBoats();
                 return;
             }
-            if (!SessionGateway.IsBubbleLeader(_net))
+            if (!SessionGateway.IsBubbleLeader())
             {
                 if (_sent.Count > 0) _sent.Clear();
-                if (!SessionGateway.IsBubbleMember(_net) && _client.Count > 0) ReleaseSlavedBoats();
+                if (!SessionGateway.IsBubbleMember() && _client.Count > 0) ReleaseSlavedBoats();
                 return;
             }
             if (_client.Count > 0) ReleaseSlavedBoats();
@@ -248,12 +248,12 @@ namespace SailwindCoop.Sync
                     InnerPayload = _npcBody.CopyData(),
                 }, method);
             }
-            else SessionGateway.Send(_net, state, method);
+            else SessionGateway.Send(state, method);
         }
 
         internal void QueueClassicBaseline(NetPeer peer)
         {
-            if (peer == null || !SessionGateway.IsP2PHost(_net) || !_net.CanPeerExchangeItems(peer)) return;
+            if (peer == null || !CoopNet.IsP2PHost(_net) || !_net.CanPeerExchangeItems(peer)) return;
             // Keep the queue bounded even in a scene with unavailable native
             // slots where no baseline can yet be drained.
             _classicBaselineKeys.Clear();
@@ -435,7 +435,7 @@ namespace SailwindCoop.Sync
 
         public void OnNpcBoatState(NpcBoatStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, fromPeer) || msg == null || msg.Boats == null) return;
+            if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsFromServer(fromPeer) || msg == null || msg.Boats == null) return;
             var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
             if (SessionGateway.IsDedicatedActive && dedicated?.SupportsStampedNpcBoats == true &&
                 dedicated.Bubbles.CurrentEnvelopeSenderNetId == 0) return;
@@ -561,10 +561,10 @@ namespace SailwindCoop.Sync
         private System.Collections.IEnumerator AfterPhysicsLoop()
         {
             var wait = new WaitForFixedUpdate();
-            while (SessionGateway.IsBubbleMember(_net) && SessionGateway.IsConnected(_net) && _client.Count > 0)
+            while (SessionGateway.IsBubbleMember() && SessionGateway.IsConnected() && _client.Count > 0)
             {
                 yield return wait;
-                if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net) || _client.Count == 0) break;
+                if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsConnected() || _client.Count == 0) break;
                 if (!NpcBoatLocator.TryNetworkBoats(out var boats)) continue;
                 bool paused = PauseRemoteMotion();
                 foreach (var binding in _client)
@@ -637,7 +637,7 @@ namespace SailwindCoop.Sync
         /// <summary>Ведём корпуса. Отдельным шагом кадра, потому что снапшоты приходят реже кадров.</summary>
         public void ApplyRemote()
         {
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net))
+            if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsConnected())
             {
                 if (_client.Count > 0) ReleaseSlavedBoats();
                 return;
@@ -876,7 +876,7 @@ namespace SailwindCoop.Sync
 
                 var coop = Runtime.CoopBehaviour.Instance;
                 if (coop == null || coop.Net == null) return;
-                if (!SessionGateway.IsBubbleLeader(coop.Net) || !SessionGateway.IsConnected(coop.Net)) return;
+                if (!SessionGateway.IsBubbleLeader() || !SessionGateway.IsConnected()) return;
                 if (coop.Players == null) return;
 
                 _remotePositions.Clear();

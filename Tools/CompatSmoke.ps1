@@ -95,6 +95,8 @@ namespace SailwindCoop.Net {
  public enum Role { Host,Client } public enum LinkState { Connected,Disconnected }
  [Flags] public enum ModFeatures { None=0,EconomyOverhaul=1,SharedMarkets=2,BetterTradeBook=4,VirtualCrewTrade=8,DedicatedFinancedCargo124=16,EoMarketContinuation124=32 }
  public class CoopNet {
+ public static bool IsP2PHost(CoopNet net)=>net!=null && net.State==LinkState.Connected && net.Role==Role.Host;
+ public CoopNet(){SessionGateway.Current=this;}
  public class ClockStub { public long LocalTick=1000; public double LocalTimeMs=1000.0; public double OffsetMs; } public ClockStub Clock=new ClockStub();
  public Role Role; public LinkState State; public List<object> Sent=new List<object>();
  public ModFeatures HostModFeatures=ModFeatures.EconomyOverhaul|ModFeatures.SharedMarkets;
@@ -152,22 +154,23 @@ namespace SailwindCoop.Sync {
  }
  public static class SessionGateway {
   public static bool IsDedicatedActive=>IsDedicatedPlaying;
-  public static bool IsGameplayConnected(CoopNet net)=>IsConnected(net)||IsDedicatedPlaying;
+  // Each test endpoint starts in its own simulated process. Switch Current when
+  // exercising a previously created endpoint in this single-process fixture.
+  public static CoopNet Current;
+  public static bool IsGameplayConnected()=>IsConnected()||IsDedicatedPlaying;
   public static bool SupportsShelfReservations, SupportsTradeBookQuotes, SupportsVanillaWarehouseStockFence, IsDedicatedPlaying, AtomicCargoCredit;
   public static bool DedicatedEconomyAuthority;
   public static bool IsDedicatedCatchingUp => false;
-  public static bool IsConnected(CoopNet net) => net != null && net.State == LinkState.Connected;
-  public static bool IsP2PHost(CoopNet net) => IsConnected(net) && net.Role == Role.Host;
-  public static bool IsEconomyAuthority(CoopNet net) => IsDedicatedPlaying ? DedicatedEconomyAuthority : IsP2PHost(net);
-  public static bool IsBubbleLeader(CoopNet net) => IsConnected(net) && net.Role == Role.Host;
-  public static bool IsP2PClientOrDedicated(CoopNet net) => IsDedicatedPlaying || (IsConnected(net) && net.Role == Role.Client);
-  public static bool CanReceiveClientModState(CoopNet net) => IsP2PClientOrDedicated(net);
-  public static bool HasRemoteModFeature(CoopNet net, ModFeatures f) => IsConnected(net) && f != ModFeatures.None && (net.HostModFeatures & f) == f;
-  public static bool HasPeerModFeature(CoopNet net, NetPeer p, ModFeatures f) => IsConnected(net) && p != null && f != ModFeatures.None && (net.FeaturesOf(p) & f) == f;
-  public static bool HasAnyModPeer(CoopNet net, ModFeatures f) => IsConnected(net) && net.ReadyClientIds(f).Length > 0;
-  public static uint SenderNetId(CoopNet net, NetPeer p) => net != null ? net.PlayerNetIdForPeer(p) : 0u;
-  public static void Send(CoopNet net, object m, DeliveryMethod d) => net?.Broadcast(m, d);
-  public static void SendMod(CoopNet net, object m, ModFeatures req, DeliveryMethod d) => net?.SendMod(m, req, d);
+  public static bool IsConnected() => Current != null && Current.State == LinkState.Connected;
+  public static bool IsEconomyAuthority() => IsDedicatedPlaying ? DedicatedEconomyAuthority : CoopNet.IsP2PHost(Current);
+  public static bool IsBubbleLeader() => CoopNet.IsP2PHost(Current);
+  public static bool CanReceiveModState() => IsDedicatedPlaying || (IsConnected() && Current.Role == Role.Client);
+  public static bool HasRemoteModFeature(ModFeatures f) => IsConnected() && f != ModFeatures.None && (Current.HostModFeatures & f) == f;
+  public static bool HasPeerModFeature(ModFeatures f) => IsConnected() && f != ModFeatures.None && (Current.PeerFeatures & f) == f;
+  public static bool HasAnyModPeer(ModFeatures f) => IsConnected() && Current.ReadyClientIds(f).Length > 0;
+  public static uint SenderNetId() => Current.PlayerNetIdForPeer(null);
+  public static void Send(object m, DeliveryMethod d) => Current.Broadcast(m, d);
+  public static void SendMod(object m, ModFeatures req, DeliveryMethod d) => Current.SendMod(m, req, d);
  }
  public static class BoatLocator { public static Transform Boat; public static bool IndicesAuthoritative=true;
  public static Transform FindByIndex(ushort id,out bool unowned){unowned=Boat?.Purchase?.Save?.extraSetting==false;return Boat;} public static int SceneIndexOf(ushort id)=>id; }
@@ -316,19 +319,22 @@ public static class CompatChecks {
  }
  static void Trade(MarketSync sync,int port,float delta){sync.BeginTrade();Port.ports[port].Market.currentSupply[0]+=delta;sync.EndTrade();}
  public static void Run(){
- var officeHostNet=new CoopNet{Role=Role.Host,State=LinkState.Connected};
- var offices=new OfficeStateSync(officeHostNet);
+ SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=true;
+ var officeHostNet=new CoopNet{Role=Role.Client,State=LinkState.Connected};
+ var offices=new OfficeStateSync();
  Time.unscaledTime=0;EconomyOverhaulCompat.Office=new byte[]{1,2};offices.Tick();
  EconomyOverhaulCompat.Office=null;Time.unscaledTime=2;offices.Tick();
  Check(officeHostNet.Sent.Count==1,"temporary office read failure preserves the last snapshot");
  EconomyOverhaulCompat.Office=new byte[0];Time.unscaledTime=4;offices.Tick();
  Time.unscaledTime=6;offices.Tick();
  Check(officeHostNet.Sent.Count==2 && ((OfficeStateMsg)officeHostNet.Sent[1]).Data.Length==0,"clearing offices sends one empty snapshot");
- var officeJoiner=new NetPeer();offices.SendBaseline(officeJoiner);
- Check(officeJoiner.Sent.Count==1 && ((OfficeStateMsg)officeJoiner.Sent[0]).Data.Length==0,"late join receives the cleared office baseline");
- var officeGuest=new OfficeStateSync(new CoopNet{Role=Role.Client});
- EconomyOverhaulCompat.Office=new byte[]{1,2};officeGuest.Receive((OfficeStateMsg)officeJoiner.Sent[0]);
+ var officeGuest=new OfficeStateSync();
+ EconomyOverhaulCompat.Office=new byte[]{1,2};officeGuest.Receive((OfficeStateMsg)officeHostNet.Sent[1]);
+ Check(EconomyOverhaulCompat.Office.Length==2,"current office authority ignores a reflected baseline");
+ SessionGateway.DedicatedEconomyAuthority=false;
+ officeGuest.Receive((OfficeStateMsg)officeHostNet.Sent[1]);
  Check(EconomyOverhaulCompat.Office.Length==0,"guest applies the empty office snapshot");
+ SessionGateway.IsDedicatedPlaying=false;
  CoopNet net;var sync=Client(out net);
  Trade(sync,0,-1);sync.OnEconomyState(new EconomyStateMsg{AckSeq=1});
  Check(Port.ports[0].Market.currentSupply[0]==10,"ack-only stock restores host base after compensating trades");
@@ -351,6 +357,7 @@ public static class CompatChecks {
  sync=Client(out net);Trade(sync,0,-1);
  var hostNet=new CoopNet{Role=Role.Host};var host=new MarketSync(hostNet);Port.ports[0].Market.currentSupply[0]=10;host.Tick();hostNet.Sent.Clear();
  Port.ports[0].Market.currentSupply[0]++;host.OnEconomyDelta((EconomyDeltaMsg)net.Sent[0],new NetPeer());Time.unscaledTime=1;host.Tick();
+ SessionGateway.Current=net;
  var reply=(EconomyStateMsg)hostNet.Sent[0];sync.OnEconomyState(reply);
  Check(reply.AckSeq==1 && reply.Ports.Length==0 && Port.ports[0].Market.currentSupply[0]==10,"actual host ack-only reply reconciles on actual client");
  Check(!ItemSync.CanDispatchCargoTrade(3,false,true) && ItemSync.CanDispatchCargoTrade(-1,false,true) &&
@@ -411,6 +418,7 @@ public static class CompatChecks {
  Check(EconomyOverhaulCompat.ClassicStockStep(true,0,false)==-1 && EconomyOverhaulCompat.ClassicStockStep(true,3,false)==-.5f &&
        EconomyOverhaulCompat.ClassicStockStep(true,3,true)==0 && EconomyOverhaulCompat.ClassicStockStep(false,3,false)==1,
        "Classic office purchases draw half supply or use daily allowance while sales replenish one unit");
+ SessionGateway.Current=hostNet;
  host.OnEconomyDelta((EconomyDeltaMsg)net.Sent[0],new NetPeer());host.Tick();
  Check(Port.ports[0].Market.currentSupply[0]==10 && ((EconomyStateMsg)hostNet.Sent.Last()).AckSeq==1,"duplicate Classic market delta re-acks without changing supply");
  net=new CoopNet{Role=Role.Client};var finance=new FinancedCargoSync(net);var item=new ShipItem{Save=new SaveablePrefab{instanceId=7}};
@@ -452,12 +460,17 @@ public static class CompatChecks {
  ItemPatches.Forward(crate,EconomyOverhaulCompat.Unseal(crate));Check(ItemSync.Instance.Forwarded==1,"ordinary repaid crate still relays once");
  net.HostModFeatures=ModFeatures.None;Check(!finance.Blocks(item),"host without EO leaves ordinary cargo usable");
  EconomyOverhaulCompat.TestCargo[99].loan=true;
- EconomyOverhaulCompat.OnGuestWorldLoaded(net);
+ EconomyOverhaulCompat.OnGuestWorldLoaded();
+ Check(EconomyOverhaulCompat.TestCargo[99].loan && EconomyOverhaulCompat.MissionClears==0,
+       "an unconfirmed session cannot clear local loan or mission metadata");
+ SessionGateway.IsDedicatedPlaying=true;
+ EconomyOverhaulCompat.OnGuestWorldLoaded();
  Check(!EconomyOverhaulCompat.TestCargo[99].loan && EconomyOverhaulCompat.MissionClears==1 && net.Sent.Count==0,
        "mixed guest load clears stale loan and mission metadata without a packet");
  net.HostModFeatures=ModFeatures.EconomyOverhaul;
  EconomyOverhaulCompat.TestCargo[99].loan=true;
- EconomyOverhaulCompat.OnGuestWorldLoaded(net);
+ EconomyOverhaulCompat.OnGuestWorldLoaded();
+ SessionGateway.IsDedicatedPlaying=false;
  Check(EconomyOverhaulCompat.TestCargo[99].loan && EconomyOverhaulCompat.MissionClears==1,
        "EO host leaves cleanup to the authoritative baseline");
  finance.Receive(new FinancedCargoMsg{Enabled=true,InstanceIds=new[]{99}});net.State=LinkState.Disconnected;
@@ -490,10 +503,12 @@ public static class CompatChecks {
  var vHostNet=new CoopNet{Role=Role.Host,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
  var vClientNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
  var vHost=new MarketSync(vHostNet); var vClient=new MarketSync(vClientNet);
+ SessionGateway.Current=vHostNet;
  Time.unscaledTime+=2; vHost.Tick();
  var vSeed=(EconomyStateMsg)vHostNet.Sent.Single();
  Check(vSeed.VanillaStock && vSeed.Ports.Single().Supply[0]==20f && vSeed.HasFx && vSeed.Rates[0]==1.0,
        "vanilla P2P host publishes live port stock and currency rates without any mods");
+ SessionGateway.Current=vClientNet;
  vClient.OnEconomyState(vSeed);
  Check(vClient.Mirrors && vClient.MirrorsVanilla && Port.ports[0].Market.PriceUpdates==1 && EconomyUI.instance.Refreshes==1,
        "vanilla P2P client mirrors markets and refreshes EconomyUI on snapshot");
@@ -506,6 +521,7 @@ public static class CompatChecks {
        "vanilla client sends stock and currency trade deltas");
  Port.ports[0].Market.currentSupply[0]=20f; CurrencyMarket.instance.currentPrices[0]=1f;
  vHostNet.Sent.Clear();
+ SessionGateway.Current=vHostNet;
  vHost.OnEconomyDelta(vDelta,new NetPeer());
  Check(Port.ports[0].Market.currentSupply[0]==18f && Math.Abs(CurrencyMarket.instance.currentPrices[0]-1.1f)<0.001f,
        "vanilla P2P host applies client stock and currency deltas immediately");
@@ -785,7 +801,9 @@ public static class CompatChecks {
  SessionGateway.IsDedicatedPlaying=false;
  var shopHostNet=new CoopNet{Role=Role.Host,State=LinkState.Connected};
  var shopHost=new ShopSync(shopHostNet);
- var shopClient=new ShopSync(new CoopNet{Role=Role.Client,State=LinkState.Connected});
+ var shopClientNet=new CoopNet{Role=Role.Client,State=LinkState.Connected};
+ var shopClient=new ShopSync(shopClientNet);
+ SessionGateway.Current=shopHostNet;
  var shopPeer=new NetPeer();
  var spawner=new ShopItemSpawner{itemPrefab=new ShipItem{Save=new SaveablePrefab{prefabIndex=3}}};
  spawner.transform.position=shelfPos;
@@ -801,6 +819,7 @@ public static class CompatChecks {
  Check(saleAt90.RemainingMs==30000 && ((ShopTakenMsg)shopHostNet.Sent.Single()).RemainingMs==120000,
     "Classic join after 90 scaled seconds across midnight has 30 seconds left without changing the sale");
  Time.time=2; CoordSpace.Ready=false;
+ SessionGateway.Current=shopClientNet;
  shopClient.OnShopTaken(saleAt90,shopPeer);
  Time.time=12; CoordSpace.Ready=true;
  var displayed=new ShipItem{Save=spawner.itemPrefab.Save}; var shopArea=new ShopArea();
@@ -819,6 +838,7 @@ public static class CompatChecks {
  anotherShelf.transform.position=shelfPos;
  Check(shopClient.BeforeShelfUpdate(anotherShelf) && shopClient.BeforeShelfUpdate(spawner) && spawner.Timer==0,
     "a dormant Classic spawner will not restart the timer after another shelf prunes the expired replay");
+ SessionGateway.Current=shopHostNet;
  Time.time=180; shopPeer.Sent.Clear(); shopHost.SendBaseline(shopPeer);
  Check(shopPeer.Sent.Count==0 && shopHost.BeforeShelfUpdate(spawner),"Classic join at 130 seconds cannot replay an expired sale");
  shopHost.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=1},shopPeer);
@@ -871,6 +891,7 @@ public static class CompatChecks {
  EconomyOverhaulCompat.Present=false;
  tradeSync.IsClientSession=false;
  SessionGateway.IsDedicatedPlaying=true;
+ SessionGateway.Current=shopClientNet;
  shopClient.Clear();
  spawner.itemPrefab.Save.prefabIndex=3;
  Time.realtimeSinceStartup=100;

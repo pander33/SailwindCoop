@@ -131,7 +131,7 @@ namespace SailwindCoop.Sync
             // In Dedicated mode, drop packets not coming from server/host or targeting actors outside
             // the current bubble so late Unreliable poses after bubble splits never leave frozen zombies.
             if (SessionGateway.IsDedicatedPlaying &&
-                (!SessionGateway.IsFromServerOrHost(_net, fromPeer) ||
+                (!SessionGateway.IsFromServer(fromPeer) ||
                  CoopBehaviour.Instance?.Dedicated?.Bubbles?.HasMember(msg.NetId) != true))
                 return;
             // A pose relayed just before the player left may arrive after the roster that dropped them.
@@ -150,7 +150,7 @@ namespace SailwindCoop.Sync
                 if (sample.Tick < a.LastPoseTick) InsertReorderedPose(a, in sample);
                 return;
             }
-            if (SessionGateway.IsBubbleLeader(_net))
+            if (SessionGateway.IsBubbleLeader())
                 BoatAuthority.Instance?.Record(msg, fromPeer);
             if (_net.Role == Role.Host)
                 _net.SetMemberBoat(msg.NetId, msg.Frame == CoordFrame.Boat ? msg.BoatIndex : BoatLocator.NoBoat);

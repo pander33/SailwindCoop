@@ -176,7 +176,7 @@ namespace SailwindCoop.Sync
             var hook = (ShipItemLampHook)_byInstanceId[(int)row.Hook].Item;
             if (change.Action == NativeLampSocketAction.DetachToHand) return HasVerifiedNativeLampHook(lamp.Item, hook);
             return !HooksHangMoreCompat.IsAttached(lamp.Item) && !lamp.Item.nailed &&
-                (lamp.HolderNetId == actor || actor == SessionGateway.LocalNetId(_net) && HeldItem() == lamp.Item) &&
+                (lamp.HolderNetId == actor || actor == SessionGateway.LocalNetId() && HeldItem() == lamp.Item) &&
                 ReadVanillaLampSocketClaim(lamp.Item) == null &&
                 hook.GetItemRigidbody()?.GetComponent<ConfigurableJoint>() == null &&
                 !ItemComponents.Read<bool>(hook, "occupied");
@@ -202,10 +202,10 @@ namespace SailwindCoop.Sync
         private void PresentNativeFittingHand(ItemEntry entry, uint holder)
         {
             var item = entry.Item;
-            if (holder == SessionGateway.LocalNetId(_net))
+            if (holder == SessionGateway.LocalNetId())
             {
                 RestoreHiddenVisualsOnly(item);
-                if (SessionGateway.IsBubbleMember(_net))
+                if (SessionGateway.IsBubbleMember())
                 {
                     _localHeld[item] = holder;
                     SetPuppet(item, true);
@@ -258,7 +258,7 @@ namespace SailwindCoop.Sync
                     }
                     else
                     {
-                        bool ownHand = row.Holder == SessionGateway.LocalNetId(_net);
+                        bool ownHand = row.Holder == SessionGateway.LocalNetId();
                         if (!ownHand)
                         {
                             if (HeldItem() == item || item.held != null) return ItemApplyStatus.Fault;

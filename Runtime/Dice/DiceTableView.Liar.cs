@@ -95,7 +95,7 @@ namespace SailwindCoop.Runtime
 			float shakeEnv = shaking ? (1f - shakeProgress) * (1f - shakeProgress) : 0f;
 
 			CoopBehaviour coop = CoopBehaviour.Instance;
-			uint me = SessionGateway.LocalNetId(coop != null ? coop.Net : null);
+			uint me = SessionGateway.LocalNetId();
 			int local = Array.FindIndex(state.Players, p => p.NetId == me);
 			bool peek = ShowLiarHand && state.Phase == (byte) DicePhase.LiarBidding;
 			float liftAlpha = dt > 0f ? 1f - Mathf.Exp(-LiarLiftSpeed * dt) : 0f;

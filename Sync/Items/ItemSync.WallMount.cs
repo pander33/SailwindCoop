@@ -43,7 +43,7 @@ namespace SailwindCoop.Sync
             // change can leave one of them at the previous boat's support.
             Transform walk = item.currentWalkCol;
             if (item.currentActualBoat != boat || walk == null || !proxy.transform.IsChildOf(walk) ||
-                !SessionGateway.IsDedicatedBubbleBoat(_net, BoatLocator.IndexOf(boat)))
+                !SessionGateway.IsDedicatedBubbleBoat(BoatLocator.IndexOf(boat)))
                 return false;
             ComputeProxyPoseForItem(item, out var point, out var rotation);
             if (!DedicatedItemPolicy.WallProxyAligned((point - proxy.transform.position).sqrMagnitude,

@@ -63,7 +63,7 @@ namespace SailwindCoop.Sync
         }
 
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(EconomicEventsCompat), name);
-        private static bool IsFollower => SessionGateway.IsP2PClientOrDedicated(Net) && !SessionGateway.IsEconomyAuthority(Net);
+        private static bool IsFollower => SessionGateway.IsDedicatedPlaying && !SessionGateway.IsEconomyAuthority();
         private static bool BeforeUpdate() => !Ready || !IsFollower || _appliedRevision == 0;
         private static bool BeforeSave() => !Ready || !IsFollower || _appliedRevision == 0;
         private static void BeforeLoad()
@@ -76,10 +76,10 @@ namespace SailwindCoop.Sync
 
         internal static void Tick()
         {
-            if (!Ready || !SessionGateway.IsConnected(Net) || !GameState.playing || GameState.currentlyLoading) return;
+            if (!Ready || !SessionGateway.IsConnected() || !GameState.playing || GameState.currentlyLoading) return;
             PatchGuard.Run(() =>
             {
-                if (SessionGateway.IsEconomyAuthority(Net))
+                if (SessionGateway.IsEconomyAuthority())
                 {
                     if (_appliedRevision != _receivedRevision)
                     {
@@ -88,7 +88,7 @@ namespace SailwindCoop.Sync
                     }
                     if (_dirty) CaptureAndSend();
                 }
-                else if (SessionGateway.IsP2PClientOrDedicated(Net) && _appliedRevision != _receivedRevision)
+                else if (SessionGateway.IsDedicatedPlaying && _appliedRevision != _receivedRevision)
                 {
                     ApplyReceived();
                 }
@@ -128,7 +128,7 @@ namespace SailwindCoop.Sync
             if (_hostRevision != 0 && changed.Count == 0) return;
             uint previousRevision = _hostRevision++;
             _host = current;
-            SessionGateway.SendMod(Net, new EconomicEventsStateMsg
+            SessionGateway.SendMod(new EconomicEventsStateMsg
             {
                 Revision = _hostRevision, BaseRevision = previousRevision, Full = previousRevision == 0,
                 Entries = changed.OrderBy(entry => entry.Port).ToArray(),
@@ -137,7 +137,7 @@ namespace SailwindCoop.Sync
 
         internal static void ResyncTo(NetPeer peer)
         {
-            if (!Ready || !SessionGateway.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.EconomicEvents)) return;
+            if (!Ready || !CoopNet.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(ModFeatures.EconomicEvents)) return;
             PatchGuard.Run(() =>
             {
                 if (_dirty) CaptureAndSend();
@@ -169,9 +169,9 @@ namespace SailwindCoop.Sync
 
         internal static void OnRemote(EconomicEventsStateMsg message, NetPeer peer)
         {
-            if (!Ready || (!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority(Net)) ||
-                !SessionGateway.CanReceiveClientModState(Net) || !SessionGateway.IsFromServerOrHost(Net, peer) ||
-                message.Revision < _receivedRevision || !SessionGateway.HasRemoteModFeature(Net, ModFeatures.EconomicEvents)) return;
+            if (!Ready || (!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority()) ||
+                !SessionGateway.CanReceiveModState() || !SessionGateway.IsFromServer(peer) ||
+                message.Revision < _receivedRevision || !SessionGateway.HasRemoteModFeature(ModFeatures.EconomicEvents)) return;
             if (message.Full)
             {
                 Received.Clear();
@@ -185,7 +185,7 @@ namespace SailwindCoop.Sync
                 if (!_requested)
                 {
                     _requested = true;
-                    SessionGateway.Send(Net, new ResyncRequestMsg { Domain = ResyncDomain.World }, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(new ResyncRequestMsg { Domain = ResyncDomain.World }, DeliveryMethod.ReliableOrdered);
                 }
                 return;
             }

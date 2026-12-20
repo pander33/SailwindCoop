@@ -36,7 +36,7 @@ namespace SailwindCoop.Sync
         private static bool _replaying;
         private static CoopLog.Repeat _faults;
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Guest => SessionGateway.IsBubbleMember(Net);
+        private static bool Guest => SessionGateway.IsBubbleMember();
         internal static bool Ready { get; private set; }
 
         internal static void Install(Harmony harmony)
@@ -439,7 +439,7 @@ namespace SailwindCoop.Sync
                     return false;
                 }
                 items.PrepareHostItemAction(target, ingredient);
-                SessionGateway.SendMod(Net, new VittlesActionMsg
+                SessionGateway.SendMod(new VittlesActionMsg
                 {
                     Action = action, Request = ++_nextRequest, Target = Id(target),
                     Ingredient = Id(ingredient), Mill = mill,
@@ -451,9 +451,9 @@ namespace SailwindCoop.Sync
 
         internal static void OnAction(VittlesActionMsg msg, NetPeer peer)
         {
-            if (!Ready || !SessionGateway.IsHostOrBubbleLeader(Net) || CoopBehaviour.Instance?.PlayingCoop != true ||
-                !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.VittlesSoup)) return;
-            uint actor = SessionGateway.SenderNetId(Net, peer);
+            if (!Ready || !SessionGateway.IsHostOrBubbleLeader() || CoopBehaviour.Instance?.PlayingCoop != true ||
+                !SessionGateway.HasPeerModFeature(ModFeatures.VittlesSoup)) return;
+            uint actor = SessionGateway.SenderNetId();
             if (actor == 0 || Requests.TryGet(actor, msg.Request, out _)) return;
             ulong key = ((ulong)actor << 32) | msg.Request;
             if (_waiting.TryGetValue(key, out var queued)) msg = queued.Message;
@@ -478,7 +478,7 @@ namespace SailwindCoop.Sync
 
         internal static void Tick(float dt)
         {
-            if (!Ready || !SessionGateway.IsHostOrBubbleLeader(Net) || CoopBehaviour.Instance?.PlayingCoop != true || _waiting.Count == 0)
+            if (!Ready || !SessionGateway.IsHostOrBubbleLeader() || CoopBehaviour.Instance?.PlayingCoop != true || _waiting.Count == 0)
                 return;
             bool unpaused = Time.timeScale > 0f && !GameState.currentlyLoading;
             if (unpaused && dt > 0f)
@@ -526,7 +526,7 @@ namespace SailwindCoop.Sync
             ItemSync.Instance?.BroadcastCurrentState(msg.Target);
             if (msg.Ingredient != 0) ItemSync.Instance?.BroadcastCurrentState(msg.Ingredient);
             if (!string.IsNullOrEmpty(reason))
-                SessionGateway.NotifyActor(Net, actor, new GameplayNoticeMsg
+                SessionGateway.Send(new GameplayNoticeMsg
                 {
                     Kind = GameplayNoticeKind.ActionUnavailable,
                     ActorNetId = actor,

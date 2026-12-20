@@ -114,7 +114,9 @@ internal static partial class Program
                 Assert(session.Fields.All(f => f.FieldType.Name != "DatagramTunnel") &&
                        session.Methods.SelectMany(m => m.Parameters).All(p => p.ParameterType.Name != "DatagramTunnel") &&
                        !Calls(Find("DedicatedClientSession", "ConnectSteam"), "DedicatedClientSession", "ConnectCore") &&
-                       Calls(Find("CoopNet", "PollEvents"), "SteamLink", "Tick"),
+                       Calls(Find("CoopBehaviour", "Update"), "SteamLink", "Tick") &&
+                       !Calls(Find("CoopBehaviour", "Update"), "CoopNet", "PollEvents") &&
+                       Calls(Find("CoopBehaviour", "Update"), "DedicatedClientSession", "PollAndTick"),
                     "client game traffic has no Steam relay; the regular runtime still pumps Steam invitations");
             }
         });

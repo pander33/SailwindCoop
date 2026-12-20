@@ -79,7 +79,7 @@ namespace SailwindCoop.Runtime
 
 		private DiceTable MyTable()
 		{
-			uint me = SessionGateway.LocalNetId(CoopBehaviour.Instance?.Net);
+			uint me = SessionGateway.LocalNetId();
 			return sync.Tables.FirstOrDefault(t => t.State.OwnerNetId == me);
 		}
 
@@ -103,7 +103,7 @@ namespace SailwindCoop.Runtime
 			if (!closeUp.Active) buttonPeek = false;
 			if (sync.TableCount == 0) return;
 			var coop = CoopBehaviour.Instance;
-			uint myNetId = SessionGateway.LocalNetId(coop.Net);
+			uint myNetId = SessionGateway.LocalNetId();
 			bool available = !GameState.inBed && !GameState.sleeping;
 			foreach (var table in sync.Tables)
 			{
@@ -173,7 +173,7 @@ namespace SailwindCoop.Runtime
 			KeyCode viewKey = Plugin.Cfg.DiceViewKey.Value;
 			if (viewKey != KeyCode.None && !CoopKeybinds.SuppressGameplayInput && !coop.MenuTypingText && Input.GetKeyDown(viewKey)) { closeUp.Enter(nearest); return true; }
 			// A seated player who stepped back from the table comes close again at the cup, before anything else.
-			uint localNetId = SessionGateway.LocalNetId(coop.Net);
+			uint localNetId = SessionGateway.LocalNetId();
 			bool closer = Plugin.Cfg.DiceCloseUp.Value && target == CupTarget && nearest.State.Players.Any(p => p.NetId == localNetId);
 			bool acted = Offer(nearest, target, "Pick up", "Use", pointer.MainButtonDown(), pointer.AltButtonDown(), closer);
 			if (viewKey != KeyCode.None) Hint += "\n" + CoopKeybinds.FormatKey(viewKey) + ": close view";
@@ -187,7 +187,7 @@ namespace SailwindCoop.Runtime
 			if (table?.View == null || Time.timeScale <= 0) return true;
 			if (CoopKeybinds.SuppressGameplayInput || coop.MenuTypingText) return true;
 
-			uint me = SessionGateway.LocalNetId(coop.Net);
+			uint me = SessionGateway.LocalNetId();
 			var state = table.State;
 			var phase = (DicePhase) state.Phase;
 			if (state.Mode == 1 && (phase == DicePhase.LiarBidding || phase == DicePhase.LiarReveal)) return HandleLiarActions(table);
@@ -309,7 +309,7 @@ namespace SailwindCoop.Runtime
 
 		private bool Offer(DiceTable nearest, int target, string mainName, string altName, bool mainDown, bool altDown, bool closer = false)
 		{
-			uint me = SessionGateway.LocalNetId(CoopBehaviour.Instance?.Net);
+			uint me = SessionGateway.LocalNetId();
 			bool main = Choose(nearest, target, false, me, out Choice primary), alt = Choose(nearest, target, true, me, out Choice secondary);
 			if (closer) { main = true; primary = new Choice { Label = "move closer to the table", Closer = true }; }
 
@@ -706,7 +706,7 @@ namespace SailwindCoop.Runtime
 
 			DrawPanel(barRect, _panelTex, _borderTex, _shadowTex);
 
-			uint me = SessionGateway.LocalNetId(CoopBehaviour.Instance?.Net);
+			uint me = SessionGateway.LocalNetId();
 			var state = table.State;
 			var phase = (DicePhase) state.Phase;
 			int seat = Array.FindIndex(state.Players, p => p.NetId == me);

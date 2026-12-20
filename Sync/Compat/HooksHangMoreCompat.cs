@@ -22,9 +22,9 @@ namespace SailwindCoop.Sync
         private const float PendingPollInterval = 0.25f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsP2PHost(Net);
-        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
-            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.HooksHangMore));
+        private static bool Host => CoopNet.IsP2PHost(Net);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
+            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.HooksHangMore));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -190,7 +190,7 @@ namespace SailwindCoop.Sync
         }
 
         private static void Send(HookAttachmentMsg packet)
-            => SessionGateway.SendMod(Net, packet, ModFeatures.HooksHangMore, DeliveryMethod.ReliableOrdered);
+            => SessionGateway.SendMod(packet, ModFeatures.HooksHangMore, DeliveryMethod.ReliableOrdered);
 
         // A pickup can happen before the local HHM dictionary is ready (no native DetachItem callback).
         internal static void OnLocalPickup(ShipItem item)
@@ -216,7 +216,7 @@ namespace SailwindCoop.Sync
         /// <summary>Include existing hook attachments when a peer joins. The world snapshot omits anchor attachments.</summary>
         public static void ResyncTo(NetPeer peer)
         {
-            if (!Active || !Host || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.HooksHangMore)) return;
+            if (!Active || !Host || !SessionGateway.HasPeerModFeature(ModFeatures.HooksHangMore)) return;
             peer.Send(new HookAttachmentMsg { Kind = HookAttachmentKind.ClearAll }, DeliveryMethod.ReliableOrdered);
             var dictionary = AttachedDictionary();
             if (dictionary == null) return;
@@ -230,7 +230,7 @@ namespace SailwindCoop.Sync
         public static void OnRemoteAttachment(HookAttachmentMsg packet, NetPeer sender)
         {
             if (!Active) return;
-            if (Host && !SessionGateway.HasPeerModFeature(Net, sender, ModFeatures.HooksHangMore)) return;
+            if (Host && !SessionGateway.HasPeerModFeature(ModFeatures.HooksHangMore)) return;
 
 
             if (packet.Kind == HookAttachmentKind.ClearAll)

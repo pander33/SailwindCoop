@@ -31,12 +31,12 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Client: the host shares its markets, so this machine's own market simulation stays off.</summary>
-        public bool Mirrors => _mirrors && SessionGateway.IsP2PClientOrDedicated(_net) && !SessionGateway.IsEconomyAuthority(_net);
+        public bool Mirrors => _mirrors && SessionGateway.IsGameplayConnected() && !SessionGateway.IsEconomyAuthority();
         internal bool PauseNativeMarketProgress => Mirrors ||
-            (_nativeContinuationPending != null && SessionGateway.IsP2PClientOrDedicated(_net)) ||
+            (_nativeContinuationPending != null && SessionGateway.IsDedicatedPlaying) ||
             ((SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
-             SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124) &&
-             (EconomyOverhaulCompat.AwaitingFleetSeed(_net) || !EconomyOverhaulCompat.BoundMarketSettingsReady || !SessionGateway.IsEconomyAuthority(_net) ||
+             SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124) &&
+             (EconomyOverhaulCompat.AwaitingFleetSeed(_net) || !EconomyOverhaulCompat.BoundMarketSettingsReady || !SessionGateway.IsEconomyAuthority() ||
               _unappliedPorts.Count != 0));
         internal bool MirrorsVanilla => Mirrors && !EconomyOverhaulCompat.MarketsOn;
         internal bool TradeInProgress => _tradeDepth != 0;
@@ -88,9 +88,9 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!SessionGateway.IsConnected(_net)) return;
+                if (!SessionGateway.IsConnected()) return;
                 ExpireStalePending(Time.unscaledTime);
-                if (SessionGateway.IsEconomyAuthority(_net))
+                if (SessionGateway.IsEconomyAuthority())
                 {
                     if (_mirrors)
                         _mirrors = false;
@@ -125,7 +125,7 @@ namespace SailwindCoop.Sync
             CollectPendingTrades();
             if (GameState.playing && !GameState.currentlyLoading)
             {
-                if (!SessionGateway.IsEconomyAuthority(_net) && PaintMarkets()) EconomyOverhaulCompat.RefreshTradeBook();
+                if (!SessionGateway.IsEconomyAuthority() && PaintMarkets()) EconomyOverhaulCompat.RefreshTradeBook();
                 if (hadRates) ApplyHostFx();
             }
         }
@@ -179,7 +179,7 @@ namespace SailwindCoop.Sync
             bool extended = SessionGateway.SupportsTradeBookQuotes;
             bool nativeEo = EconomyOverhaulCompat.MarketsOn;
             if (nativeEo && (!EconomyOverhaulCompat.NativeOrdinaryMarketQuotes || PauseNativeMarketProgress ||
-                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))) return;
+                !SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124))) return;
             // CurrencyMarket exposes EO's smoothed prices, not its raw rates.
             var acknowledgedRates = nativeEo ? _hostFx.Smooth : _hostFx.Rates;
             if (nativeEo)
@@ -219,7 +219,7 @@ namespace SailwindCoop.Sync
                                 raw => fx.GetSellPriceInCurrency((Currency)currency, raw, fee),
                                 (byte)local, market.allowCurrencyConversion, market.supplyPurchaseLimit);
                         if (quotes == null) continue;
-                        SessionGateway.Send(_net, MarketQuoteBuilder.ForServer(quotes, extended), DeliveryMethod.ReliableOrdered);
+                        SessionGateway.Send(MarketQuoteBuilder.ForServer(quotes, extended), DeliveryMethod.ReliableOrdered);
                         sent[port.Port] = quotes;
                     }
                 }
@@ -250,7 +250,7 @@ namespace SailwindCoop.Sync
                 if (PauseNativeMarketProgress)
                 {
                     if (!_marketSettingsReported && !EconomyOverhaulCompat.BoundMarketSettingsReady &&
-                        SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))
+                        SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124))
                     {
                         _marketSettingsReported = true;
                         EconomyOverhaulCompat.ReportMarketSettingsChange();
@@ -275,7 +275,7 @@ namespace SailwindCoop.Sync
                     dedEvents = EconomyOverhaulCompat.ReadDemand(out dedDemandView);
                 }
                 var dedMarkets = Markets();
-                if (!vanilla && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))
+                if (!vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124))
                 {
                     foreach (var known in _hostPorts.Keys)
                         if (!IsLiveStock(known, Market(dedMarkets, known))) return;
@@ -322,7 +322,7 @@ namespace SailwindCoop.Sync
                     // The initial vanilla seed cannot depend on a trade. A sent
                     // offer is not an ACK: retry missing ports on each scan.
                     if ((retryVanillaSeed && !_hostPorts.ContainsKey(port.Port)) ||
-                        (!vanilla && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124)
+                        (!vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124)
                             ? !MatchesAcknowledgedPort(port)
                             : Changed(_dedicatedView, port.Port, port.Supply, port.Bonus)))
                         _portBuffer.Add(port);
@@ -333,7 +333,7 @@ namespace SailwindCoop.Sync
                     !Same(_dedicatedView.Fx, dedFx);
                 bool dedDemandChanged = !vanilla && dedDemandView != null && !Same(_dedicatedView.Demand, dedDemandView);
                 if (!dedFxChanged) PublishQuotes(dedMarkets, now);
-                bool native = !vanilla && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124);
+                bool native = !vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124);
                 // Native clock ticks alone do not justify invalidating all live quote revisions every frame.
                 bool continuationDue = native && (now >= _nativeContinuationAt || _hostFx == null || dedFxDay > _hostFx.FxDay);
                 if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged && !continuationDue) return;
@@ -376,9 +376,9 @@ namespace SailwindCoop.Sync
                 if (dedMsg.HasFx) _dedicatedView.Fx = dedFx;
                 if (dedMsg.HasDemand) _dedicatedView.Demand = dedDemandView;
                 if (vanilla)
-                    SessionGateway.Send(_net, dedMsg, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(dedMsg, DeliveryMethod.ReliableOrdered);
                 else
-                    SessionGateway.SendMod(_net, dedMsg, ModFeatures.SharedMarkets, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.SendMod(dedMsg, ModFeatures.SharedMarkets, DeliveryMethod.ReliableOrdered);
                 return;
             }
 
@@ -480,9 +480,9 @@ namespace SailwindCoop.Sync
             try
             {
                 bool vanilla = !EconomyOverhaulCompat.MarketsOn;
-                if (!SessionGateway.IsEconomyAuthority(_net) || msg == null ||
-                    (!vanilla && !SessionGateway.HasPeerModFeature(_net, fromPeer, ModFeatures.SharedMarkets))) return;
-                uint from = SessionGateway.SenderNetId(_net, fromPeer);
+                if (!SessionGateway.IsEconomyAuthority() || msg == null ||
+                    (!vanilla && !SessionGateway.HasPeerModFeature(ModFeatures.SharedMarkets))) return;
+                uint from = SessionGateway.SenderNetId();
                 if (from == 0) return;
                 bool dedicatedFwd = SessionGateway.IsDedicatedPlaying;
                 if (!dedicatedFwd)
@@ -560,7 +560,7 @@ namespace SailwindCoop.Sync
         internal bool CanAdvanceLiveMarket(IslandMarket market)
         {
             if (!SessionGateway.IsDedicatedPlaying ||
-                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124)) return true;
+                !SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124)) return true;
             if (market == null || market.currentSupply == null) return false;
             return IsLiveStock(market.GetPortIndex(), market);
         }
@@ -708,9 +708,9 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!SessionGateway.CanReceiveClientModState(_net) || msg == null || (msg.VanillaStock
+                if (!SessionGateway.CanReceiveModState() || msg == null || (msg.VanillaStock
                     ? EconomyOverhaulCompat.MarketsOn
-                    : !EconomyOverhaulCompat.MarketsOn || !SessionGateway.HasRemoteModFeature(_net, ModFeatures.SharedMarkets))) return;
+                    : !EconomyOverhaulCompat.MarketsOn || !SessionGateway.HasRemoteModFeature(ModFeatures.SharedMarkets))) return;
                 bool handled = false;
                 ReceiveClassicCargo(msg, ref handled);
                 if (handled) return;
@@ -724,12 +724,12 @@ namespace SailwindCoop.Sync
                 // The native writer can be several frames ahead by the time its own
                 // accepted observation comes back. Record canonical stock but do not
                 // repaint it over newer local arrivals. A CAS rebase revokes us first.
-                bool writer = SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority(_net) &&
+                bool writer = SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority() &&
                     EconomyOverhaulCompat.HasFleetWriter(_net);
                 bool pairedAck = writer && msg.NativeContinuation != null;
                 var arrivals = writer && !pairedAck && !PauseNativeMarketProgress && msg.Ports.Length != 0
                     ? CaptureUnpublishedStock(msg.Ports) : null;
-                if (!_mirrors && !SessionGateway.IsEconomyAuthority(_net))
+                if (!_mirrors && !SessionGateway.IsEconomyAuthority())
                 {
                     _mirrors = true;
                     Plugin.Logger.LogInfo(msg.VanillaStock
@@ -772,9 +772,9 @@ namespace SailwindCoop.Sync
                 bool pricesChanged = PaintMarkets(arrivals);
                 if (!pairedAck && (msg.HasFx || ratesAcknowledged)) ApplyHostFx();
                 if (!pairedAck && msg.HasDemand && EconomyOverhaulCompat.MarketsOn) EconomyOverhaulCompat.WriteDemand(msg.Events);
-                if (msg.NativeContinuation != null && !SessionGateway.IsEconomyAuthority(_net) &&
+                if (msg.NativeContinuation != null && !SessionGateway.IsEconomyAuthority() &&
                     (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
-                    SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))
+                    SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124))
                 {
                     _nativeContinuationWorld = null;
                     _nativeContinuationPending = msg;
@@ -782,7 +782,7 @@ namespace SailwindCoop.Sync
                 }
                 if (pricesChanged || msg.HasFx || msg.HasDemand || ratesAcknowledged) EconomyOverhaulCompat.RefreshTradeBook();
                 // Capture before the next simulation tick can move stock away from this acknowledgement.
-                if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority(_net) &&
+                if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority() &&
                     GameState.playing && !GameState.currentlyLoading)
                     PublishQuotes(Markets(), Time.unscaledTime);
             }
@@ -796,7 +796,7 @@ namespace SailwindCoop.Sync
             if (_hostFx.Rates == null || _hostFx.Rates.Length == 0) return;
             var rates = (double[])_hostFx.Rates.Clone();
             for (int i = 0; i < rates.Length && i < _pendingRates.Length; i++) rates[i] += _pendingRates[i];
-            bool authority = SessionGateway.IsEconomyAuthority(_net);
+            bool authority = SessionGateway.IsEconomyAuthority();
             if (EconomyOverhaulCompat.MarketsOn)
             {
                 if (!EconomyOverhaulCompat.WriteFx(_hostFx.FxDay, rates, (double[])_hostFx.Basis.Clone(),
@@ -880,7 +880,7 @@ namespace SailwindCoop.Sync
                 var m = Market(markets, port);
                 if (m == null || (m.currentSupply.Length != p.Supply.Length &&
                     (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
-                    SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124)))
+                    SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124)))
                 { _unappliedPorts.Add(port); continue; }
                 _paintedStock[port] = m.currentSupply;
                 _unappliedPorts.Remove(port);
@@ -897,7 +897,7 @@ namespace SailwindCoop.Sync
                     stockChanged = true;
                 }
                 bool bonusChanged = !float.IsNaN(p.Bonus) && EconomyOverhaulCompat.SetMarketBonus(port, p.Bonus);
-                if (SessionGateway.IsEconomyAuthority(_net) && SessionGateway.IsDedicatedPlaying)
+                if (SessionGateway.IsEconomyAuthority() && SessionGateway.IsDedicatedPlaying)
                     Changed(_dedicatedView, port, m.currentSupply, EconomyOverhaulCompat.MarketsOn ? EconomyOverhaulCompat.MarketBonus(port) : float.NaN);
                 var inputs = MarketPrices.Capture(m, port);
                 _prices.TryGetValue(port, out var seen);
@@ -952,7 +952,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             bool dedicatedVanilla = !EconomyOverhaulCompat.MarketsOn && SessionGateway.IsDedicatedPlaying;
-            if (dedicatedVanilla && SessionGateway.IsEconomyAuthority(_net) &&
+            if (dedicatedVanilla && SessionGateway.IsEconomyAuthority() &&
                 _dedicatedView.Ports.Count == 0 && _pending.Count == 0)
             {
                 _scanAt = 0f;
@@ -986,7 +986,7 @@ namespace SailwindCoop.Sync
                 {
                     var deltaMsg = new EconomyDeltaMsg { Seq = ++_seq, Changes = vanillaChanges.ToArray() };
                     EnqueuePendingDelta(deltaMsg);
-                    SessionGateway.Send(_net, deltaMsg, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(deltaMsg, DeliveryMethod.ReliableOrdered);
                 }
                 return;
             }
@@ -1003,7 +1003,7 @@ namespace SailwindCoop.Sync
 
         internal void ResendClassicSnapshot(uint id)
         {
-            if (!SessionGateway.IsP2PHost(_net) || id == 0) return;
+            if (!CoopNet.IsP2PHost(_net) || id == 0) return;
             if (_peers.TryGetValue(id, out var view)) view.FullAt = 0f;
             _scanAt = 0f;
         }
@@ -1024,7 +1024,7 @@ namespace SailwindCoop.Sync
             if (EconomyOverhaulCompat.MarketsOn) return;
             if (SessionGateway.IsDedicatedPlaying)
             {
-                if (SessionGateway.IsEconomyAuthority(_net) && _dedicatedView.Ports.Count == 0 && _pending.Count == 0)
+                if (SessionGateway.IsEconomyAuthority() && _dedicatedView.Ports.Count == 0 && _pending.Count == 0)
                 {
                     // Server has not been seeded yet: publish the post-trade stock once via TickHost (no duplicate delta).
                     _scanAt = 0f;
@@ -1038,10 +1038,10 @@ namespace SailwindCoop.Sync
                 if (changes.Count == 0) return;
                 var deltaMsg = new EconomyDeltaMsg { Seq = ++_seq, Changes = changes.ToArray() };
                 EnqueuePendingDelta(deltaMsg);
-                SessionGateway.Send(_net, deltaMsg, DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(deltaMsg, DeliveryMethod.ReliableOrdered);
                 return;
             }
-            if (SessionGateway.IsP2PHost(_net))
+            if (CoopNet.IsP2PHost(_net))
                 _scanAt = 0f;
         }
 
@@ -1051,11 +1051,11 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, float[]> _before = new Dictionary<int, float[]>();
         private double[] _cargoBefore, _shopsBefore, _ratesBefore;
 
-        private bool TracksTrades => Mirrors || (SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority(_net));
+        private bool TracksTrades => Mirrors || (SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority());
 
         internal void NotifyHostTradeCompleted()
         {
-            if (SessionGateway.IsP2PHost(_net))
+            if (CoopNet.IsP2PHost(_net))
                 _scanAt = 0f;
         }
 
@@ -1063,7 +1063,7 @@ namespace SailwindCoop.Sync
         {
             if (_tradeDepth > 0) { _tradeDepth++; return; }
             if (!TracksTrades) return;
-            if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority(_net) &&
+            if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority() &&
                 _dedicatedView.Ports.Count == 0 && _pending.Count == 0)
             {
                 _scanAt = 0f;
@@ -1104,7 +1104,7 @@ namespace SailwindCoop.Sync
             if (msg == null) return;
             msg.Seq = ++_seq;
             EnqueuePendingDelta(msg);
-            SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(msg, DeliveryMethod.ReliableOrdered);
         }
 
         internal EconomyDeltaMsg FinishTrade()

@@ -207,6 +207,7 @@ namespace SailwindCoop.ModApi
             byte[] value,
             byte visibility)
         {
+            if (!ModApiRuntime.IsInSession && !ModApiRuntime.IsSoloWorld) return false;
             if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
                 return false;
 
@@ -279,14 +280,14 @@ namespace SailwindCoop.ModApi
         public static bool SimulatesBoat(string modGuid, ushort boatIndex)
         {
             if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
-                return !IsInSession();
+                return ModApiRuntime.IsSoloWorld;
             return handle.Authority.SimulatesBoat(boatIndex);
         }
 
         public static bool CanControlItem(string modGuid, uint itemId)
         {
             if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
-                return !IsInSession();
+                return ModApiRuntime.IsSoloWorld;
             return handle.Authority.CanControlItem(itemId);
         }
 
@@ -509,7 +510,7 @@ namespace SailwindCoop.ModApi
         public static bool IsWorldAuthority(string modGuid)
         {
             if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
-                return !IsInSession();
+                return ModApiRuntime.IsSoloWorld;
             return handle.Authority.IsWorldAuthority;
         }
 

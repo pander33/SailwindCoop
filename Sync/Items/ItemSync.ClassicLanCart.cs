@@ -25,7 +25,7 @@ namespace SailwindCoop.Sync
         private NetPeer _lanPendingHost;
 
         internal static bool AdvertiseLanCartRecovery(CoopNet net) =>
-            net != null && !net.OverSteam && !SessionGateway.IsDedicatedActive && SessionGateway.IsP2PHost(net) &&
+            net != null && !net.OverSteam && !SessionGateway.IsDedicatedActive && CoopNet.IsP2PHost(net) &&
             Plugin.LanCartPair != null && SavePatches.CargoSaveReady && SavePatches.StagedLoadReady;
 
         internal static bool AdvertiseLanCartCheckout(CoopNet net) => false;
@@ -74,7 +74,7 @@ namespace SailwindCoop.Sync
             try
             {
                 byte[] bytes = envelope.Payload;
-                if (SessionGateway.IsP2PHost(_net))
+                if (CoopNet.IsP2PHost(_net))
                 {
                     if (!AdvertiseLanCartRecovery(_net) || !_net.CanPeerExchangeItems(peer) ||
                         (_net.FeaturesOf(peer) & ModFeatures.ClassicLanCarrierRecovery) == 0) return;

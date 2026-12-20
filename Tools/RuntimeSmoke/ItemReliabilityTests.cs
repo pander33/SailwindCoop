@@ -473,7 +473,10 @@ internal static class ItemReliabilityTests
                 Calls(Method(items, "ApplyAcceptedItemRequest"), "TryQueue") &&
                 Calls(Method(items, "AdvanceCargoRequest"), "TryApplyCargoMembership") &&
                 Calls(Method(items, "AdvanceCargoRequest"), "PublishCargoRequest") &&
-                Calls(Method(items, "RejectCargoRequest"), "NotifyActor") &&
+                Method(items, "RejectCargoRequest").Body.Instructions.Any(i => i.Operand is FieldReference actor &&
+                    actor.DeclaringType.Name == "GameplayNoticeMsg" && actor.Name == "ActorNetId") &&
+                Method(items, "RejectCargoRequest").Body.Instructions.Any(i => i.Operand is MethodReference notice &&
+                    notice.DeclaringType.Name == "SessionGateway" && notice.Name == "Send") &&
                 Calls(Method(items, "BeginCargoRequest"), "CompetingActor") &&
                 Calls(Method(items, "TryApplyItemState"), "ReleaseRejectedCargoHand") &&
                 Calls(Method(items, "ReleaseRejectedCargoHand"), "ReleaseHeldFromPointer") &&

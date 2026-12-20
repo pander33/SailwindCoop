@@ -27,10 +27,10 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "PlayerHome";
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsP2PHost(Net);
-        private static bool ClientActive => SyncEnabled && SessionGateway.IsClientOrDedicatedActive(Net);
-        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
-            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.PlayerHome));
+        private static bool Host => CoopNet.IsP2PHost(Net);
+        private static bool ClientActive => SyncEnabled && SessionGateway.IsDedicatedActive;
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
+            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.PlayerHome));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -239,7 +239,7 @@ namespace SailwindCoop.Sync
                 if (!(bool)_fHomeOwned.GetValue(__0)) return;
                 string id = IdOf(__0);
                 if (string.IsNullOrEmpty(id)) return;
-                SessionGateway.SendMod(Net, new PlayerHomeStateMsg
+                SessionGateway.SendMod(new PlayerHomeStateMsg
                 {
                     ReplaceAll = false,
                     OwnedIds = new[] { id },
@@ -268,11 +268,11 @@ namespace SailwindCoop.Sync
                     if (applied.Count > 0)
                     {
                         SaveHostData();
-                        SessionGateway.SendMod(Net, new PlayerHomeStateMsg
+                        SessionGateway.SendMod(new PlayerHomeStateMsg
                         {
                             ReplaceAll = false,
                             OwnedIds = applied.ToArray(),
-                        }, ModFeatures.PlayerHome, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                        }, ModFeatures.PlayerHome, DeliveryMethod.ReliableOrdered);
                     }
                     return;
                 }
@@ -307,7 +307,7 @@ namespace SailwindCoop.Sync
         public static void ResyncTo(NetPeer peer)
         {
             if (!Host || !SyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.PlayerHome)) return;
+            if (!SessionGateway.HasPeerModFeature(ModFeatures.PlayerHome)) return;
             try
             {
                 var ids = ReadOwnedIds();

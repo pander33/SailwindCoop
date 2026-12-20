@@ -38,7 +38,7 @@ namespace SailwindCoop
             {
                 var coop = CoopBehaviour.Instance;
                 if (coop?.IsDedicatedPlaying == true)
-                    return SessionGateway.IsHostOrBubbleLeader(coop.Net);
+                    return SessionGateway.IsHostOrBubbleLeader();
                 var net = coop?.Net;
                 return net != null && net.Role == Role.Host && net.State == LinkState.Connected;
             }

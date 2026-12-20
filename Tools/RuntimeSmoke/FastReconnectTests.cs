@@ -292,15 +292,21 @@ internal static class FastReconnectTests
                 "HandleFastResumeBegin must invoke OnFastResumeCompleted before PrepareInPlaceRejoin and NotifyHostLoaded");
 
             var sessionGateway = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SessionGateway");
-            var sgSend3 = sessionGateway.Methods.Single(m => m.Name == "Send" && m.Parameters.Count == 3);
+            var send = Method(sessionGateway, "Send");
+            Assert(sessionGateway.Methods.All(m => m.Parameters.All(p => p.ParameterType.Name != "CoopNet") &&
+                (!m.HasBody || !m.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                    (call.DeclaringType.Name == "CoopNet" || call.DeclaringType.Name == "NetPeer" && call.Name == "Send")))),
+                "WorldServer gateway must never route through CoopNet or send directly to a peer");
             Assert(Calls(Method(sessionGateway, "IsAwaitingWorldSync"), "get_ClientAwaitingWorldSync") &&
                 Calls(Method(sessionGateway, "IsGameplayConnected"), "IsAwaitingWorldSync") &&
-                Calls(Method(sessionGateway, "IsP2PClientOrDedicated"), "IsAwaitingWorldSync") &&
-                Calls(Method(sessionGateway, "IsBubbleMember"), "IsAwaitingWorldSync") &&
-                Calls(Method(sessionGateway, "DrivesRemoteBoat"), "IsAwaitingWorldSync") &&
-                Calls(Method(sessionGateway, "CanReceiveClientModState"), "IsP2PClientOrDedicated") &&
-                Calls(sgSend3, "Broadcast"),
-                "SessionGateway gameplay predicates must gate P2P clients on !IsAwaitingWorldSync and route Send to Broadcast");
+                Calls(Method(sessionGateway, "IsBubbleMember"), "get_HasBubbleAssignment") &&
+                Calls(Method(sessionGateway, "DrivesRemoteBoat"), "get_HasBubbleAssignment") &&
+                Calls(Method(sessionGateway, "CanReceiveModState"), "get_IsDedicatedCatchingUp") &&
+                Calls(send, "get_IsDedicatedPlaying") && send.Body.Instructions.Any(i => i.Operand is MethodReference target &&
+                    target.DeclaringType.Name == "DedicatedClientSession" && target.Name == "Send") &&
+                Calls(Method(sessionGateway, "RelayBubble"), "BlockHandoverItemMessage") &&
+                Calls(Method(sessionGateway, "RelayBubble"), "get_CurrentEnvelopeSenderNetId"),
+                "Gameplay sends need Playing, assigned authority and relay handover protection");
 
             Assert(Calls(Method(coop, "get_PlayingCoop"), "get_ClientAwaitingWorldSync") &&
                 Calls(Method(coop, "Update"), "get_ClientAwaitingWorldSync") &&
@@ -431,7 +437,7 @@ internal static class FastReconnectTests
                 Calls(detach, "RemoveJoint") &&
                 Calls(detach, "TakeOutOfCooker"),
                 "DetachFromContainersBeforeDestroy must disconnect HangableItem / ShipItemLampHook joints and StoveCookTrigger occupants");
-            Assert(GatesAwaitingWorldSync(Method(recoveryPatches, "get_InSession")) &&
+            Assert(Calls(Method(recoveryPatches, "get_Client"), "get_IsDedicatedPlaying") &&
                 GatesAwaitingWorldSync(Method(missions, "get_IsConnectedClient")) &&
                 GatesAwaitingWorldSync(Method(interactions, "ShouldBlockLocally")) &&
                 GatesAwaitingWorldSync(Method(vittles, "get_Guest")) &&
@@ -850,8 +856,8 @@ internal static class FastReconnectTests
         Calls(method, "IsAwaitingWorldSync") ||
         Calls(method, "IsGameplayConnected") ||
         Calls(method, "IsBubbleMember") ||
-        Calls(method, "IsP2PClientOrDedicated") ||
-        Calls(method, "CanReceiveClientModState");
+        Calls(method, "get_IsDedicatedPlaying") ||
+        Calls(method, "CanReceiveModState");
     private static IEnumerable<MethodDefinition> AllMethods(TypeDefinition type) =>
         type.Methods.Concat(type.NestedTypes.SelectMany(AllMethods));
     private static bool CalledBefore(MethodDefinition method, string first, string second)

@@ -206,13 +206,15 @@ internal static class ModCompatTests
                 var behaviour = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
                 var dock = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.BetterPortsDockSync");
                 assert(behaviour != null && dock != null, "missing CoopBehaviour or BetterPortsDockSync");
-                bool callsDockClear = behaviour.NestedTypes
-                    .SelectMany(nt => nt.Methods)
-                    .Concat(behaviour.Methods)
-                    .Any(m => m.HasBody && Calls(m, "ClearRemoteActor") &&
-                        m.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference r &&
-                            r.DeclaringType.FullName == "SailwindCoop.Sync.BetterPortsDockSync" && r.Name == "ClearRemoteActor"));
-                assert(callsDockClear, "CoopBehaviour does not clear BetterPorts dock state on actor disconnect");
+                var reset = dock.Methods.Single(m => m.Name == "Reset");
+                var tick = dock.Methods.Single(m => m.Name == "Tick");
+                var remote = dock.Methods.Single(m => m.Name == "OnRemote");
+                var teardown = behaviour.Methods.Single(m => m.Name == "TeardownSession");
+                assert(teardown.Body.Instructions.Any(i =>
+                        i.Operand is Mono.Cecil.MethodReference r && r.DeclaringType.FullName == dock.FullName && r.Name == reset.Name) &&
+                    Calls(tick, "get_IsDedicatedPlaying") && Calls(remote, "HasRemoteModFeature") &&
+                    !dock.Fields.Any(f => f.Name == "_remoteInDock"),
+                    "BetterPorts must reset the dock projection at teardown and leave occupancy to WorldServer");
             }
         });
 

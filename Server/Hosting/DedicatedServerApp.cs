@@ -19,64 +19,22 @@ namespace SailwindCoop.Server
         internal static ServerConfig ResolveStartupConfig(ServerCliOptions opt, out string configPath,
             out string configDir, out string worldDir, out bool createdNewConfig, out Action<string> publishStartupConfig)
         {
-            DedicatedWorldProfile.RejectRawImport(commandLinePath: opt.ImportSaveArg);
-            string explicitWorld = opt.WorldArg;
-            bool explicitConfig = !string.IsNullOrWhiteSpace(opt.ConfigArg);
-            bool worldOnly = !explicitConfig && !string.IsNullOrWhiteSpace(explicitWorld);
-            if (!string.IsNullOrWhiteSpace(explicitWorld))
-                CheckpointWriter.RequireNoPendingReplacement(explicitWorld);
+            var startup = PrepareStartup(opt, out configPath, out configDir);
+            worldDir = startup.WorldDirectory;
+            createdNewConfig = startup.CreatedNewConfig;
+            publishStartupConfig = startup.PublishForTest;
+            return startup.Config;
+        }
 
-            configDir = worldOnly ? explicitWorld
-                : explicitConfig ? Path.GetDirectoryName(opt.ConfigArg) : opt.BaseDir;
+        private static PlayableWorldStartup PrepareStartup(ServerCliOptions opt, out string configPath, out string configDir)
+        {
+            DedicatedWorldProfile.RejectRawImport(commandLinePath: opt.ImportSaveArg);
+            bool explicitConfig = !string.IsNullOrWhiteSpace(opt.ConfigArg);
+            bool worldOnly = !explicitConfig && !string.IsNullOrWhiteSpace(opt.WorldArg);
+            configDir = worldOnly ? opt.WorldArg : explicitConfig ? Path.GetDirectoryName(opt.ConfigArg) : opt.BaseDir;
             if (string.IsNullOrWhiteSpace(configDir)) configDir = opt.BaseDir;
             configPath = explicitConfig ? opt.ConfigArg : Path.Combine(configDir, "server.config.json");
-            CheckpointWriter.RequireNoPendingReplacement(configDir);
-
-            // Use the exact same candidate that will be loaded (including config
-            // backup recovery or new defaults) to resolve the world before writing.
-            string baseDir = configDir;
-            string resolvedWorld = explicitWorld;
-            bool unrelatedWorldOverride = false;
-            ServerConfig config = ServerConfig.PrepareLoadOrCreate(configPath, out createdNewConfig,
-                defaultWorldDirectory: worldOnly ? "." : "world",
-                beforeWrite: candidate =>
-                {
-                    candidate.SecondarySaveSearchDir = worldOnly ? "" : baseDir;
-                    if (string.IsNullOrWhiteSpace(explicitWorld))
-                        resolvedWorld = candidate.ResolveWorldDirectory(baseDir);
-                    else
-                    {
-                        // This also covers a world-local config whose default
-                        // route points somewhere other than the explicit world.
-                        try
-                        {
-                            unrelatedWorldOverride = !candidate.PointsAtWorld(candidate.ConfigFilePath, resolvedWorld);
-                        }
-                        catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
-                        {
-                            // A syntactically invalid default route cannot
-                            // stop an explicit --world or receive its UUID.
-                            unrelatedWorldOverride = true;
-                        }
-                        if (unrelatedWorldOverride) candidate.WorldId = Guid.NewGuid().ToString("N");
-                    }
-                    CheckpointWriter.RequireNoPendingReplacement(resolvedWorld);
-                    DedicatedWorldProfile.Preflight(resolvedWorld, candidate);
-                    candidate.ValidateCargoTradeModes();
-                    DedicatedGameplayPolicy.Apply(candidate);
-                    candidate.ValidateDurableCommandSource(resolvedWorld, standardStandaloneWorlds: true);
-                    WorldServerHost.RequireUnstagedRecoveryLayout(resolvedWorld, candidate);
-                }, out publishStartupConfig, canonicalDedicated: true);
-            if (unrelatedWorldOverride)
-            {
-                // --world overrides the route for this launch only. Neither
-                // the new UUID nor access changes belong in another world's config.
-                config.AccessChangesSessionOnly = true;
-                publishStartupConfig = _ => { };
-                createdNewConfig = false;
-            }
-            worldDir = resolvedWorld;
-            return config;
+            return PlayableWorldStartup.PrepareDedicated(configPath, configDir, opt.WorldArg, worldOnly);
         }
 
         public static int Run(ServerCliOptions opt, string serverModVersion)
@@ -86,11 +44,13 @@ namespace SailwindCoop.Server
             string worldDir;
             ServerConfig cfg;
             bool createdNewConfig;
-            Action<string> publishStartupConfig;
+            PlayableWorldStartup startup;
             try
             {
-                cfg = ResolveStartupConfig(opt, out configPath, out configDir, out worldDir, out createdNewConfig,
-                    out publishStartupConfig);
+                startup = PrepareStartup(opt, out configPath, out configDir);
+                cfg = startup.Config;
+                worldDir = startup.WorldDirectory;
+                createdNewConfig = startup.CreatedNewConfig;
             }
             catch (Exception ex)
             {
@@ -145,8 +105,7 @@ namespace SailwindCoop.Server
                     {
                         var serverUptime = Stopwatch.StartNew();
                         using (var pluginLoader = new ServerPluginLoader())
-                        using (var host = new WorldServerHost(worldDir, transport, cfg, prelockedCheckpoints: null,
-                            standardStandaloneWorlds: true, publishStartupConfig: publishStartupConfig))
+                        using (var host = startup.Open(transport))
                         {
                             if (createdNewConfig)
                                 logger.Info("Created default server.config.json at \"" + configPath + "\"");

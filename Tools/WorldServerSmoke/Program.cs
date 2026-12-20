@@ -42,6 +42,34 @@ internal static partial class Program
         }
     }
 
+    private static void TestBetterPortsDockDeparture()
+    {
+        var compat = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
+        var tx = new CapturingTransport();
+        ModCompatSenderContext Player(uint id) => new ModCompatSenderContext
+        {
+            NetId = id, SessionId = id, IsPlaying = true, ModFeatures = ModFeatures.BetterPorts
+        };
+        var first = Player(2);
+        var second = Player(3);
+        var observer = Player(4);
+        var peers = new[] { first, second, observer };
+        var writer = new NetDataWriter();
+        new BetterPortsDockMsg { Closed = true }.Serialize(writer);
+        foreach (var actor in new[] { first, second })
+            Assert(compat.HandleModMessage(MsgType.BetterPortsDock, writer.CopyData(), actor, tx, peers),
+                "server accepts dock presence from either participant");
+        Assert(tx.Sent.Any(p => p.SessionId == observer.SessionId && p.Msg is BetterPortsDockMsg dock && dock.Closed),
+            "observer sees occupied dock");
+        tx.Sent.Clear();
+        compat.OnPeerDisconnected(first.NetId, tx, new[] { second, observer });
+        Assert(!tx.Sent.Any(p => p.Msg is BetterPortsDockMsg dock && !dock.Closed), "second occupant keeps dock closed");
+        compat.OnPeerDisconnected(second.NetId, tx, new[] { observer });
+        compat.OnPeerDisconnected(second.NetId, tx, new[] { observer });
+        Assert(tx.Sent.Count(p => p.SessionId == observer.SessionId && p.Msg is BetterPortsDockMsg dock && !dock.Closed) == 1,
+            "only the final departure reopens the dock, once");
+    }
+
     private static void TestTradeBookQuotes()
     {
         var compat = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
@@ -80,6 +108,8 @@ internal static partial class Program
 
     private static void RunDedicatedParityTests(string tempRoot)
     {
+        Test("BetterPorts dock reopens only on the last server departure", TestBetterPortsDockDeparture);
+        Test("Playable WST8 startup across Dedicated and embedded configurations", () => TestPlayableWorldStartup(tempRoot));
         Test("Fresh Dedicated profile admits verified native domains without a hard patch-version gate", () => TestNativeDomainAdmission(tempRoot));
         AtomicCatalogCases.Run(Test, tempRoot);
         RunAtomicCatalogClosureTests(tempRoot);
@@ -326,7 +356,8 @@ internal static partial class Program
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
-        if (!atomicIntentOnly && !atomicBoundMissionOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--crew-backup-only") &&
+        if (!atomicIntentOnly && !atomicBoundMissionOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly &&
+            !args.Contains("--playable-startup-only") && !args.Contains("--crew-backup-only") &&
             !args.Contains("--mod-bonds-only") && !args.Contains("--atomic-catalog-closure-only") && !args.Contains("--atomic-catalog-promotion-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
             !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
@@ -335,6 +366,11 @@ internal static partial class Program
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (args.Contains("--playable-startup-only"))
+            {
+                Test("Playable WST8 startup across Dedicated and embedded configurations", () => TestPlayableWorldStartup(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (atomicBoundMissionOnly)
             {
                 RunAtomicBoundMissionTests(tempRoot);

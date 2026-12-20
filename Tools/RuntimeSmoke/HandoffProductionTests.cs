@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Linq;
 using Mono.Cecil;
 using SailwindCoop.Sync;
@@ -84,7 +83,7 @@ internal static class HandoffProductionTests
                     (call.Name == "get_Enabled" || call.Name == "get_SyncEnabled")), adapter + " advertised by GUID alone");
             var remote = Find("SessionGateway", "HasRemoteModFeature");
             assert(Calls(remote, "FilterRemoteFeatures") && Calls(remote, "get_ProducerFeatures") &&
-                Calls(remote, "get_HostModFeatures") && Calls(Find("SeaLifeCompat", "get_IsGuest"), "HasRemoteModFeature") &&
+                Calls(remote, "get_EffectiveModFeatures") && Calls(Find("SeaLifeCompat", "get_IsGuest"), "HasRemoteModFeature") &&
                 Calls(Find("BetterNpcBoatsCompat", "get_ClientActive"), "HasRemoteModFeature") &&
                 Calls(Find("RandomEncountersCompat", "get_ClientActive"), "HasRemoteModFeature"),
                 "native suppression is disconnected from the host or assignment's adapter mask");
@@ -105,9 +104,7 @@ internal static class HandoffProductionTests
         });
         test("instrument handoff restores the full snapshot before discarding it and before native simulation", () =>
         {
-            string pluginPath = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_PLUGIN") ??
-                Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(gamePath))), "BepInEx", "plugins", "SailwindCoop", "SailwindCoop.dll");
-            using (var plugin = AssemblyDefinition.ReadAssembly(pluginPath))
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
             using (var game = AssemblyDefinition.ReadAssembly(gamePath))
             {
                 var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
@@ -128,10 +125,7 @@ internal static class HandoffProductionTests
         });
         test("historical held poses have separate ingress and relay without weakening action gates", () =>
         {
-            string pluginPath = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_PLUGIN");
-            if (string.IsNullOrEmpty(pluginPath)) pluginPath = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(gamePath))),
-                "BepInEx", "plugins", "SailwindCoop", "SailwindCoop.dll");
-            using (var plugin = AssemblyDefinition.ReadAssembly(pluginPath))
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
             {
                 var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
                 assert(Calls(items.Methods.Single(m => m.Name == "OnItemRequest"), "ApplyAcceptedItemRequest") &&
@@ -142,7 +136,8 @@ internal static class HandoffProductionTests
                     call.DeclaringType.Name == "SupportPoseBuffer" && call.Name == "Push");
                 assert(localInsert.Next.OpCode.Code == Mono.Cecil.Cil.Code.Pop,
                     "relay is still conditional on the host's local playback accepting the sample");
-                assert(Calls(historical, "Broadcast") && !historical.Body.Instructions.Any(i =>
+                assert(historical.Body.Instructions.Any(i => i.Operand is MethodReference send &&
+                    send.DeclaringType.Name == "SessionGateway" && send.Name == "Send") && !historical.Body.Instructions.Any(i =>
                     i.Operand is FieldReference f && f.Name == "HeldSample" && i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld), "relay replaced the newest source pose");
                 assert(Calls(items.Methods.Single(m => m.Name == "TryApplyItemState"), "SameHeldAttachment"), "client history bypasses lifecycle identity");
                 var players = plugin.MainModule.Types.Single(t => t.Name == "PlayerSync");
@@ -252,7 +247,7 @@ internal static class HandoffProductionTests
                 var ingress = items.Methods.Single(m => m.Name == "OnClassicCarrier");
                 var reply = items.Methods.Single(m => m.Name == "ReceiveClassicCarrierReply");
                 var stage = items.Methods.Single(m => m.Name == "ValidateClassicCarrierSave");
-                assert(Calls(ingress, "AuthenticatedClassicSteamId") && Calls(ingress, "IsFromServerOrHost") &&
+                assert(Calls(ingress, "AuthenticatedClassicSteamId") && Calls(ingress, "IsFromServer") &&
                     Calls(net.Methods.Single(m => m.Name == "get_AuthenticatedClassicSteamHost"), "get_ClientHostAccount") &&
                     tunnel.Methods.Single(m => m.Name == "get_ClientHostAccount").Body.Instructions.Any(i =>
                         i.Operand is FieldReference f && f.Name == "_hostPeer") &&

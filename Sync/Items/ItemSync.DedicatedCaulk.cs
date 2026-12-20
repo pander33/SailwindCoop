@@ -23,7 +23,7 @@ namespace SailwindCoop.Sync
             var target = pending.Proposal.CaulkTarget;
             var coop = CoopBehaviour.Instance;
             // Keep a temporarily unloaded native endpoint pending; retire only when the exact lease is gone.
-            if (BoatDamageSync.CurrentCaulkScope(target) && SessionGateway.SimulatesBoat(_net, boat) &&
+            if (BoatDamageSync.CurrentCaulkScope(target) && SessionGateway.SimulatesBoat(boat) &&
                 (pending.Proposal.CaulkLease == 0 ||
                  coop.Authority.TryGetActiveScopedLease(boat, out var lease) && lease.Transfer == pending.Proposal.CaulkLease))
                 return true;
@@ -33,25 +33,25 @@ namespace SailwindCoop.Sync
 
         internal bool TryGetCaulkHeldKey(ShipItemOakum oakum, out int item, out int prefab)
         {
-            if (!SessionGateway.IsBubbleLeader(_net)) return TryGetLocallyHeldKey(oakum, out item, out prefab);
+            if (!SessionGateway.IsBubbleLeader()) return TryGetLocallyHeldKey(oakum, out item, out prefab);
             item = prefab = 0;
             RefreshItems(force: false);
             if (oakum == null || !_byItem.TryGetValue(oakum, out var entry) ||
                 !_hostIds.Contains(entry.InstanceId) || entry.PrefabIndex != NativeCaulkCatalog.OakumPrefab || !IsCurrentItemEntry(entry) ||
-                !IsCaulkHeldBy(entry, SessionGateway.LocalNetId(_net))) return false;
+                !IsCaulkHeldBy(entry, SessionGateway.LocalNetId())) return false;
             item = entry.InstanceId; prefab = entry.PrefabIndex;
             return true;
         }
 
         private bool IsCaulkHeldBy(ItemEntry entry, uint actor) =>
-            actor != 0 && entry.InventorySlot < 0 && (actor == SessionGateway.LocalNetId(_net)
+            actor != 0 && entry.InventorySlot < 0 && (actor == SessionGateway.LocalNetId()
                 ? (entry.HolderNetId == 0 || entry.HolderNetId == actor) && LocalHand(entry.Item)
                 : entry.HolderNetId == actor);
 
         internal void SendDedicatedCaulk(CaulkIntent target, float amount)
         {
             if (++_nextRequest == 0) ++_nextRequest;
-            SessionGateway.Send(_net, new ItemOperationRequestMsg
+            SessionGateway.Send(new ItemOperationRequestMsg
             {
                 OperationId = _nextRequest, WorldEffects = ItemOperationBody.Caulk, CaulkTarget = target, CaulkAmount = amount
             }, DeliveryMethod.ReliableOrdered);
@@ -65,7 +65,7 @@ namespace SailwindCoop.Sync
             if (_caulkReplies.TryGet(request.Actor, request.OperationId, out var previous))
             {
                 if (previous != null && previous.CaulkTarget.Equals(target) && previous.CaulkLease == request.CaulkLease)
-                    SessionGateway.Send(_net, previous, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(previous, DeliveryMethod.ReliableOrdered);
                 return;
             }
             var result = new ItemOperationResultMsg
@@ -114,7 +114,7 @@ namespace SailwindCoop.Sync
                 result.CaulkUnits = 0f;
                 Plugin.Logger?.LogWarning("[ItemSync] Dedicated caulk: " + e.Message);
             }
-            SessionGateway.Send(_net, result, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(result, DeliveryMethod.ReliableOrdered);
         }
 
         private void ProjectDedicatedCaulk(ItemOperationResultMsg result)
@@ -133,11 +133,11 @@ namespace SailwindCoop.Sync
             hull.oakum = result.Hull[0].Oakum; // absolute accepted value; leave live damage and water untouched
             oakum.amount = result.Changed[0].Amount;
             if (unchecked((int)(result.Changed[0].Revision - entry.Revision)) > 0) entry.Revision = result.Changed[0].Revision;
-            entry.ContentEpoch.Record(entry.Revision, SessionGateway.LocalNetId(_net), strict: true);
+            entry.ContentEpoch.Record(entry.Revision, SessionGateway.LocalNetId(), strict: true);
             _caulkAwaiting.Remove(target.Boat);
             try { oakum.UpdateLookText(); }
             catch (Exception e) { Plugin.Logger?.LogWarning("[ItemSync] Caulk source label: " + e.Message); }
-            SessionGateway.Send(_net, new ItemOperationResultMsg
+            SessionGateway.Send(new ItemOperationResultMsg
             {
                 Actor = result.Actor, OperationId = result.OperationId, WorldEffects = ItemOperationBody.Caulk,
                 CaulkTarget = target, CaulkLease = result.CaulkLease, Status = ItemOperationBody.CaulkProjected,
@@ -164,7 +164,7 @@ namespace SailwindCoop.Sync
 
         private bool CanReceiveDedicatedCaulk(ItemOperationResultMsg result, NetPeer peer)
         {
-            if (result.WorldEffects != ItemOperationBody.Caulk || !SessionGateway.IsServerPushInDedicated(_net, peer) ||
+            if (result.WorldEffects != ItemOperationBody.Caulk || !SessionGateway.IsServerPushInDedicated(peer) ||
                 !BoatDamageSync.CurrentCaulkScope(result.CaulkTarget) || result.Status == ItemOperationBody.CaulkProjected) return false;
             if (result.Status != ItemOperationBody.Applied)
                 return result.Changed.Length == 0 && result.Hull.Length == 0 && result.CaulkAmount == 0f;
@@ -175,7 +175,7 @@ namespace SailwindCoop.Sync
 
         private void ShowDedicatedCaulk(ItemOperationResultMsg result)
         {
-            if (result.Actor != SessionGateway.LocalNetId(_net)) return;
+            if (result.Actor != SessionGateway.LocalNetId()) return;
             if (result.Status != ItemOperationBody.Applied)
                 NotificationUi.instance?.ShowNotification("Caulking was not applied. No oakum was used.");
             else

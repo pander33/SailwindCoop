@@ -14,8 +14,8 @@ namespace SailwindCoop.Sync
     public sealed partial class ItemSync
     {
         public static ItemSync Instance { get; private set; }
-        internal bool IsClientSession => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsGameplayConnected(_net);
-        internal bool IsHostSession => SessionGateway.IsBubbleLeader(_net) && SessionGateway.IsGameplayConnected(_net);
+        internal bool IsClientSession => SessionGateway.IsBubbleMember() && SessionGateway.IsGameplayConnected();
+        internal bool IsHostSession => SessionGateway.IsBubbleLeader() && SessionGateway.IsGameplayConnected();
         internal bool IsConnectedSession => IsHostSession || IsClientSession;
 
         /// <summary>Host: the item is in another player's hand. Its boat membership then follows the
@@ -24,7 +24,7 @@ namespace SailwindCoop.Sync
         /// it out of the boat two physics steps after every boat-frame pose.</summary>
         internal bool HeldByRemotePlayer(ShipItem item, uint actor = 0)
             => item != null && _byItem.TryGetValue(item, out var entry) &&
-                ((entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId(_net) &&
+                ((entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId() &&
                     (actor == 0 || entry.HolderNetId == actor)) ||
                  (actor == 0 && SessionGateway.IsDedicatedActive && entry.InventorySlot >= 0 && !InPersonalInventory(item)));
 
@@ -92,7 +92,7 @@ namespace SailwindCoop.Sync
         /// enter/exit cannot fight <see cref="ApplyRemote"/> or detach settled puppets.</summary>
         internal bool IsRemotePuppetItem(ShipItem item)
             => item != null && IsClientSession && _byItem.TryGetValue(item, out var entry) &&
-                entry.HolderNetId != SessionGateway.LocalNetId(_net) &&
+                entry.HolderNetId != SessionGateway.LocalNetId() &&
                 (ReferenceEquals(item.held, null) || !LocalHand(item)) &&
                 entry.Net.HasData;
 
@@ -346,7 +346,7 @@ namespace SailwindCoop.Sync
             if (holderChanged) InvalidateLooseCache();
             if (holderNetId != 0) e.ReleasedCargoRevision = 0;
             e.AssignHolder(holderNetId);
-            if (e.Item is ShipItemOar oar && (holderChanged || holderNetId == 0 || holderNetId == SessionGateway.LocalNetId(_net)))
+            if (e.Item is ShipItemOar oar && (holderChanged || holderNetId == 0 || holderNetId == SessionGateway.LocalNetId()))
                 RecordRemoteOarAmount(oar, -1f);
             if (holderNetId != 0)
             {
@@ -402,26 +402,26 @@ namespace SailwindCoop.Sync
 
         internal void BroadcastCurrentState(int instanceId)
         {
-            if (!SessionGateway.IsBubbleLeader(_net) || instanceId == 0) return;
+            if (!SessionGateway.IsBubbleLeader() || instanceId == 0) return;
             if (_byInstanceId.TryGetValue(instanceId, out var entry) && entry.Item != null)
             {
                 var state = BuildState(entry, _net.Clock.ServerTick);
                 ZeroInactiveStateVelocity(entry, state);
                 RecordHostSentPose(entry, state, clearDeferredFar: true);
-                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
         }
 
         internal bool IsRemoteHeld(ShipItem item)
         {
             if (item == null || !_byItem.TryGetValue(item, out var entry)) return false;
-            return entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId(_net);
+            return entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId();
         }
 
         internal bool IsRemoteInHand(ShipItem item)
         {
             if (item == null || !_byItem.TryGetValue(item, out var entry)) return false;
-            return entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId(_net) && entry.InventorySlot < 0;
+            return entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId() && entry.InventorySlot < 0;
         }
 
         internal static bool IsSharedSaveableItem(ShipItem item, SaveablePrefab saveable, Transform checkpointBoat)
@@ -469,7 +469,7 @@ namespace SailwindCoop.Sync
                 _pendingStates.Clear();
                 _pendingSpawns.Clear();
                 _spawnWait.Clear();
-                uint myNetId = SessionGateway.LocalNetId(_net);
+                uint myNetId = SessionGateway.LocalNetId();
                 for (int i = 0; i < _items.Count; i++)
                 {
                     var e = _items[i];
@@ -494,14 +494,14 @@ namespace SailwindCoop.Sync
                 _hostHeldFromBelt.Clear();
                 // Only local pointer/belt tracking survives demotion. Remote
                 // hand mappings and source poses belong to the old authority.
-                DedicatedItemPolicy.RetainOwnHandTracking(_localHeld, SessionGateway.LocalNetId(_net), _poseScratch);
+                DedicatedItemPolicy.RetainOwnHandTracking(_localHeld, SessionGateway.LocalNetId(), _poseScratch);
                 for (int i = 0; i < _items.Count; i++)
                 {
                     var e = _items[i];
                     if (e.HeldSample != null) ClearClientHeldPose(e);
                     if (e.InstanceId > 0) _hostIds.Add(e.InstanceId);
                 }
-                if (_baselineReady && SessionGateway.IsConnected(_net))
+                if (_baselineReady && SessionGateway.IsConnected())
                     SendReadyPing();
             }
         }
@@ -643,9 +643,9 @@ namespace SailwindCoop.Sync
         {
             into.Clear();
             int frame = Time.frameCount;
-            Role role = SessionGateway.IsBubbleLeader(_net)
+            Role role = SessionGateway.IsBubbleLeader()
                 ? Role.Host
-                : (SessionGateway.IsBubbleMember(_net) ? Role.Client : Role.None);
+                : (SessionGateway.IsBubbleMember() ? Role.Client : Role.None);
             if (_looseCacheFrame == frame && _looseCacheRole == role)
             {
                 for (int i = 0; i < _looseFrameCache.Count; i++)
@@ -1505,7 +1505,7 @@ namespace SailwindCoop.Sync
             SetRemoteInventoryVisual(item, hidden: false);
             // If membership resolved to loose instead of stored, restore the right
             // physics for the current role, not the role when retry began.
-            SetPuppet(item, !SessionGateway.IsBubbleLeader(_net));
+            SetPuppet(item, !SessionGateway.IsBubbleLeader());
         }
 
         private void RetryPendingBootstrapMemberships()
@@ -1568,7 +1568,7 @@ namespace SailwindCoop.Sync
         {
             _bootstrapMembershipResync.Queue();
             Plugin.Logger.LogWarning("[ItemSync] Stored item " + id + " needs a fresh baseline after " + reason + "." +
-                (SessionGateway.IsBubbleLeader(_net) ? " Authority cannot request its own manifest; requires a new baseline or role change." : ""));
+                (SessionGateway.IsBubbleLeader() ? " Authority cannot request its own manifest; requires a new baseline or role change." : ""));
         }
 
         private void FlushBootstrapMembershipReconcile()
@@ -1695,7 +1695,7 @@ namespace SailwindCoop.Sync
                         if (SessionGateway.IsDedicatedActive && !SessionGateway.IsDedicatedPlaying)
                             _deferredDedicatedBeltConsumes.Add(consumeMsg);
                         else
-                            SessionGateway.Send(_net, consumeMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                            SessionGateway.Send(consumeMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
 
                     while (nextBeltId <= 0 || nextBeltId >= int.MaxValue || reserved.Contains(nextBeltId) || _localClaimed.Contains(nextBeltId) ||
@@ -1741,16 +1741,16 @@ namespace SailwindCoop.Sync
 
         internal void TickHeldProbeFixed()
         {
-            if (SessionGateway.IsConnected(_net) && SessionGateway.IsBubbleMember(_net))
+            if (SessionGateway.IsConnected() && SessionGateway.IsBubbleMember())
                 HeldProbe.SyncPose();
         }
 
         public void Tick(float dt)
         {
             TickTradeSales();
-            if (!SessionGateway.IsConnected(_net)) return;
-            bool isMember = SessionGateway.IsBubbleMember(_net);
-            bool isLeader = SessionGateway.IsBubbleLeader(_net);
+            if (!SessionGateway.IsConnected()) return;
+            bool isMember = SessionGateway.IsBubbleMember();
+            bool isLeader = SessionGateway.IsBubbleLeader();
             RefreshItems(dt);
             RetryItemProjectionLosses();
             FlushRestoredItems();
@@ -1872,7 +1872,7 @@ namespace SailwindCoop.Sync
                     e.FarQuietSeconds = 0f;
 
                 PeekWirePose(e, e.Item, hostHeld, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot);
-                uint holder = hostHeld ? SessionGateway.LocalNetId(_net) : 0u;
+                uint holder = hostHeld ? SessionGateway.LocalNetId() : 0u;
                 bool inDropGrace = !hostHeld && hostTime < e.HostMovingUntil;
                 bool onOccupiedBoat = frame == CoordFrame.Boat && _aoiOccupiedBoats.Contains(boatIndex);
                 float nearestDistSq = hostHeld || onOccupiedBoat ? 0f : NearestAoiPlayerDistSq(e.Item.transform.position);
@@ -1947,7 +1947,7 @@ namespace SailwindCoop.Sync
                             state.Vel = ProxyToWireAxes(e.Item, state.Frame, physVel);
                         RecordHostSentPose(e, state);
                         e.LastUnreliableSendAt = unscaledNow;
-                        SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.Unreliable);
+                        SessionGateway.Send(state, LiteNetLib.DeliveryMethod.Unreliable);
                         break;
                     }
                     case HostItemStreamAction.SendOceanDriftCheckpoint:
@@ -1957,7 +1957,7 @@ namespace SailwindCoop.Sync
                         e.HaveLast = false;
                         RecordHostSentPose(e, state, clearDeferredFar: true);
                         e.LastUnreliableSendAt = unscaledNow;
-                        SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                         break;
                     }
                     case HostItemStreamAction.SendReliableSettle:
@@ -1966,7 +1966,7 @@ namespace SailwindCoop.Sync
                         state.Vel = Vector3.zero;
                         e.HaveLast = false;
                         RecordHostSentPose(e, state, clearDeferredFar: true);
-                        SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                         break;
                     }
                 }
@@ -2124,13 +2124,13 @@ namespace SailwindCoop.Sync
 
         public void ApplyRemote()
         {
-            if (SessionGateway.IsBubbleLeader(_net))
+            if (SessionGateway.IsBubbleLeader())
             {
                 ApplyClientHeldOnHost();
                 HangingHammocksCompat.RetryPending(this);
                 return;
             }
-            if (!SessionGateway.IsBubbleMember(_net)) return;
+            if (!SessionGateway.IsBubbleMember()) return;
             if (!CoordSpace.Ready) return;
             if (Time.timeScale <= 0.0001f) return;
             ItemComponents.RetryBindings();
@@ -2152,7 +2152,7 @@ namespace SailwindCoop.Sync
             bool hasCamPos = cam != null;
             Vector3 camPos = hasCamPos ? cam.transform.position : Vector3.zero;
             Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
-            uint myNetId = SessionGateway.LocalNetId(_net);
+            uint myNetId = SessionGateway.LocalNetId();
             bool looseStateChanged = false;
             for (int i = 0; i < _items.Count; i++)
             {
@@ -2277,7 +2277,7 @@ namespace SailwindCoop.Sync
             {
                 var e = _items[i];
                 if (e.Item == null || e.HeldSample == null || !e.Net.HasData) continue;
-                if (e.HolderNetId == 0 || e.HolderNetId == SessionGateway.LocalNetId(_net)) continue;
+                if (e.HolderNetId == 0 || e.HolderNetId == SessionGateway.LocalNetId()) continue;
                 if (InStove(e)) continue;
                 bool heldInHand = e.InventorySlot < 0;
                 if (e.Item is ShipItemBroom)
@@ -2372,7 +2372,7 @@ namespace SailwindCoop.Sync
             }
             if (freeRemote && e.Item.currentActualBoat != null && target.parent == e.Item.currentActualBoat)
                 EnsureWorldParentState(e.Item);
-            if (SessionGateway.IsBubbleMember(_net) && freeRemote && e.ClientFloatingOnCrest)
+            if (SessionGateway.IsBubbleMember() && freeRemote && e.ClientFloatingOnCrest)
             {
                 if (!e.ClientFloatChecked)
                     RevalidateClientCrestFloat(e, irb);
@@ -2406,7 +2406,7 @@ namespace SailwindCoop.Sync
             }
             Transform worldParent = target.parent;
             bool worldSettled = e.DropBlendRemaining <= 0f && (worldParent == null || worldParent == worldRoot) && e.Net.IsSettledAt(worldTick);
-            if (SessionGateway.IsBubbleMember(_net) && freeRemote && worldSettled)
+            if (SessionGateway.IsBubbleMember() && freeRemote && worldSettled)
             {
                 if (!e.ClientFloatChecked)
                     EvaluateClientCrestFloat(e, irb, target);
@@ -2878,7 +2878,7 @@ namespace SailwindCoop.Sync
                 if (item == null || !LocalHand(item) || !_byItem.TryGetValue(item, out var e)) continue;
                 var state = BuildState(e, _net.Clock.ServerTick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
-                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("out held from belt #" + e.Index + " '" + item.name + "'");
             }
             _heldFromBeltScratch.Clear();
@@ -2921,7 +2921,7 @@ namespace SailwindCoop.Sync
                     PopulateStatePose(e, tick, state);
                     ZeroInactiveStateVelocity(e, state);
                     RecordHostSentPose(e, state);
-                    SessionGateway.Send(_net, state, dedicatedBelt ? LiteNetLib.DeliveryMethod.ReliableOrdered :
+                    SessionGateway.Send(state, dedicatedBelt ? LiteNetLib.DeliveryMethod.ReliableOrdered :
                         LiteNetLib.DeliveryMethod.Unreliable);
                     e.SemanticActive = !dedicatedBelt;
                 }
@@ -2930,7 +2930,7 @@ namespace SailwindCoop.Sync
                     PopulateStatePose(e, tick, state);
                     ZeroInactiveStateVelocity(e, state);
                     RecordHostSentPose(e, state, clearDeferredFar: true);
-                    SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     e.SemanticActive = false;
                 }
             }
@@ -2939,7 +2939,7 @@ namespace SailwindCoop.Sync
         private void ZeroInactiveStateVelocity(ItemEntry e, ItemStateMsg state)
         {
             if (e == null || state == null) return;
-            if (!e.WasActive && (e.HolderNetId == 0 || e.HolderNetId == SessionGateway.LocalNetId(_net)))
+            if (!e.WasActive && (e.HolderNetId == 0 || e.HolderNetId == SessionGateway.LocalNetId()))
             {
                 state.Vel = Vector3.zero;
                 e.HaveLast = false;
@@ -2975,7 +2975,7 @@ namespace SailwindCoop.Sync
         internal HashSet<int> CollectRemotePersonalSaveExclusionIds()
         {
             var ids = new HashSet<int>();
-            uint localNetId = SessionGateway.LocalNetId(_net);
+            uint localNetId = SessionGateway.LocalNetId();
             foreach (var item in _hiddenVisuals.Keys)
             {
                 if (item == null) continue;

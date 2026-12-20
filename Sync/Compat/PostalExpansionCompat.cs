@@ -142,7 +142,7 @@ namespace SailwindCoop.Sync
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         internal static bool GuestBoard => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            SessionGateway.IsBubbleMember(Net) && SessionGateway.HasRemoteModFeature(Net, ModFeatures.PostalExpansion);
+            SessionGateway.IsBubbleMember() && SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion);
         private static PostalBoardRequestMsg _pendingBoard;
         private sealed class PendingLetter
         {
@@ -187,14 +187,14 @@ namespace SailwindCoop.Sync
                     Request = SessionCounters.NextRevision(), Port = port.portIndex,
                     Page = board.Field("currentPage").GetValue<int>(), Tab = CurrentTab(__instance.worldMissions),
                 };
-                SessionGateway.SendMod(Net, _pendingBoard, ModFeatures.PostalExpansion, DeliveryMethod.ReliableOrdered);
+                SessionGateway.SendMod(_pendingBoard, ModFeatures.PostalExpansion, DeliveryMethod.ReliableOrdered);
             }, Report);
         }
 
         internal static void OnBoardRequest(PostalBoardRequestMsg request, NetPeer peer)
         {
-            if (!SyncEnabled || !SessionGateway.IsHostOrBubbleLeader(Net) ||
-                !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.PostalExpansion)) return;
+            if (!SyncEnabled || !SessionGateway.IsHostOrBubbleLeader() ||
+                !SessionGateway.HasPeerModFeature(ModFeatures.PostalExpansion)) return;
             var port = PortAt(request.Port);
             if (!TryBuildBoard(port, request.Tab, request.Page, out var offered, out int total)) return;
             var entries = new List<MissionEntry>(offered.Length);
@@ -209,12 +209,12 @@ namespace SailwindCoop.Sync
                     InsuranceLevel = d.insuranceLevel, Distance = d.distance, DueDay = d.dueDay, PostalTab = request.Tab,
                 };
                 Describe(offered[i], out e.PostalKind, out e.PostalLetterId);
-                if (SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.EconomyOverhaul) &&
+                if (SessionGateway.HasPeerModFeature(ModFeatures.EconomyOverhaul) &&
                     EconomyOverhaulCompat.ReadOffer(offered[i], out e.ModModifiers, out bool world, out e.ModOffered))
                     e.ModFlags = (byte)(1 | (world ? 2 : 0));
                 entries.Add(e);
             }
-            SessionGateway.ReplyMod(Net, peer, new PostalBoardMsg
+            SessionGateway.Send(new PostalBoardMsg
             {
                 Address = request, Total = total, Offers = new MissionJournalMsg { Missions = entries.ToArray() },
             }, DeliveryMethod.ReliableOrdered);

@@ -60,17 +60,17 @@ namespace SailwindCoop.Sync
             float effort = input * Time.deltaTime;
             float multiplier = handle.damage.waterLevel > 0f ? 0.75f : 2.25f;
             pump.OutRotation += effort * 1.4f * handle.rotationSpeed * multiplier;
-            if (!SessionGateway.SimulatesBoat(_net, pump.BoatIndex)) pump.OutEffort += effort;
+            if (!SessionGateway.SimulatesBoat(pump.BoatIndex)) pump.OutEffort += effort;
         }
 
         internal void Receive(PumpStrokeMsg msg, NetPeer peer)
         {
             if (!Ready) return;
             if (SessionGateway.IsDedicatedPlaying &&
-                SessionGateway.SenderNetId(_net, peer) == SessionGateway.LocalNetId(_net) &&
-                SessionGateway.LocalNetId(_net) != 0u) return;
-            bool simulates = SessionGateway.SimulatesBoat(_net, msg.BoatIndex);
-            if (simulates ? SessionGateway.SenderNetId(_net, peer) == 0 : !SessionGateway.IsFromServerOrHost(_net, peer)) return;
+                SessionGateway.SenderNetId() == SessionGateway.LocalNetId() &&
+                SessionGateway.LocalNetId() != 0u) return;
+            bool simulates = SessionGateway.SimulatesBoat(msg.BoatIndex);
+            if (simulates ? SessionGateway.SenderNetId() == 0 : !SessionGateway.IsFromServer(peer)) return;
 
             var boat = BoatLocator.FindByIndex(msg.BoatIndex);
             if (boat == null) return;
@@ -87,7 +87,7 @@ namespace SailwindCoop.Sync
             if (!IsLocallyHeld(pump.Handle)) pump.HostMotion.Add(msg.Rotation);
             if (BoatLocator.FindBoats().Contains(boat)) pump.InEffort += msg.Effort;
             msg.Effort = 0f;
-            SessionGateway.RelayBubbleOrP2P(_net, msg, peer, DeliveryMethod.ReliableOrdered);
+            SessionGateway.RelayBubble(msg, DeliveryMethod.ReliableOrdered);
         }
 
         internal void Tick(float dt)
@@ -108,7 +108,7 @@ namespace SailwindCoop.Sync
                     DestroyPumpAudio(pump);
                     continue;
                 }
-                bool guest = !SessionGateway.SimulatesBoat(_net, pump.BoatIndex);
+                bool guest = !SessionGateway.SimulatesBoat(pump.BoatIndex);
                 if (IsLocallyHeld(handle))
                 {
                     pump.GuestMotion.Clear();
@@ -136,7 +136,7 @@ namespace SailwindCoop.Sync
                     pump.InEffort = 0f;
                 }
                 if (!send || (pump.OutRotation == 0f && pump.OutEffort == 0f)) continue;
-                SessionGateway.Send(_net, new PumpStrokeMsg
+                SessionGateway.Send(new PumpStrokeMsg
                 {
                     BoatIndex = pump.BoatIndex, Generation = BoatGenerationBook.Session.Get(pump.BoatIndex),
                     PumpIndex = pump.Index, Rotation = pump.OutRotation, Effort = pump.OutEffort
@@ -145,7 +145,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool Ready => SessionGateway.IsGameplayConnected(_net) && GameState.playing && !GameState.currentlyLoading;
+        private bool Ready => SessionGateway.IsGameplayConnected() && GameState.playing && !GameState.currentlyLoading;
 
         private Hull ResolveHull(ushort id, Transform boat)
         {

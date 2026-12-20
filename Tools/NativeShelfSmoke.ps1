@@ -35,6 +35,7 @@ namespace SailwindCoop.WorldServer {
 }
 public class NotificationUi { public static NotificationUi instance; public void ShowNotification(string text){} }
 public class PickupableItem { public GoPointer held,pointedAtBy; }
+public class Good {}
 public class GoPointer {
  public ShipItem ray,hand;
  public ShipItem GetPointedAtItem()=>ray;
@@ -94,6 +95,10 @@ namespace SailwindCoop.Runtime {
  public class CoopBehaviour { public static CoopBehaviour Instance=new CoopBehaviour(); public DedicatedClientSession Dedicated; }
  public enum DedicatedClientState { Playing }
  public sealed partial class DedicatedClientSession {
+  // This fixture drives the negotiated ReserveShelf route. Atomic checkout has its own contract.
+  public bool SupportsNativeShelfCheckout => false;
+  private void ResetNativeShelfCheckout() {}
+  public void RequestNativeShelfCheckout(Shopkeeper keeper, ShipItem item) => throw new InvalidOperationException("unexpected atomic checkout");
   public bool IsConnected=true;
   public DedicatedClientState State;
   private DedicatedClientSession _authority=>this;

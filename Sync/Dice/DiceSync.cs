@@ -61,7 +61,7 @@ namespace SailwindCoop.Sync
 		public void Tick()
 		{
 			bool loaded = GameState.playing && !GameState.currentlyLoading;
-			if (!SessionGateway.IsConnected(net) || !loaded)
+			if (!SessionGateway.IsConnected() || !loaded)
 			{
 				_dedicatedBaselineAsked = false;
 				if (worldLoaded) Clear();
@@ -71,10 +71,10 @@ namespace SailwindCoop.Sync
 			if (SessionGateway.IsDedicatedPlaying && !_dedicatedBaselineAsked)
 			{
 				_dedicatedBaselineAsked = true;
-				SessionGateway.Send(net, new DiceRequestMsg { Action = DiceAction.RequestBaseline }, DeliveryMethod.ReliableOrdered);
+				SessionGateway.Send(new DiceRequestMsg { Action = DiceAction.RequestBaseline }, DeliveryMethod.ReliableOrdered);
 			}
 			long tick = net.Clock.ServerTick;
-			if (SessionGateway.IsP2PHost(net))
+			if (CoopNet.IsP2PHost(net))
 			{
 				EnsureJournal();
 				if (journalDirty && Time.realtimeSinceStartup >= nextJournalRetry) SaveJournal();
@@ -100,7 +100,7 @@ namespace SailwindCoop.Sync
 				{
 					table.View?.Dispose(); table.View = null; continue;
 				}
-				if (table.Boat != null && table.Boat != boat && SessionGateway.IsP2PHost(net))
+				if (table.Boat != null && table.Boat != boat && CoopNet.IsP2PHost(net))
 				{
 					table.Game.Phase = DicePhase.Cancelled; table.Game.Fold(clock.Elapsed(tick)); Publish(table);
 				}
@@ -174,7 +174,7 @@ namespace SailwindCoop.Sync
 		}
 		public void InvalidateHull(ushort boat)
 		{
-			if (!SessionGateway.IsP2PHost(net)) return;
+			if (!CoopNet.IsP2PHost(net)) return;
 			foreach (var table in tables.Values.Where(t => t.State.BoatIndex == boat))
 			{
 				table.Game.Phase = DicePhase.Cancelled; table.Game.Fold(clock.Elapsed(net.Clock.ServerTick)); Publish(table);
@@ -182,7 +182,7 @@ namespace SailwindCoop.Sync
 		}
 		public void PlayerLeft(uint id)
 		{
-			if (!SessionGateway.IsP2PHost(net)) return;
+			if (!CoopNet.IsP2PHost(net)) return;
 			identities.Remove(id);
 			foreach (var table in tables.Values.ToArray())
 			{
@@ -209,7 +209,7 @@ namespace SailwindCoop.Sync
 		}
 		public void SendBaseline(uint id)
 		{
-			if (!SessionGateway.IsP2PHost(net)) return;
+			if (!CoopNet.IsP2PHost(net)) return;
 			Guid identity = IdentityOf(id);
 			foreach (var table in tables.Values)
 			{
@@ -222,8 +222,8 @@ namespace SailwindCoop.Sync
 		}
 		public void Receive(INetMessage message, NetPeer peer)
 		{
-			if (SessionGateway.IsP2PHost(net) && message is DiceRequestMsg request) { ApplyRequest(request, net.PlayerNetIdForPeer(peer)); return; }
-			if (!SessionGateway.IsP2PClientOrDedicated(net)) return;
+			if (CoopNet.IsP2PHost(net) && message is DiceRequestMsg request) { ApplyRequest(request, net.PlayerNetIdForPeer(peer)); return; }
+			if (!SessionGateway.IsDedicatedPlaying) return;
 			if (message is DiceStateMsg state)
 			{
 				bool known = tables.TryGetValue(state.TableId, out var existing);
@@ -256,8 +256,8 @@ namespace SailwindCoop.Sync
 				MatchId = state?.MatchId ?? "", Mask = mask, Flag = flag, BoatIndex = boat,
 				X = position.x, Y = position.y, Z = position.z, Yaw = yaw, Stake = stake
 			};
-			if (SessionGateway.IsP2PHost(net)) ApplyRequest(request, SessionGateway.LocalNetId(net));
-			else SessionGateway.Send(net, request, DeliveryMethod.ReliableOrdered);
+			if (CoopNet.IsP2PHost(net)) ApplyRequest(request, SessionGateway.LocalNetId());
+			else SessionGateway.Send(request, DeliveryMethod.ReliableOrdered);
 		}
 		private void ApplyRequest(DiceRequestMsg request, uint actor)
 		{
@@ -385,7 +385,7 @@ namespace SailwindCoop.Sync
 			if (state.Stake == 0 || WalletSync.Instance == null || state.Players.Length == 0) return;
 			int best = state.Players.Max(p => p.Scores.Sum());
 			var winners = state.Players.Where(p => p.Scores.Sum() == best).ToArray();
-			uint myNetId = SessionGateway.LocalNetId(net);
+			uint myNetId = SessionGateway.LocalNetId();
 			if (winners.Length == state.Players.Length || winners.Any(p => p.NetId == myNetId) || !state.Players.Any(p => p.NetId == myNetId)) return;
 			int share = state.Stake / winners.Length;
 			foreach (var winner in winners)

@@ -52,7 +52,7 @@ namespace SailwindCoop.Sync
             {
                 var net = CoopBehaviour.Instance?.Net;
                 if (!ClassicPersonalRepReady || SessionGateway.IsDedicatedActive ||
-                    !SessionGateway.IsP2PHost(net) || net.ReadyClientIds(ModFeatures.ClassicEconomyBatch).Length == 0) return;
+                    !CoopNet.IsP2PHost(net) || net.ReadyClientIds(ModFeatures.ClassicEconomyBatch).Length == 0) return;
                 __state = new ClassicMissionRepScope { Armed = true, Previous = _classicMissionAwards };
                 _classicMissionAwards = new List<ClassicReputationDelta>(2);
             }

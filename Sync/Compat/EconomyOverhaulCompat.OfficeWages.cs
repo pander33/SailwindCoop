@@ -124,7 +124,7 @@ namespace SailwindCoop.Sync
                 var offices = OfficeStateSync.Instance;
                 var net = CoopBehaviour.Instance?.Net;
                 bool serverReceipts = SessionGateway.IsDedicatedPlaying &&
-                    SessionGateway.HasRemoteModFeature(net, OfficeWagesReceipt.Feature);
+                    SessionGateway.HasRemoteModFeature(OfficeWagesReceipt.Feature);
                 if (!IsClient && !serverReceipts)
                 {
                     if (offices?.OfficeWagesPending != true) return true;

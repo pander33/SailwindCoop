@@ -32,7 +32,7 @@ namespace SailwindCoop.Sync
             bool remotePause = !SessionGateway.IsDedicatedActive && _net.Role == Role.Client && env.HasHostState &&
                                env.SecondsSinceHostState < SharedSleepTiming.HostSnapshotTimeout &&
                                env.HostTimeScale <= 0.0001f;
-            Frozen = SessionGateway.IsConnected(_net) && GameState.playing && !GameState.currentlyLoading &&
+            Frozen = SessionGateway.IsConnected() && GameState.playing && !GameState.currentlyLoading &&
                      (remotePause || dedicatedPause || hostManualPause);
             UpdateControl();
         }

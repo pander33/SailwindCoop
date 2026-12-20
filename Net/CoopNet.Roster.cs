@@ -472,21 +472,5 @@ namespace SailwindCoop.Net
             }
             return DeriveVoiceKey("", assigned);
         }
-
-        /// <summary>Host-only: relays one Unreliable voice frame to Ready peers passing an optional spatial filter.</summary>
-        public void RelayVoiceToNearbyPeers(VoiceDataMsg msg, NetPeer excludePeer, Func<uint, bool> filter)
-        {
-            if (Role != Role.Host || msg == null) return;
-            NetDataWriter writer = null;
-            foreach (var s in _sessions.Values)
-            {
-                if (s.Peer == null || s.Peer == excludePeer || !s.HandshakeDone ||
-                    s.JoinState != MemberJoinState.Ready || s.PlayerNetId == 0)
-                    continue;
-                if (filter != null && !filter(s.PlayerNetId)) continue;
-                if (writer == null) writer = Protocol.WriteShared(msg);
-                s.Peer.SendWritten(writer, DeliveryMethod.Unreliable);
-            }
-        }
     }
 }

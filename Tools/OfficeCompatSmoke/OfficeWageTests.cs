@@ -7,8 +7,6 @@ internal static class OfficeWageTests
 {
     internal static OfficeWagesRequest Current;
     internal static int Treasury;
-    internal static uint AvatarId;
-    internal static bool Near;
     internal static int Payments, ResumedMidnight;
 
     internal static void Run()
@@ -17,34 +15,30 @@ internal static class OfficeWageTests
         NewWorld.State.office = data;
         Current = new OfficeWagesRequest(110, 30, 25, 50, 1);
         Treasury = 49;
-        var sync = new OfficeStateSync(new CoopNet());
+        var sync = new OfficeStateSync();
         SessionGateway.Authority = false;
-        SessionGateway.ModeClassic = true;
         SessionGateway.OfficeWageSent = null;
         if (sync.RequestPayWages(110) != "Ask the economy host to cover the treasury shortfall." ||
             SessionGateway.OfficeWageSent != null)
-            throw new Exception("Classic UI may not forward a wallet-funded debt");
+            throw new Exception("Client without receipts may not forward a wallet-funded debt");
 
         Treasury = 50;
         sync.RequestPayWages(110);
         var msg = SessionGateway.OfficeWageSent;
-        if (!OfficeWagesRequest.TryRead(msg, out _)) throw new Exception("Classic UI did not send its current debt");
+        if (!OfficeWagesRequest.TryRead(msg, out _)) throw new Exception("Client without receipts did not send its current debt");
         SessionGateway.Authority = true;
         sync.ReceivePayWages(msg, null);
-        if (Payments != 0) throw new Exception("An unplaced Classic guest cannot charge an office");
-        AvatarId = 7;
-        sync.ReceivePayWages(msg, null);
-        if (Payments != 0) throw new Exception("A distant Classic guest cannot charge an office");
+        if (Payments != 0) throw new Exception("Untrusted sender cannot charge an office");
 
-        Near = true;
+        SessionGateway.TrustedServerOfficeWages = true;
         SessionGateway.Sent = null;
         sync.ReceivePayWages(msg, null);
         sync.ReceivePayWages(msg, null);
         if (Payments != 1 || Treasury != 0 || data.treasury[0] != 0 || SessionGateway.Sent == null ||
             !Equal(SessionGateway.Sent.Data, EconomyOverhaulCompat.ReadOffice()))
-            throw new Exception("The nearby Classic guest's debt must settle once and publish immediately");
+            throw new Exception("Server-forwarded debt must settle once and publish immediately");
 
-        SessionGateway.ModeClassic = false;
+        SessionGateway.TrustedServerOfficeWages = false;
         Current = new OfficeWagesRequest(110, 31, 31, 50, 1);
         Treasury = 50;
         data.treasury[0] = 50;
@@ -77,7 +71,7 @@ internal static class OfficeWageTests
         sync.ReceivePayWages(Current.Encode(), null);
         if (Payments != 3 || Treasury != 0 || SessionGateway.Sent == null)
             throw new Exception("A newer valid baseline must restore office actions");
-        Console.WriteLine("Office wages: Classic proximity and replay; Dedicated sender validation, rejected baselines and immediate publication");
+        Console.WriteLine("Office wages: Server forwarding, replay, sender validation, rejected baselines and immediate publication");
         RunReceipts(sync, data);
     }
 
@@ -140,29 +134,6 @@ internal sealed class NotificationUi
     internal void ShowNotification(string text) { }
 }
 
-namespace UnityEngine
-{
-    internal sealed class Transform { }
-}
-
-namespace SailwindCoop.Runtime
-{
-    internal sealed class CoopBehaviour
-    {
-        internal static CoopBehaviour Instance { get; } = new CoopBehaviour();
-        internal PlayerView Players { get; } = new PlayerView();
-
-        internal sealed class PlayerView
-        {
-            internal bool IsRemoteAvatarPlaced(uint actor) => actor == OfficeWageTests.AvatarId;
-            internal bool TryGetModPlayerInfo(uint actor, out UnityEngine.Transform avatar, out ushort boat, out int layer)
-            {
-                avatar = new UnityEngine.Transform(); boat = 0; layer = 0; return true;
-            }
-        }
-    }
-}
-
 namespace SailwindCoop.Net
 {
     internal enum WorldAdminSubType : ushort
@@ -180,12 +151,11 @@ namespace SailwindCoop.Net
 
     internal static partial class SessionGateway
     {
-        internal static bool ModeClassic, TrustedServerOfficeWages, OfficeReceiptsEnabled;
+        internal static bool TrustedServerOfficeWages, OfficeReceiptsEnabled;
         internal static WorldAdminEnvelopeMsg OfficeWageSent;
-        internal static bool IsP2PClientOrDedicated(CoopNet net) => true;
-        internal static bool IsServerPushInDedicated(CoopNet net, NetPeer peer) => TrustedServerOfficeWages;
+        internal static bool IsServerPushInDedicated(NetPeer peer) => TrustedServerOfficeWages;
         internal static bool SendOfficeWages(WorldAdminEnvelopeMsg msg) { OfficeWageSent = msg; return true; }
-        internal static void Send(CoopNet net, WorldAdminEnvelopeMsg msg, DeliveryMethod method) => OfficeWageSent = msg;
+        internal static void Send(WorldAdminEnvelopeMsg msg, DeliveryMethod method) => OfficeWageSent = msg;
     }
 }
 
@@ -226,6 +196,5 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        internal static bool NearOffice(int house, UnityEngine.Transform sender) => OfficeWageTests.Near;
     }
 }

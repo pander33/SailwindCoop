@@ -77,7 +77,7 @@ namespace SailwindCoop.ModApi
             SessionTopology topo = CurrentTopology;
             if (topo == SessionTopology.Offline)
             {
-                if (includeSelf || target == ModRoutingTarget.ToBubbleLeader)
+                if (IsSoloWorld && (includeSelf || target == ModRoutingTarget.ToBubbleLeader))
                     DeliverLoopbackReliable(owner, msg);
                 return;
             }
@@ -163,7 +163,7 @@ namespace SailwindCoop.ModApi
             SessionTopology topo = CurrentTopology;
             if (topo == SessionTopology.Offline)
             {
-                if (includeSelf || target == ModRoutingTarget.ToBubbleLeader)
+                if (IsSoloWorld && (includeSelf || target == ModRoutingTarget.ToBubbleLeader))
                     DeliverLoopbackUnreliable(owner, msg);
                 return;
             }
@@ -335,6 +335,18 @@ namespace SailwindCoop.ModApi
             SessionTopology topo = CurrentTopology;
             if (topo == SessionTopology.Offline)
             {
+                // A network world can already have a baseline before it enters Playing.
+                // Never advance its revisions locally, even for an immediate write.
+                if (!IsSoloWorld)
+                {
+                    if (onReceipt != null)
+                    {
+                        var rejected = new ModTransactionResult(msg.ClientRequestGuid, 0UL,
+                            OperationReceiptStatus.Rejected, Array.Empty<uint>(), "Network session is not ready.");
+                        owner.Faults.ExecuteGuarded("TransactionReceipt", NowMs(), () => onReceipt(rejected));
+                    }
+                    return;
+                }
                 uint[] revs = new uint[msg.Ops.Length];
                 var offlineChanges = new List<ModStateChangeEvent>(msg.Ops.Length);
                 bool casConflict = false;
@@ -926,16 +938,18 @@ namespace SailwindCoop.ModApi
         {
             CoopBehaviour coop = CoopBehaviour.Instance;
             if (coop == null) return 0u;
-            return SessionGateway.LocalNetId(coop.Net);
+            return SessionGateway.LocalNetId();
         }
 
         private static Guid CurrentLocalPlayerId()
         {
             CoopBehaviour coop = CoopBehaviour.Instance;
             if (coop == null) return Guid.Empty;
-            if (coop.Dedicated != null && coop.Dedicated.PlayerId != Guid.Empty)
-                return coop.Dedicated.PlayerId;
-            if (coop.Net != null && Guid.TryParse(coop.Net.PlayerGuid, out Guid parsed))
+            // Dedicated keeps its key loaded across disconnects. It must not replace
+            // the slot's local identity after returning to Solo.
+            if (!IsSoloWorld)
+                return coop.IsDedicatedActive ? coop.Dedicated.PlayerId : Guid.Empty;
+            if (Guid.TryParse(coop.LocalProfileGuid, out Guid parsed))
                 return parsed;
             return Guid.Empty;
         }
@@ -1084,7 +1098,7 @@ namespace SailwindCoop.ModApi
             CoopBehaviour coop = CoopBehaviour.Instance;
             if (coop == null) return false;
 
-            uint localNet = SessionGateway.LocalNetId(coop.Net);
+            uint localNet = SessionGateway.LocalNetId();
             if (coop.Dedicated != null && coop.Dedicated.IsActive)
             {
                 if (netId == localNet && !string.IsNullOrWhiteSpace(coop.Dedicated.LocalPlayerName))

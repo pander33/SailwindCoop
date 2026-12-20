@@ -391,20 +391,20 @@ namespace SailwindCoop.Sync
         }
 
         private static bool LogicalDedicated(CoopNet net) => SessionGateway.IsDedicatedPlaying &&
-            SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124) &&
+            SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124) &&
             CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid != true;
 
         internal static bool HasFleetWriter(CoopNet net) => LogicalDedicated(net) &&
             LogicalFleet.Writer != System.Guid.Empty && ReferenceEquals(LogicalFleet.AppliedSeedTo, LogicalFleet.State.GetValue(null));
 
         internal static bool AwaitingFleetSeed(CoopNet net) => TraderFleetReady && LogicalDedicated(net) &&
-            SessionGateway.IsEconomyAuthority(net) && (LogicalFleet.Writer == System.Guid.Empty ||
+            SessionGateway.IsEconomyAuthority() && (LogicalFleet.Writer == System.Guid.Empty ||
             !ReferenceEquals(LogicalFleet.AppliedSeedTo, LogicalFleet.State.GetValue(null)));
 
         internal static bool TryPairTraderFleet(CoopNet net, EconomyStateMsg observation)
         {
             if (!LogicalDedicated(net)) return true;
-            if (!TraderFleetReady || !SessionGateway.IsEconomyAuthority(net) || AwaitingFleetSeed(net) ||
+            if (!TraderFleetReady || !SessionGateway.IsEconomyAuthority() || AwaitingFleetSeed(net) ||
                 observation.NativeContinuation == null || MarketSync.Instance?.PauseNativeMarketProgress != false) return false;
             try
             {
@@ -428,15 +428,15 @@ namespace SailwindCoop.Sync
             if (!TraderFleetReady) return true;
             var net = CoopBehaviour.Instance?.Net;
             if (SessionGateway.IsDedicatedCatchingUp &&
-                SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124)) return false;
-            if (!SessionGateway.IsGameplayConnected(net)) return true;
+                SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124)) return false;
+            if (!SessionGateway.IsGameplayConnected()) return true;
             if (LogicalDedicated(net))
             {
-                if (SessionGateway.IsEconomyAuthority(net))
+                if (SessionGateway.IsEconomyAuthority())
                     return !AwaitingFleetSeed(net) && MarketSync.Instance?.PauseNativeMarketProgress == false;
             }
-            else if (SessionGateway.IsP2PHost(net) || SessionGateway.IsDedicatedActive ||
-                !SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature)) return true;
+            else if (CoopNet.IsP2PHost(net) || SessionGateway.IsDedicatedActive ||
+                !SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature)) return true;
             try
             {
                 if (LogicalFleet.AppliedViewTo == null ||
@@ -475,10 +475,10 @@ namespace SailwindCoop.Sync
 
         internal static void ReceiveTraderFleet(CoopNet net, EoTraderFleetMsg msg, NetPeer fromPeer)
         {
-            if (!TraderFleetReady || !SessionGateway.CanReceiveModState(net) || SessionGateway.IsReceivingUnreliable(net) ||
-                !SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature) ||
-                !SessionGateway.IsFromServerOrHost(net, fromPeer) || SessionGateway.IsDedicatedActive &&
-                (!SessionGateway.IsServerPushInDedicated(net, fromPeer) || CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid == true))
+            if (!TraderFleetReady || !SessionGateway.CanReceiveModState() || SessionGateway.IsReceivingUnreliable() ||
+                !SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature) ||
+                !SessionGateway.IsFromServer(fromPeer) || SessionGateway.IsDedicatedActive &&
+                (!SessionGateway.IsServerPushInDedicated(fromPeer) || CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid == true))
                 return;
             try
             {
@@ -488,7 +488,7 @@ namespace SailwindCoop.Sync
                         LogicalFleet.Seed = msg;
                     return;
                 }
-                if (msg.Stage != EoTraderFleetMsg.Phase.View || SessionGateway.IsP2PHost(net) ||
+                if (msg.Stage != EoTraderFleetMsg.Phase.View || CoopNet.IsP2PHost(net) ||
                     (LogicalFleet.View != null && msg.Lease == LogicalFleet.Viewer && msg.Sequence <= LogicalFleet.Viewed)) return;
                 var snapshot = EoTraderFleetState.Decode(msg.Data);
                 LogicalFleet.View = snapshot;
@@ -501,16 +501,16 @@ namespace SailwindCoop.Sync
 
         internal static void TickTraderFleet(CoopNet net)
         {
-            if (!TraderFleetReady || !SessionGateway.IsGameplayConnected(net)) return;
+            if (!TraderFleetReady || !SessionGateway.IsGameplayConnected()) return;
             try
             {
                 bool dedicated = LogicalDedicated(net);
-                bool authority = dedicated && SessionGateway.IsEconomyAuthority(net);
+                bool authority = dedicated && SessionGateway.IsEconomyAuthority();
                 if (dedicated && Time.unscaledTime >= LogicalFleet.NextQuery &&
                     (authority ? LogicalFleet.Writer == System.Guid.Empty && LogicalFleet.Seed == null : LogicalFleet.View == null))
                 {
                     LogicalFleet.NextQuery = Time.unscaledTime + 2f;
-                    SessionGateway.SendMod(net, new EoTraderFleetMsg(), EoTraderFleetMsg.Feature);
+                    SessionGateway.SendMod(new EoTraderFleetMsg(), EoTraderFleetMsg.Feature);
                 }
                 var world = LogicalFleet.ReadyWorld();
                 if (world == null) return;
@@ -549,7 +549,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
 
-                if (!SessionGateway.IsEconomyAuthority(net) && LogicalFleet.View != null &&
+                if (!SessionGateway.IsEconomyAuthority() && LogicalFleet.View != null &&
                     (LogicalFleet.ViewPending || !ReferenceEquals(LogicalFleet.AppliedViewTo, world)))
                 {
                     LogicalFleet.Apply(world, LogicalFleet.View);
@@ -557,7 +557,7 @@ namespace SailwindCoop.Sync
                     LogicalFleet.ViewPending = false;
                 }
 
-                bool classic = SessionGateway.IsP2PHost(net) && SessionGateway.HasAnyModPeer(net, EoTraderFleetMsg.Feature);
+                bool classic = CoopNet.IsP2PHost(net) && SessionGateway.HasAnyModPeer(EoTraderFleetMsg.Feature);
                 if (!classic || Time.unscaledTime < LogicalFleet.NextPublish) return;
                 LogicalFleet.NextPublish = Time.unscaledTime + 2.5f;
                 var data = LogicalFleet.Capture(world).Encode();
@@ -568,7 +568,7 @@ namespace SailwindCoop.Sync
                     Sequence = ++LogicalFleet.Published, Data = data
                 };
                 LogicalFleet.LatestClassic = msg;
-                SessionGateway.SendMod(net, msg, EoTraderFleetMsg.Feature);
+                SessionGateway.SendMod(msg, EoTraderFleetMsg.Feature);
             }
             catch (Exception ex)
             {
@@ -579,13 +579,13 @@ namespace SailwindCoop.Sync
 
         internal static void SendTraderFleetBaseline(CoopNet net, NetPeer peer)
         {
-            if (LogicalFleet.LatestClassic != null && SessionGateway.IsP2PHost(net) &&
-                SessionGateway.HasPeerModFeature(net, peer, EoTraderFleetMsg.Feature))
-                SessionGateway.ReplyMod(net, peer, LogicalFleet.LatestClassic);
+            if (LogicalFleet.LatestClassic != null && CoopNet.IsP2PHost(net) &&
+                SessionGateway.HasPeerModFeature(EoTraderFleetMsg.Feature))
+                SessionGateway.Send(LogicalFleet.LatestClassic);
         }
 
         private static bool FleetOwnsTraderVisuals(CoopNet net) => TraderFleetReady &&
-            LogicalFleet.AppliedViewTo != null && !SessionGateway.IsEconomyAuthority(net);
+            LogicalFleet.AppliedViewTo != null && !SessionGateway.IsEconomyAuthority();
 
         // Handle demotion in receive order, including a loss and re-grant in one Unity frame.
         internal static void RevokeTraderFleetGrant()

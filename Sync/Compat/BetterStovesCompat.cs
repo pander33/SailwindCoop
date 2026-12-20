@@ -28,9 +28,9 @@ namespace SailwindCoop.Sync
         private const float WaitingPourTimeoutSeconds = 5f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
-        private static bool Active => Feature != ModFeatures.None && SessionGateway.CanReceiveModState(Net) &&
-            (Host || SessionGateway.HasRemoteModFeature(Net, Feature));
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader();
+        private static bool Active => Feature != ModFeatures.None && SessionGateway.CanReceiveModState() &&
+            (Host || SessionGateway.HasRemoteModFeature(Feature));
         internal static ModFeatures Feature => !SyncEnabled || (_usesVittles && !VittlesCompat.Ready)
             ? ModFeatures.None : _usesVittles ? ModFeatures.VittlesSoup : ModFeatures.BetterStoves;
 
@@ -185,7 +185,7 @@ namespace SailwindCoop.Sync
                 var mug = vessel.GetComponent<SaveablePrefab>();
                 if (pot == null || mug == null) return false;
                 items.PrepareHostItemAction(source, vessel);
-                SessionGateway.SendMod(Net, new VittlesPourRequestMsg { RequestId = ++_nextPour, PotId = pot.instanceId,
+                SessionGateway.SendMod(new VittlesPourRequestMsg { RequestId = ++_nextPour, PotId = pot.instanceId,
                     MugId = mug.instanceId, Ladle = ladle }, Feature, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[BetterStovesCompat] Vittles pour: " + e.Message); }
@@ -194,8 +194,8 @@ namespace SailwindCoop.Sync
 
         internal static void OnVittlesPour(VittlesPourRequestMsg msg, NetPeer peer)
         {
-            if (!Host || !Active || !SessionGateway.HasPeerModFeature(Net, peer, Feature)) return;
-            uint actor = SessionGateway.SenderNetId(Net, peer);
+            if (!Host || !Active || !SessionGateway.HasPeerModFeature(Feature)) return;
+            uint actor = SessionGateway.SenderNetId();
             if (actor == 0 || AppliedPours.TryGet(actor, msg.RequestId, out _)) return;
             ulong key = ((ulong)actor << 32) | msg.RequestId;
             if (_waitingPours.TryGetValue(key, out var queued)) msg = queued.Msg;
@@ -262,7 +262,7 @@ namespace SailwindCoop.Sync
             ItemSync.Instance?.BroadcastCurrentState(msg.PotId);
             ItemSync.Instance?.BroadcastCurrentState(msg.MugId);
             if (!string.IsNullOrEmpty(reason))
-                SessionGateway.NotifyActor(Net, actor, new GameplayNoticeMsg
+                SessionGateway.Send(new GameplayNoticeMsg
                 {
                     Kind = GameplayNoticeKind.ActionUnavailable,
                     ActorNetId = actor,
@@ -317,7 +317,7 @@ namespace SailwindCoop.Sync
                 if (_applying || !Active || __1 == null || !Host) return;
                 var msg = Capture(__1);
                 if (msg != null)
-                    SessionGateway.SendMod(Net, msg, Feature, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.SendMod(msg, Feature, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e)
             {
@@ -365,7 +365,7 @@ namespace SailwindCoop.Sync
 
         public static void OnRemote(SoupMugStateMsg msg, NetPeer fromPeer)
         {
-            bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(Net, fromPeer);
+            bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(fromPeer);
             if (!Active || msg == null || msg.InstanceId == 0 || (Host && !serverPush)) return;
             if (!IsFinite(msg.FoodPerUnit) || !IsFinite(msg.VitPerUnit) || !IsFinite(msg.ProtPerUnit) ||
                 !IsFinite(msg.Heat) || !IsFinite(msg.Spoil)) return;
@@ -383,8 +383,8 @@ namespace SailwindCoop.Sync
 
         public static void ResyncTo(NetPeer peer)
         {
-            if (!SessionGateway.IsP2PHost(Net) || !SyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(Net, peer, Feature)) return;
+            if (!CoopNet.IsP2PHost(Net) || !SyncEnabled || peer == null) return;
+            if (!SessionGateway.HasPeerModFeature(Feature)) return;
             try
             {
                 foreach (var comp in UnityEngine.Object.FindObjectsOfType(_soupMugType))

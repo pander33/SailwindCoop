@@ -85,7 +85,7 @@ namespace SailwindCoop.Sync
 			SessionGateway.IsDedicatedPlaying, _personal, GameState.recovering, _personalAge);
 		/// <summary>Seconds since the shared sleep changed phase; for diagnostics.</summary>
 		internal float PhaseAge => _timing.Age;
-		internal bool Connected => SessionGateway.IsGameplayConnected(_net);
+		internal bool Connected => SessionGateway.IsGameplayConnected();
 		internal bool OwnsSleep => _blackout || _personal || _order.Active;
 		internal bool Applying => _applying;
 		public string SleepText => _order.Active ? "shared " + _order.Phase : _personal ? "personal" : "awake";
@@ -153,13 +153,13 @@ namespace SailwindCoop.Sync
 				return;
 			}
 
-			if (SessionGateway.IsP2PHost(_net)) HostEnd(SleepPhase.Wake, "boat emergency");
+			if (CoopNet.IsP2PHost(_net)) HostEnd(SleepPhase.Wake, "boat emergency");
 		}
 
 		internal void WakeFromClockAlarm(uint cycle, bool remote)
 		{
 			if (!Connected || _applying || GameState.sleepingInTavern || GameState.recovering) return;
-			if (SessionGateway.IsP2PHost(_net) && cycle != 0 && cycle == SharedSleepCycle)
+			if (CoopNet.IsP2PHost(_net) && cycle != 0 && cycle == SharedSleepCycle)
 				HostEnd(SleepPhase.Wake, "alarm clock");
 			else if (_personal && (!remote || SessionGateway.IsDedicatedPlaying))
 			{
@@ -175,7 +175,7 @@ namespace SailwindCoop.Sync
 			if (coop != null && coop.Dedicated != null)
 				coop.Dedicated.FlushCharacterState(force: true);
 			_leftShared = true;
-			if (SessionGateway.IsP2PHost(_net)) HostEnd(SleepPhase.Cancel, why);
+			if (CoopNet.IsP2PHost(_net)) HostEnd(SleepPhase.Cancel, why);
 			else
 			{
 				// Tell the host immediately, including when its world is paused.
@@ -208,8 +208,8 @@ namespace SailwindCoop.Sync
 		/// <param name="damaged">The transform of the boat's BoatDamage: the parent of its hulls.</param>
 		internal void BoatAlarm(Transform damaged)
 		{
-			bool canBroadcast = SessionGateway.IsP2PHost(_net) ||
-			                    (SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader(_net));
+			bool canBroadcast = CoopNet.IsP2PHost(_net) ||
+			                    (SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader());
 			if (!Connected || !canBroadcast || _order.Active || damaged == null) return;
 			float now = Time.realtimeSinceStartup;
 			int key = damaged.GetInstanceID();
@@ -229,7 +229,7 @@ namespace SailwindCoop.Sync
 							ActorNetId = 0u,
 							Detail = detail,
 						};
-						SessionGateway.Send(_net, notice, DeliveryMethod.ReliableOrdered);
+						SessionGateway.Send(notice, DeliveryMethod.ReliableOrdered);
 						OnNotice(notice);
 					}
 					else
@@ -281,7 +281,7 @@ namespace SailwindCoop.Sync
 				RequestId = NextRequest(), Phase = SleepPhase.Awake,
 				Address = AddressFor(entrance.transform, SleepSource.Onsen)
 			};
-			if (SessionGateway.IsP2PHost(_net))
+			if (CoopNet.IsP2PHost(_net))
 			{
 				ProcessEntrance(request, _net.MyNetId, null);
 				return;
@@ -289,7 +289,7 @@ namespace SailwindCoop.Sync
 
 			if (!string.IsNullOrEmpty(request.Address.Path))
 				_entrances[request.Address.Path] = request.Address;
-			SessionGateway.Send(_net, request, DeliveryMethod.ReliableOrdered);
+			SessionGateway.Send(request, DeliveryMethod.ReliableOrdered);
 			_pendingEntrance = request;
 			_order.BeginEntrance(request.RequestId);
 			_entrancePendingAge = _entranceRetryAt = 0f;
@@ -310,7 +310,7 @@ namespace SailwindCoop.Sync
 
 		public void OnSleepRequest(SleepRequestMsg request, NetPeer peer)
 		{
-			if (!SessionGateway.IsP2PHost(_net) || !Connected) return;
+			if (!CoopNet.IsP2PHost(_net) || !Connected) return;
 			uint actor = _net.PlayerNetIdForPeer(peer);
 			if (actor == 0) return;
 			if (request.Baseline)
@@ -358,7 +358,7 @@ namespace SailwindCoop.Sync
 
 		public void OnSleepPresence(SleepPresenceMsg msg, NetPeer peer)
 		{
-			if (!SessionGateway.IsP2PHost(_net) || !Connected) return;
+			if (!CoopNet.IsP2PHost(_net) || !Connected) return;
 			uint actor = _net.PlayerNetIdForPeer(peer);
 			if (actor != 0) _presence[actor] = msg.Flags;
 		}
@@ -375,7 +375,7 @@ namespace SailwindCoop.Sync
 		public void SendBaseline(NetPeer peer)
 		{
 			uint actor = _net.PlayerNetIdForPeer(peer);
-			if (!SessionGateway.IsP2PHost(_net) || actor == 0) return;
+			if (!CoopNet.IsP2PHost(_net) || actor == 0) return;
 			ScanOpenEntrances();
 			// A player who just loaded in is awake: end an active shared sleep cleanly instead of
 			// handing him Sleeping only to cancel it on the next presence tick.
@@ -395,14 +395,14 @@ namespace SailwindCoop.Sync
 			bool dedicated = SessionGateway.IsDedicatedActive;
 			if (dedicated)
 			{
-				if (state == null || !SessionGateway.IsServerPushInDedicated(_net, peer)) return;
+				if (state == null || !SessionGateway.IsServerPushInDedicated(peer)) return;
 			}
 			else if (_net.Role != Role.Client || !_net.IsHostPeer(peer))
 			{
 				return;
 			}
 
-			uint myNetId = SessionGateway.LocalNetId(_net);
+			uint myNetId = SessionGateway.LocalNetId();
 			if (state.EntranceCommitted && state.Entrance != null && state.Entrance.Source == SleepSource.Onsen &&
 				!string.IsNullOrEmpty(state.Entrance.Path))
 			{
@@ -643,7 +643,7 @@ namespace SailwindCoop.Sync
 				else if (_entranceRetryAt >= 1f)
 				{
 					_entranceRetryAt = 0f;
-					SessionGateway.Send(_net, _pendingEntrance, DeliveryMethod.ReliableOrdered);
+					SessionGateway.Send(_pendingEntrance, DeliveryMethod.ReliableOrdered);
 				}
 			}
 
@@ -687,7 +687,7 @@ namespace SailwindCoop.Sync
 				return;
 			}
 
-			if (!SessionGateway.IsP2PHost(_net)) return;
+			if (!CoopNet.IsP2PHost(_net)) return;
 			if (!_worldWarp && Time.timeScale > 0f)
 			{
 				StartWarp();
@@ -818,7 +818,7 @@ namespace SailwindCoop.Sync
 				return;
 			}
 
-			if (!SessionGateway.IsP2PHost(_net) || _order.Phase == SleepPhase.Begin) return;
+			if (!CoopNet.IsP2PHost(_net) || _order.Phase == SleepPhase.Begin) return;
 			bool allInBed = Ready(mine), allTimeskip = Has(mine, SleepPresenceMsg.Timeskip);
 			bool allRested = Has(mine, SleepPresenceMsg.Rested), tavern = Has(mine, SleepPresenceMsg.Tavern);
 			foreach (var member in _net.RosterRaw)
@@ -854,7 +854,7 @@ namespace SailwindCoop.Sync
 
 		private void SendPresence(byte flags)
 		{
-			SessionGateway.Send(_net, new SleepPresenceMsg { Flags = flags }, DeliveryMethod.ReliableOrdered);
+			SessionGateway.Send(new SleepPresenceMsg { Flags = flags }, DeliveryMethod.ReliableOrdered);
 			_sentPresence = flags;
 			_presenceResendAt = 0f;
 		}
@@ -1189,7 +1189,7 @@ namespace SailwindCoop.Sync
 			=> GameState.playing && !GameState.currentlyLoading && !GameState.justStarted;
 
 		private bool Paused()
-			=> PauseHolds() || HostPauseHolds() || (SessionGateway.IsP2PHost(_net) && Time.timeScale <= 0f) ||
+			=> PauseHolds() || HostPauseHolds() || (CoopNet.IsP2PHost(_net) && Time.timeScale <= 0f) ||
 			   GameMenuHolds();
 
 		private void Fade(bool sleeping)
@@ -1310,7 +1310,7 @@ namespace SailwindCoop.Sync
 
 		private void NotifyRemoteEntranceOpened(uint actorNetId, Vector3 worldPos, bool hasPos)
 		{
-			string actor = SessionGateway.GetPlayerName(_net, actorNetId);
+			string actor = SessionGateway.GetPlayerName(actorNetId);
 			var coop = CoopBehaviour.Instance;
 			if (coop != null) coop.ShowToast(actor + " opened the hot springs");
 			if (hasPos) PlayerActionAudioCatalog.PlayWorldGoldAt(worldPos, 25f);

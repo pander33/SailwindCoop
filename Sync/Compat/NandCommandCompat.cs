@@ -43,9 +43,9 @@ namespace SailwindCoop.Sync
         private static bool BeforeSharedCommand()
         {
             var net = CoopBehaviour.Instance?.Net;
-            if (!SessionGateway.IsBubbleMember(net) &&
-                !SessionGateway.IsAwaitingWorldSync(net) &&
-                (!SessionGateway.IsDedicatedActive || SessionGateway.IsHostOrBubbleLeader(net)))
+            if (!SessionGateway.IsBubbleMember() &&
+                !SessionGateway.IsAwaitingWorldSync() &&
+                (!SessionGateway.IsDedicatedActive || SessionGateway.IsHostOrBubbleLeader()))
                 return true;
             CoopBehaviour.Notice("This NANDCommand action changes the shared world. Run it on the host.");
             return false;

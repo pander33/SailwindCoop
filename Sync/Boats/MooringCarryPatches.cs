@@ -173,7 +173,7 @@ namespace SailwindCoop.Sync
             {
                 ushort boat = BoatLocator.IndexOf(hull);
                 if (boat != 0 && boat != BoatLocator.NoBoat &&
-                    (SessionGateway.IsDedicatedKnownVessel(boat) || SessionGateway.IsDedicatedBubbleBoat(null, boat))) return true;
+                    (SessionGateway.IsDedicatedKnownVessel(boat) || SessionGateway.IsDedicatedBubbleBoat(boat))) return true;
             }
             return false;
         }

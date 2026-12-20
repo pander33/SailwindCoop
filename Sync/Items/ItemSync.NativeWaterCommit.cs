@@ -33,7 +33,7 @@ namespace SailwindCoop.Sync
             }
 
             var scope = dedicated.NativeWaterScope;
-            uint actor = SessionGateway.LocalNetId(_net);
+            uint actor = SessionGateway.LocalNetId();
             var from = pair[source];
             var into = pair[target];
             var intent = new NativeWaterCommitWire.Intent(scope, actor, dedicated.NextNativeWaterOperation(),

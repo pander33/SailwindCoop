@@ -41,7 +41,7 @@ namespace SailwindCoop.Sync
             {
                 var coop = CoopBehaviour.Instance;
                 if (coop == null) return;
-                bool guestWorld = SessionGateway.IsGuestWorld(coop.Net);
+                bool guestWorld = SessionGateway.IsGuestWorld();
                 if (!guestWorld || GameState.modData == null) return;
 
                 if (GameState.modData.TryGetValue(Guid, out string existing) && !string.IsNullOrWhiteSpace(existing))

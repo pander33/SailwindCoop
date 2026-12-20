@@ -239,7 +239,7 @@ namespace SailwindCoop.Runtime
 			if (state != null && state.Running)
 			{
 				CoopBehaviour coop = CoopBehaviour.Instance;
-				NetClock clock = coop != null && coop.Net != null ? coop.Net.Clock : null;
+				NetClock clock = coop?.SessionClock;
 				if (clock != null)
 					return clock.ServerTimeMs;
 			}

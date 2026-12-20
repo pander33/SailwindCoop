@@ -112,7 +112,7 @@ namespace SailwindCoop.Sync
             ExpireLegacyRefuelFlights();
             if (_legacyRefuelEndpoint.ContainsKey(lampState.InstanceId) || _legacyRefuelEndpoint.ContainsKey(source.InstanceId))
                 return true; // Absorb a second click, not a later Pick/Drop on either item.
-            uint actor = SessionGateway.LocalNetId(_net);
+            uint actor = SessionGateway.LocalNetId();
             if (actor == 0) return true;
             var change = new ItemOperationChange
             {
@@ -136,7 +136,7 @@ namespace SailwindCoop.Sync
             _legacyRefuelEndpoint.Add(flight.FuelId, operation);
             _legacyRefuelFlights.Add(operation, flight);
             _legacyRefuelHistory.TryBegin(actor, operation, flight, out _);
-            SessionGateway.Send(_net, new ItemOperationRequestMsg
+            SessionGateway.Send(new ItemOperationRequestMsg
             {
                 OperationId = operation, Changes = new[] { change },
                 Consumed = fuel.oilBottle ? Array.Empty<int>() : new[] { source.InstanceId }

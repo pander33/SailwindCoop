@@ -90,7 +90,7 @@ namespace SailwindCoop.Sync
         private static bool ReadNative<T>(PluginInfo info, out T data)
         {
             var net = CoopBehaviour.Instance?.Net;
-            if (_profileReady && (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true || SessionGateway.IsGuestWorld(net)))
+            if (_profileReady && (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true || SessionGateway.IsGuestWorld()))
             {
                 data = default;
                 return false;
@@ -110,7 +110,7 @@ namespace SailwindCoop.Sync
         }
 
         private static bool BeforeNativeSave()
-            => !_profileReady || (!SessionGateway.IsGuestWorld(CoopBehaviour.Instance?.Net) && ItemSync.Instance?.IsClientSession != true);
+            => !_profileReady || (!SessionGateway.IsGuestWorld() && ItemSync.Instance?.IsClientSession != true);
 
         internal static void ObserveHostDay(int day) { if (_profileReady) _hostDay = day; }
 

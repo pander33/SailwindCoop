@@ -18,7 +18,7 @@ namespace SailwindCoop.Sync
         /// Used when their first PlayerState arrives so we instantiate the right model.</summary>
         public void RegisterRemoteAvatarFile(uint netId, string avatarKey)
         {
-            uint myId = SessionGateway.LocalNetId(_net);
+            uint myId = SessionGateway.LocalNetId();
             if (netId == 0u || (myId != 0u && netId == myId) || _gone.Contains(netId)) return;
             string key = ResolveAvatarKey(avatarKey);
             _remoteAvatarFile[netId] = key;
@@ -29,7 +29,7 @@ namespace SailwindCoop.Sync
         /// Updates the per-player appearance map and restyles in place (or schedules rebuild).</summary>
         public void ApplyAvatarChange(uint netId, string avatarKey)
         {
-            uint myId = SessionGateway.LocalNetId(_net);
+            uint myId = SessionGateway.LocalNetId();
             if (netId == 0u || (myId != 0u && netId == myId) || _gone.Contains(netId)) return;
             string key = ResolveAvatarKey(avatarKey);
             _remoteAvatarFile[netId] = key;
@@ -100,13 +100,14 @@ namespace SailwindCoop.Sync
             string wire = ResolveAvatarKey(selection);
             if (NpcAppearance.IsAutoKey(wire, out _, out bool hasSeed) && !hasSeed)
             {
-                string guid = _net != null ? _net.PlayerGuid : "";
-                string name = _net != null ? _net.PlayerName : "Player";
+                var coop = Runtime.CoopBehaviour.Instance;
+                string guid = coop?.LocalProfileGuid ?? "";
+                string name = coop?.LocalPlayerName ?? "Player";
                 wire = NpcAppearance.FormatAutoWireKey(guid, name);
             }
 
-            uint localId = SessionGateway.LocalNetId(_net);
-            uint myId = (SessionGateway.IsConnected(_net) && localId != 0u) ? localId : 1u;
+            uint localId = SessionGateway.LocalNetId();
+            uint myId = (SessionGateway.IsConnected() && localId != 0u) ? localId : 1u;
             var peers = CollectSessionAvatarPeers();
             peers[myId] = wire;
             NpcAppearance.ResolvePeerAppearance(myId, wire, peers, out resolved, out isLegacy, out tintId, out sig);
@@ -120,15 +121,16 @@ namespace SailwindCoop.Sync
         private Dictionary<uint, string> CollectSessionAvatarPeers()
         {
             var peers = new Dictionary<uint, string>();
-            uint myId = SessionGateway.LocalNetId(_net);
+            uint myId = SessionGateway.LocalNetId();
             foreach (var kv in _remoteAvatarFile)
             {
                 if (kv.Key == 0u || kv.Key == myId) continue;
                 peers[kv.Key] = ResolveAvatarKey(kv.Value);
             }
-            if (_net != null && myId != 0u)
+            var coop = Runtime.CoopBehaviour.Instance;
+            if (coop != null && myId != 0u)
             {
-                peers[myId] = ResolveAvatarKey(AvatarCatalog.WireSelection(_net.PlayerGuid, _net.PlayerName));
+                peers[myId] = ResolveAvatarKey(AvatarCatalog.WireSelection(coop.LocalProfileGuid, coop.LocalPlayerName));
             }
             return peers;
         }

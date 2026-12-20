@@ -117,7 +117,6 @@ internal static partial class Program
         {
             const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             // Exercise the real transport-independent gate, without opening Steam or LAN sockets.
-            var netType = asm.GetType("SailwindCoop.Net.CoopNet", true);
             var controllerType = asm.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
             var tickRegistration = controllerType.GetMethod("TickSteamInviteRegistration", Hidden);
             Assert(tickRegistration != null, "startup registration gate must exist in the production assembly");
@@ -196,27 +195,6 @@ internal static partial class Program
             Assert(ValidProfile(fullProfile) && ValidProfile(fullProfile | Flag("VanillaExchange")) &&
                 requiredFlags.All(flag => !ValidProfile(fullProfile & ~flag)),
                 "both Dedicated admission phases require the exact hand-transfer and scoped-simulation baseline");
-            var gateway = asm.GetType("SailwindCoop.Sync.SessionGateway", true);
-            var tunnel = netType.GetField("_tunnel", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            foreach (bool steam in new[] { false, true })
-            {
-                var net = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(netType);
-                if (steam) tunnel.SetValue(net, System.Runtime.Serialization.FormatterServices.GetUninitializedObject(tunnel.FieldType));
-                void Set(string property, string value)
-                {
-                    var p = netType.GetProperty(property);
-                    p.SetValue(net, System.Enum.Parse(p.PropertyType, value));
-                }
-                bool Gate(string name) => (bool)gateway.GetMethod(name).Invoke(null, new[] { net });
-                Assert((bool)netType.GetProperty("OverSteam").GetValue(net) == steam, "wrong simulated transport");
-                Set("State", "Connected");
-                Set("Role", "Host");
-                Assert(Gate("IsP2PHost") && !Gate("IsP2PClientOrDedicated"), "Classic host must retain native boat recovery");
-                Set("Role", "Client");
-                Assert(!Gate("IsP2PHost") && Gate("IsP2PClientOrDedicated"), "Classic guest must not recover host vessel locally");
-                Set("State", "Handshaking");
-                Assert(!Gate("IsGameplayConnected") && !Gate("IsP2PClientOrDedicated"), "Classic reconnect must wait for gameplay");
-            }
             var recovery = asm.GetType("SailwindCoop.Sync.RecoveryPatches", true);
             var pending = recovery.GetField("_pendingDedicatedRequestId", Hidden);
             var resolved = recovery.GetField("_dedicatedBoatResolved", Hidden);
@@ -304,10 +282,38 @@ internal static partial class Program
                 Calls(watchedEndpoints, "LanSearch", "WatchEndpoint"), "both last-join config and bookmarks must follow the Dedicated watch predicate");
 
             var controller = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
-            foreach (string start in new[] { "StartHostSession", "StartStandaloneBubbleWorldSession", "StartEmbeddedBubbleHostSession" })
-                Assert(Find("CoopBehaviour", start).Body.Instructions.Where(i => i.Operand is MethodReference)
-                    .All(i => ((MethodReference)i.Operand).Name == "Notice"),
-                    start + " must refuse without starting a transport or touching a save");
+            var awake = Find("CoopBehaviour", "Awake");
+            Assert(Calls(awake, "CoopBehaviour", "get_SessionClock") &&
+                Calls(awake, "CoopBehaviour", "get_SessionRegistry") &&
+                !awake.Body.Instructions.Any(i => i.Operand is MethodReference called &&
+                    called.DeclaringType.Name == "CoopNet" && called.Name.StartsWith("add_On")),
+                "the WorldServer runtime must own the clock and registry without subscribing to legacy sessions");
+            var reset = Find("CoopBehaviour", "ResetClientSession");
+            Assert(Calls(Find("CoopBehaviour", "TeardownSession"), "CoopBehaviour", "ResetClientSession") &&
+                Calls(Find("CoopBehaviour", "OnApplicationQuit"), "CoopBehaviour", "ResetClientSession") &&
+                Calls(reset, "NetRegistry", "Clear") && Calls(reset, "NetClock", "Reset"),
+                "leaving and quitting must reset shared client state independently of the Classic transport");
+            foreach (string type in new[] { "VoiceSync", "BetterPortsDockSync", "OfficeStateSync" })
+            {
+                var sync = plugin.MainModule.Types.Single(t => t.Name == type);
+                Assert(sync.Fields.All(f => f.FieldType.Name != "CoopNet") &&
+                    sync.Methods.All(m => m.Parameters.All(p => p.ParameterType.Name != "CoopNet") &&
+                        (!m.HasBody || !m.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                            call.DeclaringType.Name == "CoopNet"))), type + " depends on Classic transport");
+            }
+            Assert(Calls(Find("VoiceSync", "OnRemoteVoice"), "SessionGateway", "IsFromServer") &&
+                Calls(Find("VoiceSync", "DrainOutboundToNetwork"), "SessionGateway", "Send"),
+                "voice packets must use the WorldServer session in both directions");
+            void ExpectNoticeOnly(string start, string reason)
+            {
+                var calls = Find("CoopBehaviour", start).Body.Instructions.Select(i => i.Operand)
+                    .OfType<MethodReference>().ToArray();
+                Assert(calls.Length == 1 && calls[0].Name == "Notice", start + ": " + reason);
+            }
+            ExpectNoticeOnly("StartHostSession", "the retired Classic host must stay disabled");
+            // Replace only these two assertions when the public WorldServer host is ready.
+            ExpectNoticeOnly("StartStandaloneBubbleWorldSession", "new world hosting is not public yet");
+            ExpectNoticeOnly("StartEmbeddedBubbleHostSession", "save hosting is not public yet");
             var coopNet = plugin.MainModule.Types.Single(t => t.Name == "CoopNet");
             foreach (string start in new[] { "StartHost", "StartClient", "StartSteamHost", "StartSteamClient", "NewManager" })
                 Assert(coopNet.Methods.All(m => m.Name != start),
@@ -341,15 +347,15 @@ internal static partial class Program
                 !Calls(udp, "DedicatedClientSession", "ConnectSteam") &&
                 !Calls(Find("DedicatedClientSession", "ConnectSteam"), "SteamLink", "OpenClient"),
                 "there is no player-facing or callable Dedicated Steam relay connection");
-            Assert(Calls(Find("RecoveryPatches", "get_Client"), "SessionGateway", "IsP2PClientOrDedicated") &&
-                Calls(Find("RecoveryPatches", "get_HostWithCrew"), "SessionGateway", "IsP2PHost") &&
-                Calls(Find("RecoveryPatches", "get_InSession"), "SessionGateway", "IsGameplayConnected") &&
+            Assert(Calls(Find("RecoveryPatches", "get_Client"), "SessionGateway", "get_IsDedicatedPlaying") &&
+                Calls(Find("RecoveryPatches", "PreRecoverBoat"), "RecoveryPatches", "get_Client") &&
+                Calls(Find("RecoveryPatches", "PreRecoverBoat"), "RecoveryPatches", "WaitDedicatedRecovery") &&
                 Calls(Find("BoatTeleport", "TickTargetBoat"), "BoatTeleport", "JoinReadyDeck") &&
                 Calls(Find("PlayerSync", "SendLocalPose"), "BoatTeleport", "get_JoiningCrewVessel") &&
                 Calls(Find("DebugPanel", "RequestAdminTeleport"), "LocalEmbark", "Hull") &&
                 !Calls(Find("DebugPanel", "RequestAdminTeleport"), "RecoveryPatches", "DebugPrepareTeleport") &&
                 Calls(Find("DebugPanel", "CompleteAdminTeleport"), "RecoveryPatches", "DebugPrepareTeleport"),
-                "Classic host/guest recovery separation and confirmed-only Dedicated join/teleport wiring");
+                "recovery requires a playing WorldServer client and confirmed-only join/teleport wiring");
             Assert(Calls(Find("CoopMenuUI", "JoinFriend"), "CoopMenuUI", "TryResolveSteamFriend") &&
                 Calls(Find("CoopMenuUI", "TryResolveSteamFriend"), "SteamJoinLink", "TryResolveFriend"),
                 "the shared action must check compatibility, not just the rendered button");

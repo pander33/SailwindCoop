@@ -6,6 +6,9 @@ namespace UnityEngine
     {
         public static T[] FindObjectsOfType<T>() => Array.Empty<T>();
     }
+    public sealed class Material { }
+    public sealed class Renderer { public Material sharedMaterial; }
+    public sealed class Light { public bool enabled; }
     public sealed class GameObject
     {
         public static long ActiveQueries;
@@ -24,7 +27,20 @@ public class ShipItem
     public readonly UnityEngine.GameObject gameObject = new();
     public string name => "stub";
 }
-public sealed class ShipItemLight : ShipItem { public float health, amount; }
+public sealed class ShipItemLight : ShipItem
+{
+    public float health, amount;
+    public void OnLoad() { }
+    public T[] GetComponentsInChildren<T>(bool includeInactive) => Array.Empty<T>();
+}
+public sealed class LightHalo
+{
+    public UnityEngine.Light light, copyColorLight;
+    public T GetComponent<T>() where T : class => null;
+    public T GetComponentInParent<T>() where T : class => null;
+    public bool HaloActive() => false;
+    public void ToggleHalo(bool enabled) { }
+}
 public sealed class ShipItemStove : ShipItem
 {
     public float GetHeat() => 0;
@@ -38,11 +54,16 @@ namespace HarmonyLib
     {
         public void Patch(MethodInfo method, HarmonyMethod prefix = null, HarmonyMethod postfix = null) { }
     }
-    public sealed class HarmonyMethod { public HarmonyMethod(MethodInfo method) { } }
+    public sealed class HarmonyMethod
+    {
+        public HarmonyMethod(MethodInfo method) { }
+        public HarmonyMethod(Type type, string name) { }
+    }
     public static class AccessTools
     {
         public delegate ref V FieldRef<T, V>(T instance);
         public static FieldRef<T, V> FieldRefAccess<T, V>(FieldInfo field) => null;
+        public static FieldRef<T, V> FieldRefAccess<T, V>(string name) => null;
     }
 }
 namespace LiteNetLib { public class NetPeer { } }
@@ -72,7 +93,8 @@ namespace SailwindCoop
 }
 namespace SailwindCoop.Sync
 {
-    public static class SessionGateway { public static bool IsConnected(Net.CoopNet n) => true; }
+    public static class SessionGateway { public static bool IsConnected() => true; }
+    public static class ItemComponents { public static bool HasActiveStoveFire(ShipItemStove stove) => false; }
     public static class ItemOperationCapture { public static bool Absorb() => false; }
     public static class InteractionContext { public static bool Suppressed => false; }
     public class ItemSync

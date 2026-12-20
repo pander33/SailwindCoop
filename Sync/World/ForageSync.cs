@@ -40,16 +40,16 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>A session is up: forage spots are kept in step.</summary>
-        internal bool Active => SessionGateway.IsGameplayConnected(_net);
-        internal bool IsGuest => SessionGateway.IsP2PClientOrDedicated(_net);
+        internal bool Active => SessionGateway.IsGameplayConnected();
+        internal bool IsGuest => SessionGateway.IsDedicatedPlaying;
 
         /// <summary>The local player took the item of a forage spot (called after the game's Update).</summary>
         internal void OnLocalTaken(int spawner, ShipItem item)
         {
             if (!Active) return;
             if (!ForagePatches.TryGetCooldown(spawner, out float cooldown)) return;
-            if (SessionGateway.IsP2PHost(_net) || SessionGateway.IsBubbleLeader(_net)) _hostTakenSpots.Add(spawner);
-            SessionGateway.Send(_net, new ForageTakenMsg { Spawner = spawner, Cooldown = cooldown },
+            if (CoopNet.IsP2PHost(_net) || SessionGateway.IsBubbleLeader()) _hostTakenSpots.Add(spawner);
+            SessionGateway.Send(new ForageTakenMsg { Spawner = spawner, Cooldown = cooldown },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             if (item != null)
             {
@@ -66,8 +66,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (SessionGateway.IsBubbleLeader(_net)) _hostTakenSpots.Add(msg.Spawner);
-                if (SessionGateway.IsP2PHost(_net)) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (SessionGateway.IsBubbleLeader()) _hostTakenSpots.Add(msg.Spawner);
+                if (CoopNet.IsP2PHost(_net)) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 if (IsGuest) _receivedTakes[msg.Spawner] = msg.Cooldown;
                 if (!ForagePatches.SetCooldown(msg.Spawner, msg.Cooldown))
                 {

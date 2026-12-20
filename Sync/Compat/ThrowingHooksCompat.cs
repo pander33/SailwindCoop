@@ -137,9 +137,9 @@ namespace SailwindCoop.Sync
         internal static void Tick()
         {
             var net = CoopBehaviour.Instance?.Net;
-            if (!Ready || !SessionGateway.IsConnected(net) || !GameState.playing || GameState.currentlyLoading) return;
+            if (!Ready || !SessionGateway.IsConnected() || !GameState.playing || GameState.currentlyLoading) return;
             _observedSession = true;
-            if (!SessionGateway.IsBubbleMember(net) || !SessionGateway.HasRemoteModFeature(net, ModFeatures.ThrowingHooks)) return;
+            if (!SessionGateway.IsBubbleMember() || !SessionGateway.HasRemoteModFeature(ModFeatures.ThrowingHooks)) return;
             float now = Time.unscaledTime;
             if (now < _nextSend) return;
             _nextSend = now + SendInterval;
@@ -158,7 +158,7 @@ namespace SailwindCoop.Sync
                 if (_sentTarget != id) ReleaseSent(net);
                 var localHand = (Vector3)_handPoint.Invoke(null, new object[] { camera.transform });
                 float ropeLength = Mathf.Max(0f, (float)_ropeLength.GetValue(instance));
-                SessionGateway.Send(net, new ThrowingHookPullMsg
+                SessionGateway.Send(new ThrowingHookPullMsg
                 {
                     Kind = ThrowingHookPullKind.Update, InstanceId = id, PrefabIndex = prefab,
                     HandReal = CoordSpace.LocalToReal(localHand), RopeLength = ropeLength,
@@ -172,7 +172,7 @@ namespace SailwindCoop.Sync
         private static void ReleaseSent(CoopNet net)
         {
             if (_sentTarget == 0) return;
-            SessionGateway.Send(net, ReleaseMessage(_sentTarget, _sentPrefab), DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(ReleaseMessage(_sentTarget, _sentPrefab), DeliveryMethod.ReliableOrdered);
             _sentTarget = 0;
             _sentPrefab = 0;
         }
@@ -181,10 +181,10 @@ namespace SailwindCoop.Sync
         {
             var items = ItemSync.Instance;
             var net = CoopBehaviour.Instance?.Net;
-            if (!Ready || !SessionGateway.IsConnected(net) || items == null || message == null) return;
+            if (!Ready || !SessionGateway.IsConnected() || items == null || message == null) return;
             try
             {
-                if (SessionGateway.IsBubbleMember(net))
+                if (SessionGateway.IsBubbleMember())
                 {
                     if (message.Kind != ThrowingHookPullKind.Release || message.InstanceId != _sentTarget ||
                         message.PrefabIndex != _sentPrefab) return;
@@ -195,9 +195,9 @@ namespace SailwindCoop.Sync
                     _sentPrefab = 0;
                     return;
                 }
-                uint actor = SessionGateway.SenderNetId(net, peer);
-                if (!SessionGateway.IsHostOrBubbleLeader(net) || actor == 0 ||
-                    !SessionGateway.HasPeerModFeature(net, peer, ModFeatures.ThrowingHooks)) return;
+                uint actor = SessionGateway.SenderNetId();
+                if (!SessionGateway.IsHostOrBubbleLeader() || actor == 0 ||
+                    !SessionGateway.HasPeerModFeature(ModFeatures.ThrowingHooks)) return;
                 Tethers.TryGetValue(actor, out var current);
                 bool same = current?.State.InstanceId == message.InstanceId && current.State.PrefabIndex == message.PrefabIndex;
                 if (message.Kind == ThrowingHookPullKind.Release)
@@ -210,12 +210,12 @@ namespace SailwindCoop.Sync
                 if (!items.TryFindThrowingHookTarget(target, out _, out int prefab, allowAboard: same) || prefab != message.PrefabIndex)
                 {
                     if (same) Tethers.Remove(actor);
-                    SessionGateway.ReplyMod(net, peer, ReleaseMessage(message.InstanceId, message.PrefabIndex), DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(ReleaseMessage(message.InstanceId, message.PrefabIndex), DeliveryMethod.ReliableOrdered);
                     return;
                 }
                 if (ReadLatchedTarget(ReadInstance()) == target || HasForeignTether(message.InstanceId, actor))
                 {
-                    SessionGateway.ReplyMod(net, peer, ReleaseMessage(message.InstanceId, message.PrefabIndex), DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(ReleaseMessage(message.InstanceId, message.PrefabIndex), DeliveryMethod.ReliableOrdered);
                     return;
                 }
                 if (current == null) Tethers.Add(actor, current = new Tether());
@@ -247,7 +247,7 @@ namespace SailwindCoop.Sync
                     {
                         Expired.Add(entry.Key);
                         if (!peerGone)
-                            SessionGateway.ReplyMod(net, tether.Peer, ReleaseMessage(state.InstanceId, state.PrefabIndex), DeliveryMethod.ReliableOrdered);
+                            SessionGateway.Send(ReleaseMessage(state.InstanceId, state.PrefabIndex), DeliveryMethod.ReliableOrdered);
                         continue;
                     }
                     ApplyRope(target, CoordSpace.RealToLocal(state.HandReal), state.RopeLength);

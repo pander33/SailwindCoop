@@ -31,7 +31,6 @@ namespace SailwindCoop.Sync
 
     public sealed class CoopSessionContext : IAuthorityContext
     {
-        private readonly Func<bool> _legacyIsHost;
         private readonly HashSet<ushort> _simulatedBoats = new HashSet<ushort>();
         private readonly HashSet<ushort> _slavedBoats = new HashSet<ushort>();
         private readonly Dictionary<ushort, LocalScopedVesselLease> _activeScopedLeases = new Dictionary<ushort, LocalScopedVesselLease>();
@@ -45,16 +44,11 @@ namespace SailwindCoop.Sync
         private uint _leaderNetId;
         private uint _localNetId;
 
-        public CoopSessionContext() : this(() => false) { }
-
-        public CoopSessionContext(Func<bool> legacyIsHost)
-        {
-            _legacyIsHost = legacyIsHost ?? (() => false);
-        }
-
         public bool IsDedicatedClient => _isDedicatedClient;
 
-        public bool IsWorldAuthority => !_isDedicatedClient && _legacyIsHost();
+        // This is a client simulation context. The WorldServer owns durable state,
+        // including when it runs in the same process.
+        public bool IsWorldAuthority => false;
 
         public uint ActiveBubbleId => _activeBubbleId;
 
@@ -66,26 +60,22 @@ namespace SailwindCoop.Sync
 
         public bool HasBubbleAssignment => _hasBubbleAssignment;
 
-        public bool IsBubbleLeader =>
-            _hasBubbleAssignment
-                ? (_localNetId != 0u && _leaderNetId == _localNetId)
-                : _legacyIsHost();
+        public bool IsBubbleLeader => _hasBubbleAssignment && _localNetId != 0u && _leaderNetId == _localNetId;
 
         public bool SimulatesBoat(ushort boatIndex)
         {
-            if (!_hasBubbleAssignment) return _legacyIsHost();
-            return _simulatedBoats.Contains(boatIndex) && !IsScopedLeasePending(boatIndex);
+            return IsBubbleLeader && _simulatedBoats.Contains(boatIndex) && !IsScopedLeasePending(boatIndex);
         }
 
         public bool DrivesRemoteBoat(ushort boatIndex)
         {
-            if (!_hasBubbleAssignment) return !_legacyIsHost();
+            if (!_hasBubbleAssignment) return false;
             return _slavedBoats.Contains(boatIndex) || IsScopedLeasePending(boatIndex);
         }
 
         public bool SimulatesItem(uint itemId, ushort supportBoatIndex)
         {
-            if (!_hasBubbleAssignment) return _legacyIsHost();
+            if (!_hasBubbleAssignment) return false;
             if (supportBoatIndex != ushort.MaxValue) return SimulatesBoat(supportBoatIndex);
             return IsBubbleLeader;
         }

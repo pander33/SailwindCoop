@@ -72,11 +72,10 @@ namespace SailwindCoop.Sync
             _solidCargo.Remove(item);
             if (_byItem.TryGetValue(item, out var entry))
             {
-                entry.Net.Clear();
-                entry.ClearHeldPose();
+                // A delayed membership can resolve as a loose item on a different
+                // simulator. Discard its old playback clock and drop blend as well.
+                ResetItemPose(entry);
                 entry.RemotePose = null;
-                entry.PendingDrop = entry.PendingDropHandover = false;
-                entry.ClientFloatingOnCrest = entry.PuppetSettled = false;
             }
             var proxy = item.itemRigidbodyC;
             bool nativeDisableCol = proxy != null && proxy.disableCol;

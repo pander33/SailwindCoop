@@ -45,7 +45,7 @@ namespace SailwindCoop.Sync
                 SessionGateway.SendOfficeWages(OfficeWagesReceipt.Request(_wageRequest, _wageRequestDebt));
             }
             if (_wageTicket == Guid.Empty && _officeMidnight.HasValue &&
-                SessionGateway.IsEconomyAuthority(_net) && GameState.playing && !GameState.currentlyLoading &&
+                SessionGateway.IsEconomyAuthority() && GameState.playing && !GameState.currentlyLoading &&
                 ApplyPending())
             {
                 int midnight = _officeMidnight.Value;
@@ -56,11 +56,11 @@ namespace SailwindCoop.Sync
 
         internal void ReceiveWagesReceipt(WorldAdminEnvelopeMsg msg, NetPeer peer)
         {
-            if (!SessionGateway.IsDedicatedPlaying || !SessionGateway.IsServerPushInDedicated(_net, peer) ||
-                !SessionGateway.HasRemoteModFeature(_net, OfficeWagesReceipt.Feature)) return;
+            if (!SessionGateway.IsDedicatedPlaying || !SessionGateway.IsServerPushInDedicated(peer) ||
+                !SessionGateway.HasRemoteModFeature(OfficeWagesReceipt.Feature)) return;
             if (OfficeWagesReceipt.TryOrder(msg, out Guid ticket, out var debt))
             {
-                if (!SessionGateway.IsEconomyAuthority(_net)) return;
+                if (!SessionGateway.IsEconomyAuthority()) return;
                 if (OfficeWagesPending) return; // the server serializes tickets
                 if (!GameState.playing || GameState.currentlyLoading || !ApplyPending())
                 {
@@ -110,7 +110,7 @@ namespace SailwindCoop.Sync
             var wage = _wageStageDebt;
             var midnight = _officeMidnight;
             ClearWagePreview();
-            if (!SessionGateway.IsEconomyAuthority(_net)) return;
+            if (!SessionGateway.IsEconomyAuthority()) return;
             if (status == OfficeWagesReceipt.Settled && state != null)
             {
                 _sent = state;

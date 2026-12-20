@@ -164,7 +164,7 @@ internal static partial class Program
     private static void VerifyScopedPendingPlaybackFence()
     {
         const ushort boat = 42;
-        var scope = new CoopSessionContext(() => false);
+        var scope = new CoopSessionContext();
         ushort[] self = { boat }, none = System.Array.Empty<ushort>();
         Assert(scope.ApplyBubbleAssign(1u, 10u, 2u, 2u, self, none, true), "local authority assignment applies");
         scope.ConfigureScopedLeases(true, null);
@@ -274,6 +274,7 @@ internal static partial class Program
             Assert(Calls(Entry(session, "TryCompleteCatchUp"), "TryApplyCatchUp") &&
                 Calls(onResult, "CompleteDedicatedJoin") && Calls(onResult, "HandleDedicatedDisconnected") &&
                 Calls(complete, "CommitStagedLoadFile") &&
+                CallIndex(complete, "OnGuestWorldLoaded") > CallIndex(complete, "CommitStagedLoadFile") &&
                 CallIndex(disconnected, "ReportFailedReconnectAttempt") >= 0 &&
                 CallIndex(disconnected, "ReportFailedReconnectAttempt") < CallIndex(disconnected, "Arm"),
                 "the ready callback alone promotes the world and pending failures are counted before ever arming a new budget");

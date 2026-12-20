@@ -297,10 +297,10 @@ namespace SailwindCoop.Runtime
             if (string.Equals(clean, _lastSyncedPlayerName, System.StringComparison.Ordinal))
                 return;
 
-            string prev = _net.PlayerName;
+            string prev = _coop.LocalPlayerName;
             _coop.PersistCurrentSlotPlayerName(clean);
             _lastSyncedPlayerName = clean;
-            _net.PlayerName = clean;
+            _coop.LocalPlayerName = clean;
             _playerName = clean;
             if (!string.Equals(prev, clean, System.StringComparison.Ordinal))
                 _coop.Players?.OnLocalSelectionChanged();
@@ -328,8 +328,8 @@ namespace SailwindCoop.Runtime
             if (!dirty)
                 _lastSyncedPlayerName = effective;
 
-            string prev = _net.PlayerName;
-            _net.PlayerName = effective;
+            string prev = _coop.LocalPlayerName;
+            _coop.LocalPlayerName = effective;
             _playerName = effective;
             if (!string.Equals(prev, effective, System.StringComparison.Ordinal))
                 _coop.Players?.OnLocalSelectionChanged();
@@ -359,8 +359,8 @@ namespace SailwindCoop.Runtime
             if (!string.IsNullOrEmpty(_coop.Dedicated.LocalPlayerName) &&
                 string.Equals(clean, _coop.Dedicated.LocalPlayerName, System.StringComparison.OrdinalIgnoreCase))
                 return true;
-            if (!string.IsNullOrEmpty(_net.PlayerName) &&
-                string.Equals(clean, _net.PlayerName, System.StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(_coop.LocalPlayerName) &&
+                string.Equals(clean, _coop.LocalPlayerName, System.StringComparison.OrdinalIgnoreCase))
                 return true;
             return false;
         }

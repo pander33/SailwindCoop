@@ -19,7 +19,7 @@ namespace SailwindCoop.WorldServer
 
         // Used before writing a generated config and again under the world lock at open.
         // A missing marker is not a request to create a fresh world over existing data.
-        internal static void Preflight(string directory, ServerConfig config)
+        internal static void Preflight(string directory, ServerConfig config, PlayableWorldSelection selection = null)
         {
             RejectRawImport(config);
             if (IsInitializedOrIncomplete(directory))
@@ -28,9 +28,11 @@ namespace SailwindCoop.WorldServer
                     !CheckpointWriter.TryLoadLatestValidReadOnly(directory, out var db, out _, out var manifest))
                     throw Incompatible();
                 RequirePlayableCheckpoint(db, manifest);
+                selection?.Verify(db, manifest);
             }
             else
             {
+                selection?.Verify(null, null);
                 if (!ServerConfig.IsPlaceholderOrEmptyWorldId(config.WorldId))
                     RequireWorldId(config.WorldId);
                 RejectDroppedSave(directory, config);

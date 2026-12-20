@@ -458,7 +458,7 @@ namespace SailwindCoop.Sync
                 return false;
             }
 
-            if (SessionGateway.IsBubbleLeader(_net))
+            if (SessionGateway.IsBubbleLeader())
             {
                 try
                 {

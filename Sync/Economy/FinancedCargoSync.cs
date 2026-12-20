@@ -63,14 +63,14 @@ namespace SailwindCoop.Sync
         internal bool TryBeginOrigination(int count, out Origination capture)
         {
             capture = null;
-            if (!OwnerBound || !SessionGateway.IsEconomyAuthority(_net) || !CanOpen(count)) return false;
+            if (!OwnerBound || !SessionGateway.IsEconomyAuthority() || !CanOpen(count)) return false;
             var before = new HashSet<int>();
             if (!EconomyOverhaulCompat.ReadFinanced(before)) return false;
             capture = new Origination(this, before);
             return true;
         }
 
-        internal bool CanSettle(int id) => OwnerBound && SessionGateway.IsEconomyAuthority(_net) &&
+        internal bool CanSettle(int id) => OwnerBound && SessionGateway.IsEconomyAuthority() &&
             !_closing.ContainsKey(id) && _mine.TryGetValue(id, out var expected) &&
             EconomyOverhaulCompat.TryLoan(id, out var native) && native.Equals(expected);
 
@@ -105,7 +105,7 @@ namespace SailwindCoop.Sync
                     Owned = added.ToArray(), Closed = closed.ToArray() };
             }
             _retryAt = Time.unscaledTime + 2f;
-            SessionGateway.SendMod(_net, _pending, ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
+            SessionGateway.SendMod(_pending, ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
         }
 
         private void ReceiveLoanView(FinancedCargoMsg msg)
@@ -113,7 +113,7 @@ namespace SailwindCoop.Sync
             if ((!SessionGateway.IsDedicatedPlaying && !SessionGateway.IsDedicatedCatchingUp) ||
                 !EconomyOverhaulCompat.FinanceReady || !msg.Enabled || msg.WorldEpoch == 0 ||
                 msg.Closed.Length != 0 || msg.Revision < _revision || (_epoch != 0 && msg.WorldEpoch != _epoch) ||
-                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.DedicatedFinancedCargo124)) return;
+                !SessionGateway.HasRemoteModFeature(ModFeatures.DedicatedFinancedCargo124)) return;
 
             var locked = new HashSet<int>();
             foreach (int id in msg.InstanceIds) if (id <= 0 || !locked.Add(id)) return;
@@ -151,8 +151,8 @@ namespace SailwindCoop.Sync
 
         internal bool Blocks(ShipItem item)
         {
-            if (!SessionGateway.CanReceiveClientModState(_net) || !EconomyOverhaulCompat.Present ||
-                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul) || item == null) return false;
+            if (!SessionGateway.CanReceiveModState() || !EconomyOverhaulCompat.Present ||
+                !SessionGateway.HasRemoteModFeature(ModFeatures.EconomyOverhaul) || item == null) return false;
             if (SessionGateway.AtomicCargoCredit)
             {
                 var collateral = item.GetComponent<SaveablePrefab>();
@@ -166,7 +166,7 @@ namespace SailwindCoop.Sync
                 return _ids.Contains(id) ? !CanSettle(id) :
                     _opening.ContainsKey(id) || _closing.ContainsKey(id) || EconomyOverhaulCompat.LocalFinanced(item);
             }
-            if (SessionGateway.IsEconomyAuthority(_net))
+            if (SessionGateway.IsEconomyAuthority())
             {
                 var financed = item.GetComponent<SaveablePrefab>();
                 return financed != null && _inherited.Contains(financed.instanceId);
@@ -179,7 +179,7 @@ namespace SailwindCoop.Sync
 
         public void Tick(bool force = false)
         {
-            if (SessionGateway.AtomicCargoCredit || !SessionGateway.IsEconomyAuthority(_net) || !EconomyOverhaulCompat.Present ||
+            if (SessionGateway.AtomicCargoCredit || !SessionGateway.IsEconomyAuthority() || !EconomyOverhaulCompat.Present ||
                 !GameState.playing || GameState.currentlyLoading) return;
             if (!force && Time.unscaledTime < _scanAt) return;
             _scanAt = Time.unscaledTime + .25f;
@@ -192,7 +192,7 @@ namespace SailwindCoop.Sync
                 _inherited.ExceptWith(_scanned);
                 _scanned.UnionWith(_inherited);
                 if (!RememberScan()) return;
-                SessionGateway.SendMod(_net, Snapshot(), ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
+                SessionGateway.SendMod(Snapshot(), ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
                 return;
             }
             var ready = _net.ReadyClientIds(ModFeatures.EconomyOverhaul);
@@ -205,8 +205,8 @@ namespace SailwindCoop.Sync
 
         public void SendBaseline(NetPeer peer)
         {
-            if (!SessionGateway.IsP2PHost(_net) || !EconomyOverhaulCompat.Present ||
-                !SessionGateway.HasPeerModFeature(_net, peer, ModFeatures.EconomyOverhaul) ||
+            if (!CoopNet.IsP2PHost(_net) || !EconomyOverhaulCompat.Present ||
+                !SessionGateway.HasPeerModFeature(ModFeatures.EconomyOverhaul) ||
                 !EconomyOverhaulCompat.ReadFinanced(_scanned)) return;
             var msg = Snapshot();
             peer.Send(msg, DeliveryMethod.ReliableOrdered);
@@ -234,8 +234,8 @@ namespace SailwindCoop.Sync
 
         public void Receive(FinancedCargoMsg msg)
         {
-            if (!SessionGateway.CanReceiveClientModState(_net) || msg == null || !EconomyOverhaulCompat.Present ||
-                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul)) return;
+            if (!SessionGateway.CanReceiveModState() || msg == null || !EconomyOverhaulCompat.Present ||
+                !SessionGateway.HasRemoteModFeature(ModFeatures.EconomyOverhaul)) return;
             if (SessionGateway.AtomicCargoCredit)
             {
                 if (msg.Revision != 0 || !msg.Enabled) return;
@@ -244,7 +244,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (msg.Revision != 0) { ReceiveLoanView(msg); return; }
-            if (OwnerBound || (!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority(_net))) return;
+            if (OwnerBound || (!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority())) return;
             _received = true; _enabled = msg.Enabled;
             _ids.Clear(); _ids.UnionWith(msg.InstanceIds);
             EconomyOverhaulCompat.ClearSettledLoans(_ids);

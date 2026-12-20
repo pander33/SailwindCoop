@@ -369,7 +369,7 @@ namespace SailwindCoop.Sync
         }
 
         private static void ReplyDogPurchase(NetPeer sender, Guid world, Guid purchase, string result)
-            => SessionGateway.ReplyMod(Net, sender, CreateMessage(MsgDogPurchase, w =>
+            => SessionGateway.Send(CreateMessage(MsgDogPurchase, w =>
             {
                 WritePurchaseId(w, world, purchase); w.Write(result[0] == '1'); w.Write(result.Substring(1));
             }), DeliveryMethod.ReliableOrdered);
@@ -578,10 +578,10 @@ namespace SailwindCoop.Sync
         {
             if (message is PetRequestMsg)
             {
-                if (!Host || !SessionGateway.HasPeerModFeature(Net, sender, ModFeatures.FurstMate)) return;
+                if (!Host || !SessionGateway.HasPeerModFeature(ModFeatures.FurstMate)) return;
             }
-            else if (!Guest && !(SyncEnabled && (SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(Net, sender)) &&
-                SessionGateway.HasRemoteModFeature(Net, ModFeatures.FurstMate))) return;
+            else if (!Guest && !(SyncEnabled && (SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(sender)) &&
+                SessionGateway.HasRemoteModFeature(ModFeatures.FurstMate))) return;
             if (!SessionGateway.IsDedicatedCatchingUp && (!GameState.playing || GameState.currentlyLoading)) return;
             using (var data = new MemoryStream(message.Data, writable: false))
             using (var reader = new BinaryReader(data))

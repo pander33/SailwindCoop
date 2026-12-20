@@ -26,7 +26,7 @@ namespace SailwindCoop.Sync
             ushort boat = BoatLocator.IndexOf(hull);
             var body = InteractionSync.BoatForceBody(hull);
             if (boat == BoatLocator.NoBoat || body == null || oar.waterPos == null ||
-                !SessionGateway.DrivesRemoteBoat(_net, boat)) return;
+                !SessionGateway.DrivesRemoteBoat(boat)) return;
 
             if (_rowingOar != entry || _rowingBoat != boat) FlushOarStroke();
             _rowingOar = entry;
@@ -41,14 +41,14 @@ namespace SailwindCoop.Sync
             if (_rowingOar == null || _oarForce.Seconds <= 0f) return;
             if (SessionGateway.IsDedicatedActive &&
                 (!DedicatedBoatAccess.CanUseBoatIndex(_rowingBoat, notify: false) ||
-                 !SessionGateway.DrivesRemoteBoat(_net, _rowingBoat)))
+                 !SessionGateway.DrivesRemoteBoat(_rowingBoat)))
             {
                 ClearOarStroke();
                 return;
             }
             var msg = new OarStrokeMsg { BoatIndex = _rowingBoat, InstanceId = _rowingOar.InstanceId, PrefabIndex = _rowingOar.PrefabIndex };
             _oarForce.Write(msg);
-            SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(msg, DeliveryMethod.ReliableOrdered);
             ClearOarStroke();
         }
 
@@ -81,7 +81,7 @@ namespace SailwindCoop.Sync
             boat = null;
             syncedOverWater = false;
             if (oar == null || !_byItem.TryGetValue(oar, out var entry)) return false;
-            if (entry.HolderNetId == 0 || entry.HolderNetId == SessionGateway.LocalNetId(_net)) return false;
+            if (entry.HolderNetId == 0 || entry.HolderNetId == SessionGateway.LocalNetId()) return false;
             if (entry.HeldSample != null)
                 boat = entry.HeldSample.Frame == CoordFrame.Boat ? BoatLocator.FindByIndex(entry.HeldSample.BoatIndex) : null;
             else if (entry.RemotePose != null)

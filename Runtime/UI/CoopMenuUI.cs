@@ -589,7 +589,7 @@ namespace SailwindCoop.Runtime
             _viewTransferBoatIndex = _transferBoatIndex;
 
             _viewCanExportWorld = GameState.playing && !GameState.currentlyLoading &&
-                !_viewIsDedicated && !SessionGateway.IsGuestWorld(_net) &&
+                !_viewIsDedicated && !SessionGateway.IsGuestWorld() &&
                 !CoopSettingsLogic.IsDedicatedCoopSlot(SaveSlots.currentSlot);
             _viewLeavingWorld = _coop.LeavingWorld;
             _viewSavingBeforeJoin = _coop.SavingBeforeJoin;

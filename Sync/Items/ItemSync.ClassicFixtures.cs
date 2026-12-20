@@ -48,7 +48,7 @@ namespace SailwindCoop.Sync
                 ZeroInactiveStateVelocity(entry, replicated);
                 RecordHostSentPose(entry, replicated);
                 revision = replicated.Revision;
-                SessionGateway.Send(_net, replicated, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(replicated, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             return true;
         }
@@ -59,7 +59,7 @@ namespace SailwindCoop.Sync
             entry = null;
             state = null;
             layout = 0;
-            if (!SessionGateway.IsP2PHost(_net) || !_baselineReady || _net.State != LinkState.Connected ||
+            if (!CoopNet.IsP2PHost(_net) || !_baselineReady || _net.State != LinkState.Connected ||
                 !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading || _operationApplying ||
                 itemId == 0 || itemId > int.MaxValue || !_byInstanceId.TryGetValue((int)itemId, out entry) ||
                 !IsCurrentItemEntry(entry) || !allowed.Contains(entry.PrefabIndex) ||
@@ -79,7 +79,7 @@ namespace SailwindCoop.Sync
             if (coop == null || coop.Players == null ||
                 !coop.Players.TryGetPlacedPlayerRealPos(sender, out var actor)) return false;
             int actorBoat;
-            if (sender == SessionGateway.LocalNetId(_net))
+            if (sender == SessionGateway.LocalNetId())
                 actorBoat = coop.Players.LocalBoatIndex;
             else if (coop.Players.TryGetModPlayerInfo(sender, out _, out ushort remoteBoat, out _))
                 actorBoat = remoteBoat;

@@ -24,7 +24,7 @@ namespace SailwindCoop.Sync
             var hull = ParentBoat(hook.transform) ?? hook.currentActualBoat;
             if (hull == null) return true;
             index = BoatLocator.IndexOf(hull);
-            if (index == BoatLocator.NoBoat || !SessionGateway.IsDedicatedBubbleBoat(_net, index) ||
+            if (index == BoatLocator.NoBoat || !SessionGateway.IsDedicatedBubbleBoat(index) ||
                 DeckAuthorityHeld(index)) return false;
             frame = CoordFrame.Boat;
             return true;
@@ -79,7 +79,7 @@ namespace SailwindCoop.Sync
             EncodeLegacyHookPose(lamp, frame, index, out state.Pos, out state.Rot);
             state.Vel = Vector3.zero;
             RecordHostSentPose(e, state, clearDeferredFar: true);
-            SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             _pendingLegacyLampHooks.Remove(lamp);
             return true;
         }
@@ -130,7 +130,7 @@ namespace SailwindCoop.Sync
             EnterFreeDynamic(lamp, frame, Vector3.zero, "legacy hook removed");
             var state = BuildState(entry, _net.Clock.ServerTick);
             RecordHostSentPose(entry, state, clearDeferredFar: true);
-            SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         private static bool IsVanillaLampSocket(ShipItemLampHook hook)

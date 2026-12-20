@@ -53,7 +53,7 @@ namespace SailwindCoop.Sync
                    msg.Kind == (byte)NetObjKind.Item &&
                    msg.InstanceId > 0 &&
                    fromPeer != null &&
-                   SessionGateway.IsServerPushInDedicated(net, fromPeer);
+                   SessionGateway.IsServerPushInDedicated(fromPeer);
         }
 
         public static bool TryAcceptServerRestore(SpawnObjectMsg msg)

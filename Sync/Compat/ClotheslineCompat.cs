@@ -26,10 +26,10 @@ namespace SailwindCoop.Sync
 
         internal static bool Ready { get; private set; }
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Active => Ready && SessionGateway.CanReceiveModState(Net);
-        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
-        private static bool Guest => SessionGateway.CanReceiveClientModState(Net) && !Host &&
-            SessionGateway.HasRemoteModFeature(Net, ModFeatures.Clothesline);
+        private static bool Active => Ready && SessionGateway.CanReceiveModState();
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader();
+        private static bool Guest => SessionGateway.CanReceiveModState() && !Host &&
+            SessionGateway.HasRemoteModFeature(ModFeatures.Clothesline);
 
         internal static void Install(Harmony harmony)
         {
@@ -127,7 +127,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (Host) { _nextCapture = 0f; return; }
-                if (!SessionGateway.IsBubbleMember(Net) || !SessionGateway.HasRemoteModFeature(Net, ModFeatures.Clothesline)) return;
+                if (!SessionGateway.IsBubbleMember() || !SessionGateway.HasRemoteModFeature(ModFeatures.Clothesline)) return;
                 var request = new ClotheslineRequestMsg
                 {
                     Action = (ClotheslineAction)Convert.ToByte(_sendKind.GetValue(__0)),
@@ -137,15 +137,15 @@ namespace SailwindCoop.Sync
                 };
                 if (request.Action == ClotheslineAction.Hang)
                     ItemSync.Instance?.PrepareGuestClotheslineHang(request.Item);
-                SessionGateway.SendMod(Net, request, ModFeatures.Clothesline, DeliveryMethod.ReliableOrdered);
+                SessionGateway.SendMod(request, ModFeatures.Clothesline, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception error) { Warn(error); }
         }
 
         internal static void OnRequest(ClotheslineRequestMsg request, NetPeer peer)
         {
-            if (!Active || !Host || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.Clothesline)) return;
-            uint actor = SessionGateway.SenderNetId(Net, peer);
+            if (!Active || !Host || !SessionGateway.HasPeerModFeature(ModFeatures.Clothesline)) return;
+            uint actor = SessionGateway.SenderNetId();
             if (actor == 0) return;
             try
             {
@@ -172,7 +172,7 @@ namespace SailwindCoop.Sync
                             else
                             {
                                 items?.RejectHostClotheslineHang(request.Item, actor);
-                                SessionGateway.ReplyMod(Net, peer, Capture(), DeliveryMethod.ReliableOrdered);
+                                SessionGateway.Send(Capture(), DeliveryMethod.ReliableOrdered);
                             }
                             break;
                     }
@@ -203,7 +203,7 @@ namespace SailwindCoop.Sync
                 }
                 _lastState = writer.CopyData();
                 _lastWasEmpty = native.Count == 0;
-                SessionGateway.SendMod(Net, state, ModFeatures.Clothesline, DeliveryMethod.ReliableOrdered);
+                SessionGateway.SendMod(state, ModFeatures.Clothesline, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception error) { Warn(error); }
         }
@@ -218,7 +218,7 @@ namespace SailwindCoop.Sync
 
         internal static void ResyncTo(NetPeer peer)
         {
-            if (!Active || !SessionGateway.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.Clothesline)) return;
+            if (!Active || !CoopNet.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(ModFeatures.Clothesline)) return;
             try { peer.Send(Capture(), DeliveryMethod.ReliableOrdered); }
             catch (Exception error) { Warn(error); }
         }
@@ -256,8 +256,8 @@ namespace SailwindCoop.Sync
 
         internal static void OnState(ClotheslineStateMsg state)
         {
-            bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(Net);
-            if (!Ready || (!Guest && !serverPush) || !SessionGateway.HasRemoteModFeature(Net, ModFeatures.Clothesline)) return;
+            bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated();
+            if (!Ready || (!Guest && !serverPush) || !SessionGateway.HasRemoteModFeature(ModFeatures.Clothesline)) return;
             if (state == null) return;
             try
             {
@@ -388,7 +388,7 @@ namespace SailwindCoop.Sync
             RestoreInteractableLayer(entry.Item);
             SetRootCollider(entry.Item, true);
             var state = BuildState(entry, _net.Clock.ServerTick);
-            SessionGateway.Send(_net, state, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
         }
 
         internal void RejectHostClotheslineHang(int id, uint actor)
@@ -411,7 +411,7 @@ namespace SailwindCoop.Sync
             var state = BuildState(entry, _net.Clock.ServerTick);
             state.HolderNetId = 0;
             state.Attached = false;
-            SessionGateway.Send(_net, state, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
         }
     }
 }

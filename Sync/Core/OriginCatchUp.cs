@@ -150,7 +150,7 @@ namespace SailwindCoop.Sync
         {
             var coop = CoopBehaviour.Instance;
             var net = coop?.Net;
-            return coop != null && coop.PlayingCoop && SessionGateway.IsClientOrBubbleMember(net);
+            return coop != null && coop.PlayingCoop && SessionGateway.IsBubbleMember();
         }
 
         internal static bool TryGetHostOriginSteps(out int x, out int z)
@@ -190,7 +190,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (msg == null || msg.Kind != GameplayNoticeKind.OriginOffset ||
-                    !SessionGateway.IsClientOrBubbleMember(net))
+                    !SessionGateway.IsBubbleMember())
                     return;
                 string[] parts = (msg.Detail ?? "").Split(',');
                 // The sign is written the same way on every machine, whatever its regional settings.
@@ -248,9 +248,9 @@ namespace SailwindCoop.Sync
             var coop = CoopBehaviour.Instance;
             if (coop == null) return;
             bool p2pHost = coop.Net != null && coop.Net.State == LinkState.Connected &&
-                SessionGateway.IsP2PHost(coop.Net) && coop.Net.PeerCount > 0;
+                CoopNet.IsP2PHost(coop.Net) && coop.Net.PeerCount > 0;
             bool dedicatedLeader = SessionGateway.IsDedicatedPlaying &&
-                SessionGateway.IsBubbleLeader(coop.Net) &&
+                SessionGateway.IsBubbleLeader() &&
                 (coop.Dedicated?.Bubbles?.OtherMemberCount ?? 0) > 0;
             if (!p2pHost && !dedicatedLeader) return;
             coop.CrestWater?.OnHostOriginJump();

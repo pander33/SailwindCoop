@@ -149,7 +149,7 @@ namespace SailwindCoop.WorldServer
             bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false,
             Action<string> publishStartupConfig = null, bool qualifyStagedPaidVesselLayoutForTests = false,
             bool qualifyAtomicBoundMissionForTests = false, int atomicBoundMissionClaimLimitForTests = MaximumAtomicMissionClaims,
-            bool qualifyPaidVesselWireForTests = false)
+            bool qualifyPaidVesselWireForTests = false, PlayableWorldSelection selection = null)
         {
             bool productionWorld = standardStandaloneWorlds && !offlineMaintenanceMode;
             _qualifiedAtomicBoundMissionStage = qualifyAtomicBoundMissionForTests && !standardStandaloneWorlds && !offlineMaintenanceMode;
@@ -191,12 +191,13 @@ namespace SailwindCoop.WorldServer
                 void ValidateStartupConfig(ServerConfig candidate)
                 {
                     // Reject conflicting ownership modes before letting a provider persist a pin.
-                    candidate.ValidateCargoTradeModes();
                     if (productionWorld)
                     {
                         DedicatedWorldProfile.Preflight(_worldDir, candidate);
-                        DedicatedGameplayPolicy.Apply(candidate);
+                        PlayableWorldStartup.ValidateRules(_worldDir, candidate);
+                        return;
                     }
+                    candidate.ValidateCargoTradeModes();
                     candidate.ValidateDurableCommandSource(_worldDir, standardStandaloneWorlds: standardStandaloneWorlds);
                     if (!allowRescueLayout) RequireUnstagedRecoveryLayout(_worldDir, candidate);
                 }
@@ -205,9 +206,14 @@ namespace SailwindCoop.WorldServer
                 if (overrideConfig != null)
                 {
                     Config = overrideConfig;
-                    // The CLI supplied a deferred writer only after validating this config.
-                    // Never skip the checkpoint selection under the world lock below.
-                    if (publishStartupConfig == null) ValidateStartupConfig(Config);
+                    // A publication callback cannot substitute for validating gameplay rules.
+                    // For a prepared launch, the locked selection below repeats the disk checks.
+                    if (productionWorld && publishStartupConfig != null)
+                    {
+                        DedicatedWorldProfile.RejectRawImport(Config);
+                        PlayableWorldStartup.ValidateRules(_worldDir, Config);
+                    }
+                    else ValidateStartupConfig(Config);
                 }
                 else if (productionWorld)
                     Config = ServerConfig.PrepareLoadOrCreate(defaultConfigPath, out _, ".", ValidateStartupConfig,
@@ -249,6 +255,7 @@ namespace SailwindCoop.WorldServer
                             throw new InvalidDataException("A verified current Dedicated checkpoint is required; incomplete world data was left in place.");
                         DedicatedWorldProfile.RejectDroppedSave(_worldDir, Config);
                     }
+                    selection?.Verify(loadedDb, loadedManifest);
                     Config.RevalidateStartupConfig?.Invoke();
                     if (!haveCheckpoint)
                     {

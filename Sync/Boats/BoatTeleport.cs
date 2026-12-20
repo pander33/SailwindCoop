@@ -446,7 +446,7 @@ namespace SailwindCoop.Sync
             {
                 Transform boat = ownedBoats[i];
                 ushort idx = BoatLocator.IndexOf(boat);
-                if (idx != BoatLocator.NoBoat && SessionGateway.SimulatesBoat(_net, idx) &&
+                if (idx != BoatLocator.NoBoat && SessionGateway.SimulatesBoat(idx) &&
                     IsEligibleBubbleBoat(coop, boat, isPersonalOrAssigned: true, ref tooFar))
                     return boat;
             }
@@ -472,7 +472,7 @@ namespace SailwindCoop.Sync
             {
                 Transform boat = allBoats[i];
                 ushort idx = BoatLocator.IndexOf(boat);
-                if (idx != BoatLocator.NoBoat && SessionGateway.SimulatesBoat(_net, idx) &&
+                if (idx != BoatLocator.NoBoat && SessionGateway.SimulatesBoat(idx) &&
                     IsEligibleBubbleBoat(coop, boat, isPersonalOrAssigned: false, ref tooFar))
                     return boat;
             }
@@ -507,7 +507,7 @@ namespace SailwindCoop.Sync
             ushort idx = BoatLocator.IndexOf(boat);
             if (idx == BoatLocator.NoBoat) return false;
 
-            bool inBubble = SessionGateway.SimulatesBoat(_net, idx) || SessionGateway.DrivesRemoteBoat(_net, idx);
+            bool inBubble = SessionGateway.SimulatesBoat(idx) || SessionGateway.DrivesRemoteBoat(idx);
             if (!inBubble)
             {
                 if (isPersonalOrAssigned) tooFar = true;

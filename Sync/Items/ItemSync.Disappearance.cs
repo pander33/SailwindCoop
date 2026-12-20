@@ -39,7 +39,7 @@ namespace SailwindCoop.Sync
                 loss.Cause != ItemDisappearance.RangeEviction || loss.PrefabIndex != prefab)
                 return false;
             if (!SessionGateway.IsDedicatedActive) return true;
-            if (loss.Frame == CoordFrame.Boat && !SessionGateway.IsDedicatedBubbleBoat(_net, loss.Boat))
+            if (loss.Frame == CoordFrame.Boat && !SessionGateway.IsDedicatedBubbleBoat(loss.Boat))
                 return false;
             return ItemDedicatedBridge.IsAuthoritativeLiveItem(id);
         }
@@ -153,7 +153,7 @@ namespace SailwindCoop.Sync
         {
             // Not a general pose override: only a real, loose-world SpawnObject
             // admitted from the current host/server can supersede an eviction point.
-            if (peer == null || !SessionGateway.IsFromServerOrHost(_net, peer) ||
+            if (peer == null || !SessionGateway.IsFromServer(peer) ||
                 !_projectionLosses.TryGet(spawn.InstanceId, out var loss) || loss.PrefabIndex != spawn.PrefabIndex ||
                 !spawn.Sold || spawn.Attached || spawn.Nailed || spawn.HolderNetId != 0 ||
                 spawn.CrateId != 0 || spawn.CargoPort >= 0 || spawn.InventorySlot >= 0 ||
@@ -162,7 +162,7 @@ namespace SailwindCoop.Sync
 
             var coop = SessionGateway.IsDedicatedPlaying ? Runtime.CoopBehaviour.Instance : null;
             if (coop != null && (coop.Dedicated == null || coop.Authority?.HasBubbleAssignment != true ||
-                !SessionGateway.IsServerPushInDedicated(_net, peer))) return;
+                !SessionGateway.IsServerPushInDedicated(peer))) return;
             if (loss.VerifiedSpawn != null && ProjectionSpawnSourceCurrent(loss) &&
                 !ItemDisappearancePolicy.SpawnNotOlder(spawn.Revision, spawn.Tick,
                     loss.VerifiedSpawn.Revision, loss.VerifiedSpawn.Tick)) return;
@@ -176,7 +176,7 @@ namespace SailwindCoop.Sync
 
         private bool ProjectionSpawnSourceCurrent(LostItemProjection loss)
         {
-            if (loss.SpawnPeer == null || !SessionGateway.IsFromServerOrHost(_net, loss.SpawnPeer)) return false;
+            if (loss.SpawnPeer == null || !SessionGateway.IsFromServer(loss.SpawnPeer)) return false;
             if (!SessionGateway.IsDedicatedPlaying) return loss.SpawnSession == 0;
             var coop = Runtime.CoopBehaviour.Instance;
             return loss.SpawnSession != 0 && coop?.Dedicated?.SessionId == loss.SpawnSession &&
@@ -193,7 +193,7 @@ namespace SailwindCoop.Sync
             if (spawn.Frame == CoordFrame.World)
                 return spawn.BoatIndex == 0 || spawn.BoatIndex == BoatLocator.NoBoat;
             return spawn.Frame == CoordFrame.Boat && spawn.BoatIndex != 0 && spawn.BoatIndex != BoatLocator.NoBoat &&
-                SessionGateway.IsDedicatedBubbleBoat(_net, spawn.BoatIndex);
+                SessionGateway.IsDedicatedBubbleBoat(spawn.BoatIndex);
         }
 
         private static bool FiniteProjectionValue(float value) => !float.IsNaN(value) && !float.IsInfinity(value);

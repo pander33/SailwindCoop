@@ -449,7 +449,7 @@ namespace SailwindCoop.Runtime
             }
             ApplyActiveClientSlotChanged();
             ClearNotice();
-            message = label + (slot + 1) + " (" + Net.PlayerName + ")";
+            message = label + (slot + 1) + " (" + LocalPlayerName + ")";
             Plugin.Logger?.LogInfo("[Coop] " + message);
             return true;
         }
@@ -514,10 +514,10 @@ namespace SailwindCoop.Runtime
             Dedicated?.InvalidateIdentity();
             CoopProfile.ResetInMemoryState();
             Items?.InvalidateLanCartProfile();
-            Net.PlayerGuid = CoopIdentity.Load(CoopConfigSubDir).ToString("N");
-            Net.PlayerName = ResolveCurrentSlotPlayerName();
+            LocalProfileGuid = CoopIdentity.Load(CoopConfigSubDir).ToString("N");
+            LocalPlayerName = ResolveCurrentSlotPlayerName();
             AvatarCatalog.ReloadForCurrentSlot();
-            _menuUI?.SyncPlayerName(Net.PlayerName);
+            _menuUI?.SyncPlayerName(LocalPlayerName);
             _clientProfileRevision++;
             Players?.OnLocalSelectionChanged();
         }
@@ -615,7 +615,6 @@ namespace SailwindCoop.Runtime
             WindTotem?.Clear();
             Charts?.Clear();
             ClearNotice();
-            EconomyOverhaulCompat.OnGuestWorldLoaded(Net);
             SailwindCoop.ModApi.ModApiRuntime.OnP2PClientJoined();
             Plugin.Logger.LogInfo("[Coop] Fast in-place reconnect ready");
         }
@@ -720,7 +719,7 @@ namespace SailwindCoop.Runtime
 
         public void StartClientSession(string ip, int port)
         {
-            if (!JoinPreferences.TryParseLan(ip, port.ToString(), Net.PlayerName, out JoinTarget target))
+            if (!JoinPreferences.TryParseLan(ip, port.ToString(), LocalPlayerName, out JoinTarget target))
             { Notice("Invalid server address or port."); return; }
             StartDedicatedClientSession(target.Address, target.Port);
         }
@@ -880,7 +879,7 @@ namespace SailwindCoop.Runtime
         {
             if (!SteamLink.Ready) return;
             string persona = SteamLink.MyName;
-            if (Net.PlayerName == "Player" && !string.IsNullOrWhiteSpace(persona)) Net.PlayerName = persona.Trim();
+            if (LocalPlayerName == "Player" && !string.IsNullOrWhiteSpace(persona)) LocalPlayerName = persona.Trim();
         }
 
         // Steam hands the same endpoint to an already-running game or to a game launched with arguments.
@@ -1051,6 +1050,8 @@ namespace SailwindCoop.Runtime
             _retryJoinTarget = null;
             _sessionJoinTarget = joinedDed;
             _fastReconnectInFlight = false;
+            if (_loadedDedicatedWorldCopy && !_bubbleStayInOwnWorld && !Dedicated.SkipDiskStageForLocalHost)
+                Guarded("Reconciling Economy Overhaul after catch-up", EconomyOverhaulCompat.OnGuestWorldLoaded);
             _hasSessionLostRealtime = false;
             if (!IsBubbleHosting && !IsInOwnHostedBubbleWorld && Dedicated != null)
             {
@@ -1208,7 +1209,7 @@ namespace SailwindCoop.Runtime
             }
 
             LanSearch?.WatchEndpoint(trimmedHost, port);
-            var target = new JoinTarget(JoinTransport.Lan, trimmedHost, port, Net.PlayerName, knownHostName, isDedicated: true);
+            var target = new JoinTarget(JoinTransport.Lan, trimmedHost, port, LocalPlayerName, knownHostName, isDedicated: true);
             if (!preserveReconnect && AlreadyJoiningDedicated(target)) return;
             if (!preserveReconnect) Reconnect.Cancel();
             bool fastInPlace = CanFastReconnectTo(target);
@@ -1240,7 +1241,7 @@ namespace SailwindCoop.Runtime
             _clientCoopWorldLoaded = false;
 
             int coopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
-            string avatar = AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName);
+            string avatar = AvatarCatalog.WireSelection(LocalProfileGuid, LocalPlayerName);
             if (Dedicated != null)
             {
                 Dedicated.SkipDiskStageForLocalHost = false;
@@ -1248,7 +1249,7 @@ namespace SailwindCoop.Runtime
             }
 
             bool started = Dedicated != null &&
-                Dedicated.Connect(target.Address, target.Port, Net.PlayerName, avatar, coopSlot, _dedicatedPasscode);
+                Dedicated.Connect(target.Address, target.Port, LocalPlayerName, avatar, coopSlot, _dedicatedPasscode);
             if (started && fastInPlace)
             {
                 Dedicated.ArmInPlaceReconnect(_loadedDedicatedWorldId, _loadedDedicatedPlayerId,
@@ -1902,6 +1903,14 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        private void ResetClientSession()
+        {
+            Net?.StopTransport();
+            BoatGenerationBook.Session.Clear();
+            SessionRegistry.Clear();
+            SessionClock.Reset();
+        }
+
         private void TeardownSession(string reason, bool saveClientProfile, bool preserveDedicatedFailure = false)
         {
             bool dedicatedNativeLoad = _dedicatedSlotSaved || _loadingDedicatedStagedWorld ||
@@ -1955,7 +1964,7 @@ namespace SailwindCoop.Runtime
             EmbeddedHost?.Stop();
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();
-            Net?.Stop();
+            ResetClientSession();
             SailwindCoop.ModApi.ModApiRuntime.OnSessionTeardown(reason);
             bool wasRecovering = GameState.recovering;
             RecoveryPatches.Cancel();

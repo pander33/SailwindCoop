@@ -194,8 +194,8 @@ namespace SailwindCoop.ModApi
 
                     CoopBehaviour coop = CoopBehaviour.Instance;
                     bool isLeader = coop != null && coop.Authority != null && coop.Authority.HasBubbleAssignment && coop.Authority.IsBubbleLeader;
-                    bool isAuth = coop != null && coop.IsBubbleHosting;
-                    var startCtx = new ModSessionStartedContext(CurrentTopology, localNetId, localPlayerId, isLeader, isAuth);
+                    var startCtx = new ModSessionStartedContext(CurrentTopology, localNetId, localPlayerId, isLeader,
+                        isWorldAuthority: false);
                     EnqueueCallbackForAll(snapshot, "SessionStarted", h => h.EmitSessionStarted(startCtx));
 
                     foreach (ushort b in ActiveSimulatedBoats)

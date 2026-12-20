@@ -116,7 +116,7 @@ namespace SailwindCoop.Runtime
 
             bool isBubbleHost = coop != null && coop.IsBubbleHosting;
             bool isDed = coop != null && coop.IsDedicatedActive;
-            bool connected = SessionGateway.IsConnected(_net);
+            bool connected = SessionGateway.IsConnected();
             bool hasBubble = auth != null && auth.HasBubbleAssignment;
             int clientSlot = LocalInstanceSlot.CurrentSlot;
 
@@ -287,11 +287,11 @@ namespace SailwindCoop.Runtime
                         if (b == null) continue;
                         ushort idx = BoatLocator.IndexOf(b);
                         if (idx == BoatLocator.NoBoat) continue;
-                        if (SessionGateway.SimulatesBoat(_net, idx)) sim++;
-                        else if (SessionGateway.DrivesRemoteBoat(_net, idx)) slaved++;
+                        if (SessionGateway.SimulatesBoat(idx)) sim++;
+                        else if (SessionGateway.DrivesRemoteBoat(idx)) slaved++;
                     }
                 }
-                else if (SessionGateway.IsP2PHost(_net))
+                else if (CoopNet.IsP2PHost(_net))
                 {
                     sim = BoatLocator.FindBoats().Count;
                 }
@@ -410,7 +410,7 @@ namespace SailwindCoop.Runtime
                 string s = Sync.NpcBoatLocator.TryNetworkBoats(out var boats)
                     ? boats.Length.ToString()
                     : "native slots unavailable";
-                if (coop.NpcBoats != null && SessionGateway.IsBubbleMember(coop.Net))
+                if (coop.NpcBoats != null && SessionGateway.IsBubbleMember())
                     s += ", slaved " + coop.NpcBoats.SlavedCount;
                 return s;
             }

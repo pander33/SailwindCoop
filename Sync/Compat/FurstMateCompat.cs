@@ -26,18 +26,18 @@ namespace SailwindCoop.Sync
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (SessionGateway.IsHostOrBubbleLeader(Net) || SessionGateway.HasRemoteModFeature(Net, ModFeatures.FurstMate));
+            (SessionGateway.IsHostOrBubbleLeader() || SessionGateway.HasRemoteModFeature(ModFeatures.FurstMate));
         private static bool Guest => SyncEnabled &&
             (CoopBehaviour.Instance?.PlayingCoop == true || SessionGateway.IsDedicatedCatchingUp) &&
-            !SessionGateway.IsHostOrBubbleLeader(Net) &&
-            SessionGateway.HasRemoteModFeature(Net, ModFeatures.FurstMate);
+            !SessionGateway.IsHostOrBubbleLeader() &&
+            SessionGateway.HasRemoteModFeature(ModFeatures.FurstMate);
         private static bool GuestWorld => SyncEnabled && !Host &&
-            SessionGateway.HasRemoteModFeature(Net, ModFeatures.FurstMate) &&
+            SessionGateway.HasRemoteModFeature(ModFeatures.FurstMate) &&
             (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true ||
              SessionGateway.IsDedicatedCatchingUp ||
              Guest);
         private static bool Host => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            SessionGateway.IsHostOrBubbleLeader(Net);
+            SessionGateway.IsHostOrBubbleLeader();
 
         // FurstMate packet payload tags
         private const byte MsgWorld = 1, MsgDogPose = 2, MsgCatPose = 3, MsgBirdPose = 4, MsgEvent = 5;
@@ -570,7 +570,7 @@ namespace SailwindCoop.Sync
         private static void Send(byte kind, Action<BinaryWriter> body, bool reliable = true)
         {
             if (!Host && !Guest) return;
-            SessionGateway.SendMod(Net, CreateMessage(kind, body), ModFeatures.FurstMate,
+            SessionGateway.SendMod(CreateMessage(kind, body), ModFeatures.FurstMate,
                 reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
 
@@ -638,7 +638,7 @@ namespace SailwindCoop.Sync
 
         public static void ResyncTo(NetPeer peer)
         {
-            if (!SyncEnabled || !SessionGateway.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.FurstMate)) return;
+            if (!SyncEnabled || !CoopNet.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(ModFeatures.FurstMate)) return;
             var world = HostPurchaseWorld();
             peer.Send(CreateMessage(MsgDogPurchaseWorld, w => w.Write(world.ToByteArray())), DeliveryMethod.ReliableOrdered);
             _nextWorld = 0f;
@@ -647,7 +647,7 @@ namespace SailwindCoop.Sync
 
         internal static void PrepareHostSave(NetPeer peer)
         {
-            if (SyncEnabled && SessionGateway.IsP2PHost(Net) && SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.FurstMate))
+            if (SyncEnabled && CoopNet.IsP2PHost(Net) && SessionGateway.HasPeerModFeature(ModFeatures.FurstMate))
                 HostPurchaseWorld();
         }
     }

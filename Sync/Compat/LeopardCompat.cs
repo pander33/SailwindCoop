@@ -27,11 +27,11 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "Leopard";
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
-        private static bool ClientActive => SyncEnabled && SessionGateway.CanReceiveClientModState(Net) &&
-            !Host && SessionGateway.HasRemoteModFeature(Net, ModFeatures.Leopard);
-        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
-            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.Leopard));
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader();
+        private static bool ClientActive => SyncEnabled && SessionGateway.CanReceiveModState() &&
+            !Host && SessionGateway.HasRemoteModFeature(ModFeatures.Leopard);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
+            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.Leopard));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -352,7 +352,7 @@ namespace SailwindCoop.Sync
         }
 
         private static void Send(LeopardStateMsg msg, NetPeer except = null)
-            => SessionGateway.SendMod(Net, msg, ModFeatures.Leopard, DeliveryMethod.ReliableOrdered, except: except);
+            => SessionGateway.SendMod(msg, ModFeatures.Leopard, DeliveryMethod.ReliableOrdered);
 
         // Bell
 
@@ -716,7 +716,7 @@ namespace SailwindCoop.Sync
             if (!Active || msg == null) return;
             try
             {
-                bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(Net, fromPeer);
+                bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(fromPeer);
                 if (serverPush || !Host) HandleOnClient(msg);
                 else HandleOnHost(msg, fromPeer);
             }
@@ -729,12 +729,12 @@ namespace SailwindCoop.Sync
         private static void HandleOnHost(LeopardStateMsg msg, NetPeer fromPeer)
         {
             EnsureCached();
-            uint actor = SessionGateway.SenderNetId(Net, fromPeer);
+            uint actor = SessionGateway.SenderNetId();
             switch (msg.Kind)
             {
                 case LeopardEventKind.Bell:
                     InvokeBell();
-                    if (SessionGateway.IsP2PHost(Net)) Send(msg, except: fromPeer);
+                    if (CoopNet.IsP2PHost(Net)) Send(msg, except: fromPeer);
                     break;
                 case LeopardEventKind.GunportToggle:
                 {
@@ -866,8 +866,8 @@ namespace SailwindCoop.Sync
 
         public static void ResyncTo(NetPeer peer)
         {
-            if (!SessionGateway.IsP2PHost(Net) || !SyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.Leopard)) return;
+            if (!CoopNet.IsP2PHost(Net) || !SyncEnabled || peer == null) return;
+            if (!SessionGateway.HasPeerModFeature(ModFeatures.Leopard)) return;
             try
             {
                 EnsureCached();

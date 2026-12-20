@@ -45,16 +45,16 @@ namespace SailwindCoop.Sync
         private static bool BeforeActivate(Component __instance)
         {
             var net = CoopBehaviour.Instance?.Net;
-            if (_type == null || !SessionGateway.IsBubbleMember(net) || InteractionContext.Suppressed)
+            if (_type == null || !SessionGateway.IsBubbleMember() || InteractionContext.Suppressed)
                 return true;
             try
             {
                 var stove = _stove.GetValue(__instance) as ShipItemStove;
                 if (stove == null || ItemSync.Instance?.IsRemoteSimulationItem(stove) != true) return true;
-                if (BetterStovesCompat.Feature == ModFeatures.None || !SessionGateway.HasRemoteModFeature(net, BetterStovesCompat.Feature)) return true;
+                if (BetterStovesCompat.Feature == ModFeatures.None || !SessionGateway.HasRemoteModFeature(BetterStovesCompat.Feature)) return true;
                 var save = stove.GetComponent<SaveablePrefab>();
                 if (save == null || save.instanceId == 0) return false;
-                SessionGateway.SendMod(net, new OvenDoorRequestMsg { Stove = save.instanceId, Open = !(bool)_open.GetValue(__instance) },
+                SessionGateway.SendMod(new OvenDoorRequestMsg { Stove = save.instanceId, Open = !(bool)_open.GetValue(__instance) },
                     BetterStovesCompat.Feature, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception error) { Warn(error); }
@@ -66,8 +66,8 @@ namespace SailwindCoop.Sync
             var world = CoopBehaviour.Instance;
             var net = world?.Net;
             var feature = BetterStovesCompat.Feature;
-            if (_type == null || world?.PlayingCoop != true || !SessionGateway.IsHostOrBubbleLeader(net) ||
-                feature == ModFeatures.None || !SessionGateway.HasPeerModFeature(net, peer, feature)) return;
+            if (_type == null || world?.PlayingCoop != true || !SessionGateway.IsHostOrBubbleLeader() ||
+                feature == ModFeatures.None || !SessionGateway.HasPeerModFeature(feature)) return;
             try
             {
                 var item = ItemSync.Instance?.ResolveHostItem(msg.Stove);
@@ -100,7 +100,7 @@ namespace SailwindCoop.Sync
 
         internal static void Apply(ShipItem item, byte state)
         {
-            if (state == 0 || !SessionGateway.IsBubbleMember(CoopBehaviour.Instance?.Net)) return;
+            if (state == 0 || !SessionGateway.IsBubbleMember()) return;
             var doors = Doors(item);
             if (doors == null || doors.Length == 0) return;
             bool open = state == 2;

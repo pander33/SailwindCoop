@@ -17,8 +17,8 @@ namespace SailwindCoop.Sync
         public static bool Ready { get; private set; }
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Active => Ready && SessionGateway.CanReceiveModState(Net) &&
-            (SessionGateway.IsHostOrBubbleLeader(Net) || SessionGateway.HasRemoteModFeature(Net, ModFeatures.AlarmClock));
+        private static bool Active => Ready && SessionGateway.CanReceiveModState() &&
+            (SessionGateway.IsHostOrBubbleLeader() || SessionGateway.HasRemoteModFeature(ModFeatures.AlarmClock));
 
         private static Type _alarmType;
         private static PropertyInfo _store, _records, _ringer, _isRinging;
@@ -143,7 +143,7 @@ namespace SailwindCoop.Sync
                 var sleep = SleepSync.Instance;
                 uint cycle = sleep?.SharedSleepCycle ?? 0;
                 sleep?.WakeFromClockAlarm(Active ? cycle : 0, remote: false);
-                if (!Active || SessionGateway.IsP2PHost(Net) || (cycle == 0 && !SessionGateway.IsDedicatedPlaying)) return;
+                if (!Active || CoopNet.IsP2PHost(Net) || (cycle == 0 && !SessionGateway.IsDedicatedPlaying)) return;
                 var saveable = __instance.GetComponent<SaveablePrefab>();
                 if (saveable == null || saveable.instanceId <= 0 ||
                     !(ItemSync.Instance?.FindByInstanceId(saveable.instanceId) is ShipItemClock)) return;
@@ -164,12 +164,12 @@ namespace SailwindCoop.Sync
                     message.Minute < 0 || message.Minute >= 1440 ||
                     double.IsNaN(message.NextDue) || double.IsInfinity(message.NextDue))
                     return;
-                bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(Net, peer);
-                bool leader = SessionGateway.IsHostOrBubbleLeader(Net) && !serverPush;
+                bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(peer);
+                bool leader = SessionGateway.IsHostOrBubbleLeader() && !serverPush;
                 var clock = ItemSync.Instance?.FindByInstanceId(message.InstanceId) as ShipItemClock;
                 if (leader)
                 {
-                    if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.AlarmClock) ||
+                    if (!SessionGateway.HasPeerModFeature(ModFeatures.AlarmClock) ||
                         clock == null || clock.GetComponent<SaveablePrefab>()?.prefabIndex != message.PrefabIndex) return;
                 }
 
@@ -209,7 +209,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!Active || !SessionGateway.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.AlarmClock)) return;
+                if (!Active || !CoopNet.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(ModFeatures.AlarmClock)) return;
                 var store = _store.GetValue(null, null);
                 if (store == null) return;
                 if (_records.GetValue(store, null) is IEnumerable records)
@@ -257,7 +257,7 @@ namespace SailwindCoop.Sync
         };
 
         private static void Send(AlarmClockStateMsg message)
-            => SessionGateway.SendMod(Net, message, ModFeatures.AlarmClock, DeliveryMethod.ReliableOrdered);
+            => SessionGateway.SendMod(message, ModFeatures.AlarmClock, DeliveryMethod.ReliableOrdered);
 
         private static void Warn(string action, Exception e)
             => Plugin.Logger.ReportError("[AlarmClockCompat] Could not " + action, e.InnerException ?? e, ref _faults);

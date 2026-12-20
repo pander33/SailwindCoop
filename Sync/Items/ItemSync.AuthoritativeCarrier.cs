@@ -51,7 +51,7 @@ namespace SailwindCoop.Sync
             var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
             bool stored = msg.CargoPort >= 0;
             uint holder = stored ? 0u : placement.ActorNetId;
-            bool self = holder != 0 && holder == SessionGateway.LocalNetId(_net);
+            bool self = holder != 0 && holder == SessionGateway.LocalNetId();
             if (!_baselineReady || dedicated?.SupportsAuthoritativeCargoCarrierFees != true) return false;
             var ledger = dedicated.ItemLedger;
             if (_tombstones.Contains(id) || GetTrackedRevision(id) > revision ||
@@ -140,7 +140,7 @@ namespace SailwindCoop.Sync
                 entry.Revision = Math.Max(entry.Revision, revision);
                 entry.Gate.Clear();
                 var gate = entry.Gate.CaptureSnapshot();
-                gate.Receive(revision, msg.Tick, 0, 0, SessionGateway.LocalNetId(_net), out _, out _);
+                gate.Receive(revision, msg.Tick, 0, 0, SessionGateway.LocalNetId(), out _, out _);
                 entry.Gate.Commit(gate);
                 entry.WasActive = false;
                 entry.AppliedRemoteState = null;

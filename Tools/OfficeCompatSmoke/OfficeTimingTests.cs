@@ -9,7 +9,7 @@ internal static class OfficeTimingTests
     {
         EconomyOverhaulCompat.UseWorld<NewWorld>(typeof(NewOffice));
         NewWorld.State = null;
-        var sync = new OfficeStateSync(new CoopNet());
+        var sync = new OfficeStateSync();
         var msg = new OfficeStateMsg { Data = snapshot };
         SessionGateway.IsDedicatedCatchingUp = true;
         sync.Receive(msg);
@@ -67,25 +67,15 @@ namespace SailwindCoop.Net
         public byte[] Data;
     }
 
-    public sealed class CoopNet
-    {
-        public uint[] ReadyClientIds(ModFeatures feature) => SessionGateway.ModeClassic ? new uint[] { 7 } : Array.Empty<uint>();
-        public uint PlayerNetIdForPeer(NetPeer peer) => 7;
-        public void SendToPlayer(uint id, OfficeStateMsg msg, DeliveryMethod method) => SessionGateway.Sent = msg;
-    }
-
     internal static partial class SessionGateway
     {
         public static bool IsDedicatedCatchingUp, Authority;
-        public static bool IsDedicatedPlaying => !ModeClassic && !IsDedicatedCatchingUp;
+        public static bool IsDedicatedPlaying => !IsDedicatedCatchingUp;
         public static OfficeStateMsg Sent;
-        public static bool IsEconomyAuthority(CoopNet net) => Authority;
-        public static bool IsP2PHost(CoopNet net) => ModeClassic && Authority;
-        public static bool CanReceiveClientModState(CoopNet net) => true;
-        public static bool HasPeerModFeature(CoopNet net, NetPeer peer, ModFeatures feature) => true;
-        public static bool HasRemoteModFeature(CoopNet net, ModFeatures feature) =>
+        public static bool IsEconomyAuthority() => IsDedicatedPlaying && Authority;
+        public static bool CanReceiveModState() => IsDedicatedPlaying || IsDedicatedCatchingUp;
+        public static bool HasRemoteModFeature(ModFeatures feature) =>
             feature != ModFeatures.EconomyOfficeReceipts124 || OfficeReceiptsEnabled;
-        public static void SendMod(CoopNet net, OfficeStateMsg msg, ModFeatures feature, DeliveryMethod method) => Sent = msg;
-        public static void Send(this NetPeer peer, OfficeStateMsg msg, DeliveryMethod method) => throw new NotSupportedException();
+        public static void SendMod(OfficeStateMsg msg, ModFeatures feature, DeliveryMethod method) => Sent = msg;
     }
 }

@@ -31,6 +31,8 @@ namespace SailwindCoop.ModApi
             if (boatIndexB == 0 || boatIndexB == BoatLocator.NoBoat || boatIndexA == boatIndexB)
                 throw new ArgumentOutOfRangeException(nameof(boatIndexB));
 
+            // A lease queued in Solo or during bootstrap would renew in the next world.
+            if (!ModApiRuntime.IsInSession) return null;
             var lease = new ModBubbleLinkLease(this, _modId, boatIndexA, boatIndexB, reason, ttlSeconds);
             float renewInterval = Mathf.Max(0.5f, lease.TtlSeconds * 0.5f);
             lock (_lock)

@@ -180,9 +180,8 @@ namespace SailwindCoop.Sync
             {
                 BoatGenerationBook.Session.Set(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
             }
-            var coopLeader = Runtime.CoopBehaviour.Instance;
             if (_simulatedBoats.Contains(manifest.BoatIndex) &&
-                SessionGateway.IsBubbleLeader(coopLeader != null ? coopLeader.Net : null))
+                SessionGateway.IsBubbleLeader())
             {
                 _pendingColdWakeupDeadlines[manifest.BoatIndex] = SafeUnscaledTime() + 12f;
             }

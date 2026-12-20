@@ -35,7 +35,7 @@ namespace SailwindCoop.Sync
             if (SessionGateway.IsDedicatedActive || !EconomyOverhaulCompat.ClassicBatchReady ||
                 !GameState.playing || GameState.currentlyLoading || Time.unscaledTime < _cargoScan) return;
             _cargoScan = Time.unscaledTime + ScanSecs;
-            if (!SessionGateway.IsP2PHost(_net))
+            if (!CoopNet.IsP2PHost(_net))
             {
                 // Spawn and save-id binding may trail the baseline. Only apply the provenance
                 // fields; physical condition belongs to item state, finance to the loan mirror.
@@ -93,7 +93,7 @@ namespace SailwindCoop.Sync
 
         internal void AwardClassicReputation(IReadOnlyList<ClassicReputationDelta> deltas)
         {
-            if (deltas == null || !SessionGateway.IsP2PHost(_net) || SessionGateway.IsDedicatedActive) return;
+            if (deltas == null || !CoopNet.IsP2PHost(_net) || SessionGateway.IsDedicatedActive) return;
             try
             {
                 if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();

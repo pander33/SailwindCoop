@@ -15,7 +15,10 @@ namespace HarmonyLib {
 }
 namespace SailwindCoop.Net {
     [Flags] public enum ModFeatures : ulong { EconomyOverhaul=1, EconomyCargoCondition124=1UL<<37 }
-    public class CoopNet { public bool Leader, Host, Negotiated; }
+    public class CoopNet {
+        public bool Leader, Host, Negotiated;
+        public static bool IsP2PHost(CoopNet net)=>net.Host;
+    }
 }
 namespace SailwindCoop.Runtime {
     public class CoopBehaviour {
@@ -68,10 +71,9 @@ namespace SailwindCoop.Sync {
     }
     public static class SessionGateway {
         public static bool IsDedicatedActive;
-        public static bool IsP2PHost(CoopNet net)=>net.Host;
-        public static bool IsBubbleMember(CoopNet net)=>!net.Leader;
-        public static bool IsBubbleLeader(CoopNet net)=>net.Leader;
-        public static bool HasRemoteModFeature(CoopNet net,ModFeatures f)=>net.Negotiated;
+        public static bool IsBubbleMember()=>!IsBubbleLeader();
+        public static bool IsBubbleLeader()=>Runtime.CoopBehaviour.Instance.Net.Leader;
+        public static bool HasRemoteModFeature(ModFeatures f)=>Runtime.CoopBehaviour.Instance.Net.Negotiated;
     }
     internal static partial class EconomyOverhaulCompat {
         private static readonly Assembly _assembly=typeof(EconomyOverhaulCompat).Assembly;

@@ -169,7 +169,7 @@ namespace SailwindCoop.Sync
                 if (!GameState.playing || __instance == null || GameState.lastBoat != __instance.transform)
                     return true;
                 var runtime = CoopBehaviour.Instance;
-                if (runtime == null || !SessionGateway.IsConnected(runtime.Net))
+                if (runtime == null || !SessionGateway.IsConnected())
                     return true;
                 SaveableObject so = __instance.GetComponent<SaveableObject>();
                 if (so == null || so.extraSetting)
@@ -193,7 +193,7 @@ namespace SailwindCoop.Sync
                 if (runtime == null || __instance == null || !GameState.playing || GameState.currentlyLoading) return;
                 if (GameState.lastBoat == __instance.transform) return;
                 bool hasBubble = runtime.Authority != null && runtime.Authority.HasBubbleAssignment;
-                bool p2pHost = !hasBubble && SessionGateway.IsP2PHost(runtime.Net);
+                bool p2pHost = !hasBubble && CoopNet.IsP2PHost(runtime.Net);
                 if (!hasBubble && !p2pHost) return;
                 if (BoatMassUpdateMassMethod == null) return;
 

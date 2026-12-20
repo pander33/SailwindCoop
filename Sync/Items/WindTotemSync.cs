@@ -31,8 +31,8 @@ namespace SailwindCoop.Sync
         public bool Active => _active;
         public Vector3 LastWind => _lastWind;
 
-        private bool IsConnectedSession => SessionGateway.IsGameplayConnected(_net);
-        private bool IsClientSession => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsGameplayConnected(_net);
+        private bool IsConnectedSession => SessionGateway.IsGameplayConnected();
+        private bool IsClientSession => SessionGateway.IsBubbleMember() && SessionGateway.IsGameplayConnected();
 
         public WindTotemSync(CoopNet net) { _net = net; Instance = this; }
 
@@ -77,7 +77,7 @@ namespace SailwindCoop.Sync
             var mode = _windStream.Next(!_haveSentWind || (wind - _sentWind).sqrMagnitude > 1e-8f);
             if (mode == StreamSend.None) return;
             _sentWind = wind; _haveSentWind = true;
-            SessionGateway.Send(_net, new WindRequestMsg { Wind = wind, OrbId = carry.Id, RequestId = carry.Request },
+            SessionGateway.Send(new WindRequestMsg { Wind = wind, OrbId = carry.Id, RequestId = carry.Request },
                 mode == StreamSend.Reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
         }
         private readonly ChangeStream _windStream = new ChangeStream();
@@ -86,8 +86,8 @@ namespace SailwindCoop.Sync
 
         public void OnWindRequest(WindRequestMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!SessionGateway.IsBubbleLeader(_net)) return;
-            uint actor = SessionGateway.SenderNetId(_net, fromPeer); if (actor == 0) return;
+            if (!SessionGateway.IsBubbleLeader()) return;
+            uint actor = SessionGateway.SenderNetId(); if (actor == 0) return;
             var carry = FindOrb(msg.OrbId);
             if (carry == null || !carry.Order.Accept(actor, msg.RequestId, true)) return;
             var wind = global::Wind.instance;

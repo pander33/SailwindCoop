@@ -49,11 +49,11 @@ namespace SailwindCoop.Sync
 
         internal void SendTradeSaleBaseline(NetPeer peer)
         {
-            if (!SessionGateway.IsBubbleLeader(_net) || !PeerTrades(peer)) return;
+            if (!SessionGateway.IsBubbleLeader() || !PeerTrades(peer)) return;
             Guid world = HostTradeWorld();
             if (world != Guid.Empty)
             {
-                SessionGateway.Send(_net, peer, new TradeSaleReceiptMsg { World = world }, DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(new TradeSaleReceiptMsg { World = world }, DeliveryMethod.ReliableOrdered);
                 SendLatestClassicCarrier(peer, world);
             }
         }
@@ -233,7 +233,7 @@ namespace SailwindCoop.Sync
                     Instance = sale.Instance, Prefab = sale.Prefab,
                 };
                 if (SessionGateway.IsDedicatedPlaying)
-                    SessionGateway.Send(_net, saleMsg, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(saleMsg, DeliveryMethod.ReliableOrdered);
                 else
                     _net.SendMod(saleMsg, (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0 && EconomyOverhaulCompat.TradeSalesOn
                         ? ModFeatures.EconomyTradeSales : ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
@@ -242,18 +242,18 @@ namespace SailwindCoop.Sync
 
         internal void OnTradeSale(TradeSaleMsg msg, NetPeer peer)
         {
-            if (!SessionGateway.IsBubbleLeader(_net) || (!SessionGateway.IsDedicatedPlaying && !PeerTrades(peer)) || msg.Sale == Guid.Empty) return;
+            if (!SessionGateway.IsBubbleLeader() || (!SessionGateway.IsDedicatedPlaying && !PeerTrades(peer)) || msg.Sale == Guid.Empty) return;
             Guid world = HostTradeWorld();
             if (world == Guid.Empty || msg.World != world) return;
             var data = GameState.modData;
             if (!TradeSaleJournal.IsComplete(data, world, msg.Sale))
             {
                 int id = msg.Author != Guid.Empty ? TradeSaleJournal.FindAuthor(data, world, msg.Author) : msg.Instance;
-                if (id > 0 && (!ItemOwnership.CanSellFor(SessionGateway.SenderNetId(_net, peer), id) || !ConsumeTradedItem(id, msg.Prefab))) return;
+                if (id > 0 && (!ItemOwnership.CanSellFor(SessionGateway.SenderNetId(), id) || !ConsumeTradedItem(id, msg.Prefab))) return;
                 if (msg.Author != Guid.Empty) TradeSaleJournal.RecordAuthor(data, world, msg.Author, -1);
                 TradeSaleJournal.Complete(data, world, msg.Sale);
             }
-            SessionGateway.Send(_net, peer, new TradeSaleReceiptMsg { World = world, Sale = msg.Sale }, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(new TradeSaleReceiptMsg { World = world, Sale = msg.Sale }, DeliveryMethod.ReliableOrdered);
         }
 
         private bool ConsumeTradedItem(int id, int prefab)
@@ -263,7 +263,7 @@ namespace SailwindCoop.Sync
             {
                 if (!TryRemoveCachedLocalItem(id, prefab, out bool removed)) return false;
                 if (removed)
-                    SessionGateway.Send(_net, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = id }, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = id }, DeliveryMethod.ReliableOrdered);
                 return true;
             }
             if (_destroyingItems.Contains(item)) return true;
@@ -282,7 +282,7 @@ namespace SailwindCoop.Sync
         {
             bool allowEconomyOverhaul = EconomyOverhaulCompat.TradeSalesOn &&
                 (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0);
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, fromPeer) ||
+            if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsFromServer(fromPeer) ||
                 msg.World == Guid.Empty || (!HostCargoTrade && !allowEconomyOverhaul &&
                 (_net.HostModFeatures & (ClassicCarrierMessage.AnyCheckout | ClassicCarrierMessage.AnyRecovery)) == 0)) return;
             if (!TradeProfileReady() || (SessionGateway.IsDedicatedActive && msg.World != _tradeWorld)) return;

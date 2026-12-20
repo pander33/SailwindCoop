@@ -114,9 +114,9 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt)
         {
-            if (!SessionGateway.IsConnected(_net)) return;
+            if (!SessionGateway.IsConnected()) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.Tick(dt); return; }
-            if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) AskResync();
+            if (SessionGateway.DrivesRemoteBoat(_boatId)) AskResync();
             else _resyncAsked = false;
             TickPendingThrows();
             TickNativeThrowCancels();
@@ -127,7 +127,7 @@ namespace SailwindCoop.Sync
             if (_heldKinematicForMooring || _pendingHandoverMoorings.Count > 0 || _pendingInitialMooringDeadline > 0f)
                 HoldKinematicWhileWaitingDock();
             FlushDueLengths();
-            if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
+            if (SessionGateway.DrivesRemoteBoat(_boatId))
             {
                 AdvanceRemoteLengths(dt);
                 bool retryMissing = _missingApplyDock.Count > 0 && Time.unscaledTime >= _nextClientDockRetry;
@@ -138,7 +138,7 @@ namespace SailwindCoop.Sync
                     ApplyClientState(entry.Key, entry.Value);
                 }
             }
-            if (SessionGateway.SimulatesBoat(_net, _boatId) && _bm != null)
+            if (SessionGateway.SimulatesBoat(_boatId) && _bm != null)
             {
                 _snapshotTimer += dt;
                 if (_snapshotTimer >= 1f)
@@ -157,7 +157,7 @@ namespace SailwindCoop.Sync
             _nextRopeSearch = Time.unscaledTime + RopeSearchSeconds;
             bool boatChanged = boat != _cachedBoat;
             _cachedBoat = boat;
-            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) && boatChanged &&
+            if (SessionGateway.DrivesRemoteBoat(_boatId) && boatChanged &&
                 (GameState.currentlyLoading || GameState.justStarted))
                 _suppressLocalUntil = Time.time + 3f;
             if (boat != null)
@@ -290,8 +290,8 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (_applying || InteractionContext.Suppressed) return;
-            if (!SessionGateway.IsGameplayConnected(_net)) return;
-            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) &&
+            if (!SessionGateway.IsGameplayConnected()) return;
+            if (SessionGateway.DrivesRemoteBoat(_boatId) &&
                 (GameState.currentlyLoading || GameState.justStarted || Time.time < _suppressLocalUntil))
                 return;
             int idx = IndexOf(rope);
@@ -302,7 +302,7 @@ namespace SailwindCoop.Sync
             }
             if (!InteractionContext.HasInput)
             {
-                if (SessionGateway.SimulatesBoat(_net, _boatId)) SendRopeState((ushort)idx);
+                if (SessionGateway.SimulatesBoat(_boatId)) SendRopeState((ushort)idx);
                 return;
             }
             ushort uIdx = (ushort)idx;
@@ -372,8 +372,8 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 if (_applying || InteractionContext.Suppressed) return;                                   // we triggered this applying a remote action
-                if (!SessionGateway.IsGameplayConnected(_net)) return;
-                if (SessionGateway.DrivesRemoteBoat(_net, _boatId) &&
+                if (!SessionGateway.IsGameplayConnected()) return;
+                if (SessionGateway.DrivesRemoteBoat(_boatId) &&
                     (GameState.currentlyLoading || GameState.justStarted || Time.time < _suppressLocalUntil))
                     return;
                 int idx = IndexOf(rope);
@@ -386,7 +386,7 @@ namespace SailwindCoop.Sync
                 if (!InteractionContext.HasInput)
                 {
                     // Physics and world initialization update state without claiming a player action.
-                    if (SessionGateway.SimulatesBoat(_net, _boatId)) SendRopeState((ushort)idx);
+                    if (SessionGateway.SimulatesBoat(_boatId)) SendRopeState((ushort)idx);
                     return;
                 }
                 if (kind == MooringKind.Moor || kind == MooringKind.Unmoor)
@@ -396,19 +396,19 @@ namespace SailwindCoop.Sync
                     if (kind == MooringKind.Unmoor) CancelInitialMooring();
                 }
                 _remoteTargetLengthSq.Remove((ushort)idx);
-                if (SessionGateway.SimulatesBoat(_net, _boatId))
+                if (SessionGateway.SimulatesBoat(_boatId))
                 {
                     if (_dockRequests.TryGetValue((ushort)idx, out var waiting))
                     { _dockRequests.Remove((ushort)idx); SendMissingObject(waiting.Request, waiting.Actor); }
-                    SessionGateway.Send(_net, new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx, Kind = kind, DockReal = dockReal, DockId = dockId, LengthSq = lengthSq, IsInteraction = true },
+                    SessionGateway.Send(new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx, Kind = kind, DockReal = dockReal, DockId = dockId, LengthSq = lengthSq, IsInteraction = true },
                                    LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
-                else if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
+                else if (SessionGateway.DrivesRemoteBoat(_boatId))
                 {
                     uint requestId = unchecked(++_nextRequestId);
                     if (requestId == 0) requestId = unchecked(++_nextRequestId);
                     ClientState((ushort)idx).BeginRequest(requestId);
-                    SessionGateway.Send(_net, new MooringRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx, Kind = kind, DockReal = dockReal, DockId = dockId, LengthSq = lengthSq, RequestId = requestId },
+                    SessionGateway.Send(new MooringRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx, Kind = kind, DockReal = dockReal, DockId = dockId, LengthSq = lengthSq, RequestId = requestId },
                                    LiteNetLib.DeliveryMethod.ReliableOrdered);
                     if (kind == MooringKind.Moor) ConsumePendingThrow((ushort)idx);
                 }
@@ -431,12 +431,12 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                if (!GameState.playing || GameState.currentlyLoading || !SessionGateway.IsFromServerOrHost(_net, fromPeer)) return;
+                if (!GameState.playing || GameState.currentlyLoading || !SessionGateway.IsFromServer(fromPeer)) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "MooringSync")) c.OnMooringState(msg, fromPeer);
                 return;
             }
-            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
+            if (!SessionGateway.DrivesRemoteBoat(_boatId)) return;
             if (msg.Outcome == MooringOutcome.MissingObject)
                 Plugin.Logger.LogWarning("[MooringSync] Missing object boat=" + _boatId + " rope=" + msg.Index + " request=" + msg.RequestId);
             var rope = ResolveRope(msg.Index);
@@ -444,7 +444,7 @@ namespace SailwindCoop.Sync
             if (rope == null && ropes != null && ropes.Length > 0 && msg.Index >= ropes.Length) return;
             if (rope == null && msg.Index >= 16) return;
             var state = ClientState(msg.Index);
-            if (!state.Receive(msg.RequesterNetId, msg.RequestId, SessionGateway.LocalNetId(_net), msg.StateAvailable ? msg : null,
+            if (!state.Receive(msg.RequesterNetId, msg.RequestId, SessionGateway.LocalNetId(), msg.StateAvailable ? msg : null,
                 waitingTarget: msg.Outcome == MooringOutcome.WaitingForDock)) return;
             if (msg.StateAvailable && msg.Kind == MooringKind.Unmoor) CancelHandoverRetry(msg.Index);
             if (msg.StateAvailable && msg.Kind != MooringKind.Moor) _missingApplyDock.Remove(msg.Index);
@@ -456,19 +456,19 @@ namespace SailwindCoop.Sync
         {
             bool nativeMoor = msg.Kind == MooringKind.Moor && MooringCarryPatches.UsesVerifiedNativeThrow &&
                 SessionGateway.IsDedicatedPlaying;
-            if (nativeMoor && (!SessionGateway.IsFromServerOrHost(_net, fromPeer) ||
+            if (nativeMoor && (!SessionGateway.IsFromServer(fromPeer) ||
                 msg.Generation != BoatGenerationBook.Session.Get(msg.BoatIndex) || ShipyardSync.Suspended(msg.BoatIndex)))
                 return;
             if (_fleet != null)
             {
                 if (!GameState.playing || GameState.currentlyLoading) return;
-                if (!SessionGateway.SimulatesBoat(_net, msg.BoatIndex) || SessionGateway.SenderNetId(_net, fromPeer) == 0) return;
+                if (!SessionGateway.SimulatesBoat(msg.BoatIndex) || SessionGateway.SenderNetId() == 0) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "MooringSync")) c.OnMooringRequest(msg, fromPeer);
                 return;
             }
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
-            uint actor = SessionGateway.SenderNetId(_net, fromPeer);
+            if (!SessionGateway.SimulatesBoat(_boatId)) return;
+            uint actor = SessionGateway.SenderNetId();
             if (actor == 0) return;
             Plugin.Logger.LogInfo("[MooringSync] Host received request " + msg.Kind + " boat=" + _boatId +
                 " rope #" + msg.Index + " player=" + actor + " request=" + msg.RequestId);
@@ -508,7 +508,7 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ushort, string> _ropeSent = new Dictionary<ushort, string>();
         private void SendRopeState(ushort index, uint requester = 0, uint requestId = 0, bool periodic = false)
         {
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (!SessionGateway.SimulatesBoat(_boatId)) return;
             if (_bm == null || _bm.ropes == null || index >= _bm.ropes.Length) return;
             var rope = _bm.ropes[index];
             if (rope == null) return;
@@ -535,7 +535,7 @@ namespace SailwindCoop.Sync
             string signature = (byte)state.Kind + "|" + state.DockId + "|" + state.LengthSq.ToString("R") + "|" + available;
             if (periodic && _ropeSent.TryGetValue(index, out var sent) && sent == signature) return;
             _ropeSent[index] = signature;
-            SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         private PendingMooringState<MooringStateMsg> ClientState(ushort index)
@@ -560,7 +560,7 @@ namespace SailwindCoop.Sync
             {
                 if (kind == MooringKind.Moor)
                 {
-                    if (_missingApplyDock.Add(index) && SessionGateway.DrivesRemoteBoat(_net, _boatId) && _missingApplyDock.Count == 1)
+                    if (_missingApplyDock.Add(index) && SessionGateway.DrivesRemoteBoat(_boatId) && _missingApplyDock.Count == 1)
                         _nextClientDockRetry = Time.unscaledTime + DockRetrySeconds;
                     return false;
                 }
@@ -573,7 +573,7 @@ namespace SailwindCoop.Sync
             {
                 if (kind == MooringKind.Unmoor)
                 {
-                    if (SessionGateway.SimulatesBoat(_net, _boatId) && rope.IsMoored()) CancelInitialMooring();
+                    if (SessionGateway.SimulatesBoat(_boatId) && rope.IsMoored()) CancelInitialMooring();
                     _missingApplyDock.Remove(index);
                     _remoteTargetLengthSq.Remove(index);
                     if (rope.IsMoored())
@@ -590,7 +590,7 @@ namespace SailwindCoop.Sync
                     {
                         if (_missingApplyDock.Add(index))
                         {
-                            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) && _missingApplyDock.Count == 1)
+                            if (SessionGateway.DrivesRemoteBoat(_boatId) && _missingApplyDock.Count == 1)
                                 _nextClientDockRetry = Time.unscaledTime + DockRetrySeconds;
                             Plugin.Logger.LogWarning("[MooringSync] " + _net.Role + " cannot apply Moor boat=" + _boatId +
                                 " rope #" + index + " dockReal=" + dockReal + ": no loaded dock within 3 m" +
@@ -603,7 +603,7 @@ namespace SailwindCoop.Sync
                     {
                         // Reject a competing request, even if it is our own other rope.
                         // A replica need not lose its existing link while waiting for the authoritative fix.
-                        if (SessionGateway.SimulatesBoat(_net, _boatId)) return true;
+                        if (SessionGateway.SimulatesBoat(_boatId)) return true;
                         if (_missingApplyDock.Add(index)) _nextClientDockRetry = Time.unscaledTime + DockRetrySeconds;
                         return false;
                     }
@@ -625,7 +625,7 @@ namespace SailwindCoop.Sync
                     // Moor requests run vanilla's distance calculation; host states restore its result.
                     if (applyMoorLength)
                     {
-                        if (wasMoored && SessionGateway.DrivesRemoteBoat(_net, _boatId))
+                        if (wasMoored && SessionGateway.DrivesRemoteBoat(_boatId))
                         {
                             changed |= !_remoteTargetLengthSq.TryGetValue(index, out float prevTarget)
                                 ? !rope.currentRopeLengthSquared.Equals(lengthSq) : !prevTarget.Equals(lengthSq);
@@ -644,7 +644,7 @@ namespace SailwindCoop.Sync
                     _missingApplyDock.Remove(index);
                     if (rope.IsMoored())
                     {
-                        if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
+                        if (SessionGateway.DrivesRemoteBoat(_boatId))
                         {
                             changed = !_remoteTargetLengthSq.TryGetValue(index, out float prevTarget)
                                 ? !rope.currentRopeLengthSquared.Equals(lengthSq) : !prevTarget.Equals(lengthSq);

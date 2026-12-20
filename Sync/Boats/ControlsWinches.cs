@@ -95,7 +95,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (_crank.Length != _winches.Length) ResetCranks();
-            if (_winches.Length == 0 || !SessionGateway.IsGameplayConnected(_net)) return;
+            if (_winches.Length == 0 || !SessionGateway.IsGameplayConnected()) return;
 
             bool anyGrabbed = false;
             for (int i = 0; i < _winches.Length; i++)

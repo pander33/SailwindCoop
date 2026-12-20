@@ -304,51 +304,17 @@ namespace SailwindCoop.ModApi
                     return auth != null && auth.HasBubbleAssignment ? auth.ActiveBubbleEpoch : 0u;
                 }
             }
-            public bool IsBubbleLeader
-            {
-                get
-                {
-                    CoopBehaviour coop = CoopBehaviour.Instance;
-                    if (coop == null) return true;
-                    IAuthorityContext auth = coop.Authority;
-                    if (auth != null && auth.HasBubbleAssignment) return auth.IsBubbleLeader;
-                    if (coop.Net != null && coop.Net.State == LinkState.Connected)
-                        return coop.Net.Role == Role.Host;
-                    return true;
-                }
-            }
-            public bool IsWorldAuthority
-            {
-                get
-                {
-                    CoopBehaviour coop = CoopBehaviour.Instance;
-                    if (coop == null) return true;
-                    if (coop.Dedicated != null && coop.Dedicated.IsActive)
-                        return coop.IsBubbleHosting;
-                    if (coop.Net != null && coop.Net.State == LinkState.Connected)
-                        return coop.Net.Role == Role.Host;
-                    return true;
-                }
-            }
-            public bool SimulatesBoat(ushort boatIndex)
-            {
-                CoopBehaviour coop = CoopBehaviour.Instance;
-                if (coop == null) return true;
-                IAuthorityContext auth = coop.Authority;
-                if (auth != null && auth.HasBubbleAssignment)
-                    return auth.SimulatesBoat(boatIndex);
-                if (coop.Dedicated != null && coop.Dedicated.IsActive)
-                    return auth != null && auth.SimulatesBoat(boatIndex);
-                if (coop.Net != null && coop.Net.State == LinkState.Connected)
-                    return coop.Net.Role == Role.Host;
-                return true;
-            }
+            public bool IsBubbleLeader => IsSoloWorld || (IsInSession && GetAuthority()?.IsBubbleLeader == true);
+            public bool IsWorldAuthority => IsSoloWorld;
+            public bool SimulatesBoat(ushort boatIndex) =>
+                IsSoloWorld || (IsInSession && GetAuthority()?.SimulatesBoat(boatIndex) == true);
+
             public bool CanControlItem(uint itemId)
             {
-                CoopBehaviour coop = CoopBehaviour.Instance;
-                if (coop == null || !IsInSession) return true;
-                ItemSync items = coop.Items;
-                return items != null ? items.CanLocalControlItem(itemId) : IsBubbleLeader;
+                if (IsSoloWorld) return true;
+                var coop = CoopBehaviour.Instance;
+                return IsInSession && coop?.Authority?.HasBubbleAssignment == true &&
+                    coop.Items?.CanLocalControlItem(itemId) == true;
             }
         }
 
@@ -578,19 +544,29 @@ namespace SailwindCoop.ModApi
         private static uint _nextStreamId = 1u;
         private static ModPayloadWriter _pooledWriter;
 
-        public static bool IsInSession
+        // A missing Playing grant during bootstrap, reconnect or unload is not Solo.
+        internal static bool IsSoloWorld
         {
             get
             {
-                CoopBehaviour coop = CoopBehaviour.Instance;
-                if (coop == null) return false;
-                if (coop.Dedicated != null && coop.Dedicated.IsActive)
-                    return _sessionActiveFlag && coop.Dedicated.State == DedicatedClientState.Playing;
-                return _sessionActiveFlag &&
-                       coop.Net != null &&
-                       coop.Net.State == LinkState.Connected &&
-                       (coop.Net.Role == Role.Host || (coop.ClientJoined && !coop.ClientAwaitingWorldSync));
+                if (_sessionActiveFlag) return false;
+                var coop = CoopBehaviour.Instance;
+                return coop == null || (!coop.IsDedicatedWorldContext && !coop.IsBubbleHosting &&
+                    !coop.PendingJoinLeavesHostCopy && !coop.HasPendingWorldJoin &&
+                    coop.Reconnect?.Active != true && !coop.ClientAwaitingWorldSync &&
+                    (coop.Net == null || coop.Net.State == LinkState.Idle));
             }
+        }
+
+        public static bool IsInSession => CurrentTopology != SessionTopology.Offline;
+
+        private static SessionTopology WorldServerTopology(DedicatedClientState state, bool hosting)
+        {
+            // Scoped replay temporarily reports Playing to compatibility handlers.
+            // Only OnDedicatedCatchUpComplete commits the public Mod API session.
+            if (!_sessionActiveFlag || !_sessionStartedEmitted || state != DedicatedClientState.Playing)
+                return SessionTopology.Offline;
+            return hosting ? SessionTopology.EmbeddedBubble : SessionTopology.Dedicated;
         }
 
         public static SessionTopology CurrentTopology
@@ -599,8 +575,8 @@ namespace SailwindCoop.ModApi
             {
                 CoopBehaviour coop = CoopBehaviour.Instance;
                 if (coop == null) return SessionTopology.Offline;
-                if (coop.Dedicated != null && coop.Dedicated.IsActive && _sessionActiveFlag && coop.Dedicated.State == DedicatedClientState.Playing)
-                    return coop.IsBubbleHosting ? SessionTopology.EmbeddedBubble : SessionTopology.Dedicated;
+                if (coop.IsDedicatedActive)
+                    return WorldServerTopology(coop.Dedicated.State, coop.IsBubbleHosting);
                 if (_sessionActiveFlag &&
                     coop.Net != null &&
                     coop.Net.State == LinkState.Connected &&
@@ -780,15 +756,15 @@ namespace SailwindCoop.ModApi
         internal static double CurrentInterpClockMs()
         {
             CoopBehaviour coop = CoopBehaviour.Instance;
-            if (coop != null && coop.Net != null && coop.Net.Clock != null)
-                return coop.Net.Clock.ServerTick;
+            if (coop != null && coop.SessionClock != null)
+                return coop.SessionClock.ServerTick;
             return NowMs();
         }
 
         internal static void SendBubbleControlEnvelope(ModBubbleControlSubType subType, byte[] payload)
         {
             CoopBehaviour coop = CoopBehaviour.Instance;
-            if (coop == null || coop.Dedicated == null || !coop.Dedicated.IsConnected)
+            if (!IsInSession || coop == null || coop.Dedicated == null || !coop.Dedicated.IsConnected)
                 return;
             coop.Dedicated.Send(new BubbleControlEnvelopeMsg
             {

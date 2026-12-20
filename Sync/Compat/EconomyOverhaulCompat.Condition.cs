@@ -81,13 +81,13 @@ namespace SailwindCoop.Sync
         private static bool ConditionSession(CoopNet net) => CargoConditionReady &&
             (SessionGateway.IsDedicatedActive
                 ? CoopBehaviour.Instance?.Dedicated?.SupportsVerifiedCargoCondition == true
-                : SessionGateway.IsP2PHost(net) ? ClassicP2PReady :
-                    SessionGateway.HasRemoteModFeature(net, ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124));
+                : CoopNet.IsP2PHost(net) ? ClassicP2PReady :
+                    SessionGateway.HasRemoteModFeature(ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124));
 
         private static bool BeforeConditionHit()
         {
             var net = CoopBehaviour.Instance?.Net;
-            return !ConditionSession(net) || !SessionGateway.IsBubbleMember(net);
+            return !ConditionSession(net) || !SessionGateway.IsBubbleMember();
         }
 
         internal static void ClearConditions() => Physical.Samples.Clear();
@@ -117,7 +117,7 @@ namespace SailwindCoop.Sync
         {
             var net = CoopBehaviour.Instance?.Net;
             if (!ConditionSession(net) || ___item == null || ___save == null) return true;
-            bool follower = SessionGateway.IsBubbleMember(net) && ItemSync.Instance != null &&
+            bool follower = SessionGateway.IsBubbleMember() && ItemSync.Instance != null &&
                 ItemSync.Instance.IsRemoteSimulationItem(___item);
             int id = ___save.instanceId;
             try
@@ -127,7 +127,7 @@ namespace SailwindCoop.Sync
                     if (sample.AppliedState == null || !ReferenceEquals(Physical.State.GetValue(__instance), sample.AppliedState))
                         ProjectCondition(___item, __instance, id, ___save.prefabIndex, sample);
                     if (follower) sample.Follower = true;
-                    else if (SessionGateway.IsBubbleLeader(net) && sample.AppliedState != null)
+                    else if (SessionGateway.IsBubbleLeader() && sample.AppliedState != null)
                     {
                         if (sample.Follower) Physical.ResetClock.Invoke(__instance, null);
                         Physical.Samples.Remove(id);
@@ -161,7 +161,7 @@ namespace SailwindCoop.Sync
 
         internal static float[] CaptureCondition(CoopNet net, ShipItem item, int id, int prefab, float[] previous)
         {
-            if (!ConditionSession(net) || !SessionGateway.IsBubbleLeader(net) || id == 0 || prefab <= 0 ||
+            if (!ConditionSession(net) || !SessionGateway.IsBubbleLeader() || id == 0 || prefab <= 0 ||
                 prefab > ushort.MaxValue) return Array.Empty<float>();
             try
             {

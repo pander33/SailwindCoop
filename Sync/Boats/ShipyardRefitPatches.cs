@@ -75,7 +75,7 @@ namespace SailwindCoop.Sync
                 if (!SessionGateway.IsRemoteDedicatedWorld)
                 {
                     var coop = CoopBehaviour.Instance;
-                    bool isConnected = SessionGateway.IsConnected(coop?.Net);
+                    bool isConnected = SessionGateway.IsConnected();
                     if (!isConnected && !(coop != null && coop.IsDedicatedActive))
                     {
                         allowed = true;
@@ -247,7 +247,7 @@ namespace SailwindCoop.Sync
             {
                 if (__instance == null) return;
                 var net = Runtime.CoopBehaviour.Instance?.Net;
-                if (!Sync.SessionGateway.IsConnected(net)) return;
+                if (!Sync.SessionGateway.IsConnected()) return;
                 var body = __instance.GetComponent<Rigidbody>();
                 if (body != null && !body.isKinematic && ControlsSync.HoldsBody(body)) body.isKinematic = true;
             }

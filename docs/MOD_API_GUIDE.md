@@ -70,17 +70,17 @@ public sealed class MyBoatModPlugin : BaseUnityPlugin
 
 For an opt-in Dedicated endpoint that fastens or releases an existing deck item, use the [vessel item fixture capability](mod-api/VESSEL-ITEM-FIXTURES.md). Its scope is checked again by the server and is not an NPC authority lease.
 
-Use `handle.Authority` instead of hardcoding `Net.Role == Role.Host`! Under Multi-Bubble WorldServer, multiple bubble leaders run boat physics concurrently in different archipelagos:
+Use `handle.Authority` to decide whether your mod can simulate a boat or update an item. WorldServer can assign different simulation leaders in different archipelagos.
 
-- `LocalNetId` / `LocalPlayerId`: current server-assigned session IDs.
-- `IsWorldAuthority`: `true` in `Offline`/Solo. Always `false` on remote dedicated clients (world truth lives in `WorldServerHost`).
-- `IsBubbleLeader`: `true` in `Offline`/Solo or on the elected simulation leader of the local spatial bubble (`~900..1350 m` clustering hysteresis).
+- `LocalNetId` is the network session ID, or zero without an assignment. `LocalPlayerId` identifies the network character during an active connection and the local profile in Solo. Returning to Solo restores the profile ID even if the network key remains cached.
+- `IsWorldAuthority` is true in Solo. WorldServer owns persistent state for every network client, including the player running a local server. A missing assignment during join or reconnect grants no Solo permissions.
+- `IsBubbleLeader` is true in Solo or for the elected simulation leader of the local spatial bubble after catch-up.
 - `SimulatesBoat(ushort boatIndex)`: **the canonical physics gate**. Returns `true` in Solo or on the bubble leader currently assigned to `boatIndex`. Always `false` for slaved/puppet hulls.
 - `CanControlItem(uint itemId)`: returns `true` when the local client holds authority/ownership over the item.
 
 ### Session Lifecycle & Tick Order
 In `CoopBehaviour`:
-1. Network decoding happens in `Net.PollEvents()` / `Dedicated.PollAndTick()`. Incoming mod packets and state deltas are queued/cached safely on decode.
+1. `Dedicated.PollAndTick()` decodes incoming messages inside the receive batch and queues mod packets and state changes for dispatch.
 2. Inside `BuildSteps()` right at `SyncStep("ModApi.Tick")`:
    - Queued callbacks (`SessionStarted`, inbound packets, `StateChanged`, `VesselPrewarmed`, `VesselSimulationAcquired`, `VesselSimulationReleased`) drain in order.
    - Then `NetworkTick(dt)` fires after `Boats`, `Env`, `Players`, `Items`, and built-in compat adapters have already updated all vessel and item transforms for the frame (runs whenever the active session loop steps, including during reconnect waits).
@@ -88,7 +88,11 @@ In `CoopBehaviour`:
    - `NetworkLateTick(dt)` runs after `playerObserver` mirroring completes, and **only** executes while `IsMultiplayerConnected && !ClientAwaitingWorldSync` (unlike `NetworkTick`).
 4. Every mod handler and `NetworkTick` / `NetworkLateTick` subscriber executes under `ModFaultTracker` (circuit breaker: `> 50` unhandled exceptions in `5 s` mutes the faulted mod for the rest of the session without crashing `SailwindCoop` or other mods).
 
+During connection, catch-up or reconnect, `Topology` can report `Offline` while a network world is pending. Use `GetSessionCapabilities` and check `CanRunSolo` before running Solo logic. A provisional `Playing` state during replay does not start the Mod API session. Pending sessions suppress local packet loopback and ignore immediate writes. The bridge returns `false` from `SetState`, and transactions receive a single `Rejected` receipt when a callback is supplied.
+
 ### Bubble Acquisition, `ElapsedGameHours`, and `AcquireVesselLink`
+
+Outside a started session, `AcquireVesselLink` returns `null` (bridge token `0`). Request a new link after `SessionStarted`.
 - `VesselPrewarmed`: fired when another ship approaches within `2400 m`; `ModStateBaseline(BubblePrewarm)` has already populated `State` before this event.
 - `VesselSimulationAcquired`: fired after `BubbleAssign` and `ModStateBaseline` (`WorldJoin`, `VesselHandover`, or `Failover`). Inspect `ctx.ElapsedGameHours` and `ctx.ElapsedRealSeconds` to advance simulation timers (growth, spoilage, weathering) across offline/parked periods when a vessel wakes from `Parked`.
 - `VesselSimulationReleased`: fired when a vessel leaves local simulation (handover, split, unload).
@@ -101,7 +105,7 @@ In `CoopBehaviour`:
 | Method / Wire Type | Channel & Reliability | Max Payload | Notes |
 |---|---|---|---|
 | `SendToWorldServer` (`223`) | `ReliableOrdered` | `16 384 B` | Delivered to a `.NET 10` server plugin (`IModNetworkService.RegisterEndpoint` / `RegisterRpcHandler` in API v4 or `RegisterModEndpoint` in v1–v3). Clients can check `handle.HasServerEndpoint` and `handle.ServerEndpointSchemaVersion` to detect whether the connected dedicated server hosts a matching companion plugin. |
-| `SendToBubbleLeader` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Forwarded to the bubble leader simulating the sender's bubble; loopbacks locally when the sender is already the bubble leader (or in `Offline`/Solo). |
+| `SendToBubbleLeader` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Forwarded to the bubble leader simulating the sender's bubble. Delivered locally in Solo or when the sender leads the bubble. |
 | `BroadcastToBubbleMembers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | **Leader-only** (`IsBubbleLeader`; packets from non-leaders are dropped). Relayed within current `BubbleId`; set `includeSelf: true` to loopback locally as well. |
 | `BroadcastToSessionPeers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Relayed to every compatible peer across all bubbles; set `includeSelf: true` to include the sender. |
 | `BroadcastToBoatSimulators` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Targeted to `boatIndex` (`ScopeRef = boatIndex`): fans out to bubble members when sent by the bubble leader, and delivers **only to the bubble leader** when sent by a non-leader member. |

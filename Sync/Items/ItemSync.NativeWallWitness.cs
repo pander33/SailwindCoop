@@ -210,7 +210,7 @@ namespace SailwindCoop.Sync
                 entry.InstanceId != basis.Item || entry.PrefabIndex != basis.Prefab ||
                 InstanceIdOf(item) != basis.Item || PrefabIndexOf(item) != basis.Prefab ||
                 !ItemDedicatedBridge.IsAuthoritativeLiveItem(basis.Item) || GetTrackedRevision(basis.Item) != basis.Revision ||
-                !SessionGateway.IsDedicatedBubbleBoat(_net, basis.Boat) || DeckAuthorityHeld(entry) ||
+                !SessionGateway.IsDedicatedBubbleBoat(basis.Boat) || DeckAuthorityHeld(entry) ||
                 !dedicated.Bubbles.TryGetKnownVesselState(basis.Boat, out var known) || known == null ||
                 known.VesselId != basis.Vessel || known.Generation != basis.Generation ||
                 BoatGenerationBook.Session.Compare(basis.Boat, basis.Generation) != GenerationOrder.Current ||

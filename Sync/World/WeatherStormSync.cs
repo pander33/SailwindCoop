@@ -87,9 +87,9 @@ namespace SailwindCoop.Sync
         public void Tick(float dt)
         {
             _climate.Tick();
-            if (SessionGateway.IsBubbleMember(_net))
+            if (SessionGateway.IsBubbleMember())
             {
-                if (!SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading)
+                if (!SessionGateway.IsConnected() || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading)
                 {
                     _resyncAsked = false;
                     return;
@@ -97,12 +97,12 @@ namespace SailwindCoop.Sync
                 if (!_resyncAsked)
                 {
                     _resyncAsked = true;
-                    SessionGateway.Send(_net, new ResyncRequestMsg { Domain = ResyncDomain.World }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(new ResyncRequestMsg { Domain = ResyncDomain.World }, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
                 _betterStorm.Tick();
                 return;
             }
-            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net))
+            if (!SessionGateway.IsBubbleLeader() || !SessionGateway.IsConnected())
             {
                 _resyncAsked = false;
                 return;
@@ -138,12 +138,12 @@ namespace SailwindCoop.Sync
             var mode = _stream.Next(Changed(_sentState, msg));
             if (mode == StreamSend.None) return;
             _sentState = msg;
-            SessionGateway.Send(_net, msg, mode == StreamSend.Reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
+            SessionGateway.Send(msg, mode == StreamSend.Reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         public void OnStormState(StormStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (msg == null || !SessionGateway.IsBubbleMember(_net) || !CoordSpace.Ready || !GameState.playing ||
+            if (msg == null || !SessionGateway.IsBubbleMember() || !CoordSpace.Ready || !GameState.playing ||
                 GameState.currentlyLoading || msg.Tick <= _lastStormTick) return;
             if (!IsFinite(msg.Distance) || !IsFinite(msg.TotemAttraction)) return;
             ApplyAttraction(msg.TotemAttraction, msg.Revision, msg.Tick);

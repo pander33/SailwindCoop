@@ -39,7 +39,7 @@ namespace SailwindCoop.Sync
                         // Don't invent a local pickup from a stale grant. For an
                         // observer, however, the same exact detached item can
                         // load after the event and adopt the remote hand.
-                        if (seed.Kind == NativeFittingKind.Hand && seed.Holder == SessionGateway.LocalNetId(_net))
+                        if (seed.Kind == NativeFittingKind.Hand && seed.Holder == SessionGateway.LocalNetId())
                             return NativeFittingResult.Conflict;
                         if (Camera.main == null ||
                             !WirePoseInReach(CoordFrame.Boat, seed.Boat, seed.Pose.Position, Camera.main.transform.position) ||
@@ -146,7 +146,7 @@ namespace SailwindCoop.Sync
             bool local = HeldItem() == item;
             if (seed.Kind == NativeFittingKind.Hand)
             {
-                if (seed.Holder == SessionGateway.LocalNetId(_net))
+                if (seed.Holder == SessionGateway.LocalNetId())
                 {
                     if (!session.HasWallAction(seed) || HeldItem() != null || _gp == null ||
                         NativeLampClientQualification.PickUpItem == null) return false;
@@ -208,7 +208,7 @@ namespace SailwindCoop.Sync
                 InPersonalInventory(entry.Item) || CrateIdOf(entry.Item) != 0 || CargoPortOf(entry.Item) >= 0)
                 return false;
             var item = entry.Item;
-            bool own = actor == SessionGateway.LocalNetId(_net);
+            bool own = actor == SessionGateway.LocalNetId();
             if (own && !s.ConfirmsLocalWall(request, change)) return false;
             var boat = BoatLocator.FindByIndex(b.Boat);
             if (boat == null || item.currentActualBoat != boat || item.currentWalkCol == null ||

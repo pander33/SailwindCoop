@@ -72,7 +72,7 @@ namespace SailwindCoop.Sync
 				return;
 			}
 			if (retry != DeckChartEditRetry.Step.Send) return;
-			var edit = st.Edits.Peek(); var f = st.Accepted.Copy(current.Leader == SessionGateway.LocalNetId(_net) ? Kind.Propose : Kind.Edit);
+			var edit = st.Edits.Peek(); var f = st.Accepted.Copy(current.Leader == SessionGateway.LocalNetId() ? Kind.Propose : Kind.Edit);
 			f.Marks = new[] { edit.Value }; f.Remove = edit.Key == ChartAction.Remove; f.Chunk = 0; f.Chunks = 1; Emit(f);
 		}
 		internal void ReceiveDeckChart(Frame f)
@@ -88,7 +88,7 @@ namespace SailwindCoop.Sync
 				CoopBehaviour.Notice("The server could not save this chart. Check chart storage capacity.");
 				return;
 			}
-			bool leader = f.Leader == SessionGateway.LocalNetId(_net);
+			bool leader = f.Leader == SessionGateway.LocalNetId();
 			if (f.Op == Kind.New && leader && f.Revision == 0 && st.Requested && st.Accepted == null)
 			{
 				// Capture actual native chart, never substitute "not loaded" with an empty document.

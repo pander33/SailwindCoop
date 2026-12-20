@@ -11,10 +11,8 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// The game's recovery (passed out, the Recover button, the world border) in a session. The
-    /// boat is the host's: a host's recovery takes it to the port with whoever is aboard, a
-    /// client's recovery leaves it alone. On Dedicated, recovery is coordinated with WorldServer
-    /// across bubbles. The fee is paid by the player who is recovered.
+    /// WorldServer coordinates vessel recovery across bubbles. Only the recovered
+    /// player pays the fee. Solo retains the game's own vessel recovery.
     /// </summary>
     internal static class RecoveryPatches
     {
@@ -136,14 +134,12 @@ namespace SailwindCoop.Sync
             int patched = 0;
             _nativeRescuePatchOwner = harmony.Id;
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Recovery), "RecoverPlayer"),
-                prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreRecover)),
-                postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostRecover))); _patchedNativeRescueEntry = true; patched++; }, Report);
+                prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreRecover))); _patchedNativeRescueEntry = true; patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Recovery), "DoRecoverPlayer"),
                 prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreRecoverSteps)),
                 postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostRecoverSteps))); _patchedNativeRescueSteps = true; patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Recovery), "RecoverBoat"),
-                prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreRecoverBoat)),
-                postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostRecoverBoat))); _patchedNativeRescueBoat = true; patched++; }, Report);
+                prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreRecoverBoat))); _patchedNativeRescueBoat = true; patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(DayLog), "LogRecovery"),
                 prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreLogFee))); patched++; }, Report);
             _boatRecovered = AccessTools.Field(typeof(Recovery), "boatRecovered");
@@ -155,34 +151,7 @@ namespace SailwindCoop.Sync
 
         private static void Report(Exception error) => Plugin.Logger.LogWarning("[RecoveryPatches] " + error.Message);
 
-        private static bool InSession
-        {
-            get
-            {
-                CoopBehaviour coop = CoopBehaviour.Instance;
-                var net = coop != null ? coop.Net : null;
-                return SessionGateway.IsGameplayConnected(net);
-            }
-        }
-
-        private static bool Client
-        {
-            get
-            {
-                CoopBehaviour coop = CoopBehaviour.Instance;
-                return InSession && SessionGateway.IsP2PClientOrDedicated(coop != null ? coop.Net : null);
-            }
-        }
-
-        private static bool HostWithCrew
-        {
-            get
-            {
-                CoopBehaviour coop = CoopBehaviour.Instance;
-                var net = coop != null ? coop.Net : null;
-                return InSession && SessionGateway.IsP2PHost(net) && net.PeerCount > 0;
-            }
-        }
+        private static bool Client => SessionGateway.IsDedicatedPlaying;
 
         /// <summary>
         /// Ends the recovery in progress for good: what is left of the game's coroutines (the fee,
@@ -269,14 +238,6 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        // The recovery waits for its boat step at the end. On P2P client has no boat step; on Dedicated
-        // DedicatedWait / Run waits on server confirmation or 4s safety timeout.
-        private static void PostRecover()
-            => PatchGuard.Run(() =>
-            {
-                if (NativeRecoverySession == null && Client && !SessionGateway.IsDedicatedActive)
-                    _boatRecovered?.SetValue(null, true);
-            }, Report);
 
         internal static void NotifyDedicatedRecoveryResolved(uint requestId)
         {
@@ -299,61 +260,29 @@ namespace SailwindCoop.Sync
         {
             if (NativeRecoverySession != null) return;
             IEnumerator steps = __result;
-            PatchGuard.Run(() => { if (steps != null) steps = Run(steps, _generation, false); }, Report);
+            PatchGuard.Run(() => { if (steps != null) steps = Run(steps, _generation); }, Report);
             __result = steps;
         }
 
-        // On P2P client and Dedicated client alike, vanilla RecoverBoat would run only locally without
-        // server bubble coordination. On Dedicated we send RecoverVesselRequestMsg instead.
         private static bool PreRecoverBoat(RecoveryPort __0, ref IEnumerator __result)
         {
             if (NativeRecoverySession != null) { __result = Nothing(); return false; }
-            bool skip = false;
-            bool dedicated = false;
-            PatchGuard.Run(() => {
-                if (!Client || _boatRecovered == null) return;
-                dedicated = SessionGateway.IsDedicatedActive;
-                if (dedicated)
-                {
-                    RecoveryPort port = __0 != null ? __0 : ResolveRecoveryPort();
-                    ForceDisembarkAndPlacePlayer(port);
-                    SendDedicatedRecoveryRequest(port);
-                    skip = true;
-                    return;
-                }
-                _boatRecovered.SetValue(null, true);
-                skip = true;
+            if (!Client || _boatRecovered == null) return true;
+            PatchGuard.Run(() =>
+            {
+                RecoveryPort port = __0 != null ? __0 : ResolveRecoveryPort();
+                ForceDisembarkAndPlacePlayer(port);
+                SendDedicatedRecoveryRequest(port);
             }, Report);
-            if (!skip) return true;
-            __result = dedicated ? WaitDedicatedRecovery(_generation) : Nothing();
+            __result = WaitDedicatedRecovery(_generation);
             return false;
         }
 
-        private static void PostRecoverBoat(ref IEnumerator __result)
+        private static IEnumerator Run(IEnumerator steps, int mine)
         {
-            IEnumerator steps = __result;
-            PatchGuard.Run(() => { if (steps != null && InSession && !SessionGateway.IsDedicatedActive) steps = Run(steps, _generation, true); }, Report);
-            __result = steps;
-        }
-
-        /// <summary>Steps one of the game's recovery coroutines while its recovery is the current one.</summary>
-        private static IEnumerator Run(IEnumerator steps, int mine, bool boat)
-        {
-            bool failed = false;
-            while (mine == _generation)
+            while (mine == _generation && steps.MoveNext())
             {
-                bool more;
-                try { more = steps.MoveNext(); }
-                catch (Exception error)
-                {
-                    // The game would stop here and leave the recovery waiting for this step for ever.
-                    if (!boat) throw;
-                    Plugin.Logger.LogWarning("[RecoveryPatches] the game's boat step failed: " + error);
-                    failed = true;
-                    break;
-                }
-                if (!more) break;
-                if (!boat && SessionGateway.IsDedicatedActive)
+                if (SessionGateway.IsDedicatedActive)
                 {
                     PatchGuard.Run(() =>
                     {
@@ -377,29 +306,18 @@ namespace SailwindCoop.Sync
             }
 
             if (mine != _generation) yield break;
-            if (!boat)
+            PatchGuard.Run(() =>
             {
-                PatchGuard.Run(() =>
+                if (SessionGateway.IsDedicatedActive && !_sentDedicatedRequest)
                 {
-                    if (SessionGateway.IsDedicatedActive && !_sentDedicatedRequest)
-                    {
-                        RecoveryPort port = ResolveRecoveryPort();
-                        ForceDisembarkAndPlacePlayer(port);
-                        SendDedicatedRecoveryRequest(port);
-                    }
-                    _boatRecovered?.SetValue(null, true);
-                    var coop = CoopBehaviour.Instance;
-                    if (coop != null && coop.Dedicated != null)
-                        coop.Dedicated.FlushCharacterState(force: true);
-                }, Report);
-                yield break;
-            }
-            PatchGuard.Run(() => {
-                if (failed) _boatRecovered?.SetValue(null, true);
-                // The host's boat stands in the port now, with whoever was aboard.
-                if (!HostWithCrew) return;
-                Plugin.Logger.LogInfo("[Recovery] host boat recovered: settling the world and resending the boats' state");
-                SettleMovedBoat();
+                    RecoveryPort port = ResolveRecoveryPort();
+                    ForceDisembarkAndPlacePlayer(port);
+                    SendDedicatedRecoveryRequest(port);
+                }
+                _boatRecovered?.SetValue(null, true);
+                var coop = CoopBehaviour.Instance;
+                if (coop != null && coop.Dedicated != null)
+                    coop.Dedicated.FlushCharacterState(force: true);
             }, Report);
         }
 

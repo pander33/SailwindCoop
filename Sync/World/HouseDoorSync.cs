@@ -36,7 +36,7 @@ namespace SailwindCoop.Sync
             Instance = this;
         }
 
-        private bool Connected => SessionGateway.IsGameplayConnected(_net);
+        private bool Connected => SessionGateway.IsGameplayConnected();
 
         public void Tick(float dt)
         {
@@ -65,25 +65,25 @@ namespace SailwindCoop.Sync
                 if (!_keys.TryGetValue(door, out key)) return;
             }
             _targets[key] = open;
-            SessionGateway.Send(_net, new HouseDoorMsg { Door = key, Open = open }, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(new HouseDoorMsg { Door = key, Open = open }, DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[HouseDoorSync] role=" + _net.Role + " out door=" + key + " open=" + open);
         }
 
         public void OnHouseDoor(HouseDoorMsg msg, NetPeer fromPeer)
         {
-            if (SessionGateway.IsP2PHost(_net))
+            if (CoopNet.IsP2PHost(_net))
             {
                 if (_net.PlayerNetIdForPeer(fromPeer) == 0) return;
                 _targets[msg.Door] = msg.Open;
                 _net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
             }
-            else if (SessionGateway.IsFromServerOrHost(_net, fromPeer)) _targets[msg.Door] = msg.Open;
+            else if (SessionGateway.IsFromServer(fromPeer)) _targets[msg.Door] = msg.Open;
         }
 
         /// <summary>Host: current open/closed state of every scanned door so fresh joins and fast reconnects converge.</summary>
         public void SendBaseline(NetPeer peer)
         {
-            if (!SessionGateway.IsP2PHost(_net) || peer == null) return;
+            if (!CoopNet.IsP2PHost(_net) || peer == null) return;
             Scan();
             foreach (var pair in _doors)
             {
@@ -95,14 +95,14 @@ namespace SailwindCoop.Sync
 
         public void Resync()
         {
-            if (!SessionGateway.IsP2PHost(_net)) return;
+            if (!CoopNet.IsP2PHost(_net)) return;
             Scan();
             foreach (var pair in _targets)
-                SessionGateway.Send(_net, new HouseDoorMsg { Door = pair.Key, Open = pair.Value }, DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(new HouseDoorMsg { Door = pair.Key, Open = pair.Value }, DeliveryMethod.ReliableOrdered);
             foreach (var pair in _doors)
             {
                 if (pair.Value == null || _targets.ContainsKey(pair.Key)) continue;
-                SessionGateway.Send(_net, new HouseDoorMsg { Door = pair.Key, Open = pair.Value.IsOpen() }, DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(new HouseDoorMsg { Door = pair.Key, Open = pair.Value.IsOpen() }, DeliveryMethod.ReliableOrdered);
             }
         }
 

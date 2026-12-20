@@ -27,7 +27,7 @@ namespace SailwindCoop.Sync
             var request = BuildRequest(entry, ItemAction.State, _net.Clock.ServerTick);
             request.IsInteraction = false;
             entry.HolderReport = request.RequestId;
-            SessionGateway.Send(_net, request, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(request, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
         internal void PrepareHostItemAction(ShipItem first, ShipItem second = null)
         {
@@ -62,7 +62,7 @@ namespace SailwindCoop.Sync
         {
             if (LocalHand(item)) return true;
             if (!_byItem.TryGetValue(item, out var entry)) return true; // not a shared item
-            if (SessionGateway.IsBubbleMember(_net)) return !_hostIds.Contains(entry.InstanceId);
+            if (SessionGateway.IsBubbleMember()) return !_hostIds.Contains(entry.InstanceId);
             return entry.HolderNetId == 0;
         }
         /// <summary>The pot's level changed here. The host's change goes out with its item state
@@ -165,7 +165,7 @@ namespace SailwindCoop.Sync
             RefreshItems(force: true);
             var result = new Dictionary<ShipItem, ItemStateMsg>();
             foreach (var e in _items)
-                if (e.Item != null && (SessionGateway.IsBubbleLeader(_net) || _hostIds.Contains(e.InstanceId))) result[e.Item] = BuildState(e, _net.Clock.ServerTick);
+                if (e.Item != null && (SessionGateway.IsBubbleLeader() || _hostIds.Contains(e.InstanceId))) result[e.Item] = BuildState(e, _net.Clock.ServerTick);
             return result;
         }
         internal Dictionary<ShipItem, ItemStateMsg> CaptureOperationParticipants(ShipItem first, ShipItem second)
@@ -184,7 +184,7 @@ namespace SailwindCoop.Sync
                 RefreshItems(force: true);
                 if (!_byItem.TryGetValue(item, out entry)) return;
             }
-            if (SessionGateway.IsBubbleLeader(_net) || _hostIds.Contains(entry.InstanceId))
+            if (SessionGateway.IsBubbleLeader() || _hostIds.Contains(entry.InstanceId))
                 into[item] = BuildState(entry, _net.Clock.ServerTick);
         }
 
@@ -199,7 +199,7 @@ namespace SailwindCoop.Sync
             ItemStateMsg creationFrame, ShipItemLight refuelLamp = null, ShipItemLanternFuel refuelSource = null,
             ShipItemFood soupIngredient = null, ShipItemSalt saltSource = null, ShipItemFood saltTarget = null)
         {
-            if (!SessionGateway.IsConnected(_net)) return;
+            if (!SessionGateway.IsConnected()) return;
             var changed = new List<ItemStateMsg>();
             var changes = new List<ItemOperationChange>();
             foreach (var pair in before)
@@ -266,7 +266,7 @@ namespace SailwindCoop.Sync
                     if (item != null && !originalObjects.Contains(item.GetInstanceID()) && HasStableIdentity(item))
                     {
                         var state = CaptureOperationItem(item);
-                        if (SessionGateway.IsBubbleMember(_net) && !CanAuthorSharedPrefab(state.PrefabIndex))
+                        if (SessionGateway.IsBubbleMember() && !CanAuthorSharedPrefab(state.PrefabIndex))
                         {
                             if (before.Count == 0 && consumed.Count == 0 && damage.Count == 0 && worldEffects == 0)
                                 continue; // An operation on local items stays local.
@@ -297,7 +297,7 @@ namespace SailwindCoop.Sync
                 { entry.LastLocalRequest = operation; entry.Gate.Begin(operation); }
             }
             var dead = new List<int>(consumed).ToArray();
-            if (SessionGateway.IsBubbleMember(_net))
+            if (SessionGateway.IsBubbleMember())
             {
                 foreach (var change in changes)
                 {
@@ -310,14 +310,14 @@ namespace SailwindCoop.Sync
                     Created = localCreated,
                     DeferredTarget = creationFrame != null && consumed.Contains(creationFrame.InstanceId) ? creationFrame.InstanceId : 0
                 };
-                SessionGateway.Send(_net, new ItemOperationRequestMsg {
+                SessionGateway.Send(new ItemOperationRequestMsg {
                     OperationId = operation, WorldEffects = worldEffects, TotemAttraction = totemAttraction, Changes = changes.ToArray(), Created = created.ToArray(),
                     Consumed = dead, Damage = damage.ToArray()
                 }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             else
             {
-                uint myNetId = SessionGateway.LocalNetId(_net);
+                uint myNetId = SessionGateway.LocalNetId();
                 foreach (int id in dead) _tombstones.Add(id);
                 foreach (var state in changed)
                 {
@@ -348,7 +348,7 @@ namespace SailwindCoop.Sync
                 var hull = new List<BoatDamageStateMsg>();
                 foreach (var request in damage)
                 { var state = BoatDamageSync.Instance?.OperationState(request.BoatIndex); if (state != null) hull.Add(state); }
-                SessionGateway.Send(_net, new ItemOperationResultMsg {
+                SessionGateway.Send(new ItemOperationResultMsg {
                     Actor = myNetId, OperationId = operation, WorldEffects = worldEffects, TotemAttraction = totemAttraction,
                     WeatherRevision = WeatherStormSync.Instance?.CaptureAttraction() ?? 0, WorldTick = _net.Clock.ServerTick,
                     Hull = hull.ToArray(), Changed = changed.ToArray(),
@@ -360,8 +360,8 @@ namespace SailwindCoop.Sync
 
         public void OnOperationRequest(ItemOperationRequestMsg msg, LiteNetLib.NetPeer peer)
         {
-            if (!SessionGateway.IsBubbleLeader(_net)) return;
-            uint actor = SessionGateway.SenderNetId(_net, peer);
+            if (!SessionGateway.IsBubbleLeader()) return;
+            uint actor = SessionGateway.SenderNetId();
             if (actor == 0) return;
             if ((msg.WorldEffects & ItemOperationBody.SealCrate) != 0 &&
                 (msg.Changes.Length != 0 || msg.SealNailsId == 0 || msg.Created.Length != 1 || msg.Consumed.Length < 2)) return;
@@ -570,7 +570,7 @@ namespace SailwindCoop.Sync
             var retainedReply = new byte[reply.Length];
             Buffer.BlockCopy(reply.Data, 0, retainedReply, 0, reply.Length);
             _operationResults.Replace(msg.Actor, msg.OperationId, retainedReply);
-            SessionGateway.Send(_net, result, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(result, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("in operation #" + msg.OperationId + " actor=" + msg.Actor + " status=" + result.Status);
         }
 
@@ -821,7 +821,7 @@ namespace SailwindCoop.Sync
             var retainedReply = new byte[reply.Length];
             Buffer.BlockCopy(reply.Data, 0, retainedReply, 0, reply.Length);
             _operationResults.Replace(msg.Actor, msg.OperationId, retainedReply);
-            SessionGateway.Send(_net, result, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(result, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogWarning("[ItemSync] Missing operation target actor=" + msg.Actor + " id=" + msg.OperationId + ": " + reason);
             Remember("missing target for operation #" + msg.OperationId + " actor=" + msg.Actor);
         }
@@ -900,14 +900,14 @@ namespace SailwindCoop.Sync
             if (msg.HasCaulk)
             {
                 if (!CanReceiveDedicatedCaulk(msg, peer)) return;
-                if (SessionGateway.IsBubbleLeader(_net))
+                if (SessionGateway.IsBubbleLeader())
                 {
                     ProjectDedicatedCaulk(msg);
                     if (msg.Status != ItemOperationBody.Applied) ShowDedicatedCaulk(msg);
                     return;
                 }
             }
-            if (!SessionGateway.IsBubbleMember(_net) || BlocksNativeLampLegacyResult(msg)) return;
+            if (!SessionGateway.IsBubbleMember() || BlocksNativeLampLegacyResult(msg)) return;
             if (msg.Status == ItemOperationBody.WaitingTarget) return;
             foreach (var creation in msg.Created)
                 if (!_tombstones.Contains(creation.State.InstanceId) && !CanReceiveSharedPrefab(creation.State.PrefabIndex)) return;
@@ -945,7 +945,7 @@ namespace SailwindCoop.Sync
                 {
                     Dictionary<int, ShipItem> local = null;
                     bool chop = false;
-                    uint myNetId = SessionGateway.LocalNetId(_net);
+                    uint myNetId = SessionGateway.LocalNetId();
                     LegacyRefuelFlight refuel = null;
                     if (msg.Actor == myNetId) _legacyRefuelHistory.TryGet(msg.Actor, msg.OperationId, out refuel);
                     if (msg.Actor == myNetId && _localOperations.TryGetValue(msg.OperationId, out var operation))
@@ -1075,7 +1075,7 @@ namespace SailwindCoop.Sync
             if (_tombstones.Contains(state.InstanceId)) return true;
             if (!_hostIds.Contains(state.InstanceId) || !_byInstanceId.TryGetValue(state.InstanceId, out var entry) || entry.Item == null) return false;
             if (entry.PrefabIndex != state.PrefabIndex) return false;
-            uint myNetId = SessionGateway.LocalNetId(_net);
+            uint myNetId = SessionGateway.LocalNetId();
             if (entry.Gate.HasState && unchecked((int)(state.Revision - entry.Gate.Version)) < 0)
             { entry.Gate.Cancel(state.Requester, state.RequestId, myNetId); return true; }
             if (entry.Gate.Pending && (state.Requester != myNetId || state.RequestId != entry.Gate.PendingRequest))
@@ -1111,7 +1111,7 @@ namespace SailwindCoop.Sync
         {
             ExpireLegacyRefuelFlights();
             RetryDedicatedCaulkProjections();
-            if (SessionGateway.IsBubbleMember(_net))
+            if (SessionGateway.IsBubbleMember())
             {
                 TickDrain();
                 if (_unfinishedResults.Count == 0) return;
@@ -1127,7 +1127,7 @@ namespace SailwindCoop.Sync
                 }
                 return;
             }
-            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            if (!SessionGateway.IsBubbleLeader()) return;
             if (_waitingOperations.Count == 0) return;
             bool unpaused = UnityEngine.Time.timeScale > 0f && !GameState.currentlyLoading;
             if (unpaused && dt > 0f)

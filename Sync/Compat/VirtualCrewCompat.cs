@@ -105,7 +105,7 @@ namespace SailwindCoop.Sync
                     return false;
                 }
                 var net = CoopBehaviour.Instance?.Net;
-                if (SessionGateway.IsHostOrBubbleLeader(net))
+                if (SessionGateway.IsHostOrBubbleLeader())
                 {
                     if (!EconomyOverhaulCompat.MarketsOn)
                         __state = CargoTradeCapture.Begin(false, false, hosting: true);

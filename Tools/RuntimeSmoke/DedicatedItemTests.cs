@@ -54,7 +54,7 @@ internal static class DedicatedItemTests
             var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
             bool Calls(string method, string target) => items.Methods.Single(m => m.Name == method).Body.Instructions.Any(
                 i => i.Operand is MethodReference call && call.Name == target);
-            Check(Calls("OnSpawnObject", "ObserveProjectionSpawn") && Calls("ObserveProjectionSpawn", "IsFromServerOrHost") &&
+            Check(Calls("OnSpawnObject", "ObserveProjectionSpawn") && Calls("ObserveProjectionSpawn", "IsFromServer") &&
                   Calls("MayRecreateLostProjection", "ProjectionSpawnSourceCurrent") &&
                   Calls("MayRecreateLostProjection", "CachedLocalItemIds") &&
                   Calls("RetryItemProjectionLosses", "ProjectionInReach"), "recovery must preserve source, cache and original manifest checks");
@@ -108,11 +108,10 @@ internal static class DedicatedItemTests
         });
         test("D1-1 Dedicated item control waits for BubbleAssign before and after authority reset", () =>
         {
-            var auth = new CoopSessionContext(() => true);
+            var auth = new CoopSessionContext();
             bool Controls(bool dedicated) => auth.HasBubbleAssignment ? auth.SimulatesBoat(12) :
-                DedicatedItemPolicy.CanControlUnassigned(dedicated, auth.IsBubbleLeader);
-            Check(!Controls(true) && Controls(false), "legacy host fallback leaked into Dedicated");
-            Check(!DedicatedItemPolicy.CanControlUnassigned(false, false), "P2P guest controls without assignment");
+                DedicatedItemPolicy.CanControlUnassigned(dedicated, !dedicated);
+            Check(!Controls(true) && Controls(false), "unassigned network items must not use solo control");
             auth.ApplyBubbleAssign(1, 1, 42, 42, new ushort[] { 12 }, Array.Empty<ushort>(), true);
             Check(Controls(true), "assigned leader lost boat item control");
             auth.Reset();
@@ -341,7 +340,8 @@ internal static class DedicatedItemTests
                 preserve.Any(i => Called(i) == "ApplyNativeContainerReplica"),
                 "pending identity and actual native container both protect promotion");
             var frozen = Find("FreezePendingStoredReplica").Body.Instructions;
-            Check(frozen.Any(i => Called(i) == "SetRemoteInventoryVisual") && frozen.Any(i => Called(i) == "SetPuppet") &&
+            Check(frozen.Any(i => Called(i) == "ResetItemPose") &&
+                frozen.Any(i => Called(i) == "SetRemoteInventoryVisual") && frozen.Any(i => Called(i) == "SetPuppet") &&
                 frozen.Any(i => Called(i) == "MoveProxyToItem") &&
                 Find("RetryPendingBootstrapMemberships").Body.Instructions.Any(i => Called(i) == "FreezePendingStoredReplica"),
                 "unready replicas must suppress renderers and physical proxy even if the body starts late");

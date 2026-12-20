@@ -6,10 +6,7 @@ using SailwindCoop.Runtime;
 
 namespace SailwindCoop.Sync
 {
-    /// <summary>
-    /// Shared authority and transport gateway bridging Sync modules over both legacy P2P (CoopNet)
-    /// and standalone/embedded WorldServer sessions (DedicatedClientSession + IAuthorityContext).
-    /// </summary>
+    /// <summary>Client-side authority and routing for a WorldServer session.</summary>
     internal static class SessionGateway
     {
         public static bool IsDedicatedActive => CoopBehaviour.Instance?.IsDedicatedActive == true;
@@ -29,49 +26,38 @@ namespace SailwindCoop.Sync
         public static bool IsDedicatedPlaying => CoopBehaviour.Instance?.IsDedicatedPlaying == true;
         internal static bool AtomicCargoCredit => CoopBehaviour.Instance?.Dedicated?.SupportsAtomicCargoCredit == true;
 
-        public static bool IsConnected(CoopNet net) =>
-            (net != null && net.State == LinkState.Connected) || IsDedicatedPlaying;
+        public static bool IsConnected() => IsDedicatedPlaying;
 
-        public static bool IsAwaitingWorldSync(CoopNet net) =>
-            net != null && net.Role == Role.Client && CoopBehaviour.Instance?.ClientAwaitingWorldSync == true;
+        public static bool IsAwaitingWorldSync() => CoopBehaviour.Instance?.ClientAwaitingWorldSync == true;
 
-        public static bool IsGameplayConnected(CoopNet net) =>
-            IsConnected(net) && !IsAwaitingWorldSync(net);
+        public static bool IsGameplayConnected() => IsDedicatedPlaying && !IsAwaitingWorldSync();
 
-        public static bool IsP2PHost(CoopNet net) =>
-            !IsDedicatedActive && net != null && net.Role == Role.Host && net.State == LinkState.Connected;
-
-        public static bool IsP2PClientOrDedicated(CoopNet net) =>
-            IsDedicatedPlaying || (!IsDedicatedActive && net != null && net.Role == Role.Client && net.State == LinkState.Connected && !IsAwaitingWorldSync(net));
-
-        public static bool IsBubbleLeader(CoopNet net)
+        public static bool IsBubbleLeader()
         {
-            IAuthorityContext auth = CoopBehaviour.Instance?.Authority;
-            if (auth != null && auth.HasBubbleAssignment) return auth.IsBubbleLeader;
-            return !IsDedicatedActive && net != null && net.Role == Role.Host;
+            var auth = CoopBehaviour.Instance?.Authority;
+            return auth != null && auth.HasBubbleAssignment && auth.IsBubbleLeader;
         }
 
-        public static bool IsBubbleMember(CoopNet net)
+        public static bool IsBubbleMember()
         {
-            IAuthorityContext auth = CoopBehaviour.Instance?.Authority;
-            if (auth != null && auth.HasBubbleAssignment) return IsConnected(net) && !auth.IsBubbleLeader;
-            return !IsDedicatedActive && net != null && net.Role == Role.Client && !IsAwaitingWorldSync(net);
+            var auth = CoopBehaviour.Instance?.Authority;
+            return IsDedicatedPlaying && auth != null && auth.HasBubbleAssignment && !auth.IsBubbleLeader;
         }
 
-        public static bool SimulatesBoat(CoopNet net, ushort boatId)
+        public static bool SimulatesBoat(ushort boatId)
         {
             IAuthorityContext auth = CoopBehaviour.Instance?.Authority;
             if (auth != null && auth.HasBubbleAssignment)
                 return boatId == BoatLocator.NoBoat ? auth.IsBubbleLeader : auth.SimulatesBoat(boatId);
-            return !IsDedicatedActive && net != null && net.Role == Role.Host;
+            return false;
         }
 
-        public static bool DrivesRemoteBoat(CoopNet net, ushort boatId)
+        public static bool DrivesRemoteBoat(ushort boatId)
         {
             IAuthorityContext auth = CoopBehaviour.Instance?.Authority;
             if (auth != null && auth.HasBubbleAssignment)
-                return IsConnected(net) && (boatId == BoatLocator.NoBoat ? !auth.IsBubbleLeader : auth.DrivesRemoteBoat(boatId));
-            return !IsDedicatedActive && net != null && net.Role == Role.Client && !IsAwaitingWorldSync(net);
+                return IsDedicatedPlaying && (boatId == BoatLocator.NoBoat ? !auth.IsBubbleLeader : auth.DrivesRemoteBoat(boatId));
+            return false;
         }
 
         /// <summary>
@@ -93,88 +79,57 @@ namespace SailwindCoop.Sync
         /// Dedicated/Embedded bubble (matching <c>ActiveBubble.SimulatedBoatIndices</c> on the server),
         /// or always true outside Dedicated/Embedded sessions.
         /// </summary>
-        public static bool IsDedicatedBubbleBoat(CoopNet net, ushort boatId)
+        public static bool IsDedicatedBubbleBoat(ushort boatId)
         {
             if (!IsDedicatedActive) return true;
             if (boatId == 0 || boatId == BoatLocator.NoBoat) return false;
-            return SimulatesBoat(net, boatId) || DrivesRemoteBoat(net, boatId);
+            return SimulatesBoat(boatId) || DrivesRemoteBoat(boatId);
         }
 
-        public static uint LocalNetId(CoopNet net)
+        public static uint LocalNetId()
         {
-            DedicatedClientSession ded = CoopBehaviour.Instance?.Dedicated;
-            if (ded != null && ded.IsActive && ded.AssignedNetId != 0u) return ded.AssignedNetId;
-            return net != null ? net.MyNetId : 0u;
+            var client = CoopBehaviour.Instance?.Dedicated;
+            return client != null && client.IsActive ? client.AssignedNetId : 0u;
         }
 
-        public static uint SenderNetId(CoopNet net, NetPeer peer)
-        {
-            if (IsDedicatedActive)
-                return CoopBehaviour.Instance.Dedicated.Bubbles.CurrentEnvelopeSenderNetId;
-            return net != null ? net.PlayerNetIdForPeer(peer) : 0u;
-        }
+        // All datagrams arrive from the server. Only a relay envelope identifies a player.
+        public static uint SenderNetId() => IsDedicatedActive
+            ? CoopBehaviour.Instance.Dedicated.Bubbles.CurrentEnvelopeSenderNetId : 0u;
 
-        public static string GetPlayerName(CoopNet net, uint netId)
+        public static string GetPlayerName(uint netId)
         {
             if (netId == 0u) return "Player";
-            var ded = CoopBehaviour.Instance?.Dedicated;
-            if (ded != null && ded.IsActive)
+            var client = CoopBehaviour.Instance?.Dedicated;
+            if (client != null && client.IsActive)
             {
-                string dedName = ded.ResolveOnlinePlayerName(netId);
-                if (!string.IsNullOrEmpty(dedName)) return dedName;
-                if (netId == ded.AssignedNetId)
+                string name = client.ResolveOnlinePlayerName(netId);
+                if (!string.IsNullOrEmpty(name)) return name;
+                if (netId == client.AssignedNetId)
                 {
-                    string localName = Plugin.Cfg?.PlayerName?.Value;
+                    string localName = CoopBehaviour.Instance.LocalPlayerName;
                     if (!string.IsNullOrWhiteSpace(localName)) return localName;
                 }
-                return "Player #" + netId;
             }
-            return net != null ? net.GetPlayerName(netId) : ("Player #" + netId);
+            return "Player #" + netId;
         }
 
-        public static bool IsFromServerOrHost(CoopNet net, NetPeer peer)
+        public static bool IsFromServer(NetPeer peer) =>
+            (IsDedicatedPlaying || IsDedicatedCatchingUp) && CoopBehaviour.Instance.Dedicated.IsServerPeer(peer);
+
+        public static bool IsServerPushInDedicated(NetPeer peer = null)
         {
-            var ded = CoopBehaviour.Instance?.Dedicated;
-            if (ded != null && (IsDedicatedPlaying || IsDedicatedCatchingUp))
-                return ded.IsServerPeer(peer);
-            return net != null && net.IsHostPeer(peer);
+            var client = CoopBehaviour.Instance?.Dedicated;
+            return client != null && client.IsActive && client.Bubbles.CurrentEnvelopeSenderNetId == 0u &&
+                (peer == null || client.IsServerPeer(peer));
         }
 
-        public static bool IsServerPushInDedicated(CoopNet net, NetPeer peer = null)
-        {
-            var ded = CoopBehaviour.Instance?.Dedicated;
-            if (ded == null || !ded.IsActive) return false;
-            if (ded.Bubbles.CurrentEnvelopeSenderNetId != 0u) return false;
-            return peer == null || ded.IsServerPeer(peer);
-        }
+        public static bool IsEconomyAuthority() =>
+            IsDedicatedPlaying && CoopBehaviour.Instance.Dedicated.IsEconomyAuthority;
 
-        public static bool IsEconomyAuthority(CoopNet net)
+        public static void Send(INetMessage message, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
         {
-            if (IsP2PHost(net)) return true;
-            var ded = CoopBehaviour.Instance?.Dedicated;
-            return IsDedicatedPlaying && ded != null && ded.IsEconomyAuthority;
-        }
-
-        public static void Send(CoopNet net, INetMessage msg, DeliveryMethod method)
-        {
-            if (IsDedicatedPlaying)
-            {
-                CoopBehaviour.Instance.Dedicated.Send(msg, method);
-                return;
-            }
-            net?.Broadcast(msg, method);
-        }
-
-        public static void Broadcast(CoopNet net, INetMessage msg, DeliveryMethod method) => Send(net, msg, method);
-
-        public static void Send(CoopNet net, NetPeer targetPeer, INetMessage msg, DeliveryMethod method)
-        {
-            if (IsDedicatedPlaying)
-            {
-                CoopBehaviour.Instance.Dedicated.Send(msg, method);
-                return;
-            }
-            if (targetPeer != null) targetPeer.Send(msg, method);
+            if (message != null && IsDedicatedPlaying)
+                CoopBehaviour.Instance.Dedicated.Send(message, method);
         }
 
         internal static bool SendOfficeWages(WorldAdminEnvelopeMsg msg) =>
@@ -185,157 +140,68 @@ namespace SailwindCoop.Sync
         [ThreadStatic]
         private static NetDataWriter _relayWriter;
 
-        public static bool CanSendUnreliable(CoopNet net) =>
-            IsDedicatedPlaying
-                ? (CoopBehaviour.Instance?.Dedicated?.IsConnected == true)
-                : (net != null && net.State == LinkState.Connected);
+        public static bool CanSendUnreliable() => IsDedicatedPlaying && CoopBehaviour.Instance.Dedicated.IsConnected;
 
-        public static bool IsReceivingUnreliable(CoopNet net) =>
-            IsDedicatedActive
-                ? (CoopBehaviour.Instance?.Dedicated?.ReceivingUnreliable == true)
-                : (net != null && net.ReceivingUnreliable);
+        public static bool IsReceivingUnreliable() => IsDedicatedActive && CoopBehaviour.Instance.Dedicated.ReceivingUnreliable;
 
-        public static void RelayBubbleOrP2P(CoopNet net, INetMessage msg, NetPeer exceptPeer, DeliveryMethod method)
+        public static void RelayBubble(INetMessage msg, DeliveryMethod method)
         {
-            if (IsDedicatedPlaying)
+            if (!IsDedicatedPlaying || !IsBubbleLeader() || msg == null ||
+                ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
+
+            var ded = CoopBehaviour.Instance.Dedicated;
+            uint originSender = ded.Bubbles.CurrentEnvelopeSenderNetId;
+            if (originSender == 0u)
             {
-                if (!IsBubbleLeader(net) || msg == null || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
-                var ded = CoopBehaviour.Instance?.Dedicated;
-                if (ded == null) return;
-                uint originSender = ded.Bubbles.CurrentEnvelopeSenderNetId;
-                if (originSender != 0u)
-                {
-                    var writer = _relayWriter ?? (_relayWriter = new NetDataWriter());
-                    writer.Reset();
-                    writer.Put(originSender);
-                    writer.Put((byte)msg.Type);
-                    msg.Serialize(writer);
-                    ded.Send(new BubbleControlEnvelopeMsg
-                    {
-                        SubType = BubbleRelayExcludeSenderSubType,
-                        Payload = writer.CopyData(),
-                    }, method);
-                    return;
-                }
                 ded.Send(msg, method);
                 return;
             }
-            net?.RelayExcept(msg, exceptPeer, method);
+
+            var writer = _relayWriter ?? (_relayWriter = new NetDataWriter());
+            writer.Reset();
+            writer.Put(originSender);
+            writer.Put((byte)msg.Type);
+            msg.Serialize(writer);
+            ded.Send(new BubbleControlEnvelopeMsg
+            {
+                SubType = BubbleRelayExcludeSenderSubType,
+                Payload = writer.CopyData(),
+            }, method);
         }
 
         public static bool IsDedicatedCatchingUp =>
             CoopBehaviour.Instance?.Dedicated?.State == DedicatedClientState.WaitingCatchUp;
 
-        public static bool IsP2PHostOrDedicated(CoopNet net) => IsP2PHost(net) || IsDedicatedPlaying;
+        public static bool IsHostOrBubbleLeader() => IsDedicatedPlaying && IsBubbleLeader();
 
-        public static bool IsAuthorityForGlobalWorld(CoopNet net) => IsP2PHost(net);
+        public static bool IsGuestWorld() => CoopBehaviour.Instance?.IsDedicatedWorldContext == true;
 
-        public static bool IsAuthorityForBoat(CoopNet net, ushort boatIndex) => SimulatesBoat(net, boatIndex);
-
-        public static bool IsHostOrBubbleLeader(CoopNet net) => IsConnected(net) && IsBubbleLeader(net);
-
-        public static bool IsClientOrBubbleMember(CoopNet net) => IsBubbleMember(net);
-
-        public static bool IsClientOrDedicatedActive(CoopNet net) =>
-            IsDedicatedActive || (!IsDedicatedActive && net != null && net.Role == Role.Client &&
-            (net.State == LinkState.Connected || net.State == LinkState.Handshaking || net.State == LinkState.Connecting));
-
-        public static bool IsGuestWorld(CoopNet net)
-        {
-            var coop = CoopBehaviour.Instance;
-            if (IsDedicatedActive)
-                return coop?.IsInOwnHostedBubbleWorld != true;
-            if (coop?.SaveTransfer?.LoadingHostWorld == true)
-                return true;
-            return net != null && net.Role == Role.Client &&
-                (coop?.PendingJoinLeavesHostCopy == true || net.State == LinkState.Connected);
-        }
-
-        public static bool CanReceiveModState(CoopNet net) =>
-            IsConnected(net) || IsDedicatedCatchingUp;
-
-        public static bool CanReceiveClientModState(CoopNet net) =>
-            IsP2PClientOrDedicated(net) || IsDedicatedCatchingUp;
+        public static bool CanReceiveModState() => IsDedicatedPlaying || IsDedicatedCatchingUp;
 
         public static bool SupportsTradeBookQuotes => CoopBehaviour.Instance?.Dedicated?.SupportsTradeBookQuotes == true;
         internal static bool SupportsVanillaWarehouseStockFence => CoopBehaviour.Instance?.Dedicated?.SupportsVanillaWarehouseStockFence == true;
         internal static bool SupportsShelfReservations => CoopBehaviour.Instance?.Dedicated?.SupportsShelfReservations == true;
 
-        public static bool HasRemoteModFeature(CoopNet net, ModFeatures feature)
+        public static bool HasRemoteModFeature(ModFeatures feature)
         {
             if (feature == ModFeatures.None) return false;
             var ded = CoopBehaviour.Instance?.Dedicated;
             if (ded != null && ded.IsActive)
                 return (BubbleAssignMsg.FilterRemoteFeatures(ded.EffectiveModFeatures,
                     ded.SupportsBubbleModProducers, ded.Bubbles.ProducerFeatures) & feature) == feature;
-            return net != null && net.State == LinkState.Connected && (net.HostModFeatures & feature) == feature;
+            return false;
         }
 
-        public static bool HasPeerModFeature(CoopNet net, NetPeer peer, ModFeatures feature)
-        {
-            if (feature == ModFeatures.None) return false;
-            if (IsDedicatedPlaying || IsDedicatedCatchingUp)
-                return HasRemoteModFeature(net, feature);
-            return net != null && peer != null && (net.FeaturesOf(peer) & feature) == feature;
-        }
+        public static bool HasPeerModFeature(ModFeatures feature) =>
+            CanReceiveModState() && HasRemoteModFeature(feature);
 
-        public static bool HasAnyModPeer(CoopNet net, ModFeatures feature)
-        {
-            if (IsDedicatedPlaying)
-                return HasRemoteModFeature(net, feature);
-            return net != null && net.State == LinkState.Connected && net.HasModPeer(feature);
-        }
+        public static bool HasAnyModPeer(ModFeatures feature) =>
+            IsDedicatedPlaying && HasRemoteModFeature(feature);
 
-        public static void SendMod(
-            CoopNet net,
-            INetMessage message,
-            ModFeatures feature,
-            DeliveryMethod method = DeliveryMethod.ReliableOrdered,
-            NetPeer except = null)
-        {
-            if (message == null) return;
-            if (IsDedicatedPlaying)
-            {
-                if (!HasRemoteModFeature(net, feature)) return;
-                CoopBehaviour.Instance?.Dedicated?.Send(message, method);
-                return;
-            }
-            net?.SendMod(message, feature, method, except);
-        }
-
-        public static void ReplyMod(
-            CoopNet net,
-            NetPeer targetPeer,
-            INetMessage message,
+        public static void SendMod(INetMessage message, ModFeatures feature,
             DeliveryMethod method = DeliveryMethod.ReliableOrdered)
         {
-            if (message == null) return;
-            if (IsDedicatedPlaying)
-            {
-                CoopBehaviour.Instance?.Dedicated?.Send(message, method);
-                return;
-            }
-            if (targetPeer != null) targetPeer.Send(message, method);
+            if (HasRemoteModFeature(feature)) Send(message, method);
         }
-
-        public static void NotifyActor(
-            CoopNet net,
-            uint actorNetId,
-            INetMessage message,
-            DeliveryMethod method = DeliveryMethod.ReliableOrdered)
-        {
-            if (message == null) return;
-            if (IsDedicatedPlaying)
-            {
-                CoopBehaviour.Instance?.Dedicated?.Send(message, method);
-                return;
-            }
-            if (actorNetId != 0) net?.SendToPlayer(actorNetId, message, method);
-        }
-
-        public static void SendToAuthorityOrBroadcast(
-            CoopNet net,
-            INetMessage message,
-            DeliveryMethod method = DeliveryMethod.ReliableOrdered) => Send(net, message, method);
     }
 }

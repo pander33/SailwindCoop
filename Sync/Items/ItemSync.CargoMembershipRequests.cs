@@ -157,7 +157,7 @@ namespace SailwindCoop.Sync
             var state = BuildState(entry, _net.Clock.ServerTick);
             RecordHostSentPose(entry, state, clearDeferredFar: true);
             entry.WasActive = false;
-            SessionGateway.Send(_net, state, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
             Remember("in cargo #" + entry.Index + "->" + msg.CargoPort + " actor=" + pending.Actor);
         }
 
@@ -197,7 +197,7 @@ namespace SailwindCoop.Sync
                 _nextCargoRejectLog = Time.unscaledTime + 2f;
                 Plugin.Logger.LogWarning("[ItemSync] Cargo request not completed: " + reason + ".");
             }
-            SessionGateway.NotifyActor(_net, pending.Actor, new GameplayNoticeMsg
+            SessionGateway.Send(new GameplayNoticeMsg
             {
                 Kind = GameplayNoticeKind.ActionUnavailable, ActorNetId = pending.Actor,
                 Detail = "Cargo movement was declined: " + reason + ". Check your cart and wallet."
@@ -217,7 +217,7 @@ namespace SailwindCoop.Sync
             var state = BuildState(entry, _net.Clock.ServerTick);
             state.Requester = pending.Actor;
             state.RequestId = lastRequest.RequestId;
-            SessionGateway.Send(_net, pending.Peer, state, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
         }
     }
 }

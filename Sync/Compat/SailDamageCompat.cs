@@ -28,9 +28,9 @@ namespace SailwindCoop.Sync
         private const float Same = 0.0001f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
-        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
-            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.SailDamage));
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader();
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
+            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.SailDamage));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -287,7 +287,7 @@ namespace SailwindCoop.Sync
         /// <summary>Send the joiner stored sail damage, including records for boats outside the host's loaded area.</summary>
         public static void ResyncTo(NetPeer peer)
         {
-            if (!Active || !SessionGateway.IsP2PHost(Net) || Model == null || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.SailDamage)) return;
+            if (!Active || !CoopNet.IsP2PHost(Net) || Model == null || !SessionGateway.HasPeerModFeature(ModFeatures.SailDamage)) return;
             var entries = new List<SailDamageEntry>();
             var seen = new HashSet<string>();
             foreach (var sail in UnityEngine.Object.FindObjectsOfType<Sail>())
@@ -321,11 +321,11 @@ namespace SailwindCoop.Sync
                     return;
                 }
 
-                bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(Net, sender);
+                bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(sender);
                 bool replaceBaseline = packet.ReplaceAll && (serverPush || !Host);
                 if (Host && !replaceBaseline && !serverPush)
                 {
-                    if (packet.ReplaceAll || packet.RepairAck || !SessionGateway.HasPeerModFeature(Net, sender, ModFeatures.SailDamage)) return;
+                    if (packet.ReplaceAll || packet.RepairAck || !SessionGateway.HasPeerModFeature(ModFeatures.SailDamage)) return;
                 }
                 else if (packet.ReplaceAll)
                 {
@@ -408,11 +408,11 @@ namespace SailwindCoop.Sync
                         _synced[entry.Key] = (float[])entry.Values.Clone();
                     }
                 }
-                if (applied?.Count > 0 && SessionGateway.IsHostOrBubbleLeader(Net))
+                if (applied?.Count > 0 && SessionGateway.IsHostOrBubbleLeader())
                 {
                     var entries = applied.ToArray();
-                    SessionGateway.ReplyMod(Net, sender, new SailDamageMsg { RepairAck = true, Entries = entries }, DeliveryMethod.ReliableOrdered);
-                    SessionGateway.SendMod(Net, new SailDamageMsg { Entries = entries }, ModFeatures.SailDamage, DeliveryMethod.ReliableOrdered, sender);
+                    SessionGateway.Send(new SailDamageMsg { RepairAck = true, Entries = entries }, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.SendMod(new SailDamageMsg { Entries = entries }, ModFeatures.SailDamage, DeliveryMethod.ReliableOrdered);
                 }
             }
             catch (Exception e)
@@ -445,7 +445,7 @@ namespace SailwindCoop.Sync
         private static void Send(bool replaceAll, List<SailDamageEntry> entries)
         {
             var packet = new SailDamageMsg { ReplaceAll = replaceAll, Entries = entries.ToArray() };
-            SessionGateway.SendMod(Net, packet, ModFeatures.SailDamage, DeliveryMethod.ReliableOrdered);
+            SessionGateway.SendMod(packet, ModFeatures.SailDamage, DeliveryMethod.ReliableOrdered);
         }
 
         private static Dictionary<string, Sail> SailsByKey()

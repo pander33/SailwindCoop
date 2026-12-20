@@ -35,7 +35,7 @@ namespace SailwindCoop.Sync
         internal static bool AdvertiseClassicPersonalCheckout(CoopNet net) => false;
 
         internal static bool AdvertiseClassicPersonalRecovery(CoopNet net) => net != null && net.OverSteam &&
-            !SessionGateway.IsDedicatedActive && SessionGateway.IsP2PHost(net) &&
+            !SessionGateway.IsDedicatedActive && CoopNet.IsP2PHost(net) &&
             SavePatches.CargoSaveReady && SavePatches.StagedLoadReady;
 
         internal bool BlocksClassicNativeCartBulk =>
@@ -112,7 +112,7 @@ namespace SailwindCoop.Sync
                     }
                 }
                 _nextClassicCarrierStatus = Time.unscaledTime + 2f;
-                if (_net.OverSteam) SessionGateway.Send(_net, _classicCarrierClient.Encode(), DeliveryMethod.ReliableOrdered);
+                if (_net.OverSteam) SessionGateway.Send(_classicCarrierClient.Encode(), DeliveryMethod.ReliableOrdered);
                 else SendLanCart(_lanHost, _classicCarrierClient);
                 return true;
             }
@@ -124,7 +124,7 @@ namespace SailwindCoop.Sync
             if (!order.Valid) return true;
             _classicCarrierClient = order;
             _nextClassicCarrierStatus = Time.unscaledTime + (personal ? 12f : 3f);
-            if (_net.OverSteam) SessionGateway.Send(_net, order.Encode(), DeliveryMethod.ReliableOrdered);
+            if (_net.OverSteam) SessionGateway.Send(order.Encode(), DeliveryMethod.ReliableOrdered);
             else SendLanCart(_lanHost, order);
             return true;
         }
@@ -142,7 +142,7 @@ namespace SailwindCoop.Sync
             var order = ClassicCarrierMessage.Decode(envelope);
             if (order == null) return;
             ModFeatures feature = order.Personal ? ClassicCarrierMessage.PersonalRecovery : ClassicCarrierMessage.Feature;
-            if (SessionGateway.IsP2PHost(_net))
+            if (CoopNet.IsP2PHost(_net))
             {
                 if (!_net.CanPeerExchangeItems(peer) || (_net.FeaturesOf(peer) & feature) == 0 ||
                     (order.Step != ClassicCarrierStep.Quote && order.Step != ClassicCarrierStep.Confirm &&
@@ -155,7 +155,7 @@ namespace SailwindCoop.Sync
                 try { ReceiveClassicCarrierOrder(order, actor, steam, peer); }
                 catch (Exception error) { Plugin.Logger.LogWarning("[Classic cart] " + error.Message); }
             }
-            else if (IsClientSession && SessionGateway.IsFromServerOrHost(_net, peer) &&
+            else if (IsClientSession && SessionGateway.IsFromServer(peer) &&
                 (_net.HostModFeatures & feature) != 0 && order.World == _tradeWorld)
                 ReceiveClassicCarrierReply(order);
         }
@@ -555,7 +555,7 @@ namespace SailwindCoop.Sync
 
         private void SendClassicCarrierResult(HostCarrierOrder order, ClassicCarrierStep step)
         {
-            if (!SessionGateway.IsP2PHost(_net)) return;
+            if (!CoopNet.IsP2PHost(_net)) return;
             if (order.Account.Lan)
             {
                 foreach (var guest in _lanGuests.Values)
@@ -571,7 +571,7 @@ namespace SailwindCoop.Sync
 
         private void SendClassicCarrierReply(NetPeer peer, ClassicCarrierMessage reply)
         {
-            if (_net.OverSteam) SessionGateway.Send(_net, peer, reply.Encode(), DeliveryMethod.ReliableOrdered);
+            if (_net.OverSteam) SessionGateway.Send(reply.Encode(), DeliveryMethod.ReliableOrdered);
             else if (_lanGuests.TryGetValue(_net.PlayerNetIdForPeer(peer), out var link) && link.Peer == peer)
                 SendLanCart(link, reply);
         }
@@ -588,7 +588,7 @@ namespace SailwindCoop.Sync
                 // A reconnect never resubmits the purchase. Ask this exact
                 // authenticated host to replay its receipt or durably cancel.
                 _nextClassicCarrierStatus = Time.unscaledTime + 3f;
-                if (_net.OverSteam) SessionGateway.Send(_net, reserved.Copy(ClassicCarrierStep.Cancel).Encode(), DeliveryMethod.ReliableOrdered);
+                if (_net.OverSteam) SessionGateway.Send(reserved.Copy(ClassicCarrierStep.Cancel).Encode(), DeliveryMethod.ReliableOrdered);
                 else SendLanCart(_lanHost, reserved.Copy(ClassicCarrierStep.Cancel));
             }
             if (IsClientSession && _classicCarrierClient != null && Time.unscaledTime >= _nextClassicCarrierStatus)
@@ -597,11 +597,11 @@ namespace SailwindCoop.Sync
                     (_classicCarrierClient.Step == ClassicCarrierStep.Confirm || _classicCarrierClient.Step == ClassicCarrierStep.Saving))
                 {
                     _nextClassicCarrierStatus = Time.unscaledTime + 2f;
-                    SessionGateway.Send(_net, _classicCarrierClient.Copy(ClassicCarrierStep.Status).Encode(), DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(_classicCarrierClient.Copy(ClassicCarrierStep.Status).Encode(), DeliveryMethod.ReliableOrdered);
                 }
                 else _classicCarrierClient = null;
             }
-            if (!SessionGateway.IsP2PHost(_net) || _classicCarrierSaving.Count == 0 || !GameState.playing ||
+            if (!CoopNet.IsP2PHost(_net) || _classicCarrierSaving.Count == 0 || !GameState.playing ||
                 GameState.currentlyLoading || Time.unscaledTime < _nextClassicCarrierSave || SavePatches.WorldSaveBusy) return;
             _nextClassicCarrierSave = Time.unscaledTime + 3f;
             Guid world = HostTradeWorld();
@@ -760,10 +760,10 @@ namespace SailwindCoop.Sync
                             if (order.Offer.Withdraw)
                                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
                                     EnterFreeDynamic(e.Item, CoordFrame.World, Vector3.zero, "saved cart checkout");
-                            if (!SessionGateway.IsP2PHost(_net)) return;
+                            if (!CoopNet.IsP2PHost(_net)) return;
                             var state = BuildState(e, _net.Clock.ServerTick);
                             RecordHostSentPose(e, state, clearDeferredFar: true);
-                            SessionGateway.Send(_net, state, DeliveryMethod.ReliableOrdered);
+                            SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
                         }, CargoTradeCapture.Report);
                     SendClassicCarrierResult(order, ClassicCarrierStep.Committed);
                 }

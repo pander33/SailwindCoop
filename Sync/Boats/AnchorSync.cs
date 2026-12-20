@@ -68,7 +68,7 @@ namespace SailwindCoop.Sync
         private AnchorSync(CoopNet net, Transform boat, ushort id)
         {
             _net = net; _boat = boat; _boatId = id;
-            _slave.InterpDelayMs = SessionGateway.SimulatesBoat(net, id) ? 0f : 100f;
+            _slave.InterpDelayMs = SessionGateway.SimulatesBoat(id) ? 0f : 100f;
             _rope = boat.GetComponentInChildren<RopeControllerAnchor>(true);
             _anchor = _rope != null && _rope.joint != null ? _rope.joint.GetComponent<Anchor>() : null;
             _body = _anchor != null ? _anchor.GetComponent<Rigidbody>() : null;
@@ -91,19 +91,19 @@ namespace SailwindCoop.Sync
             : _anchor == null ? "no anchor" : (LocalHeld ? "local hand" : _holder != 0 ? "hand " + _holder
             : _anchor.IsSet() ? "set" : "free") + (_slaved ? " slaved" : "") + (_gate.HasPending ? " pending" : "");
 
-        private bool Connected => SessionGateway.IsGameplayConnected(_net) && GameState.playing && !GameState.currentlyLoading && CoordSpace.Ready;
+        private bool Connected => SessionGateway.IsGameplayConnected() && GameState.playing && !GameState.currentlyLoading && CoordSpace.Ready;
 
         public void Tick(float dt)
         {
             if (!Connected) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.Tick(dt); return; }
             if (_anchor == null) return;
-            bool simulates = SessionGateway.SimulatesBoat(_net, _boatId);
-            if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) AskResync();
+            bool simulates = SessionGateway.SimulatesBoat(_boatId);
+            if (SessionGateway.DrivesRemoteBoat(_boatId)) AskResync();
             else _resyncAsked = false;
             if (LocalHeld || (simulates && _slaved && _holder == 0)) RestoreSlaved();
             if (LocalHeld || _holder == 0) _hasRemoteRopeLength = false;
-            else if (_hasRemoteRopeLength && _holder != SessionGateway.LocalNetId(_net) && dt > 0f)
+            else if (_hasRemoteRopeLength && _holder != SessionGateway.LocalNetId() && dt > 0f)
             {
                 float next = Mathf.Lerp(_rope.currentLength, _remoteTargetRopeLength, 1f - Mathf.Exp(-20f * dt));
                 if (!next.Equals(_rope.currentLength))
@@ -134,12 +134,12 @@ namespace SailwindCoop.Sync
                 state.Revision = _revision = SessionCounters.NextRevision();
                 _scratchState = _sentState;
                 _sentState = state;
-                SessionGateway.Send(_net, state, mode == StreamSend.Reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+                SessionGateway.Send(state, mode == StreamSend.Reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
             }
             else
             {
                 bool held = LocalHeld;
-                bool remote = SessionGateway.DrivesRemoteBoat(_net, _boatId);
+                bool remote = SessionGateway.DrivesRemoteBoat(_boatId);
                 bool reattach = _gate.NeedsPickup(held, remote && SessionGateway.IsDedicatedPlaying);
                 if (held && remote) SendRequest(true, reattach);
             }
@@ -149,7 +149,7 @@ namespace SailwindCoop.Sync
         {
             if (!Connected) return true;
             if (_fleet != null) return ForAnchor(anchor)?.CanPickUp(anchor) ?? true;
-            return anchor != _anchor || AnchorStateGate.MayChangeHolder(SessionGateway.LocalNetId(_net), _holder);
+            return anchor != _anchor || AnchorStateGate.MayChangeHolder(SessionGateway.LocalNetId(), _holder);
         }
 
         // Called only from actual GoPointer pickup/drop hooks, never from polling or snapshots.
@@ -159,7 +159,7 @@ namespace SailwindCoop.Sync
             if (_fleet != null) { ForAnchor(anchor)?.NotifyPickup(anchor); return; }
             if (!Connected || anchor != _anchor || !LocalHeld) return;
             RestoreSlaved();
-            _holder = SessionGateway.LocalNetId(_net);
+            _holder = SessionGateway.LocalNetId();
             _remoteHeldPose = null;
             _hasRemoteRopeLength = false;
             _sentReqNonZeroVel = false;
@@ -175,7 +175,7 @@ namespace SailwindCoop.Sync
                 _body.isKinematic = true;
                 if (wasSet) _body.drag = _anchor.anchorDrag;
             }
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) SendRequest(true, true);
+            if (!SessionGateway.SimulatesBoat(_boatId)) SendRequest(true, true);
             else SendState(reliable: true);
             Plugin.Logger.LogInfo("[AnchorSync] pickup role=" + _net.Role + " boat=" + _boatId);
         }
@@ -196,7 +196,7 @@ namespace SailwindCoop.Sync
             _slave.Clear(); _haveFrame = false; _haveLast = false;
             ForgetGround();
             if (_collider != null) _collider.isTrigger = false;
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) { SendRequest(false, true, throwVelocity); EnsureSlaved(false); }
+            if (!SessionGateway.SimulatesBoat(_boatId)) { SendRequest(false, true, throwVelocity); EnsureSlaved(false); }
             else
             {
                 RestoreSlaved();
@@ -428,7 +428,7 @@ namespace SailwindCoop.Sync
             if (!Connected) return false;
             if (_fleet != null) return ForAnchor(anchor)?.SuppressPhysics(anchor) ?? false;
             return anchor == _anchor && !LocalHeld &&
-                (!SessionGateway.SimulatesBoat(_net, _boatId) || _holder != 0 || HooksHangMoreCompat.IsAttached(anchor));
+                (!SessionGateway.SimulatesBoat(_boatId) || _holder != 0 || HooksHangMoreCompat.IsAttached(anchor));
         }
 
         private void SendRequest(bool held, bool transition, Vector3 throwVelocity = default(Vector3))
@@ -490,8 +490,8 @@ namespace SailwindCoop.Sync
                 (_sentRequest.Pos - message.Pos).sqrMagnitude <= 1e-6f && Quaternion.Angle(_sentRequest.Rot, message.Rot) <= 0.1f) return;
             _sentRequest = message;
             _sentReqNonZeroVel = nonZeroVel;
-            bool sendReliable = transition || stoppedVel || !SessionGateway.CanSendUnreliable(_net);
-            SessionGateway.Send(_net, message, sendReliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            bool sendReliable = transition || stoppedVel || !SessionGateway.CanSendUnreliable();
+            SessionGateway.Send(message, sendReliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
         private AnchorRequestMsg _sentRequest;
         private AnchorRequestMsg _remoteHeldPose;
@@ -500,15 +500,15 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                if (!Connected || SessionGateway.SenderNetId(_net, peer) == 0) return;
+                if (!Connected || SessionGateway.SenderNetId() == 0) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "AnchorSync")) c.OnAnchorRequest(msg, peer);
                 return;
             }
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (!SessionGateway.SimulatesBoat(_boatId)) return;
             if (_anchor == null || _rope == null) return;
-            uint actor = SessionGateway.SenderNetId(_net, peer);
-            uint myNetId = SessionGateway.LocalNetId(_net);
+            uint actor = SessionGateway.SenderNetId();
+            uint myNetId = SessionGateway.LocalNetId();
             if (actor == 0) return;
             uint currentHolder = LocalHeld ? myNetId : _holder;
             if (!AnchorStateGate.MayChangeHolder(actor, currentHolder))
@@ -520,7 +520,7 @@ namespace SailwindCoop.Sync
                 {
                     var reply = CaptureState();
                     reply.RequesterNetId = actor; reply.RequestId = msg.RequestId;
-                    SessionGateway.Send(_net, reply, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(reply, DeliveryMethod.ReliableOrdered);
                 }
                 return;
             }
@@ -571,7 +571,7 @@ namespace SailwindCoop.Sync
                 var reply = CaptureState();
                 reply.Frame = msg.Frame; reply.Pos = msg.Pos; reply.Rot = msg.Rot; reply.Vel = msg.Vel;
                 reply.RequesterNetId = actor; reply.RequestId = msg.RequestId;
-                SessionGateway.Send(_net, reply, DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(reply, DeliveryMethod.ReliableOrdered);
                 Plugin.Logger.LogInfo("[AnchorSync] request boat=" + _boatId + " actor=" + actor + " held=" + msg.Held + " request=" + msg.RequestId);
             }
             else if (msg.Held)
@@ -580,11 +580,11 @@ namespace SailwindCoop.Sync
                 _sentState = poseState;
                 bool nonZeroVel = poseState.Vel.sqrMagnitude > 1e-6f;
                 bool stoppedVel = !nonZeroVel && _sentStateNonZeroVel;
-                bool sendReliable = stoppedVel || !SessionGateway.CanSendUnreliable(_net);
+                bool sendReliable = stoppedVel || !SessionGateway.CanSendUnreliable();
                 if (sendReliable) _stream.Sent(true);
                 else _stream.MarkSentActive();
                 _sentStateNonZeroVel = nonZeroVel;
-                SessionGateway.Send(_net, poseState, sendReliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+                SessionGateway.Send(poseState, sendReliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
             }
         }
 
@@ -598,7 +598,7 @@ namespace SailwindCoop.Sync
         private void CaptureStateInto(AnchorStateMsg state, bool assignRevision)
         {
             long tick = _net.Clock.ServerTick;
-            uint myNetId = SessionGateway.LocalNetId(_net);
+            uint myNetId = SessionGateway.LocalNetId();
             uint holder = LocalHeld ? myNetId : _holder;
             state.BoatIndex = _boatId;
             state.LayoutHash = _layoutHash;
@@ -648,7 +648,7 @@ namespace SailwindCoop.Sync
             var state = CaptureState(); _sentState = state;
             _sentStateNonZeroVel = state.Vel.sqrMagnitude > 1e-6f;
             _stream.Sent(reliable);
-            SessionGateway.Send(_net, state, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            SessionGateway.Send(state, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
         private readonly ChangeStream _stream = new ChangeStream();
         private AnchorStateMsg _sentState;
@@ -675,7 +675,7 @@ namespace SailwindCoop.Sync
         {
             if (_resyncAsked || !GameState.playing || GameState.currentlyLoading) return;
             _resyncAsked = true;
-            SessionGateway.Send(_net, new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Anchor }, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Anchor }, DeliveryMethod.ReliableOrdered);
         }
         private static bool Changed(AnchorStateMsg a, AnchorStateMsg b)
         {
@@ -692,13 +692,13 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                if (!Connected || !SessionGateway.IsFromServerOrHost(_net, peer)) return;
+                if (!Connected || !SessionGateway.IsFromServer(peer)) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "AnchorSync")) c.OnAnchorState(msg, peer);
                 return;
             }
-            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
-            uint myNetId = SessionGateway.LocalNetId(_net);
+            if (!SessionGateway.DrivesRemoteBoat(_boatId)) return;
+            uint myNetId = SessionGateway.LocalNetId();
             if (_anchor == null || _rope == null) return;
             bool rejectedPickup = LocalHeld &&
                 _gate.IsPickupDenied(msg.RequesterNetId, msg.RequestId, myNetId, msg.HolderNetId);
@@ -795,7 +795,7 @@ namespace SailwindCoop.Sync
             if (_fleet != null) { foreach (var c in _fleet.Values) c.ApplyRemote(); return; }
             if (LocalHeld || _gate.HasPending || _anchor == null || !_slave.HasData ||
                 (_holder == 0 && HooksHangMoreCompat.IsAttached(_anchor))) return;
-            bool simulates = SessionGateway.SimulatesBoat(_net, _boatId);
+            bool simulates = SessionGateway.SimulatesBoat(_boatId);
             if (simulates && _holder == 0) return;
             _slave.InterpDelayMs = simulates ? 0f : 100f;
             EnsureSlaved(_holder != 0);
@@ -827,8 +827,8 @@ namespace SailwindCoop.Sync
         public void ClearRemoteActor(uint actor)
         {
             if (_fleet != null) { foreach (var c in _fleet.Existing) c.ClearRemoteActor(actor); return; }
-            if (!SessionGateway.SimulatesBoat(_net, _boatId) || actor == 0 || _holder != actor) return;
-            _holder = LocalHeld ? SessionGateway.LocalNetId(_net) : 0; _remoteHeldPose = null; _hasRemoteRopeLength = false; _remotePoseTick = long.MinValue; RestoreSlaved(); _haveLast = false;
+            if (!SessionGateway.SimulatesBoat(_boatId) || actor == 0 || _holder != actor) return;
+            _holder = LocalHeld ? SessionGateway.LocalNetId() : 0; _remoteHeldPose = null; _hasRemoteRopeLength = false; _remotePoseTick = long.MinValue; RestoreSlaved(); _haveLast = false;
             if (!LocalHeld && _anchor != null)
             {
                 ForgetGround();
@@ -862,7 +862,7 @@ namespace SailwindCoop.Sync
                 RestoreSlaved();
             }
             _gate = new AnchorStateGate();
-            _holder = LocalHeld ? SessionGateway.LocalNetId(_net) : 0;
+            _holder = LocalHeld ? SessionGateway.LocalNetId() : 0;
             _remoteHeldPose = null;
             _sentRequest = null;
             _sentState = null;

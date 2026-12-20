@@ -175,7 +175,7 @@ namespace SailwindCoop.Sync
             if (++_nextRequest == 0) ++_nextRequest;
             var request = new ItemOperationRequestMsg
             {
-                Actor = SessionGateway.LocalNetId(_net),
+                Actor = SessionGateway.LocalNetId(),
                 OperationId = _nextRequest,
                 WorldEffects = ItemOperationBody.SealCrate,
                 SealNailsId = fasteners.InstanceId,
@@ -204,7 +204,7 @@ namespace SailwindCoop.Sync
                     DeferredTarget = source.InstanceId,
                     Created = new Dictionary<int, ShipItem>(),
                 });
-                SessionGateway.Send(_net, request, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(request, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             else ApplyOperation(request, null);
             return true;

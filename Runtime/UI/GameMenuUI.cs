@@ -2309,7 +2309,7 @@ namespace SailwindCoop.Runtime
                 body = "Looking for servers and friends... Use 'Join by address' to connect to a remote server.";
 
             if (!_typing && _window.ViewClientSlot > 0)
-                body = "[Client #" + (_window.ViewClientSlot + 1) + ": " + _coop.Net.PlayerName + "] " + body;
+                body = "[Client #" + (_window.ViewClientSlot + 1) + ": " + _coop.LocalPlayerName + "] " + body;
 
             rows.AddRange(fixedRows);
             return body;

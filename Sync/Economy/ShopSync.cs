@@ -128,12 +128,12 @@ namespace SailwindCoop.Sync
         /// <summary>The local player bought the item of this shelf place: the others take theirs off sale.</summary>
         public void OnShelfBought(int prefabIndex, Vector3 realPlace)
         {
-            if (!SessionGateway.IsGameplayConnected(_net)) return;
+            if (!SessionGateway.IsGameplayConnected()) return;
             var msg = new ShopTakenMsg { PrefabIndex = prefabIndex, Pos = realPlace };
             // Classic does not relay back to the buyer. Dedicated sends its own
             // authoritative cooldown notice; never start a second local deadline here.
             if (!SessionGateway.IsDedicatedActive) _classicShelves.Record(msg, Time.time);
-            SessionGateway.Send(_net, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         public void OnShopTaken(ShopTakenMsg msg, LiteNetLib.NetPeer fromPeer)
@@ -144,7 +144,7 @@ namespace SailwindCoop.Sync
                 bool managed = (msg.PrefabIndex >= ModConsumable.FirstBox && msg.PrefabIndex < ModConsumable.FirstUnit ||
                     SessionGateway.IsDedicatedActive && ModApi.ModApiRuntime.WorldContentBoxCapacity(msg.PrefabIndex) > 0) &&
                     ItemSync.HasConsumableTemplate(msg.PrefabIndex);
-                bool host = SessionGateway.IsP2PHost(_net);
+                bool host = CoopNet.IsP2PHost(_net);
                 float nativeRemaining = 0f;
                 if (managed && fromPeer != null && host) return;
                 if (managed) _shelfReplay.Record(msg, Time.realtimeSinceStartup);
@@ -207,10 +207,10 @@ namespace SailwindCoop.Sync
                     ClearSpawner(spawner, nativeRemaining: 0f);
                 return false;
             }
-            if (!HasShelfReplay && (_restoredClassicStock || !SessionGateway.IsP2PHost(_net)) &&
+            if (!HasShelfReplay && (_restoredClassicStock || !CoopNet.IsP2PHost(_net)) &&
                 !_classicTimers.TryGetValue(spawner, out _)) return true;
             if (!GameState.playing || GameState.currentlyLoading || spawner.itemPrefab == null || !CoordSpace.Ready) return true;
-            if (!_restoredClassicStock && SessionGateway.IsP2PHost(_net))
+            if (!_restoredClassicStock && CoopNet.IsP2PHost(_net))
             {
                 ReplayClassicStock(null);
                 _restoredClassicStock = true;

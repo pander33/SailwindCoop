@@ -14,8 +14,8 @@ namespace SailwindCoop.Sync
 
         internal void OnCargoStorageAge(CargoStorageAgeMsg msg, NetPeer peer)
         {
-            if (!UsesAuthoritativeCargoAge || !SessionGateway.CanReceiveClientModState(_net) ||
-                !SessionGateway.IsServerPushInDedicated(_net, peer) || msg?.Rows == null) return;
+            if (!UsesAuthoritativeCargoAge || !SessionGateway.CanReceiveModState() ||
+                !SessionGateway.IsServerPushInDedicated(peer) || msg?.Rows == null) return;
 
             foreach (var row in msg.Rows)
             {

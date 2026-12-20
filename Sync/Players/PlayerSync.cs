@@ -246,7 +246,7 @@ namespace SailwindCoop.Sync
 
         public int GetLastBoatIndex(uint netId)
         {
-            uint myId = SessionGateway.LocalNetId(_net);
+            uint myId = SessionGateway.LocalNetId();
             if (myId != 0u && netId == myId) return LocalBoatIndex;
             if (!_remotes.TryGetValue(netId, out RemoteAvatar avatar) || !avatar.HasPoseFrame)
                 return BoatLocator.NoBoat;
@@ -714,7 +714,7 @@ namespace SailwindCoop.Sync
 
         internal bool TryGetModPlayerInfo(uint netId, out Transform avatarRoot, out ushort aboardBoatIndex, out int renderLayer)
         {
-            uint localNet = SessionGateway.LocalNetId(_net);
+            uint localNet = SessionGateway.LocalNetId();
             if (netId != 0u && netId == localNet)
             {
                 avatarRoot = ResolveLocalPlayerBodyNow();
@@ -746,7 +746,7 @@ namespace SailwindCoop.Sync
             realPos = Vector3.zero;
             if (!CoordSpace.Ready || netId == 0u) return false;
 
-            uint localNet = SessionGateway.LocalNetId(_net);
+            uint localNet = SessionGateway.LocalNetId();
             if (netId == localNet)
             {
                 Transform body = ResolveLocalPlayerBodyNow();

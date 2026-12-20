@@ -684,6 +684,22 @@ public static class BridgeSmokeProgram
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Idle SimulatesBoat must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Idle CanControlItem must return true"");
         if (!bridge.IsWorldAuthority()) throw new Exception(""Idle IsWorldAuthority must return true"");
+        var bindingFlags = BindingFlags.Static | BindingFlags.NonPublic;
+        var authorityQuery = typeof(CoopModBridge).GetField(""_isWorldAuthority"", bindingFlags);
+        var topologyQuery = typeof(CoopModBridge).GetField(""_getTopology"", bindingFlags);
+        var previousAuthority = authorityQuery.GetValue(null);
+        var previousTopology = topologyQuery.GetValue(null);
+        try
+        {
+            authorityQuery.SetValue(null, null);
+            topologyQuery.SetValue(null, new Func<byte>(() => CoopModBridge.TopologyEmbeddedBubble));
+            if (bridge.IsWorldAuthority()) throw new Exception(""An Embedded owner must not inherit server authority"");
+        }
+        finally
+        {
+            topologyQuery.SetValue(null, previousTopology);
+            authorityQuery.SetValue(null, previousAuthority);
+        }
 
         // Verify Bridge v2 input capture: self-exclusion, cross-mod visibility, Escape frame expiry, and teardown reset
         var otherBridge = new CoopModBridge(""com.smoke.otherbridge"", ""OtherBridge"", ""1.0.0"");
@@ -864,8 +880,10 @@ public static class BridgeSmokeProgram
         var lcBridge = new CoopModBridge(""com.smoke.lifecycle"", ""LifecycleSmoke"", ""1.0.0"");
         var evLog = new List<string>();
         bool cacheReadyAtStart = false;
+        bool? worldAuthorityAtStart = null;
         lcBridge.SessionStarted += delegate(byte topo, uint net, Guid pid, bool isLdr, bool isAuth)
         {
+            worldAuthorityAtStart = isAuth;
             evLog.Add(""SessionStarted"");
             byte[] bVal;
             uint bRev;
@@ -897,8 +915,20 @@ public static class BridgeSmokeProgram
         Type scopeEnum = pluginAsm.GetType(""SailwindCoop.Net.ModStateScope"");
 
         Guid smokePid = Guid.NewGuid();
+        MethodInfo topologyMi = rtType.GetMethod(""WorldServerTopology"", BindingFlags.NonPublic | BindingFlags.Static);
+        Type clientState = pluginAsm.GetType(""SailwindCoop.Runtime.DedicatedClientState"");
+        Func<string, bool, byte> topologyFor = (state, hosting) =>
+            Convert.ToByte(topologyMi.Invoke(null, new object[] { Enum.Parse(clientState, state), hosting }));
+        if (lcBridge.AcquireVesselLink(3, 7, ""offline"") != 0u)
+            throw new Exception(""Solo must not carry a vessel link into the next network world"");
         ackMi.Invoke(null, new object[] { null, 5u, smokePid });
 
+        if (topologyFor(""Playing"", false) != CoopModBridge.TopologyOffline ||
+            topologyFor(""Playing"", true) != CoopModBridge.TopologyOffline ||
+            lcBridge.AcquireVesselLink(3, 7, ""bootstrap"") != 0u)
+            throw new Exception(""Provisional Playing during scoped replay must not start a Mod API session"");
+        if (lcBridge.IsWorldAuthority() || lcBridge.SimulatesBoat(3) || lcBridge.CanControlItem(55u))
+            throw new Exception(""A pending WorldServer client must not inherit Solo authority"");
         if (lcBridge.GetSessionCapabilities().Status != ""Pending"" || lcBridge.GetSessionCapabilities().IsReady)
             throw new Exception(""HelloAck alone must never enable gameplay"");
         object assignJoin = Activator.CreateInstance(assignType);
@@ -924,8 +954,36 @@ public static class BridgeSmokeProgram
         baseType.GetField(""Entries"").SetValue(baseJoin, joinEntries);
         baseMi.Invoke(null, new object[] { baseJoin });
 
+        // Offline topology also covers the interval after the server baseline but before Playing.
+        // A local write here would survive catch-up and shadow the server's state.
+        int pendingPackets = 0;
+        foreach (bool reliable in new[] { true, false })
+        {
+            lcBridge.RegisterPacketHandler(78, reliable, (senderNet, msgId, rel, payload) => { pendingPackets++; });
+            lcBridge.SendPacket(CoopModBridge.RouteToBubbleLeader, 78, new byte[] { 1 }, reliable: reliable);
+        }
+        bool pendingWrite = lcBridge.SetState(CoopModBridge.ScopeGlobal, 10, new byte[] { 0x99 });
+        int pendingReceipts = 0;
+        byte pendingStatus = 255;
+        Guid pendingId = Guid.Empty;
+        Guid submitted = lcBridge.SubmitSingleCas(CoopModBridge.ScopeGlobal, 11, new byte[] { 0x99 }, 0u,
+            (req, opId, st, revs, err) => { pendingReceipts++; pendingId = req; pendingStatus = st; });
+        if (pendingWrite || pendingReceipts != 1 || submitted == Guid.Empty || pendingId != submitted ||
+            pendingStatus != CoopModBridge.ReceiptRejected ||
+            !lcBridge.TryGetState(CoopModBridge.ScopeGlobal, 10, out got, out rev) || rev != 1u || got[0] != 0x42 ||
+            lcBridge.TryGetState(CoopModBridge.ScopeGlobal, 11, out got, out rev))
+            throw new Exception(""Pending WorldServer writes must reject and preserve the server baseline"");
+
         catchUpMi.Invoke(null, new object[] { ""w1"", 5u, smokePid, null });
         tickMi.Invoke(null, new object[] { 0.016f });
+        if (pendingPackets != 0 || pendingReceipts != 1)
+            throw new Exception(""Catch-up must not replay pending Solo loopback or repeat a rejection"");
+        if (topologyFor(""Playing"", false) != CoopModBridge.TopologyDedicated ||
+            topologyFor(""Playing"", true) != CoopModBridge.TopologyEmbeddedBubble ||
+            topologyFor(""WaitingLiveGrant"", false) != CoopModBridge.TopologyOffline)
+            throw new Exception(""Only a committed Playing session may expose a WorldServer topology"");
+        if (worldAuthorityAtStart != false || lcBridge.IsWorldAuthority())
+            throw new Exception(""SessionStarted and the live bridge must agree that WorldServer owns the world"");
         if (evLog.Count != 3 || evLog[0] != ""SessionStarted"" || evLog[1] != ""Acq:3:0:4.25"" || evLog[2] != ""State:10"")
             throw new Exception(""Dedicated WaitingCatchUpAck ordering mismatch: "" + string.Join("","", evLog.ToArray()));
 
@@ -947,6 +1005,8 @@ public static class BridgeSmokeProgram
             throw new Exception(""Empty Failover baseline did not flush single VesselSimulationAcquired: "" + string.Join("","", evLog.ToArray()));
 
         teardownMi.Invoke(null, new object[] { ""smoke-ded"" });
+        if (topologyFor(""Playing"", false) != CoopModBridge.TopologyOffline || pendingReceipts != 1)
+            throw new Exception(""Teardown must revoke Mod API readiness without repeating a rejected transaction"");
         if (evLog.Count != 5 || evLog[4] != ""SessionEnded"")
             throw new Exception(""OnSessionTeardown did not emit SessionEnded"");
 

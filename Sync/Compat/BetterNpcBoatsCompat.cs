@@ -39,11 +39,11 @@ namespace SailwindCoop.Sync
         private const float MinRotDeltaDeg = 0.5f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
-        private static bool ClientActive => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
-            SessionGateway.IsBubbleMember(Net) && SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterNpcBoats);
-        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
-            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterNpcBoats));
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader();
+        private static bool ClientActive => SyncEnabled && SessionGateway.CanReceiveModState() &&
+            SessionGateway.IsBubbleMember() && SessionGateway.HasRemoteModFeature(ModFeatures.BetterNpcBoats);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
+            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.BetterNpcBoats));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -278,7 +278,7 @@ namespace SailwindCoop.Sync
                     });
                 }
                 if (_sendScratch.Count == 0) return;
-                SessionGateway.SendMod(Net, new FishingBoatStateMsg
+                SessionGateway.SendMod(new FishingBoatStateMsg
                 {
                     Tick = Net.Clock.ServerTick,
                     Boats = _sendScratch.ToArray(),

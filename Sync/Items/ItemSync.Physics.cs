@@ -60,7 +60,7 @@ namespace SailwindCoop.Sync
                         SaveableObject so = body.GetComponent<SaveableObject>();
                         bool owned = so == null || so.extraSetting;
                         ushort boatIdx = BoatLocator.IndexOf(hull);
-                        if (owned && boatIdx != BoatLocator.NoBoat && SessionGateway.DrivesRemoteBoat(net, boatIdx))
+                        if (owned && boatIdx != BoatLocator.NoBoat && SessionGateway.DrivesRemoteBoat(boatIdx))
                             continue;
                         var col = body.GetComponent<Collider>();
                         bool hasBounds = col != null && col.enabled;
@@ -1403,7 +1403,7 @@ namespace SailwindCoop.Sync
             if (saveable != null && saveable.instanceId == 0)
                 saveable.RegisterToSave();
             EnsureBoatParentState(item, boatIndex);
-            if (SessionGateway.IsBubbleLeader(_net) && _baselineReady && saveable != null && saveable.instanceId > 0)
+            if (SessionGateway.IsBubbleLeader() && _baselineReady && saveable != null && saveable.instanceId > 0)
             {
                 RefreshItems(force: true);
             }
@@ -1669,7 +1669,7 @@ namespace SailwindCoop.Sync
                 // house. A copy in a remote hand has its root collider off (EnterRemoteHeldVisual) and gets
                 // a fresh enter when the drop re-enables it, so only an enabled collider keeps the house.
                 // Only the host's membership decides the save and the house cache.
-                Transform house = Instance != null && SessionGateway.IsBubbleLeader(Instance._net) ? RestingHouseOf(item) : null;
+                Transform house = Instance != null && SessionGateway.IsBubbleLeader() ? RestingHouseOf(item) : null;
 
                 if (item.currentActualBoat != null && _mShipItemExitBoat != null)
                     _mShipItemExitBoat.Invoke(item, null);
@@ -1753,7 +1753,7 @@ namespace SailwindCoop.Sync
             if (boat == null) return BoatLocator.NoBoat;
             ushort idx = BoatLocator.IndexOf(boat);
             if (idx == 0 || idx == BoatLocator.NoBoat) return BoatLocator.NoBoat;
-            if (SessionGateway.IsDedicatedActive && !SessionGateway.IsDedicatedBubbleBoat(_net, idx))
+            if (SessionGateway.IsDedicatedActive && !SessionGateway.IsDedicatedBubbleBoat(idx))
                 return BoatLocator.NoBoat;
             return idx;
         }
@@ -1772,7 +1772,7 @@ namespace SailwindCoop.Sync
 
             if (itemId > 0u && itemId <= int.MaxValue && _byInstanceId.TryGetValue((int)itemId, out ItemEntry entry))
             {
-                uint myNet = SessionGateway.LocalNetId(_net);
+                uint myNet = SessionGateway.LocalNetId();
                 if (entry.HolderNetId != 0u && entry.HolderNetId == myNet)
                     return true;
             }

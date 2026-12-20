@@ -127,10 +127,10 @@ namespace SailwindCoop.Runtime
                 SailwindCoop.ModApi.ModApiRuntime.OnOperationReceipt((OperationReceiptMsg)msg);
                 return;
             }
-            if (SessionGateway.IsP2PHost(Net))
+            if (CoopNet.IsP2PHost(Net))
             {
                 ModFeatures required = RequiredP2PSenderFeature(type);
-                if (required != ModFeatures.None && !SessionGateway.HasPeerModFeature(Net, fromPeer, required))
+                if (required != ModFeatures.None && !SessionGateway.HasPeerModFeature(required))
                     return;
             }
             // A cancellation is addressed to the exact live assignment; never replay it out of the refit queue.
@@ -168,7 +168,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.ClotheslineState:
                     ClotheslineCompat.OnState((ClotheslineStateMsg)msg); break;
                 case MsgType.BetterPortsDock:
-                    BetterPortsDockSync.OnRemote((BetterPortsDockMsg)msg, fromPeer); break;
+                    BetterPortsDockSync.OnRemote((BetterPortsDockMsg)msg); break;
                 case MsgType.OvenDoorRequest:
                     BetterStovesDoorCompat.OnRequest((OvenDoorRequestMsg)msg, fromPeer); break;
                 case MsgType.VittlesAction:
@@ -441,7 +441,7 @@ namespace SailwindCoop.Runtime
                     Missions.OnMissionAbandon((MissionAbandonMsg)msg, fromPeer);
                     break;
                 case MsgType.ResyncRequest:
-                    if (SessionGateway.IsBubbleLeader(Net) && SessionGateway.SenderNetId(Net, fromPeer) != 0)
+                    if (SessionGateway.IsBubbleLeader() && SessionGateway.SenderNetId() != 0)
                     {
                         var resync = (ResyncRequestMsg)msg;
                         switch (resync.Domain)
@@ -458,7 +458,7 @@ namespace SailwindCoop.Runtime
                                 HouseDoors.Resync();
                                 Interactions.SendInitialHatches();
                                 Items.SendTradeSaleBaseline(fromPeer);
-                                if (SessionGateway.IsP2PHost(Net)) EconomicEventsCompat.ResyncTo(fromPeer);
+                                if (CoopNet.IsP2PHost(Net)) EconomicEventsCompat.ResyncTo(fromPeer);
                                 break;
                         }
                     }
@@ -519,13 +519,11 @@ namespace SailwindCoop.Runtime
                             FinancedCargo.SendBaseline(fromPeer);
                             EconomyOverhaulCompat.SendTraderVisualBaseline(Net, fromPeer);
                             EconomyOverhaulCompat.SendTraderFleetBaseline(Net, fromPeer);
-                            Offices.SendBaseline(fromPeer);
                             Items.SendTradeSaleBaseline(fromPeer);
                             HooksHangMoreCompat.ResyncTo(fromPeer);
                             SailDamageCompat.ResyncTo(fromPeer);
                             FurstMateCompat.ResyncTo(fromPeer);
                             BetterStovesCompat.ResyncTo(fromPeer);
-                            BetterPortsDockSync.ResyncTo(fromPeer);
                             ClotheslineCompat.ResyncTo(fromPeer);
                             BoatColorsCompat.ResyncTo(fromPeer);
                             TentandPlankCompat.ResyncTo(fromPeer);

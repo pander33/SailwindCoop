@@ -94,11 +94,11 @@ namespace SailwindCoop.Sync
         private static CoopLog.Repeat _faults;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         private static bool Active => Ready && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (SessionGateway.IsP2PHost(Net) || SessionGateway.HasRemoteModFeature(Net, ModFeatures.SailwindRadio));
-        private static bool CanReceiveGuest => Ready && !Host && SessionGateway.CanReceiveClientModState(Net) &&
-            SessionGateway.HasRemoteModFeature(Net, ModFeatures.SailwindRadio);
+            (CoopNet.IsP2PHost(Net) || SessionGateway.HasRemoteModFeature(ModFeatures.SailwindRadio));
+        private static bool CanReceiveGuest => Ready && !Host && SessionGateway.CanReceiveModState() &&
+            SessionGateway.HasRemoteModFeature(ModFeatures.SailwindRadio);
 
         public static void OnAuthorityChanged()
         {
@@ -256,7 +256,7 @@ namespace SailwindCoop.Sync
         private static void TickHost()
         {
             DisableGuestSession();
-            bool hasRadioPeer = SessionGateway.HasAnyModPeer(Net, ModFeatures.SailwindRadio) &&
+            bool hasRadioPeer = SessionGateway.HasAnyModPeer(ModFeatures.SailwindRadio) &&
                 (!SessionGateway.IsDedicatedPlaying || CoopBehaviour.Instance?.Dedicated?.Bubbles?.OtherMemberCount > 0);
             if (!_hadRadioPeer && hasRadioPeer)
             {
@@ -292,7 +292,7 @@ namespace SailwindCoop.Sync
                             OutboundAudio.Length = pkt.Length;
                             if (pkt.Length > 0)
                                 Buffer.BlockCopy(pkt.Buffer, 0, OutboundAudio.Buffer, 0, pkt.Length);
-                            SessionGateway.SendMod(Net, OutboundAudio, ModFeatures.SailwindRadio, DeliveryMethod.Unreliable);
+                            SessionGateway.SendMod(OutboundAudio, ModFeatures.SailwindRadio, DeliveryMethod.Unreliable);
                         }
                     }
                     finally
@@ -329,7 +329,7 @@ namespace SailwindCoop.Sync
                 };
                 _lastSentState = snapshot;
                 if (hasRadioPeer)
-                    SessionGateway.SendMod(Net, snapshot, ModFeatures.SailwindRadio, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.SendMod(snapshot, ModFeatures.SailwindRadio, DeliveryMethod.ReliableOrdered);
             }
         }
 
@@ -360,7 +360,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!Host || !Active || !_isReady()) return;
-                if (!SessionGateway.HasPeerModFeature(Net, fromPeer, ModFeatures.SailwindRadio)) return;
+                if (!SessionGateway.HasPeerModFeature(ModFeatures.SailwindRadio)) return;
 
                 bool changed = false;
                 switch (msg.Kind)
@@ -513,8 +513,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!SessionGateway.IsP2PHost(Net) || !Active || !_isReady() || peer == null) return;
-                if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.SailwindRadio)) return;
+                if (!CoopNet.IsP2PHost(Net) || !Active || !_isReady() || peer == null) return;
+                if (!SessionGateway.HasPeerModFeature(ModFeatures.SailwindRadio)) return;
                 var msg = BuildHostSnapshot();
                 peer.Send(msg, DeliveryMethod.ReliableOrdered);
             }
@@ -756,7 +756,7 @@ namespace SailwindCoop.Sync
             {
                 if (Host || !Active) return;
                 if (!TryActionCode(action, out byte code)) return;
-                SessionGateway.SendMod(Net, new RadioRequestMsg
+                SessionGateway.SendMod(new RadioRequestMsg
                 {
                     Kind = RadioRequestKind.Action,
                     DeviceId = instanceId,
@@ -792,7 +792,7 @@ namespace SailwindCoop.Sync
             {
                 int deviceId = unchecked((int)(kv.Key >> 8));
                 byte code = (byte)(kv.Key & 0xFF);
-                SessionGateway.SendMod(Net, new RadioRequestMsg
+                SessionGateway.SendMod(new RadioRequestMsg
                 {
                     Kind = RadioRequestKind.Knob,
                     DeviceId = deviceId,
@@ -810,7 +810,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (Host || !Active) return;
-                SessionGateway.SendMod(Net, new RadioRequestMsg
+                SessionGateway.SendMod(new RadioRequestMsg
                 {
                     Kind = RadioRequestKind.Stack,
                     DeviceId = baseInstanceId,
@@ -825,7 +825,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (Host || !Active) return;
-                SessionGateway.SendMod(Net, new RadioRequestMsg
+                SessionGateway.SendMod(new RadioRequestMsg
                 {
                     Kind = RadioRequestKind.Unstack,
                     DeviceId = baseInstanceId,

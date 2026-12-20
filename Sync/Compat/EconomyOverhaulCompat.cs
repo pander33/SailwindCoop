@@ -59,24 +59,10 @@ namespace SailwindCoop.Sync
         private static Type T(string name) => _assembly?.GetType("EconomyOverhaul." + name);
 
         /// <summary>True when this peer is NOT the global economy authority (markets, loans, offices, uninstall).</summary>
-        private static bool IsClient
-        {
-            get
-            {
-                var net = CoopBehaviour.Instance?.Net;
-                return CargoPilotActive || (SessionGateway.IsGameplayConnected(net) && !SessionGateway.IsEconomyAuthority(net));
-            }
-        }
+        private static bool IsClient => CargoPilotActive ||
+            (SessionGateway.IsGameplayConnected() && !SessionGateway.IsEconomyAuthority());
 
-        /// <summary>True when this peer is a physics/item bubble follower (P2P client or Dedicated non-leader).</summary>
-        private static bool IsBubbleFollower
-        {
-            get
-            {
-                var net = CoopBehaviour.Instance?.Net;
-                return SessionGateway.IsGameplayConnected(net) && SessionGateway.IsClientOrBubbleMember(net);
-            }
-        }
+        private static bool IsBubbleFollower => SessionGateway.IsGameplayConnected() && SessionGateway.IsBubbleMember();
 
         private static void Notify(string text)
         {
@@ -355,10 +341,10 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("read financed cargo", e); return false; }
         }
 
-        internal static void OnGuestWorldLoaded(CoopNet net)
+        internal static void OnGuestWorldLoaded()
         {
-            if (!SessionGateway.IsP2PClientOrDedicated(net) || !Present ||
-                SessionGateway.HasRemoteModFeature(net, ModFeatures.EconomyOverhaul)) return;
+            if (!SessionGateway.IsDedicatedPlaying || !Present ||
+                SessionGateway.HasRemoteModFeature(ModFeatures.EconomyOverhaul)) return;
             // Vanilla preserves modData in the save. The guest can load old EO records even
             // though its host has no active loans or mission modifiers to send.
             ClearSettledLoans(null);

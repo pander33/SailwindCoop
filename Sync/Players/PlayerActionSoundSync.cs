@@ -62,19 +62,19 @@ namespace SailwindCoop.Sync
             _lastSentAt[idx] = now;
             var msg = new PlayerSoundMsg
             {
-                ActorNetId = SessionGateway.LocalNetId(_net),
+                ActorNetId = SessionGateway.LocalNetId(),
                 Kind = kind,
                 Flags = flags,
                 Param = param,
             };
-            SessionGateway.Send(_net, msg, isLoop ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            SessionGateway.Send(msg, isLoop ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
 
         public void OnMessage(PlayerSoundMsg msg, NetPeer fromPeer)
         {
             if (msg == null || _net == null) return;
 
-            if (SessionGateway.IsP2PHost(_net))
+            if (CoopNet.IsP2PHost(_net))
             {
                 uint actor = _net.PlayerNetIdForPeer(fromPeer);
                 if (actor == 0) return;
@@ -82,12 +82,12 @@ namespace SailwindCoop.Sync
                 DeliveryMethod method = IsLoop(msg.Kind) ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable;
                 _net.RelayExcept(msg, fromPeer, method);
             }
-            else if (!SessionGateway.IsFromServerOrHost(_net, fromPeer))
+            else if (!SessionGateway.IsFromServer(fromPeer))
             {
                 return;
             }
 
-            if (msg.ActorNetId != SessionGateway.LocalNetId(_net))
+            if (msg.ActorNetId != SessionGateway.LocalNetId())
                 CoopBehaviour.Instance?.Players?.PlayRemoteActionSound(msg);
         }
 

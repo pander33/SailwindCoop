@@ -26,10 +26,10 @@ namespace SailwindCoop.Sync
         private const float ReconcileDelay = 2.5f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
-        private static bool Client => SessionGateway.IsClientOrBubbleMember(Net);
-        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
-            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.TentandPlank));
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader();
+        private static bool Client => SessionGateway.IsBubbleMember();
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
+            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.TentandPlank));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -455,7 +455,7 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[TentandPlankCompat] Tarp snapshot is too large to send (" + payload.Length + " chars); skipped.");
                 return;
             }
-            SessionGateway.SendMod(Net, new TarpStateMsg { Payload = payload }, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered);
+            SessionGateway.SendMod(new TarpStateMsg { Payload = payload }, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered);
         }
 
         public static void OnRemote(TarpStateMsg msg, NetPeer fromPeer)
@@ -473,9 +473,9 @@ namespace SailwindCoop.Sync
                     _pendingRemote = msg.Payload;   // latest wins; applied from Tick once the mod's world is ready
                 }
 
-                if (SessionGateway.IsP2PHost(Net))
+                if (CoopNet.IsP2PHost(Net))
                 {
-                    SessionGateway.SendMod(Net, msg, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                    SessionGateway.SendMod(msg, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered);
                     _reconcileAt = Time.unscaledTime + ReconcileDelay;
                 }
             }
@@ -565,8 +565,8 @@ namespace SailwindCoop.Sync
 
         public static void ResyncTo(NetPeer peer)
         {
-            if (!SessionGateway.IsP2PHost(Net) || !TarpSyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.TentandPlank)) return;
+            if (!CoopNet.IsP2PHost(Net) || !TarpSyncEnabled || peer == null) return;
+            if (!SessionGateway.HasPeerModFeature(ModFeatures.TentandPlank)) return;
             try
             {
                 if (!WorldReady()) return;

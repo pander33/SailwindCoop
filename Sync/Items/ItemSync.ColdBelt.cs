@@ -267,7 +267,7 @@ namespace SailwindCoop.Sync
             }
             if (entry.InstanceId != id || entry.Revision > record.ItemRevision) return true;
             entry.InventorySlot = record.SlotKey;
-            SetHolder(entry, SessionGateway.LocalNetId(_net));
+            SetHolder(entry, SessionGateway.LocalNetId());
             _localHeld.Remove(item);
             RestoreLocalInventoryVisual(item, inInventory: true);
             if (row.Staged && SaveLoadManager.instance != null &&

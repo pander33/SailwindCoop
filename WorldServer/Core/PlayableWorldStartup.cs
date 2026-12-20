@@ -1,0 +1,159 @@
+using System;
+using System.IO;
+using System.Threading;
+
+namespace SailwindCoop.WorldServer
+{
+    // Null selection is the CLI's open-or-create policy. A menu choice must never
+    // silently become a different world, or an import, while the port is binding.
+    internal sealed class PlayableWorldSelection
+    {
+        private readonly string _id;
+        private readonly ulong _epoch;
+        private readonly long _generation;
+
+        private PlayableWorldSelection(string id, ulong epoch, long generation)
+        {
+            _id = id;
+            _epoch = epoch;
+            _generation = generation;
+        }
+
+        internal static readonly PlayableWorldSelection New = new PlayableWorldSelection(null, 0, 0);
+
+        internal static PlayableWorldSelection Continue(string id, ulong epoch, long generation)
+        {
+            DedicatedWorldProfile.RequireWorldId(id);
+            if (epoch == 0 || generation <= 0)
+                throw new InvalidDataException("A verified world epoch and generation are required.");
+            return new PlayableWorldSelection(id, epoch, generation);
+        }
+
+        internal void Verify(WorldDatabase db, GenerationManifest manifest)
+        {
+            if (_id == null && db == null && manifest == null) return;
+            if (_id != null && db != null && manifest != null && _id == db.WorldId &&
+                _epoch == db.WorldEpoch && _generation == manifest.Generation) return;
+            throw new InvalidDataException("The selected world changed. Refresh the world list before hosting.");
+        }
+    }
+
+    // One prepared launch owns one deferred publication. The caller owns its
+    // transport. The host owns the world lock and releases it even on failure.
+    internal sealed class PlayableWorldStartup
+    {
+        internal readonly string WorldDirectory;
+        internal readonly ServerConfig Config;
+        internal readonly bool CreatedNewConfig;
+        private readonly PlayableWorldSelection _selection;
+        private readonly Action<string> _publish;
+        private int _opened;
+
+        private PlayableWorldStartup(string directory, ServerConfig config, bool created,
+            Action<string> publish, PlayableWorldSelection selection)
+        {
+            WorldDirectory = directory;
+            Config = config;
+            CreatedNewConfig = created;
+            _publish = publish;
+            _selection = selection;
+        }
+
+        internal static PlayableWorldStartup PrepareEmbedded(string directory, PlayableWorldSelection selection)
+        {
+            if (selection == null) throw new ArgumentNullException(nameof(selection));
+            if (string.IsNullOrWhiteSpace(directory)) throw new ArgumentException("Select a world directory.", nameof(directory));
+            string full = Path.GetFullPath(directory);
+            return Prepare(Path.Combine(full, "server.config.json"), full, full, true, selection);
+        }
+
+        internal static PlayableWorldStartup PrepareDedicated(string configPath, string configDirectory,
+            string explicitWorld, bool worldOnly)
+            => Prepare(configPath, configDirectory, explicitWorld, worldOnly, null);
+
+        private static PlayableWorldStartup Prepare(string configPath, string configDirectory,
+            string explicitWorld, bool worldOnly, PlayableWorldSelection selection)
+        {
+            if (!string.IsNullOrWhiteSpace(explicitWorld))
+                CheckpointWriter.RequireNoPendingReplacement(explicitWorld);
+            CheckpointWriter.RequireNoPendingReplacement(configDirectory);
+            string directory = explicitWorld;
+            bool unrelated = false;
+            ServerConfig config = ServerConfig.PrepareLoadOrCreate(configPath, out bool created,
+                worldOnly ? "." : "world", candidate =>
+                {
+                    candidate.SecondarySaveSearchDir = worldOnly ? "" : configDirectory;
+                    if (string.IsNullOrWhiteSpace(explicitWorld))
+                        directory = candidate.ResolveWorldDirectory(configDirectory);
+                    else if (selection != null)
+                        ValidateEmbeddedConfig(directory, candidate);
+                    else
+                    {
+                        try { unrelated = !candidate.PointsAtWorld(candidate.ConfigFilePath, directory); }
+                        catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
+                        {
+                            // A malformed default route may still be overridden for this CLI launch.
+                            unrelated = true;
+                        }
+                        if (unrelated) candidate.WorldId = Guid.NewGuid().ToString("N");
+                    }
+                    CheckpointWriter.RequireNoPendingReplacement(directory);
+                    DedicatedWorldProfile.Preflight(directory, candidate, selection);
+                    ValidateRules(directory, candidate);
+                }, out var publish, canonicalDedicated: true);
+
+            if (selection == PlayableWorldSelection.New && !created)
+                throw new InvalidDataException("Choose a new world directory without an existing server configuration.");
+            if (unrelated)
+            {
+                // A one-launch --world override must never publish to the default world's config.
+                config.AccessChangesSessionOnly = true;
+                publish = _ => { };
+                created = false;
+            }
+            return new PlayableWorldStartup(directory, config, created, publish, selection);
+        }
+
+        private static void ValidateEmbeddedConfig(string directory, ServerConfig candidate)
+        {
+            if (candidate.EnableServerPlugins)
+                throw new InvalidDataException("Server plugins require the standalone Dedicated server.");
+            string expected = Path.GetFullPath(Path.Combine(directory, "server.config.json"));
+            if (!string.Equals(expected, candidate.ConfigFilePath, StringComparison.Ordinal))
+                throw new InvalidDataException("The embedded configuration path changed during startup.");
+            try
+            {
+                if (candidate.PointsAtWorld(expected, directory)) return;
+            }
+            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
+            {
+                throw new InvalidDataException("Invalid embedded world directory.", ex);
+            }
+            throw new InvalidDataException("The embedded configuration points to a different world.");
+        }
+
+        internal static void ValidateRules(string directory, ServerConfig candidate)
+        {
+            candidate.ValidateCargoTradeModes();
+            DedicatedGameplayPolicy.Apply(candidate);
+            candidate.ValidateDurableCommandSource(directory, standardStandaloneWorlds: true);
+            WorldServerHost.RequireUnstagedRecoveryLayout(directory, candidate);
+        }
+
+        internal WorldServerHost Open(IWorldServerTransport transport)
+        {
+            if (transport == null) throw new ArgumentNullException(nameof(transport));
+            if (Interlocked.Exchange(ref _opened, 1) != 0)
+                throw new InvalidOperationException("Prepare a new startup after each host attempt.");
+            // Config is mutable while the caller binds the transport. The locked disk
+            // check in WorldServerHost cannot detect edits to the in-memory candidate.
+            if (_selection != null) ValidateEmbeddedConfig(WorldDirectory, Config);
+            return new WorldServerHost(WorldDirectory, transport, Config, prelockedCheckpoints: null,
+                deferModSharingScan: _selection != null, standardStandaloneWorlds: true,
+                publishStartupConfig: _publish, selection: _selection);
+        }
+
+        // Used by startup race tests to interpose a competing config writer.
+        internal void PublishForTest(string worldId) => _publish(worldId);
+    }
+}

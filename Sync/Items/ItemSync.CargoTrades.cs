@@ -141,7 +141,7 @@ namespace SailwindCoop.Sync
                         purchase.Item.RequestId = _nextRequest;
                     }
                 if (SessionGateway.IsDedicatedPlaying)
-                    SessionGateway.Send(_net, trade, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(trade, DeliveryMethod.ReliableOrdered);
                 else
                     _net.SendMod(trade, trade.ClassicCurrency >= 0 ? ModFeatures.ClassicEconomyBatch :
                         ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
@@ -159,7 +159,7 @@ namespace SailwindCoop.Sync
                 Runtime.CoopBehaviour.Notice("Pending Economy Overhaul orders were kept on disk. Rejoin this world with an updated Classic host to finish them.");
             }
             if (CanQueueCargoTrade && Time.unscaledTime >= _nextCargoTradeRetry) SendPendingCargoTrades();
-            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            if (!SessionGateway.IsBubbleLeader()) return;
             float now = Time.unscaledTime;
             if (_cargoPreparations.Count != 0)
                 RetryPendingCargoPreparations();
@@ -179,7 +179,7 @@ namespace SailwindCoop.Sync
         internal void AfterCargoWorldWrite(SaveContainer saved)
         {
             AfterClassicCarrierSave(saved);
-            if (!SessionGateway.IsBubbleLeader(_net) || _unsavedCargoTrades.Count == 0) return;
+            if (!SessionGateway.IsBubbleLeader() || _unsavedCargoTrades.Count == 0) return;
             foreach (var pair in _unsavedCargoTrades.ToArray())
                 if (TradeSaleJournal.IsCargoCommitted(saved.modData, pair.Value, pair.Key))
                     _unsavedCargoTrades.Remove(pair.Key);
@@ -187,8 +187,8 @@ namespace SailwindCoop.Sync
 
         public void OnTradePurchase(TradePurchaseMsg trade, NetPeer peer)
         {
-            uint actor = SessionGateway.SenderNetId(_net, peer);
-            if (!SessionGateway.IsBubbleLeader(_net) || actor == 0 ||
+            uint actor = SessionGateway.SenderNetId();
+            if (!SessionGateway.IsBubbleLeader() || actor == 0 ||
                 (trade.ClassicCurrency >= 0
                     ? SessionGateway.IsDedicatedActive || !EconomyOverhaulCompat.ClassicBatchReady ||
                         (_net.FeaturesOf(peer) & ModFeatures.ClassicEconomyBatch) == 0
@@ -310,7 +310,7 @@ namespace SailwindCoop.Sync
                 else
                 {
                     foreach (var cached in input.Cached) cached.Key.Remove(cached.Value);
-                    SessionGateway.Send(_net, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = input.Id },
+                    SessionGateway.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = input.Id },
                         DeliveryMethod.ReliableOrdered);
                 }
                 if (input.Author != Guid.Empty)
@@ -409,7 +409,7 @@ namespace SailwindCoop.Sync
 
         internal void RetryPendingCargoPreparations()
         {
-            if (_retryingCargoPreparations || !SessionGateway.IsBubbleLeader(_net) || _cargoPreparations.Count == 0) return;
+            if (_retryingCargoPreparations || !SessionGateway.IsBubbleLeader() || _cargoPreparations.Count == 0) return;
             _retryingCargoPreparations = true;
             try
             {
@@ -493,7 +493,7 @@ namespace SailwindCoop.Sync
 
         private void ReplyToCargoTrade(TradePurchaseMsg trade, NetPeer peer, CargoTradeReceipt status, int[] restored = null)
         {
-            SessionGateway.Send(_net, peer, new TradeSaleReceiptMsg
+            SessionGateway.Send(new TradeSaleReceiptMsg
             {
                 World = trade.World, Sale = trade.Trade, CargoStatus = status,
                 RestoredCargo = restored ?? Array.Empty<int>(),
@@ -504,17 +504,16 @@ namespace SailwindCoop.Sync
             {
                 MarketSync.Instance?.ResendClassicSnapshot(_net.PlayerNetIdForPeer(peer));
                 MarketSync.Instance?.RefreshClassicFeeLevels();
-                if (trade.ClassicOffice != 0) OfficeStateSync.Instance?.SendBaseline(peer);
             }
         }
 
         private bool TryDeferCargoTradeSpawn(SpawnObjectMsg msg)
         {
-            if (!SessionGateway.IsBubbleMember(_net) || !HostCargoTrade || _tradeWorld == Guid.Empty) return false;
+            if (!SessionGateway.IsBubbleMember() || !HostCargoTrade || _tradeWorld == Guid.Empty) return false;
             var pending = PendingCargoTradeBatches;
             if (pending.Count == 0) return false;
             bool matchByAuthor = _pendingClientItems.HasPendingDurableSale(
-                msg.AuthorRequester, SessionGateway.LocalNetId(_net), msg.AuthorRequestId, msg.PrefabIndex, out Guid author);
+                msg.AuthorRequester, SessionGateway.LocalNetId(), msg.AuthorRequestId, msg.PrefabIndex, out Guid author);
             for (int i = 0; i < pending.Count; i++)
             {
                 var trade = pending[i];
@@ -564,13 +563,13 @@ namespace SailwindCoop.Sync
                     {
                         var msg = kv.Value;
                         if (_pendingClientItems.HasPendingDurableSale(
-                                msg.AuthorRequester, SessionGateway.LocalNetId(_net), msg.AuthorRequestId, msg.PrefabIndex, out Guid author) &&
+                                msg.AuthorRequester, SessionGateway.LocalNetId(), msg.AuthorRequestId, msg.PrefabIndex, out Guid author) &&
                             author == sale.Author)
                             (matched ?? (matched = new List<int>())).Add(kv.Key);
                     }
                     if (matched != null)
                     {
-                        uint myNetId = SessionGateway.LocalNetId(_net);
+                        uint myNetId = SessionGateway.LocalNetId();
                         for (int j = 0; j < matched.Count; j++)
                         {
                             int id = matched[j];

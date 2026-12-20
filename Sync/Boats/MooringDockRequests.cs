@@ -118,15 +118,15 @@ namespace SailwindCoop.Sync
             return at >= 0 && id.IndexOf('/', at + step.Length) < 0;
         }
         private void SendWaitingDock(MooringRequestMsg msg, uint actor)
-            => SessionGateway.Send(_net, new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = msg.Index,
+            => SessionGateway.Send(new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = msg.Index,
                 Kind = msg.Kind, DockId = msg.DockId, DockReal = msg.DockReal, LengthSq = msg.LengthSq,
                 RequesterNetId = actor, RequestId = msg.RequestId, StateAvailable = false, Outcome = MooringOutcome.WaitingForDock }, DeliveryMethod.ReliableOrdered);
         private void SendMissingObject(MooringRequestMsg msg, uint actor)
-            => SessionGateway.Send(_net, new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = msg.Index,
+            => SessionGateway.Send(new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = msg.Index,
                 RequesterNetId = actor, RequestId = msg.RequestId, StateAvailable = false, Outcome = MooringOutcome.MissingObject }, DeliveryMethod.ReliableOrdered);
         private void RetryDockRequests()
         {
-            if (!SessionGateway.SimulatesBoat(_net, _boatId) || !SessionGateway.IsConnected(_net) || _dockRequests.Count == 0) return;
+            if (!SessionGateway.SimulatesBoat(_boatId) || !SessionGateway.IsConnected() || _dockRequests.Count == 0) return;
             if (Time.unscaledTime < _nextDockRetry) return;
             _nextDockRetry = Time.unscaledTime + DockRetrySeconds;
             _dockRetryScratch.Clear();
@@ -176,8 +176,8 @@ namespace SailwindCoop.Sync
             if (session == null || authority?.HasBubbleAssignment != true || !SessionGateway.IsDedicatedPlaying ||
                 session.SessionId == 0 || session.WorldEpoch == 0 || session.AssignedNetId == 0 ||
                 ShipyardSync.Suspended(_boatId)) return null;
-            bool local = SessionGateway.SimulatesBoat(_net, _boatId);
-            bool remote = SessionGateway.DrivesRemoteBoat(_net, _boatId);
+            bool local = SessionGateway.SimulatesBoat(_boatId);
+            bool remote = SessionGateway.DrivesRemoteBoat(_boatId);
             if (local == remote) return null;
             drivesRemote = remote;
             ulong connection = session.SessionId, world = session.WorldEpoch, lifecycle = _nativeThrowLifecycle;
@@ -190,8 +190,8 @@ namespace SailwindCoop.Sync
                 authority.ActiveBubbleEpoch == epoch && authority.LeaderNetId == leader &&
                 _nativeThrowLifecycle == lifecycle && BoatGenerationBook.Session.Get(_boatId) == generation &&
                 rope != null && IndexOf(rope) == index && !ShipyardSync.Suspended(_boatId) &&
-                local == SessionGateway.SimulatesBoat(_net, _boatId) &&
-                remote == SessionGateway.DrivesRemoteBoat(_net, _boatId);
+                local == SessionGateway.SimulatesBoat(_boatId) &&
+                remote == SessionGateway.DrivesRemoteBoat(_boatId);
         }
 
         private void InvalidateNativeThrowScope() => _nativeThrowLifecycle++;
@@ -240,7 +240,7 @@ namespace SailwindCoop.Sync
         {
             if (!pending.DeferredDrop || !_carries.TryGetValue(index * 2, out var carry) ||
                 !ReferenceEquals(carry.Item, pending.Rope) || carry.Item == null || carry.Item.held != null ||
-                carry.Holder != SessionGateway.LocalNetId(_net)) return;
+                carry.Holder != SessionGateway.LocalNetId()) return;
             if (pending.Pickup != null && ReferenceEquals(carry.NativePickup, pending.Pickup))
                 _nativeThrowCancels[index] = new CancelledNativeThrow
                 {
@@ -280,9 +280,9 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 if (now < cancel.NextSend || authority?.HasBubbleAssignment != true ||
-                    !SessionGateway.DrivesRemoteBoat(_net, _boatId) || ShipyardSync.Suspended(_boatId)) continue;
+                    !SessionGateway.DrivesRemoteBoat(_boatId) || ShipyardSync.Suspended(_boatId)) continue;
                 cancel.NextSend = now + NativeCancelRetrySeconds;
-                SessionGateway.Send(_net, new MooringCarryCancelMsg
+                SessionGateway.Send(new MooringCarryCancelMsg
                 {
                     BoatIndex = _boatId, LayoutHash = pickup.LayoutHash, Generation = pickup.Generation,
                     Index = pair.Key, PreviousLeader = pickup.Leader, PickupRequestId = pickup.Request,
@@ -295,8 +295,8 @@ namespace SailwindCoop.Sync
 
         private void TickPendingThrows()
         {
-            if (_pendingThrows.Count == 0 || !SessionGateway.IsConnected(_net)) return;
-            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId))
+            if (_pendingThrows.Count == 0 || !SessionGateway.IsConnected()) return;
+            if (!SessionGateway.DrivesRemoteBoat(_boatId))
             {
                 foreach (var pair in _pendingThrows)
                     if (pair.Value.NativeFence != null) ClearStaleThrowCarry(pair.Key, pair.Value);
@@ -382,7 +382,7 @@ namespace SailwindCoop.Sync
                     if (c.IndexOf(rope) >= 0) { c.NotifyThrow(rope, dock); break; }
                 return;
             }
-            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId) || !InteractionContext.HasInput || InteractionContext.Suppressed) return;
+            if (!SessionGateway.DrivesRemoteBoat(_boatId) || !InteractionContext.HasInput || InteractionContext.Suppressed) return;
             int idx = IndexOf(rope);
             var nativeFence = MooringCarryPatches.GetNativeThrowFence(rope, dock);
             if (MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying &&
@@ -440,7 +440,7 @@ namespace SailwindCoop.Sync
                 else Plugin.Logger?.LogWarning("[MooringSync] ApplyInitialStarterDockMooring skipped: no context for boat=" + boatIndex);
                 return;
             }
-            if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(_net, boatIndex)) return;
+            if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(boatIndex)) return;
             _kinematicHoldDeadline = 0f;
             _pendingBerthPose = berthPose;
             if (TryAttachStarterDockMoorings(boat != null ? boat : _boundBoat))
@@ -478,7 +478,7 @@ namespace SailwindCoop.Sync
         private void TickInitialStarterMooring()
         {
             if (_pendingInitialMooringDeadline <= 0f) return;
-            if (!SessionGateway.SimulatesBoat(_net, _boatId))
+            if (!SessionGateway.SimulatesBoat(_boatId))
             {
                 _pendingInitialMooringDeadline = 0f;
                 return;
@@ -608,7 +608,7 @@ namespace SailwindCoop.Sync
 
         private void HoldKinematicWhileWaitingDock()
         {
-            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_boatId)) return;
             bool waiting = _pendingHandoverMoorings.Count > 0 ||
                            (_pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline);
             if (!waiting)
@@ -642,7 +642,7 @@ namespace SailwindCoop.Sync
         private void ReleaseMooringKinematicHold()
         {
             if (!_heldKinematicForMooring) return;
-            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_net, _boatId))
+            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_boatId))
             {
                 _kinematicHoldDeadline = 0f;
                 _heldKinematicForMooring = false;
@@ -751,8 +751,8 @@ namespace SailwindCoop.Sync
 
         private void RetryHandoverMoorings()
         {
-            if (_pendingHandoverMoorings.Count == 0 || !SessionGateway.IsConnected(_net)) return;
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (_pendingHandoverMoorings.Count == 0 || !SessionGateway.IsConnected()) return;
+            if (!SessionGateway.SimulatesBoat(_boatId)) return;
             if (Time.unscaledTime < _nextHandoverRetry) return;
             // Back off expensive scene scans, not the saved link itself.
             _nextHandoverRetry = Time.unscaledTime + _pendingHandoverMoorings.NextRetryDelay();

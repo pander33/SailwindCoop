@@ -2,7 +2,7 @@ namespace SailwindCoop.Sync
 {
     /// <summary>
     /// Separates world ownership (economy, registry, persistence) from per-bubble physical simulation.
-    /// In legacy PeerHost compatibility mode (no active bubble assignment), delegates directly to host/client role.
+    /// A client without a current assignment has no authority over networked simulation.
     /// </summary>
     public interface IAuthorityContext
     {

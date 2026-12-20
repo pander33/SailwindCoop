@@ -24,7 +24,7 @@ namespace SailwindCoop.Runtime
 		private bool HandleLiarActions(DiceTable table)
 		{
 			var state = table.State; PrepareBid(state);
-			uint me = SessionGateway.LocalNetId(CoopBehaviour.Instance?.Net);
+			uint me = SessionGateway.LocalNetId();
 			int seat = Array.FindIndex(state.Players, p => p.NetId == me);
 			bool turn = seat >= 0 && state.Seat == seat;
 			table.View.ShowLiarHand = seat >= 0 && (Input.GetKey(KeyCode.P) || Input.GetMouseButton(1) || buttonPeek);
@@ -67,7 +67,7 @@ namespace SailwindCoop.Runtime
 			DrawPanel(panel, _panelTex, _borderTex, _shadowTex);
 			GUI.Label(new Rect(x + 10, panel.y + 6, 76, 28), "Game:", _statusBoldStyle);
 			bool enabled = GUI.enabled;
-			GUI.enabled = table.State.OwnerNetId == SessionGateway.LocalNetId(CoopBehaviour.Instance?.Net);
+			GUI.enabled = table.State.OwnerNetId == SessionGateway.LocalNetId();
 			if (GUI.Button(new Rect(x + 85, panel.y + 6, 155, 28), "Three Rounds", table.State.Mode == 0 ? _accentBtnStyle : _btnStyle) && table.State.Mode != 0)
 				sync.Request(table, DiceAction.SetMode, mask: 0);
 			if (GUI.Button(new Rect(x + 246, panel.y + 6, 155, 28), "Liar's Dice", table.State.Mode == 1 ? _accentBtnStyle : _btnStyle) && table.State.Mode != 1)
@@ -78,7 +78,7 @@ namespace SailwindCoop.Runtime
 		private void DrawLiarHUD(DiceTable table)
 		{
 			var state = table.State; PrepareBid(state);
-			uint me = SessionGateway.LocalNetId(CoopBehaviour.Instance?.Net);
+			uint me = SessionGateway.LocalNetId();
 			int seat = Array.FindIndex(state.Players, p => p.NetId == me);
 			bool turn = seat >= 0 && seat == state.Seat;
 			bool reveal = state.Phase == (byte) DicePhase.LiarReveal;

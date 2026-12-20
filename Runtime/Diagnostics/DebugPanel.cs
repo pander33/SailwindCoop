@@ -211,10 +211,10 @@ namespace SailwindCoop.Runtime
             }
 
             var boats = coop != null ? coop.Boats : null;
-            bool connected = Sync.SessionGateway.IsConnected(_net);
+            bool connected = Sync.SessionGateway.IsConnected();
             bool hasBubble = auth != null && auth.HasBubbleAssignment;
             _viewShowBoatBodies = boats != null && connected &&
-                                  (Sync.SessionGateway.IsP2PClientOrDedicated(_net) ||
+                                  (Sync.SessionGateway.IsDedicatedPlaying ||
                                    (coop != null && coop.IsBubbleHosting) ||
                                    _net.Role == Role.Client);
             _viewBoatLines.Clear();
@@ -448,7 +448,7 @@ namespace SailwindCoop.Runtime
                 _status = "dedicated session still connecting";
                 return true;
             }
-            if (Sync.SessionGateway.IsConnected(_net) && !Sync.SessionGateway.IsBubbleLeader(_net))
+            if (Sync.SessionGateway.IsConnected() && !Sync.SessionGateway.IsBubbleLeader())
             {
                 // Dedicated admins may run admin debug operations from any bubble position:
                 // the server validates the operation and replicates it to the bubble.
@@ -663,11 +663,11 @@ namespace SailwindCoop.Runtime
                 // Embarked hull first: debugOutCurrentBoat goes stale when another boat sails past.
                 Transform hull = Sync.LocalEmbark.Hull();
                 if (hull == null) hull = emb != null ? emb.debugOutCurrentBoat : null;
-                if (hull != null && Sync.SessionGateway.IsConnected(_net) &&
+                if (hull != null && Sync.SessionGateway.IsConnected() &&
                     CoopBehaviour.Instance?.Authority?.HasBubbleAssignment == true)
                 {
                     ushort hullIdx = Sync.BoatLocator.IndexOf(hull);
-                    if (hullIdx != Sync.BoatLocator.NoBoat && !Sync.SessionGateway.SimulatesBoat(_net, hullIdx))
+                    if (hullIdx != Sync.BoatLocator.NoBoat && !Sync.SessionGateway.SimulatesBoat(hullIdx))
                     {
                         _status = "boat is not simulated by this bubble";
                         return;
@@ -907,8 +907,8 @@ namespace SailwindCoop.Runtime
                     _status = "dedicated session still connecting";
                     return;
                 }
-                bool connected = Sync.SessionGateway.IsConnected(_net);
-                bool hostAuthority = !connected || Sync.SessionGateway.IsBubbleLeader(_net);
+                bool connected = Sync.SessionGateway.IsConnected();
+                bool hostAuthority = !connected || Sync.SessionGateway.IsBubbleLeader();
                 bool dedicatedAdmin = coop != null && coop.IsDedicatedPlaying && coop.CanUseDebugTools;
                 bool embarked = IsEmbarked();
 
@@ -935,7 +935,7 @@ namespace SailwindCoop.Runtime
                 if (boat != null && connected && coop?.Authority?.HasBubbleAssignment == true)
                 {
                     ushort boatIdx = ResolveBoatIndexUnderRoot(boat);
-                    if (boatIdx != Sync.BoatLocator.NoBoat && !Sync.SessionGateway.SimulatesBoat(_net, boatIdx))
+                    if (boatIdx != Sync.BoatLocator.NoBoat && !Sync.SessionGateway.SimulatesBoat(boatIdx))
                     {
                         if (embarked)
                         {

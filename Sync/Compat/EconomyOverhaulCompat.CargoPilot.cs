@@ -70,7 +70,7 @@ namespace SailwindCoop.Sync
         {
             var net = CoopBehaviour.Instance?.Net;
             if (!MarketsOn || !SessionGateway.IsDedicatedPlaying ||
-                !SessionGateway.HasRemoteModFeature(net, ModFeatures.EoMarketContinuation124)) return true;
+                !SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124)) return true;
             if (MarketSync.Instance?.CanTradeAtCanonicalPort(AuthoritativeCargoTradePatches.ReadSelectedMarket(ui)) == true)
                 return true;
             Notify("Wait for this port's shared stock to load before trading.");

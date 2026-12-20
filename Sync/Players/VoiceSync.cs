@@ -13,11 +13,10 @@ namespace SailwindCoop.Sync
 {
     /// <summary>
     /// Coordinates Unity Microphone capture, background RNNoise+Opus codec worker,
-    /// distance-filtered host relay, 3D spatial speakers, underwater LPF, and peer mute/volume store.
+    /// WorldServer voice frames, 3D spatial speakers, underwater LPF, and peer mute/volume store.
     /// </summary>
     internal sealed class VoiceSync : IDisposable
     {
-        private readonly CoopNet _net;
         private readonly PlayerSync _players;
         private readonly VoicePrefsStore _prefs;
         private readonly VoiceWorker _worker;
@@ -32,16 +31,9 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<uint, float> _peerShoutUntil = new Dictionary<uint, float>();
         private readonly Dictionary<uint, PeerAudioSeqState> _peerLatestAudioSeq = new Dictionary<uint, PeerAudioSeqState>();
         private readonly Dictionary<uint, VoicePrefsStore.Entry> _peerPrefsCache = new Dictionary<uint, VoicePrefsStore.Entry>();
-        private readonly List<uint> _pruneScratch = new List<uint>();
         private readonly VoiceDataMsg _outMsg = new VoiceDataMsg { Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] };
         private readonly SampleHeightHelper _mouthWaterProbe = new SampleHeightHelper();
         private readonly SampleHeightHelper _earWaterProbe = new SampleHeightHelper();
-        private readonly Func<uint, bool> _relayFilterPredicate;
-
-        private uint _relaySpeakerNetId;
-        private bool _relayShout;
-        private bool _relayIsEndMarker;
-
         private VoiceSpeaker _loopbackSpeaker;
         private string[] _cachedDevices = Array.Empty<string>();
         private float _nextDeviceRefreshAt = -10f;
@@ -89,14 +81,11 @@ namespace SailwindCoop.Sync
         public long RxFrames => Interlocked.Read(ref _worker.RxFrames);
         public long FecRecovered => Interlocked.Read(ref _worker.FecRecovered);
         public long PlcFrames => Interlocked.Read(ref _worker.PlcFrames);
-        public long RelayDroppedDistance { get; private set; }
         public long InboundDroppedDistance { get; private set; }
 
-        public VoiceSync(CoopNet net, PlayerSync players)
+        public VoiceSync(PlayerSync players)
         {
-            _net = net;
             _players = players;
-            _relayFilterPredicate = RelayDistanceFilter;
 
             string configDir = Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop");
             _prefs = new VoicePrefsStore();
@@ -126,8 +115,6 @@ namespace SailwindCoop.Sync
                 PatchHealth.Set("VoiceChat", PatchHealthState.Ok, "Opus 1.5.2 + RNNoise");
             }
 
-            if (_net != null)
-                _net.OnRosterChanged += OnRosterChanged;
             AudioSettings.OnAudioConfigurationChanged += OnAudioConfigurationChanged;
         }
 
@@ -183,16 +170,6 @@ namespace SailwindCoop.Sync
         public string ResolveVoiceKey(uint netId)
         {
             if (netId == 0) return VoiceKeyUtil.Derive("", 0);
-            SessionMemberInfo[] roster = _net != null ? _net.RosterRaw : null;
-            if (roster != null)
-            {
-                for (int i = 0; i < roster.Length; i++)
-                {
-                    if (roster[i].NetId == netId && !string.IsNullOrEmpty(roster[i].VoiceKey))
-                        return roster[i].VoiceKey;
-                }
-            }
-
             CrewRosterStateMsg crewRoster = CoopBehaviour.Instance != null && CoopBehaviour.Instance.Dedicated != null
                 ? CoopBehaviour.Instance.Dedicated.LatestCrewRoster
                 : null;
@@ -386,21 +363,9 @@ namespace SailwindCoop.Sync
 
         private bool IsSessionWorldReady()
         {
-            if (_net == null || !SessionGateway.IsConnected(_net)) return false;
-            if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.None) return false;
-            bool playing = false;
-            bool loading = true;
-            try { playing = GameState.playing; loading = GameState.currentlyLoading; }
+            if (!SessionGateway.IsDedicatedPlaying) return false;
+            try { return GameState.playing && !GameState.currentlyLoading; }
             catch { return false; }
-            if (!playing || loading) return false;
-            if (SessionGateway.IsDedicatedPlaying) return true;
-            if (_net.Role == Role.Client)
-            {
-                CoopBehaviour cb = CoopBehaviour.Instance;
-                if (cb != null) return cb.ClientJoined;
-                return _net.IsMemberReady(SessionGateway.LocalNetId(_net));
-            }
-            return true;
         }
 
         /// <summary>Runs TX loopback & microphone preview while UI is open outside an active session.</summary>
@@ -485,22 +450,8 @@ namespace SailwindCoop.Sync
             bool shout = (msg.Flags & (byte)VoiceFlags.Shout) != 0;
             bool isEndMarker = (msg.Flags & (byte)VoiceFlags.EndOfBurst) != 0 && msg.Length == 0;
 
-            uint myNetId = SessionGateway.LocalNetId(_net);
-            if (SessionGateway.IsP2PHost(_net))
-            {
-                uint authNetId = _net.PlayerNetIdForPeer(fromPeer);
-                if (authNetId == 0 || !_net.IsMemberReady(authNetId)) return;
-                msg.SpeakerNetId = authNetId;
-
-                _relaySpeakerNetId = authNetId;
-                _relayShout = shout;
-                _relayIsEndMarker = isEndMarker;
-                _net.RelayVoiceToNearbyPeers(msg, fromPeer, _relayFilterPredicate);
-            }
-            else if (SessionGateway.IsDedicatedPlaying && !SessionGateway.IsFromServerOrHost(_net, fromPeer))
-            {
-                return;
-            }
+            uint myNetId = SessionGateway.LocalNetId();
+            if (!SessionGateway.IsFromServer(fromPeer)) return;
 
             CoopConfig cfg = Plugin.Cfg;
             if (!CodecReady) return;
@@ -519,7 +470,7 @@ namespace SailwindCoop.Sync
                     {
                         _peerShoutUntil[msg.SpeakerNetId] = now + 0.20f;
                         VoicePeerAudio preAudio = _worker.GetOrCreatePeerAudio(msg.SpeakerNetId);
-                        if (SessionGateway.IsDedicatedPlaying && !_speakers.ContainsKey(msg.SpeakerNetId))
+                        if (!_speakers.ContainsKey(msg.SpeakerNetId))
                             _speakers[msg.SpeakerNetId] = new VoiceSpeaker(msg.SpeakerNetId, preAudio, isLoopback: false);
                         if (preAudio.PlaybackEnabled == 0)
                             preAudio.PlaybackEnabled = 1;
@@ -539,7 +490,7 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                if (!IsWithinCutoff(msg.SpeakerNetId, myNetId, shout, countDropOnRelay: false))
+                if (!IsWithinCutoff(msg.SpeakerNetId, myNetId, shout))
                     return;
 
                 bool hasSeq = _peerLatestAudioSeq.TryGetValue(msg.SpeakerNetId, out PeerAudioSeqState prevSeq);
@@ -567,7 +518,7 @@ namespace SailwindCoop.Sync
                     return;
 
                 VoicePeerAudio peerAudio = _worker.GetOrCreatePeerAudio(msg.SpeakerNetId);
-                if (SessionGateway.IsDedicatedPlaying && !_speakers.ContainsKey(msg.SpeakerNetId))
+                if (!_speakers.ContainsKey(msg.SpeakerNetId))
                     _speakers[msg.SpeakerNetId] = new VoiceSpeaker(msg.SpeakerNetId, peerAudio, isLoopback: false);
                 if (peerAudio.PlaybackEnabled == 0)
                     peerAudio.PlaybackEnabled = 1;
@@ -910,36 +861,16 @@ namespace SailwindCoop.Sync
             uint seq = 0;
             while (_worker.TryDequeueOutbound(ref seq, out byte flags, _outMsg.Buffer, out int length))
             {
-                if (_net == null || !SessionGateway.IsConnected(_net)) continue;
+                if (!SessionGateway.IsDedicatedPlaying) continue;
 
-                uint myNetId = SessionGateway.LocalNetId(_net);
+                uint myNetId = SessionGateway.LocalNetId();
                 _outMsg.SpeakerNetId = myNetId;
                 _outMsg.Sequence = (ushort)seq;
                 _outMsg.Flags = flags;
                 _outMsg.Length = length;
 
-                bool shout = (flags & (byte)VoiceFlags.Shout) != 0;
-                bool isEndMarker = (flags & (byte)VoiceFlags.EndOfBurst) != 0 && length == 0;
-                if (SessionGateway.IsP2PHost(_net))
-                {
-                    _relaySpeakerNetId = myNetId;
-                    _relayShout = shout;
-                    _relayIsEndMarker = isEndMarker;
-                    _net.RelayVoiceToNearbyPeers(_outMsg, null, _relayFilterPredicate);
-                }
-                else
-                    SessionGateway.Send(_net, _outMsg, DeliveryMethod.Unreliable);
+                SessionGateway.Send(_outMsg, DeliveryMethod.Unreliable);
             }
-        }
-
-        private bool RelayDistanceFilter(uint targetId)
-        {
-            if (_relayIsEndMarker)
-            {
-                float eobCutoff = (_relayShout ? VoiceSpeaker.ShoutNetworkCutoff : VoiceSpeaker.NormalNetworkCutoff) + 15f;
-                return IsWithinRange(_relaySpeakerNetId, targetId, eobCutoff);
-            }
-            return IsWithinCutoff(_relaySpeakerNetId, targetId, _relayShout, countDropOnRelay: true);
         }
 
         private void DiscardOutbound()
@@ -957,7 +888,7 @@ namespace SailwindCoop.Sync
             return (speakerReal - listenerReal).sqrMagnitude <= maxRange * maxRange;
         }
 
-        private bool IsWithinCutoff(uint speakerNetId, uint listenerNetId, bool shout, bool countDropOnRelay)
+        private bool IsWithinCutoff(uint speakerNetId, uint listenerNetId, bool shout)
         {
             if (_players == null) return false;
             if (!TryGetRealOrigin(speakerNetId, asListener: false, out Vector3 speakerReal) ||
@@ -966,17 +897,13 @@ namespace SailwindCoop.Sync
 
             float cutoff = shout ? VoiceSpeaker.ShoutNetworkCutoff : VoiceSpeaker.NormalNetworkCutoff;
             bool inside = (speakerReal - listenerReal).sqrMagnitude <= cutoff * cutoff;
-            if (!inside)
-            {
-                if (countDropOnRelay) RelayDroppedDistance++;
-                else InboundDroppedDistance++;
-            }
+            if (!inside) InboundDroppedDistance++;
             return inside;
         }
 
         private bool TryGetRealOrigin(uint netId, bool asListener, out Vector3 realPos)
         {
-            uint myNetId = SessionGateway.LocalNetId(_net);
+            uint myNetId = SessionGateway.LocalNetId();
             if (myNetId != 0 && netId == myNetId)
                 return asListener ? _players.TryGetLocalListenerRealPos(out realPos) : _players.TryGetLocalSpeakerRealPos(out realPos);
             return _players.TryGetRemoteVoiceRealPos(netId, out realPos);
@@ -1011,40 +938,6 @@ namespace SailwindCoop.Sync
                 if (_speakers.Count > 0) StopSession();
                 ActiveSpeakersCount = 0;
                 return;
-            }
-
-            if (!SessionGateway.IsDedicatedPlaying)
-            {
-                uint myNetId = SessionGateway.LocalNetId(_net);
-                SessionMemberInfo[] roster = _net.RosterRaw;
-                for (int i = 0; i < roster.Length; i++)
-                {
-                    SessionMemberInfo m = roster[i];
-                    if (m.NetId == 0 || m.NetId == myNetId || m.State != MemberJoinState.Ready)
-                        continue;
-                    if (!_speakers.ContainsKey(m.NetId))
-                    {
-                        VoicePeerAudio peer = _worker.GetOrCreatePeerAudio(m.NetId);
-                        _speakers[m.NetId] = new VoiceSpeaker(m.NetId, peer, isLoopback: false);
-                    }
-                }
-
-                _pruneScratch.Clear();
-                foreach (uint netId in _speakers.Keys)
-                {
-                    bool keep = false;
-                    for (int i = 0; i < roster.Length; i++)
-                    {
-                        if (roster[i].NetId == netId)
-                        {
-                            keep = true;
-                            break;
-                        }
-                    }
-                    if (!keep) _pruneScratch.Add(netId);
-                }
-                for (int i = 0; i < _pruneScratch.Count; i++)
-                    OnPeerRemoved(_pruneScratch[i]);
             }
 
             Vector3 localRealPos = Vector3.zero;
@@ -1108,8 +1001,6 @@ namespace SailwindCoop.Sync
             _disposed = true;
             MicTestActive = false;
 
-            if (_net != null)
-                _net.OnRosterChanged -= OnRosterChanged;
             AudioSettings.OnAudioConfigurationChanged -= OnAudioConfigurationChanged;
 
             if (_loopbackSpeaker != null)

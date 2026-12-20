@@ -25,7 +25,7 @@ namespace SailwindCoop.Sync
                 if (context._damage != damage) continue;
                 ushort boat = context._boatId;
                 if (BoatSync.IsHandoverAwaitingSnapshot(boat)) break;
-                bool simulates = SessionGateway.SimulatesBoat(_net, boat);
+                bool simulates = SessionGateway.SimulatesBoat(boat);
                 if (simulates && ItemSync.Instance?.AwaitingCaulkProjection(boat) == true)
                     break; // an exact proposal is in flight; do not start a competing local fill
                 var coop = CoopBehaviour.Instance;
@@ -40,7 +40,7 @@ namespace SailwindCoop.Sync
                 }
                 var auth = coop.Authority;
                 var items = ItemSync.Instance;
-                if ((!simulates && (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.DrivesRemoteBoat(_net, boat))) ||
+                if ((!simulates && (!SessionGateway.IsBubbleMember() || !SessionGateway.DrivesRemoteBoat(boat))) ||
                     auth?.HasBubbleAssignment != true || items == null || !items.TryGetCaulkHeldKey(oakum, out int item, out int prefab))
                     break;
                 if (!CaulkMath.TrySpend(damage.hullDamage, damage.waterUnitsCapacity, damage.oakum, oakum.amount, oakum.amount,
@@ -56,7 +56,7 @@ namespace SailwindCoop.Sync
 
         internal BoatDamage DedicatedCaulkHull(CaulkIntent target, uint transfer)
         {
-            if (_fleet == null || !CurrentCaulkScope(target) || !SessionGateway.SimulatesBoat(_net, target.Boat) ||
+            if (_fleet == null || !CurrentCaulkScope(target) || !SessionGateway.SimulatesBoat(target.Boat) ||
                 BoatSync.IsHandoverAwaitingSnapshot(target.Boat)) return null;
             var coop = CoopBehaviour.Instance;
             if (coop.Dedicated.SupportsScopedAuthorityV1)

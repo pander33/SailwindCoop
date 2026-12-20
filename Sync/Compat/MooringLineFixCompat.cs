@@ -47,11 +47,11 @@ namespace SailwindCoop.Sync
         {
             var net = CoopBehaviour.Instance?.Net;
             if (!_ready) return true;
-            if (SessionGateway.IsClientOrBubbleMember(net)) return false;
-            if (SessionGateway.IsHostOrBubbleLeader(net)) return true;
-            return !SessionGateway.IsAwaitingWorldSync(net) &&
+            if (SessionGateway.IsBubbleMember()) return false;
+            if (SessionGateway.IsHostOrBubbleLeader()) return true;
+            return !SessionGateway.IsAwaitingWorldSync() &&
                    !SessionGateway.IsDedicatedActive &&
-                   !SessionGateway.IsGuestWorld(net);
+                   !SessionGateway.IsGuestWorld();
         }
 
         private static bool BeforeTieWaiting(ref int __result)

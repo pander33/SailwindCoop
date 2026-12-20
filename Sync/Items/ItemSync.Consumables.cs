@@ -45,7 +45,7 @@ namespace SailwindCoop.Sync
         // Only called by the bridge while consuming an unclaimed, validated receipt for this session.
         internal bool TryBindConsumable(uint grantedId, GameObject obj, int expectedPrefab)
         {
-            if (!SessionGateway.IsP2PClientOrDedicated(_net) || !_baselineReady || grantedId == 0 ||
+            if (!SessionGateway.IsDedicatedPlaying || !_baselineReady || grantedId == 0 ||
                 grantedId > int.MaxValue || obj == null || !HasConsumableTemplate(expectedPrefab) ||
                 !CanReceiveSharedPrefab(expectedPrefab)) return false;
             var item = obj.GetComponent<ShipItem>();
@@ -181,12 +181,12 @@ namespace SailwindCoop.Sync
             grantedId = 0;
             remaining = 0;
             reason = "The shared world is not ready.";
-            if (!SessionGateway.IsP2PHost(_net) || !_baselineReady || !GameState.playing || GameState.currentlyLoading ||
+            if (!CoopNet.IsP2PHost(_net) || !_baselineReady || !GameState.playing || GameState.currentlyLoading ||
                 _operationApplying || !ModConsumable.TryValidate(request, out var portId, out _) ||
                 !HasConsumableTemplate(request.PrefabIndex)) return false;
             var players = Runtime.CoopBehaviour.Instance?.Players;
             if (players == null || !players.TryGetPlacedPlayerRealPos(senderNetId, out var actor)) return false;
-            bool local = senderNetId == SessionGateway.LocalNetId(_net);
+            bool local = senderNetId == SessionGateway.LocalNetId();
             var held = local ? LocalHeldItem : HeldItemOf(senderNetId);
             ItemEntry source = null;
             Vector3 shelf = default;
@@ -216,7 +216,7 @@ namespace SailwindCoop.Sync
                     RemoveConsumedProjection(consumed, source);
                     try
                     {
-                        SessionGateway.Send(_net, new DespawnObjectMsg
+                        SessionGateway.Send(new DespawnObjectMsg
                             { Kind = (byte)NetObjKind.Item, InstanceId = consumed }, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
                     catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] Consumable despawn replication: " + ex.Message); }

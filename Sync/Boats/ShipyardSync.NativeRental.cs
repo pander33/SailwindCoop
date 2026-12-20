@@ -72,9 +72,9 @@ namespace SailwindCoop.Sync
 
         private bool RentalAuthority => AdvertiseClassicRental(_net) && WalletSync.Instance?.Shared == true && WalletSync.Ready;
         private bool RentalFollower => _net != null && _net.OverSteam && !SessionGateway.IsDedicatedActive &&
-            SessionGateway.IsP2PClientOrDedicated(_net) && (_net.HostModFeatures & ClassicRentalMessage.Feature) != 0;
+            SessionGateway.IsDedicatedPlaying && (_net.HostModFeatures & ClassicRentalMessage.Feature) != 0;
         internal bool UsesClassicRental => AdvertiseClassicRental(_net) || RentalFollower;
-        internal bool TracksClassicRental => SessionGateway.IsP2PHost(_net) &&
+        internal bool TracksClassicRental => CoopNet.IsP2PHost(_net) &&
             EconomyOverhaulCompat.TryNativeRental(out var terms) && ClassicRentalJournal.Tracked(GameState.modData, terms);
 
         private bool CanCheckpointRental => RentalAuthority && GameState.playing && !GameState.currentlyLoading &&
@@ -127,7 +127,7 @@ namespace SailwindCoop.Sync
                 request = _rentalClient.With(ClassicRentalStep.Confirm);
             _rentalClient = request;
             _rentalClientRetry = Time.unscaledTime + 2f;
-            SessionGateway.Send(_net, request.Encode(), DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(request.Encode(), DeliveryMethod.ReliableOrdered);
         }
 
         private void HandleRentalRequest(uint actor, ulong steam, ClassicRentalMessage request)
@@ -186,7 +186,7 @@ namespace SailwindCoop.Sync
                 (request.Action == ClassicRentalAction.Return && !EmptyRentalDeck(boat)) ||
                 !EconomyOverhaulCompat.TryNativeRentalQuote(boat, request.Ship, request.Action, out var prior, out var next, out int debit) ||
                 !ClassicRentalJournal.MaySettle(GameState.modData, prior, request.Action,
-                    steam == 0 && actor == _net.MyNetId && SessionGateway.IsP2PHost(_net)) ||
+                    steam == 0 && actor == _net.MyNetId && CoopNet.IsP2PHost(_net)) ||
                 (prior.Valid != so.extraSetting)) return false;
             var bound = next.Valid ? next : prior;
             if (!FundsAfter(PlayerGold.currency, bound.Coin, debit, out _)) return false;
@@ -233,7 +233,7 @@ namespace SailwindCoop.Sync
 
         private void SendRentalReply(uint actor, ulong steam, ClassicRentalMessage reply)
         {
-            if (!SessionGateway.IsP2PHost(_net)) return;
+            if (!CoopNet.IsP2PHost(_net)) return;
             if (actor == _net.MyNetId && steam == 0) { PresentRentalReply(reply); return; }
             if (_net.AuthenticatedClassicSteamId(actor) == steam && steam != 0)
                 _net.SendToPlayer(actor, reply.Encode(), DeliveryMethod.ReliableOrdered);
@@ -266,7 +266,7 @@ namespace SailwindCoop.Sync
             if (SessionGateway.IsDedicatedActive) return;
             var value = ClassicRentalMessage.Decode(msg);
             if (value == null) return;
-            if (RentalAuthority || (SessionGateway.IsP2PHost(_net) && RentalRecoveryBlocked))
+            if (RentalAuthority || (CoopNet.IsP2PHost(_net) && RentalRecoveryBlocked))
             {
                 if (!_net.CanPeerExchangeItems(peer) || (_net.FeaturesOf(peer) & ClassicRentalMessage.Feature) == 0 ||
                     (value.Step != ClassicRentalStep.Quote && value.Step != ClassicRentalStep.Confirm &&
@@ -276,7 +276,7 @@ namespace SailwindCoop.Sync
                 if (steam != 0) HandleRentalRequest(actor, steam, value);
                 return;
             }
-            if (!RentalFollower || !SessionGateway.IsFromServerOrHost(_net, peer)) return;
+            if (!RentalFollower || !SessionGateway.IsFromServer(peer)) return;
             if (value.Step == ClassicRentalStep.Snapshot)
             {
                 if (_rentalWorld != Guid.Empty && _rentalWorld != value.World) { _rentalClient = null; }
@@ -323,7 +323,7 @@ namespace SailwindCoop.Sync
                     if (_rentalClient.Step == ClassicRentalStep.Confirm)
                     {
                         _rentalClientRetry = Time.unscaledTime + 2f;
-                        SessionGateway.Send(_net, _rentalClient.With(ClassicRentalStep.Status).Encode(), DeliveryMethod.ReliableOrdered);
+                        SessionGateway.Send(_rentalClient.With(ClassicRentalStep.Status).Encode(), DeliveryMethod.ReliableOrdered);
                     }
                     else _rentalClient = null;
                 }
@@ -331,7 +331,7 @@ namespace SailwindCoop.Sync
             }
             if (RentalRecoveryBlocked) return;
             if (_rentalPending != null &&
-                (!SessionGateway.IsP2PHost(_net) || _rentalPending.Quote.World != NativeRentalWorld() ||
+                (!CoopNet.IsP2PHost(_net) || _rentalPending.Quote.World != NativeRentalWorld() ||
                  Time.unscaledTime >= _rentalPending.Expires))
             {
                 SendRentalReply(_rentalPending.Actor, _rentalPending.Steam, _rentalPending.Quote.With(ClassicRentalStep.Refused));

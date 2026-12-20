@@ -256,7 +256,7 @@ namespace SailwindCoop.Sync
         }
 
         private bool RemoteStateCurrent => _remoteMask != 0 && _weather != null && _weather == WeatherStorms.instance &&
-            SessionGateway.IsBubbleMember(_net) && !GameState.currentlyLoading;
+            SessionGateway.IsBubbleMember() && !GameState.currentlyLoading;
 
         private static bool IsEnabled(ushort mask, int id) => (mask & (1 << id)) != 0;
 

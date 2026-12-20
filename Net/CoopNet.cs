@@ -52,6 +52,11 @@ namespace SailwindCoop.Net
     /// </summary>
     public sealed partial class CoopNet
     {
+        // Only the remaining Classic handlers use this guard. WorldServer never grants this role.
+        internal static bool IsP2PHost(CoopNet net) =>
+            net != null && net.Role == Role.Host && net.State == LinkState.Connected &&
+            !Sync.SessionGateway.IsDedicatedActive;
+
         // Connection key gates wrong builds out at the LiteNetLib layer too.
         private static string ConnKey => Protocol.P2PConnectionKeyPrefix + Protocol.ClassicP2PVersion;
 
@@ -69,8 +74,8 @@ namespace SailwindCoop.Net
         /// <summary>This machine's own player NetId (host = 1, client = assigned by host).</summary>
         public uint MyNetId { get; private set; } = NetRegistry.HostPlayerNetId;
 
-        public readonly NetClock Clock = new NetClock();
-        public readonly NetRegistry Registry = new NetRegistry();
+        public readonly NetClock Clock;
+        public readonly NetRegistry Registry;
 
         // Host: connected client sessions, keyed by peer id. Client: single host peer.
         private readonly Dictionary<int, PeerSession> _sessions = new Dictionary<int, PeerSession>();
@@ -181,8 +186,12 @@ namespace SailwindCoop.Net
         public event Action OnRosterChanged;
         public event Action<GameplayNoticeMsg> OnGameplayNotice;
 
-        public CoopNet(Action<string> log)
+        public CoopNet(Action<string> log) : this(log, new NetClock(), new NetRegistry()) { }
+
+        internal CoopNet(Action<string> log, NetClock clock, NetRegistry registry)
         {
+            Clock = clock ?? throw new ArgumentNullException(nameof(clock));
+            Registry = registry ?? throw new ArgumentNullException(nameof(registry));
             _log = log ?? (_ => { });
             _listener.ConnectionRequestEvent += OnConnectionRequest;
             _listener.PeerConnectedEvent += OnPeerConnected;
@@ -391,8 +400,15 @@ namespace SailwindCoop.Net
 
         public void Stop()
         {
-            PeerExt.ReliablePacketSent -= OnReliablePacketSent;
+            StopTransport();
             BoatGenerationBook.Session.Clear();
+            Registry.Clear();
+            Clock.Reset();
+        }
+
+        internal void StopTransport()
+        {
+            PeerExt.ReliablePacketSent -= OnReliablePacketSent;
             if (_net != null)
             {
                 if (Role == Role.Host && _sessions.Count > 0)
@@ -448,8 +464,6 @@ namespace SailwindCoop.Net
             _pingProbesLost = 0;
             _helloSentTick = 0;
             _hasHelloSentTick = false;
-            Registry.Clear();
-            Clock.Reset();
             Role = Role.None;
             State = LinkState.Idle;
         }
@@ -471,7 +485,6 @@ namespace SailwindCoop.Net
         public void PollEvents()
         {
             if (_net != null) _net.PollEvents();
-            SteamLink.Tick();   // free unless Steam was started
             if (_net == null) return;
             if (OverSteam && TickSteam()) return;
 

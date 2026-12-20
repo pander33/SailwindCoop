@@ -2086,13 +2086,12 @@ internal static partial class Program
                 Assert(s == 0f, "smoothing did not settle to exact zero for filter bypass");
             });
             Test("WorldAudioOcclusion uses non-alloc raycasts and keeps AudioLowPassFilter off VoiceSpeaker", VerifyAudioOcclusionWiring);
-            Test("CoopSessionContext supports legacy Role fallback and bubble leader/member transitions", () => {
-                bool legacyHost = true;
-                var ctx = new CoopSessionContext(() => legacyHost);
-                Assert(ctx.IsWorldAuthority && ctx.IsBubbleLeader && !ctx.IsDedicatedClient, "legacy host authority");
-                Assert(ctx.SimulatesBoat(10) && !ctx.DrivesRemoteBoat(10) && ctx.SimulatesItem(1, 10), "legacy host simulates");
-                legacyHost = false;
-                Assert(!ctx.IsWorldAuthority && !ctx.IsBubbleLeader && !ctx.SimulatesBoat(10) && ctx.DrivesRemoteBoat(10), "legacy client slaves");
+            Test("CoopSessionContext waits for assignments and revokes simulation on demotion and reset", () => {
+                var ctx = new CoopSessionContext();
+                void ExpectUnassigned() => Assert(!ctx.IsWorldAuthority && !ctx.IsBubbleLeader &&
+                    !ctx.SimulatesBoat(10) && !ctx.DrivesRemoteBoat(10) && !ctx.SimulatesItem(1, 10) &&
+                    !ctx.SimulatesItem(1, ushort.MaxValue), "idle context cannot authorize simulation or playback");
+                ExpectUnassigned();
 
                 ctx.ApplyBubbleAssign(bubbleId: 7, bubbleEpoch: 4, leaderNetId: 3, localNetId: 3,
                     simulatedBoats: new ushort[] { 12, 19 }, slavedBoats: null, isDedicatedClient: true);
@@ -2126,6 +2125,7 @@ internal static partial class Program
 
                 ctx.Reset();
                 Assert(!ctx.HasBubbleAssignment && !ctx.IsDedicatedClient && ctx.ActiveBubbleId == 0, "reset clears bubble assignment");
+                ExpectUnassigned();
             });
             Test("A handover snapshot is valid only during uninterrupted local simulation of its boat", () => {
                 var ctx = new CoopSessionContext();
@@ -4782,14 +4782,13 @@ internal static partial class Program
         MethodInfo isPush = gw.GetMethod("IsServerPushInDedicated", BindingFlags.Public | BindingFlags.Static);
         Assert(hasRemote != null && hasPeer != null && isPush != null, "SessionGateway methods missing");
 
-        Type modFeatEnum = hasRemote.GetParameters()[1].ParameterType;
+        Type modFeatEnum = hasRemote.GetParameters()[0].ParameterType;
         object modNone = Enum.ToObject(modFeatEnum, 0UL);
-        Assert(!(bool)hasRemote.Invoke(null, new[] { null, modNone }),
-            "HasRemoteModFeature(null, ModFeatures.None) must return false");
-        Assert(!(bool)hasPeer.Invoke(null, new[] { null, null, modNone }),
-            "HasPeerModFeature(null, null, ModFeatures.None) must return false");
-        Assert(!(bool)isPush.Invoke(null, new object[] { null, null }),
-            "IsServerPushInDedicated(null, null) must return false");
+        Assert(!(bool)hasRemote.Invoke(null, new[] { modNone }), "Empty remote capability accepted");
+        Assert(!(bool)hasPeer.Invoke(null, new[] { modNone }), "Empty peer capability accepted");
+        Assert(!(bool)isPush.Invoke(null, new object[] { null }), "Offline event treated as a server push");
+        foreach (string id in new[] { "LocalNetId", "SenderNetId" })
+            Assert((uint)gw.GetMethod(id).Invoke(null, null) == 0u, id + " must not resolve to the server ID offline");
     });
 
     private static void VerifyBilgeWaterVisualSyncWiring()
@@ -5295,7 +5294,7 @@ internal static partial class Program
             var crewMusic = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CrewMusic");
             var crewReceive = crewMusic.Methods.Single(m => m.Name == "Receive");
             var crewInstrs = crewReceive.Body.Instructions.ToList();
-            int isFromServerIdx = crewInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "IsFromServerOrHost");
+            int isFromServerIdx = crewInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "IsFromServer");
             int localNetIdIdx = crewInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "LocalNetId");
             int onRemoteNoteIdx = crewInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "OnRemoteNote");
             var actorReadIndices = new List<int>();

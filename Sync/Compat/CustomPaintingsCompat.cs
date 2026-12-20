@@ -36,16 +36,16 @@ namespace SailwindCoop.Sync
         public static bool Ready { get; private set; }
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsP2PHost(Net);
+        private static bool Host => CoopNet.IsP2PHost(Net);
         private static bool IsEffectiveHost => Host ||
             (SessionGateway.IsDedicatedPlaying && CoopBehaviour.Instance?.IsInOwnHostedBubbleWorld == true);
         private static bool Active => Ready && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.CustomPaintings));
+            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings));
         private static bool IsGuestWorld => Ready &&
-            SessionGateway.IsGuestWorld(Net) &&
-            SessionGateway.HasRemoteModFeature(Net, ModFeatures.CustomPaintings);
+            SessionGateway.IsGuestWorld() &&
+            SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings);
         private static bool CanReceive => Active ||
-            (Ready && SessionGateway.IsDedicatedCatchingUp && SessionGateway.HasRemoteModFeature(Net, ModFeatures.CustomPaintings));
+            (Ready && SessionGateway.IsDedicatedCatchingUp && SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings));
 
         private static Type _pictureType;
         private static Type _fitModeType;
@@ -263,12 +263,12 @@ namespace SailwindCoop.Sync
                 if (Host)
                 {
                     HostPaintings[instanceId] = new TrackedPainting { State = msg, Applied = true, StoreUpdated = true };
-                    SessionGateway.SendMod(Net, msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.SendMod(msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
                 }
                 else
                 {
                     GuestPaintings[instanceId] = new TrackedPainting { State = msg, Applied = true, StoreUpdated = true };
-                    SessionGateway.SendMod(Net, msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.SendMod(msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
                 }
             }
             catch (Exception e) { Warn("publish cleared painting", e); }
@@ -306,7 +306,7 @@ namespace SailwindCoop.Sync
                     HashHex = image.Hex,
                     Applied = true,
                 };
-                SessionGateway.SendMod(Net, msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
+                SessionGateway.SendMod(msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
             }
             else
             {
@@ -316,7 +316,7 @@ namespace SailwindCoop.Sync
                     HashHex = image.Hex,
                     Applied = true,
                 };
-                SessionGateway.SendMod(Net, msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
+                SessionGateway.SendMod(msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
             }
         }
 
@@ -371,14 +371,14 @@ namespace SailwindCoop.Sync
                 if (Host)
                 {
                     if (fromPeer == null || !Net.CanPeerExchangeItems(fromPeer) ||
-                        !SessionGateway.HasPeerModFeature(Net, fromPeer, ModFeatures.CustomPaintings))
+                        !SessionGateway.HasPeerModFeature(ModFeatures.CustomPaintings))
                         return;
                     if (!msg.HasPicture)
                     {
                         var trackedClear = new TrackedPainting { State = msg, Applied = false };
                         HostPaintings[msg.InstanceId] = trackedClear;
                         ApplyState(trackedClear, null);
-                        SessionGateway.SendMod(Net, msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                        SessionGateway.SendMod(msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
                         return;
                     }
 
@@ -396,7 +396,7 @@ namespace SailwindCoop.Sync
                     if (TryResolveCachedImage(msg.ImageHash, hex, msg.Format, out CachedImage cached))
                     {
                         ApplyState(tracked, cached.CachePath);
-                        SessionGateway.SendMod(Net, msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                        SessionGateway.SendMod(msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
                     }
                     else
                     {
@@ -438,7 +438,7 @@ namespace SailwindCoop.Sync
                 if (!CanReceive || fromPeer == null) return;
                 if (Host)
                 {
-                    if (!Net.CanPeerExchangeItems(fromPeer) || !SessionGateway.HasPeerModFeature(Net, fromPeer, ModFeatures.CustomPaintings))
+                    if (!Net.CanPeerExchangeItems(fromPeer) || !SessionGateway.HasPeerModFeature(ModFeatures.CustomPaintings))
                         return;
                 }
                 else if (!SessionGateway.IsDedicatedActive && !Net.IsHostPeer(fromPeer))
@@ -461,7 +461,7 @@ namespace SailwindCoop.Sync
                 if (!CanReceive || fromPeer == null) return;
                 if (Host)
                 {
-                    if (!Net.CanPeerExchangeItems(fromPeer) || !SessionGateway.HasPeerModFeature(Net, fromPeer, ModFeatures.CustomPaintings))
+                    if (!Net.CanPeerExchangeItems(fromPeer) || !SessionGateway.HasPeerModFeature(ModFeatures.CustomPaintings))
                         return;
                 }
                 else if (!SessionGateway.IsDedicatedActive && !Net.IsHostPeer(fromPeer))
@@ -532,7 +532,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!Host || !Active || peer == null || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.CustomPaintings))
+                if (!Host || !Active || peer == null || !SessionGateway.HasPeerModFeature(ModFeatures.CustomPaintings))
                     return;
 
                 var sentIds = new HashSet<int>();
@@ -617,7 +617,7 @@ namespace SailwindCoop.Sync
                         if (!TryBuildStoreRecordMessage(de.Value, out PaintingStateMsg msg, out CachedImage img)) continue;
                         if (GuestPaintings.ContainsKey(msg.InstanceId)) continue;
                         GuestPaintings[msg.InstanceId] = new TrackedPainting { State = msg, HashHex = img.Hex, Applied = true };
-                        SessionGateway.SendMod(Net, msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
+                        SessionGateway.SendMod(msg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
                     }
                 }
                 ShipItemRegistry.Snapshot(AttachScanScratch);
@@ -688,7 +688,7 @@ namespace SailwindCoop.Sync
                 if (Host)
                     xfer.Target.Send(chunkMsg, DeliveryMethod.ReliableOrdered);
                 else
-                    SessionGateway.SendMod(Net, chunkMsg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.SendMod(chunkMsg, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
 
                 xfer.NextChunk++;
                 sent++;
@@ -741,7 +741,7 @@ namespace SailwindCoop.Sync
                     NetPeer exclude = entry.SourcePeer;
                     entry.SourcePeer = null;
                     entry.SourceNetId = 0;
-                    SessionGateway.SendMod(Net, entry.State, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered, except: exclude);
+                    SessionGateway.SendMod(entry.State, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
                 }
             }
         }
@@ -836,7 +836,7 @@ namespace SailwindCoop.Sync
                 return;
             if (!Host && !CanReceive)
                 return;
-            if (!SessionGateway.IsGameplayConnected(Net))
+            if (!SessionGateway.IsGameplayConnected())
                 return;
             float now = Time.unscaledTime;
             if (InboundTransfers.ContainsKey(hex)) return;
@@ -848,7 +848,7 @@ namespace SailwindCoop.Sync
             if (Host)
                 peer.Send(req, DeliveryMethod.ReliableOrdered);
             else
-                SessionGateway.SendMod(Net, req, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
+                SessionGateway.SendMod(req, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
         }
 
         private static void PruneExpiredRequests(float now)

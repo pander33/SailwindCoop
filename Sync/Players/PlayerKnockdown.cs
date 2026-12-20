@@ -66,7 +66,7 @@ namespace SailwindCoop.Sync
             if (_bodyMaterial != null) ReleaseBodyMaterial(); // body disappeared with its parent
             var coop = CoopBehaviour.Instance;
             Transform player = coop?.Players?.LocalPlayer;
-            if (!SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !GameState.playing ||
+            if (!SessionGateway.IsConnected() || !CoordSpace.Ready || !GameState.playing ||
                 GameState.currentlyLoading || player == null || coop.Items == null)
             {
                 _tracks.Clear(); _held = null;
@@ -305,7 +305,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 if (CoopBehaviour.Instance?.HostPause?.Frozen == true) return;
-                if (!SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading || Held())
+                if (!SessionGateway.IsConnected() || !GameState.playing || GameState.currentlyLoading || Held())
                 {
                     GetUp(place: true);
                     return;

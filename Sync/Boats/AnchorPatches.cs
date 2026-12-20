@@ -140,8 +140,8 @@ namespace SailwindCoop.Sync
                         sameBody = null;
                     else
                     {
-                        simulatesBoat = SessionGateway.IsGameplayConnected(coop.Net) &&
-                            !coop.ClientAwaitingWorldSync && SessionGateway.SimulatesBoat(coop.Net, boat);
+                        simulatesBoat = SessionGateway.IsGameplayConnected() &&
+                            !coop.ClientAwaitingWorldSync && SessionGateway.SimulatesBoat(boat);
                         heldOrAttached = __instance.held != null || AnchorSync.Instance?.IsCarried(__instance) == true ||
                             HooksHangMoreCompat.IsAttached(__instance);
                     }

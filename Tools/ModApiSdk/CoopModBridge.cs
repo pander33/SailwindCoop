@@ -712,11 +712,9 @@ namespace SailwindCoop.ModBridge
         {
             if (!EnsureBound()) return _bindFailure == "MissingCoop";
             if (_isWorldAuthority != null) return _isWorldAuthority(ModGuid);
-            if (!_isInSession()) return true;
-            byte topo = _getTopology();
-            if (topo == TopologyEmbeddedBubble) return true;
-            if (topo == TopologyLegacyP2P) return _simulatesBoat(ModGuid, 0);
-            return false;
+            // Older bridges may lack the authority query. Hosting, a boat grant
+            // or a gap between sessions cannot establish world authority.
+            return !_isInSession() && _getTopology() == TopologyOffline && GetSessionCapabilities().CanRunSolo;
         }
 
         public bool TryGetPlayerRealPos(uint netId, out Vector3 realPos, out bool isAvatarPlaced)

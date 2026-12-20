@@ -4,21 +4,16 @@ using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
-    /// <summary>
-    /// Economy Overhaul 1.2.0's trade offices are the host's (<see cref="EconomyOverhaulCompat"/>): the
-    /// host sends its office state to clients with EO when it changes, checked once a second, and to a
-    /// client whose world has just loaded. Same shape as <see cref="FinancedCargoSync"/>.
-    /// </summary>
+    /// <summary>The economy authority publishes office snapshots through WorldServer.</summary>
     public sealed partial class OfficeStateSync
     {
         public static OfficeStateSync Instance { get; private set; }
         private const float CheckSeconds = 1f;
-        private readonly CoopNet _net;
         private byte[] _sent, _pending;
         private float _checkAt;
         private bool _baselineRejected;
 
-        public OfficeStateSync(CoopNet net) { _net = net; Instance = this; }
+        public OfficeStateSync() { Instance = this; }
 
         public void Tick()
         {
@@ -27,7 +22,7 @@ namespace SailwindCoop.Sync
             // A dedicated catch-up may promote us before EO has created its World.State.
             // Apply the accepted baseline first, never publish our empty local office over it.
             if (!ApplyPending()) return;
-            if (!SessionGateway.IsEconomyAuthority(_net) || OfficeWagesPending || !EconomyOverhaulCompat.Present) return;
+            if (!SessionGateway.IsEconomyAuthority() || OfficeWagesPending || !EconomyOverhaulCompat.Present) return;
             if (Time.unscaledTime < _checkAt) return;
             PublishOfficeState();
         }
@@ -37,46 +32,18 @@ namespace SailwindCoop.Sync
         private void PublishOfficeState()
         {
             _checkAt = Time.unscaledTime + CheckSeconds;
-            if (SessionGateway.IsDedicatedPlaying)
-            {
-                var data = Read();
-                if (data == null || Same(data, _sent)) return;
-                SessionGateway.SendMod(_net, new OfficeStateMsg { Data = data }, ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
-                _sent = data;
-                return;
-            }
-            var ready = _net.ReadyClientIds(ModFeatures.EconomyOverhaul);
-            if (ready.Length == 0) return;
-            var p2pData = Read();
-            if (p2pData == null || Same(p2pData, _sent)) return;
-            var msg = new OfficeStateMsg { Data = p2pData };
-            foreach (uint id in ready) _net.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
-            _sent = p2pData;
-        }
-
-        public void SendBaseline(NetPeer peer)
-        {
-            if (!SessionGateway.IsP2PHost(_net) || peer == null || _baselineRejected || _pending != null || !EconomyOverhaulCompat.Present ||
-                !SessionGateway.HasPeerModFeature(_net, peer, ModFeatures.EconomyOverhaul)) return;
+            if (!SessionGateway.IsDedicatedPlaying || !SessionGateway.HasRemoteModFeature(ModFeatures.EconomyOverhaul)) return;
             var data = Read();
-            if (data == null) return;
-            peer.Send(new OfficeStateMsg { Data = data }, DeliveryMethod.ReliableOrdered);
-            // The others get it from Tick if it changed; the joining peer now holds the current one.
-            if (!Same(data, _sent))
-            {
-                _sent = data;
-                uint joining = _net.PlayerNetIdForPeer(peer);
-                var msg = new OfficeStateMsg { Data = data };
-                foreach (uint id in _net.ReadyClientIds(ModFeatures.EconomyOverhaul))
-                    if (id != joining) _net.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
-            }
+            if (data == null || Same(data, _sent)) return;
+            SessionGateway.SendMod(new OfficeStateMsg { Data = data }, ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
+            _sent = data;
         }
 
         public void Receive(OfficeStateMsg msg)
         {
-            if ((!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority(_net)) ||
-                !SessionGateway.CanReceiveClientModState(_net) || msg == null || !EconomyOverhaulCompat.Present ||
-                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul)) return;
+            if ((!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority()) ||
+                !SessionGateway.CanReceiveModState() || msg == null || !EconomyOverhaulCompat.Present ||
+                !SessionGateway.HasRemoteModFeature(ModFeatures.EconomyOverhaul)) return;
             if (msg.Data == null || msg.Data.Length > OfficeStateMsg.MaxBytes) return;
             // ReliableOrdered snapshots are complete replacements, including an empty clear.
             _pending = (byte[])msg.Data.Clone();

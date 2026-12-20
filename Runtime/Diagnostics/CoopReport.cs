@@ -140,7 +140,7 @@ namespace SailwindCoop.Runtime
 							: Plugin.Cfg.VoiceOpenMic.Value ? "open"
 							: "ptt";
 						Put(sb, "voice", string.Format(
-							"mode={0} codec={1} rnnoise={2} speakers={3} tx={4} rx={5} fec={6} plc={7} relayDrop={8} inDrop={9}",
+							"mode={0} codec={1} rnnoise={2} speakers={3} tx={4} rx={5} fec={6} plc={7} inDrop={8}",
 							vmode,
 							coop.Voice.CodecReady ? "opus" : "err",
 							coop.Voice.NativeRnnoiseReady,
@@ -149,7 +149,6 @@ namespace SailwindCoop.Runtime
 							coop.Voice.RxFrames,
 							coop.Voice.FecRecovered,
 							coop.Voice.PlcFrames,
-							coop.Voice.RelayDroppedDistance,
 							coop.Voice.InboundDroppedDistance));
 					}
 				});

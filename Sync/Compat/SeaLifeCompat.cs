@@ -35,8 +35,8 @@ namespace SailwindCoop.Sync
         internal static bool Enabled { get; private set; }
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool IsGuest => Enabled && (SessionGateway.IsBubbleMember(Net) || SessionGateway.IsDedicatedCatchingUp) &&
-            SessionGateway.HasRemoteModFeature(Net, ModFeatures.SeaLife);
+        private static bool IsGuest => Enabled && (SessionGateway.IsBubbleMember() || SessionGateway.IsDedicatedCatchingUp) &&
+            SessionGateway.HasRemoteModFeature(ModFeatures.SeaLife);
 
         internal static void Install(Harmony harmony)
         {
@@ -97,8 +97,8 @@ namespace SailwindCoop.Sync
                         if (ghost.Model != null) ghost.Pose.Apply(ghost.Model.transform, Net.Clock.ServerTimeMs);
                     return;
                 }
-                if (!SessionGateway.IsHostOrBubbleLeader(Net) || CoopBehaviour.Instance?.PlayingCoop != true || !CoordSpace.Ready ||
-                    !SessionGateway.HasAnyModPeer(Net, ModFeatures.SeaLife) || Time.unscaledTime < _nextSample) return;
+                if (!SessionGateway.IsHostOrBubbleLeader() || CoopBehaviour.Instance?.PlayingCoop != true || !CoordSpace.Ready ||
+                    !SessionGateway.HasAnyModPeer(ModFeatures.SeaLife) || Time.unscaledTime < _nextSample) return;
                 _nextSample = Time.unscaledTime + SampleInterval;
 
                 long tick = Net.Clock.ServerTick;
@@ -122,12 +122,12 @@ namespace SailwindCoop.Sync
         {
             var message = new SeaLifeMsg { Action = SeaLifeAction.Poses, Tick = tick, Poses = Sample.ToArray() };
             Sample.Clear();
-            SessionGateway.SendMod(Net, message, ModFeatures.SeaLife, DeliveryMethod.Unreliable);
+            SessionGateway.SendMod(message, ModFeatures.SeaLife, DeliveryMethod.Unreliable);
         }
 
         internal static void ResyncTo(NetPeer peer)
         {
-            if (!Enabled || !SessionGateway.IsP2PHost(Net) || !CoordSpace.Ready || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.SeaLife)) return;
+            if (!Enabled || !CoopNet.IsP2PHost(Net) || !CoordSpace.Ready || !SessionGateway.HasPeerModFeature(ModFeatures.SeaLife)) return;
             try
             {
                 long tick = Net.Clock.ServerTick;
@@ -154,8 +154,8 @@ namespace SailwindCoop.Sync
                 {
                     if (!HostAnimals.TryGetValue(model, out var gone)) continue;
                     HostAnimals.Remove(model);
-                    SessionGateway.SendMod(Net, new SeaLifeMsg { Action = SeaLifeAction.Despawn, DespawnId = gone.Id },
-                        ModFeatures.SeaLife, DeliveryMethod.ReliableOrdered, except);
+                    SessionGateway.SendMod(new SeaLifeMsg { Action = SeaLifeAction.Despawn, DespawnId = gone.Id },
+                        ModFeatures.SeaLife, DeliveryMethod.ReliableOrdered);
                 }
             }
             finally { Removed.Clear(); }
@@ -178,7 +178,7 @@ namespace SailwindCoop.Sync
                     Animation = new AnimationState(model, _swimParameter?.GetValue(species) as string),
                 };
                 HostAnimals.Add(model, animal);
-                SessionGateway.SendMod(Net, SpawnMessage(animal, tick), ModFeatures.SeaLife, DeliveryMethod.ReliableOrdered, except);
+                SessionGateway.SendMod(SpawnMessage(animal, tick), ModFeatures.SeaLife, DeliveryMethod.ReliableOrdered);
             }
         }
 
@@ -209,10 +209,10 @@ namespace SailwindCoop.Sync
 
         internal static void Receive(SeaLifeMsg msg)
         {
-            bool serverPush = Enabled && SessionGateway.IsServerPushInDedicated(Net) &&
-                              SessionGateway.HasRemoteModFeature(Net, ModFeatures.SeaLife);
+            bool serverPush = Enabled && SessionGateway.IsServerPushInDedicated() &&
+                              SessionGateway.HasRemoteModFeature(ModFeatures.SeaLife);
             if ((!IsGuest && !serverPush) || msg == null) return;
-            if (SessionGateway.IsHostOrBubbleLeader(Net)) return;
+            if (SessionGateway.IsHostOrBubbleLeader()) return;
             try
             {
                 switch (msg.Action)
