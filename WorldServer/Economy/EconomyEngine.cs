@@ -342,8 +342,9 @@ namespace SailwindCoop.WorldServer
                             break;
                         }
                         case NativeShipyardFacts:
+                        case DurablePaidShipyardFacts:
                         {
-                            ReplayNativeShipyard(br, record);
+                            ReplayNativeShipyard(br, record, tag == DurablePaidShipyardFacts);
                             break;
                         }
                         case NativeOnsenFactsV1:

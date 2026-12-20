@@ -22,6 +22,7 @@ namespace SailwindCoop.WorldServer
         StrangeMushroomDeliveryV1 = 2048,
         AtomicIntentV1 = 4096,
         AtomicCatalogClosureV1 = 8192,
+        PaidVesselServiceV1 = 16384,
     }
 
     /// <summary>
@@ -62,11 +63,12 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.StrangeMushroomDeliveryV1, "STRANGE-MUSHROOM-DELIVERY-1\n"),
             new FeatureStamp(DurableWorldFeatures.AtomicIntentV1, "ATOMIC-INTENT-1\n"),
             new FeatureStamp(DurableWorldFeatures.AtomicCatalogClosureV1, "ATOMIC-CATALOG-CLOSURE-1\n"),
+            new FeatureStamp(DurableWorldFeatures.PaidVesselServiceV1, "PAID-VESSEL-SERVICE-1\n"),
         };
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
-            if ((features & DurableWorldFeatures.AtomicCatalogClosureV1) != 0 &&
+            if ((features & (DurableWorldFeatures.AtomicCatalogClosureV1 | DurableWorldFeatures.PaidVesselServiceV1)) != 0 &&
                     (features & DurableWorldFeatures.AtomicIntentV1) == 0 ||
                 (features & (DurableWorldFeatures.NativeShelfCheckoutV1 | DurableWorldFeatures.AtomicIntentV1)) != 0 &&
                     (features & DurableWorldFeatures.ScopedAuthorityV1) == 0 ||
