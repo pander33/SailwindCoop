@@ -4,13 +4,13 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class ItemSync
     {
-        private static void ObserveKemyPumpPlacement(ItemStateMsg state)
+        private static void ObserveKemyPumpPlacement(ItemStateMsg state, ShipItem item)
         {
             // Capture the canonical observation before the rendering/
             // reparent completes. A later item removal cannot unobserve it.
             if (state.PrefabIndex == PortablePumpTarget.Prefab && state.HolderNetId == 0 &&
                 state.Frame == CoordFrame.Boat && state.BoatIndex != BoatLocator.NoBoat &&
-                KemyPortableBilgePump.Ready)
+                (KemyPortableBilgePump.Ready || KemyPortableBilgePump.HasKemyCompanion(item)))
                 BoatDamageSync.Instance?.NotePortablePumpHull(state.BoatIndex);
         }
 
