@@ -69,6 +69,126 @@ namespace SailwindCoop.Sync
         internal const string RegionsSection = "Shared world";
         internal const string RegionsKey = "regions.json";
 
+
+        // Optional package evidence in the existing settings envelope. Not a simulation
+        // requirement, a download entry, or a new wire capability.
+        internal const string KemyFurnitureGuid = "com.kemy.kemyfurniture";
+        internal const string KemyBundleName = "kemyfurnitureassets";
+        private const string KemyPackageSection = "Content package";
+        private const string KemyBundleKey = "Furniture bundle v1";
+        private const string BundleMissing = "missing";
+        private const string BundleUnknown = "unknown";
+
+        internal static ModSetting KemyBundleEvidence(IEnumerable<ModEntry> listedMods, LoadedPlugin plugin)
+        {
+            // Respect the host's normal mod exclusions/share scope.
+            if (plugin == null || !ListsKemy(listedMods)) return null;
+            return new ModSetting
+            {
+                Guid = KemyFurnitureGuid, Section = KemyPackageSection, Key = KemyBundleKey,
+                Value = ReadKemyBundle(plugin),
+            };
+        }
+
+        internal static string KemyPackageAdvisory(IEnumerable<ModEntry> listedMods,
+            IEnumerable<ModSetting> hostSettings, LoadedPlugin localPlugin, out bool needsChoice)
+        {
+            needsChoice = false;
+            if (!ListsKemy(listedMods)) return null;
+            string hostEvidence = null;
+            int matches = 0;
+            if (hostSettings != null)
+                foreach (ModSetting row in hostSettings)
+                    if (row != null && Same(row.Guid, KemyFurnitureGuid) && Same(row.Section, KemyPackageSection) &&
+                        Same(row.Key, KemyBundleKey))
+                    {
+                        matches++;
+                        hostEvidence = row.Value;
+                    }
+
+            string local = ReadKemyBundle(localPlugin);
+            const string install = "Put the official kemyfurnitureassets file next to KemyFurniture.dll, restart Sailwind, then rejoin the same host from Co-op.";
+            const string prefix = "Kemy's Furniture: ";
+            if (matches == 1 && hostEvidence == BundleMissing)
+            {
+                needsChoice = true;
+                return prefix + "the host is missing its furniture asset file. The host should reinstall the matching package, restart Sailwind, and reopen the same world.";
+            }
+            if (matches != 1 || !ValidKemyBundleEvidence(hostEvidence))
+            {
+                // Older hosts send no proof. Do not insert a new wait into the
+                // original join even when local on-disk files look incomplete.
+                const string unreported = "the host did not provide verifiable furniture asset information.";
+                return prefix + unreported + (local == BundleMissing
+                    ? " Your furniture asset file is missing. " + install
+                    : " Use the same official package on both games. Older Co-op hosts do not report this check.");
+            }
+            if (local == BundleMissing)
+            {
+                needsChoice = true;
+                return prefix + "your furniture asset file is missing. " + install;
+            }
+            if (local == BundleUnknown)
+                return prefix + "your furniture asset file could not be verified. " + install;
+            if (!string.Equals(hostEvidence, local, StringComparison.Ordinal))
+            {
+                needsChoice = true;
+                return prefix + "your furniture asset file differs from the host's. Use the same official package on both games. " + install;
+            }
+            return null;
+        }
+
+        private static bool ListsKemy(IEnumerable<ModEntry> listedMods)
+        {
+            if (listedMods == null) return false;
+            foreach (ModEntry entry in listedMods)
+                if (entry?.Plugins != null)
+                    foreach (ModPlugin plugin in entry.Plugins)
+                        if (plugin != null && Same(plugin.Guid, KemyFurnitureGuid)) return true;
+            return false;
+        }
+
+        private static string ReadKemyBundle(LoadedPlugin plugin)
+        {
+            if (plugin == null || !Same(plugin.Guid, KemyFurnitureGuid)) return BundleMissing;
+            if (plugin.Version != "1.8.0") return BundleUnknown;
+            try
+            {
+                if (string.IsNullOrEmpty(plugin.Location) || !Path.IsPathRooted(plugin.Location)) return BundleUnknown;
+                // Kemy 1.8.0 resolves from Assembly.Location, not from a fixed
+                // BepInEx folder. No host-provided path participates in this read.
+                // This describes on-disk bytes; repair requires restarting Unity.
+                string bundle = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(plugin.Location)), KemyBundleName);
+                using (var stream = new FileStream(bundle, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    long size = stream.Length;
+                    if (size <= 0 || size > ModLimits.MaxFileBytes) return BundleUnknown;
+                    using (var sha = SHA256.Create())
+                        return size.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" +
+                            BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+                }
+            }
+            catch (FileNotFoundException) { return BundleMissing; }
+            catch (DirectoryNotFoundException) { return BundleMissing; }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                                      e is ArgumentException || e is NotSupportedException)
+            { return BundleUnknown; }
+        }
+
+        private static bool ValidKemyBundleEvidence(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length > ModLimits.MaxTextChars) return false;
+            int colon = value.IndexOf(':');
+            if (colon <= 0 || value.Length - colon - 1 != 64 ||
+                !int.TryParse(value.Substring(0, colon), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out int size) ||
+                size <= 0 || size > ModLimits.MaxFileBytes ||
+                value.Substring(0, colon) != size.ToString(System.Globalization.CultureInfo.InvariantCulture)) return false;
+            for (int i = colon + 1; i < value.Length; ++i)
+                if ((value[i] < '0' || value[i] > '9') && (value[i] < 'A' || value[i] > 'F')) return false;
+            return true;
+        }
+
         /// <summary>Files this mod writes into another mod's folder start with this; never listed.</summary>
         public const string MarkerPrefix = ".coop-";
 #if !THUNDERSTORE

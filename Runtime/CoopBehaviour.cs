@@ -2241,6 +2241,16 @@ namespace SailwindCoop.Runtime
             NoticeFaultedPatchSets();
         }
 
+        internal void PauseJoinForPackageRepair()
+        {
+            if (_activeJoinTarget == null) return;
+            string advisory = Mods.PauseForPackageRepair();
+            if (advisory == null) return;
+            Reconnect.Cancel();
+            // The same target remains selected for Retry. Nothing was staged for loading.
+            FailJoinAttempt(advisory);
+        }
+
         /// <summary>Repeats the attempt that failed, through the same path as the first one.</summary>
         public void RetryJoin()
         {

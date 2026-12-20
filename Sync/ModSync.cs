@@ -16,6 +16,7 @@ namespace SailwindCoop.Sync
         /// <summary>The join is waiting for the player's answer: show the decision buttons.</summary>
         public bool Deciding;
         public bool CanJoinAnyway;
+        public bool CanPauseForPackageRepair;
 #if !THUNDERSTORE
         public bool CanDownload;
         public string DownloadLabel;
@@ -74,6 +75,7 @@ namespace SailwindCoop.Sync
         private List<string> _localOnly = new List<string>();
         private string _message = "";
         private string _clientSimulationProblem;
+        private string _kemyPackageAdvisory;
         private bool _simulationChecked;
 
 #if !THUNDERSTORE
@@ -125,9 +127,15 @@ namespace SailwindCoop.Sync
             var settings = new List<ModSetting>();
             _hostSimulationProblem = AddRequiredSimulationBuilds(settings);
             settings.AddRange(ReadSettings("Host"));
+            if (settings.Count > 0)
+                Plugin.Logger.LogInfo("[Mods] role=Host simulation settings: " + DescribeValues(settings.ToArray()));
+            // Existing simulation settings keep priority in the existing bounded envelope.
+            if (settings.Count < ModLimits.MaxSettings)
+            {
+                var bundle = ModCatalog.KemyBundleEvidence(_hostMods, LoadedKemyAssembly());
+                if (bundle != null) settings.Add(bundle);
+            }
             _hostSettings = settings.ToArray();
-            if (_hostSettings.Length > 0)
-                Plugin.Logger.LogInfo("[Mods] role=Host simulation settings: " + DescribeValues(_hostSettings));
         }
 
         public void BeginClient()
@@ -148,6 +156,7 @@ namespace SailwindCoop.Sync
             _hostSettings = new ModSetting[0];
             _remoteSettings = new ModSetting[0];
             _hostSimulationProblem = _clientSimulationProblem = null;
+            _kemyPackageAdvisory = null;
             _simulationChecked = false;
             _diffs = new List<ModDiff>();
             _settingDiffs = new List<ModSettingDiff>(); _economyOnlyHere = false;
@@ -285,6 +294,9 @@ namespace SailwindCoop.Sync
 #endif
                 List<LoadedPlugin> local = LoadedPlugins();
                 _diffs = ModCatalog.Compare(mods, PluginsRoot, local);
+                _kemyPackageAdvisory = ModCatalog.KemyPackageAdvisory(mods, msg.Settings, LoadedKemyAssembly(), out bool kemyNeedsChoice);
+                if (_kemyPackageAdvisory != null)
+                    Plugin.Logger.LogWarning("[Mods] " + _kemyPackageAdvisory);
                 var localSettings = ReadSettings("Client");
                 _clientSimulationProblem = CheckRequiredSimulation(msg, _diffs, localSettings);
                 _simulationChecked = true;
@@ -302,7 +314,7 @@ namespace SailwindCoop.Sync
                                       _settingDiffs.Count + " simulation settings differ");
                 foreach (ModSettingDiff diff in _settingDiffs)
                     Plugin.Logger.LogWarning("[Mods] role=Client setting differs from the host: " + ModCatalog.DescribeSetting(diff));
-                if (missing == 0 && different == 0 && _clientSimulationProblem == null)
+                if (missing == 0 && different == 0 && _clientSimulationProblem == null && !kemyNeedsChoice)
                 {
                     // Different settings do not stop the join; they are only shown.
                     _phase = Phase.Idle;
@@ -320,6 +332,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
+                _kemyPackageAdvisory = null;
                 Plugin.Logger.LogError("[Mods] role=Client mod check failed: " + e);
                 if ((msg.Features & RequiredSimulationFeatures) != 0 || HasRequiredSimulation())
                 {
@@ -365,11 +378,26 @@ namespace SailwindCoop.Sync
 #endif
             Count(out int missing, out int different);
             _phase = Phase.Idle;
-            var text = new StringBuilder("Joined with a different mod set (" + missing + " missing, " + different +
-                                         " different). Some things may not match the host.");
+            var text = new StringBuilder();
+            if (missing > 0 || different > 0)
+                text.Append("Joined with a different mod set (").Append(missing).Append(" missing, ")
+                    .Append(different).Append(" different). Some things may not match the host.");
             AppendSettings(text);
             _message = text.ToString();
             SendResult(ModSyncDecision.Proceed);
+        }
+
+        // Leave this attempt at the player's request; the existing Retry target survives.
+        internal string PauseForPackageRepair()
+        {
+            if (!CanAnswer || _clientSimulationProblem != null || _kemyPackageAdvisory == null) return null;
+            string advisory = _kemyPackageAdvisory;
+#if !THUNDERSTORE
+            DropDownload();
+#endif
+            _phase = Phase.Idle;
+            SendResult(ModSyncDecision.Abort);
+            return advisory;
         }
 
         /// <summary>Menu: do not join.</summary>
@@ -483,6 +511,7 @@ namespace SailwindCoop.Sync
 
             view.Deciding = true;
             view.CanJoinAnyway = _clientSimulationProblem == null;
+            view.CanPauseForPackageRepair = view.CanJoinAnyway && _kemyPackageAdvisory != null;
 #if THUNDERSTORE
             text.Append("\nInstall any missing mods, restart the game and join again.");
             if (view.CanJoinAnyway) text.Append(" \"Join anyway\" joins with the mods you have now.");
@@ -673,6 +702,11 @@ namespace SailwindCoop.Sync
                 text.Append("Economy Overhaul is installed here but not on the host: it will treat the host's world as a " +
                             "first installation (market stock cleared, a preparation before play). Disable it to play this world as the host has it.");
             }
+            if (_kemyPackageAdvisory != null)
+            {
+                if (text.Length > 0) text.Append('\n');
+                text.Append(_kemyPackageAdvisory);
+            }
             if (_settingDiffs.Count == 0) return;
             if (text.Length > 0) text.Append('\n');
             text.Append("Settings that change the shared world differ from the host's (change them in BepInEx/config):");
@@ -743,6 +777,18 @@ namespace SailwindCoop.Sync
         // -----------------------------------------------------------------
         // Loader
         // -----------------------------------------------------------------
+
+        private static LoadedPlugin LoadedKemyAssembly()
+        {
+            if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModCatalog.KemyFurnitureGuid, out var info)) return null;
+            var plugin = new LoadedPlugin
+            {
+                Guid = ModCatalog.KemyFurnitureGuid, Version = info?.Metadata?.Version?.ToString() ?? "",
+            };
+            try { plugin.Location = info?.Instance != null ? info.Instance.GetType().Assembly.Location : ""; }
+            catch (NotSupportedException) { }
+            return plugin;
+        }
 
         private static List<LoadedPlugin> LoadedPlugins()
         {

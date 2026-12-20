@@ -1224,6 +1224,8 @@ namespace SailwindCoop.Runtime
                 rows.Add(new Entry(_window.ViewMods.DownloadLabel, _coop.Mods.Download, _window.ViewMods.CanDownload));
 #endif
                 rows.Add(new Entry("Join anyway", _coop.Mods.JoinAnyway, _window.ViewMods.CanJoinAnyway));
+                if (_window.ViewMods.CanPauseForPackageRepair)
+                    rows.Add(new Entry("Pause to repair", _coop.PauseJoinForPackageRepair));
                 primary = new Entry("Cancel", _coop.Mods.Cancel);
             }
             else if (_confirmEndSession)

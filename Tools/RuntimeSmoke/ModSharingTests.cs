@@ -99,6 +99,72 @@ internal static class ModSharingTests
             Assert(Kind(ModCatalog.Compare(mods, client, local), "SeaLife") == ModDiffKind.Different, "rebuilt DLL with the same version");
         }));
 
+
+        test("Kemy bundle evidence follows the loaded DLL across layouts without widening downloads", () => WithDirs((host, client, staging) => {
+            var a = new LoadedPlugin { Guid = ModCatalog.KemyFurnitureGuid, Version = "1.8.0",
+                Location = Path.Combine(host, "KemyFurniture.dll") };
+            string vendorDir = Directory.CreateDirectory(Path.Combine(client, "Different folder", "nested")).FullName;
+            var b = new LoadedPlugin { Guid = a.Guid, Version = a.Version,
+                Location = Path.Combine(vendorDir, "KemyFurniture.dll") };
+            File.WriteAllText(a.Location, "test DLL");
+            File.WriteAllText(b.Location, "test DLL");
+            string hostBundle = Path.Combine(host, ModCatalog.KemyBundleName);
+            string localBundle = Path.Combine(vendorDir, ModCatalog.KemyBundleName);
+            File.WriteAllText(hostBundle, "bundle A");
+            File.Copy(hostBundle, localBundle);
+            File.WriteAllText(Path.Combine(client, ModCatalog.KemyBundleName), "wrong root bundle");
+            File.WriteAllText(Path.Combine(host, "Unrelated.dll"), "other plugin isn't part of this package");
+            var list = ModCatalog.Build(host, new[] { a }, new string[0], null);
+            Assert(list.Single().Files.Select(row => row.Path).SequenceEqual(new[] { "KemyFurniture.dll" }),
+                "comparison evidence must not widen a flat DLL's transfer unit");
+            Assert(ModCatalog.KemyBundleEvidence(ModCatalog.Build(host, new[] { a }, new[] { a.Guid }, null), a) == null,
+                "excluded host package must not emit evidence");
+            var row = ModCatalog.KemyBundleEvidence(list, a);
+            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out _) == null, "same bytes across different layouts");
+            File.WriteAllText(localBundle, "bundle B"); // same length, changed contents
+            string mismatch = ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out bool mismatchWaits);
+            Assert(mismatchWaits && mismatch.Contains("differs") && !mismatch.Contains(vendorDir) && !mismatch.Contains(row.Value),
+                "mismatch gives repair guidance, not private file paths/metadata");
+            File.Delete(localBundle);
+            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out bool newHostWaits).Contains("your furniture asset file is missing") && newHostWaits,
+                "unrelated root copy must not look like the loaded DLL's own asset file");
+            Assert(ModCatalog.KemyPackageAdvisory(list, new ModSetting[0], b, out bool legacyHostWaits)
+                .Contains("Your furniture asset file is missing") && !legacyHostWaits,
+                "legacy omission cannot create a new wait even if the local disk changed after launch");
+            File.Copy(hostBundle, localBundle);
+            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out _) == null, "corrected bundle matches after retry");
+            File.Delete(hostBundle);
+            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { ModCatalog.KemyBundleEvidence(list, a) }, b, out _)
+                .Contains("the host is missing"), "host missing is separate from local missing and legacy");
+        }));
+
+        test("Kemy unverified legacy evidence remains advisory and does not change version or other mod checks", () => WithDirs((host, client, staging) => {
+            var a = new LoadedPlugin { Guid = ModCatalog.KemyFurnitureGuid, Version = "1.8.0",
+                Location = Path.Combine(host, "KemyFurniture.dll") };
+            var b = new LoadedPlugin { Guid = a.Guid, Version = "1.7.0", Location = Path.Combine(client, "KemyFurniture.dll") };
+            File.WriteAllText(a.Location, "test DLL"); File.WriteAllText(b.Location, "test DLL");
+            File.WriteAllText(Path.Combine(host, ModCatalog.KemyBundleName), "bundle A");
+            File.WriteAllText(Path.Combine(client, ModCatalog.KemyBundleName), "bundle A");
+            var list = ModCatalog.Build(host, new[] { a }, new string[0], null);
+            Assert(ModCatalog.KemyPackageAdvisory(list, new ModSetting[0], b, out bool oldHostWaits).Contains("did not provide") && !oldHostWaits,
+                "legacy omission is unknown, not same or different");
+            var row = ModCatalog.KemyBundleEvidence(list, a);
+            Assert(ModCatalog.CompareSettings(new[] { row }, new[] { row }).Count == 0,
+                "package proof is not a simulation setting");
+            Assert(ModCatalog.Compare(list, client, new[] { b }).Single().Kind == ModDiffKind.Different,
+                "matching assets cannot suppress a DLL version mismatch");
+            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out bool oldKemyWaits)
+                .Contains("could not be verified") && !oldKemyWaits,
+                "a different unqualified Kemy release is not compared by assuming where it loads assets");
+            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row, row }, b, out _).Contains("did not provide"),
+                "duplicate proof is unverified");
+            row.Value = "bad";
+            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out _).Contains("did not provide"),
+                "invalid proof is unverified");
+            Assert(ModCatalog.KemyPackageAdvisory(new ModEntry[0], new[] { row }, b, out _) == null,
+                "never show package guidance for an unlisted or unrelated mod");
+        }));
+
         test("Shattered Seas checks the fixed bundle path and content even with matching DLLs", () => WithDirs((host, client, staging) => {
             const string folder = "Shattered Seas Small", asset = "shroud small";
             string hostFolder = Directory.CreateDirectory(Path.Combine(host, folder)).FullName;
