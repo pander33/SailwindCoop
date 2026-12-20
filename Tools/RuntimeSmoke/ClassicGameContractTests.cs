@@ -87,6 +87,12 @@ internal static partial class Program
         var check = il.FindIndex(i => i.Operand is MethodReference c && c.Name == "SnapshotMooringsMatch");
         var load = il.FindIndex(i => i.Operand is MethodReference c && c.Name == "ApplyHostSave");
         Assert(check >= 0 && check < load, "the current guest registry is verified before slot staging");
+        var loader = proj.DeclaringType.NestedTypes.Single(t => t.Name.StartsWith("<LoadRoutine>")).Methods.Single(m => m.Name == "MoveNext");
+        var loading = loader.Body.Instructions.ToList();
+        var lastCheck = loading.FindIndex(i => i.Operand is MethodReference c && c.Name == "SnapshotMooringsMatch");
+        var staged = loading.FindIndex(i => i.Operand is MethodReference c && c.Name == "BeginGuestLoad");
+        Assert(lastCheck >= 0 && lastCheck < staged && staged < loading.FindIndex(i => i.Operand is MethodReference c && c.Name == "ButtonClick"),
+            "after waiting for the menu, recheck before applying mod world state or starting native load");
         var coop = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
         var send = coop.NestedTypes.Single(t => t.Name.StartsWith("<StreamSaveToClientInner>")).Methods.Single(m => m.Name == "MoveNext");
         var host = send.Body.Instructions.ToList();

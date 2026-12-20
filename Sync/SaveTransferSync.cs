@@ -647,6 +647,13 @@ namespace SailwindCoop.Sync
                     var menu = UnityEngine.Object.FindObjectOfType<StartMenu>();
                     if (menu != null && AnimsPlaying(StartMenuAnimsPlaying, menu) == 0)
                     {
+                        // The title menu may have taken several frames to finish animating since
+                        // staging. Refuse before changing a slot or invoking the actual game loader.
+                        if (!_net.SnapshotMooringsMatch(null))
+                        {
+                            RejectWorld("the registered dock table changed before the game could load the world; reconnect");
+                            yield break;
+                        }
                         // Mark the guest copy before triggering load: the load can reach mod hooks before yielding.
                         _hostLoadSlot = slot;
                         SaveSlots.currentSlot = slot;
