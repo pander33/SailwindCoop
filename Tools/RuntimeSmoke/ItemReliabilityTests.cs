@@ -596,6 +596,22 @@ internal static class ItemReliabilityTests
             Assert(Methods(simPatches).Any(m => m.Name == "PreBoatMassUpdateMass") &&
                    Methods(simPatches).Any(m => m.Name == "FinalBoatMassUpdateMass"),
                 "ItemSimulationPatches must guard BoatMass.UpdateMass");
+
+            var bfCompat = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.BetterFishingCompat");
+            var bfInit = Method(bfCompat, "Init");
+            Assert(Calls(bfInit, "TryInstall") && Calls(bfInit, "TryInstallLureSwapPatch"),
+                "BetterFishingCompat.Init must wire shop shared-mesh fix and client lure swap sync");
+            Assert(Methods(bfCompat).Any(m => m.Name == "MoveNext" && Calls(m, "NotifyConsume") && Calls(m, "NotifyClientAuthored")),
+                "BetterFishingCompat.ClientSwapLures must notify consume and author swapped lure");
+
+            var instPatches = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.InstrumentPosePatches");
+            var preFishPatch = Methods(instPatches).Single(m => m.Body != null &&
+                m.Body.Instructions.Any(i => i.Operand is string s && s == "PreFish"));
+            var preFishOps = preFishPatch.Body.Instructions.ToList();
+            int preFishStr = preFishOps.FindIndex(i => i.Operand is string s && s == "PreFish");
+            Assert(preFishStr >= 0 && preFishStr + 1 < preFishOps.Count &&
+                   preFishOps[preFishStr + 1].Operand is int prio && prio == HarmonyLib.Priority.First,
+                "InstrumentPosePatches must register PreFish with Priority.First so it runs before BetterFishing.FishingLineTension");
         }
     }
 

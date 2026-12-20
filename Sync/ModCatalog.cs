@@ -66,6 +66,7 @@ namespace SailwindCoop.Sync
         internal const string GaffPackGuid = "com.TheOriginOfAllEvil.S_Topsail1";
         internal const string VittlesGuid = "com.dixiecapt.sailwind.vittles";
         internal const string ClotheslineGuid = "com.dizzy.sailwind.clothesline";
+        internal const string BetterFishingGuid = "com.raddude.betterfishing";
         internal const string RegionsSection = "Shared world";
         internal const string RegionsKey = "regions.json";
 
@@ -625,6 +626,23 @@ namespace SailwindCoop.Sync
             new ModSettingRule("Dizzy.Clothesline", ClotheslineGuid, "Hanging", "Item Spacing", "takes effect at once"),
             new ModSettingRule("Dizzy.Clothesline", ClotheslineGuid, "Hanging", "Hangers", "needs a reload"),
             new ModSettingRule("Dizzy.Clothesline", ClotheslineGuid, "Hanging", "Plants", "needs a reload"),
+            // Better Fishing shop stock, salt/stove adjustments and fish price multipliers affect shared stores and economy.
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Settings", "Remove crateable whole fish from stores", "needs a reload"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Settings", "Adjust salt price", "needs a reload"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Settings", "Adjust stove efficiency", "needs a reload"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "templefish", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "sunspot fish", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "tuna", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "blue shimmertail", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "salmon", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "eel", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "blackfin hunter", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "trout", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "north fish", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "swamp snapper", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "blue bubbler", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "fire fish", "needs a restart"),
+            new ModSettingRule("Better Fishing", BetterFishingGuid, "Fish Price Multipliers", "gold albacore", "needs a restart"),
         };
 
         /// <summary>Settings whose host and local values both exist and differ. A setting present on

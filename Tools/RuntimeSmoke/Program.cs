@@ -53,6 +53,12 @@ internal static partial class Program
             Console.WriteLine("Kemy mesh smoke: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if ((args.Length == 1 || args.Length == 2) && args[0] == "--better-fishing-mesh-only")
+        {
+            BetterFishingAliasTests.Run(Test, Assert, args.Length == 2 ? Path.GetFullPath(args[1]) : null);
+            Console.WriteLine("Better Fishing mesh smoke: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Length >= 1 && args.Length <= 3 && args[0] == "--kemy-gate-only")
         {
             RunKemyGateSmoke(args.Length >= 2 ? Path.GetFullPath(args[1]) : null,

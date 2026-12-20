@@ -23,6 +23,7 @@
     <Compile Include="..\..\Sync\ModCatalog.cs" Link="ModCatalog.cs" />
     <Compile Include="..\..\Sync\JoinWorldManifest.cs" Link="JoinWorldManifest.cs" />
     <Compile Include="..\..\Sync\BetterFishingPrefabAliases.cs" Link="BetterFishingPrefabAliases.cs" />
+    <Compile Include="..\..\Sync\BetterFishingShopMeshContract.cs" Link="BetterFishingShopMeshContract.cs" />
     <Compile Include="..\..\Sync\ModTransfer.cs" Link="ModTransfer.cs" />
     <Compile Include="..\..\Sync\SaveCompression.cs" Link="SaveCompression.cs" />
     <Compile Include="..\..\Sync\WalletShare.cs" Link="WalletShare.cs" />

@@ -2,7 +2,10 @@ using System;
 
 namespace SailwindCoop.Sync
 {
-    // BetterFishing 1.7.2's stock tools can expose two names for the same shared mesh.
+    // BetterFishing 1.7.2's stock tools can expose multiple runtime names for the same shared mesh
+    // when AddShopItems.MakeShopItem accesses MeshFilter.mesh on loaded prefabs (in particular, slots
+    // 802 and 806-808 share the single crate_tobacco mesh, which adopts the last small crate loaded at
+    // Gold Rock City, Dragon Cliffs, Fort Aestrin, or Oasis/Happy Bay/Fire Fish Town).
     // These are exact complete original fingerprints, not aliases for arbitrary meshes or items.
     internal static class BetterFishingPrefabAliases
     {
@@ -16,43 +19,73 @@ namespace SailwindCoop.Sync
         private sealed class KnownPrefab
         {
             internal readonly string Name, Property;
-            internal readonly byte[] BundleHash, RuntimeHash;
+            internal readonly byte[][] ValidHashes;
             internal readonly int Vertices, SubMeshes;
             internal readonly bool Label;
 
-            internal KnownPrefab(string name, string property, string bundleHash, string runtimeHash,
-                int vertices, int subMeshes = 1, bool label = false)
+            internal KnownPrefab(string name, string property, int vertices, int subMeshes, bool label,
+                params string[] validHashes)
             {
                 Name = name;
                 Property = property;
-                BundleHash = DecodeHash(bundleHash);
-                RuntimeHash = DecodeHash(runtimeHash);
                 Vertices = vertices;
                 SubMeshes = subMeshes;
                 Label = label;
+                ValidHashes = new byte[validHashes.Length][];
+                for (int i = 0; i < validHashes.Length; i++)
+                    ValidHashes[i] = DecodeHash(validHashes[i]);
+            }
+
+            internal int IndexOf(byte[] hash)
+            {
+                for (int i = 0; i < ValidHashes.Length; i++)
+                    if (ModCatalog.Equal(hash, ValidHashes[i])) return i;
+                return -1;
             }
         }
 
-        // Slots 800 and 802–808. The hash still binds the exact prefab name, component
-        // types, save index, category, firewood amount, and complete mesh-name list.
+        // Slots 800 and 802–808. Each hash binds the exact prefab name, component types, save index,
+        // category, firewood amount, and complete mesh-name list. Slots 802 and 806–808 share the
+        // crate_tobacco mesh and can carry any of its five stock spellings: crate_tobacco, sealing nails,
+        // crate of spoon lures, crate of swimbait lures, or crate of topwater lures.
         private static readonly KnownPrefab[] Prefabs =
         {
-            new KnownPrefab("empty crate", "EmptyCrate", "6764AA57FE4186655A33775EB3839434",
-                "439328FB17F9F17A483EDAAFBDFDD44C", 1096, 2),
-            new KnownPrefab("sealing nails", "SealingNails", "C78C5CE6A9A9060CB5DEFFB67CFCB41C",
-                "20074ED4E95257AB66AE3FBCA6A240AD", 816, label: true),
-            new KnownPrefab("spoon lure", "SpoonLure", "32DF2334F67C43BCC611904E1A0BB798",
-                "7E36D66D140401E7F842F8C89A74DD2C", 10892),
-            new KnownPrefab("swimbait lure", "SwimbaitLure", "9C1E3525802AEBC53644BDF4610E5FE1",
-                "EB3D6A14B858404CC9000F4A4C285D1A", 89257),
-            new KnownPrefab("topwater lure", "TopwaterLure", "60BFECF6B82C8FC172B60E7874F5283B",
-                "4E60673414309F4348E25BF9DDBD80C7", 75650),
-            new KnownPrefab("crate of spoon lures", "CrateSpoonLures", "0783739D4A680DF634995BA421B30C0A",
-                "5E7DADB2A86652116939BDE87A4F50AF", 816, label: true),
-            new KnownPrefab("crate of swimbait lures", "CrateSwimbaitLures", "5222DEAE0E4024F40DA83B5FBE7733B6",
-                "7C44A99CAF9C9A08F4569909832A47A6", 816, label: true),
-            new KnownPrefab("crate of topwater lures", "CrateTopwaterLures", "EBF78942B7176340E7EC87B678AE8F7E",
-                "56508B68AAE9E303422E07D7A6721907", 816, label: true),
+            new KnownPrefab("empty crate", "EmptyCrate", 1096, 2, false,
+                "6764AA57FE4186655A33775EB3839434",
+                "439328FB17F9F17A483EDAAFBDFDD44C"),
+            new KnownPrefab("sealing nails", "SealingNails", 816, 1, true,
+                "C78C5CE6A9A9060CB5DEFFB67CFCB41C",
+                "20074ED4E95257AB66AE3FBCA6A240AD",
+                "8F2478412A95EFF464386365E17D2164",
+                "5542172D669F22FA2E5848F184002710",
+                "630C3F4CB0245E30DF7EB00F510AF89E"),
+            new KnownPrefab("spoon lure", "SpoonLure", 10892, 1, false,
+                "32DF2334F67C43BCC611904E1A0BB798",
+                "7E36D66D140401E7F842F8C89A74DD2C"),
+            new KnownPrefab("swimbait lure", "SwimbaitLure", 89257, 1, false,
+                "9C1E3525802AEBC53644BDF4610E5FE1",
+                "EB3D6A14B858404CC9000F4A4C285D1A"),
+            new KnownPrefab("topwater lure", "TopwaterLure", 75650, 1, false,
+                "60BFECF6B82C8FC172B60E7874F5283B",
+                "4E60673414309F4348E25BF9DDBD80C7"),
+            new KnownPrefab("crate of spoon lures", "CrateSpoonLures", 816, 1, true,
+                "0783739D4A680DF634995BA421B30C0A",
+                "5E7DADB2A86652116939BDE87A4F50AF",
+                "08CEA7F7F3C2DDA2E419475E57A0CFC1",
+                "C34F8BFCC45811C373AE938D795C3852",
+                "47F1D79407EBB21B3A07E74B92840D8B"),
+            new KnownPrefab("crate of swimbait lures", "CrateSwimbaitLures", 816, 1, true,
+                "5222DEAE0E4024F40DA83B5FBE7733B6",
+                "7C44A99CAF9C9A08F4569909832A47A6",
+                "D1B255000168402222F441EA6FA2B481",
+                "F1BA6D9D4D7307F288EEE2845E82F243",
+                "7A376104C0BC3E217063B40FC6146146"),
+            new KnownPrefab("crate of topwater lures", "CrateTopwaterLures", 816, 1, true,
+                "EBF78942B7176340E7EC87B678AE8F7E",
+                "56508B68AAE9E303422E07D7A6721907",
+                "C0950A2AA7AF2D5EEC472808C3D5096C",
+                "A78990CECE9003D5001603A163F68701",
+                "D6BC88BEC92D08B50DCFC32FBD05B83F"),
         };
 
         internal static bool IsCandidateSlot(int slot) => slot == 800 || (slot >= 802 && slot <= 808);
@@ -76,8 +109,9 @@ namespace SailwindCoop.Sync
                 !string.Equals(known.Name, local.Name, StringComparison.Ordinal))
                 return false;
 
-            if (!(ModCatalog.Equal(local.Hash, known.BundleHash) && ModCatalog.Equal(host.Hash, known.RuntimeHash)) &&
-                !(ModCatalog.Equal(local.Hash, known.RuntimeHash) && ModCatalog.Equal(host.Hash, known.BundleHash)))
+            int localVariant = known.IndexOf(local.Hash);
+            int hostVariant = known.IndexOf(host.Hash);
+            if (localVariant < 0 || hostVariant < 0 || localVariant == hostVariant)
                 return false;
             registration = known.Property;
             return true;

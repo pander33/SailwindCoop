@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -21,6 +22,7 @@ namespace SailwindCoop.Sync
         private static MethodInfo _findFish;
         private static PropertyInfo _fishCrateIndex;
         private static PropertyInfo _movementFish;
+        private static PropertyInfo _goPointer;
         private static Assembly _checkedToolsAssembly;
         private static string _checkedToolsLocation;
         private static bool _stockToolsPackage;
@@ -127,8 +129,87 @@ namespace SailwindCoop.Sync
 
                 harmony.Patch(sealCrate, prefix: new HarmonyMethod(typeof(BetterFishingCompat), nameof(PreSealCrate)));
                 harmony.Patch(movementUpdate, prefix: new HarmonyMethod(typeof(BetterFishingCompat), nameof(PreFishMovement)));
+                BetterFishingShopMeshPatch.TryInstall(harmony, plugin);
+                TryInstallLureSwapPatch(harmony, assembly);
                 Ready = true;
                 Plugin.Logger.LogInfo("[BetterFishingCompat] Ready for Better Fishing " + plugin.Metadata.Version);
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
+        }
+
+        private static void TryInstallLureSwapPatch(Harmony harmony, Assembly assembly)
+        {
+            try
+            {
+                var lurePatches = assembly.GetType("BetterFishing.LurePatches");
+                var goType = assembly.GetType("BetterFishing.Go");
+                var swapping = lurePatches != null ? AccessTools.DeclaredMethod(lurePatches, "SwappingLures",
+                    new[] { typeof(GameObject), typeof(PickupableItem) }) : null;
+                var pointer = goType != null ? AccessTools.DeclaredProperty(goType, "Pointer") : null;
+                if (swapping == null || swapping.ReturnType != typeof(IEnumerator) || !swapping.IsStatic ||
+                    pointer == null || pointer.PropertyType != typeof(GoPointer) || pointer.GetGetMethod(true)?.IsStatic != true)
+                {
+                    Plugin.Logger.LogWarning("[BetterFishingCompat] Optional lure swap sync was not installed: expected BetterFishing.LurePatches.SwappingLures or Go.Pointer was not found.");
+                    return;
+                }
+                _goPointer = pointer;
+                harmony.Patch(swapping, prefix: new HarmonyMethod(typeof(BetterFishingCompat), nameof(PreSwappingLures)));
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
+        }
+
+        private static bool PreSwappingLures(GameObject __0, PickupableItem __1, ref IEnumerator __result)
+        {
+            var items = ItemSync.Instance;
+            if (!Ready || items == null || !items.IsClientSession) return true;
+            if (InteractionContext.Suppressed)
+            {
+                __result = EmptyCoroutine();
+                return false;
+            }
+            __result = ClientSwapLures(__0, __1);
+            return false;
+        }
+
+        private static IEnumerator EmptyCoroutine() { yield break; }
+
+        private static IEnumerator ClientSwapLures(GameObject prefab, PickupableItem heldItem)
+        {
+            yield return new WaitForEndOfFrame();
+            if (prefab == null || heldItem == null) yield break;
+            ShipItem shipItem = null;
+            try
+            {
+                var items = ItemSync.Instance;
+                var consumed = heldItem.GetComponent<ShipItem>();
+                Vector3 heldPos = heldItem.transform.position;
+                Quaternion heldRot = heldItem.transform.rotation;
+                Transform heldParent = heldItem.transform.parent;
+                if (consumed != null)
+                {
+                    // Notify host to destroy the shared lure/hook before destroying our local copy.
+                    items?.NotifyConsume(consumed);
+                    consumed.DestroyItem();
+                }
+                var lure = UnityEngine.Object.Instantiate(prefab, heldPos, heldRot, heldParent);
+                if (lure == null) yield break;
+                lure.GetComponent<SaveablePrefab>()?.RegisterToSave();
+                shipItem = lure.GetComponent<ShipItemFishingHook>();
+                if (shipItem == null) yield break;
+                shipItem.sold = true;
+            }
+            catch (Exception error)
+            {
+                PatchGuard.Fail(Report, error);
+                yield break;
+            }
+            yield return new WaitForEndOfFrame();
+            if (shipItem == null) yield break;
+            try
+            {
+                var pointer = _goPointer != null ? _goPointer.GetValue(null, null) as GoPointer : null;
+                if (pointer != null && pointer.GetHeldItem() == null) pointer.PickUpItem(shipItem);
+                ItemSync.Instance?.NotifyClientAuthored(shipItem);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
