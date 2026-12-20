@@ -26,7 +26,8 @@ namespace SailwindCoop.Sync
             _rowingOar = entry;
             _rowingBoat = boat;
             _lastRowFrame = Time.frameCount;
-            DeckForcePlayback.Accumulate(ref _oarForce, hull, body, -oar.waterPos.forward * oar.rowForce, oar.waterPos.position, Time.deltaTime);
+            float dir = PowerfulOarCompat.IsReverseRowHeld() ? 1f : -1f;
+            DeckForcePlayback.Accumulate(ref _oarForce, hull, body, dir * oar.waterPos.forward * oar.rowForce, oar.waterPos.position, Time.deltaTime);
             if (_oarForce.Seconds >= OarBatchSeconds) FlushOarStroke();
         }
 

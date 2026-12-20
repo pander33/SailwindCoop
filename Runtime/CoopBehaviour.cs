@@ -410,6 +410,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("TentandPlank", () => { TentandPlankCompat.Init(); TentandPlankCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("SailorsKeepsakes", () => { SailorsKeepsakesCompat.Init(); SailorsKeepsakesCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("Better Fishing", () => BetterFishingCompat.Init(_harmony), patchFault);
+            PatchHealth.Install("PowerfulOar", () => PowerfulOarCompat.Init(_harmony), patchFault);
             PatchHealth.Install("Better Storm", () => Storms.InstallPatches(_harmony), patchFault);
             PatchHealth.Install("Climate", () => Storms.InstallClimatePatches(_harmony), patchFault);
             PatchHealth.Install("Alarm Clock", () => AlarmClockCompat.Install(_harmony), patchFault);

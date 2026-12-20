@@ -5262,6 +5262,7 @@ namespace SailwindCoop.Sync
                 item.amount = amount;
                 item.health = health;
                 SailorsKeepsakesCompat.OnScalarStateApplied(item);
+                PowerfulOarCompat.OnSharedItemSpawned(prefabIndex, item);
                 if (boatParent != null && item.transform.parent != boatParent) item.transform.parent = boatParent;
                 RemoveCachedLocalItem(instanceId);
                 return item;
@@ -5677,6 +5678,7 @@ namespace SailwindCoop.Sync
                 if (good != null) good.RegisterAsMissionless();
                 saveable.prefabIndex = msg.PrefabIndex;
                 saveable.RegisterToSave();   // assigns a fresh nonzero host id
+                PowerfulOarCompat.OnSharedItemSpawned(msg.PrefabIndex, item);
                 ApplyScalarState(item, msg.Amount, msg.Health, msg.Sold, item.nailed);
                 // A mission good the client took from its belt keeps its mission: the game's own
                 // registration, as for a good the mission handed out. A slot that is empty here or

@@ -132,6 +132,7 @@ namespace SailwindCoop.Sync
                 harmony.Patch(movementUpdate, prefix: new HarmonyMethod(typeof(BetterFishingCompat), nameof(PreFishMovement)));
                 BetterFishingShopMeshPatch.TryInstall(harmony, plugin);
                 TryInstallLureSwapPatch(harmony, assembly);
+                TryInstallLineTensionGuard(harmony, assembly);
                 Ready = true;
                 Plugin.Logger.LogInfo("[BetterFishingCompat] Ready for Better Fishing " + plugin.Metadata.Version);
             }
@@ -239,6 +240,46 @@ namespace SailwindCoop.Sync
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
             return false;
+        }
+
+        // HarmonyX still invokes subsequent prefixes after InstrumentPosePatches.PreFish returns false.
+        // Patch Better Fishing's FishingLineTension prefix directly so remote rods never simulate
+        // local bobber forces, tension audio or line snapping.
+        private static void TryInstallLineTensionGuard(Harmony harmony, Assembly assembly)
+        {
+            try
+            {
+                var rodPatches = assembly.GetType("BetterFishing.FishingPatches+FishingRodFishPatches");
+                var tension = rodPatches != null ? AccessTools.DeclaredMethod(rodPatches, "FishingLineTension") : null;
+                if (tension == null || !tension.IsStatic || tension.ReturnType != typeof(bool))
+                    return;
+                var args = tension.GetParameters();
+                if (args.Length < 3 || args[0].ParameterType != typeof(FishingRodFish) ||
+                    args[2].ParameterType != typeof(ShipItemFishingRod))
+                    return;
+                var pre = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreFishingLineTension));
+                if (pre == null) return;
+                if (Harmony.GetPatchInfo(tension)?.Prefixes.Any(p => p.PatchMethod == pre) == true) return;
+                harmony.Patch(tension, prefix: new HarmonyMethod(pre));
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
+        }
+
+        private static bool PreFishingLineTension(FishingRodFish __0, ShipItemFishingRod __2, ref bool __result)
+        {
+            var items = ItemSync.Instance;
+            if (!Ready || items == null || !items.IsSessionActive) return true;
+            try
+            {
+                var rod = __2 != null ? __2 : ItemSync.ReadFishRod(__0);
+                if (rod != null && items.SuppressInstrumentSimulation(rod))
+                {
+                    __result = false;
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); return true; }
         }
 
         private static bool PreFishMovement(Component __instance)

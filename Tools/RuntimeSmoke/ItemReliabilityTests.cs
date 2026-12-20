@@ -258,14 +258,20 @@ internal static class ItemReliabilityTests
         test("production consumed cleanup retries past tombstone instead of falsely completing", VerifyConsumedCleanup);
         test("trade sale journal bounds stored authors and receipts while reading legacy entries", VerifyTradeSaleJournalBounds);
         test("production item sync reliability and cleanup paths are wired", VerifyItemSyncFixes);
+        test("installed HarmonyX honors Priority.First prefixes and suppresses patched mod postfixes", VerifyHarmonyModCompatBehavior);
     }
+    internal static string GameDirPath()
+    {
+        var metadata = (AssemblyMetadataAttribute)Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(AssemblyMetadataAttribute), false)
+            .First(value => ((AssemblyMetadataAttribute)value).Key == "GameDir");
+        return metadata.Value;
+    }
+
     internal static string PluginPath()
     {
         string candidate = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_PLUGIN");
         if (!string.IsNullOrEmpty(candidate)) return Path.GetFullPath(candidate);
-        var metadata = (AssemblyMetadataAttribute)Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(AssemblyMetadataAttribute), false)
-            .First(value => ((AssemblyMetadataAttribute)value).Key == "GameDir");
-        return Path.Combine(metadata.Value, "BepInEx", "plugins", "SailwindCoop", "SailwindCoop.dll");
+        return Path.Combine(GameDirPath(), "BepInEx", "plugins", "SailwindCoop", "SailwindCoop.dll");
     }
     private static MethodDefinition Method(TypeDefinition type, string name) => type.Methods.Single(method => method.Name == name);
     private static bool Calls(MethodDefinition method, string name) => method.Body.Instructions.Any(instruction =>
@@ -540,7 +546,11 @@ internal static class ItemReliabilityTests
 
     private static void VerifyItemSyncFixes()
     {
-        using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath()))
+        var resolver = new DefaultAssemblyResolver();
+        string gameDir = GameDirPath();
+        resolver.AddSearchDirectory(Path.Combine(gameDir, "BepInEx", "core"));
+        resolver.AddSearchDirectory(Path.Combine(gameDir, "Sailwind_Data", "Managed"));
+        using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath(), new ReaderParameters { AssemblyResolver = resolver }))
         {
             var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
             var patches = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemPatches");
@@ -599,12 +609,29 @@ internal static class ItemReliabilityTests
 
             var bfCompat = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.BetterFishingCompat");
             var bfInit = Method(bfCompat, "Init");
-            Assert(Calls(bfInit, "TryInstall") && Calls(bfInit, "TryInstallLureSwapPatch"),
-                "BetterFishingCompat.Init must wire shop shared-mesh fix and client lure swap sync");
+            Assert(Calls(bfInit, "TryInstall") && Calls(bfInit, "TryInstallLureSwapPatch") &&
+                   Calls(bfInit, "TryInstallLineTensionGuard"),
+                "BetterFishingCompat.Init must wire shop shared-mesh fix, client lure swap sync, and line tension guard");
+            Assert(Calls(Method(bfCompat, "PreFishingLineTension"), "SuppressInstrumentSimulation"),
+                "BetterFishingCompat.PreFishingLineTension must route through SuppressInstrumentSimulation");
             Assert(Methods(bfCompat).Any(m => m.Name == "MoveNext" && Calls(m, "NotifyConsume") && Calls(m, "NotifyClientAuthored")),
                 "BetterFishingCompat.ClientSwapLures must notify consume and author swapped lure");
             Assert(Calls(Method(items, "NotifyConsume"), "MarkSoldBeforeBind"),
                 "ItemSync.NotifyConsume must mark pending client-authored items before checking host ids");
+
+            string bfDll = Path.Combine(gameDir, "BepInEx", "plugins", "BetterFishing", "BetterFishing.dll");
+            if (File.Exists(bfDll))
+            {
+                using (var bfAsm = AssemblyDefinition.ReadAssembly(bfDll))
+                {
+                    var bfRodType = bfAsm.MainModule.GetType("BetterFishing.FishingPatches/FishingRodFishPatches");
+                    var tension = bfRodType?.Methods.FirstOrDefault(m => m.Name == "FishingLineTension" && m.IsStatic);
+                    Assert(tension != null && tension.ReturnType.Name == "Boolean" && tension.Parameters.Count >= 3 &&
+                           tension.Parameters[0].ParameterType.Name == "FishingRodFish" &&
+                           tension.Parameters[2].ParameterType.Name == "ShipItemFishingRod",
+                        "BetterFishing FishingLineTension signature mismatch");
+                }
+            }
 
             var instPatches = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.InstrumentPosePatches");
             var preFishPatch = Methods(instPatches).Single(m => m.Body != null &&
@@ -614,6 +641,232 @@ internal static class ItemReliabilityTests
             Assert(preFishStr >= 0 && preFishStr + 1 < preFishOps.Count &&
                    preFishOps[preFishStr + 1].Operand is int prio && prio == HarmonyLib.Priority.First,
                 "InstrumentPosePatches must register PreFish with Priority.First so it runs before BetterFishing.FishingLineTension");
+
+            // BoatDamagePatches: Priority.First prefixes + Priority.Last postfixes (e.g. NANDTweaks bailingTweaks).
+            var dmgPatches = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.BoatDamagePatches");
+            var dmgTryPatch = Method(dmgPatches, "TryPatch");
+            var dmgOps = dmgTryPatch.Body.Instructions;
+            bool dmgHasFirst = false, dmgHasLast = false;
+            for (int i = 0; i + 1 < dmgOps.Count; i++)
+            {
+                if (TryReadIntConst(dmgOps[i], out int val) &&
+                    dmgOps[i + 1].Operand is FieldReference f && f.Name == "priority")
+                {
+                    if (val == HarmonyLib.Priority.First) dmgHasFirst = true;
+                    if (val == HarmonyLib.Priority.Last) dmgHasLast = true;
+                }
+            }
+            Assert(dmgHasFirst && dmgHasLast,
+                "BoatDamagePatches.TryPatch must set Priority.First on prefixes and Priority.Last on postfixes");
+
+            // ItemSimulationPatches: Priority.First prefixes + Priority.Last postfixes/finalizers.
+            Func<string, int, bool> simCallbackPriority = (name, expectedPrio) => Methods(simPatches).Any(m =>
+            {
+                if (m.Body == null) return false;
+                var ops = m.Body.Instructions;
+                for (int i = 0; i + 1 < ops.Count; i++)
+                    if (ops[i].Operand is string s && s == name && TryReadIntConst(ops[i + 1], out int p) && p == expectedPrio)
+                        return true;
+                return false;
+            });
+            Assert(simCallbackPriority("PreWorld", HarmonyLib.Priority.First) &&
+                   simCallbackPriority("PreSimulation", HarmonyLib.Priority.First) &&
+                   simCallbackPriority("PostSimulation", HarmonyLib.Priority.Last) &&
+                   simCallbackPriority("PreBoatMembership", HarmonyLib.Priority.First) &&
+                   simCallbackPriority("PreBoatMassUpdateMass", HarmonyLib.Priority.First) &&
+                   simCallbackPriority("FinalBoatMassUpdateMass", HarmonyLib.Priority.Last),
+                "ItemSimulationPatches must bracket simulation prefixes with Priority.First and postfixes/finalizers with Priority.Last");
+
+            // HooksHangMoreCompat: client postfix guards for hooked rods and hanging food drying.
+            var hhmCompat = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.HooksHangMoreCompat");
+            var hhmInit = Method(hhmCompat, "Init");
+            var hhmApply = Method(hhmCompat, "ApplyPatches");
+            Assert(Calls(hhmInit, "ResolveHookedRodPostfix") && Calls(hhmInit, "ResolveHookedFoodDry"),
+                "HooksHangMoreCompat.Init must resolve hooked-rod and hanging-food postfix targets");
+            Assert(Calls(hhmApply, "ApplyClientSimulationGuards"),
+                "HooksHangMoreCompat.ApplyPatches must install client simulation guards");
+            Assert(Calls(Method(hhmCompat, "PreHookedRodFishUpdate"), "SuppressInstrumentSimulation") &&
+                   Calls(Method(hhmCompat, "PreHookedFoodDry"), "IsRemoteSimulationItem"),
+                "HooksHangMoreCompat guard prefixes must route through SuppressInstrumentSimulation and IsRemoteSimulationItem");
+
+            // PowerfulOarCompat: reverse rowing in CaptureOarStroke + Bone Island BFO 5000 authoring + SoftDependency.
+            var poCompat = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.PowerfulOarCompat");
+            var poInit = Method(poCompat, "Init");
+            Assert(Calls(poInit, "TryBindReverseRow") && Calls(poInit, "TryPatchBoneIslandBfo"),
+                "PowerfulOarCompat.Init must wire reverse-row binding and Bone Island BFO authoring");
+            Assert(Calls(Method(poCompat, "PostBfoUpdate"), "NotifyClientAuthored"),
+                "PowerfulOarCompat.PostBfoUpdate must call ItemSync.NotifyClientAuthored");
+            Assert(Calls(Method(items, "CaptureOarStroke"), "IsReverseRowHeld"),
+                "ItemSync.CaptureOarStroke must query PowerfulOarCompat.IsReverseRowHeld");
+            Assert(Calls(Method(items, "SpawnClientItem"), "OnSharedItemSpawned") &&
+                   Calls(Method(items, "OnFishCatch"), "OnSharedItemSpawned"),
+                "ItemSync must notify PowerfulOarCompat.OnSharedItemSpawned on both client spawn and host author");
+            var pluginType = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Plugin");
+            Assert(pluginType.CustomAttributes.Any(a => a.AttributeType.Name == "BepInDependency" &&
+                a.ConstructorArguments.Count > 0 && a.ConstructorArguments[0].Value as string == "DogEggz.PowerfulOar"),
+                "Plugin must declare SoftDependency on DogEggz.PowerfulOar");
+            var coopBeh = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            Assert(Methods(coopBeh).Any(m => m.Body != null && Calls(m, "Init") &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "SailwindCoop.Sync.PowerfulOarCompat" && mr.Name == "Init")),
+                "CoopBehaviour must initialize PowerfulOarCompat");
+
+            // If HooksHangMore.dll is installed locally, verify our reflected target signatures match it.
+            string hhmDll = Path.Combine(gameDir, "BepInEx", "plugins", "HooksHangMore", "HooksHangMore.dll");
+            if (File.Exists(hhmDll))
+            {
+                using (var hhmAsm = AssemblyDefinition.ReadAssembly(hhmDll))
+                {
+                    var rodType = hhmAsm.MainModule.GetType("HooksHangMore.AttachableFishingRodPatches/FishingRodFishPatches");
+                    var rodPost = rodType?.Methods.FirstOrDefault(m => m.Name == "Postfix" && m.IsStatic);
+                    Assert(rodPost != null && rodPost.Parameters.Count >= 2 &&
+                           rodPost.Parameters[0].ParameterType.Name == "FishingRodFish" &&
+                           rodPost.Parameters[1].ParameterType.Name == "ShipItemFishingRod",
+                        "HooksHangMore hooked-rod Postfix signature mismatch");
+
+                    var foodType = hhmAsm.MainModule.GetType("HooksHangMore.HangableFoodPatches/FoodStatePatches");
+                    var foodDry = foodType?.Methods.FirstOrDefault(m => m.Name == "HangDry" && m.IsStatic && m.Parameters.Count == 2);
+                    Assert(foodDry != null &&
+                           foodDry.Parameters[0].ParameterType.Name == "FoodState" &&
+                           foodDry.Parameters[1].ParameterType.Name == "ShipItemFood",
+                        "HooksHangMore HangDry signature mismatch");
+                }
+            }
+        }
+    }
+
+    private sealed class HarmonyCompatTarget
+    {
+        public int VanillaRuns;
+        public int ModPrefixRuns;
+        public int ModPostfixRuns;
+        public float FishTimer = 1f;
+        public bool SkipVanillaInModPrefix;
+        public bool SuppressModPostfix;
+        public bool ObservedPreBeforeMod;
+        public int ObservedPostRuns;
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public void Bail() => VanillaRuns++;
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public void TickFish() => VanillaRuns++;
+    }
+
+    private static bool _hcPreRan;
+
+    private static void HcCoopPre(HarmonyCompatTarget __instance, out int __state)
+    {
+        _hcPreRan = true;
+        __state = 42;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool HcModPre(HarmonyCompatTarget __instance)
+    {
+        __instance.ObservedPreBeforeMod = _hcPreRan;
+        __instance.ModPrefixRuns++;
+        return !__instance.SkipVanillaInModPrefix;
+    }
+
+    private static void HcCoopPost(HarmonyCompatTarget __instance, int __state)
+    {
+        if (__state == 42) __instance.ObservedPostRuns++;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void HcModPostfix(HarmonyCompatTarget __instance, ref float ___FishTimer)
+    {
+        __instance.ModPostfixRuns++;
+        ___FishTimer -= 0.5f;
+    }
+
+    private static bool HcSuppressModPostfix(HarmonyCompatTarget __0)
+    {
+        return __0 == null || !__0.SuppressModPostfix;
+    }
+
+    private static void VerifyHarmonyModCompatBehavior()
+    {
+        var harmony = new HarmonyLib.Harmony("com.sailwind.coop.smoke.modcompat");
+        try
+        {
+            var bail = typeof(HarmonyCompatTarget).GetMethod(nameof(HarmonyCompatTarget.Bail));
+            var modPre = typeof(ItemReliabilityTests).GetMethod(nameof(HcModPre), BindingFlags.Static | BindingFlags.NonPublic);
+            var coopPre = typeof(ItemReliabilityTests).GetMethod(nameof(HcCoopPre), BindingFlags.Static | BindingFlags.NonPublic);
+            var coopPost = typeof(ItemReliabilityTests).GetMethod(nameof(HcCoopPost), BindingFlags.Static | BindingFlags.NonPublic);
+            // Simulate third-party mod patching first (SoftDependency order) at Priority.Normal.
+            harmony.Patch(bail, prefix: new HarmonyLib.HarmonyMethod(modPre));
+            harmony.Patch(bail,
+                prefix: new HarmonyLib.HarmonyMethod(coopPre) { priority = HarmonyLib.Priority.First },
+                postfix: new HarmonyLib.HarmonyMethod(coopPost) { priority = HarmonyLib.Priority.Last });
+
+            var bailTarget = new HarmonyCompatTarget { SkipVanillaInModPrefix = true };
+            _hcPreRan = false;
+            bailTarget.Bail();
+            Assert(bailTarget.ObservedPreBeforeMod && bailTarget.ModPrefixRuns == 1 &&
+                   bailTarget.VanillaRuns == 0 && bailTarget.ObservedPostRuns == 1,
+                "Priority.First prefix must run before a SoftDependency mod prefix that returns false so Priority.Last postfix gets valid state");
+
+            var tickFish = typeof(HarmonyCompatTarget).GetMethod(nameof(HarmonyCompatTarget.TickFish));
+            var modPost = typeof(ItemReliabilityTests).GetMethod(nameof(HcModPostfix), BindingFlags.Static | BindingFlags.NonPublic);
+            var suppressPre = typeof(ItemReliabilityTests).GetMethod(nameof(HcSuppressModPostfix), BindingFlags.Static | BindingFlags.NonPublic);
+            harmony.Patch(tickFish, postfix: new HarmonyLib.HarmonyMethod(modPost));
+            harmony.Patch(modPost, prefix: new HarmonyLib.HarmonyMethod(suppressPre));
+
+            var fishTarget = new HarmonyCompatTarget { SuppressModPostfix = true };
+            fishTarget.TickFish();
+            Assert(fishTarget.VanillaRuns == 1 && fishTarget.ModPostfixRuns == 0 && fishTarget.FishTimer.Equals(1f),
+                "Patched third-party HarmonyPostfix must be skipped when our guard prefix returns false");
+
+            fishTarget.SuppressModPostfix = false;
+            fishTarget.TickFish();
+            Assert(fishTarget.VanillaRuns == 2 && fishTarget.ModPostfixRuns == 1 && fishTarget.FishTimer.Equals(0.5f),
+                "Patched third-party HarmonyPostfix must still run normally when our guard prefix returns true");
+
+            // Also verify direct guard prefix on a third-party HarmonyPrefix (e.g. BetterFishing.FishingLineTension):
+            // HarmonyX still calls Priority.Normal prefixes even after a Priority.First prefix vetoes the original,
+            // so patching the third-party prefix directly suppresses its body cleanly.
+            var suppressModPre = typeof(ItemReliabilityTests).GetMethod(nameof(HcSuppressModPrefix), BindingFlags.Static | BindingFlags.NonPublic);
+            harmony.Patch(modPre, prefix: new HarmonyLib.HarmonyMethod(suppressModPre));
+            var blockedBail = new HarmonyCompatTarget { SkipVanillaInModPrefix = true, SuppressModPostfix = true };
+            _hcPreRan = false;
+            blockedBail.Bail();
+            Assert(blockedBail.ModPrefixRuns == 0 && blockedBail.VanillaRuns == 0,
+                "Direct guard prefix on a third-party HarmonyPrefix must suppress its body and keep the original skipped");
+        }
+        finally
+        {
+            harmony.UnpatchSelf();
+        }
+    }
+
+    private static bool HcSuppressModPrefix(HarmonyCompatTarget __0, ref bool __result)
+    {
+        if (__0 != null && __0.SuppressModPostfix)
+        {
+            __result = false;
+            return false;
+        }
+        return true;
+    }
+
+    private static bool TryReadIntConst(Mono.Cecil.Cil.Instruction ins, out int value)
+    {
+        switch (ins.OpCode.Code)
+        {
+            case Mono.Cecil.Cil.Code.Ldc_I4: value = (int)ins.Operand; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_S: value = (sbyte)ins.Operand; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_M1: value = -1; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_0: value = 0; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_1: value = 1; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_2: value = 2; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_3: value = 3; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_4: value = 4; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_5: value = 5; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_6: value = 6; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_7: value = 7; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_8: value = 8; return true;
+            default: value = 0; return false;
         }
     }
 

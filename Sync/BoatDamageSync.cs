@@ -432,10 +432,15 @@ namespace SailwindCoop.Sync
                     WarnPatch("[BoatDamagePatches] Not found " + type.Name + "." + method);
                     return false;
                 }
+                // Run prefixes before third-party mods loaded via SoftDependency (such as NANDTweaks
+                // BoatDamageWaterButtonPatch, which returns false at Priority.Normal and would otherwise
+                // skip PreWaterBail, leaving delta <= 0 so guest bailing never reaches the host).
                 var prefix = prefixName == null ? null
-                    : new HarmonyMethod(typeof(BoatDamagePatches).GetMethod(prefixName, BindingFlags.Static | BindingFlags.NonPublic));
+                    : new HarmonyMethod(typeof(BoatDamagePatches).GetMethod(prefixName, BindingFlags.Static | BindingFlags.NonPublic))
+                    { priority = Priority.First };
                 var postfix = postfixName == null ? null
-                    : new HarmonyMethod(typeof(BoatDamagePatches).GetMethod(postfixName, BindingFlags.Static | BindingFlags.NonPublic));
+                    : new HarmonyMethod(typeof(BoatDamagePatches).GetMethod(postfixName, BindingFlags.Static | BindingFlags.NonPublic))
+                    { priority = Priority.Last };
                 harmony.Patch(mi, prefix: prefix, postfix: postfix);
                 return true;
             }
