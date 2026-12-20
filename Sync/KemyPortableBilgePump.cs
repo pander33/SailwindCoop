@@ -15,7 +15,7 @@ namespace SailwindCoop.Sync
     internal static class KemyPortableBilgePump
     {
         private const string CompanionName = "KemyFurniture.Items.BilgePumpItem.BilgePumpItemLogic";
-        private static readonly Guid PublishedModule = new Guid("07812805-e3c9-4420-80f5-02015afd2d15");
+
         private static Assembly _assembly;
         private static Type _companion;
         private static FieldInfo _pump, _item, _axis, _invert;
@@ -28,7 +28,7 @@ namespace SailwindCoop.Sync
         private static bool ResolvePublishedType()
         {
             var a = KemyFurnitureProtocol.Published180Assembly;
-            if (a == null || a.ManifestModule.ModuleVersionId != PublishedModule) return false;
+            if (a == null || !KemyFurnitureProtocol.Published180ContentReady) return false;
             if (_assembly != a)
             {
                 _assembly = a;
@@ -190,7 +190,7 @@ namespace SailwindCoop.Sync
             bool tell = alwaysNotice || (handle != null && (handle.IsStickyClicked() || handle.IsCliked()));
             if (!HasKemyCompanion(item))
             {
-                if (item == null && tell && guest && !PortablePumpTarget.Supports(net.HostModFeatures) &&
+                if (item == null && tell && guest && !KemyFurnitureProtocol.CanExchange(net.HostModFeatures) &&
                     BoatDamageSync.Instance?.CanUseLegacyFixedPump(handle) == false)
                 {
                     Notice("This boat's pump layout changed. Update the host before using its fixed pumps from a guest.");
@@ -206,7 +206,7 @@ namespace SailwindCoop.Sync
                 {
                     BoatDamageSync.Instance?.NotePortablePumpHull(boat);
                     if (ItemSync.Instance != null && ItemSync.Instance.TryKemyPumpPlacement(item, boat, out _) &&
-                        (!guest || PortablePumpTarget.Supports(net.HostModFeatures)))
+                        (!guest || KemyFurnitureProtocol.CanExchange(net.HostModFeatures)))
                     {
                         guestPortable = guest;
                         return true; // host-local native drain is not repeated by sync.
@@ -214,7 +214,7 @@ namespace SailwindCoop.Sync
                 }
                 if (tell)
                     Notice(!Ready ? "Portable pumping needs the supported Kemy Furniture 1.8.0 release and Co-op adapter here."
-                        : guest && !PortablePumpTarget.Supports(net.HostModFeatures)
+                        : guest && !KemyFurnitureProtocol.CanExchange(net.HostModFeatures)
                             ? "This portable pump needs a host with updated Co-op and supported Kemy Furniture 1.8."
                             : "Wait for this portable pump to be nailed down and synced to its boat.");
             }

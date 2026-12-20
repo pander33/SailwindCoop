@@ -9,7 +9,7 @@ namespace SailwindCoop.Sync
 {
     internal static class KemySinkCompat
     {
-        private static readonly Guid ReleasedModule = new Guid("07812805-e3c9-4420-80f5-02015afd2d15");
+
         private static Type _sinkLogic;
         private static FieldInfo _pointedButton;
         private static AccessTools.FieldRef<CookableFood, float> _heat;
@@ -43,8 +43,7 @@ namespace SailwindCoop.Sync
             bool pollHook = poll?.IsStatic == true && TryPatch(harmony, poll, nameof(BeforeKettlePoll));
             Ready = bottleHook && baseHook && pollHook && _heat != null &&
                 nativeClick?.ReturnType == typeof(bool) && _pointedButton?.FieldType == typeof(GoPointerButton) &&
-                ReferenceEquals(assembly, KemyFurnitureProtocol.Published180Assembly) &&
-                assembly.ManifestModule.ModuleVersionId == ReleasedModule;
+                ReferenceEquals(assembly, KemyFurnitureProtocol.Published180Assembly) && KemyFurnitureProtocol.Published180ContentReady;
             Plugin.Logger.LogInfo("[KemySink] " + (Ready ? "Kemy 1.8.0 sink adapter ready." : "Sink adapter unavailable for this build."));
         }
 

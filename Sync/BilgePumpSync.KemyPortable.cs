@@ -58,7 +58,7 @@ namespace SailwindCoop.Sync
         }
 
         private bool PeerUsesFixedPumpMap(NetPeer peer, bool host)
-            => PortablePumpTarget.Supports(host ? _net.FeaturesOf(peer) : _net.HostModFeatures);
+            => KemyFurnitureProtocol.CanExchange(host ? _net.FeaturesOf(peer) : _net.HostModFeatures);
 
         private bool TryPortableKey(ShipItem item, BilgePump handle, out PortablePumpTarget target,
             out Vector3 axis, out float sign)
@@ -108,7 +108,7 @@ namespace SailwindCoop.Sync
         {
             if (!KemyPortableBilgePump.Finite(input) || input > 50f ||
                 CoopBehaviour.Instance?.WorldGameplayPaused == true ||
-                (_net.Role == Role.Client && !PortablePumpTarget.Supports(_net.HostModFeatures)) ||
+                (_net.Role == Role.Client && !KemyFurnitureProtocol.CanExchange(_net.HostModFeatures)) ||
                 !TryPortableKey(item, handle, out var key, out var axis, out var sign)) return;
             var pump = BindPortable(item, handle, key, axis, sign);
             if (pump == null) return;
@@ -122,7 +122,9 @@ namespace SailwindCoop.Sync
 
         private void SendPortable(PortablePumpTarget key, float degrees, float effort, NetPeer except = null)
         {
-            if (!key.Valid || !PortablePumpTarget.ValidStroke(degrees, effort)) return;
+            if (!key.Valid || !PortablePumpTarget.ValidStroke(degrees, effort) ||
+                KemyFurnitureProtocol.LocalFeature == ModFeatures.None ||
+                (_net.Role == Role.Client && !KemyFurnitureProtocol.CanExchange(_net.HostModFeatures))) return;
             _net.SendMod(new PumpStrokeMsg
             {
                 BoatIndex = key.Boat, Generation = key.Generation, PumpIndex = PortablePumpTarget.Marker,

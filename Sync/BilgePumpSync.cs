@@ -153,9 +153,9 @@ namespace SailwindCoop.Sync
                     };
                     if (_hulls.TryGetValue(pump.BoatIndex, out var hull) && LegacyPumpMapSafe(pump.BoatIndex, hull))
                         _net.Broadcast(message, DeliveryMethod.ReliableOrdered);
-                    else if (!guest || PortablePumpTarget.Supports(_net.HostModFeatures))
+                    else if (guest ? KemyFurnitureProtocol.CanExchange(_net.HostModFeatures) : KemyFurnitureProtocol.LocalFeature != ModFeatures.None)
                         _net.SendMod(message, ModFeatures.KemyFurnitureInteractions, DeliveryMethod.ReliableOrdered);
-                    else
+                    else if (guest)
                         KemyPortableBilgePump.Notice("A portable pump changed this boat's layout. Update the host to sync its fixed pumps.");
                 }
                 pump.OutRotation = pump.OutEffort = 0f;

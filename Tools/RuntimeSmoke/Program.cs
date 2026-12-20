@@ -53,6 +53,12 @@ internal static partial class Program
             Console.WriteLine("Kemy mesh smoke: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if ((args.Length == 1 || args.Length == 2) && args[0] == "--kemy-gate-only")
+        {
+            RunKemyGateSmoke(args.Length == 2 ? Path.GetFullPath(args[1]) : null);
+            Console.WriteLine("Kemy feature gate smoke: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if ((args.Length == 1 || args.Length == 2) && args[0] == "--classic-native-only")
         {
             if (args.Length == 2) _classicGameAssembly = Path.GetFullPath(args[1]);
@@ -75,6 +81,7 @@ internal static partial class Program
         try
         {
             RunKemySinkSmoke();
+            RunKemyGateSmoke(null);
             KemyShopMeshTests.Run(Test, Assert);
             Test("world pause keeps the clock held until the last reason clears", () => {
                 var clock = new WorldPauseClock();

@@ -21,8 +21,8 @@ namespace SailwindCoop.Sync
                 KemySinkCompat.Notify("The world is paused. Try the sink after it resumes.");
                 return;
             }
-            if (!KemySinkCompat.Ready || (IsClientSession &&
-                (((_net.HostModFeatures & KemyFurnitureProtocol.LocalFeature) & KemySinkFeature) == 0)))
+            if (!KemySinkCompat.Ready ||
+                (IsClientSession && !KemyFurnitureProtocol.CanExchange(_net.HostModFeatures)))
             {
                 KemySinkCompat.Notify(!KemySinkCompat.Ready
                     ? "This Kemy Furniture version does not support co-op sinks."
@@ -82,8 +82,8 @@ namespace SailwindCoop.Sync
                 msg.Actor == 0 || msg.OperationId == 0 || msg.WorldEffects != ItemOperationRequestMsg.KemySinkPair ||
                 msg.Changes.Length != 0 || msg.Created.Length != 0 || msg.Consumed.Length != 0 ||
                 msg.Damage.Length != 0 || msg.TotemAttraction != 0f || !msg.Sink.WellFormed ||
-                (peer != null && (((_net.FeaturesOf(peer) & KemyFurnitureProtocol.LocalFeature) & KemySinkFeature) == 0 ||
-                    Array.IndexOf(_net.ReadyClientIds(KemySinkFeature), msg.Actor) < 0))) return;
+                (peer != null && ((KemyFurnitureProtocol.LocalFeature & KemySinkFeature) == 0 ||
+                    !_net.HasReadyPeerFeature(peer, KemySinkFeature)))) return;
 
             if (_operationResults.TryGet(msg.Actor, msg.OperationId, out var retained))
             {

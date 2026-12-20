@@ -360,6 +360,7 @@ namespace SailwindCoop.Runtime
             // One set per call: a game update that removes a type faults only the set that names it.
             // Domain names match the ones each set reports itself.
             System.Action<string> patchFault = text => Plugin.Logger.LogError("[Coop] role=initializing " + text);
+            PatchHealth.Install("Kemy release material", KemyFurnitureProtocol.Initialize, patchFault);
             PatchHealth.Install("Input origin", () => InputScopePatches.Apply(_harmony), patchFault, required: true);
             PatchHealth.Install("Special item visuals", () => ItemInstrumentPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Charts", () => ChartPatches.Apply(_harmony), patchFault);
