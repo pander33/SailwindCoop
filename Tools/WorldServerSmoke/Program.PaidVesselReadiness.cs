@@ -10,11 +10,13 @@ internal static partial class Program
 {
     private static void RunPaidVesselReadinessTests(string root)
     {
+        // The full smoke runner invokes the shipyard suite more than once per temporary root.
+        string fixtureRoot = Path.Combine(root, "paid-vessel-" + Guid.NewGuid().ToString("N").Substring(0, 8));
         Test("Paid vessel marker commits with the wallet, replays once and survives the checkpoint cut",
-            () => TestPaidVesselMarkerStorage(root));
+            () => TestPaidVesselMarkerStorage(fixtureRoot));
         Test("Paid vessel scope: exact installed cut, bounded retry, restart and current component revision", TestPaidBodyReadiness);
         Test("Paid vessel checkpoint: real scoped candidate; staged grant only after both advancing pose parts",
-            () => TestPaidBodyCheckpoint(root));
+            () => TestPaidBodyCheckpoint(fixtureRoot));
     }
 
     private static void TestPaidBodyReadiness()
