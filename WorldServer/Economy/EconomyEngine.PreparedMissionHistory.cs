@@ -52,17 +52,22 @@ namespace SailwindCoop.WorldServer
             void Add(Guid player, int actual, int expected)
             {
                 if (!_db.Players.TryGetValue(player, out var profile)) return;
-                var book = profile.PreparedFreightHistory != null
-                    ? PreparedMissionBook.Decode(profile.PreparedFreightHistory)
-                    : new PreparedMissionBook();
-                book.Append(new PreparedMissionBook.Receipt
-                {
-                    Operation = op, Day = delivery.HistoryDay, Prefab = delivery.Before.GoodPrefabIndex,
-                    Region = currency, Expected = expected, Actual = actual, Reputation = delivery.Reputation,
-                    Count = 1, Destination = delivery.HistoryDestination,
-                });
-                profile.PreparedFreightHistory = book.Encode();
+                profile.PreparedFreightHistory = PreparedHistoryWithReceipt(profile.PreparedFreightHistory, op,
+                    delivery, currency, actual, expected);
             }
+        }
+
+        private static byte[] PreparedHistoryWithReceipt(byte[] prior, ulong op, PreparedDelivery delivery,
+            int currency, int actual, int expected)
+        {
+            var book = prior != null ? PreparedMissionBook.Decode(prior) : new PreparedMissionBook();
+            book.Append(new PreparedMissionBook.Receipt
+            {
+                Operation = op, Day = delivery.HistoryDay, Prefab = delivery.Before.GoodPrefabIndex,
+                Region = currency, Expected = expected, Actual = actual, Reputation = delivery.Reputation,
+                Count = 1, Destination = delivery.HistoryDestination,
+            });
+            return book.Encode();
         }
     }
 }

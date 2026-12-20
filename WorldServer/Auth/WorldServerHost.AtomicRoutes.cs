@@ -4,6 +4,17 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
+        private bool TryGetStagedAtomicIntentRoute(WorldClientSession session, AtomicIntentKey key, out Guid route)
+        {
+            route = Guid.Empty;
+            if (session == null || !RequiresScopedAuthorityV1 || key.Actor != session.PlayerId ||
+                !session.ScopedGrantSent || session.Stage != PeerJoinStage.Playing ||
+                !_sessionsById.TryGetValue(session.SessionId, out var actual) || !ReferenceEquals(actual, session) ||
+                (Database.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0) return false;
+            route = session.CurrentAtomicIntentRoute();
+            return route != Guid.Empty;
+        }
+
         private void RevokeScopedAtomicIntentRoute(WorldClientSession session)
         {
             var old = session.ForgetAtomicIntentRoute();

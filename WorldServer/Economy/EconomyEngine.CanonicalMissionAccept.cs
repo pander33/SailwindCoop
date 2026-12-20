@@ -133,6 +133,13 @@ namespace SailwindCoop.WorldServer
             return IsFiniteFloat(baseRep) && baseRep < int.MaxValue && (float)unitPrice < int.MaxValue;
         }
 
+        // V1 arithmetic is shared with the durable replay schema; do not change it in place.
+        internal static void CalculatePreparedFreightRewardV1(int price, float baseRep, int daysLate, out int amount, out int rep)
+        {
+            amount = (int)Math.Round(price - price * Math.Min(0.5f, daysLate * 0.05f));
+            rep = (int)Math.Round(baseRep - baseRep * Math.Min(1f, daysLate * 0.2f));
+        }
+
         // WAL tag 19 has already been written by releases which admitted a wider
         // range. Replay the recorded grant, including its recorded scalar values.
         private static bool ValidCanonicalFactsV1(MissionEntry mission) =>

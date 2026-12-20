@@ -9,6 +9,7 @@ internal static partial class Program
     private static void RunAtomicIntentTests(string root)
     {
         RunAtomicWireBridgeTests(root);
+        RunAtomicBoundMissionTests(root);
         Test("Paid intent: one Open per admitted actor, immutable quote, no ticket renewal", () => AtomicOpen(root));
         Test("Paid intent: exact Confirm and terminal receipt before planning; immutable debit", () => AtomicConfirm(root));
         Test("Paid intent: explicit cancel, competing keys, lost Prepare, archive watermark", () => AtomicCancel(root));

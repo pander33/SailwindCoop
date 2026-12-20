@@ -486,8 +486,7 @@ namespace SailwindCoop.WorldServer
             // preview: EndMission charges nothing when the final crate is delivered.
             int daysLate = Config.MissionTimerMode == ServerConfig.NoDeadline ? 0 :
                 (int)Math.Max(0L, Math.Min(10L, (long)Database.GameDay - prior.DueDay));
-            int amount = (int)Math.Round(price - price * Math.Min(0.5f, daysLate * 0.05f));
-            int rep = (int)Math.Round(baseRep - baseRep * Math.Min(1f, daysLate * 0.2f));
+            EconomyEngine.CalculatePreparedFreightRewardV1(price, baseRep, daysLate, out int amount, out int rep);
             var next = prior;
             next.DeliveredGoods++;
             var merged = new List<MissionEntry>(crew.SavedMissions);

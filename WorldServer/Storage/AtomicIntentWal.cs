@@ -38,7 +38,11 @@ namespace SailwindCoop.WorldServer
             if ((Db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)
                 ValidateCurrentCheckpoint(Db);
         }
-        partial void RegisterBuiltInDomains();
+        private void RegisterBuiltInDomains()
+        {
+            RegisterDomain(new AtomicCompassShelfReducer());
+            RegisterDomain(new EconomyEngine.AtomicBoundMissionDeliveryReducer());
+        }
 
         private void RegisterDomain(IAtomicDomainReducer reducer)
         {

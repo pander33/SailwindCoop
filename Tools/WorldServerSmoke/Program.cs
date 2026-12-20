@@ -315,13 +315,14 @@ internal static partial class Program
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
         if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));
         bool atomicIntentOnly = args.Contains("--atomic-intent-only");
+        bool atomicBoundMissionOnly = args.Contains("--atomic-bound-mission-only");
         bool vesselPricesOnly = args.Contains("--vessel-prices-only");
         bool nativeConsumptionOnly = args.Contains("--native-consumption-only");
         bool networkPerf = args.Contains("--network-perf");
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
-        if (!atomicIntentOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--crew-backup-only") &&
+        if (!atomicIntentOnly && !atomicBoundMissionOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--crew-backup-only") &&
             !args.Contains("--mod-bonds-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
             !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
@@ -330,6 +331,12 @@ internal static partial class Program
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (atomicBoundMissionOnly)
+            {
+                RunAtomicBoundMissionTests(tempRoot);
+                Console.WriteLine("Atomic bound missions: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--storage-cut-only"))
             {
                 Test("WAL preflight, whole committed cut, isolated receipts, fault fence and restart", () => TestWalWriteFaultFence(tempRoot));

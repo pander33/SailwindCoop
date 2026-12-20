@@ -11,14 +11,10 @@ namespace SailwindCoop.WorldServer
         // without changing the durable cut. Observe and commit in one turn.
         private bool TryGetAtomicShelfRoute(WorldClientSession session, AtomicIntentKey key, out Guid route)
         {
+            if (TryGetStagedAtomicIntentRoute(session, key, out route) && !NativeShelfCheckoutWal.IsEnabled(Database))
+                return true;
             route = Guid.Empty;
-            if (session == null || !RequiresScopedAuthorityV1 || key.Actor != session.PlayerId ||
-                !session.ScopedGrantSent || session.Stage != PeerJoinStage.Playing ||
-                !_sessionsById.TryGetValue(session.SessionId, out var actual) || !ReferenceEquals(actual, session) ||
-                (Database.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0 || NativeShelfCheckoutWal.IsEnabled(Database))
-                return false;
-            route = session.CurrentAtomicIntentRoute();
-            return route != Guid.Empty;
+            return false;
         }
 
         private static AtomicIntentReply ShelfReply(AtomicIntentReply reply) =>

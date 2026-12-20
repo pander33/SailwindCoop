@@ -220,8 +220,5 @@ namespace SailwindCoop.WorldServer
         }
     }
 
-    internal sealed partial class AtomicIntentWal
-    {
-        partial void RegisterBuiltInDomains() => RegisterDomain(new AtomicCompassShelfReducer());
-    }
+
 }

@@ -1222,27 +1222,29 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void ApplyPreparedDelivery(PreparedDelivery delivery)
+        private void ApplyPreparedDelivery(PreparedDelivery delivery) => ApplyPreparedDelivery(_db, delivery);
+
+        private static void ApplyPreparedDelivery(WorldDatabase db, PreparedDelivery delivery)
         {
-            var crew = _db.Crews[delivery.Crew];
+            var crew = db.Crews[delivery.Crew];
             crew.SavedMissions.Clear();
             crew.SavedMissions.AddRange(delivery.Journal);
             if (!crew.SavedMissions.Exists(x => x.MissionIndex == delivery.Before.MissionIndex))
-                _db.Sidecars.Remove(FreightKey(crew.CrewId, delivery.Before.MissionIndex));
-            if (!_db.Items.TryGetValue(delivery.Item, out var item))
+                db.Sidecars.Remove(FreightKey(crew.CrewId, delivery.Before.MissionIndex));
+            if (!db.Items.TryGetValue(delivery.Item, out var item))
             {
                 item = new ItemRecord { ItemId = delivery.Item, PrefabIndex = delivery.Before.GoodPrefabIndex,
                     MissionIndex = delivery.Before.MissionIndex };
-                _db.Items.Add(delivery.Item, item);
+                db.Items.Add(delivery.Item, item);
             }
             item.Placement = ItemPlacementKind.Tombstone;
             item.TombstoneReason = "MissionDeliver";
             item.HolderPlayerId = Guid.Empty;
             item.LifecycleRevision = unchecked(delivery.Lifecycle + 1);
             if (delivery.Reputation == 0) return;
-            ApplyCrewReputationInternal(delivery.Crew, (byte)delivery.Destination, delivery.Reputation);
+            ApplyCrewReputationInternal(db, delivery.Crew, (byte)delivery.Destination, delivery.Reputation);
             if (delivery.Origin >= 0)
-                ApplyCrewReputationInternal(delivery.Crew, (byte)delivery.Origin, delivery.Reputation);
+                ApplyCrewReputationInternal(db, delivery.Crew, (byte)delivery.Origin, delivery.Reputation);
         }
 
         internal bool CreditCrewMissionReward(Guid actorId, int currency, int amount,
@@ -1333,13 +1335,16 @@ namespace SailwindCoop.WorldServer
                 pr.Reputation[i] = rep[i];
         }
 
-        private void ApplyCrewReputationInternal(Guid crewId, byte safeRegion, int repAmount)
+        private void ApplyCrewReputationInternal(Guid crewId, byte safeRegion, int repAmount) =>
+            ApplyCrewReputationInternal(_db, crewId, safeRegion, repAmount);
+
+        private static void ApplyCrewReputationInternal(WorldDatabase db, Guid crewId, byte safeRegion, int repAmount)
         {
-            if (!_db.Crews.TryGetValue(crewId, out CrewRecord crew) || crew == null) return;
+            if (!db.Crews.TryGetValue(crewId, out CrewRecord crew) || crew == null) return;
             int idx = safeRegion < 8 ? safeRegion : 0;
             for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
             {
-                if (!_db.Players.TryGetValue(crew.MemberPlayerIds[i], out PlayerRecord member) || member == null)
+                if (!db.Players.TryGetValue(crew.MemberPlayerIds[i], out PlayerRecord member) || member == null)
                     continue;
                 if (member.Reputation == null || member.Reputation.Length < 8)
                 {
