@@ -1,10 +1,11 @@
 using System.IO;
+using System.Linq;
 using Mono.Cecil;
 using SailwindCoop.Sync;
 
 internal static partial class Program
 {
-    private static void RunKemyGateSmoke(string fixtureDll)
+    private static void RunKemyGateSmoke(string fixtureDll, string candidate = null)
     {
         Test("Kemy transport requires exact installed material and both ready adapters", () =>
         {
@@ -13,6 +14,35 @@ internal static partial class Program
                     "Kemy optional-bit activation did not require all three conditions: " + mask);
             Assert(!KemyPublishedContent.MatchesSiblingBundle(null), "absent plugin path treated as released");
         });
+        if (candidate != null)
+            Test("Kemy feature material is verified only at startup and both adapters require a bilateral bit", () =>
+            {
+                using var coOp = AssemblyDefinition.ReadAssembly(candidate);
+                const string gate = "SailwindCoop.Sync.KemyFurnitureProtocol";
+                const string shop = "SailwindCoop.Sync.KemyShopMeshPatch";
+                var startup = KemyCalls(FindKemyMethod(coOp, gate, "Initialize")).ToArray();
+                var bit = KemyCalls(FindKemyMethod(coOp, gate, "get_LocalFeature")).ToArray();
+                var shopCalls = KemyCalls(FindKemyMethod(coOp, shop, "TryInstall")).ToArray();
+                Assert(KemyCalls(FindKemyMethod(coOp, "SailwindCoop.Runtime.CoopBehaviour", "Awake"))
+                        .Count(m => m.DeclaringType.FullName == gate && m.Name == "Initialize") == 1 &&
+                    startup.Count(m => m.Name == "IsReleasedBuild") == 1 &&
+                    startup.Count(m => m.Name == "MatchesSiblingBundle") == 1 &&
+                    bit.Count(m => m.Name == "get_Ready" &&
+                        (m.DeclaringType.Name == "KemySinkCompat" || m.DeclaringType.Name == "KemyPortableBilgePump")) == 2 &&
+                    bit.All(m => m.Name != "Initialize" && m.Name != "IsReleasedBuild" && m.Name != "MatchesSiblingBundle"),
+                    "startup qualification not shared, or optional bit advertised prematurely");
+                Assert(shopCalls.Count(m => m.DeclaringType.FullName == gate && m.Name == "get_Published180Assembly") == 1 &&
+                    shopCalls.All(m => m.Name != "IsReleasedBuild"),
+                    "shop patch unnecessarily reloads the publisher DLL");
+                const string pump = "SailwindCoop.Sync.BilgePumpSync";
+                Assert(KemyCalls(FindKemyMethod(coOp, pump, "RecordPortable")).Any(m => m.Name == "CanExchange") &&
+                    KemyCalls(FindKemyMethod(coOp, pump, "SendPortable")).Any(m => m.Name == "get_LocalFeature") &&
+                    KemyCalls(FindKemyMethod(coOp, pump, "PeerUsesFixedPumpMap")).Any(m => m.Name == "CanExchange") &&
+                    KemyCalls(FindKemyMethod(coOp, pump, "ReceivePortable")).Any(m => m.Name == "HasReadyPeerFeature") &&
+                    KemyCalls(FindKemyMethod(coOp, "SailwindCoop.Sync.ItemSync", "ApplyKemySink"))
+                        .Any(m => m.Name == "HasReadyPeerFeature"),
+                    "a negotiated packet path stopped checking the actual peer and local feature");
+            });
         if (fixtureDll == null) return;
         Test("Kemy released DLL and sibling asset bytes qualify together; a missing bundle does not", () =>
         {

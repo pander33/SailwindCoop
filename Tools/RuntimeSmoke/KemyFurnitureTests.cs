@@ -51,11 +51,22 @@ internal static partial class Program
             var shopInstall = FindKemyMethod(candidate, shop, "TryInstall");
             var shopCheck = KemyCalls(shopInstall).ToArray();
             var releaseCheck = KemyCalls(FindKemyMethod(candidate, published, "IsReleasedBuild")).ToArray();
+            var loadedAssembly = apply.Body.Instructions.Single(i => i.Operand is MethodReference m &&
+                m.DeclaringType.FullName == "System.Type" && m.Name == "get_Assembly");
+            // Release compilers can lower ReferenceEquals to IL equality.
+            bool comparesLoadedAssembly = SameKemyReference(loadedAssembly);
+            int directProof = shopCheck.Count(m => m.DeclaringType.FullName == published && m.Name == "IsReleasedBuild");
+            // The final integration can provide the same published DLL proof
+            // through its cached optional packet gate; its tests verify the cache.
+            int cachedProof = shopCheck.Count(m => m.DeclaringType.FullName == "SailwindCoop.Sync.KemyFurnitureProtocol" &&
+                m.Name == "get_Published180Assembly");
+            bool proofSource = (directProof == 1 && cachedProof == 0 &&
+                shopCheck.Any(m => m.Name == "get_ModuleVersionId") && shopCheck.Any(m => m.Name == "GetFullPath")) ||
+                (directProof == 0 && cachedProof == 1);
             Assert(patchCalls.Count(m => m.DeclaringType.FullName == shop && m.Name == "TryInstall") == 1 &&
-                patchCalls.Any(m => m.Name == "ReferenceEquals") &&
+                comparesLoadedAssembly && patchCalls.Any(m => m.Name == "get_IsStatic") &&
                 shopInstall.Parameters.Any(p => p.IsOut && p.ParameterType.FullName == "System.Reflection.Assembly&") &&
-                shopCheck.Any(m => m.Name == "get_ModuleVersionId") && shopCheck.Any(m => m.Name == "GetFullPath") &&
-                shopCheck.Count(m => m.DeclaringType.FullName == published && m.Name == "IsReleasedBuild") == 1 &&
+                proofSource &&
                 releaseCheck.Any(m => m.DeclaringType.FullName == "System.Version" && m.Name == "Equals") &&
                 releaseCheck.Any(m => m.Name == "ComputeHash") &&
                 HasKemyString(FindKemyMethod(candidate, published, ".cctor"), kemy.MainModule.Mvid.ToString()),
@@ -69,8 +80,10 @@ internal static partial class Program
                 KemyCalls(post).Any(m => m.Name == "Changed") && KemyCalls(post).Count(m => m.Name == "RelayLevelPose") == 1,
                 "only a native successful changed pose may use the existing relay");
             var snapshot = candidate.MainModule.GetType(compat).NestedTypes.Single(t => t.Name == "LevelPose");
-            var changed = KemyCalls(snapshot.Methods.Single(m => m.Name == "Changed")).ToArray();
-            Assert(changed.Any(m => m.Name == "ReferenceEquals") &&
+            var changedMethod = snapshot.Methods.Single(m => m.Name == "Changed");
+            var changed = KemyCalls(changedMethod).ToArray();
+            var capturedItem = changedMethod.Body.Instructions.Single(i => i.Operand is FieldReference f && f.Name == "_item");
+            Assert(SameKemyReference(capturedItem) &&
                 changed.Any(m => m.DeclaringType.Name == "Vector3" && m.Name == "Equals") &&
                 changed.Any(m => m.DeclaringType.Name == "Quaternion" && m.Name == "Equals"),
                 "the already-level successful result must not publish a pose; compare the exact item's position and rotation");
@@ -202,6 +215,24 @@ internal static partial class Program
 
     private static IEnumerable<MethodReference> KemyCalls(MethodDefinition method) =>
         method.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>();
+
+    private static bool SameKemyReference(Instruction firstOperand)
+    {
+        // The next instruction loads the second reference, then the compiler
+        // either calls ReferenceEquals or directly compares the two references.
+        var compare = firstOperand.Next?.Next;
+        if (compare == null) return false;
+        switch (compare.OpCode.Code)
+        {
+            case Code.Ceq:
+            case Code.Beq:
+            case Code.Beq_S:
+            case Code.Bne_Un:
+            case Code.Bne_Un_S: return true;
+            default: return compare.Operand is MethodReference m && m.Name == "ReferenceEquals" &&
+                m.DeclaringType.FullName == "System.Object";
+        }
+    }
 
     private static bool HasKemyString(MethodDefinition method, string value) =>
         method.Body.Instructions.Any(i => i.Operand is string text && text == value);

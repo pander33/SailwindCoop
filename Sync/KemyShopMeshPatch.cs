@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
+
 using System.Linq;
 using System.Reflection;
 using BepInEx;
@@ -25,12 +25,8 @@ namespace SailwindCoop.Sync
             bool attemptedInstall = false;
             try
             {
-                var assembly = plugin.Instance?.GetType().Assembly;
-                if (assembly == null || assembly.GetName().Name != "KemyFurniture" ||
-                    string.IsNullOrEmpty(plugin.Location) || string.IsNullOrEmpty(assembly.Location) ||
-                    !string.Equals(Path.GetFullPath(plugin.Location), Path.GetFullPath(assembly.Location),
-                        StringComparison.OrdinalIgnoreCase) ||
-                    !KemyShopMeshContract.IsReleasedBuild(plugin.Metadata.Version, assembly.ManifestModule.ModuleVersionId, plugin.Location))
+                var assembly = KemyFurnitureProtocol.Published180Assembly;
+                if (assembly == null || !ReferenceEquals(assembly, plugin.Instance?.GetType().Assembly))
                 {
                     Warn("the loaded Furniture plugin is not the verified 1.8.0 build");
                     return;

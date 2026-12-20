@@ -53,9 +53,10 @@ internal static partial class Program
             Console.WriteLine("Kemy mesh smoke: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
-        if ((args.Length == 1 || args.Length == 2) && args[0] == "--kemy-gate-only")
+        if (args.Length >= 1 && args.Length <= 3 && args[0] == "--kemy-gate-only")
         {
-            RunKemyGateSmoke(args.Length == 2 ? Path.GetFullPath(args[1]) : null);
+            RunKemyGateSmoke(args.Length >= 2 ? Path.GetFullPath(args[1]) : null,
+                args.Length == 3 ? Path.GetFullPath(args[2]) : null);
             Console.WriteLine("Kemy feature gate smoke: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
