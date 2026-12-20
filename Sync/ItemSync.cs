@@ -3931,6 +3931,15 @@ namespace SailwindCoop.Sync
             if (ItemOperationCapture.Absorb()) return;
             if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
             if (item == null) return;
+            // Check pending authored items first: a freshly swapped/withdrawn item has no host id yet
+            // (and its temporary local id could collide with an unrelated host item). Marking it here
+            // makes OnSpawnObject tombstone and consume the host copy as soon as its receipt lands.
+            int prefabIndex = PrefabIndexOf(item);
+            if (prefabIndex > 0 && _pendingClientItems.MarkSoldBeforeBind(item, prefabIndex))
+            {
+                Remember("out consume(pending) prefab=" + prefabIndex + " '" + item.name + "'");
+                return;
+            }
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
             SendRequest(e, ItemAction.Consume, reliable: true);

@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using BepInEx.Bootstrap;
@@ -152,8 +153,11 @@ namespace SailwindCoop.Sync
                     Plugin.Logger.LogWarning("[BetterFishingCompat] Optional lure swap sync was not installed: expected BetterFishing.LurePatches.SwappingLures or Go.Pointer was not found.");
                     return;
                 }
+                var preSwap = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreSwappingLures));
+                if (preSwap == null) return;
                 _goPointer = pointer;
-                harmony.Patch(swapping, prefix: new HarmonyMethod(typeof(BetterFishingCompat), nameof(PreSwappingLures)));
+                if (Harmony.GetPatchInfo(swapping)?.Prefixes.Any(p => p.PatchMethod == preSwap) == true) return;
+                harmony.Patch(swapping, prefix: new HarmonyMethod(preSwap));
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
@@ -176,7 +180,7 @@ namespace SailwindCoop.Sync
         private static IEnumerator ClientSwapLures(GameObject prefab, PickupableItem heldItem)
         {
             yield return new WaitForEndOfFrame();
-            if (prefab == null || heldItem == null) yield break;
+            if (prefab == null || heldItem == null || prefab.GetComponent<ShipItemFishingHook>() == null) yield break;
             ShipItem shipItem = null;
             try
             {

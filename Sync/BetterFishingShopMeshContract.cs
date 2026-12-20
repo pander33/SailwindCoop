@@ -74,6 +74,7 @@ namespace SailwindCoop.Sync
             // display.mesh = go.GetComponent<MeshFilter>().mesh;
             // newNode.AddComponent<MeshRenderer>();
             if (node < 0 || display < 0 || node == display ||
+                At(getter).labels.Count > 0 || At(setter).labels.Count > 0 ||
                 !IsComponentCall(At(start + 1), gameObject, "AddComponent", meshFilter) ||
                 Local(At(start + 3), store: false) != display ||
                 !IsPrefabArgument(At(start + 4)) ||

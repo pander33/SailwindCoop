@@ -285,6 +285,8 @@ internal static class BetterFishingAliasTests
                 (body, read, write) => body[write] = new CodeInstruction(OpCodes.Callvirt, WriteShared),
                 (body, read, write) => body.Add(new CodeInstruction(OpCodes.Callvirt, ReadMesh)),
                 (body, read, write) => body[write + 1] = new CodeInstruction(OpCodes.Ldloc_1),
+                (body, read, write) => body[read].labels.Add(new Label()),
+                (body, read, write) => body[write].labels.Add(new Label()),
             })
             {
                 var original = ShopFixture(out int read, out int write);

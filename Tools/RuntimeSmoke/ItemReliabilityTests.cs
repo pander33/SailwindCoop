@@ -603,6 +603,8 @@ internal static class ItemReliabilityTests
                 "BetterFishingCompat.Init must wire shop shared-mesh fix and client lure swap sync");
             Assert(Methods(bfCompat).Any(m => m.Name == "MoveNext" && Calls(m, "NotifyConsume") && Calls(m, "NotifyClientAuthored")),
                 "BetterFishingCompat.ClientSwapLures must notify consume and author swapped lure");
+            Assert(Calls(Method(items, "NotifyConsume"), "MarkSoldBeforeBind"),
+                "ItemSync.NotifyConsume must mark pending client-authored items before checking host ids");
 
             var instPatches = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.InstrumentPosePatches");
             var preFishPatch = Methods(instPatches).Single(m => m.Body != null &&
