@@ -160,6 +160,29 @@ internal static partial class Program
 
     private static void RunAtomicMissionHandInTests(string root)
     {
+        Test("Atomic freight first contact shows the read-only status check before offering a quote", () =>
+        {
+            var f = new MissionClientCase(root);
+            f.Bind();
+            f.C.ScopeResynced(f.Scope, f.Run, 10);
+            Guid witness = Guid.NewGuid();
+            Assert(f.C.ObservePrivate(f.ReadyMessage(witness), true) && f.C.Ready != null && !f.C.CanRequestQuote,
+                "a native observation cannot replace the correlated head");
+            Assert(PressMissionPanel(f.C, true, "Get delivery quote", out var initial) == null &&
+                initial.SequenceEqual(new[] { "Check server before quoting" }) &&
+                f.C.PrepareDisplayed(f.C.Ready) == null, "correct first action is discoverable on a clean client without any pre-poll");
+            var query = f.Request(PressMissionPanel(f.C, true, "Check server before quoting", out _), W.Tag.GetHead, Guid.Empty);
+            Assert(f.C.AwaitingHead && f.Journal.TryRead(out var before) && before == null,
+                "the first click is a read-only query, not a local intent");
+            Assert(f.Reply(new W.Frame(W.Tag.Head, f.Run, query.K, 10)) && f.C.CanRequestQuote &&
+                !f.C.AwaitingHead && !f.Read().Pending, "a clean current head does not prepare or confirm automatically");
+            Assert(PressMissionPanel(f.C, true, "no click", out var quoteButtons) == null &&
+                quoteButtons.Contains("Get delivery quote") && !quoteButtons.Contains("Hand in this crate") &&
+                !f.Read().Pending, "the fresh CTA requires a separate click");
+            var prepare = f.Request(PressMissionPanel(f.C, true, "Get delivery quote", out _), W.Tag.Prepare, witness);
+            Assert(prepare.Kind == P.Kind && prepare.BodyEquals(f.Cargo.Encode()) && f.Read().Phase == J.Stage.Preparing,
+                "only explicit second click records and requests the exact observed crate");
+        });
         Test("Atomic freight private wire waits for bootstrap and keeps exact displayed consent before send", () =>
         {
             var f = new MissionClientCase(root);

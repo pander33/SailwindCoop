@@ -20,10 +20,24 @@ namespace SailwindCoop.Runtime
             label("Cargo hand-in: " + AtomicBoundMissionPresentation.Destination);
             if (client.Message.Length != 0) label(client.Message);
             var ready = client.Ready;
+            bool showStatusInQuoteStep = false;
             if (ready != null)
             {
-                label("Crate #" + ready.Cargo.Item + " is ready for a server quote.");
-                if (button("Get delivery quote")) Send(client.PrepareDisplayed(ready));
+                if (client.CanRequestQuote)
+                {
+                    label("Crate #" + ready.Cargo.Item + " is ready for a server quote.");
+                    if (button("Get delivery quote")) Send(client.PrepareDisplayed(ready));
+                }
+                else if (client.HeadHasOpenIntent)
+                    label("Resolve the previous operation before asking for a new quote.");
+                else
+                {
+                    showStatusInQuoteStep = true;
+                    label(client.AwaitingHead
+                        ? "Waiting for delivery status. No hand-in has been requested."
+                        : "Check the server for any earlier delivery before requesting a quote.");
+                    if (button("Check server before quoting")) Send(client.ReadStatus());
+                }
             }
             else if (client.ObservationExpired)
                 label("The observation expired. Move the crate out of the turn-in area and try again.");
@@ -48,7 +62,7 @@ namespace SailwindCoop.Runtime
                 label("Previous delivery for crate #" + recovery.Cargo.Item + " needs review.");
                 if (button("Review previous hand-in")) client.AdoptDisplayed(recovery);
             }
-            if (button("Check delivery status")) Send(client.ReadStatus());
+            if (!showStatusInQuoteStep && button("Check delivery status")) Send(client.ReadStatus());
             if (client.Pending is AtomicIntentWire.Key pending && !client.NeedsSnapshot &&
                 button("Cancel or get final result")) Send(client.CancelDisplayed(pending));
         }

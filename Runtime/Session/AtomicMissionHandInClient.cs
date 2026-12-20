@@ -81,6 +81,9 @@ namespace SailwindCoop.Runtime
         internal string Message => Bound ? _message : "";
         internal Observation Ready => Bound && _bootstrapped && _observed != null && !_pending.HasValue &&
             _milliseconds() < _observed.Deadline ? _observed : null;
+        internal bool CanRequestQuote => Ready != null && _checkout.CanStartNewIntent;
+        internal bool HeadHasOpenIntent => Bound && _checkout.HeadHasOpenIntent;
+        internal bool AwaitingHead => Bound && _checkout.AwaitingHead;
         internal bool ObservationExpired => Bound && _observed != null && _milliseconds() >= _observed.Deadline;
         internal Confirmation Quote => Bound && _confirmation != null && _milliseconds() < _preparedObservationDeadline &&
             _checkout.QuoteIsCurrent(_confirmation.Key)
@@ -182,7 +185,7 @@ namespace SailwindCoop.Runtime
 
         internal WorldAdminEnvelopeMsg PrepareDisplayed(Observation displayed)
         {
-            if (displayed == null || !ReferenceEquals(displayed, Ready)) return null;
+            if (displayed == null || !CanRequestQuote || !ReferenceEquals(displayed, Ready)) return null;
             var frame = _checkout.Prepare(P.Kind, displayed.Cargo.Encode());
             if (frame == null)
             {
