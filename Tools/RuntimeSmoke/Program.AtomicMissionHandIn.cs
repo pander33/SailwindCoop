@@ -160,6 +160,38 @@ internal static partial class Program
 
     private static void RunAtomicMissionHandInTests(string root)
     {
+        Test("Atomic freight own pickup requires the live bootstrapped private cookie and exact held identity", () =>
+        {
+            var f = new MissionClientCase(root);
+            Guid Cookie() => f.C.OwnFreightPickupCookie(f.Scope.World, f.Scope.Epoch, f.Scope.Actor, f.Run);
+            Assert(Cookie() == Guid.Empty, "ordinary unbound client has no staged pickup authorization");
+            f.Bind();
+            Assert(Cookie() == Guid.Empty, "no custody fast path before scoped bootstrap");
+            f.C.ScopeResynced(f.Scope, f.Run, 10);
+            Assert(Cookie() == f.Route &&
+                f.C.OwnFreightPickupCookie(f.Scope.World, f.Scope.Epoch + 1, f.Scope.Actor, f.Run) == Guid.Empty &&
+                f.C.OwnFreightPickupCookie(f.Scope.World, f.Scope.Epoch, Guid.NewGuid(), f.Run) == Guid.Empty &&
+                f.C.OwnFreightPickupCookie(f.Scope.World, f.Scope.Epoch, f.Scope.Actor, Guid.NewGuid()) == Guid.Empty,
+                "only the current authenticated actor, world/epoch and server run can capture the real held state");
+            Assert(Client.MatchesOwnFreightPickupIdentity(17, 26, 3, 17, 26, 3) &&
+                !Client.MatchesOwnFreightPickupIdentity(17, 26, 3, 18, 26, 3) &&
+                !Client.MatchesOwnFreightPickupIdentity(17, 26, 3, 17, 27, 3) &&
+                !Client.MatchesOwnFreightPickupIdentity(17, 26, 3, 17, 26, 4) &&
+                !Client.MatchesOwnFreightPickupIdentity(17, 26, 3, 17, 26, 0), "mismatched cargo or local holder cannot authorize a replica");
+            Assert(Client.IsOwnFreightNativeRelease(true, false, false) &&
+                !Client.IsOwnFreightNativeRelease(false, false, false) &&
+                !Client.IsOwnFreightNativeRelease(true, true, false) &&
+                !Client.IsOwnFreightNativeRelease(true, false, true), "a cancelled native Drop cannot publish a synthetic loose projection");
+            Guid next = Guid.NewGuid();
+            Assert(f.C.ObservePrivate(T.PackBinding(new T.Binding(f.BoundNonce, f.Run, next, f.Scope)), true) &&
+                f.C.NeedsRebind && Cookie() == Guid.Empty, "a revocation removes the pickup gate before fresh bind");
+            f.Route = next; f.Bind();
+                        Assert(Cookie() == Guid.Empty, "the fresh binding also waits for scoped bootstrap");
+            f.C.ScopeResynced(f.Scope, f.Run, 11);
+            Assert(Cookie() == next, "a freshly bootstrapped route has a different cookie");
+            f.Playing = false;
+            Assert(Cookie() == Guid.Empty, "loss of Playing authority closes pickup without creating an intent");
+        });
         Test("Atomic freight first contact shows the read-only status check before offering a quote", () =>
         {
             var f = new MissionClientCase(root);

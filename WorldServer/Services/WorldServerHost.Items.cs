@@ -787,7 +787,8 @@ namespace SailwindCoop.WorldServer
         }
 
         private bool HandleBubbleLeaderItemState(ActiveBubble stateBubble, WorldClientSession leaderSess, ItemStateMsg st,
-            DeliveryMethod delivery, byte channel, long wallNowMs, out bool correctedWaterPlacement)
+            DeliveryMethod delivery, byte channel, long wallNowMs, out bool correctedWaterPlacement,
+            AtomicLeaderMissionProofWire.Stamp ownProof = default)
         {
             correctedWaterPlacement = false;
             if (st == null || st.InstanceId <= 0 || st.PrefabIndex <= 0 || IsHandoverItemState(st))
@@ -859,6 +860,10 @@ namespace SailwindCoop.WorldServer
                 stateBubble.BubbleId, stateBubble.BubbleEpoch, leaderSess.NetId, revision);
             if (sameLooseStream && sample < rec.LastLoosePose.SampleTick)
             {
+                // A reordered canonical same-revision confirmation can certify
+                // the observed release without reinstalling its older pose.
+                if (orderedItemState && rec.MissionIndex >= 0)
+                    ConfirmStagedOwnLeaderDrop(leaderSess, stateBubble, rec, st, ownProof);
                 // ReliableOrdered is ordered only against its own channel. A delayed
                 // settle must not undo newer motion, even on a different support.
                 // Keep a correlated reply private to the requester and use the
@@ -898,6 +903,7 @@ namespace SailwindCoop.WorldServer
             int previousCarrier = CargoCarrierIndex(rec);
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
             Guid previousHand = rec.Placement == ItemPlacementKind.PlayerHand ? rec.HolderPlayerId : Guid.Empty;
+            uint previousItemRevision = rec.ItemRevision;
             if (st.InventorySlot >= 0)
             {
                 Guid beltHolderId = holderSess?.PlayerId ?? rec.HolderPlayerId;
@@ -1032,6 +1038,8 @@ namespace SailwindCoop.WorldServer
             ObservePublicHand(stateBubble, leaderSess, holderSess, rec, st);
             if (rec.MissionIndex >= 0 && _missionReleases.Count != 0)
                 ConfirmMissionRelease(stateBubble, leaderSess, rec, st, previousHand);
+            if (AtomicMissionStageConfigured)
+                ObserveStagedOwnLeaderDrop(leaderSess, stateBubble, rec, st, previousHand, previousItemRevision, orderedItemState, ownProof);
             if (loosePose && (!sameLooseStream || sample > rec.LastLoosePose.SampleTick))
                 rec.LastLoosePose = new ItemRecord.LoosePoseClock { BubbleId = stateBubble.BubbleId,
                     Epoch = stateBubble.BubbleEpoch, Leader = leaderSess.NetId, Revision = revision, SampleTick = sample,

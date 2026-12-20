@@ -98,6 +98,20 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal bool IsStagedGoldRockFreightPickup(ShipItem item, int itemId, int prefab)
+        {
+            if (!BoundFreightAvailable || FreightProjectionPending || item == null || !item.CompareTag("Good") ||
+                !_cargoProjection.HasExactItems || PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>())) return false;
+            var good = item.GetComponent<Good>();
+            var mission = good?.GetAssignedMission();
+            if (!CanPrepareFreightRoute(mission) || mission.destinationPort.portIndex != AtomicBoundMissionPresentation.DestinationPort ||
+                !ItemOwnership.TryMissionSlot(itemId, out int slot, out bool ownCrew) || !ownCrew ||
+                slot != good.GetMissionIndex() || !IsBoundFreightSlot(slot) ||
+                !_cargoProjection.Permits(slot, itemId, _freightIds[slot])) return false;
+            return Array.Exists(_serverBase, m => m.MissionIndex == slot && m.GoodPrefabIndex == prefab &&
+                m.DestinationPort == AtomicBoundMissionPresentation.DestinationPort && m.ModFlags == 0 && m.PostalKind == 0);
+        }
+
         internal bool BlocksNativeFreightDelivery(Good good)
         {
             if (!SessionGateway.IsDedicatedPlaying || good == null || PostalExpansionCompat.IsLetter(good.GetComponent<SaveablePrefab>()))

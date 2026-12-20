@@ -11,8 +11,8 @@ namespace SailwindCoop.WorldServer
     internal static class AtomicBoundMissionDelivery
     {
         internal const ushort Kind = 2;
-        internal const int DestinationPort = 0;
-        internal const string DestinationName = "Gold Rock City";
+        internal const int DestinationPort = AtomicBoundMissionPresentation.DestinationPort;
+        internal const string DestinationName = AtomicBoundMissionPresentation.Destination;
         private const byte Version = 1;
 
         // Only the host creates this after resolving the current physical route.

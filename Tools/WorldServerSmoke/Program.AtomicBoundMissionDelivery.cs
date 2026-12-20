@@ -22,6 +22,40 @@ internal static partial class Program
             () => TestAtomicMissionIngress(root, standard: false, staged: true, restart: MissionIngressRestart.Open));
         Test("Freight private ingress replays a durable Cancel without ordinary settlement",
             () => TestAtomicMissionIngress(root, standard: false, staged: true, restart: MissionIngressRestart.Cancelled));
+        Test("The actual leader's ordered pickup/drop and later native port entry pay once",
+            () => TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.Ordered));
+        Test("The leader's delayed ordered drop certifies one accepted physical projection without rewinding pose",
+            () => TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.Reordered));
+        Test("Leader custody waits only briefly for the current ordered release; timeout cannot auto-pay",
+            () => TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.NoOrdered));
+        Test("A leader scope rotation, drop expiry or wallet change cannot fall into ordinary payout",
+            () =>
+            {
+                TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.ChangedScope);
+                TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.ChangedWhileHeld);
+                TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.Expired);
+                TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.ChangedWallet);
+            });
+        Test("A reached capacity never settles a chosen leader Drop; an unbound genuine Drop stays ordinary",
+            () =>
+            {
+                TestAtomicMissionIngress(root, standard: false, staged: true, claimLimit: 0, own: OwnLeaderHandIn.Busy);
+                TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.Unbound);
+            });
+        Test("A leader Drop does not change routes or wallet when binding or eligibility change afterwards",
+            () =>
+            {
+                TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.BindAfterDrop);
+                TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.WalletEligibleAfterDrop);
+            });
+        Test("Rotating the leader scope before queued ordinary or scoped pickup/drop/port cannot manufacture proof",
+            () =>
+            {
+                TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.OldQueue);
+                TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.UnboundOldQueue);
+            });
+        Test("A staged leader Open replays without a live physical witness, payment, or confirmation ticket",
+            () => TestAtomicMissionIngress(root, standard: false, staged: true, own: OwnLeaderHandIn.Restart));
         Test("Staged bound freight commands conflict at the last closed sequence, unlike read-only recovery",
             () => TestAtomicBoundMissionCommandConflict(root));
         Test("Staged bound freight: exact custody and membership; cancel and requote leave both cargo and treasury alone",

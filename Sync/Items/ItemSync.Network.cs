@@ -30,6 +30,7 @@ namespace SailwindCoop.Sync
             {
                 CancelCrateRequest(pickedId);
                 _pendingCargoRequests.Remove(pickedId);
+                PublishStagedLeaderFreightPickup(pointer, item);
             }
             if (!SessionGateway.IsBubbleMember(_net)) return;
             if (pointer != null) _gp = pointer;   // HeldItem() reads _gp
@@ -64,6 +65,44 @@ namespace SailwindCoop.Sync
             }
             SendRequest(e, ItemAction.Pickup, reliable: true);
             Remember("out pickup #" + e.Index + " '" + item.name + "'");
+        }
+
+        private ItemEntry _stagedOwnFreightLoose;
+        private uint _stagedOwnFreightLooseRevision;
+        private Guid _stagedOwnFreightLooseRoute;
+
+        private void PublishStagedLeaderFreightPickup(GoPointer pointer, ShipItem item)
+        {
+            if (_stagedOwnFreightLoose?.Item == item)
+            {
+                _stagedOwnFreightLoose = null;
+                _stagedOwnFreightLooseRoute = Guid.Empty;
+                _stagedOwnFreightLooseRevision = 0;
+            }
+            var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
+            if (dedicated?.CanCaptureStagedLeaderFreightPickup != true || pointer == null ||
+                pointer.GetHeldItem() != item || !LocalHand(item)) return;
+            RefreshItems(force: false);
+            if (!_byItem.TryGetValue(item, out var entry) || entry.Item != item || !IsCurrentItemEntry(entry) ||
+                DeckAuthorityHeld(entry) || (entry.HolderNetId != 0 && entry.HolderNetId != dedicated.AssignedNetId) ||
+                MissionSync.Instance?.IsStagedGoldRockFreightPickup(item, entry.InstanceId, entry.PrefabIndex) != true) return;
+
+            // This is a real native held replica, not a compensating state
+            // synthesized from a later loose item. Ordinary leader pickup still
+            // uses its original stream when the isolated binding is absent.
+            var state = BuildState(entry, _net.Clock.ServerTick);
+            if (dedicated.TrySendStagedLeaderFreightPickup(state, entry.InstanceId, entry.PrefabIndex))
+                RecordHostSentPose(entry, state, clearDeferredFar: true);
+        }
+
+        internal bool TrySendStagedLeaderFreightPort(ShipItem item, MissionDeliverMsg native)
+        {
+            var entry = _stagedOwnFreightLoose;
+            return entry != null && entry.Item == item && native.InstanceId == entry.InstanceId &&
+                native.PrefabIndex == entry.PrefabIndex && entry.Revision == _stagedOwnFreightLooseRevision &&
+                IsCurrentItemEntry(entry) && !LocalHand(item) &&
+                Runtime.CoopBehaviour.Instance?.Dedicated?.TrySendStagedLeaderFreightPort(
+                    native, _stagedOwnFreightLooseRoute, _stagedOwnFreightLooseRevision) == true;
         }
 
         private void PreparePendingBeforeBindDrop(ShipItem item)
@@ -129,6 +168,13 @@ namespace SailwindCoop.Sync
                 _localHeld.Remove(item);
                 return;
             }
+
+            var stagedDedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
+            if (stagedDedicated?.CanCaptureStagedLeaderFreightPickup == true &&
+                !Runtime.AtomicMissionHandInClient.IsOwnFreightNativeRelease(pointer != null,
+                    pointer != null && pointer.GetHeldItem() == item, LocalHand(item)) &&
+                MissionSync.Instance?.IsStagedGoldRockFreightPickup(item, e.InstanceId, e.PrefabIndex) == true)
+                return; // A cancelled or intercepted native Drop must not publish a synthetic loose replica.
 
             _localHeld.Remove(item);
             e.InventorySlot = -1;
@@ -236,7 +282,15 @@ namespace SailwindCoop.Sync
                 // Keep WasActive armed for dynamic free drops so the landed/water resting pose is
                 // always flushed via SendReliableSettle even if the fall finishes between stream ticks.
                 e.WasActive = !placedAttach && !item.nailed && !ItemComponents.InStove(item) && !IsHanging(item);
-                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (stagedDedicated?.CanCaptureStagedLeaderFreightPickup == true &&
+                    MissionSync.Instance?.IsStagedGoldRockFreightPickup(item, e.InstanceId, e.PrefabIndex) == true &&
+                    stagedDedicated.TrySendStagedLeaderFreightRelease(state, out var route))
+                {
+                    _stagedOwnFreightLoose = e;
+                    _stagedOwnFreightLooseRevision = state.Revision;
+                    _stagedOwnFreightLooseRoute = route;
+                }
+                else SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("out drop(host) #" + e.Index + " '" + item.name + "'");
             }
         }

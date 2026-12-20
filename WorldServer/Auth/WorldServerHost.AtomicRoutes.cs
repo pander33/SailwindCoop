@@ -21,7 +21,11 @@ namespace SailwindCoop.WorldServer
         private void RevokeScopedAtomicIntentRoute(WorldClientSession session)
         {
             var old = session.ForgetAtomicIntentRoute();
-            if (old != Guid.Empty) WalTx?.AtomicIntents?.RevokeRoute(session.PlayerId, old);
+            if (old != Guid.Empty)
+            {
+                session.StagedFreightScopeWasRevoked = true;
+                WalTx?.AtomicIntents?.RevokeRoute(session.PlayerId, old);
+            }
         }
 
         // Called only by trusted admission and scope lifecycle, never by a paid

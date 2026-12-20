@@ -263,6 +263,14 @@ namespace SailwindCoop.WorldServer
             ActiveBubble bubble, DeliveryRoute route, bool positionConfirmed)
         {
             if (TryStageAtomicBoundMission(source, route, positionConfirmed)) return;
+            // A negotiated leader Drop has already chosen the staged path.
+            // Lost authority, position, wallet or policy cannot switch payout paths.
+            if (route.Release?.OwnLeaderElectedAtomic == true)
+            {
+                SendObservedMissionResult(source, route.ClientRequest, route.ObserverReceipt, false,
+                    "The cargo hand-in expired or changed. Pick up the cargo and try again.");
+                return;
+            }
             MissionEntry settled = default;
             bool delivered = positionConfirmed && TryCommitPreparedDelivery(source, actor, crew, bubble, route, out settled);
             SendObservedMissionResult(source, route.ClientRequest, route.ObserverReceipt, delivered,
@@ -477,11 +485,15 @@ namespace SailwindCoop.WorldServer
             // Staging permits ordinary settlement here only for a currently
             // witnessed Drop. A loose pose replayed from a checkpoint cannot
             // replace consent when a Ready or a closed attempt kept no live route.
-            // The staged proof currently covers crew members observed by a
-            // different leader; don't enable it as a production parity path.
+            // This rule is fixture-only: the ordinary Dedicated path is unchanged.
             if (AtomicMissionStageConfigured && route.Freight != Guid.Empty &&
                 prior.DestinationPort == AtomicBoundMissionDelivery.DestinationPort &&
                 (route.Release?.Witnessed != true || route.Release.Revision == 0))
+                return false;
+
+            if (route.Release?.IsOwnLeaderDrop == true &&
+                (Economy.ResolveActiveWallet(actor, out var currentShared) == null ||
+                 (currentShared?.CrewId == crew.CrewId) != route.Release.OwnLeaderSharedAtDrop))
                 return false;
 
             if (route.Release != null && (!StillReleasedForSettlement(session, actor, cargo, route) ||

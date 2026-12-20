@@ -601,8 +601,10 @@ namespace SailwindCoop.Sync
                 ShowHandInSyncHint();
                 return true;
             }
-            SessionGateway.Send(_net, new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab,
-                PortIndex = port.portIndex, RequestId = request, PrepareOnly = true }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            var native = new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab,
+                PortIndex = port.portIndex, RequestId = request, PrepareOnly = true };
+            if (!items.TrySendStagedLeaderFreightPort(item, native))
+                SessionGateway.Send(_net, native, LiteNetLib.DeliveryMethod.ReliableOrdered);
             return true;
         }
 

@@ -39,6 +39,7 @@ namespace SailwindCoop.Runtime
 
         private void ResetScopedJoin()
         {
+            ResetStagedLeaderFreightPickup();
             ResetNativeLampMode();
             SupportsScopedAuthorityV1 = false;
             SupportsAtomicNativeShipyard = _offeredAtomicNativeShipyard = false;

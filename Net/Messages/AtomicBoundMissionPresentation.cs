@@ -8,6 +8,7 @@ namespace SailwindCoop.Net
     internal static class AtomicBoundMissionPresentation
     {
         internal const ushort Kind = 2;
+        internal const int DestinationPort = 0;
         internal const string Destination = "Gold Rock City";
         private const byte Version = 1;
         private const int RequestBytes = 21, TermsBytes = 100, ReceiptBytes = 39;

@@ -21,6 +21,17 @@ namespace SailwindCoop.WorldServer
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 
+            AtomicLeaderMissionProofWire.Stamp ownFreightProof = default;
+            if (type == MsgType.WorldAdminEnvelope && AtomicLeaderMissionProofWire.Claims(payload))
+            {
+                if (method != DeliveryMethod.ReliableOrdered || channel != PeerExt.InteractiveChannel ||
+                    !session.Routing.IsBubbleLeader || !TryGetAtomicMissionBinding(session, out var bound) ||
+                    !AtomicLeaderMissionProofWire.TryUnwrap(payload, out ownFreightProof, out type, out payload) ||
+                    ownFreightProof.Route != bound.Route) return;
+                // Continue through the regular direction/admission, custody
+                // validation and public projection of the native inner message.
+            }
+
             // Accept only the negotiated item family in the client-to-server
             // form of this envelope. The actual connection, never a claimed
             // sender or stale bubble lease, supplies its authority.
@@ -413,6 +424,17 @@ namespace SailwindCoop.WorldServer
                         if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord sender)) return;
                         if (request is MissionDeliverMsg witness)
                         {
+                            if (ownFreightProof.Valid)
+                            {
+                                if (!accessReader.EndOfData || witness.InstanceId <= 0 || witness.PrefabIndex <= 0 ||
+                                    !witness.PrepareOnly || witness.PostalDropOff || witness.StagedCargo || witness.RequestId == 0 ||
+                                    witness.PortIndex != AtomicBoundMissionDelivery.DestinationPort ||
+                                    witness.ReleaseActor != 0 || witness.ReleaseRevision != 0 ||
+                                    HasReleasedMissionObserverReceipt(session, witness.RequestId)) return;
+                                if (!OnReleasedCargoWitness(session, reqBubble, witness, explicitWitness: false, ownProof: ownFreightProof))
+                                    SendMissionDeliveryResult(session, witness.RequestId, false, "Pick up and drop the cargo again to confirm this hand-in.");
+                                return;
+                            }
                             if (witness.ReleaseActor != 0 || witness.ReleaseRevision != 0)
                             {
                                 if (method == DeliveryMethod.ReliableOrdered)
@@ -720,9 +742,12 @@ namespace SailwindCoop.WorldServer
                         {
                             var isReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                             if (!(Protocol.ReadBody(MsgType.ItemState, isReader) is ItemStateMsg isMsg)) return;
+                            if (ownFreightProof.Valid && (!isReader.EndOfData || ownFreightProof.Revision != isMsg.Revision ||
+                                (ownFreightProof.Step == AtomicLeaderMissionProofWire.Phase.Hand
+                                    ? isMsg.HolderNetId != session.NetId : isMsg.HolderNetId != 0))) return;
                             bool fenced = FenceCaulkStackObservation(session, isMsg);
                             if (!HandleBubbleLeaderItemState(stateBubble, session, isMsg, method, channel, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                                out bool correctedWaterPlacement)) return;
+                                out bool correctedWaterPlacement, ownFreightProof)) return;
                             if (fenced || correctedWaterPlacement || NativeSoupSlice.IsPot(isMsg.PrefabIndex) &&
                                 Database.Items.TryGetValue((uint)isMsg.InstanceId, out var soup) &&
                                 soup.NativeConsumeRevision != 0 && isMsg.Revision <= soup.NativeConsumeRevision)

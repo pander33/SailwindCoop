@@ -2,19 +2,24 @@ using System;
 using System.IO;
 using System.Linq;
 using LiteNetLib;
+using LiteNetLib.Utils;
 
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 using T = SailwindCoop.Net.AtomicBoundMissionTransport;
 using W = SailwindCoop.Net.AtomicIntentWire;
+using P = SailwindCoop.Net.AtomicLeaderMissionProofWire;
 
 internal static partial class Program
 {
     private enum MissionIngressRestart { None, Ready, Open, Cancelled }
+    private enum OwnLeaderHandIn { None, Ordered, Reordered, NoOrdered, ChangedScope, ChangedWhileHeld, Expired,
+        ChangedWallet, Restart, Busy, Unbound, BindAfterDrop, WalletEligibleAfterDrop, OldQueue, UnboundOldQueue }
 
     private static void TestAtomicMissionIngress(string root, bool standard, bool staged = false,
-        int claimLimit = 4096, MissionIngressRestart restart = MissionIngressRestart.None)
+        int claimLimit = 4096, MissionIngressRestart restart = MissionIngressRestart.None,
+        OwnLeaderHandIn own = OwnLeaderHandIn.None)
     {
         var world = Guid.NewGuid();
         var db = WorldDatabase.CreateDefault(world.ToString("N"));
@@ -102,12 +107,16 @@ internal static partial class Program
                 joiningHost.Sessions.ById[sid].SupportsReleasedMissionDelivery, "real admission and native mission cohort");
         }
 
+        // Ordinary native evidence intentionally applies only to the initial,
+        // never-revoked leader scope. A second join can rotate that real scope,
+        // so prove the unbound/elect-once path without a topology change first.
+        bool singleLeaderAdmission = own == OwnLeaderHandIn.Unbound || own == OwnLeaderHandIn.BindAfterDrop;
         Join(host, wire, 61, ids[0]);
-        Join(host, wire, 62, ids[1]);
-        var participants = new[] { host.Sessions.ById[61], host.Sessions.ById[62] };
+        if (!singleLeaderAdmission) Join(host, wire, 62, ids[1]);
+        var participants = host.Sessions.ById.Values.ToArray();
         var area = host.Clusterer.CurrentBubbles.Values.Single();
         WorldClientSession leader = participants.Single(p => p.NetId == area.LeaderNetId);
-        WorldClientSession actor = participants.Single(p => p != leader);
+        WorldClientSession actor = singleLeaderAdmission ? leader : participants.Single(p => p != leader);
         uint actorSid = actor.SessionId, leaderSid = leader.SessionId;
         var identityForActor = ids.Single(id => id.PlayerId == actor.PlayerId);
         const int prefab = 26;
@@ -147,6 +156,298 @@ internal static partial class Program
                 RequestId = req, ReleaseActor = claimant.NetId, ReleaseRevision = rev };
         }
         MissionDeliverMsg ObserveDrop(uint itemId, uint req) => ObserveDropOn(host, actor, leaderSid, itemId, req);
+
+        void TestOwnLeader()
+        {
+            Assert(staged && !standard && restart == MissionIngressRestart.None, "owner ingress runs only in the isolated stage");
+            uint crate = idsCargo[1];
+            var cargo = host.Database.Items[crate];
+            wire.Sent.Clear();
+            T.Binding bound = default;
+            bool initiallyUnbound = own == OwnLeaderHandIn.Unbound || own == OwnLeaderHandIn.BindAfterDrop ||
+                own == OwnLeaderHandIn.UnboundOldQueue;
+            void BindOwnLeader(Guid value)
+            {
+                SendMarket(leaderSid, T.PackBind(value));
+                Assert(T.TryReadBinding(OnlyTo(leaderSid, T.BindingReply), out bound) &&
+                    bound.Nonce == value && bound.Scope.Actor == leader.PlayerId, "actual scoped leader binds to its own private route");
+            }
+            if (!initiallyUnbound) BindOwnLeader(nonce);
+
+            WorldAdminEnvelopeMsg PackOwn(P.Phase step, INetMessage inner, uint revision, Guid cookie)
+            {
+                var packet = P.Pack(new P.Stamp(cookie, step, revision), inner);
+                Assert(packet != null, "exact private native evidence envelope");
+                return packet;
+            }
+            void Native(uint request, bool wrap = true, Guid? route = null, uint? releasedRevision = null)
+            {
+                var message = new MissionDeliverMsg
+                {
+                    InstanceId = (int)crate, PrefabIndex = prefab, PortIndex = 0, RequestId = request, PrepareOnly = true,
+                };
+                Guid cookie = route ?? bound.Route;
+                ScopedSend(host, leaderSid, wrap && cookie != Guid.Empty ?
+                    (INetMessage)PackOwn(P.Phase.Port, message, releasedRevision ?? cargo.ItemRevision, cookie) : message, PeerExt.InteractiveChannel);
+            }
+            void NoSettlement(string why) => Assert(host.Database.Items[crate].Placement != ItemPlacementKind.Tombstone &&
+                crew.Treasury[0] == 107 && crew.SavedMissions.Single().DeliveredGoods == 1, why);
+            void NoReady(string why)
+            {
+                NoSettlement(why);
+                Assert(!wire.Sent.Any(p => p.Msg is WorldAdminEnvelopeMsg env && env.SubType == T.ReadyNotice), why);
+            }
+            void Pose(uint holder, uint revision, long tick, bool ordered = true, float x = 0, uint sender = 0,
+                bool wrap = true, Guid? route = null)
+            {
+                // Both native messages use the established Interactive lane.
+                // Own-leader ItemState contains no member's Drop request or ACK.
+                var update = new ItemStateMsg
+                {
+                    InstanceId = (int)crate, PrefabIndex = prefab, Sold = true, Frame = CoordFrame.World,
+                    Pos = center + new Vector3(x, 0, 0), Rot = Quaternion.identity, Revision = revision,
+                    HolderNetId = holder, Tick = tick,
+                };
+                var writer = new NetDataWriter();
+                Guid cookie = route ?? bound.Route;
+                INetMessage packet = ordered && wrap && cookie != Guid.Empty
+                    ? PackOwn(holder != 0 ? P.Phase.Hand : P.Phase.Loose, update, revision, cookie)
+                    : update;
+                packet.Serialize(writer);
+                host.OnPacketReceived(sender == 0 ? leaderSid : sender, PeerExt.InteractiveChannel,
+                    ordered ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable, packet.Type,
+                    new ArraySegment<byte>(writer.CopyData()));
+            }
+            void Rotate()
+            {
+                var old = leader.ScopedJoin;
+                leader.SubscriptionId = old.Subscription + 1;
+                leader.ScopedJoin = new ScopedJoinKey(old.Run, old.Session, leader.SubscriptionId, old.WorldEpoch,
+                    old.Tick, old.OpId, old.DomainRevision);
+                host.RefreshScopedAtomicIntentRoute(leader);
+            }
+            T.Ready PrivateReady()
+            {
+                Assert(T.TryReadReady(OnlyTo(leaderSid, T.ReadyNotice), out var ready) && ready.Route == bound.Route &&
+                    ready.Item == crate && ready.Freight == freight, "only the current leader receives its exact cargo offer");
+                return ready;
+            }
+            W.Frame Command(W.Frame frame, Guid proof = default)
+            {
+                wire.Sent.Clear();
+                SendMarket(leaderSid, T.PackRequest(bound.Route, proof, frame));
+                Assert(T.TryReadReply(OnlyTo(leaderSid, T.IntentReply), out var cookie, out var reply) && cookie == bound.Route,
+                    "private reply belongs to the actual leader's verified route");
+                return reply;
+            }
+
+            uint idle = cargo.ItemRevision;
+            if (!singleLeaderAdmission)
+            {
+                Pose(leader.NetId, idle + 1, 100, sender: actorSid);
+                Assert(cargo.Placement == ItemPlacementKind.WorldShore && cargo.ItemRevision == idle,
+                    "a member's pose cannot create a leader hand");
+            }
+            Pose(0, idle + 1, 101, wrap: false);
+            wire.Sent.Clear();
+            Native(101);
+            NoReady("a fresh but position-only loose pose has no custody proof");
+
+            uint held = cargo.ItemRevision + 1, dropped = held + 1;
+            if (own == OwnLeaderHandIn.OldQueue || own == OwnLeaderHandIn.UnboundOldQueue)
+            {
+                Guid oldCookie = bound.Route;
+                Rotate();
+                wire.Sent.Clear();
+                if (oldCookie != Guid.Empty)
+                {
+                    BindOwnLeader(Guid.NewGuid());
+                    Assert(bound.Route != oldCookie, "authenticated hand-in for the replacement scope");
+                    Pose(leader.NetId, held, 102, route: oldCookie);
+                    Pose(0, dropped, 103, route: oldCookie);
+                    Native(103, route: oldCookie, releasedRevision: dropped);
+                    Assert(cargo.ItemRevision == idle + 1 && cargo.Placement == ItemPlacementKind.WorldShore,
+                        "the old scoped native frames cannot even update the current placement");
+                    NoReady("old scoped pickup, drop and port do not provide evidence in the new scope");
+                }
+                Pose(leader.NetId, held, 102, wrap: false);
+                Pose(0, dropped, 103, wrap: false);
+                Native(104, wrap: false);
+                if (bound.Valid) Native(105);
+                Assert(cargo.ItemRevision == dropped && cargo.Placement == ItemPlacementKind.WorldShore,
+                    "stock packets may still update physical visibility");
+                NoReady("queued ordinary native traffic cannot manufacture freight authority after the route rotates");
+                return;
+            }
+            wire.Sent.Clear();
+            Pose(leader.NetId, held, 102); // real handler accepts the actual prior hand
+            Assert(cargo.Placement == ItemPlacementKind.PlayerHand && cargo.HolderPlayerId == leader.PlayerId &&
+                cargo.ItemRevision == held && (singleLeaderAdmission || wire.Sent.Any(p => p.SessionId == actorSid && p.Msg is ItemStateMsg item &&
+                    item.InstanceId == (int)crate && item.HolderNetId == leader.NetId)),
+                "true held state accepted and projected before the same-lane rapid release");
+            Native(102); // No owner Drop yet: never associate this event with future custody.
+            NoReady("entering the port while still holding cannot pre-authorize a future drop");
+            if (own == OwnLeaderHandIn.ChangedWhileHeld)
+            {
+                Rotate();
+                wire.Sent.Clear();
+                Pose(0, dropped, 104);
+                Native(103);
+                Pose(0, dropped, 105, wrap: false);
+                Native(104, wrap: false);
+                NoReady("the new scope cannot borrow an accepted Hand from the old scope");
+                return;
+            }
+            bool reordered = own == OwnLeaderHandIn.Reordered || own == OwnLeaderHandIn.NoOrdered;
+            if (own == OwnLeaderHandIn.WalletEligibleAfterDrop) crew.UseSharedTreasury = false;
+            Pose(0, dropped, reordered ? 107 : 104, ordered: !reordered, x: reordered ? .5f : 0f);
+            Assert(cargo.Placement == ItemPlacementKind.WorldShore && cargo.ItemRevision == dropped &&
+                cargo.HolderPlayerId == Guid.Empty, "accepted native Hand -> Loose keeps the crate in the world");
+            NoReady("pickup and release alone never open a mission quote");
+
+            if (own == OwnLeaderHandIn.ChangedScope)
+            {
+                Rotate();
+                wire.Sent.Clear();
+                Native(103);
+                NoReady("old scoped custody cannot be inherited by a new grant");
+                Guid previous = bound.Route;
+                BindOwnLeader(Guid.NewGuid());
+                Assert(bound.Route != previous, "fresh auth does not renew old drop");
+                Native(104);
+                NoReady("even after rebind the stale release cannot be settled");
+                return;
+            }
+            if (own == OwnLeaderHandIn.Expired)
+            {
+                host.Tick(host.ClockMs + 5500L);
+                wire.Sent.Clear();
+                Native(103);
+                NoReady("expiry does not fall back to ordinary payment");
+                return;
+            }
+            if (own == OwnLeaderHandIn.ChangedWallet)
+            {
+                crew.UseSharedTreasury = false;
+                Native(103);
+                NoReady("an elected own Drop cannot quietly divert the reward to a new wallet");
+                return;
+            }
+
+            if (own == OwnLeaderHandIn.WalletEligibleAfterDrop)
+            {
+                crew.UseSharedTreasury = true;
+                Native(103);
+                NoReady("a later shared wallet must not re-elect a Drop chosen for ordinary handling or change its wallet");
+                return;
+            }
+            if (own == OwnLeaderHandIn.BindAfterDrop)
+            {
+                wire.Sent.Clear();
+                BindOwnLeader(Guid.NewGuid());
+                Native(109);
+                NoReady("a new private port witness cannot change a Drop already elected to ordinary handling");
+            }
+            if (bound.Valid && !initiallyUnbound)
+            {
+                wire.Sent.Clear();
+                Native(110, wrap: false);
+                NoReady("the ordinary port request cannot confirm a protected physical Drop");
+            }
+            wire.Sent.Clear();
+            Native(103, wrap: !initiallyUnbound);
+            if (own == OwnLeaderHandIn.Unbound || own == OwnLeaderHandIn.BindAfterDrop)
+            {
+                Assert(host.Database.Items[crate].Placement == ItemPlacementKind.Tombstone && crew.Treasury[0] == 197 &&
+                    crew.SavedMissions.Count == 0 && !wire.Sent.Any(p => OurPacket(p.Msg)),
+                    "the original unbound Drop stays ordinary even if a private binding later appears: " +
+                    "treasury=" + crew.Treasury[0] + " placement=" + host.Database.Items[crate].Placement +
+                    " revoked=" + leader.StagedFreightScopeWasRevoked +
+                    " result=" + string.Join(" / ", wire.Sent.Select(p => p.Msg).OfType<MissionDeliverResultMsg>().Select(m => m.Text)));
+                return;
+            }
+            if (own == OwnLeaderHandIn.Busy)
+            {
+                NoReady("an elected own Drop refuses capacity without entering ordinary settlement");
+                Assert(wire.Sent.Count(p => p.SessionId == leaderSid && p.Msg is GameplayNoticeMsg n &&
+                    n.Detail.Contains("queue is busy")) == 1, "busy notice belongs to the actual leader");
+                Native(104);
+                NoReady("a new observer request cannot retry the same busy drop as ordinary payment");
+                return;
+            }
+            if (reordered)
+            {
+                NoReady("an unordered free preview needs the exact ordered confirmation");
+                Pose(0, dropped - 1, 103); // stale scoped reliable could not have confirmed a different revision
+                Pose(0, dropped, 105, wrap: false);
+                NoReady("neither an older scoped revision nor a plain ordered frame certifies the current drop");
+                if (own == OwnLeaderHandIn.Reordered) Pose(0, dropped, 106);
+                host.Tick(host.ClockMs + 750L);
+                Assert((cargo.LocalPos - (center + new Vector3(.5f, 0, 0))).sqrMagnitude < .01f,
+                    "the delayed reliable state cannot rewind the accepted position");
+                if (own == OwnLeaderHandIn.NoOrdered)
+                {
+                    NoReady("bounded wait without the ordered release refuses without paying");
+                    return;
+                }
+            }
+
+            var offer = PrivateReady();
+            wire.Sent.Clear();
+            Native(103); Native(104);
+            NoReady("neither exact nor separate native trigger requests replay the chosen drop");
+            var key = new W.Key(bound.Scope, 1, Guid.NewGuid());
+            if (own == OwnLeaderHandIn.Restart)
+                Assert(host.WriteEmbeddedCheckpoint() != null, "covered loose pose and no commerce before Open");
+            var quote = Command(new W.Frame(W.Tag.Prepare, bound.Run, key, kind: AtomicBoundMissionDelivery.Kind,
+                payload: AtomicBoundMissionDelivery.Request(freight, crate)), offer.Witness);
+            Assert(quote.Type == W.Tag.Quoted && quote.LifetimeMs <= offer.RemainingMs, "shared typed writer gives the owner a bounded quote");
+            NoSettlement("quote does not retire or pay the leader's crate");
+
+            if (own == OwnLeaderHandIn.Restart)
+            {
+                ulong cut = host.Database.LastOperationId;
+                host.SimulateCrashDispose();
+                var recoveredWire = new CapturingTransport();
+                using var recovered = new WorldServerHost(path, recoveredWire, cfg, prelockedCheckpoints: null,
+                    qualifyAtomicBoundMissionForTests: true);
+                Assert(recovered.Database.LastOperationId == cut, "writer replay recovered the exact Open");
+                Join(recovered, recoveredWire, 75, ids[0]);
+                Join(recovered, recoveredWire, 76, ids[1]);
+                var lead = recovered.Sessions.ByNetId[recovered.Clusterer.CurrentBubbles.Values.Single().LeaderNetId];
+                var owner = recovered.Sessions.ById.Values.Single(p => p.PlayerId == leader.PlayerId);
+                ScopedSend(recovered, lead.SessionId, new MissionDeliverMsg { InstanceId = (int)crate,
+                    PrefabIndex = prefab, PortIndex = 0, RequestId = 103, PrepareOnly = true });
+                Assert(recovered.Database.Crews[crew.CrewId].Treasury[0] == 107 &&
+                    recovered.Database.Items[crate].Placement == ItemPlacementKind.WorldShore,
+                    "old loose leader cargo on a restored Open cannot pay through the ordinary path");
+                recoveredWire.Sent.Clear();
+                ScopedSend(recovered, owner.SessionId, T.PackBind(nonce), PeerExt.MarketChannel);
+                var bindingMsg = recoveredWire.Sent.Where(p => p.SessionId == owner.SessionId).Select(p => p.Msg)
+                    .OfType<WorldAdminEnvelopeMsg>().Single(p => p.SubType == T.BindingReply);
+                Assert(T.TryReadBinding(bindingMsg, out var newBinding) && newBinding.Scope.Equals(key.Stream) &&
+                    newBinding.Run != bound.Run && newBinding.Route != bound.Route, "recovery binds to the same actor with a fresh run and route");
+                ScopedSend(recovered, owner.SessionId, T.PackRequest(newBinding.Route, Guid.Empty,
+                    new W.Frame(W.Tag.Status, newBinding.Run, key)), PeerExt.MarketChannel);
+                var replyMsg = recoveredWire.Sent.Where(p => p.SessionId == owner.SessionId).Select(p => p.Msg)
+                    .OfType<WorldAdminEnvelopeMsg>().Single(p => p.SubType == T.IntentReply);
+                Assert(T.TryReadReply(replyMsg, out _, out var reply) && reply.Type == W.Tag.PendingNoLiveTicket &&
+                    !recoveredWire.Sent.Any(p => p.Msg is WorldAdminEnvelopeMsg env && env.SubType == T.ReadyNotice),
+                    "existing owner receipt recovery remains private and no live ticket survives");
+                return;
+            }
+
+            var confirm = new W.Frame(W.Tag.Confirm, bound.Run, key, kind: AtomicBoundMissionDelivery.Kind,
+                payload: quote.CopyBody(), handle: quote.Handle);
+            var paid = Command(confirm);
+            Assert(paid.Type == W.Tag.Applied && crew.Treasury[0] == 197 && crew.SavedMissions.Count == 0 &&
+                cargo.Placement == ItemPlacementKind.Tombstone &&
+                wire.Sent.Count(p => p.SessionId == actorSid && p.Msg is DespawnObjectMsg remove && remove.InstanceId == (int)crate) == 1,
+                "the sole authoritative close pays and the observer gets one public retirement");
+            var again = Command(confirm);
+            Assert(again.Operation == paid.Operation && again.BodyEquals(paid.CopyBody()) && crew.Treasury[0] == 197 &&
+                !wire.Sent.Any(p => p.Msg is DespawnObjectMsg), "a duplicate Confirm reads, not replays, the paid outcome");
+        }
         WorldAdminEnvelopeMsg OnlyTo(uint sid, ushort subtype)
         {
             var sent = wire.Sent.Where(p => p.Msg is WorldAdminEnvelopeMsg e && e.SubType == subtype).ToArray();
@@ -156,11 +457,32 @@ internal static partial class Program
         }
 
         wire.Sent.Clear();
-        var first = ObserveDrop(idsCargo[0], 10);
-        ScopedSend(host, leaderSid, first);
+        if (singleLeaderAdmission)
+        {
+            uint rev = host.Database.Items[idsCargo[0]].ItemRevision + 1;
+            foreach (uint holder in new[] { leader.NetId, 0u })
+                ScopedSend(host, leaderSid, new ItemStateMsg
+                {
+                    InstanceId = (int)idsCargo[0], PrefabIndex = prefab, Frame = CoordFrame.World,
+                    Pos = center, Rot = Quaternion.identity, Sold = true, HolderNetId = holder, Revision = rev++,
+                });
+            ScopedSend(host, leaderSid, new MissionDeliverMsg { InstanceId = (int)idsCargo[0],
+                PrefabIndex = prefab, PortIndex = 0, RequestId = 10, PrepareOnly = true });
+        }
+        else
+        {
+            var first = ObserveDrop(idsCargo[0], 10);
+            ScopedSend(host, leaderSid, first);
+        }
         Assert(crew.Treasury[0] == 107 && crew.SavedMissions.Single().DeliveredGoods == 1 &&
             host.Database.Items[idsCargo[0]].Placement == ItemPlacementKind.Tombstone &&
             !wire.Sent.Any(p => OurPacket(p.Msg)), "without negotiation, the original one-shot hand-in still works");
+
+        if (own != OwnLeaderHandIn.None)
+        {
+            TestOwnLeader();
+            return;
+        }
 
         wire.Sent.Clear();
         ScopedSend(host, actorSid, T.PackBind(nonce), PeerExt.InteractiveChannel);

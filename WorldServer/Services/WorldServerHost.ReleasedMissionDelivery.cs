@@ -16,10 +16,26 @@ namespace SailwindCoop.WorldServer
             public uint Leader, Request, Revision;
             public ReleasedMissionObserverReceipt EarlyObserver;
             public bool AwaitingTransition, Witnessed;
+            // Only a staged, server-accepted own hand -> loose transition
+            // can hold this optional proof. A native trigger creates none.
+            public Guid OwnLeaderScope;
+            public bool NeedsOrderedOwnDrop, OwnLeaderElectedAtomic, OwnLeaderProofRequired, OwnLeaderSharedAtDrop;
+            public bool IsOwnLeaderDrop => OwnLeaderScope != Guid.Empty;
         }
 
+        private const long MissionReleaseLifetimeMs = 5000L;
+        private const int MaxMissionReleases = 4096;
         private readonly Dictionary<uint, MissionRelease> _missionReleases = new Dictionary<uint, MissionRelease>();
         private long _nextReleaseSweep;
+
+        private void SweepMissionReleases(long now)
+        {
+            if (now < _nextReleaseSweep) return;
+            _nextReleaseSweep = now + MissionReleaseLifetimeMs;
+            var expired = new List<uint>();
+            foreach (var pair in _missionReleases) if (pair.Value.Route.Expires <= now) expired.Add(pair.Key);
+            foreach (var key in expired) RetireMissionRelease(key);
+        }
 
         private void ObserveMissionRelease(WorldClientSession source, ActiveBubble bubble, ItemRecord item, ItemRequestMsg drop)
         {
@@ -38,13 +54,7 @@ namespace SailwindCoop.WorldServer
                 if (mission.MissionIndex != item.MissionIndex || mission.GoodPrefabIndex != item.PrefabIndex ||
                     mission.ModFlags != 0 || mission.PostalKind != 0 || mission.DeliveredGoods >= mission.GoodCount) continue;
                 long now = CurrentLogicMs();
-                if (now >= _nextReleaseSweep)
-                {
-                    _nextReleaseSweep = now + 5000L;
-                    var expired = new List<uint>();
-                    foreach (var pair in _missionReleases) if (pair.Value.Route.Expires <= now) expired.Add(pair.Key);
-                    foreach (var key in expired) RetireMissionRelease(key);
-                }
+                SweepMissionReleases(now);
                 if (_missionReleases.TryGetValue(item.ItemId, out var previous))
                 {
                     if (previous.Request == drop.RequestId && previous.Player == actor.PlayerId &&
@@ -54,7 +64,7 @@ namespace SailwindCoop.WorldServer
                         previous.Route.Lifecycle == item.LifecycleRevision) return; // retransmitted Drop, not a new proof
                     RetireMissionRelease(item.ItemId);
                 }
-                if (_missionReleases.Count >= 4096) return;
+                if (_missionReleases.Count >= MaxMissionReleases) return;
                 _missionReleases[item.ItemId] = new MissionRelease
                 {
                     Leader = leader.NetId, Request = drop.RequestId, Player = actor.PlayerId,
@@ -64,7 +74,7 @@ namespace SailwindCoop.WorldServer
                         Freight = Economy.FreightId(crew.CrewId, mission.MissionIndex),
                         LeaderSubscription = leader.SubscriptionId, Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch,
                         Item = drop.InstanceId, BoundJournal = mission, Lifecycle = item.LifecycleRevision,
-                        ForeignCrew = hostPlayer.CrewId != actor.CrewId && !Config.IsSingleCrewMode, Expires = now + 5000L,
+                        ForeignCrew = hostPlayer.CrewId != actor.CrewId && !Config.IsSingleCrewMode, Expires = now + MissionReleaseLifetimeMs,
                     },
                 };
                 return;
@@ -92,7 +102,7 @@ namespace SailwindCoop.WorldServer
         private void ConfirmMissionRelease(ActiveBubble bubble, WorldClientSession leader, ItemRecord item,
             ItemStateMsg state, Guid previousHand)
         {
-            if (!_missionReleases.TryGetValue(item.ItemId, out var release)) return;
+            if (!_missionReleases.TryGetValue(item.ItemId, out var release) || release.IsOwnLeaderDrop) return;
             var route = release.Route;
             if (release.Revision != 0)
             {
@@ -140,7 +150,7 @@ namespace SailwindCoop.WorldServer
         // A leader observing its own PortDude can be witnessing a member's
         // Drop. Once a current Drop is identified, never retry it as the leader.
         private bool OnReleasedCargoWitness(WorldClientSession leader, ActiveBubble bubble, MissionDeliverMsg witness,
-            bool explicitWitness = true)
+            bool explicitWitness = true, AtomicLeaderMissionProofWire.Stamp ownProof = default)
         {
             uint id = (uint)witness.InstanceId;
             if (leader.NetId != bubble.LeaderNetId || witness.PostalDropOff || witness.StagedCargo ||
@@ -148,7 +158,11 @@ namespace SailwindCoop.WorldServer
                 release.Route.Bubble != bubble.BubbleId || release.Route.Epoch != bubble.BubbleEpoch ||
                 release.Route.Expires <= CurrentLogicMs()) return false;
             var route = release.Route;
-            if (explicitWitness && (witness.PrepareOnly || witness.RequestId != release.Request) ||
+            if (release.IsOwnLeaderDrop && (explicitWitness || witness.RequestId == 0 ||
+                    release.OwnLeaderProofRequired != ownProof.Valid ||
+                    ownProof.Valid && (ownProof.Route != release.OwnLeaderScope || ownProof.Revision != release.Revision)) ||
+                !release.IsOwnLeaderDrop && ownProof.Valid ||
+                explicitWitness && (witness.PrepareOnly || witness.RequestId != release.Request) ||
                 !explicitWitness && (route.ForeignCrew || !witness.PrepareOnly)) return false;
             ReleasedMissionObserverReceipt observer = null;
             if (!explicitWitness && witness.RequestId != 0 &&
@@ -160,14 +174,14 @@ namespace SailwindCoop.WorldServer
                 return true; // one check per Drop; a distinct UI request still gets a terminal result
             }
             if (!TryResolveMissionDeliveryRoute(route, out var source, out var current, out var actor, out var crew, out var area) ||
-                current != leader || area != bubble ||
+                current != leader || area != bubble || !MatchesOwnLeaderReleaseScope(release, source) ||
                 !MatchesReleasedCargoWitness(release, source, actor, witness, explicitWitness, out var item))
             {
                 SendReleasedMissionObserverResult(observer, false, ReleaseNotConfirmed);
                 return true;
             }
 
-            if (release.Revision != 0)
+            if (release.Revision != 0 && !release.NeedsOrderedOwnDrop)
                 FinishReleasedCargoWitness(release, source, actor, crew, bubble, item, witness, explicitWitness, observer, false);
             else if (Scheduler == null)
                 SendObservedMissionResult(source, 0, observer, false, ReleaseNotConfirmed);
@@ -206,14 +220,14 @@ namespace SailwindCoop.WorldServer
             release.EarlyObserver = null;
             var route = release.Route;
             if (!TryResolveMissionDeliveryRoute(route, out var source, out var leader, out var actor, out var crew, out var bubble) ||
-                leader.NetId != release.Leader)
+                leader.NetId != release.Leader || !MatchesOwnLeaderReleaseScope(release, source))
             {
                 // No live settlement route. Only the original UI subscription can receive a negative result.
                 SendReleasedMissionObserverResult(observer, false, ReleaseInterrupted);
                 return;
             }
             if (!_missionReleases.TryGetValue((uint)witness.InstanceId, out var live) || live != release ||
-                release.Revision == 0 || route.Expires <= CurrentLogicMs() ||
+                release.Revision == 0 || release.NeedsOrderedOwnDrop || route.Expires <= CurrentLogicMs() ||
                 !MatchesReleasedCargoWitness(release, source, actor, witness, explicitWitness, out var item))
             {
                 SendObservedMissionResult(source, 0, observer, false, ReleaseNotConfirmed);
@@ -226,7 +240,7 @@ namespace SailwindCoop.WorldServer
             CrewRecord crew, ActiveBubble bubble, ItemRecord item, MissionDeliverMsg witness, bool explicitWitness,
             ReleasedMissionObserverReceipt observer, bool deferred)
         {
-            if (release.Witnessed || (explicitWitness && release.Revision != witness.ReleaseRevision) ||
+            if (release.Witnessed || release.NeedsOrderedOwnDrop || (explicitWitness && release.Revision != witness.ReleaseRevision) ||
                 !LooseMissionCargo(item) || item.ItemRevision != release.Revision)
             {
                 SendObservedMissionResult(deferred ? source : null, 0, observer, false, ReleaseNotConfirmed);
@@ -252,12 +266,12 @@ namespace SailwindCoop.WorldServer
 
         private bool IsCurrentMissionRelease(DeliveryRoute route, ItemRecord item) =>
             _missionReleases.TryGetValue(item.ItemId, out var release) && release == route.Release &&
-            release.Route.Expires > CurrentLogicMs() && item.ItemRevision == release.Revision &&
+            !release.NeedsOrderedOwnDrop && release.Route.Expires > CurrentLogicMs() && item.ItemRevision == release.Revision &&
             item.LifecycleRevision == route.Lifecycle && LooseMissionCargo(item) && item.AccessMode != ItemAccessMode.Public;
 
         private bool StillReleasedForSettlement(WorldClientSession source, PlayerRecord actor, ItemRecord item, DeliveryRoute route)
         {
-            return IsCurrentMissionRelease(route, item) &&
+            return IsCurrentMissionRelease(route, item) && MatchesOwnLeaderReleaseScope(route.Release, source) &&
                 source.PendingTeleportVesselId == Guid.Empty && IsReasonablePos(source.Routing.RealPos) &&
                 TryMissionCargoWorldPos(item, out var pos) && (source.Routing.RealPos - pos).sqrMagnitude <= 32f * 32f &&
                 route.BoundJournal.HasValue && item.MissionIndex == route.BoundJournal.Value.MissionIndex &&

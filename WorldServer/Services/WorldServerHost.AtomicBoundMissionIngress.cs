@@ -74,7 +74,8 @@ namespace SailwindCoop.WorldServer
         // existing crate, independently of the bounded live offer cache.
         private bool TryStageAtomicBoundMission(WorldClientSession source, DeliveryRoute proof, bool positionConfirmed)
         {
-            if (!_qualifiedAtomicBoundMissionStage || proof.Item <= 0) return false;
+            if (!_qualifiedAtomicBoundMissionStage || proof.Item <= 0 ||
+                proof.Release?.IsOwnLeaderDrop == true && !proof.Release.OwnLeaderElectedAtomic) return false;
             T.Ready ready = default;
             string refusal = null;
             Guid chosenRoute;
@@ -134,7 +135,9 @@ namespace SailwindCoop.WorldServer
                 else
                     SendGameplayNoticeExternal(source.NetId, 0, GameplayNoticeKind.ActionUnavailable, refusal);
             }
-            SendReleasedMissionObserverResult(proof.ObserverReceipt, false, "This drop belongs to the cargo owner's hand-in.");
+            SendReleasedMissionObserverResult(proof.ObserverReceipt, false, proof.Release.IsOwnLeaderDrop
+                ? (ready.Valid ? "Open the cargo hand-in panel to review this delivery." : refusal)
+                : "This drop belongs to the cargo owner's hand-in.");
             return true;
         }
 

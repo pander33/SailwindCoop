@@ -116,6 +116,7 @@ namespace SailwindCoop.WorldServer
 
         internal void CompleteJoinAdmission(WorldClientSession session, long logicNowMs)
         {
+            bool firstAdmission = session.JoinedPlayingAtMs == 0;
             session.Stage = PeerJoinStage.Playing;
             session.ScopedJoinItems = null;
             session.Routing.IsPlaying = true;
@@ -135,6 +136,11 @@ namespace SailwindCoop.WorldServer
                             Succeeded = true
                         });
             StepClustering(logicNowMs, forceRun: true);
+            // The first verified join can replace a provisional route while
+            // clustering, before any Playing data can enter this dispatch.
+            // That is not a revocation of a previously usable unbound lane.
+            if (firstAdmission && AtomicMissionStageConfigured && session.AtomicBoundMissionBindNonce == Guid.Empty)
+                session.StagedFreightScopeWasRevoked = false;
             CompleteCatchUpPlayingJoinExternal(session, logicNowMs);
         }
 

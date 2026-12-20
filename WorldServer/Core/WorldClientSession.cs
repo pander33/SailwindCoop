@@ -44,6 +44,8 @@ namespace SailwindCoop.WorldServer
         private Guid _atomicRoute;
         internal Guid AtomicBoundMissionBindNonce;
         internal uint LatestAtomicBoundMissionReadyItem;
+        internal StagedLeaderFreightHand StagedLeaderFreightHand;
+        internal bool StagedFreightScopeWasRevoked;
         private uint _atomicBubble, _atomicEpoch;
         private ScopedJoinKey _atomicJoin;
         internal Guid CurrentAtomicIntentRoute() =>

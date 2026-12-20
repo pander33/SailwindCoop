@@ -93,6 +93,19 @@ namespace SailwindCoop.Runtime
         internal W.Key? Pending => Bound ? _pending : null;
         internal bool NeedsSnapshot => Bound && _archivePending;
 
+        // The native pickup hook does not open a hand-in: it can only send a
+        // normally held replica on the already bootstrapped private route.
+        internal Guid OwnFreightPickupCookie(Guid world, ulong epoch, Guid actor, Guid serverRun) =>
+            Bound && _bootstrapped && _binding.Run == serverRun && _binding.Scope.World == world &&
+            _binding.Scope.Epoch == epoch && _binding.Scope.Actor == actor ? _binding.Route : Guid.Empty;
+
+        internal static bool IsOwnFreightNativeRelease(bool hasNativePointer, bool pointerStillHolds, bool itemStillHeld) =>
+            hasNativePointer && !pointerStillHolds && !itemStillHeld;
+
+        internal static bool MatchesOwnFreightPickupIdentity(int item, int prefab, uint holder,
+            int actualItem, int actualPrefab, uint actualHolder) =>
+            item > 0 && prefab > 0 && holder != 0 && item == actualItem && prefab == actualPrefab && holder == actualHolder;
+
         internal WorldAdminEnvelopeMsg BindRequest()
         {
             if (!Current || _checkout != null) return null;
