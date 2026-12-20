@@ -69,6 +69,7 @@ namespace SailwindCoop.WorldServer
         // Old readers stop recovery on the unknown tag rather than record a paid order
         // without applying it. Legacy tag 4 and legacy crew-mutation refs stay readable.
         private const byte NativeShipyardFacts = 21;
+        private const byte DurablePaidShipyardFacts = 22;
 
         internal sealed class NativeShipyardTerms
         {
@@ -100,6 +101,11 @@ namespace SailwindCoop.WorldServer
             lock (_txLock)
             {
                 if (TryGetCachedReceipt(plan.Player, plan.Request, now, out var cached)) return cached;
+                bool writesPaidMarker = _db.RequiresPaidVesselService;
+                if (writesPaidMarker && (_wal?.CanWriteDurableFeature(DurableWorldFeatures.PaidVesselServiceV1) != true ||
+                    plan.Request == Guid.Empty || plan.Cost <= 0 || (uint)plan.Currency >= 4u ||
+                    !ShipyardOrderWire.ValidColors(plan.Colors)))
+                    return RejectedReceipt(plan.Request, OperationReceiptStatus.Conflict, "The paid vessel cut could not be verified. Nothing was charged.");
                 if (!CanCommitNativeShipyard(plan) || scopeStillValid?.Invoke() == false)
                     return RejectedReceipt(plan.Request, OperationReceiptStatus.Conflict, "The shipyard order changed. Nothing was charged.");
                 if (PluginHooks != null)
@@ -116,6 +122,9 @@ namespace SailwindCoop.WorldServer
                         return RejectedReceipt(plan.Request, OperationReceiptStatus.Conflict, "The shipyard order changed. Nothing was charged.");
                 }
 
+                if (writesPaidMarker && !PaidVesselServiceSnapshot.CanRecord(_db, _db.Vessels[plan.Vessel]))
+                    return RejectedReceipt(plan.Request, OperationReceiptStatus.Conflict, "The paid vessel cut could not be verified. Nothing was charged.");
+
                 byte[] projection = EncodeFacts(w =>
                 {
                     w.Write(plan.Boat); w.Write(plan.Generation + 1u); w.Write((byte)plan.Currency);
@@ -124,11 +133,11 @@ namespace SailwindCoop.WorldServer
                 });
                 byte[] facts = EncodeFacts(w =>
                 {
-                    w.Write(NativeShipyardFacts); w.Write(plan.Vessel.ToByteArray());
+                    w.Write(writesPaidMarker ? DurablePaidShipyardFacts : NativeShipyardFacts); w.Write(plan.Vessel.ToByteArray());
                     w.Write(plan.Treasury.ToByteArray()); w.Write(projection);
                 });
                 var receipt = CommitAndReceipt(WalOpKind.ShipyardRefit, plan.Player, plan.Request, now, facts, projection,
-                    op => ApplyNativeShipyard(plan.Player, plan.Vessel, plan.Treasury, projection, op));
+                    op => ApplyNativeShipyard(plan.Player, plan.Vessel, plan.Treasury, projection, op, writesPaidMarker));
                 applied?.Invoke(receipt); // writer lock still held, and before notifying mods
                 NotifyCommittedEconomyOp(receipt, WalOpKind.ShipyardRefit, plan.Player, plan.Port,
                     -plan.Cost, plan.Currency, 0, plan.Boat, now);
@@ -151,20 +160,27 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private void ReplayNativeShipyard(BinaryReader br, WalRecord record)
+        private void ReplayNativeShipyard(BinaryReader br, WalRecord record, bool writesPaidMarker)
         {
-            if (record.OpKind != (ushort)WalOpKind.ShipyardRefit || record.Facts.Length != 65)
-                throw new InvalidDataException("Invalid native shipyard WAL facts.");
+            if (record.OpKind != (ushort)WalOpKind.ShipyardRefit || record.Facts.Length != 65 ||
+                writesPaidMarker != _db.RequiresPaidVesselService)
+                throw new InvalidDataException("Native shipyard WAL facts do not match the required vessel service layout.");
             Guid vessel = new Guid(br.ReadBytes(16)), treasury = new Guid(br.ReadBytes(16));
-            ApplyNativeShipyard(record.PlayerId, vessel, treasury, br.ReadBytes(32), record.OperationId);
+            byte[] projection = br.ReadBytes(32);
+            if (writesPaidMarker && (record.ClientRequestGuid == Guid.Empty || record.Receipt == null ||
+                !System.Linq.Enumerable.SequenceEqual(projection, record.Receipt)))
+                throw new InvalidDataException("The paid vessel receipt does not match the committed service.");
+            ApplyNativeShipyard(record.PlayerId, vessel, treasury, projection, record.OperationId, writesPaidMarker);
         }
 
-        private void ApplyNativeShipyard(Guid actor, Guid vesselId, Guid treasury, byte[] payload, ulong operation)
+        private void ApplyNativeShipyard(Guid actor, Guid vesselId, Guid treasury, byte[] payload, ulong operation, bool writesPaidMarker)
         {
             if (!TryReadNativeShipyardProjection(payload, out var row) ||
                 !_db.Players.TryGetValue(actor, out var buyer) ||
                 !_db.Vessels.TryGetValue(vesselId, out var vessel) || vessel.IsStored ||
-                vessel.BoatIndex != row.Boat || vessel.Generation != row.Generation - 1u)
+                vessel.BoatIndex != row.Boat || vessel.Generation != row.Generation - 1u ||
+                writesPaidMarker && (operation <= _db.LastOperationId ||
+                    !PaidVesselServiceSnapshot.CanRecord(_db, vessel)))
                 throw new InvalidDataException("Native shipyard projection no longer matches the durable world.");
 
             int[] wallet = treasury == Guid.Empty ? buyer.Currencies :
@@ -179,6 +195,12 @@ namespace SailwindCoop.WorldServer
             {
                 vessel.HullDamage = 0f;
                 vessel.WaterLevel = 0f;
+            }
+            if (writesPaidMarker)
+            {
+                // Both the wallet and this service marker become visible at this single writer cut.
+                vessel.LastPaidServiceOp = operation;
+                vessel.LastPaidServiceGeneration = row.Generation;
             }
             // Paint and damage do not change the rope layout. Real rig changes clear it separately.
             AdvanceOp(operation);

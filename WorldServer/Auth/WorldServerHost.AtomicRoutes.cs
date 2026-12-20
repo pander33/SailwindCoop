@@ -4,10 +4,13 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
-        private bool TryGetStagedAtomicIntentRoute(WorldClientSession session, AtomicIntentKey key, out Guid route)
+        private bool TryGetStagedAtomicIntentRoute(WorldClientSession session, AtomicIntentKey key, out Guid route) =>
+            TryGetStagedAtomicIntentRoute(session, key.Actor, out route);
+
+        private bool TryGetStagedAtomicIntentRoute(WorldClientSession session, Guid actor, out Guid route)
         {
             route = Guid.Empty;
-            if (session == null || !RequiresScopedAuthorityV1 || key.Actor != session.PlayerId ||
+            if (session == null || !RequiresScopedAuthorityV1 || actor != session.PlayerId ||
                 !session.ScopedGrantSent || session.Stage != PeerJoinStage.Playing ||
                 !_sessionsById.TryGetValue(session.SessionId, out var actual) || !ReferenceEquals(actual, session) ||
                 (Database.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0) return false;
@@ -37,6 +40,8 @@ namespace SailwindCoop.WorldServer
             RevokeScopedAtomicIntentRoute(session);
             if (!WalTx.AtomicIntents.BindAuthenticatedRoute(session.PlayerId, session.IssueAtomicIntentRoute()))
                 session.ForgetAtomicIntentRoute(); // a later authoritative scope refresh may retry
+            else if (session.AtomicBoundMissionBindNonce != Guid.Empty)
+                SendAtomicBoundMissionBinding(session);
         }
     }
 }

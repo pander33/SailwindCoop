@@ -4,7 +4,7 @@ using System.Text;
 
 namespace SailwindCoop.Net
 {
-    // Private inner envelope. It is not a MsgType and has no live dispatcher or capability.
+    // Private inner envelope, not a MsgType. Standard gameplay does not enable its dispatcher.
     // The host transport must authenticate the sender, playing route and private Market lane first.
     internal static class AtomicIntentWire
     {

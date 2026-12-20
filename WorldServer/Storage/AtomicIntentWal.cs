@@ -78,9 +78,16 @@ namespace SailwindCoop.WorldServer
             RowPrefix + epoch.ToString("x16", CultureInfo.InvariantCulture) + "-" + lineage.ToString("N") + "-";
         private static string RowKey(AtomicIntentKey k) => Prefix(k.WorldEpoch, k.Lineage) + k.Actor.ToString("N");
 
-        private void ValidateCurrentCheckpoint(WorldDatabase db)
+        internal bool HasCurrentOpenIntentForCatalogPromotion()
+        {
+            lock (_tx.SyncRoot) return ValidateCurrentCheckpoint(Db);
+        }
+
+        private bool ValidateCurrentCheckpoint(WorldDatabase db)
         {
             var history = LineageCuts(db);
+            Guid active = ReadLineage(db);
+            bool hasOpen = false;
             if (!Guid.TryParse(db.WorldId, out var world) || world == Guid.Empty || db.WorldEpoch == 0) throw AtomicIntentCodec.Bad();
             string epochPrefix = RowPrefix + db.WorldEpoch.ToString("x16", CultureInfo.InvariantCulture) + "-";
             foreach (var kv in db.Sidecars)
@@ -103,15 +110,38 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!_domains.TryGetValue(row.Open.Kind, out var reducer)) throw AtomicIntentCodec.Bad();
                     reducer.ValidateOpen(row.Open.Key, row.Open.Request, row.Open.Terms);
+                    hasOpen |= lineage == active;
                 }
                 if (row.ClosedKind != 0 && !_domains.ContainsKey(row.ClosedKind))
                     throw new InvalidDataException("Required atomic domain schema is unavailable for this checkpoint.");
             }
+            return hasOpen;
         }
 
         private AtomicStreamRow ReadRow(AtomicIntentKey k) => Db.Sidecars.TryGetValue(RowKey(k), out var bytes)
             ? AtomicIntentCodec.Row(bytes, k.WorldId, k.WorldEpoch, k.Lineage, k.Actor, Db.LastOperationId)
             : new AtomicStreamRow();
+
+        // Startup projection only. Never copy a volatile lease, or an archive's
+        // Open into a new restore lineage. Decoding yields detached request/facts.
+        internal IReadOnlyList<AtomicIntentFrame> CopyCommittedOpensForDomain(ushort kind)
+        {
+            lock (_tx.SyncRoot)
+            {
+                if (!Available() || !Guid.TryParse(Db.WorldId, out var world)) throw AtomicIntentCodec.Bad();
+                Guid lineage = ReadLineage(Db);
+                string prefix = Prefix(Db.WorldEpoch, lineage);
+                var result = new List<AtomicIntentFrame>();
+                foreach (var kv in Db.Sidecars)
+                {
+                    if (!kv.Key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                    if (!Guid.TryParseExact(kv.Key.Substring(prefix.Length), "N", out var actor)) throw AtomicIntentCodec.Bad();
+                    var row = AtomicIntentCodec.Row(kv.Value, world, Db.WorldEpoch, lineage, actor, Db.LastOperationId);
+                    if (row.Open?.Kind == kind) result.Add(row.Open);
+                }
+                return result;
+            }
+        }
 
         private bool Available()
         {

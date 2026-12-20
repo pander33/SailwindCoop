@@ -45,6 +45,9 @@ namespace SailwindCoop.WorldServer
             return SimpleJson.SerializeObject(dict);
         }
 
+        internal string DurableFingerprint() =>
+            CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(ToJson()));
+
         public static GenerationManifest FromJson(string json)
         {
             var map = SimpleJson.ParseObject(json);
@@ -104,7 +107,9 @@ namespace SailwindCoop.WorldServer
         public bool LoadedFromPreviousFallback { get; private set; }
         internal long VerificationTicks { get; private set; }
 
-        public CheckpointWriter(string worldDir)
+        public CheckpointWriter(string worldDir) : this(worldDir, createDirectories: true) { }
+
+        private CheckpointWriter(string worldDir, bool createDirectories)
         {
             if (string.IsNullOrWhiteSpace(worldDir))
                 throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
@@ -113,8 +118,11 @@ namespace SailwindCoop.WorldServer
             _generationsDir = Path.Combine(_worldDir, "generations");
             _currentManifestPath = Path.Combine(_worldDir, "current.manifest");
             _previousManifestPath = Path.Combine(_worldDir, "previous.manifest");
-            Directory.CreateDirectory(_worldDir);
-            Directory.CreateDirectory(_generationsDir);
+            if (createDirectories)
+            {
+                Directory.CreateDirectory(_worldDir);
+                Directory.CreateDirectory(_generationsDir);
+            }
         }
 
         internal const string PendingReplacementMarker = ".embedded-replacement.pending";
