@@ -18,17 +18,20 @@ namespace SailwindCoop.Sync
         public static bool SyncEnabled { get; private set; }
 
         private static MethodInfo _executeLevel;
+        private static BepInEx.PluginInfo _plugin;
 
         public static void Init()
         {
             IsInstalled = false;
             SyncEnabled = false;
             _executeLevel = null;
+            _plugin = null;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
                     return;
                 IsInstalled = true;
+                _plugin = info;
                 var asm = info.Instance != null ? info.Instance.GetType().Assembly : null;
                 asm = asm ?? AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == AssemblyName);
                 var type = asm?.GetType("KemyFurniture.Core.AutoLeveler");
@@ -48,6 +51,7 @@ namespace SailwindCoop.Sync
 
         public static void ApplyPatches(Harmony harmony)
         {
+            KemyShopMeshPatch.TryInstall(harmony, _plugin);
             if (!SyncEnabled || _executeLevel == null) return;
             try
             {
