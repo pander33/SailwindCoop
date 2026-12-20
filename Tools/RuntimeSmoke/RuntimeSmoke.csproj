@@ -12,6 +12,10 @@
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
     <Compile Include="..\..\ModApi\ClassicFixtureTickets.cs" Link="ModApi\ClassicFixtureTickets.cs" />
     <Compile Include="..\..\Net\Messages\AtomicIntentWire.cs" Link="Net\Messages\AtomicIntentWire.cs" />
+    <Compile Include="..\..\Net\Messages\AtomicBoundMissionPresentation.cs" Link="Net\Messages\AtomicBoundMissionPresentation.cs" />
+    <Compile Include="..\..\Net\Messages\AtomicBoundMissionTransport.cs" Link="Net\Messages\AtomicBoundMissionTransport.cs" />
+    <Compile Include="..\..\Runtime\Session\AtomicMissionHandInClient.cs" Link="Runtime\Session\AtomicMissionHandInClient.cs" />
+    <Compile Include="..\..\Runtime\Session\AtomicMissionHandInControls.cs" Link="Runtime\Session\AtomicMissionHandInControls.cs" />
     <Compile Include="..\..\Runtime\Session\AtomicCheckoutClient.cs" Link="Runtime\Session\AtomicCheckoutClient.cs" />
     <Compile Include="..\..\Sync\Save\AtomicOperationPendingJournal.cs" Link="Sync\Save\AtomicOperationPendingJournal.cs" />
     <Compile Include="..\..\Sync\Save\AtomicSaveFile.cs" Link="AtomicSaveFile.cs" />

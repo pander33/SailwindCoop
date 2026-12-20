@@ -53,6 +53,7 @@ internal static partial class Program
 
     private static void RunAtomicCheckoutTests(string root)
     {
+        RunAtomicMissionHandInTests(root);
         Test("Atomic private envelope round-trips every request and reply tag and rejects wrong direction/version/trailing data", () =>
         {
             var x = new AtomicCase(root);

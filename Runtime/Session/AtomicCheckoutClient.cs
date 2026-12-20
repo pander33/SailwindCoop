@@ -34,6 +34,16 @@ namespace SailwindCoop.Runtime
             var timer = Stopwatch.StartNew(); milliseconds = monotonicMilliseconds ?? (() => timer.ElapsedMilliseconds);
         }
         bool Current => !invalid && admitted();
+        internal bool RouteIsCurrent => Current;
+        // Internal projections for a domain presenter. Never export its action ticket
+        // or let the presenter alter the live journal without the exact core transition.
+        internal bool TryReadCurrentJournal(out J.State state)
+        {
+            state = null;
+            return Current && journal.TryRead(out state) && (state == null || state.Stream.Equals(scope));
+        }
+        internal bool QuoteIsCurrent(W.Key key) => Current && quote != null && quote.K.Equals(key) && milliseconds() < deadline;
+        internal void DisarmQuote() => ForgetQuote();
         internal void EndRoute() { invalid = true; ForgetQuote(); head = null; headNonce = Guid.Empty; }
         void ForgetQuote() { preparedHere = default(W.Key); quote = null; deadline = 0; }
         internal W.Frame GetHead()
@@ -70,6 +80,9 @@ namespace SailwindCoop.Runtime
         // Ordinary prepare/adoption requires completed authenticated bootstrap, not a snapshot for every world cut.
         bool BoundHead => Current && head != null && snapshot;
         bool FreshHead => BoundHead && !uncertainLocal && !needsHealthyHead;
+        internal bool CanStartNewIntent => FreshHead && head.Handle == Guid.Empty && head.LastClosed != ulong.MaxValue;
+        internal bool HeadHasOpenIntent => BoundHead && head.Handle != Guid.Empty;
+        internal bool AwaitingHead => Current && headNonce != Guid.Empty;
         static bool Active(J.State s, W.Key k) => s != null && s.Pending && s.K.Equals(k);
 
         // Only a *current authoritative snapshot* of the required scopes may call this, never a receipt/balance delta.
@@ -88,7 +101,7 @@ namespace SailwindCoop.Runtime
 
         internal W.Frame Prepare(ushort kind, byte[] normalizedCommand)
         {
-            if (!FreshHead || head.Handle != Guid.Empty || head.LastClosed == ulong.MaxValue || !ValidCommand(kind, normalizedCommand))
+            if (!CanStartNewIntent || !ValidCommand(kind, normalizedCommand))
                 return null;
             var k = new W.Key(scope, head.LastClosed + 1, Guid.NewGuid());
             var request = new W.Frame(W.Tag.Prepare, run, k, kind: kind, payload: normalizedCommand);
