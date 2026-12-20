@@ -246,6 +246,7 @@ namespace SailwindCoop.Net
         public string PlayerGuid = "";
         public string GameBuild = "";
         public ClassicMooringSchema NativeMooringSchema;
+        public byte[] NativeMooringLayout;
 
         public MsgType Type => MsgType.Hello;
 
@@ -258,7 +259,7 @@ namespace SailwindCoop.Net
             w.Put(SelectedAvatar ?? "");
             w.Put(PlayerGuid ?? "");
             w.Put(GameBuild ?? "", 64);
-            ClassicGameCompatibility.Write(w, NativeMooringSchema);
+            ClassicGameCompatibility.Write(w, NativeMooringSchema, NativeMooringLayout);
         }
 
         public void Deserialize(NetDataReader r)
@@ -270,7 +271,7 @@ namespace SailwindCoop.Net
             SelectedAvatar = r.GetString();
             PlayerGuid = r.GetString(64);
             GameBuild = r.GetString(64);
-            NativeMooringSchema = ClassicGameCompatibility.Read(r);
+            NativeMooringSchema = ClassicGameCompatibility.Read(r, out NativeMooringLayout);
         }
     }
 
@@ -280,6 +281,7 @@ namespace SailwindCoop.Net
         public long ServerTick;          // host clock at send (ms)
         public string HostPlayerName = "";
         public ClassicMooringSchema NativeMooringSchema;
+        public byte[] NativeMooringLayout;
 
         public MsgType Type => MsgType.HelloAck;
 
@@ -288,7 +290,7 @@ namespace SailwindCoop.Net
             w.Put(AssignedNetId);
             w.Put(ServerTick);
             w.Put(HostPlayerName);
-            ClassicGameCompatibility.Write(w, NativeMooringSchema);
+            ClassicGameCompatibility.Write(w, NativeMooringSchema, NativeMooringLayout);
         }
 
         public void Deserialize(NetDataReader r)
@@ -296,7 +298,7 @@ namespace SailwindCoop.Net
             AssignedNetId = r.GetUInt();
             ServerTick = r.GetLong();
             HostPlayerName = r.GetString();
-            NativeMooringSchema = ClassicGameCompatibility.Read(r);
+            NativeMooringSchema = ClassicGameCompatibility.Read(r, out NativeMooringLayout);
         }
     }
 

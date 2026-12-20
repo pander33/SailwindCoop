@@ -1649,6 +1649,14 @@ namespace SailwindCoop.Runtime
             // release it and would sit until the 120 s safety timeout.
             if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
 
+            if (!Net.SnapshotMooringsMatch(peer))
+            {
+                const string reason = "The registered dock table changed since joining. Reconnect before loading the world.";
+                Notice(reason);
+                Net.SetMemberState(netId, MemberJoinState.Failed);
+                Net.DisconnectPlayer(netId, reason, kicked: false);
+                yield break;
+            }
             if (!SaveTransfer.TryPrepareWorldCompatibility(out byte[] worldCompatibility, out string compatibilityProblem))
             {
                 Notice(compatibilityProblem);

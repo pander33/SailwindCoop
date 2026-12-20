@@ -27,36 +27,45 @@ namespace SailwindCoop.Net
 
         // Protocol 132 old peers ignore trailing bytes. Absence is not a successful ABI check:
         // it is only usable on the precise previously released 1.0.3 installation.
-        internal static void Write(NetDataWriter writer, ClassicMooringSchema schema)
+        internal static void Write(NetDataWriter writer, ClassicMooringSchema schema, byte[] layout)
         {
             if (schema == ClassicMooringSchema.None) return;
-            if (!Known(schema)) throw new InvalidDataException("Unknown native mooring contract.");
+            if (!Known(schema) || layout == null || layout.Length != ClassicMooringLayout.DigestBytes)
+                throw new InvalidDataException("Unverified native mooring contract.");
             writer.Put(schema == ClassicMooringSchema.LiveField ? LiveTag : SavedTag);
+            writer.Put(layout);
         }
 
-        internal static ClassicMooringSchema Read(NetDataReader reader)
+        internal static ClassicMooringSchema Read(NetDataReader reader, out byte[] layout)
         {
+            layout = null;
             if (reader.AvailableBytes == 0) return ClassicMooringSchema.None;
-            if (reader.AvailableBytes != sizeof(uint)) throw new InvalidDataException("Invalid native contract trailer.");
+            if (reader.AvailableBytes != sizeof(uint) + ClassicMooringLayout.DigestBytes) throw new InvalidDataException("Invalid native contract trailer.");
             uint tag = reader.GetUInt();
+            layout = new byte[ClassicMooringLayout.DigestBytes];
+            reader.GetBytes(layout, layout.Length);
             if (tag == LiveTag) return ClassicMooringSchema.LiveField;
             if (tag == SavedTag) return ClassicMooringSchema.SavedField;
             throw new InvalidDataException("Unknown native contract trailer.");
         }
 
-        internal static string CheckPeer(ClassicMooringSchema local, ClassicMooringSchema remote, bool exactReleased103)
+        internal static string CheckPeer(ClassicMooringSchema local, ClassicMooringSchema remote, bool exactReleased103, byte[] localLayout, byte[] peerLayout)
         {
             if (!Known(local)) return "the local mooring or shipyard hooks could not be verified";
+            if (localLayout == null || localLayout.Length != ClassicMooringLayout.DigestBytes)
+                return "the local dock table is not ready; return to the title menu and try again";
             if (remote == ClassicMooringSchema.None)
                 return exactReleased103 && local == ClassicMooringSchema.LiveField ? null
                     : "the other copy of Sailwind Co-op did not report its native compatibility; update the mod on both PCs";
-            return remote == local ? null : "native mooring save layouts differ; use matching game builds";
+            if (remote != local) return "native mooring save layouts differ; use matching game builds";
+            return ClassicMooringLayout.Matches(localLayout, peerLayout) ? null
+                : "the registered dock order or positions differ; use the same compatible world and mods";
         }
 
-        internal static string CheckHello(string host, string guest, ClassicMooringSchema local, ClassicMooringSchema remote, bool legacyHost)
+        internal static string CheckHello(string host, string guest, ClassicMooringSchema local, ClassicMooringSchema remote, bool legacyHost, byte[] localLayout, byte[] peerLayout)
         {
             if (!InFamily(host) || !InFamily(guest)) return "Classic co-op requires Sailwind " + Family;
-            return CheckPeer(local, remote, legacyHost && host == "1.0.3" && guest == host);
+            return CheckPeer(local, remote, legacyHost && host == "1.0.3" && guest == host, localLayout, peerLayout);
         }
     }
 }

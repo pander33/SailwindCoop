@@ -49,6 +49,7 @@ namespace SailwindCoop.Runtime
             }
             else
             {
+                net.MooringLayoutProvider = ClassicDockRegistry.Capture;
                 net.NativeMooringSchema = Schema;
                 net.Released103Module = Released103Module;
             }

@@ -6,6 +6,7 @@ The short rule is: the host owns the world, while each player keeps their own ch
 
 Use the same patched Classic mod on the host and each guest. On Sailwind 1.0.x from 1.0.3
 onward, matching patch numbers are not required if the native mooring and save layouts agree.
+The mod checks registered docks by their actual slot, island and position, not just how many there are.
 If the game reports different mooring layouts, update both games to the same build before joining.
 The original unpatched 0.14.0 mod can join only on its original 1.0.3 game build. Classic uses
 **protocol 132** for player-hosted Classic co-op over Steam, LAN or VPN. Standalone dedicated

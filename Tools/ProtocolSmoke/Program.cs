@@ -879,23 +879,26 @@ namespace ProtocolSmoke
         {
             foreach (bool ack in new[] { false, true })
             {
+                byte[] layout = Enumerable.Range(1, ClassicMooringLayout.DigestBytes).Select(i => (byte)i).ToArray();
                 INetMessage Message(ClassicMooringSchema s) => ack
-                    ? (INetMessage)new HelloAckMsg { AssignedNetId = 12, ServerTick = 42, HostPlayerName = "Host", NativeMooringSchema = s }
+                    ? (INetMessage)new HelloAckMsg { AssignedNetId = 12, ServerTick = 42, HostPlayerName = "Host", NativeMooringSchema = s, NativeMooringLayout = layout }
                     : new HelloMsg { ProtocolVersion = Protocol.Version, ModVersion = "0.14.0", GameBuild = "1.0.5",
-                        WorldId = "test", PlayerName = "Guest", NativeMooringSchema = s };
+                        WorldId = "test", PlayerName = "Guest", NativeMooringSchema = s, NativeMooringLayout = layout };
                 byte[] original = Protocol.Write(Message(ClassicMooringSchema.None)).CopyData();
                 INetMessage Read(byte[] data, int length) => Protocol.ReadBody((MsgType)data[0], new NetDataReader(data, 1, length));
                 ClassicMooringSchema Schema(INetMessage msg) => msg is HelloAckMsg a ? a.NativeMooringSchema : ((HelloMsg)msg).NativeMooringSchema;
-                if (Schema(Read(original, original.Length)) != ClassicMooringSchema.None) failures.Add("Old handshake unexpectedly advertised a contract");
+                byte[] Layout(INetMessage msg) => msg is HelloAckMsg a ? a.NativeMooringLayout : ((HelloMsg)msg).NativeMooringLayout;
+                if (Schema(Read(original, original.Length)) != ClassicMooringSchema.None || Layout(Read(original, original.Length)) != null) failures.Add("Old handshake unexpectedly advertised a contract");
                 foreach (var schema in new[] { ClassicMooringSchema.LiveField, ClassicMooringSchema.SavedField })
                 {
                     byte[] current = Protocol.Write(Message(schema)).CopyData();
-                    if (current.Length != original.Length + 4 || !current.Take(original.Length).SequenceEqual(original) ||
-                        Schema(Read(current, current.Length)) != schema || Schema(Read(current, original.Length)) != ClassicMooringSchema.None)
+                    if (current.Length != original.Length + 4 + ClassicMooringLayout.DigestBytes || !current.Take(original.Length).SequenceEqual(original) ||
+                        Schema(Read(current, current.Length)) != schema || !ClassicMooringLayout.Matches(layout, Layout(Read(current, current.Length))) ||
+                        Schema(Read(current, original.Length)) != ClassicMooringSchema.None)
                         failures.Add("Updated handshake did not preserve the old " + (ack ? "Ack" : "Hello") + " prefix");
-                    for (int extra = 1; extra < 4; extra++)
+                    for (int extra = 1; extra < 4 + ClassicMooringLayout.DigestBytes; extra++)
                         if (Read(current, original.Length + extra) != null) failures.Add("Partial native handshake marker was accepted");
-                    current[current.Length - 1] = 0xff;
+                    current[original.Length] = 0xff;
                     if (Read(current, current.Length) != null) failures.Add("Unknown native handshake marker was accepted");
                     if (Read(current.Concat(new byte[] { 0 }).ToArray(), current.Length + 1) != null)
                         failures.Add("Malformed native handshake suffix was accepted");

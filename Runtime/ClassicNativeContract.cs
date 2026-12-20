@@ -120,8 +120,24 @@ namespace SailwindCoop.Runtime
                 Is(il[s + 2], Code.Ldarg_0) && Is(il[d], Code.Call, reset.FullName);
         }
 
+        private static bool RegistersDockOrdinals(ModuleDefinition m)
+        {
+            var table = m.GetType("Moorings");
+            var register = Method(table, "RegisterMoorings", "System.Void");
+            var awake = Method(table, "Awake", "System.Void");
+            if (register?.HasBody != true || awake?.HasBody != true ||
+                Unique(awake.Body.Instructions, i => Is(i, Code.Call, register.FullName)) < 0) return false;
+            var il = register.Body.Instructions;
+            int write = Unique(il, i => Is(i, Code.Stfld, "System.Int32 GPButtonDockMooring::mooringIndex"));
+            if (write < 5 || !Is(il[write-5], Code.Ldarg_0) || !Is(il[write-4], Code.Ldfld, Dock + "[] Moorings::moorings") ||
+                !Is(il[write-2], Code.Ldelem_Ref)) return false;
+            int index = Local(il[write-3]);
+            return TypedLocal(register, index, "System.Int32") && Local(il[write-1]) == index;
+        }
+
         internal static ClassicMooringSchema SaveSchema(ModuleDefinition m)
         {
+            if (!RegistersDockOrdinals(m)) return ClassicMooringSchema.None;
             var load = Method(m.GetType("SaveableObject"), "Load", "System.Void", "SaveObjectData");
             var spring = m.GetType(Rope)?.Fields.SingleOrDefault(f => f.Name == "mooredToSpring");
             if (load?.HasBody != true || spring == null || !spring.IsPrivate || spring.IsStatic || spring.IsNotSerialized ||

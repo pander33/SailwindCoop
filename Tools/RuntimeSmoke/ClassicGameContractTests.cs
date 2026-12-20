@@ -19,6 +19,7 @@ internal static partial class Program
         Test("Classic guest visual throw does not claim the host's mooring", VerifyStableGuestMooring);
         Test("Classic native behaviour matches installed game IL; drift fails closed", VerifyClassicNativeContracts);
         Test("Classic compatible patches negotiate actual native capabilities, not a version string", VerifyClassicJoinPolicy);
+        Test("Classic dock snapshots preserve slot order, holes, repeated references and fail before save staging", VerifyClassicDockLayout);
     }
 
     private static void VerifyClassicStartupNotice()
@@ -41,8 +42,13 @@ internal static partial class Program
         var old = ClassicMooringSchema.LiveField;
         var current = ClassicMooringSchema.SavedField;
         var missing = ClassicMooringSchema.None;
+        byte[] layout = ClassicMooringLayout.Fingerprint(new[] { "dock A", "dock B", "dock A" }, (w,d) => w.Write(d));
+        byte[] swapped = ClassicMooringLayout.Fingerprint(new[] { "dock B", "dock A", "dock A" }, (w,d) => w.Write(d));
         string Check(string host, string guest, ClassicMooringSchema local, ClassicMooringSchema remote, bool legacy = false)
-            => ClassicGameCompatibility.CheckHello(host, guest, local, remote, legacy);
+            => ClassicGameCompatibility.CheckHello(host, guest, local, remote, legacy, layout, layout);
+        Assert(ClassicGameCompatibility.CheckHello("1.0.5", "1.0.6", current, current, false, layout, swapped) != null &&
+            ClassicGameCompatibility.CheckHello("1.0.5", "1.0.5", current, current, false, layout, null) != null,
+            "a data-only dock reorder or an unavailable table is refused independently of the labelled build");
         Assert(Check("1.0.5", "1.0.6", current, current) == null && Check("1.0.6", "1.0.5", current, current) == null &&
             Check("1.0.5", "1.0.5", current, current) == null, "same behaviour across maintenance patches");
         Assert(Check("1.0.4", "1.0.5", old, current) != null && Check("1.0.5", "1.0.4", current, old) != null &&
@@ -50,9 +56,9 @@ internal static partial class Program
         Assert(Check("1.0.3", "1.0.3", old, missing, true) == null && Check("1.0.3", "1.0.3", old, missing) != null &&
             Check("1.0.3", "1.0.4", old, missing, true) != null && Check("1.0.5", "1.0.5", current, missing) != null &&
             Check("1.0.5", "1.0.5", missing, current) != null, "unmarked peer accepted only on released vanilla 1.0.3");
-        Assert(ClassicGameCompatibility.CheckPeer(old, missing, true) == null &&
-            ClassicGameCompatibility.CheckPeer(current, missing, false) != null &&
-            ClassicGameCompatibility.CheckPeer(current, (ClassicMooringSchema)254, false) != null, "host ACK also needs agreement");
+        Assert(ClassicGameCompatibility.CheckPeer(old, missing, true, layout, null) == null &&
+            ClassicGameCompatibility.CheckPeer(current, missing, false, layout, null) != null &&
+            ClassicGameCompatibility.CheckPeer(current, (ClassicMooringSchema)254, false, layout, layout) != null, "host ACK also needs agreement");
         foreach (var other in new[] { "1.0.2", "1.1.0", "2.0.0", "dev", "1.0.5beta", null })
             Assert(Check("1.0.5", other, current, current) != null && Check(other, "1.0.5", current, current) != null, "invalid family: " + other);
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
@@ -62,6 +68,25 @@ internal static partial class Program
         var check = hello.FindIndex(i => i.Operand is MethodReference c && c.Name == "CheckHello");
         Assert(wire >= 0 && wire < check && CallsStable103(net.Methods.Single(m => m.Name == "HandleHelloAck"), "CheckPeer"),
             "wire version is still checked first; both endpoints then verify their native contracts");
+    }
+
+    private sealed class Dock { internal readonly string Site; public Dock(string name) { Site = name; } }
+    private static void VerifyClassicDockLayout()
+    {
+        byte[] Key(params Dock[] slots) => ClassicMooringLayout.Fingerprint(slots, (w,d) => w.Write(d.Site));
+        Dock a = new Dock("A"), b = new Dock("B"), copy = new Dock("A"), otherB = new Dock("B");
+        var expected = Key(a, null, b, a);
+        Assert(ClassicMooringLayout.Matches(expected, Key(copy, null, otherB, copy)), "local instance IDs do not change the witness");
+        Assert(!ClassicMooringLayout.Matches(expected, Key(b, null, a, a)) && !ClassicMooringLayout.Matches(expected, Key(a, b, null, a)) &&
+            !ClassicMooringLayout.Matches(expected, Key(a, null, b, copy)) && !ClassicMooringLayout.Matches(expected, Key(a, null, b)),
+            "order, holes, alias identity, and count are significant");
+        ExpectFailure(() => Key()); ExpectFailure(() => Key(new Dock[2])); ExpectFailure(() => Key(new Dock[ClassicMooringLayout.MaxSlots + 1]));
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var proj = plugin.MainModule.Types.Single(t => t.Name == "SaveTransferSync").Methods.Single(m => m.Name == "TryApplyVerifiedWorld");
+        var il = proj.Body.Instructions.ToList();
+        var check = il.FindIndex(i => i.Operand is MethodReference c && c.Name == "SnapshotMooringsMatch");
+        var load = il.FindIndex(i => i.Operand is MethodReference c && c.Name == "ApplyHostSave");
+        Assert(check >= 0 && check < load, "the current guest registry is verified before slot staging");
     }
 
     private static void VerifyClassicNativeContracts()

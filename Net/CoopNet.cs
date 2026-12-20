@@ -16,6 +16,7 @@ namespace SailwindCoop.Net
     {
         public NetPeer Peer;
         public bool HandshakeDone;
+        internal byte[] SnapshotMooringLayout; // null only for an admitted original 1.0.3 client
         public uint PlayerNetId;
         public string PlayerName = "";
         public string PlayerGuid = "";
@@ -101,6 +102,27 @@ namespace SailwindCoop.Net
         public string GameBuild = "";
         internal ClassicMooringSchema NativeMooringSchema;
         internal bool Released103Module;
+        internal Func<byte[]> MooringLayoutProvider;
+        private byte[] _sentMooringLayout, _acceptedMooringLayout;
+
+        private byte[] CurrentMooringLayout()
+        {
+            try { return MooringLayoutProvider?.Invoke(); }
+            catch (Exception e) { _log("Could not verify the native dock table: " + e.Message); return null; }
+        }
+
+        // Recheck at world-transfer time. A mod or scene reload can replace the registry after Hello.
+        internal bool SnapshotMooringsMatch(NetPeer peer)
+        {
+            byte[] expected;
+            if (Role == Role.Host && peer != null && _sessions.TryGetValue(peer.Id, out var s) && s.HandshakeDone)
+                expected = s.SnapshotMooringLayout;
+            else if (Role == Role.Client && peer == null && State == LinkState.Connected)
+                expected = _acceptedMooringLayout;
+            else return false;
+            if (expected == null) return Released103Module && GameBuild == "1.0.3"; // original unmarked protocol-132 peer
+            return ClassicMooringLayout.Matches(expected, CurrentMooringLayout());
+        }
         public Func<string> WorldIdProvider = () => "";   // host's save identity ("" = unknown)
         public string PlayerName = "Player";
         public string PlayerGuid = "";
@@ -760,6 +782,14 @@ namespace SailwindCoop.Net
                 try { mySelection = SailwindCoop.Avatar.AvatarCatalog.WireSelection(PlayerGuid, PlayerName); }
                 catch { mySelection = ""; }
                 mySelection = SanitizeAvatar(mySelection);
+                _acceptedMooringLayout = null;
+                _sentMooringLayout = CurrentMooringLayout();
+                if (_sentMooringLayout == null || _sentMooringLayout.Length != ClassicMooringLayout.DigestBytes)
+                {
+                    HandleReject(new RejectMsg { Reason = RejectReason.GameBuildMismatch, Detail = "the local dock table is not ready; return to the title menu and try again" });
+                    peer.Disconnect();
+                    return;
+                }
                 _log("[CoopNet] Connected, sending Hello (avatar=" + mySelection + ")");
                 peer.Send(new HelloMsg
                 {
@@ -768,6 +798,7 @@ namespace SailwindCoop.Net
                     WorldId = WorldIdProvider(),
                     GameBuild = GameBuild,
                     NativeMooringSchema = NativeMooringSchema,
+                    NativeMooringLayout = _sentMooringLayout,
                     PlayerName = PlayerName,
                     SelectedAvatar = mySelection,
                     PlayerGuid = PlayerGuid,
@@ -1014,7 +1045,7 @@ namespace SailwindCoop.Net
             if (Role != Role.Host) return;
             if (!_sessions.TryGetValue(peer.Id, out var session)) return;
 
-            RejectReason reason = ValidateHello(hello, out string detail);
+            RejectReason reason = ValidateHello(hello, out string detail, out byte[] localLayout);
             if (reason != RejectReason.None)
             {
                 _log("[CoopNet] Rejecting client: " + reason + " " + detail);
@@ -1031,6 +1062,7 @@ namespace SailwindCoop.Net
             uint assigned = Registry.AllocateId();
             Registry.Register(assigned, NetObjKind.Player, assigned);
             session.HandshakeDone = true;
+            session.SnapshotMooringLayout = hello.NativeMooringSchema == ClassicMooringSchema.None ? null : localLayout;
             session.PlayerNetId = assigned;
             session.PlayerGuid = hello.PlayerGuid;
             session.ModVersion = ModVersions.Clean(hello.ModVersion);
@@ -1049,6 +1081,7 @@ namespace SailwindCoop.Net
                 // Reply in the original format to an admitted legacy 1.0.3 guest.
                 NativeMooringSchema = hello.NativeMooringSchema == ClassicMooringSchema.None
                     ? ClassicMooringSchema.None : NativeMooringSchema,
+                NativeMooringLayout = session.SnapshotMooringLayout,
             }, DeliveryMethod.ReliableOrdered);
 
             _log("[CoopNet] Client accepted: " + session.PlayerName + " -> NetId " + assigned +
@@ -1125,16 +1158,18 @@ namespace SailwindCoop.Net
             }
         }
 
-        private RejectReason ValidateHello(HelloMsg h, out string detail)
+        private RejectReason ValidateHello(HelloMsg h, out string detail, out byte[] localLayout)
         {
             detail = "";
+            localLayout = null;
             if (h.ProtocolVersion != Protocol.Version)
             {
                 detail = ModVersions.ProtocolMismatch(Protocol.Version, h.ProtocolVersion, ModVersion);
                 return RejectReason.ProtocolMismatch;
             }
+            localLayout = CurrentMooringLayout();
             string problem = ClassicGameCompatibility.CheckHello(GameBuild, h.GameBuild, NativeMooringSchema,
-                h.NativeMooringSchema, Released103Module);
+                h.NativeMooringSchema, Released103Module, localLayout, h.NativeMooringLayout);
             if (problem != null)
             {
                 detail = problem + "; host Sailwind " + GameBuild + ", guest Sailwind " +
@@ -1168,13 +1203,14 @@ namespace SailwindCoop.Net
         {
             if (Role != Role.Client || State != LinkState.Handshaking) return;
             string problem = ClassicGameCompatibility.CheckPeer(NativeMooringSchema, ack.NativeMooringSchema,
-                Released103Module && GameBuild == "1.0.3");
+                Released103Module && GameBuild == "1.0.3", _sentMooringLayout, ack.NativeMooringLayout);
             if (problem != null)
             {
                 HandleReject(new RejectMsg { Reason = RejectReason.GameBuildMismatch, Detail = problem });
                 _hostPeer?.Disconnect();
                 return;
             }
+            _acceptedMooringLayout = ack.NativeMooringSchema == ClassicMooringSchema.None ? null : _sentMooringLayout;
             State = LinkState.Connected;
             LastError = "";
             LastDisconnectReason = "";

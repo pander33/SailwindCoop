@@ -13,10 +13,10 @@ local network, a VPN, or Steam.
 
 **Game:** Sailwind 1.0.x from 1.0.3 onward, Windows x64, with BepInEx 5.x. The unreleased
 Classic compatibility patch checks the game's mooring and shipyard code, not just its version number.
-The Steam 1.0.5 build (27539301) has passed automated native-code checks; two-player playtesting is still pending.
+Automated native-code checks cover Steam 1.0.3, 1.0.4 and 1.0.5 (build 27539301). Two-player playtesting is still pending.
 
 **Wire protocol:** 132. Use the patched mod on the host and every guest. Different game patches can
-join if their native mooring save layout and the world's save format and item registrations agree.
+join if their native mooring behaviour, ordered dock table, save format and world item registrations agree.
 1.0.4 and 1.0.5 restore moorings differently: use the same game build for that pairing.
 The original 0.14.0 mod remains compatible on the original Steam 1.0.3 build (27456040).
 

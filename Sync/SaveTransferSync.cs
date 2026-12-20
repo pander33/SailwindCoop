@@ -527,6 +527,11 @@ namespace SailwindCoop.Sync
                     return true;
                 }
 
+                if (!_net.SnapshotMooringsMatch(null))
+                {
+                    RejectWorld("the registered dock table changed since joining; reconnect before loading this world");
+                    return true;
+                }
                 ApplyHostSave(host, entries, manifest);
             }
             catch (Exception e)
