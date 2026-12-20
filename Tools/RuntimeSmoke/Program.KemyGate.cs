@@ -13,6 +13,11 @@ internal static partial class Program
                 Assert(KemyPublishedContent.CanAdvertise((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0) == (mask == 7),
                     "Kemy optional-bit activation did not require all three conditions: " + mask);
             Assert(!KemyPublishedContent.MatchesSiblingBundle(null), "absent plugin path treated as released");
+            var bits = new[] { 488, 496, 497, 498 }.Select(KemyPublishedContent.PrefabBit).ToArray();
+            Assert(bits.All(b => b != 0) && bits.Distinct().Count() == 4 &&
+                bits.Aggregate(0, (a, b) => a | b) == KemyPublishedContent.AllPrefabBits &&
+                KemyPublishedContent.PrefabBit(451) == 0 && KemyPublishedContent.PrefabBit(55) == 0,
+                "optional capability does not name exactly the four audited prefab roots");
         });
         if (candidate != null)
             Test("Kemy feature material is verified only at startup and both adapters require a bilateral bit", () =>
@@ -22,11 +27,16 @@ internal static partial class Program
                 const string shop = "SailwindCoop.Sync.KemyShopMeshPatch";
                 var startup = KemyCalls(FindKemyMethod(coOp, gate, "Initialize")).ToArray();
                 var bit = KemyCalls(FindKemyMethod(coOp, gate, "get_LocalFeature")).ToArray();
+                var native = FindKemyMethod(coOp, gate, "HasLoadedNativeAssets");
                 var shopCalls = KemyCalls(FindKemyMethod(coOp, shop, "TryInstall")).ToArray();
                 Assert(KemyCalls(FindKemyMethod(coOp, "SailwindCoop.Runtime.CoopBehaviour", "Awake"))
                         .Count(m => m.DeclaringType.FullName == gate && m.Name == "Initialize") == 1 &&
                     startup.Count(m => m.Name == "IsReleasedBuild") == 1 &&
                     startup.Count(m => m.Name == "MatchesSiblingBundle") == 1 &&
+                    startup.Count(m => m.Name == "HasLoadedNativeAssets") == 1 &&
+                    HasKemyString(native, "MainAssetBundle") && HasKemyString(native, "LoadedPrefabs") &&
+                    KemyCalls(native).Any(m => m.Name == "PrefabBit") &&
+                    KemyCalls(native).Any(m => m.Name == "GetComponentInChildren") &&
                     bit.Count(m => m.Name == "get_Ready" &&
                         (m.DeclaringType.Name == "KemySinkCompat" || m.DeclaringType.Name == "KemyPortableBilgePump")) == 2 &&
                     bit.All(m => m.Name != "Initialize" && m.Name != "IsReleasedBuild" && m.Name != "MatchesSiblingBundle"),
@@ -49,6 +59,12 @@ internal static partial class Program
             using (var assembly = AssemblyDefinition.ReadAssembly(fixtureDll))
             {
                 Assert(assembly.Name.Name == "KemyFurniture", "not the published Kemy fixture");
+                var plugin = assembly.MainModule.GetType("KemyFurniture.FurniturePlugin");
+                var bundle = plugin.Properties.Single(p => p.Name == "MainAssetBundle");
+                var prefabs = plugin.Properties.Single(p => p.Name == "LoadedPrefabs");
+                Assert(bundle.GetMethod.IsStatic && bundle.PropertyType.FullName == "UnityEngine.AssetBundle" &&
+                    prefabs.GetMethod.IsStatic && prefabs.PropertyType.FullName == "UnityEngine.GameObject[]",
+                    "the published native readiness property contract changed");
                 Assert(KemyShopMeshContract.IsReleasedBuild(KemyShopMeshContract.ReleasedVersion,
                     assembly.MainModule.Mvid, fixtureDll), "loaded DLL is not the released build");
             }
