@@ -549,8 +549,8 @@ namespace SailwindCoop.Sync
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in jigRight, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in jigLeft, loopEnv);
                     pose.HasRightWrist = pose.HasLeftWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-6f * loopEnv, -26f * loopEnv, 6f * loopEnv);
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-6f * loopEnv, 26f * loopEnv, -6f * loopEnv);
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-6f * loopEnv, 34f * loopEnv, 6f * loopEnv);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-6f * loopEnv, -34f * loopEnv, -6f * loopEnv);
 
                     pose.SpineAdd = new AvatarPoseMath.BoneEuler(
                         (-3f + 3.5f * Math.Max(0f, -hop)) * loopEnv,
@@ -610,8 +610,8 @@ namespace SailwindCoop.Sync
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in armTarget, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in armTarget, loopEnv);
                     pose.HasRightWrist = pose.HasLeftWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler((-18f + 26f * slapWave) * loopEnv, -12f * slapWave * loopEnv, 8f * clapWave * loopEnv);
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler((-18f + 26f * slapWave) * loopEnv, 12f * slapWave * loopEnv, -8f * clapWave * loopEnv);
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler((-18f + 26f * slapWave) * loopEnv, -56f * slapWave * loopEnv, 8f * clapWave * loopEnv);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler((-18f + 26f * slapWave) * loopEnv, 56f * slapWave * loopEnv, -8f * clapWave * loopEnv);
 
                     float sideSway = (float)Math.Cos(barRad);
                     pose.SpineAdd = new AvatarPoseMath.BoneEuler(
@@ -714,7 +714,8 @@ namespace SailwindCoop.Sync
                     pose.Right = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in brow, fpEnv);
                     pose.HasRightWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-10f * fpEnv, -46f * fpEnv, -12f * fpEnv);
+                    // Positive Yaw supinates right palm inward (-lBack) squarely onto the forehead
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-6f * fpEnv, 78f * fpEnv, 6f * fpEnv);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler(13f * fpEnv, 5.5f * shake * fpEnv, 3f * fpEnv);
                     pose.SpineAdd = new AvatarPoseMath.BoneEuler(6.5f * fpEnv, 0f, -2f * fpEnv);
                     pose.WeightShiftX = -0.014f * fpEnv;
@@ -733,7 +734,8 @@ namespace SailwindCoop.Sync
                     pose.Right = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in target, wEnv);
                     pose.HasRightWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler((-12f + 16f * sweep) * wEnv, (-44f + 22f * sweep) * wEnv, -10f * wEnv);
+                    // Positive Yaw turns right palm toward brow, easing outward on the flick
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler((-6f + 10f * sweep) * wEnv, (62f - 22f * sweep) * wEnv, 4f * wEnv);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler((-6f + 8f * sweep) * wEnv, (-4f + 8f * sweep) * wEnv, -4f * wEnv);
                     pose.SpineAdd = new AvatarPoseMath.BoneEuler((-4f + 6f * sweep) * wEnv, 0f, 0f);
                     ok = true;
@@ -750,8 +752,9 @@ namespace SailwindCoop.Sync
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in rightChest, bEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in leftOpen, bEnv);
                     pose.HasRightWrist = pose.HasLeftWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-8f * bEnv, -32f * bEnv, 6f * bEnv);
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(10f * bEnv, -16f * bEnv, 10f * bEnv);
+                    // Positive Yaw on right presses palm flat against chest; negative Yaw on left opens palm gracefully
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-6f * bEnv, 64f * bEnv, 4f * bEnv);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(8f * bEnv, -34f * bEnv, 8f * bEnv);
 
                     pose.SpineAdd = new AvatarPoseMath.BoneEuler(24f * bEnv, -4f * bEnv, 0f);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler(8f * bEnv, 0f, 0f);
@@ -800,8 +803,9 @@ namespace SailwindCoop.Sync
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in rFold, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in lFold, loopEnv);
                     pose.HasRightWrist = pose.HasLeftWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-8f * loopEnv, -28f * loopEnv, 8f * loopEnv);
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-8f * loopEnv, 28f * loopEnv, -8f * loopEnv);
+                    // Positive R / negative L supinates palms inward against chest/arms
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-6f * loopEnv, 38f * loopEnv, 6f * loopEnv);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-6f * loopEnv, -38f * loopEnv, -6f * loopEnv);
                     pose.SpineAdd = new AvatarPoseMath.BoneEuler(-3.5f * loopEnv, 3f * loopEnv, -2f * loopEnv);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler(-1.5f * loopEnv, -3f * loopEnv, 2f * loopEnv);
                     pose.HipsAdd = new AvatarPoseMath.BoneEuler(0f, -4f * loopEnv, 3f * loopEnv);
@@ -819,8 +823,9 @@ namespace SailwindCoop.Sync
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in hipGrip, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in hipGrip, loopEnv);
                     pose.HasRightWrist = pose.HasLeftWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(22f * loopEnv, -18f * loopEnv, -14f * loopEnv);
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(22f * loopEnv, 18f * loopEnv, 14f * loopEnv);
+                    // Positive R / negative L turns palms inward onto waist/hips
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-14f * loopEnv, 36f * loopEnv, -8f * loopEnv);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-14f * loopEnv, -36f * loopEnv, 8f * loopEnv);
                     pose.SpineAdd = new AvatarPoseMath.BoneEuler(-4.5f * loopEnv, 0f, 0f);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler(-2f * loopEnv, 0f, 0f);
                     pose.HipsAdd = new AvatarPoseMath.BoneEuler(-2f * loopEnv, 0f, 0f);
@@ -840,8 +845,9 @@ namespace SailwindCoop.Sync
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in armFwd, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in armFwd, loopEnv);
                     pose.HasRightWrist = pose.HasLeftWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-6f * sq * loopEnv, -22f * sq * loopEnv, 0f);
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-6f * sq * loopEnv, 22f * sq * loopEnv, 0f);
+                    // Pronate palms downward (-R / +L) for balanced forward arms during squats
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-6f * sq * loopEnv, -48f * sq * loopEnv, 0f);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-6f * sq * loopEnv, 48f * sq * loopEnv, 0f);
 
                     pose.SpineAdd = new AvatarPoseMath.BoneEuler(14f * sq * loopEnv, 0f, 0f);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler(-10f * sq * loopEnv, 0f, 0f);

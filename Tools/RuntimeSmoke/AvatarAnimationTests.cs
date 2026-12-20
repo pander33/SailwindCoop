@@ -675,6 +675,18 @@ namespace SailwindCoop.RuntimeSmoke
                 assert(sqHalf.FullLegsWeight > 0.2f && sqHalf.FullLegsWeight < 0.8f &&
                        Math.Abs(sqHalf.RootOffsetY - sqFull.RootOffsetY) < 1e-4f,
                     $"Squats RootOffsetY must be full-weight target before ApplyEmoteFullLegs blend (half={sqHalf.RootOffsetY:F4}, full={sqFull.RootOffsetY:F4})");
+
+                // 8. Wrist pronation/supination sign contract (+Yaw turns right palm inward/-lBack, -Yaw turns left palm inward)
+                bool okFp = AvatarEmoteMath.Evaluate(EmoteId.Facepalm, 1.0f, 1000L, 0f, 0f, false, 0.42f, 0.42f, out var fpPose);
+                bool okBow = AvatarEmoteMath.Evaluate(EmoteId.Bow, 1.0f, 1000L, 0f, 0f, false, 0.42f, 0.42f, out var bowPose);
+                bool okCross = AvatarEmoteMath.Evaluate(EmoteId.CrossedArms, 1.0f, 1000L, 0f, 0f, false, 0.42f, 0.42f, out var crossPose);
+                bool okHips = AvatarEmoteMath.Evaluate(EmoteId.HandsOnHips, 1.0f, 1000L, 0f, 0f, false, 0.42f, 0.42f, out var hipsPose);
+                assert(okFp && fpPose.RightWrist.Yaw > 50f, $"Facepalm right palm must face forehead (+Yaw, got {fpPose.RightWrist.Yaw:F1})");
+                assert(okBow && bowPose.RightWrist.Yaw > 40f, $"Bow right palm must face chest (+Yaw, got {bowPose.RightWrist.Yaw:F1})");
+                assert(okCross && crossPose.RightWrist.Yaw > 20f && crossPose.LeftWrist.Yaw < -20f,
+                    $"CrossedArms palms must face inward (R={crossPose.RightWrist.Yaw:F1}, L={crossPose.LeftWrist.Yaw:F1})");
+                assert(okHips && hipsPose.RightWrist.Yaw > 20f && hipsPose.LeftWrist.Yaw < -20f,
+                    $"HandsOnHips palms must face waist (R={hipsPose.RightWrist.Yaw:F1}, L={hipsPose.LeftWrist.Yaw:F1})");
             });
 
             test("Ambient idle fidgets, cold shiver, storm brace, and dice table overlays behave safely", () =>

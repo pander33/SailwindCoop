@@ -780,7 +780,7 @@ namespace SailwindCoop.Sync
                     p.RightHand = true;
                     p.RightRelTarget = new AvatarPoseMath.Vec3(-0.12f, 0.40f, 0.28f);
                     p.HasRightWrist = true;
-                    p.RightWrist = new AvatarPoseMath.BoneEuler(-10f * w, -42f * w, -10f * w);
+                    p.RightWrist = new AvatarPoseMath.BoneEuler(-6f * w, 75f * w, 6f * w);
                     p.SpineAdd = new AvatarPoseMath.BoneEuler(7f * w, 0f, 0f);
                     p.HeadAdd = new AvatarPoseMath.BoneEuler(12f * w, 6f * shake * w, 0f);
                     return;
