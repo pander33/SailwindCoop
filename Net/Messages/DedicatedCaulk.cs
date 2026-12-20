@@ -41,21 +41,6 @@ namespace SailwindCoop.Net
             r.GetUShort(), r.GetUInt(), r.GetUInt(), r.GetInt(), r.GetInt());
     }
 
-    internal static class NativeCaulkCatalog
-    {
-        // Steam 27491577: PrefabsDirectory slot 166 is the sole root with ShipItemOakum,
-        // sharedassets1.assets object 3095 with a matching SaveablePrefab index.
-        internal const string GameVersion = "1.0.4";
-        internal const int OakumPrefab = 166;
-        internal const string PrefabAssetDigest = "4e998153631792491342d9e807c6874a852b52edbd21a44b805ae96e37bb932f";
-        // SHA-256 of lowercase hex assembly|level24|globalgamemanagers.assets|sharedassets1.assets.
-        internal const string CatalogDigest = "acf8ecc392ee569082b3f0ed482da552a4a7410fada311fc7552e72373af3218";
-
-        internal static bool Matches(string version, string digest) =>
-            string.Equals(version, GameVersion, StringComparison.Ordinal) &&
-            string.Equals(digest, CatalogDigest, StringComparison.OrdinalIgnoreCase);
-    }
-
     internal static class CaulkMath
     {
         internal const float MinimumNativeUse = 0.01f;

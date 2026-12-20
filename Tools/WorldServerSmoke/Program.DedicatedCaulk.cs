@@ -46,7 +46,8 @@ internal static partial class Program
         var vessel = host.Database.AddStarterVessel(10, center);
         vessel.HullDamage = 0.25f;
         vessel.Oakum = 8f;
-        WorldClientSession Join(uint sid, string name, bool enabled = true, string proof = NativeCaulkCatalog.CatalogDigest, string version = NativeCaulkCatalog.GameVersion)
+        WorldClientSession Join(uint sid, string name, bool enabled = true, string proof = NativeCaulkCatalog.ContractDigest,
+            string version = "1.0.5", bool expectCaulk = true)
         {
             var identity = IdentityCrypto.GenerateIdentity();
             var actor = host.Database.GetOrCreatePlayer(identity.PlayerId, name, "");
@@ -63,8 +64,7 @@ internal static partial class Program
             ack.Serialize(writer);
             var copy = new HelloExtAckMsg();
             copy.Deserialize(new NetDataReader(writer.CopyData()));
-            bool expected = enabled && NativeCaulkCatalog.Matches(version, proof);
-            Assert(session.SupportsDedicatedCaulk == expected && copy.DedicatedCaulkV1 == expected,
+            Assert(session.SupportsDedicatedCaulk == expectCaulk && copy.DedicatedCaulkV1 == expectCaulk,
                 "CAP11 is negotiated, serialized, and optional for an old observer");
             SendModWireMsg(host, sid, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World,
                 Pos = center, Rot = Quaternion.identity });
@@ -73,8 +73,12 @@ internal static partial class Program
         var leader = Join(leaderSid, "Hull simulator");
         var first = Join(actorSid, "First caulker");
         var second = Join(secondSid, "Second caulker");
-        Join(85, "Unverified prefab catalog", proof: "");
-        Join(86, "Unknown version with a catalog claim", version: "1.0.3");
+        Join(85, "Missing prefab evidence", proof: "", expectCaulk: false);
+        var mismatch = Join(86, "Changed caulking evidence", proof: new string('a',64), expectCaulk: false);
+        Join(87, "Compatible patch", version: "1.0.71");
+        Join(88, "Original CAP11", proof: NativeCaulkCatalog.Legacy104Digest, version: "1.0.4");
+        Join(89, "Old proof is not a new game proof", proof: NativeCaulkCatalog.Legacy104Digest, expectCaulk: false);
+        Join(90, "Different native family", version: "1.1.0", expectCaulk: false);
         host.Tick(host.ClockMs + 2000L);
         ActiveBubble Bubble() => host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(first.NetId));
         Assert(Bubble().LeaderNetId == leader.NetId && Bubble().SimulatedBoatIndices.Contains(vessel.BoatIndex),
@@ -120,6 +124,11 @@ internal static partial class Program
         RelayStampedEnvelopeMsg[] Requests() => tx.Sent.Where(p => p.SessionId == leaderSid).Select(p => p.Msg)
             .OfType<RelayStampedEnvelopeMsg>().Where(env => env.InnerMsgType == MsgType.ItemOperationRequest).ToArray();
         ItemOperationResultMsg[] Results() => tx.Sent.Select(p => p.Msg).OfType<ItemOperationResultMsg>().ToArray();
+        var unverifiedOakum = Own(mismatch, 805);
+        tx.Sent.Clear();
+        SendModWireMsg(host, 86, Intent(199, unverifiedOakum));
+        Assert(Requests().Length == 0 && unverifiedOakum.Amount == 10f && vessel.Oakum == 8f,
+            "a joined observer with mismatched caulking evidence cannot debit its own stack or the hull");
         if (self)
         {
             var held = Own(leader, 803);
@@ -297,7 +306,7 @@ internal static partial class Program
         SendModWireMsg(host, actorSid, stale);
         Assert(Requests().Length == 1, "old epoch admitted before handover");
         var late = Simulate(stale, oakum1, first.NetId);
-        Join(observerSid, "Legacy observer", enabled: false);
+        Join(observerSid, "Legacy observer", enabled: false, expectCaulk: false);
         host.Tick(host.ClockMs + 2000L);
         Assert(Bubble().BubbleEpoch != stale.CaulkTarget.Epoch, "changing live membership produces a new bubble lease");
         tx.Sent.Clear();

@@ -37,6 +37,11 @@ namespace ProtocolSmoke
                     !parsed.NativeShipyardLeaseContinuity || !parsed.DeckCharts || !parsed.NativeShelfCheckoutV1 ||
                     ReadAck(upgraded.Take(upgraded.Length - 1).ToArray()) != null)
                     failures.Add("Dedicated water must not treat a legacy challenge/grant as the current contract; the full CAP1 trailer must still fit and reject truncation.");
+                ack.NativeDomainContracts = true;
+                var domains = Protocol.Write(ack).CopyData();
+                if (domains.Length != upgraded.Length + sizeof(ushort) || ReadAck(domains)?.NativeDomainContracts != true ||
+                    ReadAck(upgraded)?.NativeDomainContracts != false || ReadAck(domains.Take(domains.Length-1).ToArray()) != null)
+                    failures.Add("NCP1 negotiation must fit the original CAP1 limit even with every other native adapter.");
             }
 
             var hello = new HelloExtMsg
@@ -62,6 +67,18 @@ namespace ProtocolSmoke
                 if (ReadHello(current.Take(i).ToArray()) != null)
                     failures.Add("Incomplete NWR3 capability was accepted.");
 
+            hello.NativeDomains = NativeDomainContract.Meals | NativeDomainContract.Charts;
+            var withDomains = Protocol.Write(hello).CopyData();
+            if (!withDomains.Take(current.Length).SequenceEqual(current) || ReadHello(withDomains)?.NativeDomains != hello.NativeDomains ||
+                ReadHello(current)?.NativeDomains != NativeDomainContract.None || ReadHello(withDomains.Take(withDomains.Length-1).ToArray()) != null)
+                failures.Add("NCP1 must append to a qualified hello without changing legacy bytes; reject an incomplete mask.");
+            foreach (byte invalid in new byte[] { 0, 0x80 })
+            {
+                var altered = (byte[])withDomains.Clone();
+                altered[altered.Length - 1] = invalid;
+                if (ReadHello(altered) != null) failures.Add("Unknown or empty explicit native domain mask.");
+            }
+            hello.NativeDomains = NativeDomainContract.None;
             hello.CoreFeatures = HelloExtClientFeatures.NativeConsumptionV1;
             if (ReadHello(Protocol.Write(hello).CopyData())?.NativeWaterReceiptV3 != false)
                 failures.Add("A world without atomic water must not qualify NWR3.");

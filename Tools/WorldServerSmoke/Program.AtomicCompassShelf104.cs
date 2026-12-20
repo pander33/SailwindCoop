@@ -9,6 +9,12 @@ internal static partial class Program
 {
     private static void TestAtomicCompassReducer104(string root)
     {
+        TestAtomicCompassReducer(root, "1.0.4", legacyAudit: true);
+        TestAtomicCompassReducer(root, "1.0.5", legacyAudit: false);
+    }
+
+    private static void TestAtomicCompassReducer(string root, string gameBuild, bool legacyAudit)
+    {
         const ushort site = 355;
         long utc = 5000;
         var world = Guid.NewGuid();
@@ -28,9 +34,14 @@ internal static partial class Program
         var routeA = Guid.NewGuid(); var routeB = Guid.NewGuid();
         AtomicInstalledCatalogV1 Catalog(int revision, bool correctSource = true)
         {
-            var r = new AtomicCatalogRegistryV1(AtomicCompassShelf104.Version, revision, new AtomicProviderDependency("vanilla", 1));
-            if (correctSource) AtomicCompassShelf104.RegisterVanilla(r);
-            else r.ForProvider("vanilla", new string('a', 64)).Submit(AtomicCompassShelf104.VanillaPack());
+            var r = new AtomicCatalogRegistryV1(gameBuild, revision, new AtomicProviderDependency("vanilla", 1));
+            if (!correctSource)
+                r.ForProvider("vanilla", legacyAudit ? new string('a', 64) : NativeCompassShelfBindings104.SourcePin)
+                    .Submit(AtomicCompassShelf104.VanillaPack(gameBuild));
+            else if (legacyAudit)
+                AtomicCompassShelf104.RegisterVanilla(r);
+            else
+                AtomicCompassShelf104.RegisterVerified(r, gameBuild, NativeCompassShelfBindings104.ContractPin);
             return AtomicInstalledCatalogV1.Bind(r, revision, r.Freeze().Pin);
         }
         var cat = Catalog(1);

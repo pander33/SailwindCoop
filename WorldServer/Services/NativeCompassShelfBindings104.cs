@@ -10,12 +10,16 @@ using UnityEngine;
 namespace SailwindCoop.WorldServer
 {
     // Geometry alone is not stock. Only the reviewed, build-pinned merchant and
-    // item bindings from verify-vanilla-compass-shelves.py --check-bindings104
+    // item bindings from verify-vanilla-compass-shelves.py --check-shelf-contract
     // can produce an offer. This table is available in both hosting products.
     internal static class NativeCompassShelfBindings104
     {
         // Combined build-audit + normalized table fingerprint, verified by the extractor.
         internal const string SourcePin = "de242eb8a0261551cfe299c63f8afcc470a39f68454ade7846a16604120d5acb";
+        // Unlike SourcePin (the historical 1.0.4 audit), this commits to the shop
+        // geometry, compiled merchant rows and inspected native commerce methods,
+        // not an unrelated Unity or Steam version. Never infer it from a version.
+        internal static readonly string ContractPin;
         private const string TablePin = "b68aba4d89a9f14d287c8308441bc5e5a4622b6ab81485d1b0716d55da9d4dfe";
         internal const string PriceRule = "vanilla:shelf-price";
         private const string Header = "site,scene,spawner,area,keeper,regionScene,region,prefab,port,currency,baseValue,multiplier,qx,qy,qz,qw,sceneName";
@@ -79,14 +83,43 @@ namespace SailwindCoop.WorldServer
                 Rows.Add(row.Site, row);
                 sites.Add(row.Site);
             }
-            using var sha = SHA256.Create();
-            string actual = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(normalized.ToString())))
-                .Replace("-", "").ToLowerInvariant();
+            string actual = Hash(normalized.ToString());
             if (sites.Count == 0 || !string.Equals(actual, TablePin, StringComparison.Ordinal)) throw Invalid();
+            // The domain consumes its site's pose from a separate geometry index.
+            // Never quote from a differently packaged index under an unchanged
+            // merchant-table pin; a mismatch suppresses this pilot only.
+            string spec = ResourceText("vanilla-compass-shelf-contract-v1.txt");
+            string geometry = ResourceText("vanilla-shelves.csv");
+            ContractPin = VerifyPackagedContract(spec, actual, geometry);
+            if (ContractPin == null) { Rows.Clear(); sites.Clear(); }
             Sites = sites.AsReadOnly();
         }
 
+        internal static string VerifyPackagedContract(string spec, string actualRows, string geometry)
+        {
+            var fields = spec?.Split('\n');
+            if (fields?.Length != 5 || fields[0] != "compass-shelf-contract-v1" || fields[4] != "" ||
+                !AtomicCatalogManifestV1.ValidPin(fields[3]) || fields[2] != actualRows ||
+                geometry == null || fields[1] != Hash(geometry)) return null;
+            return Hash(spec);
+        }
+
+        private static string ResourceText(string name)
+        {
+            using var stream = typeof(NativeCompassShelfBindings104).Assembly.GetManifestResourceStream(
+                "SailwindCoop.WorldServer.Data." + name);
+            if (stream == null) return null;
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd().Replace("\r\n", "\n");
+        }
+
+        private static string Hash(string text)
+        {
+            using var sha = SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
+        }
+
         internal static bool TryGet(ushort site, out Binding row) => Rows.TryGetValue(site, out row);
-        private static InvalidDataException Invalid() => new InvalidDataException("Invalid 1.0.4 native compass shelf bindings.");
+        private static InvalidDataException Invalid() => new InvalidDataException("Invalid native compass shelf bindings.");
     }
 }

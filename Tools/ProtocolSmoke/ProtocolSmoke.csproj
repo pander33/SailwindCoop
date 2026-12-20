@@ -29,6 +29,8 @@
     <Compile Include="..\..\Net\Messages\InstrumentMessages.cs" Link="Net\Messages\InstrumentMessages.cs" />
     <Compile Include="..\..\Net\Messages\ItemOperationMessages.cs" Link="Net\Messages\ItemOperationMessages.cs" />
     <Compile Include="..\..\Net\Messages\DedicatedCaulk.cs" Link="Net\Messages\DedicatedCaulk.cs" />
+    <Compile Include="..\..\Net\Messages\NativeCaulkCatalog.cs" Link="Net\Messages\NativeCaulkCatalog.cs" />
+    <Compile Include="..\..\Net\SailwindBuildProfile.cs" Link="Net\SailwindBuildProfile.cs" />
     <Compile Include="..\..\Net\Messages\NativeWaterProjection.cs" Link="Net\Messages\NativeWaterProjection.cs" />
     <Compile Include="..\..\Net\Messages\NativeWaterCommitWire.cs" Link="Net\Messages\NativeWaterCommitWire.cs" />
     <Compile Include="..\..\Net\Messages\NativeShelfCheckoutWire.cs" Link="Net\Messages\NativeShelfCheckoutWire.cs" />
@@ -36,6 +38,7 @@
     <Compile Include="..\..\Net\Messages\ItemOperationChange.cs" Link="Net\Messages\ItemOperationChange.cs" />
     <Compile Include="..\..\Net\Primitives\Crc32.cs" Link="Net\Primitives\Crc32.cs" />
     <Compile Include="..\..\Net\Messages\Messages.cs" Link="Net\Messages\Messages.cs" />
+    <Compile Include="..\..\Net\Messages\NativeDomainContract.cs" Link="Net\Messages\NativeDomainContract.cs" />
     <Compile Include="..\..\Net\Messages\BubbleMessages.cs" Link="Net\Messages\BubbleMessages.cs" />
     <Compile Include="..\..\Net\Messages\ScopedAuthorityWire.cs" Link="Net\Messages\ScopedAuthorityWire.cs" />
     <Compile Include="..\..\Net\Messages\NativeLampSocketWire.cs" Link="Net\Messages\NativeLampSocketWire.cs" />

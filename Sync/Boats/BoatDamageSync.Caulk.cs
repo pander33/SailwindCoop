@@ -32,7 +32,10 @@ namespace SailwindCoop.Sync
                 var ded = coop?.Dedicated;
                 if (ded?.SupportsDedicatedCaulk != true)
                 {
-                    NotificationUi.instance?.ShowNotification("Caulking needs an updated co-op server. No oakum was used.");
+                    string why = !BoatDamagePatches.DedicatedCaulkReady || string.IsNullOrEmpty(NativeSailwindBuild.CaulkCatalogIdentity)
+                        ? "This client's hull and oakum support could not be verified."
+                        : "The server did not confirm compatible caulking support.";
+                    NotificationUi.instance?.ShowNotification(why + " No oakum was used.");
                     return;
                 }
                 var auth = coop.Authority;

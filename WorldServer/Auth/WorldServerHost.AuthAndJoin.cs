@@ -292,6 +292,7 @@ namespace SailwindCoop.WorldServer
                     NativeShelfCheckoutV1 = (Database.RequiredDurableFeatures & DurableWorldFeatures.NativeShelfCheckoutV1) != 0,
                     AtomicNativeWaterV1 = _requireAtomicNativeWater,
                     NativeWaterReceiptV3 = _requireAtomicNativeWater,
+                    NativeDomainContracts = true,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
                     AssignedNetId = 0u,
@@ -320,25 +321,25 @@ namespace SailwindCoop.WorldServer
                 HelloExtClientFeatures.HandTransfersV1;
             if (CompleteNativeConsumptionEnabled && (!hello.CompleteNativeConsumption || !hello.SupportsInteractiveSpawn ||
                 (hello.CoreFeatures & completeProfileFeatures) != completeProfileFeatures ||
-                !SailwindBuildProfile.SupportsClaimedVersion(hello.GameBuild, SailwindBuildCapability.NativeConsumptionV1)))
+                !SailwindBuildProfile.AcceptsNative(hello.GameBuild, hello.NativeDomains, SailwindBuildCapability.NativeConsumptionV1)))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
-                    "This Dedicated world requires the updated Sailwind 1.0.4 native consumption adapter. Update SailwindCoop on the client.");
+                    "This Dedicated world requires the compatible native consumption adapter. Update SailwindCoop on the client.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
-            if (DeckChartsEnabled && (!hello.DeckCharts || !SailwindBuildProfile.SupportsClaimedVersion(hello.GameBuild,SailwindBuildCapability.DeckCharts)))
+            if (DeckChartsEnabled && (!hello.DeckCharts || !SailwindBuildProfile.AcceptsNative(hello.GameBuild, hello.NativeDomains, SailwindBuildCapability.DeckCharts)))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, "This world requires Sailwind 1.0.4 public deck chart support.");
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, "This world requires compatible public deck chart support.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
             if (_requireAtomicNativeWater &&
-                (hello.GameBuild != "1.0.4" || (hello.CoreFeatures & HelloExtClientFeatures.AtomicNativeWaterV1) == 0 ||
+                (!SailwindBuildProfile.AcceptsNative(hello.GameBuild, hello.NativeDomains, SailwindBuildCapability.NativeWater) || (hello.CoreFeatures & HelloExtClientFeatures.AtomicNativeWaterV1) == 0 ||
                  !hello.NativeWaterReceiptV3))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
-                    "This Dedicated world requires the updated Sailwind 1.0.4 water transfer adapter. Update SailwindCoop on the client.");
+                    "This Dedicated world requires the compatible water transfer adapter. Update SailwindCoop on the client.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -810,10 +811,10 @@ namespace SailwindCoop.WorldServer
 
             if (Database.RequiresNativeConsumption &&
                 ((hello.CoreFeatures & HelloExtClientFeatures.NativeConsumptionV1) == 0 ||
-                 !SailwindBuildProfile.SupportsClaimedVersion(hello.GameBuild, SailwindBuildCapability.NativeConsumptionV1)))
+                 !SailwindBuildProfile.AcceptsNative(hello.GameBuild, hello.NativeDomains, SailwindBuildCapability.NativeConsumptionV1)))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
-                    "This world requires Sailwind 1.0.4 with the native consumption adapter.");
+                    "This world requires a compatible native consumption adapter.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -984,8 +985,8 @@ namespace SailwindCoop.WorldServer
                 (hello.CoreFeatures & HelloExtClientFeatures.BoundMissionCargo) != 0;
             session.HasBetterPortsForMissionPolicy = MissionPortPolicy.HasBetterPorts(normalizedCaps) ||
                 (session.ModFeatures & ModFeatures.BetterPorts) != 0;
-            bool knownNativeMissionBuild = SailwindBuildProfile.SupportsClaimedVersion(
-                hello.GameBuild, SailwindBuildCapability.VanillaMissionScene);
+            bool knownNativeMissionBuild = SailwindBuildProfile.AcceptsNative(
+                hello.GameBuild, hello.NativeDomains, SailwindBuildCapability.VanillaMissionScene);
             session.SurveyedVanillaMissionScene = knownNativeMissionBuild && session.SupportsMissionPortPolicy &&
                 session.SupportsPreparedMissionDelivery && !session.HasBetterPortsForMissionPolicy &&
                 (hello.CoreFeatures & HelloExtClientFeatures.CrewPreparedMissionDelivery) != 0;
@@ -1055,6 +1056,7 @@ namespace SailwindCoop.WorldServer
                 CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
                 AtomicNativeWaterV1 = _requireAtomicNativeWater,
                 NativeWaterReceiptV3 = _requireAtomicNativeWater,
+                NativeDomainContracts = hello.NativeDomains != NativeDomainContract.None,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,

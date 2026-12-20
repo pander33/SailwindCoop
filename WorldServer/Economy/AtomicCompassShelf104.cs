@@ -19,7 +19,7 @@ namespace SailwindCoop.WorldServer
         private const AtomicPriceInputs PriceInputs = AtomicPriceInputs.BaseValue | AtomicPriceInputs.Reputation | AtomicPriceInputs.ExchangeRate;
         private const AtomicPriceInputs Available = PriceInputs | AtomicPriceInputs.Stock | AtomicPriceInputs.Region | AtomicPriceInputs.WorldTime;
 
-        internal static AtomicProviderPack VanillaPack()
+        internal static AtomicProviderPack VanillaPack(string gameBuild = Version)
         {
             var offers = new List<AtomicShelfOfferDefinition>();
             var items = new SortedDictionary<string, AtomicItemDefinition>(StringComparer.Ordinal);
@@ -29,12 +29,22 @@ namespace SailwindCoop.WorldServer
                 offers.Add(new AtomicShelfOfferDefinition(r.OfferKey, 1, r.ItemKey, site, NativeCompassShelfBindings104.PriceRule, Available));
                 items[r.ItemKey] = new AtomicItemDefinition(r.ItemKey, 1, 1, r.Prefab, Projection);
             }
-            return new AtomicProviderPack("vanilla", 1, Version, items: new List<AtomicItemDefinition>(items.Values).ToArray(),
+            return new AtomicProviderPack("vanilla", 1, gameBuild, items: new List<AtomicItemDefinition>(items.Values).ToArray(),
                 offers: offers.ToArray(), rules: new[] { new AtomicPriceRuleDefinition(NativeCompassShelfBindings104.PriceRule, 1, PriceInputs) });
         }
 
         internal static void RegisterVanilla(AtomicCatalogRegistryV1 installedRegistry) =>
             installedRegistry.ForProvider("vanilla", NativeCompassShelfBindings104.SourcePin).Submit(VanillaPack());
+
+        // A stopped-world installer may submit the proof for this one domain;
+        // joining a session, knowing the game's version or matching a CSV alone
+        // does not supply that proof. Registration does not select/enable a mode.
+        internal static void RegisterVerified(AtomicCatalogRegistryV1 registry, string gameBuild, string verifiedContract)
+        {
+            if (verifiedContract == null || !string.Equals(verifiedContract, NativeCompassShelfBindings104.ContractPin, StringComparison.Ordinal))
+                throw new InvalidDataException("A verified native compass shelf contract is required.");
+            registry.ForProvider("vanilla", verifiedContract).Submit(VanillaPack(gameBuild));
+        }
 
         internal static byte[] Request(ushort site) => new[] { (byte)1, (byte)site, (byte)(site >> 8) };
         internal static bool TryRequest(byte[] bytes, out ushort site)
@@ -46,8 +56,10 @@ namespace SailwindCoop.WorldServer
         }
 
         internal static bool Accepts(AtomicCatalogManifestV1 manifest, NativeCompassShelfBindings104.Binding row)
-            => manifest?.GameBuild == Version && manifest.TryGetProviderSourcePin("vanilla", out var source) &&
-               string.Equals(source, NativeCompassShelfBindings104.SourcePin, StringComparison.Ordinal) && row != null && manifest.TryGetShelfSite(row.Site, out var offer) &&
+            => manifest != null && manifest.TryGetProviderSourcePin("vanilla", out var source) &&
+               (string.Equals(source, NativeCompassShelfBindings104.ContractPin, StringComparison.Ordinal) ||
+                manifest.GameBuild == Version && string.Equals(source, NativeCompassShelfBindings104.SourcePin, StringComparison.Ordinal)) &&
+               row != null && manifest.TryGetShelfSite(row.Site, out var offer) &&
                offer.Key == row.OfferKey && offer.ItemKey == row.ItemKey && offer.Revision == 1 && offer.AvailableInputs == Available &&
                manifest.TryGetItem(offer.ItemKey, out var item) && item.NativePrefab == row.Prefab && item.Revision == 1 &&
                item.StateSchemaRevision == 1 && item.ProjectionKey == Projection &&

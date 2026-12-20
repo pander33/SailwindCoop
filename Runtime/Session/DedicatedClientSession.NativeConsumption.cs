@@ -284,7 +284,7 @@ namespace SailwindCoop.Runtime
 
         private void ResetNativeConsumption()
         {
-            _offeredNativeConsumption = _offeredCompleteNativeConsumption = SupportsNativeConsumption = false;
+            _offeredNativeDomains = _offeredNativeConsumption = _offeredCompleteNativeConsumption = SupportsNativeConsumption = false;
             ResetSoupFrames();
             _lastElixirRainbow = 0;
             if (_mushroomOperation != 0 && PlayerTobacco.instance != null)

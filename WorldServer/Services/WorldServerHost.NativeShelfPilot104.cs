@@ -5,7 +5,7 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
-        // Sailwind 1.0.4 (Steam build 27491577), compiled separately from the
+        // Six native 1.0.4 / 1.0.5 merchant bindings, compiled separately from the
         // geometry-only spawner index. No prices or poses come from purchase intents.
         partial void ConfigureNativeShelfPilot()
         {

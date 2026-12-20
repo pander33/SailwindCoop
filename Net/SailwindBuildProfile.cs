@@ -16,6 +16,8 @@ namespace SailwindCoop.Net
         EconomyTraderFleet = 1 << 7,
         NativeConsumptionV1 = 1 << 8,
         DeckCharts = 1 << 9,
+        NativeWater = 1 << 10,
+        NativeCaulk = 1 << 11,
     }
 
     /// <summary>Exact local game and data identities. Does not read the file system
@@ -26,6 +28,10 @@ namespace SailwindCoop.Net
         internal const string Assembly103 = "812a5ce320d8acec4e000467c263b8cc1c72d66895dd82a4180290ec8ba1883d";
         internal const string Assembly104 = "60ba92ab8ef83293a3b77a8f859f24c60bce1a3d9c2fcec29068c61f21e85706";
 
+        internal const string Assembly105 = "3721a35947d2ea75803a34d3e8f02a723e85bbd7ee191a3f7c19af2fccffeb71";
+        internal const SailwindBuildCapability SharedNative =
+            SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.NativeConsumptionV1 |
+            SailwindBuildCapability.DeckCharts | SailwindBuildCapability.NativeWater | SailwindBuildCapability.NativeCaulk;
         private static readonly SailwindBuildProfile[] Profiles =
         {
             new SailwindBuildProfile("1.0.2", "27229928", Assembly102, "e49a7ee7-0714-42bd-9087-d7f424d2c13b",
@@ -45,9 +51,15 @@ namespace SailwindCoop.Net
             // Steam 27491577: verified for native consumption and native mission methods and positions/regions
             // of the 32 catalog ports (Laguna 22..25 still use region 1).
             new SailwindBuildProfile("1.0.4", "27491577", Assembly104, "29728ed1-14bb-4b0b-b0e3-692350a8edfd",
-                SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.NativeConsumptionV1 | SailwindBuildCapability.DeckCharts,
+                SharedNative,
                 "e33ed83881a4b80dd655e02f15930fbb6b1a9df382a37971d2c23e46a8543b55",
                 "3fe300a6466e58c3f89aed7ec2c83501df81356364490d511c8321cf03355b8a"),
+            // 27539301: meals, water, chart and freight contracts re-surveyed separately.
+            // No optional checkout or special save authoring is qualified by this row.
+            new SailwindBuildProfile("1.0.5", "27539301", Assembly105, "2327da23-1c21-44fb-81e4-e9fab92b4c69",
+                SharedNative,
+                "4c058181f8c1d522cb0fce52752f95d1cf779bbb8f633c8f06b402d7bf4f3871",
+                "7d17e6e7f7a49c5d78c42a824769daf6f30e2bb1981a2c6c6a13a07a5acf674e"),
         };
 
         internal readonly string GameVersion, SteamBuild, AssemblySha256;
@@ -78,6 +90,25 @@ namespace SailwindCoop.Net
                 if (string.Equals(profile.GameVersion, gameVersion, StringComparison.Ordinal) && profile.Supports(required))
                     return true;
             return false;
+        }
+
+        internal static bool IsNativePatchFamily(string label) =>
+            !string.IsNullOrEmpty(label) && label.Length <= ModVersions.MaxLength &&
+            ModVersions.TryParseGameFamily(label, out int major, out int minor) && major == 1 && minor == 0;
+
+        // A negotiated adapter contract is the client's compatibility declaration,
+        // not an attestation, identity or permission to write authoritative state.
+        // Peers predating NCP1 retain only their existing qualified combinations.
+        internal static bool AcceptsNative(string label, NativeDomainContract contract, SailwindBuildCapability feature)
+        {
+            if (contract == NativeDomainContract.None)
+                return (label == "1.0.2" || label == "1.0.3" || label == "1.0.4") && SupportsClaimedVersion(label, feature);
+            if (!IsNativePatchFamily(label) || (contract & ~NativeDomainContract.All) != 0) return false;
+            var expected = feature == SailwindBuildCapability.NativeConsumptionV1 ? NativeDomainContract.Meals :
+                feature == SailwindBuildCapability.NativeWater ? NativeDomainContract.Water :
+                feature == SailwindBuildCapability.DeckCharts ? NativeDomainContract.Charts :
+                feature == SailwindBuildCapability.VanillaMissionScene ? NativeDomainContract.Freight : NativeDomainContract.None;
+            return expected != NativeDomainContract.None && (contract & expected) == expected;
         }
 
         internal static SailwindBuildProfile FindClient(string gameVersion, string assemblySha256)

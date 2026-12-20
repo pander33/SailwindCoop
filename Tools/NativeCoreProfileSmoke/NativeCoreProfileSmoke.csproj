@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net46</TargetFramework><LangVersion>9.0</LangVersion>
+    <GameDir>D:\SteamLibrary\steamapps\common\Sailwind</GameDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="Mono.Cecil"><HintPath>$(GameDir)\BepInEx\core\Mono.Cecil.dll</HintPath></Reference>
+    <Compile Include="..\..\Runtime\NativeGameplayShape.cs" Link="NativeGameplayShape.cs" />
+    <Compile Include="..\..\Runtime\NativeGameplayAssets.cs" Link="NativeGameplayAssets.cs" />
+    <Compile Include="..\..\Net\ModVersions.cs" Link="ModVersions.cs" />
+    <Compile Include="..\..\Net\SailwindBuildProfile.cs" Link="SailwindBuildProfile.cs" />
+    <Compile Include="..\..\Net\Messages\NativeDomainContract.cs" Link="NativeDomainContract.cs" />
+    <Compile Include="..\..\Net\Messages\NativeCaulkCatalog.cs" Link="Net\Messages\NativeCaulkCatalog.cs" />
+    <EmbeddedResource Include="..\..\Runtime\NativeGameplayAssets.v1.txt" LogicalName="SailwindCoop.Runtime.NativeGameplayAssets.v1" />
+  </ItemGroup>
+</Project>

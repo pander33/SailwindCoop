@@ -139,7 +139,7 @@ internal static partial class Program
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);
         Test("Dedicated client session and vessel handover guardrails", VerifyDedicatedClientParity);
         Test("Vanilla save round trip preserves private mod data, freight attribution and authoritative rates", () => VerifyVanillaWorldExportRoundTrip(dir));
-        Test("Portable owner copy DTO roundtrip on 1.0.4 with unverified live authoring refused", () =>
+        Test("Portable owner copy: loaded DTO roundtrip; unverified live scene authoring refused", () =>
             WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, dir)));
         Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);
         Test("Dedicated world epoch guards in-place reconnect and Steam lobby version", () => VerifyDedicatedWorldEpoch(dir));
@@ -185,6 +185,16 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--native-owner-dto-only"))
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sailwind-owner-dto-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try { Test("Native DTO roundtrip, guarded live owner copy and native reimport", () =>
+                WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, root))); }
+            finally { Directory.Delete(root, true); }
+            Console.WriteLine("Native owner DTO: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--native-consume-custody-only"))
         {
             Test("Native food ownership and knockdown fences at the exact Sailwind input entry points", VerifyNativeConsumeCustodyInput);
@@ -211,7 +221,7 @@ internal static partial class Program
             Test("native settings snapshot and world menu instant call sites", () =>
                 VerifyNativeSettingsMenuMetadata(string.IsNullOrEmpty(game) ? GameAssemblyPath() : game, instant));
             Test("native settings swap and fail-safe pause controls", VerifyNativeSettingsPageToggle);
-            Test("startup notice distinguishes 1.0.2/1.0.3 faults from later game versions", VerifyStartupTextForTarget103);
+            Test("startup notice reports the real fault for compatible patch families", VerifyStartupTextForNativePatchFamily);
             Console.WriteLine("Runtime native settings: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
@@ -1675,17 +1685,17 @@ internal static partial class Program
             });
             Test("a mod that did not start names the game version, or the reason on a supported one", () => {
                 string old = SailwindCoop.Runtime.StartupText.Describe("0.39", "TypeLoadException: Could not load type\nstack");
-                Assert(old.Contains("needs Sailwind 0.41.1 or 1.0.3") && old.Contains("this game is 0.39") &&
+                Assert(old.Contains("needs Sailwind 0.41.1 or 1.0.5") && old.Contains("this game is 0.39") &&
                     old.Contains("Update the game") && !old.Contains("TypeLoad"), old);
                 string olderMinor = SailwindCoop.Runtime.StartupText.Describe("0.41", "fault");
-                Assert(olderMinor.Contains("needs Sailwind 0.41.1 or 1.0.3") && olderMinor.Contains("Update the game"), olderMinor);
+                Assert(olderMinor.Contains("needs Sailwind 0.41.1 or 1.0.5") && olderMinor.Contains("Update the game"), olderMinor);
                 string newer = SailwindCoop.Runtime.StartupText.Describe("1.1", "TypeLoadException: Could not load type\nstack");
-                Assert(newer.Contains("built for Sailwind 1.0.3") && newer.Contains("this game is 1.1") &&
+                Assert(newer.Contains("built for Sailwind 1.0.5") && newer.Contains("this game is 1.1") &&
                     newer.Contains("Update Sailwind Co-op") && !newer.Contains("Update the game") && !newer.Contains("TypeLoad"), newer);
-                string newerPatch = SailwindCoop.Runtime.StartupText.Describe("1.0.4", "fault");
-                Assert(newerPatch.Contains("built for Sailwind 1.0.3") && newerPatch.Contains("Update Sailwind Co-op"), newerPatch);
+                string newerPatch = SailwindCoop.Runtime.StartupText.Describe("1.0.71", "fault");
+                Assert(newerPatch.Contains("fault") && !newerPatch.Contains("Update"), newerPatch);
                 string newerMajor = SailwindCoop.Runtime.StartupText.Describe("2.0", "fault");
-                Assert(newerMajor.Contains("built for Sailwind 1.0.3") && newerMajor.Contains("Update Sailwind Co-op"), newerMajor);
+                Assert(newerMajor.Contains("built for Sailwind 1.0.5") && newerMajor.Contains("Update Sailwind Co-op"), newerMajor);
                 foreach (string supportedVer in new[] { "0.41.1", "0.41.1b", "0.41.1.0", "0.41.10", "1.0", "1.0b", "v1.0", "1.0.1", "1.0.1-beta" })
                 {
                     string ok = SailwindCoop.Runtime.StartupText.Describe(supportedVer, "TypeLoadException: Could not load type\nstack");
@@ -1693,18 +1703,18 @@ internal static partial class Program
                         !ok.Contains("stack") && !ok.Contains("Update"), supportedVer + " -> " + ok);
                 }
                 string unknown = SailwindCoop.Runtime.StartupText.Describe(null, null);
-                Assert(unknown.Contains("needs Sailwind 0.41.1 or 1.0.3") && unknown.Contains("this game is unknown") &&
+                Assert(unknown.Contains("needs Sailwind 0.41.1 or 1.0.5") && unknown.Contains("this game is unknown") &&
                     unknown.Contains("Check that your game and mod versions match"), unknown);
                 string unparseable = SailwindCoop.Runtime.StartupText.Describe("dev", null);
-                Assert(unparseable.Contains("needs Sailwind 0.41.1 or 1.0.3") && unparseable.Contains("this game is dev") &&
+                Assert(unparseable.Contains("needs Sailwind 0.41.1 or 1.0.5") && unparseable.Contains("this game is dev") &&
                     unparseable.Contains("Check that your game and mod versions match"), unparseable);
                 string bareInt = SailwindCoop.Runtime.StartupText.Describe("1", "fault");
-                Assert(bareInt.Contains("needs Sailwind 0.41.1 or 1.0.3") && bareInt.Contains("this game is 1") &&
+                Assert(bareInt.Contains("needs Sailwind 0.41.1 or 1.0.5") && bareInt.Contains("this game is 1") &&
                     bareInt.Contains("Check that your game and mod versions match"), bareInt);
                 foreach (string badVer in new[] { "1.0.1.2.3", "1.0.1..2", "0.41.1..2", "1.0.", "1.0--beta", "1.0-a--beta", "1.0.1/bad", "1.0.1.99999999999" })
                 {
                     string rejected = SailwindCoop.Runtime.StartupText.Describe(badVer, "fault");
-                    Assert(rejected.Contains("needs Sailwind 0.41.1 or 1.0.3") &&
+                    Assert(rejected.Contains("needs Sailwind 0.41.1 or 1.0.5") &&
                         rejected.Contains("Check that your game and mod versions match") &&
                         !rejected.Contains("fault"), badVer + " -> " + rejected);
                 }
@@ -1867,7 +1877,7 @@ internal static partial class Program
             Test("native settings swap uses the verified legacy or instant signature without reopening the pause session", VerifyNativeSettingsPageToggle);
             RunNativeTitleMenuTests();
             RunBetterFishingPrefabAliasTests();
-            Test("startup notice distinguishes 1.0.2/1.0.3 faults from later game versions", VerifyStartupTextForTarget103);
+            Test("startup notice reports the real fault for compatible patch families", VerifyStartupTextForNativePatchFamily);
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
                 var host = new ItemDetails
                 {

@@ -80,6 +80,7 @@ internal static partial class Program
 
     private static void RunDedicatedParityTests(string tempRoot)
     {
+        Test("Fresh Dedicated profile admits verified native domains without a hard patch-version gate", () => TestNativeDomainAdmission(tempRoot));
         AtomicCatalogCases.Run(Test, tempRoot);
         Test("Durable public deck chart snapshot boundary", TestDurableChartSnapshot);
         Test("Durable public deck chart actual checkpoint restart", () => TestDurableChartCheckpoint(tempRoot));
@@ -295,6 +296,19 @@ internal static partial class Program
             Console.WriteLine("Cargo catalog " + catalog.GameBuild + " / " + catalog.GameVersion + ": " +
                 catalog.Ports.Count + " ports, " + catalog.Ports.Values.Sum(p => p.Goods.Count) + " offers");
             return 0;
+        }
+        if (args.Contains("--native-domain-admission-only"))
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sailwind-native-domain-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                Test("1.0.5 and compatible hotfix reach spawn; mismatched or unqualified clients leave no profile", () => TestNativeDomainAdmission(root));
+                Test("Exact native and per-feature profiles", TestSailwindBuildProfiles);
+                Console.WriteLine("Native domain admission: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            finally { Directory.Delete(root, true); }
         }
         if (args.Contains("--tick-cadence")) return RunTickCadence(args.Contains("--wall"));
         if (args.Contains("--server-perf")) return RunServerPerf();
@@ -1720,6 +1734,7 @@ internal static partial class Program
         public bool PendingDeckCharts, PendingCompleteNativeConsumption;
         public bool SupportsNativeWaterReceiptV3 = true;
         public string PendingGameBuild = "1.0-beta";
+        public NativeDomainContract PendingNativeDomains;
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
         public RejectReason LastRejectReason;
@@ -1838,6 +1853,7 @@ internal static partial class Program
                             DeckCharts = ack.DeckCharts && PendingDeckCharts,
                             CompleteNativeConsumption = ack.CompleteNativeConsumption && PendingCompleteNativeConsumption,
                             NativeWaterReceiptV3 = ack.HasCurrentNativeWaterContract && SupportsNativeWaterReceiptV3,
+                            NativeDomains = ack.NativeDomainContracts ? PendingNativeDomains : NativeDomainContract.None,
                             WorldId = ack.WorldId,
                             PlayerName = PendingName,
                             IdentityPubKey = Identity.PublicKey,

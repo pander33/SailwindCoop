@@ -8,13 +8,24 @@ internal static partial class Program
         var old = SailwindBuildProfile.FindCatalog("1.0.2", "27229928", SailwindBuildProfile.Assembly102.ToUpperInvariant());
         var next = SailwindBuildProfile.FindCatalog("1.0.3", "27456040", SailwindBuildProfile.Assembly103);
         var live = SailwindBuildProfile.FindCatalog("1.0.4", "27491577", SailwindBuildProfile.Assembly104);
+        var current = SailwindBuildProfile.FindCatalog("1.0.5", "27539301", SailwindBuildProfile.Assembly105);
         Assert(live != null && live.ModuleId == new Guid("29728ed1-14bb-4b0b-b0e3-692350a8edfd") &&
             live.MissionSceneDigest.Length == 64 && live.MissionMetadataDigest.Length == 64,
-            "the installed Steam cohort has independent assembly, scene and metadata identities");
-        foreach (SailwindBuildCapability feature in Enum.GetValues(typeof(SailwindBuildCapability)))
-            Assert(live.Supports(feature) == (feature == SailwindBuildCapability.VanillaMissionScene ||
-                feature == SailwindBuildCapability.NativeConsumptionV1 || feature == SailwindBuildCapability.DeckCharts),
-                "the exact 1.0.4 profile grants only independently verified capabilities: " + feature);
+            "1.0.4 has independent assembly, scene and metadata identities.");
+        Assert(current != null && current.ModuleId == new Guid("2327da23-1c21-44fb-81e4-e9fab92b4c69") &&
+            current.MissionSceneDigest != live.MissionSceneDigest && current.MissionMetadataDigest != live.MissionMetadataDigest,
+            "1.0.5 has a separately surveyed assembly, scene and metadata.");
+
+        const SailwindBuildCapability qualified104And105 = SailwindBuildCapability.VanillaMissionScene |
+            SailwindBuildCapability.NativeConsumptionV1 | SailwindBuildCapability.DeckCharts |
+            SailwindBuildCapability.NativeWater | SailwindBuildCapability.NativeCaulk;
+        foreach (var profile in new[] { live, current })
+            foreach (SailwindBuildCapability feature in Enum.GetValues(typeof(SailwindBuildCapability)))
+            {
+                bool expected = feature != SailwindBuildCapability.None && (feature & qualified104And105) == feature;
+                Assert(profile.Supports(feature) == expected,
+                    "the exact " + profile.GameVersion + " profile grants only independently verified capabilities: " + feature);
+            }
         var data = SailwindBuildCapability.VanillaWarehouse | SailwindBuildCapability.VanillaShelf |
             SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.CarrierFees | SailwindBuildCapability.EconomyNativeQuotes |
             SailwindBuildCapability.EconomyMarketContinuation | SailwindBuildCapability.EconomyTraderFleet;

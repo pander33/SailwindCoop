@@ -8,16 +8,16 @@ namespace SailwindCoop.Runtime
         /// <summary>Minimum Sailwind game version supported by this build.</summary>
         public const string MinSupportedGame = "0.41.1";
 
-        /// <summary>Highest Sailwind game version targeted by this build; startup diagnostic only.</summary>
-        public const string SupportedGame = "1.0.3";
+        /// <summary>Latest surveyed Sailwind build; a patch number alone does not disqualify another member of this family.</summary>
+        public const string SupportedGame = "1.0.5";
 
         public static string Describe(string gameVersion, string fault)
-            => DescribeRange(MinSupportedGame, SupportedGame, gameVersion, fault);
+            => DescribeRange(MinSupportedGame, SupportedGame, gameVersion, fault, allowPatchFamily: true);
 
         internal static string DescribeFor(string supportedGame, string gameVersion, string fault)
             => DescribeRange(supportedGame, supportedGame, gameVersion, fault);
 
-        internal static string DescribeRange(string minSupportedGame, string maxSupportedGame, string gameVersion, string fault)
+        internal static string DescribeRange(string minSupportedGame, string maxSupportedGame, string gameVersion, string fault, bool allowPatchFamily = false)
         {
             string sanitized = SailwindCoop.Net.ModVersions.SanitizeWireToken(gameVersion, 64);
             string game = sanitized.Length == 0 ? "unknown" : sanitized;
@@ -40,7 +40,8 @@ namespace SailwindCoop.Runtime
                 return "Sailwind Co-op did not start: it needs Sailwind " + expected + ", this game is " +
                        game + ".\nUpdate the game to play co-op.";
             }
-            if (actual.CompareTo(maxSupported) > 0)
+            if (actual.CompareTo(maxSupported) > 0 && (!allowPatchFamily ||
+                actual.Major != maxSupported.Major || actual.Minor != maxSupported.Minor))
             {
                 return "Sailwind Co-op did not start: it was built for Sailwind " + maxSupportedGame +
                        ", this game is " + game + ".\nUpdate Sailwind Co-op to a version that supports Sailwind " +

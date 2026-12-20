@@ -424,7 +424,7 @@ namespace SailwindCoop.Runtime
         }
 
         internal bool SupportsCompleteNativeConsumption => _offeredCompleteNativeConsumption && SupportsNativeConsumption;
-        private bool _offeredCompleteNativeConsumption;
+        private bool _offeredCompleteNativeConsumption, _offeredNativeDomains;
 
         private const HelloExtServerFlags RequiredDedicatedProfileFlags =
             HelloExtServerFlags.ScopedAuthorityV1 | HelloExtServerFlags.DeckHandoverFence |
@@ -526,11 +526,18 @@ namespace SailwindCoop.Runtime
                 // A server advertises the independent adapter only after opt-in.
                 _offeredHandTransfers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
                 if (_offeredHandTransfers) coreFeatures |= HelloExtClientFeatures.HandTransfersV1;
+                _offeredNativeDomains = ack.NativeDomainContracts;
+                if (!_offeredNativeDomains && !SailwindBuildProfile.AcceptsNative(Application.version, NativeDomainContract.None,
+                    SailwindBuildCapability.NativeConsumptionV1))
+                {
+                    EndLink("native-contract-server-update", "Update the Dedicated server to negotiate this game's native adapters.");
+                    return;
+                }
                 _offeredNativeConsumption = ack.NativeConsumptionV1 && NativeConsumptionPatches.Ready &&
                     NativeSailwindBuild.Supports(SailwindBuildCapability.NativeConsumptionV1);
                 if (ack.NativeConsumptionV1 && !_offeredNativeConsumption)
                 {
-                    EndLink("native-consume-build-mismatch", "This world requires Sailwind 1.0.4 with the native consumption adapter.");
+                    EndLink("native-consume-build-mismatch", "The installed game does not match the required food/drink adapter.");
                     return;
                 }
                 if (_offeredNativeConsumption) coreFeatures |= HelloExtClientFeatures.NativeConsumptionV1;
@@ -544,7 +551,7 @@ namespace SailwindCoop.Runtime
                 if (!_offeredCompleteNativeConsumption || !ack.DeckCharts || !ack.HasCurrentNativeWaterContract ||
                     !ack.ScopedItemStreamsV1 || !HasRequiredDedicatedProfileFlags(ack.ServerFlags))
                 {
-                    EndLink("dedicated-world-profile-mismatch", "This Co-op build requires a current Dedicated server on Sailwind 1.0.4 and its complete native gameplay adapters.");
+                    EndLink("dedicated-world-profile-mismatch", "This Co-op build requires a current Dedicated server and compatible food, water and public chart adapters.");
                     return;
                 }
                 bool serverNeedsNativeRescue = ack.NativeRescueV2;
@@ -570,9 +577,10 @@ namespace SailwindCoop.Runtime
                 }
                 RequiresNativeOnsen = ack.NativeOnsenPurchaseV1;
                 DeckCharts = ack.DeckCharts && ChartPatches.DeckEditReady && NativeSailwindBuild.Supports(SailwindBuildCapability.DeckCharts);
-                if (ack.DeckCharts && !DeckCharts) { EndLink("chart-build-mismatch", "This world requires the verified Sailwind 1.0.4 chart adapter."); return; }
+                if (ack.DeckCharts && !DeckCharts) { EndLink("chart-build-mismatch", "This world requires a compatible public deck chart adapter."); return; }
                 RequiresAtomicNativeWater = ack.AtomicNativeWaterV1;
-                if (RequiresAtomicNativeWater && !ItemOperationPatches.NativeWaterInterceptionReady)
+                if (RequiresAtomicNativeWater && (!ItemOperationPatches.NativeWaterInterceptionReady ||
+                    !NativeSailwindBuild.Supports(SailwindBuildCapability.NativeWater)))
                 {
                     EndLink("native-water-hook-mismatch", "Native water capture is not available in this game build.");
                     return;
@@ -653,6 +661,11 @@ namespace SailwindCoop.Runtime
                     DeckCharts = DeckCharts,
                     CompleteNativeConsumption = _offeredCompleteNativeConsumption,
                     NativeWaterReceiptV3 = RequiresAtomicNativeWater,
+                    NativeDomains = ack.NativeDomainContracts ?
+                        ((_offeredCompleteNativeConsumption ? NativeDomainContract.Meals : 0) |
+                        (RequiresAtomicNativeWater ? NativeDomainContract.Water : 0) |
+                        (DeckCharts ? NativeDomainContract.Charts : 0) |
+                        (nativeMissionScene ? NativeDomainContract.Freight : 0)) : NativeDomainContract.None,
                     EoMarketSettings = marketSettings,
                     CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
                     NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
@@ -686,6 +699,7 @@ namespace SailwindCoop.Runtime
                 EndLink("dedicated-world-grant-mismatch", "The server did not grant the required Dedicated gameplay capabilities.");
                 return;
             }
+            if (ack.NativeDomainContracts != _offeredNativeDomains) { EndLink("native-contract-grant-mismatch", "Native adapter negotiation changed during join."); return; }
             if (ack.DeckCharts != DeckCharts) { EndLink("chart-grant-mismatch", "Chart support changed during join."); return; }
             if (ack.AtomicNativeWaterV1 != RequiresAtomicNativeWater ||
                 ack.NativeWaterReceiptV3 != RequiresAtomicNativeWater)

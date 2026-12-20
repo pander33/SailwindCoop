@@ -109,6 +109,9 @@ try {
     Invoke-Step -Name 'protocol' -Program 'dotnet' -Arguments (
         @('run', '--project', 'Tools/ProtocolSmoke/ProtocolSmoke.csproj', '-c', 'Release',
             "-p:GameDir=$game") + $restoreArg)
+    Invoke-Step -Name 'native-core-contracts' -Program 'dotnet' -Arguments (
+        @('run', '--project', 'Tools/NativeCoreProfileSmoke/NativeCoreProfileSmoke.csproj', '-c', 'Release',
+            "-p:GameDir=$game") + $restoreArg + @('--', (Join-Path $game 'Sailwind_Data')))
     Invoke-Step -Name 'runtime-full' -Program 'dotnet' -Arguments (
         @('run', '--project', 'Tools/RuntimeSmoke/RuntimeSmoke.csproj', '-c', 'Release',
             "-p:GameDir=$game") + $restoreArg)

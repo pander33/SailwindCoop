@@ -2,7 +2,7 @@ using System;
 
 namespace SailwindCoop.Net
 {
-    // Exact verified 1.0.4 ordinary non-bulk, non-CookableFood native path:
+    // Verified 1.0.4/1.0.5 ordinary non-bulk, non-CookableFood native path:
     // Shopkeeper.GetPrice then CurrencyMarket.GetBuyPriceInCurrency (fee=false).
     // Only qualified catalogue rows may use this helper; no default FX here.
     internal static class NativeShelfVanillaPrice104
