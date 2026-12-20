@@ -382,6 +382,11 @@ namespace SailwindCoop.WorldServer
                         Config.WorldId = Database.WorldId;
                 }
 
+                // The staged service layout has no Unity BodyApplied publisher yet. Do not
+                // expose the older checkout protocol on a world requiring that new fence.
+                if (!offlineMaintenanceMode && Config.AtomicNativeShipyard && Database.RequiresPaidVesselService)
+                    throw new InvalidDataException("The staged paid vessel service layout cannot use the legacy shipyard pilot.");
+
                 DeckChartsEnabled = (Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)!=0;
                 Economy = new EconomyEngine(Database, Wal, Receipts, Config.IsSingleCrewMode)
                 {

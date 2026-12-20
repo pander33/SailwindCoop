@@ -7,26 +7,39 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
-        // Run-local projection index, not a financial ledger. Only a canonical
-        // paid publication/recovery may install a marker. Until T2's durable
-        // adapter and the matching client are active the index remains empty.
+        // Run-local projection index, not a financial ledger. Until the
+        // matching client publisher is active, only staged fixtures attach it.
         private readonly Dictionary<Guid, PaidVesselReadiness> _paidMaterializations = new Dictionary<Guid, PaidVesselReadiness>();
 
-        internal bool TryFenceCommittedPaidVessel(PaidVesselServiceMarker marker, out PaidVesselReadiness fence)
+        // The committed vessel is the only source of this marker, never a
+        // response, restored ticket, client claim, or uncommitted quote.
+        internal bool TryFenceCommittedPaidVessel(Guid vessel, out PaidVesselReadiness fence)
         {
-            fence = null;
-            if (!RequiresScopedAuthorityV1 || !marker.IsValid || marker.WorldEpoch != Database.WorldEpoch ||
-                !Database.Vessels.TryGetValue(marker.Vessel, out var vessel) || vessel.Generation != marker.Generation) return false;
-            if (_paidMaterializations.TryGetValue(marker.Vessel, out var prior))
+            lock (WalTx.SyncRoot)
             {
-                if (prior.Marker.Same(marker)) { fence = prior; return true; }
-                if (prior.Stage != PaidVesselStage.ReadyForService || marker.Generation <= prior.Marker.Generation ||
-                    marker.PaidOp <= prior.Marker.PaidOp || marker.MaterializationRevision <= prior.Marker.MaterializationRevision)
-                    return false;
+                fence = null;
+                if (!RequiresScopedAuthorityV1 || _offlineMaintenanceMode || IsDraining) return false;
+                WalTx.EnsureCommittedCutLocked();
+                if (!PaidVesselServiceSnapshot.TryCurrentMarker(Database, vessel, out var marker)) return false;
+
+                if (_paidMaterializations.TryGetValue(vessel, out var prior))
+                {
+                    if (prior.Marker.Same(marker)) { fence = prior; return true; }
+                    if (marker.Generation <= prior.Marker.Generation) return false;
+                    // Replacing a generation without purchasing preserves the
+                    // same paid facts but not the old holder's proof. A later
+                    // paid order cannot replace an unfinished prior service.
+                    bool rebase = marker.PaidOp == prior.Marker.PaidOp &&
+                        marker.MaterializationRevision == prior.Marker.MaterializationRevision;
+                    bool paidAgain = prior.Stage == PaidVesselStage.ReadyForService &&
+                        marker.PaidOp > prior.Marker.PaidOp && marker.MaterializationRevision > prior.Marker.MaterializationRevision;
+                    if (!rebase && !paidAgain) return false;
+                }
+
+                fence = new PaidVesselReadiness(marker, _scopedRunId);
+                _paidMaterializations[vessel] = fence;
+                return true;
             }
-            fence = new PaidVesselReadiness(marker, _scopedRunId);
-            _paidMaterializations[marker.Vessel] = fence;
-            return true;
         }
 
         // Separate from ScopedLeaseStillOwns: a live transport holder stays a

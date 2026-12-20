@@ -77,6 +77,9 @@ namespace SailwindCoop.WorldServer
         public Guid VesselId;
         public ushort BoatIndex;
         public uint Generation = 1;
+        // Canonical paid outcome; independent of this vessel's later recovery/refit generations.
+        internal ulong LastPaidServiceOp;
+        internal uint LastPaidServiceGeneration;
         public int PrefabIndex;
         public Guid OwnerCrewId;
         public VesselSimState SimState = VesselSimState.Parked;

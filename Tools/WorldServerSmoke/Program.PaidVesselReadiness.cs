@@ -10,6 +10,8 @@ internal static partial class Program
 {
     private static void RunPaidVesselReadinessTests(string root)
     {
+        Test("Paid vessel marker commits with the wallet, replays once and survives the checkpoint cut",
+            () => TestPaidVesselMarkerStorage(root));
         Test("Paid vessel scope: exact installed cut, bounded retry, restart and current component revision", TestPaidBodyReadiness);
         Test("Paid vessel checkpoint: real scoped candidate; staged grant only after both advancing pose parts",
             () => TestPaidBodyCheckpoint(root));
@@ -61,13 +63,20 @@ internal static partial class Program
     {
         var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false, RequireScopedAuthorityV1 = true };
         var wire = new CapturingTransport();
-        using var host = new WorldServerHost(Path.Combine(root, "paid-checkpoint-qualification"), wire, cfg);
+        string world = Path.Combine(root, "paid-checkpoint-qualification");
+        SeedPaidVesselWorld(world, cfg);
+        using var host = new WorldServerHost(world, wire, cfg);
         host.Tick(50);
         Assert(WorldPortCatalog.TryGetPort(0, out var port), "known harbor");
         Vector3 pier = new Vector3(port.X, 0, port.Z);
         var vessel = host.Database.AddStarterVessel(20, pier);
-        vessel.Generation = 2;
-        vessel.HullColors = new[] { -1, 4, 3, 2, -1 };
+        var order = PaidVesselOrder(host, vessel);
+        PaidVesselReadiness state = null;
+        var paid = host.Economy.CommitNativeShipyard(order, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            applied: _ => Assert(host.TryFenceCommittedPaidVessel(vessel.VesselId, out state),
+                "Install from the committed paid marker, before releasing the order's writer."));
+        Assert(paid.Status == (byte)OperationReceiptStatus.Applied && state != null && state.Marker.PaidOp == paid.OperationId,
+            "The staged fence starts from an actual paid outcome.");
         vessel.HullDamage = .18f; vessel.WaterLevel = .12f; // Damage after the repair, at the same paid generation.
         var key = ScopedBegin(host, cfg, wire, 78, pier);
         ScopedSceneReady(host, key);
@@ -78,9 +87,10 @@ internal static partial class Program
         Assert(ScopedAuthorityWire.TryLease(ScopedSent(wire, key.Session, ScopedAuthorityOp.LeasePrepare).LastOrDefault(), out var route) &&
             route.Vessel == vessel.VesselId && !host.CanPublishScopedVessel(holder, route.Boat), "candidate not yet a physics publisher");
 
-        var marker = new PaidVesselServiceMarker(vessel.VesselId, key.WorldEpoch, vessel.Generation, 707, 55);
-        var body = new PaidVesselBodyCut(56, vessel.HullColors, vessel.HullDamage, vessel.WaterLevel);
-        Assert(host.TryFenceCommittedPaidVessel(marker, out var state) && host.TryFenceCommittedPaidVessel(marker, out var repeated) &&
+        var marker = state.Marker;
+        ulong revisionAfterDamage = marker.MaterializationRevision + 1;
+        var body = new PaidVesselBodyCut(revisionAfterDamage, vessel.HullColors, vessel.HullDamage, vessel.WaterLevel);
+        Assert(host.TryFenceCommittedPaidVessel(vessel.VesselId, out var repeated) &&
             ReferenceEquals(state, repeated), "the canonical publication installs one idempotent fence");
         ScopedSend(host, key.Session, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, route));
         Assert(!host.CanPublishScopedVessel(holder, route.Boat), "ordinary Ready cannot bypass the initial paid fence");
@@ -93,14 +103,15 @@ internal static partial class Program
             Damage = new BoatDamageDto { HullDamage = .18f, WaterLevel = .12f, Oakum = .75f }
         };
         var cp = new BubbleCheckpointMsg { BubbleId = route.Bubble, BubbleEpoch = route.Epoch, Tick = 50, Vessels = new[] { dto } };
-        bool Accept(byte channel = PeerExt.InteractiveChannel, DeliveryMethod delivery = DeliveryMethod.ReliableOrdered, ulong revision = 56)
-            => WorldServerHost.PaidCheckpointApplied.TryAccept(host, state, holder, route, token, revision, channel, delivery, cp);
+        bool Accept(byte channel = PeerExt.InteractiveChannel, DeliveryMethod delivery = DeliveryMethod.ReliableOrdered, ulong? revision = null)
+            => WorldServerHost.PaidCheckpointApplied.TryAccept(host, state, holder, route, token,
+                revision ?? revisionAfterDamage, channel, delivery, cp);
         Vector3 before = vessel.RealPos;
         ulong unpaid = host.Database.LastOperationId;
         bool Body(byte channel = PeerExt.InteractiveChannel, WorldClientSession sender = null) =>
-            host.ReceivePaidBodyApplied(state, sender ?? holder, route, token, marker.PaidOp, body, 56, channel, DeliveryMethod.ReliableOrdered);
+            host.ReceivePaidBodyApplied(state, sender ?? holder, route, token, marker.PaidOp, body, revisionAfterDamage, channel, DeliveryMethod.ReliableOrdered);
         Assert(!Accept() && !Body(PeerExt.MarketChannel) && !Body(sender: new WorldClientSession { SessionId = holder.SessionId }) && Body() &&
-            !Accept(PeerExt.MarketChannel) && !Accept(delivery: DeliveryMethod.Sequenced) && !Accept(revision: 55),
+            !Accept(PeerExt.MarketChannel) && !Accept(delivery: DeliveryMethod.Sequenced) && !Accept(revision: marker.MaterializationRevision),
             "neither checkpoint-first, wrong ordered lane, nor stale canonical revision can write state");
         cp.SettledItems = new[] { new SettledItemPoseDto { ItemId = 51 } }; Assert(!Accept(), "never accepts unrelated writes"); cp.SettledItems = Array.Empty<SettledItemPoseDto>();
         cp.Tick = 49; Assert(!Accept(), "before producer cut"); cp.Tick = 50;
@@ -111,7 +122,8 @@ internal static partial class Program
         Assert(vessel.RealPos.Equals(before) && vessel.HullDamage == .18f && !host.CanPublishScopedVessel(holder, route.Boat) &&
             state.Stage == PaidVesselStage.AwaitingCheckpoint, "all refusals leave both canonical pose and lease untouched");
         Assert(Accept() && !Accept() && !host.Handovers.HasActiveHandover(route.Boat) && host.CanPublishScopedVessel(holder, route.Boat) &&
-            state.IsReadyFor(marker, route) && !state.IsReadyFor(new PaidVesselServiceMarker(marker.Vessel, key.WorldEpoch, marker.Generation, 999, 55), route) && vessel.LastCheckpointTick == 50 && vessel.RealPos.Equals(dto.RealPos) &&
+            state.IsReadyFor(marker, route) && !state.IsReadyFor(new PaidVesselServiceMarker(marker.Vessel, key.WorldEpoch,
+                marker.Generation, marker.PaidOp + 1, marker.MaterializationRevision + 1), route) && vessel.LastCheckpointTick == 50 && vessel.RealPos.Equals(dto.RealPos) &&
             vessel.AnchorSet && vessel.RopeLengths.SequenceEqual(dto.RopeLengths), "only actual accepted Motion AND applied Details resolve this candidate");
 
         // A second candidate-cut on the same live body cannot reuse a generic
@@ -169,5 +181,30 @@ internal static partial class Program
             !state.IsReadyFor(marker, successor), "real epoch change gets fresh server cut without requesting a predecessor Final");
         ScopedSend(host, holder.SessionId, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, successor));
         Assert(!host.CanPublishScopedVessel(holder, successor.Boat), "new epoch remains quarantined until its own paid-body proof");
+        Assert(state.TryOffer(successor, body, 1, 300, out var oldBodyToken),
+            "The old generation can still have an in-flight install before Recover.");
+
+        var destination = pier + new Vector3(30, 0, 0);
+        host.Economy.CommitAdminVessel(vessel, "recover", "t6-recover", "fixture", "", destination, pier,
+            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Assert(vessel.Generation > marker.Generation && vessel.LastPaidServiceGeneration == marker.Generation &&
+            vessel.LastPaidServiceOp == marker.PaidOp && vessel.RealPos.Equals(destination) && vessel.HullDamage == .18f &&
+            vessel.WaterLevel == 0f, "Recover advances the actual vessel and updates water without rewriting its payment.");
+        Assert(host.TryFenceCommittedPaidVessel(vessel.VesselId, out var recovered) &&
+            !ReferenceEquals(state, recovered) && recovered.Stage == PaidVesselStage.WaitingForHolder &&
+            recovered.Marker.PaidOp == marker.PaidOp && recovered.Marker.Generation == vessel.Generation &&
+            !host.CanPublishScopedVessel(holder, successor.Boat) &&
+            !host.ReceivePaidBodyApplied(state, holder, successor, oldBodyToken, marker.PaidOp, body,
+                revisionAfterDamage, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered),
+            "An unfinished paid route rebases to the current vessel generation and invalidates the old body proof.");
+        Assert(host.Database.LastOperationId == unpaid + 1 &&
+            host.Economy.ResolveActiveWallet(host.Database.Players[order.Player], out _)[0] == 4000 - order.Cost,
+            "The generation rebase and rejected old body cannot debit or refund again.");
+        host.WriteEmbeddedCheckpoint();
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(world, out var restored, out _, out _) &&
+            restored.Vessels[vessel.VesselId].LastPaidServiceGeneration == marker.Generation &&
+            PaidVesselServiceSnapshot.TryCurrentMarker(restored, vessel.VesselId, out var coldMarker) &&
+            coldMarker.Same(recovered.Marker) && restored.Vessels[vessel.VesselId].RealPos.Equals(destination),
+            "Checkpoint retains both the original paid fact and the later recovered body.");
     }
 }

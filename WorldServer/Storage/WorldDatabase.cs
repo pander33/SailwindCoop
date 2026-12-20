@@ -33,6 +33,7 @@ namespace SailwindCoop.WorldServer
         internal bool RequiresCompleteNativeConsumption => (RequiredDurableFeatures & DurableWorldFeatures.CompleteNativeConsumptionV1) != 0;
         internal bool RequiresNativeWater => (RequiredDurableFeatures & DurableWorldFeatures.NativeWaterV1) != 0;
         internal bool RequiresHandTransfers => (RequiredDurableFeatures & DurableWorldFeatures.HandTransfersV1) != 0;
+        internal bool RequiresPaidVesselService => (RequiredDurableFeatures & DurableWorldFeatures.PaidVesselServiceV1) != 0;
         internal bool RequiresNativeWalls => (RequiredDurableFeatures & DurableWorldFeatures.NativeWallsV1) != 0;
         internal bool RequiresNativeLampSockets => (RequiredDurableFeatures & DurableWorldFeatures.NativeLampSocketsV1) != 0;
         internal readonly NativeLampSocketOwnership NativeLampSocketOwnership = new NativeLampSocketOwnership();
@@ -963,8 +964,11 @@ namespace SailwindCoop.WorldServer
                     return cmp != 0 ? cmp : a.VesselId.CompareTo(b.VesselId);
                 });
                 bw.Write(vessels.Count);
+                bool paidVesselLayout = RequiresPaidVesselService;
                 foreach (var vessel in vessels)
                 {
+                    if (!paidVesselLayout && (vessel.LastPaidServiceOp != 0 || vessel.LastPaidServiceGeneration != 0))
+                        throw new InvalidDataException("A world without the required paid vessel layout cannot discard service evidence.");
                     WriteVessel(bw, vessel, CurrentSchemaVersion);
                     // Storage metadata stays out of the Protocol 142 join manifest.
                     bw.Write(vessel.StorageKind);
@@ -1010,6 +1014,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(vessel.LastManualRestoreUtcMs);
                 }
                 bw.Write(WorldEpoch);
+                if (paidVesselLayout) PaidVesselServiceSnapshot.Write(bw, this);
                 if (RequiresNativeWalls) NativeWallSnapshot.Write(bw, this);
                 if (RequiresNativeLampSockets) NativeLampSocketSnapshot.Write(bw, this);
                 return ms.ToArray();
@@ -1094,6 +1099,7 @@ namespace SailwindCoop.WorldServer
                 }
                 WorldEpoch = formatVersion >= 7 ? br.ReadUInt64() : 1UL;
                 if (WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
+                if (RequiresPaidVesselService) PaidVesselServiceSnapshot.Read(br, this);
                 if (RequiresNativeWalls) NativeWallSnapshot.Read(br, this);
                 if (RequiresNativeLampSockets) NativeLampSocketSnapshot.Read(br, this);
                 if (RequiresNativeWalls) NativeWallSnapshot.ValidateChildren(this);
