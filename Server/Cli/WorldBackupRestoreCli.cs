@@ -59,7 +59,7 @@ namespace SailwindCoop.Server
                 throw new IOException("The archive must not be a link.");
 
             using var zip = ZipFile.OpenRead(archivePath);
-            if (zip.Entries.Count < 7 || zip.Entries.Count > 11)
+            if (zip.Entries.Count < 7 || zip.Entries.Count > 11 + AtomicCatalogCheckpoint.MaxReferences)
                 throw new InvalidDataException("This is not a single-checkpoint server backup.");
             var rows = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
             foreach (var e in zip.Entries)
@@ -114,26 +114,53 @@ namespace SailwindCoop.Server
                 CheckpointWriter.DurableCommandArchiveMarker, WorldContentCatalog.FileName,
                 CargoTradeCatalog.FileName, CargoCarrierFeeCatalog.FileName,
             };
-            if (rows.Keys.Any(name => !permitted.Contains(name)) || required.Any(name => !rows.ContainsKey(name)) ||
+            bool hasAtomicCatalog = AtomicCatalogCheckpoint.IsRequired(manifest.RequiredDurableFeatures);
+            if ((!hasAtomicCatalog && rows.Keys.Any(name => !permitted.Contains(name))) ||
+                required.Any(name => !rows.ContainsKey(name)) ||
                 rows[prefix + "manifest.json"].Length != pointerBytes.Length ||
                 rows.TryGetValue(CheckpointWriter.DurableCommandArchiveMarker, out var marker) && marker.Length > 1024)
                 throw new InvalidDataException("Unexpected or missing backup entry.");
 
-            // Every path is known above. Never use general-purpose ZIP extraction.
+            // Copy only fixed checkpoint names until the verified generation
+            // sidecar identifies the exact, bounded content entries to extract.
             string stage = Path.Combine(parent, ".crew-restore-" + Guid.NewGuid().ToString("N"));
             if (OperatingSystem.IsWindows()) Directory.CreateDirectory(stage);
             else Directory.CreateDirectory(stage, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             try
             {
-                foreach (var row in rows)
+                // No archive-provided path is ever passed to the filesystem
+                // unless it exactly matches a fixed name or the pinned revision.
+                void Extract(string name, ZipArchiveEntry entry)
                 {
-                    string path = Path.Combine(stage, row.Key);
+                    string path = Path.Combine(stage, name);
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    using var input = row.Value.Open();
+                    using var input = entry.Open();
                     using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    CopyExact(input, output, row.Value.Length);
+                    CopyExact(input, output, entry.Length);
                     output.Flush(true);
                 }
+                AtomicCatalogCheckpoint atomic = null;
+                string sidecarPack = prefix + "sidecars/sidecars.pack";
+                if (hasAtomicCatalog)
+                {
+                    // Establish the exact additional names using only the verified
+                    // sidecar pack, before writing any other generation entries.
+                    Extract(sidecarPack, rows[sidecarPack]);
+                    var sidecars = CheckpointWriter.ReadPinnedCheckpointSidecars(stage, manifest);
+                    atomic = AtomicCatalogCheckpoint.Read(manifest.RequiredDurableFeatures, sidecars);
+                    if (rows.Keys.Any(name => !permitted.Contains(name) &&
+                        !atomic.References.Any(r => r.RelativePath == name)))
+                        throw new InvalidDataException("Unexpected backup entry.");
+                    foreach (var reference in atomic.References)
+                    {
+                        string name = reference.RelativePath;
+                        if (!rows.TryGetValue(name, out var entry) || entry.Length > AtomicCatalogManifestV1.MaxEncodedBytes)
+                            throw new InvalidDataException("Missing or oversized checkpoint atomic catalog: " + name);
+                        Extract(name, entry);
+                    }
+                }
+                foreach (var name in permitted)
+                    if ((!hasAtomicCatalog || name != sidecarPack) && rows.TryGetValue(name, out var entry)) Extract(name, entry);
                 if (!File.ReadAllBytes(Path.Combine(stage, prefix + "manifest.json")).SequenceEqual(pointerBytes) ||
                     !CheckpointWriter.TryLoadCurrentValidReadOnly(stage, out var db, out var savedReceipts, out var verified) ||
                     db.WorldId != manifest.WorldId || db.WorldEpoch == 0 ||
@@ -159,6 +186,10 @@ namespace SailwindCoop.Server
                         writer.LoadCheckpointTemplate(verified);
                         foreach (string file in new[] { WorldContentCatalog.FileName, CargoTradeCatalog.FileName, CargoCarrierFeeCatalog.FileName })
                             if (File.Exists(Path.Combine(stage, file))) File.Copy(Path.Combine(stage, file), Path.Combine(forkDir, file));
+                        if (atomic != null)
+                            foreach (var reference in atomic.References)
+                                AtomicCatalogPackStore.Stage(forkDir,
+                                    AtomicCatalogPackStore.ReadSelected(stage, reference.Revision, reference.Pin));
                         writer.WriteAdminBaseline(fork, savedReceipts);
                     }
                     if (!CheckpointWriter.TryLoadCurrentValidReadOnly(forkDir, out var published, out _, out var fresh) ||

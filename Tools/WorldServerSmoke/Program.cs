@@ -82,6 +82,7 @@ internal static partial class Program
     {
         Test("Fresh Dedicated profile admits verified native domains without a hard patch-version gate", () => TestNativeDomainAdmission(tempRoot));
         AtomicCatalogCases.Run(Test, tempRoot);
+        RunAtomicCatalogClosureTests(tempRoot);
         Test("Durable public deck chart snapshot boundary", TestDurableChartSnapshot);
         Test("Durable public deck chart actual checkpoint restart", () => TestDurableChartCheckpoint(tempRoot));
         Test("Dedicated UDP chart edit during join, recovery and same-frame pour to belt for guest and leader", () => TestDeckChartUdp(tempRoot));
@@ -323,7 +324,7 @@ internal static partial class Program
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
         if (!atomicIntentOnly && !atomicBoundMissionOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--crew-backup-only") &&
-            !args.Contains("--mod-bonds-only") &&
+            !args.Contains("--mod-bonds-only") && !args.Contains("--atomic-catalog-closure-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
             !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
@@ -362,6 +363,12 @@ internal static partial class Program
             {
                 Test("Verified native compass catalogue maps to 1.0.4 port, pose and price", TestVanillaShelfPilotCatalogue);
                 RunNativeShelfCheckoutTests(tempRoot);
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--atomic-catalog-closure-only"))
+            {
+                RunAtomicCatalogClosureTests(tempRoot);
+                Console.WriteLine("Atomic catalog closure: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--crew-backup-only"))

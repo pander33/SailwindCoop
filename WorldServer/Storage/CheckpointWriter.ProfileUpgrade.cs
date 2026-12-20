@@ -23,7 +23,7 @@ namespace SailwindCoop.WorldServer
         private static extern int CloseDirectoryFd(int fd);
 #endif
 
-        private static void SyncProfileDirectory(string directory)
+        private static void SyncStorageDirectory(string directory)
         {
 #if NET8_0_OR_GREATER
             if (OperatingSystem.IsLinux())
@@ -31,10 +31,10 @@ namespace SailwindCoop.WorldServer
                 // Posix fsync(file) does not make its directory entry durable. All calls
                 // use known existing directories; O_RDONLY=0 works with x64 and arm64.
                 int fd = OpenDirectoryFd(directory, 0);
-                if (fd < 0) throw new IOException("Cannot open a migration directory for sync: " + directory);
+                if (fd < 0) throw new IOException("Cannot open a storage directory for sync: " + directory);
                 try
                 {
-                    if (SyncDirectoryFd(fd) != 0) throw new IOException("Cannot sync a migration directory: " + directory);
+                    if (SyncDirectoryFd(fd) != 0) throw new IOException("Cannot sync a storage directory: " + directory);
                 }
                 finally { CloseDirectoryFd(fd); }
             }
@@ -83,7 +83,7 @@ namespace SailwindCoop.WorldServer
         {
             if (Path.GetFileName(TemplatePath(_worldDir)) == Pro6TemplateName)
             {
-                if (!_profileFenceFlushed) { SyncProfileDirectory(_worldDir); _profileFenceFlushed = true; }
+                if (!_profileFenceFlushed) { SyncStorageDirectory(_worldDir); _profileFenceFlushed = true; }
                 return;
             }
             if (_lockStream == null || _stoppedProfileBackup == null ||
@@ -92,7 +92,7 @@ namespace SailwindCoop.WorldServer
             // The deployed PRO5 host requires this exact root file even after selecting
             // previous.manifest. Do not rewrite the two pointers or any generation.
             File.Move(Path.Combine(_worldDir, "template.save"), Path.Combine(_worldDir, Pro6TemplateName));
-            SyncProfileDirectory(_worldDir);
+            SyncStorageDirectory(_worldDir);
             _profileFenceFlushed = true;
             AfterProfileFenceForTest?.Invoke();
         }
@@ -385,7 +385,7 @@ namespace SailwindCoop.WorldServer
                 if (Staging == null || retained == Adoption)
                 {
                     // A previous attempt could have stopped just after its final rename.
-                    SyncProfileDirectory(Path.GetDirectoryName(retained));
+                    SyncStorageDirectory(Path.GetDirectoryName(retained));
                     return retained;
                 }
 
@@ -398,10 +398,10 @@ namespace SailwindCoop.WorldServer
                     "The original WAL is copied in full, including any repairable torn tail.\n" +
                     InventoryLabel + ImageDigest(Staging) + "\n";
                 WriteFileDurable(Path.Combine(Staging, CompleteImageName), Encoding.UTF8.GetBytes(info));
-                SyncProfileDirectory(Staging);
+                SyncStorageDirectory(Staging);
                 Directory.Move(Staging, retained);
                 Staging = null;
-                SyncProfileDirectory(Path.GetDirectoryName(retained));
+                SyncStorageDirectory(Path.GetDirectoryName(retained));
                 return retained;
             }
 
@@ -511,7 +511,7 @@ namespace SailwindCoop.WorldServer
                     else CopyFile(entry, Path.Combine(to, leaf));
                 }
                 PreserveProfilePermissions(from, to);
-                SyncProfileDirectory(to);
+                SyncStorageDirectory(to);
             }
 
             try
@@ -519,7 +519,7 @@ namespace SailwindCoop.WorldServer
                 CreatePrivateProfileDirectory(staging);
                 plan.Staging = staging;
                 WriteFileDurable(Path.Combine(staging, StagingOwnerName), Encoding.UTF8.GetBytes(owner));
-                SyncProfileDirectory(staging);
+                SyncStorageDirectory(staging);
                 Tree(source, copy, "");
                 if (external != null)
                     foreach (string suffix in new[] { "", ".bak" })

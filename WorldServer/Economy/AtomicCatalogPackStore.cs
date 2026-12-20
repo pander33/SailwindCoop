@@ -4,17 +4,18 @@ using System.IO;
 
 namespace SailwindCoop.WorldServer
 {
-    // Artifact stage/inspection only. Caller owns the stopped world's exclusive lock.
-    // Has no checkpoint, active revision, operator-config, restore or pruning API.
+    // Artifact stage/inspection only. Staging requires the stopped world's exclusive lock.
+    // The verified reader neither selects nor prunes any revision.
     internal static class AtomicCatalogPackStore
     {
+        internal const string ContentDirectoryName = "content";
         private static string ContentDirectory(string worldDirectory)
         {
             if (string.IsNullOrWhiteSpace(worldDirectory)) throw new ArgumentException("World directory is required.", nameof(worldDirectory));
             string root = Path.GetFullPath(worldDirectory);
             if (!Directory.Exists(root)) throw new DirectoryNotFoundException("Selected world does not exist.");
             RefuseLink(root);
-            string dir = Path.Combine(root, "content");
+            string dir = Path.Combine(root, ContentDirectoryName);
             if (Directory.Exists(dir)) RefuseLink(dir);
             return dir;
         }
@@ -23,11 +24,13 @@ namespace SailwindCoop.WorldServer
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("Atomic pack storage must not be a link: " + path);
         }
-        private static string FileName(string dir, int revision)
+        private static string PackName(int revision)
         {
             if (revision <= 0) throw new InvalidDataException("Invalid atomic pack revision.");
-            return Path.Combine(dir, revision.ToString(CultureInfo.InvariantCulture) + ".pack");
+            return revision.ToString(CultureInfo.InvariantCulture) + ".pack";
         }
+
+        internal static string RelativePackPath(int revision) => ContentDirectoryName + "/" + PackName(revision);
         private static byte[] ReadExactBounded(string path)
         {
             RefuseLink(path);
@@ -49,7 +52,15 @@ namespace SailwindCoop.WorldServer
 
         internal static AtomicCatalogManifestV1 ReadSelected(string worldDirectory, int revision, string pin)
         {
-            return AtomicCatalogManifestV1.ReadPinnedForInspection(ReadExactBounded(FileName(ContentDirectory(worldDirectory), revision)), revision, pin);
+            return AtomicCatalogManifestV1.ReadPinnedForInspection(
+                ReadExactBounded(Path.Combine(ContentDirectory(worldDirectory), PackName(revision))), revision, pin);
+        }
+
+        internal static byte[] ReadVerifiedBytes(string worldDirectory, int revision, string pin)
+        {
+            byte[] raw = ReadExactBounded(Path.Combine(ContentDirectory(worldDirectory), PackName(revision)));
+            AtomicCatalogManifestV1.ReadPinnedForInspection(raw, revision, pin);
+            return raw;
         }
 
         internal static string Stage(string worldDirectory, AtomicCatalogManifestV1 catalog)
@@ -57,7 +68,7 @@ namespace SailwindCoop.WorldServer
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
             string dir = ContentDirectory(worldDirectory);
             Directory.CreateDirectory(dir); RefuseLink(dir);
-            string path = FileName(dir, catalog.Revision);
+            string path = Path.Combine(dir, PackName(catalog.Revision));
             if (File.Exists(path))
             {
                 ReadSelected(worldDirectory, catalog.Revision, catalog.Pin);

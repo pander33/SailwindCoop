@@ -95,9 +95,20 @@ namespace SailwindCoop.WorldServer
             var receipts = Receipts.Snapshot();
             long snapshotDone = Stopwatch.GetTimestamp();
             long previousVerifyTicks = Checkpoints.VerificationTicks;
-            GenerationManifest manifest = adminBaseline
-                ? Checkpoints.WriteAdminBaseline(snapshot, receipts)
-                : Checkpoints.WriteCheckpoint(snapshot, receipts);
+            GenerationManifest manifest;
+            try
+            {
+                manifest = adminBaseline
+                    ? Checkpoints.WriteAdminBaseline(snapshot, receipts)
+                    : Checkpoints.WriteCheckpoint(snapshot, receipts);
+            }
+            catch (CheckpointPublicationUncertainException error) when (Wal != null)
+            {
+                // Both pointers and the WAL must survive an uncertain rename.
+                // Reuse the normal writer recovery gate: no retention, retry,
+                // outputs, plugin reads or gameplay until a verified reopen.
+                throw Wal.RequireRecoveryForCheckpointPublication(error);
+            }
             long written = Stopwatch.GetTimestamp();
             if (config.CheckpointKeepGenerations > 0)
             {

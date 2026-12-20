@@ -41,7 +41,7 @@ namespace SailwindCoop.WorldServer
             {
                 CheckpointWriter.RequireNoPendingReplacement(worldDir);
                 if (!CheckpointWriter.TryLoadCurrentValidReadOnly(worldDir, out var db, out var savedReceipts, out var manifest))
-                    throw new InvalidDataException("Cannot verify current world checkpoint. Recover the stopped world explicitly before exporting.");
+                    throw new InvalidDataException("Cannot verify current world checkpoint and its catalog dependencies. Recover the stopped world explicitly before exporting.");
                 if (string.IsNullOrEmpty(db.WorldId) || !string.Equals(db.WorldId, manifest.WorldId, StringComparison.Ordinal) ||
                     db.WorldEpoch == 0 || db.LastOperationId != manifest.LastOperationId || db.ServerTick != manifest.ServerTick)
                     throw new InvalidDataException("World identity or operation watermark does not match the current checkpoint.");

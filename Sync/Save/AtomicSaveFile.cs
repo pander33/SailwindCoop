@@ -470,7 +470,9 @@ namespace SailwindCoop.Sync
             catch { return false; }
         }
 
-        private static void WriteStaged(string path, Action<Stream> serialize, Action<string> commit)
+        // Trusted publishers can distinguish staging failures from failures once
+        // their commit callback has begun; the same flushed temp is used by Write.
+        internal static void WriteStaged(string path, Action<Stream> serialize, Action<string> commit)
         {
             string temp = StageFile(path, serialize);
             try { commit(temp); }

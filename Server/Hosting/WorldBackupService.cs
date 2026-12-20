@@ -64,6 +64,9 @@ namespace SailwindCoop.Server
                 RequireRegular(dir);
                 long before = _host.Checkpoints.CurrentGeneration;
                 _host.ExecuteAdminCommand("save");
+                // Saving can synchronously notify a plugin that commits another operation.
+                // A healthy next cut is not part of this archive and is not an error.
+                _host.WalTx.EnsureCommittedCutLocked();
                 long generation = _host.Checkpoints.CurrentGeneration;
                 if (generation <= before) throw new IOException("No fresh checkpoint.");
 
@@ -73,6 +76,7 @@ namespace SailwindCoop.Server
                 var manifest = GenerationManifest.FromJson(Encoding.UTF8.GetString(bytes));
                 if (manifest.Generation != generation || manifest.WorldId != _host.Database.WorldId ||
                     manifest.SchemaVersion != _host.Database.SchemaVersion ||
+                    manifest.LastOperationId > _host.Database.LastOperationId ||
                     manifest.RequiredDurableFeatures != _host.Database.RequiredDurableFeatures)
                     throw new InvalidDataException("Checkpoint changed during backup.");
                 string prefix = "generations/" + generation.ToString("D6", CultureInfo.InvariantCulture) + "/";
@@ -106,10 +110,11 @@ namespace SailwindCoop.Server
                 Capture(prefix + "sidecars/sidecars.pack", manifest.SidecarsSha256);
 
                 // Only whitelisted catalogs pinned by this checkpoint belong in the ZIP.
-                // Recheck the archived bytes against the original pin, not the current disk hash.
+                // The live DB may have advanced since the file cut was published.
+                var sidecars = CheckpointWriter.ReadPinnedCheckpointSidecars(world, manifest);
                 void CaptureCatalog(string key, string file, bool binaryPin = false)
                 {
-                    if (!_host.Database.Sidecars.TryGetValue(key, out byte[] pin)) return;
+                    if (!sidecars.TryGetValue(key, out byte[] pin)) return;
                     if (pin == null || pin.Length != (binaryPin ? 32 : 64))
                         throw new InvalidDataException("Invalid checkpoint catalog pin: " + file);
                     Capture(file, binaryPin ? Convert.ToHexString(pin) : Encoding.ASCII.GetString(pin));
@@ -117,6 +122,18 @@ namespace SailwindCoop.Server
                 CaptureCatalog(WorldContentCatalog.PinKey, WorldContentCatalog.FileName, binaryPin: true);
                 CaptureCatalog(CargoTradeCatalog.PinKey, CargoTradeCatalog.FileName);
                 CaptureCatalog(CargoCarrierFeeCatalog.PinKey, CargoCarrierFeeCatalog.FileName);
+
+                // Re-read the catalog closure in the published generation, not a
+                // live provider registry or every pack staged in content/.
+                var atomic = AtomicCatalogCheckpoint.Read(manifest.RequiredDurableFeatures, sidecars);
+                if (atomic != null)
+                {
+                    foreach (var reference in atomic.References)
+                    {
+                        byte[] pack = AtomicCatalogCheckpoint.ReadVerifiedPack(world, reference);
+                        inputs.Add((reference.RelativePath, new MemoryStream(pack, false), reference.Pin));
+                    }
+                }
 
                 int keep = Math.Max(1, _host.Config.BackupKeepCount);
                 string owner = "SailwindCoop.Server:backup:v1:" +

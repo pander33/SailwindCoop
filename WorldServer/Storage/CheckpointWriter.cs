@@ -67,6 +67,16 @@ namespace SailwindCoop.WorldServer
         }
     }
 
+    internal sealed class CheckpointPublicationUncertainException : IOException
+    {
+        internal readonly ulong LastOperationId;
+
+        internal CheckpointPublicationUncertainException(GenerationManifest manifest, Exception cause)
+            : base("Checkpoint generation " + manifest.Generation + " may already be visible but its publication is not confirmed. " +
+                "Restart from the verified checkpoint and journal before writing again.", cause)
+        { LastOperationId = manifest.LastOperationId; }
+    }
+
     public sealed partial class CheckpointWriter : IDisposable
     {
         private readonly string _worldDir;
@@ -78,6 +88,7 @@ namespace SailwindCoop.WorldServer
         private byte[] _templateBytes = Array.Empty<byte>();
         private string _templateSha256 = "";
         private bool _disposed;
+        private CheckpointPublicationUncertainException _catalogPublicationFailure;
         private readonly Dictionary<long, VerifiedRetainedGeneration> _verifiedRetainedGenerations = new Dictionary<long, VerifiedRetainedGeneration>();
 
         private sealed class VerifiedRetainedGeneration
@@ -263,17 +274,23 @@ namespace SailwindCoop.WorldServer
 
         internal Action BeforeCurrentManifestPublishForTest { get; set; }
         internal Action<string> BeforeStagedVerificationForTest { get; set; }
+        internal Action<string> BeforeCatalogDirectorySyncForTest { get; set; }
+        internal Action AfterCatalogCurrentManifestRenameForTest { get; set; }
         internal Action BeforePreviousManifestPublishForTest { get; set; }
 
         public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
+            if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
             if (snapshot.IsDurableCommandWorld != HasDurableCommandLayout)
                 throw new InvalidDataException("Cannot publish a world checkpoint outside its storage layout.");
             if (snapshot.IsDurableCommandWorld &&
                 DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(_worldDir)) != snapshot.RequiredDurableFeatures)
                 throw new InvalidDataException("Cannot publish a checkpoint with different required durable world features.");
+            // Missing external dependencies are an ordinary pre-publication refusal,
+            // not a new layout, a profile fence, or a staged generation.
+            bool requiresCatalogCut = AtomicCatalogCheckpoint.VerifyPacks(_worldDir, snapshot) != null;
             if (string.IsNullOrEmpty(_templateSha256)) EnsureTemplate();
 
             // Advance the persisted reader floor before writing any incompatible generation files.
@@ -333,7 +350,7 @@ namespace SailwindCoop.WorldServer
             long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
             if (!TryLoadFromManifestPointerCore(_worldDir, candidatePath, out var verifiedWorld, out _, out var candidate) ||
                 candidate.Generation != gen || verifiedWorld.LastOperationId != manifest.LastOperationId ||
-                verifiedWorld.WorldId != manifest.WorldId)
+                verifiedWorld.WorldId != manifest.WorldId || candidate.SidecarsSha256 != manifest.SidecarsSha256)
                 throw new IOException("Could not verify the staged checkpoint before publication.");
             manifest.VerifiedWorldStateVersion = candidate.VerifiedWorldStateVersion;
             manifest.VerifiedPro6 = candidate.VerifiedPro6;
@@ -344,13 +361,28 @@ namespace SailwindCoop.WorldServer
             if (!primaryWasGood)
                 TryReadVerifiedRecoveryPointer(_currentManifestPath + ".bak", verifiedTemplateHash, out oldCurrent);
             bool previousWasGood = TryReadVerifiedRecoveryPointer(_previousManifestPath, verifiedTemplateHash, out var oldPrevious);
-            VerificationTicks += System.Diagnostics.Stopwatch.GetTimestamp() - verifyStart;
 
             // Do not collapse two independent pointers before the new current is durable.
             // AtomicSaveFile keeps the verified former primary as current.manifest.bak.
             BeforeCurrentManifestPublishForTest?.Invoke();
-            AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
-                preserveBackup: !primaryWasGood);
+            if (requiresCatalogCut)
+            {
+                AtomicCatalogCheckpoint.VerifyPacks(_worldDir, verifiedWorld);
+                // File contents were flushed. On Linux, also make every
+                // directory entry reachable after a crash, bottom-up, before
+                // publishing a pointer that relies on these names.
+                SyncCatalogDirectory(sidecarDir);
+                SyncCatalogDirectory(genDir);
+                SyncCatalogDirectory(_generationsDir);
+                SyncCatalogDirectory(Path.Combine(_worldDir, AtomicCatalogPackStore.ContentDirectoryName));
+                SyncCatalogDirectory(_worldDir);
+            }
+            VerificationTicks += System.Diagnostics.Stopwatch.GetTimestamp() - verifyStart;
+            if (requiresCatalogCut)
+                PublishCatalogPointer(manifest, jsonBytes, preserveBackup: !primaryWasGood);
+            else
+                AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
+                    preserveBackup: !primaryWasGood);
             _nextGeneration = gen + 1;
 
             if (oldCurrent != null && (!previousWasGood || oldPrevious.Generation < oldCurrent.Generation))
@@ -370,12 +402,67 @@ namespace SailwindCoop.WorldServer
             return manifest;
         }
 
+        private void PublishCatalogPointer(GenerationManifest manifest, byte[] bytes, bool preserveBackup)
+        {
+            // Staging/flushing the new pointer precedes the rename callback. A
+            // failure there cannot affect the current pointer or fence the host.
+            AtomicSaveFile.WriteStaged(_currentManifestPath, s => s.Write(bytes, 0, bytes.Length), staged =>
+            {
+                byte[] original = ReadCurrentPointerOrMissing();
+                try { AtomicSaveFile.Commit(staged, _currentManifestPath, preserveBackup); }
+                catch (Exception ex)
+                {
+                    if (CurrentPointerStillMatches(original)) throw;
+                    throw _catalogPublicationFailure ??= new CheckpointPublicationUncertainException(manifest, ex);
+                }
+
+                try
+                {
+                    AfterCatalogCurrentManifestRenameForTest?.Invoke();
+                    // A directory fsync before the rename cannot make the new
+                    // name durable. Do not advance the cut or rotate fallback
+                    // pointers until this post-rename sync is confirmed.
+                    SyncStorageDirectory(_worldDir);
+                }
+                catch (Exception ex)
+                {
+                    throw _catalogPublicationFailure ??= new CheckpointPublicationUncertainException(manifest, ex);
+                }
+            });
+        }
+
+        private byte[] ReadCurrentPointerOrMissing()
+        {
+            try { return ReadAllBytesShared(_currentManifestPath, maximumBytes: 64 * 1024); }
+            catch (FileNotFoundException) { return null; }
+        }
+
+        private bool CurrentPointerStillMatches(byte[] expected)
+        {
+            try
+            {
+                byte[] visible = ReadCurrentPointerOrMissing();
+                return expected == null ? visible == null :
+                    visible != null && System.Linq.Enumerable.SequenceEqual(expected, visible);
+            }
+            catch { return false; } // Cannot prove an unchanged pointer.
+        }
+
+        private void SyncCatalogDirectory(string path)
+        {
+            BeforeCatalogDirectorySyncForTest?.Invoke(path);
+            SyncStorageDirectory(path);
+        }
+
         private bool TryReadVerifiedRecoveryPointer(string path, string templateHash, out GenerationManifest manifest)
         {
             if (TryLoadFromManifestPointerCore(_worldDir, path, out var db, out _, out manifest,
                     allowPointerBackup: false, enforceOfflineBounds: false) &&
                 manifest.LastOperationId == db.LastOperationId && TemplateMatches(manifest, templateHash))
-                return true;
+            {
+                try { AtomicCatalogCheckpoint.VerifyPacks(_worldDir, db); return true; }
+                catch (InvalidDataException) { }
+            }
             manifest = null;
             return false;
         }
@@ -389,6 +476,7 @@ namespace SailwindCoop.WorldServer
         public int PruneOldGenerations(int keepCount, out ulong minRetainedLastOpId)
         {
             minRetainedLastOpId = 0UL;
+            if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
             if (_disposed || keepCount <= 0 || !Directory.Exists(_generationsDir))
                 return 0;
 
@@ -473,7 +561,9 @@ namespace SailwindCoop.WorldServer
                         _verifiedRetainedGenerations.Remove(gen);
                         return deleted; // No compaction when a retained cut cannot be proved.
                     }
-                    if (dirStamp != null)
+                    // A generation-directory stamp says nothing about files
+                    // outside it; never cache closure checks across retention.
+                    if (dirStamp != null && !AtomicCatalogCheckpoint.IsRequired(gm.RequiredDurableFeatures))
                     {
                         _verifiedRetainedGenerations[gen] = new VerifiedRetainedGeneration
                         {
@@ -567,19 +657,29 @@ namespace SailwindCoop.WorldServer
             receipts = new List<OperationReceiptRecord>();
             loadedManifest = null;
             LoadedFromPreviousFallback = false;
+            if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
 
-            if (TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out db, out receipts, out loadedManifest))
+            if (TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out db, out receipts, out loadedManifest,
+                    out InvalidDataException catalogFailure))
             {
+                // A verified, published generation with missing catalog bytes
+                // cannot silently roll back to the previous selection.
+                AtomicCatalogCheckpoint.VerifyPacks(_worldDir, db);
                 _nextGeneration = loadedManifest.Generation + 1;
                 return true;
             }
 
-            if (TryLoadFromManifestPointerCore(_worldDir, _previousManifestPath, out db, out receipts, out loadedManifest))
+            if (catalogFailure != null) throw catalogFailure;
+
+            if (TryLoadFromManifestPointerCore(_worldDir, _previousManifestPath, out db, out receipts, out loadedManifest,
+                    out catalogFailure))
             {
+                AtomicCatalogCheckpoint.VerifyPacks(_worldDir, db);
                 LoadedFromPreviousFallback = true;
                 _nextGeneration = loadedManifest.Generation + 1;
                 return true;
             }
+            if (catalogFailure != null) throw catalogFailure;
 
             return false;
         }
@@ -596,22 +696,37 @@ namespace SailwindCoop.WorldServer
             if (string.IsNullOrWhiteSpace(worldDir) || !Directory.Exists(worldDir))
                 return false;
 
-            if (!TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "current.manifest"), out db, out receipts, out loadedManifest) &&
-                !TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "previous.manifest"), out db, out receipts, out loadedManifest))
-                return false;
-            return ValidateReadOnlyLayout(worldDir, ref db, ref receipts, ref loadedManifest);
+            if (TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "current.manifest"),
+                out db, out receipts, out loadedManifest, out InvalidDataException catalogFailure))
+                return ValidateReadOnlyLayout(worldDir, ref db, ref receipts, ref loadedManifest);
+            if (catalogFailure == null &&
+                TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "previous.manifest"),
+                    out db, out receipts, out loadedManifest))
+                return ValidateReadOnlyLayout(worldDir, ref db, ref receipts, ref loadedManifest);
+
+            if (catalogFailure != null) loadedManifest = null;
+            return false;
         }
 
         internal static bool TryLoadCurrentValidReadOnly(
             string worldDir, out WorldDatabase db, out List<OperationReceiptRecord> receipts, out GenerationManifest manifest)
-            => TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "current.manifest"),
-                out db, out receipts, out manifest, allowPointerBackup: false) &&
-                ValidateReadOnlyLayout(worldDir, ref db, ref receipts, ref manifest);
+        {
+            if (TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "current.manifest"),
+                out db, out receipts, out manifest, out InvalidDataException catalogFailure, allowPointerBackup: false))
+                return ValidateReadOnlyLayout(worldDir, ref db, ref receipts, ref manifest);
+            if (catalogFailure != null) manifest = null;
+            return false;
+        }
 
         private static bool ValidateReadOnlyLayout(string worldDir, ref WorldDatabase db,
             ref List<OperationReceiptRecord> receipts, ref GenerationManifest manifest)
         {
-            try { VerifyCommandLayout(worldDir, db, manifest); return true; }
+            try
+            {
+                VerifyCommandLayout(worldDir, db, manifest);
+                AtomicCatalogCheckpoint.VerifyPacks(worldDir, db);
+                return true;
+            }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException)
             {
                 db = null;
@@ -628,11 +743,24 @@ namespace SailwindCoop.WorldServer
             out List<OperationReceiptRecord> receipts,
             out GenerationManifest manifest,
             bool allowPointerBackup = true,
+            bool enforceOfflineBounds = true) =>
+            TryLoadFromManifestPointerCore(worldDir, pointerPath, out db, out receipts, out manifest,
+                out _, allowPointerBackup, enforceOfflineBounds);
+
+        private static bool TryLoadFromManifestPointerCore(
+            string worldDir,
+            string pointerPath,
+            out WorldDatabase db,
+            out List<OperationReceiptRecord> receipts,
+            out GenerationManifest manifest,
+            out InvalidDataException catalogFailure,
+            bool allowPointerBackup = true,
             bool enforceOfflineBounds = true)
         {
             db = null;
             receipts = new List<OperationReceiptRecord>();
             manifest = null;
+            catalogFailure = null;
             if (!File.Exists(pointerPath) && !File.Exists(pointerPath + ".bak"))
                 return false;
 
@@ -663,33 +791,42 @@ namespace SailwindCoop.WorldServer
                     !string.Equals(ComputeSha256Hex(marketsBytes), manifest.MarketsSha256, StringComparison.OrdinalIgnoreCase))
                     return false;
 
-                string sidecarPackPath = Path.Combine(genDir, "sidecars", "sidecars.pack");
-                Dictionary<string, byte[]> loadedSidecars = null;
-                if (!string.IsNullOrEmpty(manifest.SidecarsSha256))
-                {
-                    if (!File.Exists(sidecarPackPath))
-                        return false;
-                    if (boundedRead &&
-                        (File.GetAttributes(Path.GetDirectoryName(sidecarPackPath)) & FileAttributes.ReparsePoint) != 0)
-                        return false;
-                    byte[] sidecarsBytes = ReadAllBytesShared(sidecarPackPath, perFileLimit);
-                    if (!string.Equals(ComputeSha256Hex(sidecarsBytes), manifest.SidecarsSha256, StringComparison.OrdinalIgnoreCase))
-                        return false;
-                    loadedSidecars = DeserializeSidecars(sidecarsBytes);
-                }
-
                 var loaded = new WorldDatabase();
                 loaded.LoadWorldState(worldBytes, out int sourceFormatVersion);
-                if (loaded.IsDurableCommandWorld)
+                DurableWorldFeatures verifiedLayout = loaded.RequiredDurableFeatures;
+                bool catalogRequired = AtomicCatalogCheckpoint.IsRequired(verifiedLayout);
+                Dictionary<string, byte[]> loadedSidecars;
+                try
                 {
-                    // Extension readers may already have used the embedded mask to decode typed rows.
-                    // A separately verified pack must not supply, remove or change that layout.
-                    loaded.Sidecars.TryGetValue(DurableWorldLayout.FeatureSidecar, out byte[] embeddedFeatures);
-                    byte[] packedFeatures = null;
-                    loadedSidecars?.TryGetValue(DurableWorldLayout.FeatureSidecar, out packedFeatures);
-                    if (embeddedFeatures == null ? packedFeatures != null :
-                        packedFeatures == null || !System.Linq.Enumerable.SequenceEqual(embeddedFeatures, packedFeatures))
-                        return false;
+                    if (catalogRequired && manifest.RequiredDurableFeatures != verifiedLayout)
+                        throw new InvalidDataException("The selected checkpoint's catalog layout does not match its world state.");
+                    loadedSidecars = ReadVerifiedSidecars(genDir, manifest, perFileLimit);
+                    if (loaded.IsDurableCommandWorld)
+                    {
+                        // Extension readers may already have used the embedded mask to decode typed rows.
+                        // A separately verified pack must not supply, remove or change that layout.
+                        loaded.Sidecars.TryGetValue(DurableWorldLayout.FeatureSidecar, out byte[] embeddedFeatures);
+                        byte[] packedFeatures = null;
+                        loadedSidecars?.TryGetValue(DurableWorldLayout.FeatureSidecar, out packedFeatures);
+                        if (embeddedFeatures == null ? packedFeatures != null :
+                            packedFeatures == null || !System.Linq.Enumerable.SequenceEqual(embeddedFeatures, packedFeatures))
+                            throw new InvalidDataException("Checkpoint sidecars do not match the durable world feature stamp.");
+                    }
+                    if (catalogRequired)
+                    {
+                        if (loadedSidecars == null) throw new InvalidDataException("Missing checkpoint sidecars.");
+                        AtomicCatalogCheckpoint.Read(verifiedLayout, loadedSidecars);
+                    }
+                }
+                catch (Exception ex) when (catalogRequired)
+                {
+                    // The marker was decoded from verified world-state bytes, not
+                    // a possibly bad pointer. Missing provenance cannot silently
+                    // switch a published atomic catalog to an older generation.
+                    catalogFailure = new InvalidDataException("Cannot verify the selected checkpoint's atomic catalog references: " +
+                        ex.Message, ex);
+                    manifest = null;
+                    return false;
                 }
                 receipts = loaded.LoadProfiles(profilesBytes);
                 manifest.VerifiedPro6 = profilesBytes.Length >= 4 && profilesBytes[0] == 0x36 && profilesBytes[1] == 0x4f && profilesBytes[2] == 0x52 && profilesBytes[3] == 0x50;
@@ -776,25 +913,57 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static Dictionary<string, byte[]> DeserializeSidecars(byte[] bytes)
+        internal static Dictionary<string, byte[]> ReadPinnedCheckpointSidecars(string worldDir, GenerationManifest manifest)
+        {
+            string root = Path.Combine(worldDir, "generations");
+            string genDir = Path.Combine(root, manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
+            if (((File.GetAttributes(root) | File.GetAttributes(genDir)) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Cannot verify sidecars in a linked checkpoint.");
+            return ReadVerifiedSidecars(genDir, manifest, 128 * 1024 * 1024) ??
+                throw new InvalidDataException("Missing pinned checkpoint sidecars.");
+        }
+
+        private static Dictionary<string, byte[]> ReadVerifiedSidecars(string generationDir, GenerationManifest manifest, int maximumBytes)
+        {
+            if (string.IsNullOrEmpty(manifest.SidecarsSha256)) return null;
+            string sidecarDirectory = Path.Combine(generationDir, "sidecars");
+            if (maximumBytes != int.MaxValue && (File.GetAttributes(sidecarDirectory) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Cannot verify linked checkpoint sidecars.");
+            byte[] bytes = ReadAllBytesShared(Path.Combine(sidecarDirectory, "sidecars.pack"), maximumBytes);
+            if (!string.Equals(ComputeSha256Hex(bytes), manifest.SidecarsSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Checkpoint sidecar checksum mismatch.");
+            return DeserializeSidecars(bytes, AtomicCatalogCheckpoint.IsRequired(manifest.RequiredDurableFeatures));
+        }
+
+        private static Dictionary<string, byte[]> DeserializeSidecars(byte[] bytes, bool requireCanonical)
         {
             var dict = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            if (bytes == null || bytes.Length < 4) return dict;
+            if (bytes == null || bytes.Length < 4)
+            {
+                if (requireCanonical) throw new InvalidDataException("Missing or truncated checkpoint sidecars.");
+                return dict;
+            }
             using (var ms = new MemoryStream(bytes, false))
             using (var br = new BinaryReader(ms, Encoding.UTF8, true))
             {
                 int count = br.ReadInt32();
                 if (count < 0 || count > 4096)
                     throw new InvalidDataException("Invalid sidecar count: " + count);
+                string previous = null;
                 for (int i = 0; i < count; i++)
                 {
                     string key = br.ReadString();
+                    if (requireCanonical && previous != null && string.CompareOrdinal(previous, key) >= 0)
+                        throw new InvalidDataException("Invalid checkpoint sidecar order or duplicate key.");
+                    previous = key;
                     int len = br.ReadInt32();
                     if (len < 0 || len > 32 * 1024 * 1024 || ms.Position + len > ms.Length)
                         throw new InvalidDataException("Invalid sidecar length: " + len);
                     byte[] payload = len == 0 ? Array.Empty<byte>() : br.ReadBytes(len);
                     dict[key] = payload;
                 }
+                if (requireCanonical && ms.Position != ms.Length)
+                    throw new InvalidDataException("Trailing checkpoint sidecar data.");
             }
             return dict;
         }

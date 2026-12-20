@@ -91,14 +91,16 @@ namespace SailwindCoop.WorldServer
     /// Durable binary Write-Ahead Log using Magic 0x53574F50 ("SWOP"), CRC-32 checksums,
     /// FileOptions.WriteThrough + Flush(true), segment rotation, and startup tail truncation.
     /// </summary>
-    internal enum WalRecoveryFailure { None, AppendUncertain, ApplyFailed }
+    internal enum WalRecoveryFailure { None, AppendUncertain, ApplyFailed, CheckpointPublicationUncertain }
 
     internal sealed class WalRecoveryRequiredException : IOException
     {
         internal WalRecoveryRequiredException(WalRecoveryFailure failure, ulong operationId, Exception cause = null)
-            : base("World storage requires recovery after WAL operation " + operationId + ": " +
-                (failure == WalRecoveryFailure.AppendUncertain ? "append result is uncertain" : "durable apply failed") +
-                ". The last verified checkpoint and journal are needed for restart.", cause)
+            : base(failure == WalRecoveryFailure.CheckpointPublicationUncertain
+                ? "World storage requires recovery: " + (cause?.Message ?? "A checkpoint pointer publication is uncertain.")
+                : "World storage requires recovery after WAL operation " + operationId + ": " +
+                    (failure == WalRecoveryFailure.AppendUncertain ? "append result is uncertain" : "durable apply failed") +
+                    ". The last verified checkpoint and journal are needed for restart.", cause)
         { }
     }
 
@@ -315,6 +317,11 @@ namespace SailwindCoop.WorldServer
             RequireStartupOpen();
             EnsureCommittedView();
             EnsureNonMutatingReadIsClosed();
+        }
+
+        internal WalRecoveryRequiredException RequireRecoveryForCheckpointPublication(CheckpointPublicationUncertainException cause)
+        {
+            lock (WriterSyncRoot) return Latch(WalRecoveryFailure.CheckpointPublicationUncertain, cause.LastOperationId, cause);
         }
 
         private WalRecoveryRequiredException Latch(WalRecoveryFailure failure, ulong operationId, Exception cause)
