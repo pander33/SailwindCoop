@@ -936,19 +936,24 @@ namespace ProtocolSmoke
                     throw new Exception("accepted bytes after optional suffix");
                 // Results require no feature bit or new tag. Legacy clients receive the same two
                 // ordinary absolute item states they've always rendered.
-                var result = new ItemOperationResultMsg
+                foreach (byte status in new[] { ItemOperationBody.Applied, ItemOperationBody.MissingTarget })
                 {
-                    OperationId = 29, Actor = 7,
-                    Changed = new[] { new ItemStateMsg { InstanceId = 39, Health = 10 },
-                        new ItemStateMsg { InstanceId = 79, Health = 3 } },
-                };
-                byte[] reply = Protocol.Write(result).CopyData();
-                var decodedReply = Protocol.ReadBody(result.Type, new NetDataReader(reply, 1, reply.Length))
-                    as ItemOperationResultMsg;
-                if (decodedReply == null || decodedReply.WorldEffects != 0 || decodedReply.Changed.Length != 2 ||
-                    decodedReply.Changed[0].Health != 10 || decodedReply.Changed[1].Health != 3 ||
-                    PeerExt.ChannelFor(result.Type) != PeerExt.InteractiveChannel)
-                    throw new Exception("result no longer uses the legacy pair projection");
+                    var result = new ItemOperationResultMsg
+                    {
+                        OperationId = 29, Actor = 7, Status = status,
+                        Changed = new[] { new ItemStateMsg { InstanceId = 39, Health = 10, Requester = 7, RequestId = 29 },
+                            new ItemStateMsg { InstanceId = 79, Health = 3, Requester = 7, RequestId = 29 } },
+                    };
+                    byte[] reply = Protocol.Write(result).CopyData();
+                    var decodedReply = Protocol.ReadBody(result.Type, new NetDataReader(reply, 1, reply.Length))
+                        as ItemOperationResultMsg;
+                    if (decodedReply == null || decodedReply.Status != status ||
+                        decodedReply.WorldEffects != 0 || decodedReply.Changed.Length != 2 ||
+                        decodedReply.Changed[0].Health != 10 || decodedReply.Changed[1].Health != 3 ||
+                        decodedReply.Changed.Any(state => state.Requester != 7 || state.RequestId != 29) ||
+                        PeerExt.ChannelFor(result.Type) != PeerExt.InteractiveChannel)
+                        throw new Exception("result or prediction correction no longer uses the legacy pair projection");
+                }
             }
             catch (Exception e) { failures.Add("Kemy sink protocol: " + e.Message); }
         }

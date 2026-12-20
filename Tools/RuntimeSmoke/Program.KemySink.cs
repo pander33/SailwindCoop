@@ -79,6 +79,19 @@ internal static partial class Program
             Assert(inputs.Take(17, 102, 9) && inputs.Take(17, 100, 9) && inputs.Take(18, 100, 8),
                 "different item actions or next frame were coalesced");
         });
+        Test("Kemy legacy decline permits both negative-result projections to clear their old prediction gates", () =>
+        {
+            var sink = new ItemStateGate();
+            var held = new ItemStateGate();
+            Assert(sink.Receive(8, 1, 0, 0, 7, out _, out _) &&
+                held.Receive(9, 1, 0, 0, 7, out _, out _), "cannot seed the cabinet/held cut");
+            sink.Begin(29); held.Begin(29);
+            Assert(!sink.Receive(9, 2, 0, 0, 7, out _, out _), "generic refresh jumped over pending prediction");
+            Assert(sink.Receive(9, 2, 7, 29, 7, out bool newSink, out _) &&
+                held.Receive(10, 2, 7, 29, 7, out bool newHeld, out _) &&
+                newSink && newHeld && !sink.Pending && !held.Pending,
+                "canonical pair with same legacy receipt did not supersede both predictions");
+        });
         Test("Kemy pair revisions refuse same-sink race and old receipt before and after readmission", () =>
         {
             var ledger = new OperationLedger<object>();

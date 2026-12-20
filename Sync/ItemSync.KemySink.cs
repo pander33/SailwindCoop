@@ -16,6 +16,11 @@ namespace SailwindCoop.Sync
         {
             if ((!IsHostSession && !IsClientSession) || sink == null || held == null || sink == held ||
                 !LocalHand(held) || !_kemySinkInputs.Take(Time.frameCount, sink.GetInstanceID(), held.GetInstanceID())) return;
+            if (CoopBehaviour.Instance?.WorldGameplayPaused == true)
+            {
+                KemySinkCompat.Notify("The world is paused. Try the sink after it resumes.");
+                return;
+            }
             if (!KemySinkCompat.Ready || (IsClientSession &&
                 (((_net.HostModFeatures & KemyFurnitureProtocol.LocalFeature) & KemySinkFeature) == 0)))
             {
@@ -90,6 +95,13 @@ namespace SailwindCoop.Sync
             ulong key = ((ulong)msg.Actor << 32) | msg.OperationId;
             if (_waitingOperations.ContainsKey(key)) return;
             if (!_operationResults.TryBegin(msg.Actor, msg.OperationId, null, out _)) return;
+            // Do not queue an action issued during pause to run on resume; a replay of
+            // an already completed action above can still return its original result.
+            if (CoopBehaviour.Instance?.WorldGameplayPaused == true)
+            {
+                DeclineKemySink(msg, peer, "The world is paused. Try the sink after it resumes.");
+                return;
+            }
 
             var intent = msg.Sink;
             var sink = HostLookup(intent.SinkId, intent.SinkPrefab);
@@ -248,6 +260,54 @@ namespace SailwindCoop.Sync
                 peer.Send(receipt, DeliveryMethod.ReliableOrdered);
                 NotifyKemySinkPeer(request.Actor, detail);
             }
+        }
+
+        // Classic 0.14.1 may already have predicted the native click. Use its own
+        // normal failure/result codec to restore the known pair; do not pretend
+        // these volumes were committed. Never reveal an unrelated held item.
+        private void RefuseLegacyKemySink(ItemOperationRequestMsg request, NetPeer peer, ulong key, ItemEntry sink)
+        {
+            if (_waitingOperations.TryGetValue(key, out var waiting)) waiting.DiscardStagedItems();
+            _waitingOperations.Remove(key);
+            if (!_operationResults.TryBegin(request.Actor, request.OperationId, null, out _)) return;
+
+            ItemEntry held = null;
+            var currentHand = HeldItemOf(request.Actor);
+            if ((currentHand is ShipItemBottle || currentHand is ShipItemKettle || currentHand is ShipItemSoup) &&
+                _byItem.TryGetValue(currentHand, out var candidate) && candidate != sink && IsCurrentItemEntry(candidate) &&
+                Array.Exists(request.Changes, change => change.Values.InstanceId == candidate.InstanceId &&
+                    change.Values.PrefabIndex == candidate.PrefabIndex))
+                held = candidate;
+            var avatar = CoopBehaviour.Instance?.Players?.RemoteAvatarBody(request.Actor);
+            if (!IsCurrentItemEntry(sink) || !UsableKemyVessel(sink) || sink.HolderNetId != 0 ||
+                sink.Item.held != null || avatar == null ||
+                !((avatar.position - sink.Item.transform.position).sqrMagnitude <= KemySinkReachSquared))
+            {
+                DeclineKemySink(request, peer, "Update Co-op to use this sink. Other interactions are unchanged.");
+                return;
+            }
+
+            long tick = _net.Clock.ServerTick;
+            var sinkState = BuildState(sink, tick);
+            StampKemySinkState(sink, sinkState, request);
+            ItemStateMsg heldState = null;
+            if (held != null)
+            {
+                heldState = BuildState(held, tick);
+                StampKemySinkState(held, heldState, request);
+            }
+            var result = new ItemOperationResultMsg
+            {
+                Actor = request.Actor, OperationId = request.OperationId, WorldTick = tick,
+                Status = ItemOperationBody.MissingTarget,
+                Changed = heldState == null ? new[] { sinkState } : new[] { sinkState, heldState },
+            };
+            byte[] receipt = EncodeKemySinkResult(result);
+            CommitKemySinkState(sink, sinkState);
+            if (heldState != null) CommitKemySinkState(held, heldState);
+            _operationResults.Replace(result.Actor, result.OperationId, receipt);
+            peer?.Send(receipt, DeliveryMethod.ReliableOrdered);
+            NotifyKemySinkPeer(result.Actor, "Update Co-op to use this sink. Other interactions are unchanged.");
         }
 
         private void NotifyKemySinkPeer(uint actor, string detail) =>

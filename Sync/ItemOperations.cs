@@ -396,12 +396,12 @@ namespace SailwindCoop.Sync
                 if (!_tombstones.Contains(change.Values.InstanceId))
                 {
                     var state = change.Values;
-                    var item = HostLookup(state.InstanceId, state.PrefabIndex)?.Item;
+                    var changeEntry = HostLookup(state.InstanceId, state.PrefabIndex);
+                    var item = changeEntry?.Item;
                     if (change.Has(ItemOperationFields.Amount | ItemOperationFields.AmountSpent | ItemOperationFields.Health) &&
                         KemySinkCompat.IsSink(item, state.PrefabIndex))
                     {
-                        FinishMissingTarget(msg, key, "sink contents require a paired operation");
-                        NotifyKemySinkPeer(msg.Actor, "Update Co-op to use this sink. Other interactions are unchanged.");
+                        RefuseLegacyKemySink(msg, peer, key, changeEntry);
                         return;
                     }
                     if (change.Has(ItemOperationFields.LampFuel) && _tombstones.Contains(change.OilSourceId))
