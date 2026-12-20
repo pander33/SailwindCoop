@@ -11,6 +11,9 @@
     <Compile Include="..\..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
     <Compile Include="..\..\ModApi\ClassicFixtureTickets.cs" Link="ModApi\ClassicFixtureTickets.cs" />
+    <Compile Include="..\..\Net\Messages\AtomicIntentWire.cs" Link="Net\Messages\AtomicIntentWire.cs" />
+    <Compile Include="..\..\Runtime\Session\AtomicCheckoutClient.cs" Link="Runtime\Session\AtomicCheckoutClient.cs" />
+    <Compile Include="..\..\Sync\Save\AtomicOperationPendingJournal.cs" Link="Sync\Save\AtomicOperationPendingJournal.cs" />
     <Compile Include="..\..\Sync\Save\AtomicSaveFile.cs" Link="AtomicSaveFile.cs" />
     <Compile Include="..\..\Sync\Save\CargoTradeIntent.cs" Link="CargoTradeIntent.cs" />
     <Compile Include="..\..\Sync\Save\CarrierIntent.cs" Link="CarrierIntent.cs" />

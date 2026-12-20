@@ -26,6 +26,7 @@ namespace SailwindCoop.WorldServer
 
         internal bool CanPublishScopedVessel(WorldClientSession s, ushort boat)
         {
+            if (BlocksPaidVesselWriter(boat)) return false;
             if (!RequiresScopedAuthorityV1) return true;
             return s.ScopedGrantSent && !Handovers.HasActiveHandover(boat) &&
                 Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out var bubble) &&
@@ -35,7 +36,7 @@ namespace SailwindCoop.WorldServer
 
         private bool ScopedDeckAssignmentPending(ushort boat)
         {
-            if (Handovers.HasActiveHandover(boat)) return true;
+            if (Handovers.HasActiveHandover(boat) || BlocksPaidVesselWriter(boat)) return true;
             return RequiresScopedAuthorityV1 && boat != 0 && boat != ushort.MaxValue &&
                 Database.TryGetVesselByBoatIndex(boat, out var v) && v.AssignedBubbleId != 0u &&
                 Clusterer.CurrentBubbles.TryGetValue(v.AssignedBubbleId, out var bubble) &&
@@ -114,6 +115,8 @@ namespace SailwindCoop.WorldServer
 
         private void ForgetScopedLease(ushort boat)
         {
+            if (_scopedLeases.TryGetValue(boat, out var lost) && _paidMaterializations.TryGetValue(lost.Vessel, out var paid))
+                paid.LostAuthoritativeRoute(lost);
             _scopedLeases.Remove(boat);
             _scopedBeltAwaitingPose.Remove(boat);
             _pendingPaidShipyardPose.Remove(boat);
@@ -122,7 +125,7 @@ namespace SailwindCoop.WorldServer
         private bool TryGetScopedFinalSource(ScopedLease witness, VesselRecord vessel, out WorldClientSession holder)
         {
             holder = null;
-            return vessel != null && !vessel.IsStored && vessel.VesselId == witness.Vessel &&
+            return vessel != null && !vessel.IsStored && !BlocksPaidFinalSource(vessel, witness) && vessel.VesselId == witness.Vessel &&
                 vessel.BoatIndex == witness.Boat && vessel.Generation == witness.Generation &&
                 _sessionsById.TryGetValue(witness.Holder.Session, out holder) &&
                 holder.Stage == PeerJoinStage.Playing && holder.ScopedGrantSent && holder.ScopedJoin.Equals(witness.Holder);
@@ -133,6 +136,9 @@ namespace SailwindCoop.WorldServer
         {
             // Even a same-epoch reacquisition creates a different grant. A refit
             // authorized for the previous holder must not survive the transfer.
+            // A paid candidate must install the last accepted canonical vessel/deck
+            // cut. Do not request a Final from the holder whose cut was just retired.
+            if (_paidMaterializations.ContainsKey(vessel.VesselId)) { oldLeader = 0u; continuingSource = null; }
             InvalidateRefitLeasesForBoat(vessel.BoatIndex);
             var freeze = Handovers.BeginScopedHandover(vessel.BoatIndex, vessel.VesselId, bubble.BubbleId,
                 bubble.BubbleEpoch, oldLeader, bubble.LeaderNetId, nowMs, continuingSource);
@@ -231,6 +237,7 @@ namespace SailwindCoop.WorldServer
                 !ScopedAuthorityWire.TryLease(env, out var ready) || !s.ScopedJoin.Equals(ready.Holder))
                 return;
 
+            if (BlocksPaidVesselWriter(ready.Boat)) return; // Only the qualified paid-body checkpoint may grant this vessel.
             if (_scopedLeases.TryGetValue(ready.Boat, out var current) && current.Equals(ready) &&
                 CanPublishScopedVessel(s, ready.Boat))
             {

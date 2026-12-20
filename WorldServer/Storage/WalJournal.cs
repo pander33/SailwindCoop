@@ -117,6 +117,9 @@ namespace SailwindCoop.WorldServer
         private StartupRead _pendingStartup;
         private bool _disposed;
         internal bool IsStartupReadOnly => _pendingStartup != null;
+        // A live journal has exactly one serialization gate, including callers using its raw
+        // low-level API and transaction coordinators sharing this journal during host startup.
+        internal object WriterSyncRoot { get; } = new object();
 
         public ulong LastOperationId { get; private set; }
         public long TruncatedTailBytes { get; private set; }
@@ -152,6 +155,7 @@ namespace SailwindCoop.WorldServer
         // caller can copy the original bytes and validate replay before we touch it.
         internal StartupRead ScanForStartup(ulong checkpointLastOpId)
         {
+            ThrowIfRecoveryRequired(); // Never attempt recovery inside the poisoned live journal instance.
             if (_disposed || _stream != null || IsStartupReadOnly)
                 throw new InvalidOperationException("Startup scan requires a closed WAL with no pending scan.");
             var scanned = new StartupRead();
@@ -206,6 +210,7 @@ namespace SailwindCoop.WorldServer
 
         internal void OpenAfterStartupScan(StartupRead scanned)
         {
+            ThrowIfRecoveryRequired();
             if (scanned == null || !ReferenceEquals(scanned, _pendingStartup) || _disposed || _stream != null)
                 throw new InvalidOperationException("A fresh scan is required to open the WAL.");
             if (scanned.LastPath != null)
@@ -240,8 +245,11 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidOperationException("Cannot write during read-only WAL startup recovery.");
         }
 
-        private WalRecoveryFailure _recoveryFailure;
+        private volatile WalRecoveryFailure _recoveryFailure;
         private ulong _failedOperationId;
+        private Exception _firstFailure;
+        private bool _appendingOperation;
+        private int _capturingReadDepth;
         private bool _applyingOperation;
         private Func<bool> _durableCommandsEnabled;
         private Func<DurableWorldFeatures> _requiredDurableFeatures;
@@ -263,6 +271,7 @@ namespace SailwindCoop.WorldServer
                 case WalOpKind.DeckChart: return DurableWorldFeatures.DeckCharts;
                 case WalOpKind.NativeWaterV1: return DurableWorldFeatures.NativeWaterV1;
                 case WalOpKind.NativeShelfCheckoutV1: return DurableWorldFeatures.NativeShelfCheckoutV1;
+                case WalOpKind.AtomicIntentV1: return DurableWorldFeatures.AtomicIntentV1;
                 case WalOpKind.HandTransferV1: return DurableWorldFeatures.HandTransfersV1;
                 case WalOpKind.NativeWallV1: return DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.NativeWallsV1;
                 default: return DurableWorldFeatures.None;
@@ -275,22 +284,59 @@ namespace SailwindCoop.WorldServer
         internal void ThrowIfRecoveryRequired()
         {
             if (_recoveryFailure != WalRecoveryFailure.None)
-                throw new WalRecoveryRequiredException(_recoveryFailure, _failedOperationId);
+                throw new WalRecoveryRequiredException(_recoveryFailure, _failedOperationId, _firstFailure);
+        }
+
+        // The transaction lock is reentrant. A callback on its owning thread must not
+        // publish a partial view while storage or the reducer is still in progress.
+        internal bool HasOpenFrame => _appendingOperation || _applyingOperation;
+        internal void EnsureCommittedView()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(WalJournal));
+            ThrowIfRecoveryRequired();
+            if (HasOpenFrame)
+                throw new InvalidOperationException("No committed view is available during a WAL transaction.");
+        }
+
+        internal void EnterCommittedRead()
+        {
+            EnsureCommittedView();
+            _capturingReadDepth++;
+        }
+        internal void ExitCommittedRead() => _capturingReadDepth--;
+        internal void EnsureNonMutatingReadIsClosed()
+        {
+            if (_capturingReadDepth != 0)
+                throw new InvalidOperationException("Cannot change the world while publishing a committed view.");
         }
 
         internal void EnsureCheckpointable()
         {
             RequireStartupOpen();
-            ThrowIfRecoveryRequired();
-            if (_applyingOperation)
-                throw new InvalidOperationException("Cannot checkpoint during a WAL apply.");
+            EnsureCommittedView();
+            EnsureNonMutatingReadIsClosed();
+        }
+
+        private WalRecoveryRequiredException Latch(WalRecoveryFailure failure, ulong operationId, Exception cause)
+        {
+            if (_recoveryFailure == WalRecoveryFailure.None)
+            {
+                _firstFailure = cause;
+                _failedOperationId = operationId;
+                _recoveryFailure = failure; // Publish the cause and operation together, once.
+            }
+            return new WalRecoveryRequiredException(_recoveryFailure, _failedOperationId, _firstFailure);
         }
 
         public ulong Append(WalRecord record)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(WalJournal));
-            RequireStartupOpen();
-            ThrowIfRecoveryRequired();
+            lock (WriterSyncRoot) return AppendLocked(record);
+        }
+
+        private ulong AppendLocked(WalRecord record)
+        {
+            EnsureCheckpointable();
+            if (record == null) throw new ArgumentNullException(nameof(record));
             var required = RequiredFeatureFor((WalOpKind)record.OpKind);
             if (required != DurableWorldFeatures.None && !CanWriteDurableFeature(required))
                 throw new InvalidOperationException("The required WAL operation is not enabled by this verified WST8 layout.");
@@ -301,52 +347,62 @@ namespace SailwindCoop.WorldServer
                 if (record.Facts == null || record.Facts.Length == 0 || record.Facts[0] != expected)
                     throw new InvalidOperationException("Rescue WAL facts do not match the required effects version.");
             }
-            if (_applyingOperation)
-                throw new InvalidOperationException("Cannot append another operation during a WAL apply.");
-            try { return AppendCore(record); }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            // Preflight and frame allocation happen before touching a segment. A size or
+            // sequence refusal is not an ambiguous write and must not poison the live world.
+            if ((long)MinBodyBytes + (record.Facts?.Length ?? 0) + (record.Receipt?.Length ?? 0) > MaxRecordBytes)
+                throw new InvalidDataException("WAL record exceeds maximum frame size.");
+            ulong next = checked(LastOperationId + 1);
+            if (record.OperationId != 0 && record.OperationId != next)
+                throw new InvalidDataException("A WAL operation must follow the completed operation cut.");
+            record.OperationId = next;
+            byte[] frame = PrepareFrame(record);
+            ulong operationId = record.OperationId;
+            _appendingOperation = true;
+            try { return WritePreparedFrame(operationId, frame); }
+            catch (Exception ex)
             {
-                // A failed flush can have written any prefix, including the entire frame.
-                _recoveryFailure = WalRecoveryFailure.AppendUncertain;
-                _failedOperationId = record.OperationId;
-                throw new WalRecoveryRequiredException(_recoveryFailure, _failedOperationId, ex);
+                // Opening/rotating a segment, flushing, or publishing its cursor may have
+                // touched disk; even a complete frame can remain after an exception.
+                throw Latch(WalRecoveryFailure.AppendUncertain, operationId, ex);
             }
+            finally { _appendingOperation = false; }
         }
 
         internal void AppendAndApply(WalRecord record, Action<ulong> apply)
         {
+            lock (WriterSyncRoot) AppendAndApplyLocked(record, apply);
+        }
+
+        private void AppendAndApplyLocked(WalRecord record, Action<ulong> apply)
+        {
             if (apply == null) throw new ArgumentNullException(nameof(apply));
-            ulong operationId = Append(record);
+            ulong operationId = AppendLocked(record);
             _applyingOperation = true;
             try { apply(operationId); }
             catch (Exception ex)
             {
                 // The record is durable, but live state may be partially applied. Never checkpoint
                 // it or let a subsequent operation consume the possibly inconsistent state.
-                _recoveryFailure = WalRecoveryFailure.ApplyFailed;
-                _failedOperationId = operationId;
-                throw new WalRecoveryRequiredException(_recoveryFailure, operationId, ex);
+                throw Latch(WalRecoveryFailure.ApplyFailed, operationId, ex);
             }
             finally { _applyingOperation = false; }
         }
 
-        private ulong AppendCore(WalRecord record)
+        private static byte[] PrepareFrame(WalRecord record)
         {
-            if (_stream == null) OpenSegment(_currentSegmentIndex);
-
-            if (record.OperationId == 0)
-                record.OperationId = LastOperationId + 1;
-
             byte[] body = EncodeBody(record);
-            if (body.Length > MaxRecordBytes)
-                throw new InvalidDataException("WAL record exceeds maximum frame size.");
 
             byte[] frame = new byte[HeaderBytes + body.Length];
             WriteUInt32LE(frame, 0, Magic);
             WriteUInt32LE(frame, 4, (uint)body.Length);
             WriteUInt32LE(frame, 8, Crc32.Compute(body));
             Buffer.BlockCopy(body, 0, frame, HeaderBytes, body.Length);
+            return frame;
+        }
 
+        private ulong WritePreparedFrame(ulong operationId, byte[] frame)
+        {
+            if (_stream == null) OpenSegment(_currentSegmentIndex);
             if (_stream.Length > 0 && _stream.Length + frame.Length > _rotateBytes)
             {
                 _stream.Flush(true);
@@ -358,15 +414,20 @@ namespace SailwindCoop.WorldServer
             _stream.Write(frame, 0, frame.Length);
             _stream.Flush(true);
             AfterFrameFlushForTest?.Invoke();
-            if (!_segmentMaxOpId.TryGetValue(_currentSegmentIndex, out ulong segMaxOp) || record.OperationId > segMaxOp)
-                _segmentMaxOpId[_currentSegmentIndex] = record.OperationId;
-            LastOperationId = Math.Max(LastOperationId, record.OperationId);
-            return record.OperationId;
+            if (!_segmentMaxOpId.TryGetValue(_currentSegmentIndex, out ulong segMaxOp) || operationId > segMaxOp)
+                _segmentMaxOpId[_currentSegmentIndex] = operationId;
+            LastOperationId = Math.Max(LastOperationId, operationId);
+            return operationId;
         }
 
         public int PruneCoveredSegments(ulong minRetainedOpId)
         {
-            RequireStartupOpen();
+            lock (WriterSyncRoot) return PruneCoveredSegmentsLocked(minRetainedOpId);
+        }
+
+        private int PruneCoveredSegmentsLocked(ulong minRetainedOpId)
+        {
+            EnsureCheckpointable();
             if (_disposed || minRetainedOpId == 0UL || !Directory.Exists(_operationsDir))
                 return 0;
 

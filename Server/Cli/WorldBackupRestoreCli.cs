@@ -135,7 +135,7 @@ namespace SailwindCoop.Server
                     output.Flush(true);
                 }
                 if (!File.ReadAllBytes(Path.Combine(stage, prefix + "manifest.json")).SequenceEqual(pointerBytes) ||
-                    !CheckpointWriter.TryLoadCurrentValidReadOnly(stage, out var db, out _, out var verified) ||
+                    !CheckpointWriter.TryLoadCurrentValidReadOnly(stage, out var db, out var savedReceipts, out var verified) ||
                     db.WorldId != manifest.WorldId || db.WorldEpoch == 0 ||
                     db.LastOperationId != manifest.LastOperationId || db.ServerTick != manifest.ServerTick ||
                     verified.VerifiedWorldStateVersion != manifest.SchemaVersion)
@@ -145,6 +145,32 @@ namespace SailwindCoop.Server
                 VerifyCatalog(stage, db, WorldContentCatalog.PinKey, WorldContentCatalog.FileName, binary: true);
                 VerifyCatalog(stage, db, CargoTradeCatalog.PinKey, CargoTradeCatalog.FileName);
                 VerifyCatalog(stage, db, CargoCarrierFeeCatalog.PinKey, CargoCarrierFeeCatalog.FileName);
+                if ((db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)
+                {
+                    // A point-in-time backup is not a continuous one-writer transfer. Publish only a
+                    // fresh destination with both fallback generations on its distinct lineage.
+                    WalTransactionService.CreateStandardReplayRouter(db, null, new ReceiptCache(), null, null, true);
+                    var fork = AtomicIntentWal.ForkVerifiedHistoricalSnapshot(db, verified.Generation, verified.LastOperationId);
+                    string forkDir = Path.Combine(stage, "historical-fork");
+                    using (var writer = new CheckpointWriter(forkDir))
+                    {
+                        writer.AcquireWorldLock(); writer.CreateFreshDurableCommandLayout(fork.RequiredDurableFeatures);
+                        File.Copy(Path.Combine(stage, template), Path.Combine(forkDir, template));
+                        writer.LoadCheckpointTemplate(verified);
+                        foreach (string file in new[] { WorldContentCatalog.FileName, CargoTradeCatalog.FileName, CargoCarrierFeeCatalog.FileName })
+                            if (File.Exists(Path.Combine(stage, file))) File.Copy(Path.Combine(stage, file), Path.Combine(forkDir, file));
+                        writer.WriteAdminBaseline(fork, savedReceipts);
+                    }
+                    if (!CheckpointWriter.TryLoadCurrentValidReadOnly(forkDir, out var published, out _, out var fresh) ||
+                        published.LastOperationId != verified.LastOperationId || published.WorldId != db.WorldId || published.WorldEpoch != db.WorldEpoch ||
+                        AtomicIntentWal.ReadLineage(published) != AtomicIntentWal.ReadLineage(fork) ||
+                        !AtomicIntentWal.TryReadParent(published, AtomicIntentWal.ReadLineage(fork), out var parentCut) ||
+                        parentCut.ParentLineage != AtomicIntentWal.ReadLineage(db) || parentCut.ParentCut != verified.LastOperationId ||
+                        parentCut.Generation != verified.Generation) throw new InvalidDataException("Historical fork provenance verification failed.");
+                    WalTransactionService.CreateStandardReplayRouter(published, null, new ReceiptCache(), null, null, true);
+                    Directory.Move(forkDir, target);
+                    return fresh;
+                }
                 Directory.Move(stage, target); // Atomic publication in the same parent; never replaces a directory.
                 return verified;
             }

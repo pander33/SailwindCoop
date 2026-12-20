@@ -132,6 +132,7 @@ internal static partial class Program
         Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
         RunDedicatedJoinAttemptTests();
+        RunAtomicCheckoutTests(dir);
         DedicatedLinkProbeTests.Run(Test, Assert);
         RunNativeWallWitnessTests(ResolveGameRootDir(FindRepoRoot()));
         Test("Dedicated cold and in-place joins reconcile only unchanged own belt items", TestDedicatedColdBeltRepair);
@@ -293,6 +294,12 @@ internal static partial class Program
             {
                 RunAnchorCompatibilityTests(args);
                 Console.WriteLine("Runtime anchor compatibility: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--atomic-intent-only"))
+            {
+                RunAtomicCheckoutTests(dir);
+                Console.WriteLine("Atomic checkout: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--authoritative-cargo-only"))

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net46;net10.0</TargetFrameworks>
+    <LangVersion>9.0</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../ServerContracts/Atomics/AtomicCatalogAuthoring.cs" Link="Contract.cs" />
+    <Compile Include="../../WorldServer/Economy/AtomicCatalogManifestV1*.cs" Link="%(Filename)%(Extension)" />
+    <Compile Include="../../WorldServer/Economy/AtomicCatalogPackStore.cs" Link="Store.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)'=='net46'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

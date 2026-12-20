@@ -129,11 +129,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < cp.Vessels.Length; i++)
             {
                 VesselCheckpointDto dto = cp.Vessels[i];
-                if (!IsReasonablePos(dto.RealPos) || !IsFinite(dto.Rot) || !IsFinite(dto.LinearVel) || !IsFinite(dto.AngularVel) ||
-                    !IsFinite(dto.RudderInput) || !IsFinite(dto.Anchor.CurrentLength) ||
-                    !IsFinite(dto.Damage.HullDamage) || !IsFinite(dto.Damage.WaterLevel) || !IsFinite(dto.Damage.Oakum) ||
-                    !AreFloatsFinite(dto.RopeLengths) || !AreMooringsFinite(dto.Moorings))
-                    continue;
+                if (!ValidVesselCheckpointValues(dto)) continue;
                 if (!Database.TryGetVesselByBoatIndex(dto.BoatIndex, out VesselRecord vr) ||
                     (dto.VesselId != Guid.Empty && dto.VesselId != vr.VesselId))
                     continue;
@@ -150,29 +146,8 @@ namespace SailwindCoop.WorldServer
                     bubbleVesselIds.Add(vr.VesselId);
                     continue;
                 }
-                VesselPosePart applied = ApplyVesselPoseSample(vr, session.NetId, cp.Tick, VesselPoseSource.Checkpoint,
-                    dto.RealPos, dto.Rot, dto.LinearVel, dto.AngularVel);
-                if (applied != VesselPosePart.None) bubbleVesselIds.Add(vr.VesselId);
-                if ((applied & VesselPosePart.Details) == 0) continue;
-                if ((!vr.HasCustomRig && vr.PartLayout.Length == 0) || dto.Generation == vr.Generation)
-                    vr.RopeLengths = (float[])(dto.RopeLengths ?? Array.Empty<float>()).Clone();
-                vr.RudderInput = dto.RudderInput;
-                vr.WheelLocked = dto.WheelLocked;
-                vr.AnchorSet = dto.Anchor.Set;
-                vr.AnchorHeld = dto.Anchor.Held;
-                vr.AnchorLength = dto.Anchor.CurrentLength;
-                vr.HullDamage = dto.Damage.HullDamage;
-                vr.WaterLevel = dto.Damage.WaterLevel;
-                vr.Oakum = CaulkOakumObservation(vr, session.NetId, cp.Tick, dto.Damage.Oakum);
-                vr.Moorings.Clear();
-                vr.Moorings.AddRange(FilterStoredMoorings(dto.Moorings));
-                if (vr.NeedsInitialDockMooring &&
-                    (vr.Moorings.Count > 0 ||
-                     dto.Anchor.Set ||
-                     vr.LinearVel.sqrMagnitude > 1.0f))
-                {
-                    vr.NeedsInitialDockMooring = false;
-                }
+                if (ApplyCheckpointVessel(vr, session.NetId, cp.Tick, dto) != VesselPosePart.None)
+                    bubbleVesselIds.Add(vr.VesselId);
             }
 
             if (bubbleVesselIds.Count != 0 && !IsPaused)
@@ -269,7 +244,7 @@ namespace SailwindCoop.WorldServer
                 !AreMooringsFinite(snap.Moorings) ||
                 !Database.TryGetVesselByBoatIndex(snap.BoatIndex, out VesselRecord vr))
                 return false;
-            if (vr.IsStored || ((Config.AtomicNativeShipyard || snap.Generation != 0) && vr.Generation != snap.Generation) ||
+            if (vr.IsStored || BlocksPaidFinal(vr, snap, producer) || ((Config.AtomicNativeShipyard || snap.Generation != 0) && vr.Generation != snap.Generation) ||
                 CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs || !CanUseFinalVesselPose(vr, producer, snap))
                 return false;
 

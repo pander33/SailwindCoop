@@ -37,7 +37,7 @@ namespace SailwindCoop.WorldServer
                 throw new ArgumentNullException(nameof(wal));
             _wal = wal;
             _receipts = receipts ?? throw new ArgumentNullException(nameof(receipts));
-            _txLock = new object();
+            _txLock = wal?.WriterSyncRoot ?? new object();
             _readOnlyMode = readOnlyMode;
         }
 
@@ -50,7 +50,7 @@ namespace SailwindCoop.WorldServer
         {
             if (economy != null)
             {
-                _txLock = economy.TxSyncRoot;
+                _txLock = wal?.WriterSyncRoot ?? economy.TxSyncRoot;
                 economy.BindTransactionService(this);
                 _fallbackReplayHandler = economy.ApplyWalReplayCore;
             }
@@ -67,7 +67,12 @@ namespace SailwindCoop.WorldServer
             ReceiptCache receipts,
             EconomyEngine economy,
             ModStateStore modApi,
-            bool readOnlyMode = false)
+            bool readOnlyMode = false) => CreateReplayRouter(db, wal, receipts, economy, modApi, readOnlyMode, null);
+
+        // The extra reducer exists only for isolated deterministic engine fixtures. Production calls
+        // CreateStandardReplayRouter, which freezes its compiled-in allowlist before reading any state.
+        internal static WalTransactionService CreateReplayRouter(WorldDatabase db, WalJournal wal, ReceiptCache receipts,
+            EconomyEngine economy, ModStateStore modApi, bool readOnlyMode, IAtomicDomainReducer fixtureDomain)
         {
             var walTx = new WalTransactionService(db, wal, receipts, readOnlyMode);
             walTx.RegisterReplayHandler(new OfficeWagesWal(walTx));
@@ -82,6 +87,8 @@ namespace SailwindCoop.WorldServer
             walTx.RegisterReplayHandler(new NativeWaterWal(walTx));
             walTx.RegisterReplayHandler(new DeckChartWal(walTx));
             walTx.RegisterReplayHandler(new NativeShelfCheckoutWal(walTx));
+            walTx.AtomicIntents = new AtomicIntentWal(walTx, fixtureDomain);
+            walTx.RegisterReplayHandler(walTx.AtomicIntents);
             if (economy != null)
                 economy.BindTransactionService(walTx);
             if (modApi != null)
@@ -91,6 +98,7 @@ namespace SailwindCoop.WorldServer
 
         public bool IsReadOnly => _readOnlyMode || _wal?.IsStartupReadOnly == true;
         internal bool StrictTransferReplay { get; set; }
+        internal AtomicIntentWal AtomicIntents { get; private set; }
         public WorldDatabase Database => _db;
         public WalJournal Wal => _wal;
         public ReceiptCache Receipts => _receipts;
@@ -168,6 +176,9 @@ namespace SailwindCoop.WorldServer
             lock (_txLock)
             {
                 if (rec.OperationId <= _db.LastOperationId) return false;
+                if (!Enum.IsDefined(typeof(WalOpKind), (WalOpKind)rec.OpKind) &&
+                    (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)
+                    throw new InvalidDataException("Unknown WAL kind in a required atomic intent world.");
                 bool applied = true;
                 if (_replayHandlers.TryGetValue(rec.OpKind, out IWalRecordHandler handler))
                     handler.ApplyReplay(rec);
@@ -204,7 +215,9 @@ namespace SailwindCoop.WorldServer
 
         private void RestoreReceiptIfMissing(WalRecord rec, uint domainRevision)
         {
-            if (rec.ClientRequestGuid == Guid.Empty || NativeConsumptionWal.IsInternalProgressRecord(rec) ||
+            // These control/terminal frames have typed actor-stream outcomes, never legacy Applied receipts.
+            if (rec.OpKind == (ushort)WalOpKind.AtomicIntentV1 ||
+                rec.ClientRequestGuid == Guid.Empty || NativeConsumptionWal.IsInternalProgressRecord(rec) ||
                 _receipts.HasReceiptAtLeast(rec.PlayerId, rec.ClientRequestGuid, rec.OperationId)) return;
             _receipts.Add(new OperationReceiptRecord
             {
@@ -219,18 +232,45 @@ namespace SailwindCoop.WorldServer
             });
         }
 
+        // The caller must own SyncRoot. Replay hydrates a private database before admission;
+        // public live captures must never read a frame in progress or after a storage fault.
+        internal void EnsureCommittedCutLocked()
+        {
+            _wal?.EnsureCommittedView();
+            if (_wal != null && !_wal.IsStartupReadOnly && _wal.LastOperationId != _db.LastOperationId)
+                throw new InvalidOperationException("No committed view is available before the database and WAL cuts agree.");
+        }
+
+        /// <summary>Run caller code against a detached snapshot. Even returning the database or one
+        /// of its records cannot expose the live writer's mutable state.</summary>
         public T RunRead<T>(Func<WorldDatabase, T> reader)
         {
             if (reader == null) throw new ArgumentNullException(nameof(reader));
+            return reader(CaptureCommitted(db => db.CloneSnapshot()));
+        }
+
+        // Trusted adapters select a scalar or build a detached DTO without cloning an entire
+        // world per plugin query. A nested durable mutation from a projection callback is refused.
+        internal T CaptureCommitted<T>(Func<WorldDatabase, T> capture)
+        {
             lock (_txLock)
-                return reader(_db);
+            {
+                EnsureCommittedCutLocked();
+                _wal?.EnterCommittedRead();
+                try { return capture(_db); }
+                finally { _wal?.ExitCommittedRead(); }
+            }
         }
 
         public void RunLocked(Action<WorldDatabase> action)
         {
             if (action == null) throw new ArgumentNullException(nameof(action));
             lock (_txLock)
+            {
+                EnsureCommittedCutLocked();
+                _wal?.EnsureNonMutatingReadIsClosed();
                 action(_db);
+            }
         }
 
         public bool TryGetCachedReceipt(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg cached)
@@ -241,6 +281,7 @@ namespace SailwindCoop.WorldServer
 
         internal bool TryGetCachedReceiptLocked(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg msg)
         {
+            EnsureCommittedCutLocked();
             msg = null;
             if (!_receipts.TryGet(playerId, requestGuid, nowUtcMs, out OperationReceiptRecord rec))
                 return false;
@@ -250,10 +291,13 @@ namespace SailwindCoop.WorldServer
                 ClientRequestGuid = rec.ClientRequestGuid,
                 Status = (byte)OperationReceiptStatus.DuplicateCached,
                 DomainRevision = rec.DomainRevision,
-                ResultPayload = rec.ResultPayload ?? Array.Empty<byte>(),
+                ResultPayload = CopyPayload(rec.ResultPayload),
             };
             return true;
         }
+
+        private static byte[] CopyPayload(byte[] value) => value == null || value.Length == 0
+            ? Array.Empty<byte>() : (byte[])value.Clone();
 
         public OperationReceiptMsg CommitExternalTransaction(
             WalOpKind kind,
@@ -279,8 +323,9 @@ namespace SailwindCoop.WorldServer
         {
             if (IsReadOnly || _wal == null)
                 throw new InvalidOperationException("Cannot commit WAL transaction in read-only mode.");
-            ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
-            uint nextRev = _db.DomainRevision + 1;
+            EnsureCommittedCutLocked();
+            ulong nextOpId = checked(Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1);
+            uint nextRev = checked(_db.DomainRevision + 1);
 
             var walRec = new WalRecord
             {
@@ -301,7 +346,7 @@ namespace SailwindCoop.WorldServer
                 Status = (byte)OperationReceiptStatus.Applied,
                 DomainRevision = nextRev,
                 UtcMs = nowUtcMs,
-                ResultPayload = resultPayload ?? Array.Empty<byte>(),
+                ResultPayload = CopyPayload(resultPayload),
             };
             _wal.AppendAndApply(walRec, operation =>
             {
@@ -320,7 +365,7 @@ namespace SailwindCoop.WorldServer
                 ClientRequestGuid = receiptRec.ClientRequestGuid,
                 Status = (byte)OperationReceiptStatus.Applied,
                 DomainRevision = receiptRec.DomainRevision,
-                ResultPayload = receiptRec.ResultPayload,
+                ResultPayload = CopyPayload(receiptRec.ResultPayload),
             };
         }
 

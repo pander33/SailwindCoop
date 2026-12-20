@@ -352,11 +352,12 @@ internal static partial class Program
     private sealed class FinalDrainProbePlugin : ISailwindServerPlugin
     {
         public int ShutdownCount;
+        public ISailwindServerContext Context;
         public int TargetServerPluginApiVersion => 3;
         public string PluginGuid => "com.smoke.finaldrain";
         public string DisplayName => "Final drain probe";
         public string Version => "1.0.0";
-        public void Initialize(ISailwindServerContext context) { }
+        public void Initialize(ISailwindServerContext context) { Context = context; }
         public void Shutdown() => ShutdownCount++;
         public void OnServerTick(long serverTick, double deltaSeconds) { }
         public ModHookVerdict OnPeerAuthenticating(PeerAuthContext auth) => ModHookVerdict.Allow();

@@ -508,7 +508,10 @@ namespace SailwindCoop.Runtime
                 }
 
                 if (!host.TrySaveAndDrainEmbeddedForMenu(stageVanilla, out error))
+                {
+                    if (host.HasTerminalDrainFailure) Stop();
                     return false;
+                }
             }
             catch (Exception e)
             {
@@ -534,8 +537,8 @@ namespace SailwindCoop.Runtime
                 saved = _host.TryFinalizeShutdown(out string saveError);
                 if (!saved)
                 {
-                    Plugin.Logger?.LogError("[EmbeddedHost] Stopped without confirming a final checkpoint: " + saveError);
-                    CoopBehaviour.Notice("Hosted server stopped without saving the final checkpoint. Check the game log.");
+                    Plugin.Logger?.LogError("[EmbeddedHost] Final shutdown was not confirmed: " + saveError);
+                    CoopBehaviour.Notice("Hosted server stopped. Final shutdown was not confirmed; check the game log.");
                 }
 
                 try { _host.Dispose(); }

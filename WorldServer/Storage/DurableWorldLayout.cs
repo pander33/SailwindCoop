@@ -20,6 +20,7 @@ namespace SailwindCoop.WorldServer
         CompleteNativeConsumptionV1 = 512,
         NativeShelfCheckoutV1 = 1024,
         StrangeMushroomDeliveryV1 = 2048,
+        AtomicIntentV1 = 4096,
     }
 
     /// <summary>
@@ -58,11 +59,12 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.CompleteNativeConsumptionV1, "COMPLETE-NATIVE-CONSUMPTION-1\n"),
             new FeatureStamp(DurableWorldFeatures.NativeShelfCheckoutV1, "NATIVE-SHELF-CHECKOUT-1\n"),
             new FeatureStamp(DurableWorldFeatures.StrangeMushroomDeliveryV1, "STRANGE-MUSHROOM-DELIVERY-1\n"),
+            new FeatureStamp(DurableWorldFeatures.AtomicIntentV1, "ATOMIC-INTENT-1\n"),
         };
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
-            if ((features & DurableWorldFeatures.NativeShelfCheckoutV1) != 0 &&
+            if ((features & (DurableWorldFeatures.NativeShelfCheckoutV1 | DurableWorldFeatures.AtomicIntentV1)) != 0 &&
                     (features & DurableWorldFeatures.ScopedAuthorityV1) == 0 ||
                 (features & DurableWorldFeatures.StrangeMushroomDeliveryV1) != 0 &&
                     (features & DurableWorldFeatures.CompleteNativeConsumptionV1) == 0 ||

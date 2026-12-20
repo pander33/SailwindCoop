@@ -80,6 +80,7 @@ internal static partial class Program
 
     private static void RunDedicatedParityTests(string tempRoot)
     {
+        AtomicCatalogCases.Run(Test, tempRoot);
         Test("Durable public deck chart snapshot boundary", TestDurableChartSnapshot);
         Test("Durable public deck chart actual checkpoint restart", () => TestDurableChartCheckpoint(tempRoot));
         Test("Dedicated UDP chart edit during join, recovery and same-frame pour to belt for guest and leader", () => TestDeckChartUdp(tempRoot));
@@ -299,13 +300,14 @@ internal static partial class Program
         if (args.Contains("--server-perf")) return RunServerPerf();
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
         if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));
+        bool atomicIntentOnly = args.Contains("--atomic-intent-only");
         bool vesselPricesOnly = args.Contains("--vessel-prices-only");
         bool nativeConsumptionOnly = args.Contains("--native-consumption-only");
         bool networkPerf = args.Contains("--network-perf");
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
-        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--crew-backup-only") &&
+        if (!atomicIntentOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--crew-backup-only") &&
             !args.Contains("--mod-bonds-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
             !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
@@ -314,6 +316,18 @@ internal static partial class Program
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (args.Contains("--storage-cut-only"))
+            {
+                Test("WAL preflight, whole committed cut, isolated receipts, fault fence and restart", () => TestWalWriteFaultFence(tempRoot));
+                Test("Unknown required WAL facts preserve checkpoint and journal", () => TestRequiredWalFacts(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
+            if (atomicIntentOnly)
+            {
+                RunAtomicIntentTests(tempRoot);
+                Console.WriteLine("Atomic intents: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--dedicated-config-only"))
             {
                 Test("Dedicated startup, retired keys, backup isolation and world overrides", () => TestDedicatedStartupReplacementGuard(tempRoot));
@@ -506,6 +520,7 @@ internal static partial class Program
             if (auditOnly || !args.Contains("--vessel-admin-only"))
             {
                 RunDedicatedParityTests(tempRoot);
+                RunAtomicIntentTests(tempRoot);
                 Test("Dice tables, disconnect, rematch and owner reconnect", TestAuditDiceLifecycle);
                 Test("Keepsake deduplication and pending painting lifecycle", TestAuditModStorage);
                 Test("Server config restores backup without losing fields or changing strict reads", () => VerifySaveAudit(tempRoot));

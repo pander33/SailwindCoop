@@ -121,6 +121,7 @@ namespace SailwindCoop.WorldServer
         public bool IsPaused => _paused;
         internal bool RequiresStorageRecovery => Wal != null && Wal.RecoveryFailure != WalRecoveryFailure.None;
         public bool IsDraining => _draining || RequiresStorageRecovery;
+        internal bool HasTerminalDrainFailure => RequiresStorageRecovery || _finalDrainPhase == FinalDrainPhase.CleanupFailed;
         public bool IsSessionLocked { get; private set; }
         public void SetSessionLocked(bool locked)
         {
@@ -630,6 +631,9 @@ namespace SailwindCoop.WorldServer
                 _lastPluginTickMs = logicNowMs;
                 PluginHost.TickAll(Database.ServerTick, dtSec);
             }
+            // Plugin hooks may deliberately isolate exceptions. An ambiguous transaction is
+            // nevertheless terminal for the host, including pending leases and outgoing work.
+            if (RequiresStorageRecovery) return;
 
             if (logicNowMs - _lastClusterTickMs >= 250)
             {
@@ -786,7 +790,16 @@ namespace SailwindCoop.WorldServer
             _draining = true;
             _finalDrainPhase = FinalDrainPhase.Cleaning;
             try { CompleteFinalDrainCleanup(stopUtcMs); }
-            catch (Exception e) { EmitLog("[Save] Post-checkpoint embedded shutdown cleanup: " + e.Message); }
+            catch (Exception e)
+            {
+                // Parking (and any requested slot export) already succeeded. Cleanup may have
+                // disconnected peers or appended refunds: neither retry it nor report a clean exit.
+                _finalDrainCleanupError = e;
+                _finalDrainPhase = FinalDrainPhase.CleanupFailed;
+                error = "The parked checkpoint was saved, but final cleanup failed. Restart from the checkpoint and journal: " + e.Message;
+                EmitLog("[Save] " + error);
+                return false;
+            }
             _finalDrainPhase = FinalDrainPhase.Saved;
             error = "";
             return true;

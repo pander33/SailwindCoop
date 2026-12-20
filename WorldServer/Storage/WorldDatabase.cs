@@ -42,9 +42,15 @@ namespace SailwindCoop.WorldServer
 
         internal void InitializeDurableCommandWorld(DurableWorldFeatures features)
         {
+            // Validate before touching an existing marker. Atomic streams are born only with the
+            // fresh layout; this initializer cannot silently activate, replace or downgrade one.
+            byte[] marker = features == DurableWorldFeatures.None ? null : DurableWorldLayout.Encode(features);
+            if ((RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)
+                throw new InvalidDataException("A verified atomic world cannot change its required layout.");
+            if ((features & DurableWorldFeatures.AtomicIntentV1) != 0)
+                AtomicIntentWal.InitializeNewLineage(this);
             SchemaVersion = DurableCommandSchemaVersion;
-            if (features != DurableWorldFeatures.None)
-                Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(features);
+            if (marker != null) Sidecars[DurableWorldLayout.FeatureSidecar] = marker;
         }
         public ulong WorldEpoch = 1UL;
         public long ServerTick;

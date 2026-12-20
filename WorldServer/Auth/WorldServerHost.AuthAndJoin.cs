@@ -1095,7 +1095,19 @@ namespace SailwindCoop.WorldServer
             SendJoinBootstrapAtCut(session, baselineTick);
         }
 
-        private void SendJoinBootstrapAtCut(WorldClientSession session, long baselineTick)
+        internal void SendJoinBootstrapAtCut(WorldClientSession session, long baselineTick)
+        {
+            // Capture and enqueue from the same closed cut, never from an in-flight reducer.
+            lock (WalTx.SyncRoot)
+            {
+                WalTx.EnsureCommittedCutLocked();
+                Wal.EnterCommittedRead();
+                try { SendCommittedJoinBootstrap(session, baselineTick); }
+                finally { Wal.ExitCommittedRead(); }
+            }
+        }
+
+        private void SendCommittedJoinBootstrap(WorldClientSession session, long baselineTick)
         {
             if (RequiresScopedAuthorityV1) session.ScopedJoinItems = new HashSet<uint>();
             byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32,

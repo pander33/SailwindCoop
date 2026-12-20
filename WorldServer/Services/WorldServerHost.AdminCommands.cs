@@ -291,15 +291,27 @@ namespace SailwindCoop.WorldServer
 
         private string ExecuteAdminCommandCore(string commandLine, uint? callerSessionId, out Action postReplyAction)
         {
+            lock (WalTx.SyncRoot)
+                return ExecuteCommittedAdminCommand(commandLine, callerSessionId, out postReplyAction);
+        }
+
+        private string ExecuteCommittedAdminCommand(string commandLine, uint? callerSessionId, out Action postReplyAction)
+        {
             postReplyAction = null;
             if (string.IsNullOrWhiteSpace(commandLine)) return "Empty command.";
             string[] parts = commandLine.Trim().Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
             string cmd = parts[0].ToLowerInvariant();
             string arg = parts.Length > 1 ? parts[1].Trim() : "";
-            if ((RequiresStorageRecovery || _finalDrainPhase != FinalDrainPhase.NotStarted) &&
-                cmd != "status" && cmd != "players" && cmd != "list" && cmd != "help" && cmd != "?")
-                return RequiresStorageRecovery ? "World storage recovery required; no changes were made." :
-                    "Final shutdown is already in progress.";
+            if (RequiresStorageRecovery || Wal.HasOpenFrame)
+            {
+                if (cmd == "panel-snapshot" || (cmd == "status" && string.Equals(arg, "--json", StringComparison.OrdinalIgnoreCase)))
+                    return SimpleJson.SerializeObject(BuildPanelStatusObject(null, 0, 0, null));
+                return RequiresStorageRecovery ? "World storage recovery required: " + Wal.RecoveryFailure :
+                    "World transaction in progress; no committed view is available.";
+            }
+            if (_finalDrainPhase != FinalDrainPhase.NotStarted && cmd != "status" && cmd != "players" &&
+                cmd != "list" && cmd != "help" && cmd != "?")
+                return "Final shutdown is already in progress.";
 
             switch (cmd)
             {

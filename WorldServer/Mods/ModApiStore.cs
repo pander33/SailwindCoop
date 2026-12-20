@@ -179,7 +179,7 @@ namespace SailwindCoop.WorldServer
 
         public long TotalBytes
         {
-            get { lock (SyncRoot) return _totalBytes; }
+            get { lock (SyncRoot) { _walTx?.EnsureCommittedCutLocked(); return _totalBytes; } }
         }
 
         public int EntryCount
@@ -188,6 +188,7 @@ namespace SailwindCoop.WorldServer
             {
                 lock (SyncRoot)
                 {
+                    _walTx?.EnsureCommittedCutLocked();
                     int alive = 0;
                     foreach (var e in _entries.Values)
                     {
@@ -211,6 +212,7 @@ namespace SailwindCoop.WorldServer
             if (vesselId == Guid.Empty) return false;
             lock (SyncRoot)
             {
+                _walTx?.EnsureCommittedCutLocked();
                 return _parkedGameHoursByVessel.ContainsKey(vesselId);
             }
         }
@@ -264,6 +266,7 @@ namespace SailwindCoop.WorldServer
         {
             lock (SyncRoot)
             {
+                _walTx?.EnsureCommittedCutLocked();
                 if (_entries.TryGetValue(key, out StoredModEntry existing) && !existing.Deleted)
                 {
                     value = (byte[])(existing.Value ?? Array.Empty<byte>()).Clone();
@@ -307,6 +310,8 @@ namespace SailwindCoop.WorldServer
             ModStateDeltaEntry emittedDelta = null;
             lock (SyncRoot)
             {
+                _walTx?.EnsureCommittedCutLocked();
+                _wal?.EnsureNonMutatingReadIsClosed();
                 ModStateKey key = CanonicalizeKey(modId, scope, keyId, entityGuid, entityUInt, sceneKey, out string canonError);
                 if (!string.IsNullOrEmpty(canonError))
                     return false;
@@ -391,6 +396,8 @@ namespace SailwindCoop.WorldServer
                 hookContexts = new List<ModStateWriteHookContext>(msg.Ops.Length);
                 lock (SyncRoot)
                 {
+                    _walTx?.EnsureCommittedCutLocked();
+                    _wal?.EnsureNonMutatingReadIsClosed();
                     if (durableWal && msg.ClientRequestGuid != Guid.Empty &&
                         TryGetCachedExternalReceiptLocked(playerId, msg.ClientRequestGuid, nowUtcMs, out OperationReceiptMsg cached))
                     {
@@ -444,6 +451,8 @@ namespace SailwindCoop.WorldServer
 
             lock (SyncRoot)
             {
+                _walTx?.EnsureCommittedCutLocked();
+                _wal?.EnsureNonMutatingReadIsClosed();
                 if (durableWal && msg.ClientRequestGuid != Guid.Empty &&
                     TryGetCachedExternalReceiptLocked(playerId, msg.ClientRequestGuid, nowUtcMs, out OperationReceiptMsg cached))
                 {
@@ -717,6 +726,7 @@ namespace SailwindCoop.WorldServer
 
             lock (SyncRoot)
             {
+                _walTx?.EnsureCommittedCutLocked();
                 var bubbleVesselIds = new HashSet<Guid>();
                 if (viewerBubble != null)
                 {
@@ -775,6 +785,7 @@ namespace SailwindCoop.WorldServer
 
             lock (SyncRoot)
             {
+                _walTx?.EnsureCommittedCutLocked();
                 var vesselIds = new HashSet<Guid>();
                 for (int i = 0; i < targetBoatIndices.Count; i++)
                 {
@@ -1511,7 +1522,7 @@ namespace SailwindCoop.WorldServer
                     ClientRequestGuid = rec.ClientRequestGuid,
                     Status = (byte)OperationReceiptStatus.DuplicateCached,
                     DomainRevision = rec.DomainRevision,
-                    ResultPayload = rec.ResultPayload ?? Array.Empty<byte>(),
+                    ResultPayload = (byte[])(rec.ResultPayload ?? Array.Empty<byte>()).Clone(),
                 };
                 return true;
             }

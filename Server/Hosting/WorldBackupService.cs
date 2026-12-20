@@ -38,7 +38,15 @@ namespace SailwindCoop.Server
             Request();
         }
 
+        internal Action BeforeArchivePublicationForTest { get; set; }
+
         internal void Request()
+        {
+            // Fresh checkpoint and captured catalog pins must come from the same closed cut.
+            lock (_host.WalTx.SyncRoot) RequestLocked();
+        }
+
+        private void RequestLocked()
         {
             if (!_worker.IsCompleted)
             {
@@ -49,6 +57,7 @@ namespace SailwindCoop.Server
             var inputs = new List<(string Name, Stream Source, string Hash)>();
             try
             {
+                _host.WalTx.EnsureCommittedCutLocked();
                 string world = _host.Storage.WorldDirectory;
                 string dir = Path.Combine(world, "backups");
                 Directory.CreateDirectory(dir);
@@ -143,7 +152,7 @@ namespace SailwindCoop.Server
                 throw new IOException("Backup paths cannot be links.");
         }
 
-        private static void Publish(string dir, string name, string owner,
+        private void Publish(string dir, string name, string owner,
             List<(string Name, Stream Source, string Hash)> inputs)
         {
             RequireRegular(dir);
@@ -174,8 +183,15 @@ namespace SailwindCoop.Server
                             throw new InvalidDataException("Backup checksum mismatch: " + input.Name);
                     }
                 }
-                File.Move(temp, Path.Combine(dir, name)); // same directory, never overwrite
-                created = false;
+                BeforeArchivePublicationForTest?.Invoke();
+                // Compression only used immutable generation handles. A later fault must not
+                // cause a new 'current' archive or retention pruning on the poisoned live host.
+                lock (_host.WalTx.SyncRoot)
+                {
+                    _host.WalTx.EnsureCommittedCutLocked();
+                    File.Move(temp, Path.Combine(dir, name)); // same directory, never overwrite
+                    created = false;
+                }
             }
             finally
             {
@@ -183,7 +199,7 @@ namespace SailwindCoop.Server
             }
         }
 
-        private static void Rotate(string dir, string newest, string owner, int keep)
+        private void Rotate(string dir, string newest, string owner, int keep)
         {
             RequireRegular(dir);
             int retained = 1; // Never prune the archive just published, even after clock rollback.
@@ -200,7 +216,14 @@ namespace SailwindCoop.Server
                 }
                 catch (InvalidDataException) { continue; }
                 catch (IOException) { continue; }
-                if (++retained > keep) file.Delete();
+                if (++retained > keep)
+                {
+                    lock (_host.WalTx.SyncRoot)
+                    {
+                        _host.WalTx.EnsureCommittedCutLocked();
+                        file.Delete();
+                    }
+                }
             }
         }
 

@@ -12,6 +12,7 @@ internal static partial class Program
 {
     private static void RunNativeShipyardTests(string root)
     {
+        RunPaidVesselReadinessTests(root);
         Test("1.0.4 native shipyard prices, capability and bound wire", TestNativeShipyardWire);
         Test("1.0.4 shipyard ingress: two crew quotes, stale/debit/idempotency and observer projection",
             () => TestNativeShipyardIngress(root));

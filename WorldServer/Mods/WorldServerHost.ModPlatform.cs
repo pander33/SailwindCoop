@@ -494,13 +494,12 @@ namespace SailwindCoop.WorldServer
                 _immutablePluginGuid = immutablePluginGuid ?? "";
             }
 
-            public bool IsPaused => _host._paused;
-            public int StartRegion => _host.Database.StartRegion;
-            public bool IsSingleCrewMode => _host.Economy != null && _host.Economy.IsSingleCrewMode;
+            public bool IsPaused => _host.WalTx.CaptureCommitted(_ => _host._paused);
+            public int StartRegion => _host.WalTx.CaptureCommitted(db => db.StartRegion);
+            public bool IsSingleCrewMode => _host.WalTx.CaptureCommitted(_ => _host.Economy != null && _host.Economy.IsSingleCrewMode);
 
-            public ulong EconomyRevision => unchecked(
-                (ulong)_host.Database.DomainRevision +
-                (_host.ModCompat != null ? _host.ModCompat.CompatEconomyRevision : 0UL));
+            public ulong EconomyRevision => _host.WalTx.CaptureCommitted(db => unchecked((ulong)db.DomainRevision +
+                (_host.ModCompat != null ? _host.ModCompat.CompatEconomyRevision : 0UL)));
 
             public string GetPluginDataDirectory()
             {
@@ -524,6 +523,7 @@ namespace SailwindCoop.WorldServer
             {
                 lock (DataLock)
                 {
+                _host.WalTx?.EnsureCommittedCutLocked();
                 var vessels = new List<VesselRecord>(_host.Database.Vessels.Values);
                 vessels.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
                 var result = new List<VesselWorldSnapshot>(vessels.Count);
@@ -597,6 +597,7 @@ namespace SailwindCoop.WorldServer
             {
                 lock (DataLock)
                 {
+                _host.WalTx?.EnsureCommittedCutLocked();
                 var result = new List<PlayerWorldSnapshot>(_host.Database.Players.Count + 4);
                 var seen = new HashSet<Guid>();
                 foreach (PlayerRecord pr in _host.Database.Players.Values)
@@ -708,7 +709,9 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            public IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles()
+            public IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles() => _host.WalTx.CaptureCommitted(_ => CaptureActiveBubbles());
+
+            private IReadOnlyList<BubbleWorldSnapshot> CaptureActiveBubbles()
             {
                 if (_host._finalDrainPhase != FinalDrainPhase.NotStarted || _host._sessionsById.Count == 0)
                     return Array.Empty<BubbleWorldSnapshot>();
@@ -756,6 +759,7 @@ namespace SailwindCoop.WorldServer
             {
                 lock (DataLock)
                 {
+                _host.WalTx?.EnsureCommittedCutLocked();
                 EconomySourceFlags flags = EconomySourceFlags.None;
                 int fxDay = 0;
                 double[] rates = Array.Empty<double>();
@@ -918,6 +922,7 @@ namespace SailwindCoop.WorldServer
             {
                 lock (DataLock)
                 {
+                    _host.WalTx?.EnsureCommittedCutLocked();
                     var result = new List<ItemWorldSnapshot>(_host.Database.Items.Count);
                     foreach (ItemRecord ir in _host.Database.Items.Values)
                     {
@@ -936,6 +941,7 @@ namespace SailwindCoop.WorldServer
                 if (itemId == 0u) return false;
                 lock (DataLock)
                 {
+                    _host.WalTx?.EnsureCommittedCutLocked();
                     if (!_host.Database.Items.TryGetValue(itemId, out ItemRecord ir) || ir == null)
                         return false;
                     item = BuildItemSnapshot(ir, out _, out _);
@@ -948,6 +954,7 @@ namespace SailwindCoop.WorldServer
                 if (playerId == Guid.Empty) return Array.Empty<ItemWorldSnapshot>();
                 lock (DataLock)
                 {
+                    _host.WalTx?.EnsureCommittedCutLocked();
                     if (!TryResolvePlayerPosition(playerId, out Vector3 playerPos, out Guid aboardVesselId))
                         return Array.Empty<ItemWorldSnapshot>();
 
@@ -1265,10 +1272,10 @@ namespace SailwindCoop.WorldServer
                 _world = new ScopedServerWorldView(host, validatedGuid);
             }
 
-            public long CurrentServerTick => _host.Database.ServerTick;
-            public int GameDay => _host.Database.GameDay;
-            public float TimeOfDay => _host.Database.TimeOfDay;
-            public string WorldId => _host.Database.WorldId ?? "";
+            public long CurrentServerTick => _host.WalTx.CaptureCommitted(db => db.ServerTick);
+            public int GameDay => _host.WalTx.CaptureCommitted(db => db.GameDay);
+            public float TimeOfDay => _host.WalTx.CaptureCommitted(db => db.TimeOfDay);
+            public string WorldId => _host.WalTx.CaptureCommitted(db => db.WorldId ?? "");
             public IServerModStateAccessor State => _host.ModApi;
             public ISailwindServerWorldView World => _world;
 
@@ -1360,7 +1367,9 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            public IReadOnlyList<PeerSessionSnapshot> GetOnlinePeers()
+            public IReadOnlyList<PeerSessionSnapshot> GetOnlinePeers() => _host.WalTx.CaptureCommitted(_ => CaptureOnlinePeers());
+
+            private IReadOnlyList<PeerSessionSnapshot> CaptureOnlinePeers()
             {
                 var list = new List<PeerSessionSnapshot>();
                 foreach (WorldClientSession s in _host._sessionsByNetId.Values)
@@ -1373,32 +1382,23 @@ namespace SailwindCoop.WorldServer
 
             public bool TryGetPeerByNetId(uint netId, out PeerSessionSnapshot peer)
             {
-                if (_host._sessionsByNetId.TryGetValue(netId, out WorldClientSession s) && s.Stage == PeerJoinStage.Playing)
-                {
-                    peer = _host.BuildPeerSnapshot(s);
-                    return true;
-                }
-                peer = null;
-                return false;
+                peer = _host.WalTx.CaptureCommitted(_ => _host._sessionsByNetId.TryGetValue(netId, out WorldClientSession s) &&
+                    s.Stage == PeerJoinStage.Playing ? _host.BuildPeerSnapshot(s) : null);
+                return peer != null;
             }
 
             public bool TryGetVesselOwnerCrew(Guid vesselId, out Guid crewId)
             {
-                if (_host.Database.Vessels.TryGetValue(vesselId, out VesselRecord vr))
-                {
-                    crewId = vr.OwnerCrewId;
-                    return true;
-                }
-                crewId = Guid.Empty;
-                return false;
+                Guid? owner = _host.WalTx.CaptureCommitted(db => db.Vessels.TryGetValue(vesselId, out VesselRecord vr)
+                    ? (Guid?)vr.OwnerCrewId : null);
+                crewId = owner.GetValueOrDefault();
+                return owner.HasValue;
             }
 
             public bool IsPlayerInVesselCrew(Guid vesselId, Guid playerId)
             {
-                if (!_host.Database.Vessels.TryGetValue(vesselId, out VesselRecord vr) ||
-                    !_host.Database.Players.TryGetValue(playerId, out PlayerRecord pr))
-                    return false;
-                return vr.OwnerCrewId != Guid.Empty && vr.OwnerCrewId == pr.CrewId;
+                return _host.WalTx.CaptureCommitted(db => db.Vessels.TryGetValue(vesselId, out VesselRecord vr) &&
+                    db.Players.TryGetValue(playerId, out PlayerRecord pr) && vr.OwnerCrewId != Guid.Empty && vr.OwnerCrewId == pr.CrewId);
             }
 
             public void KickPeer(uint netId, string reason)

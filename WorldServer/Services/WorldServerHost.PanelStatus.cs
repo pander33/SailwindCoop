@@ -20,6 +20,21 @@ namespace SailwindCoop.WorldServer
 
         public Dictionary<string, object> BuildPanelStatusObject(string state, int boundPort, long uptimeSeconds, string serverVersion)
         {
+            lock (WalTx.SyncRoot)
+            {
+                if (RequiresStorageRecovery || Wal.HasOpenFrame)
+                    return new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "state", RequiresStorageRecovery ? "save_failed" : "transaction_in_progress" },
+                        { "storageRecoveryRequired", RequiresStorageRecovery },
+                        { "storageFailure", Wal.RecoveryFailure.ToString() },
+                    };
+                return WalTx.CaptureCommitted(_ => BuildCommittedPanelStatusObject(state, boundPort, uptimeSeconds, serverVersion));
+            }
+        }
+
+        private Dictionary<string, object> BuildCommittedPanelStatusObject(string state, int boundPort, long uptimeSeconds, string serverVersion)
+        {
             int actualPort = boundPort;
             if (actualPort <= 0 && _transport is LiteNetLibWorldTransport liteNet)
                 actualPort = liteNet.BoundPort;

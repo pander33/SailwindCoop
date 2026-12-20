@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="..\Fixtures\vanilla-recovery-ports-27456040.csv" LogicalName="SailwindCoop.Smoke.VanillaRecoveryPorts" />
+    <Compile Include="..\AtomicCatalogSmoke\AtomicCatalogCases.cs" Link="AtomicCatalogCases.cs" />
     <Compile Include="..\..\Sync\Boats\MooringRecovery.cs" Link="MooringRecovery.cs" />
     <Compile Include="..\..\Sync\Economy\ClassicCarrierJournal.cs" Link="ClassicCarrierJournal.cs" />
     <Compile Include="..\..\Sync\Economy\ClassicCarrierEscrow.cs" Link="ClassicCarrierEscrow.cs" />
