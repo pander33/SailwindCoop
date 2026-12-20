@@ -22,8 +22,8 @@ namespace SailwindCoop.Sync
             hooks.Install(typeof(GoPointer), "DropItem", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreDrop)), postfix: Callback(nameof(PostDrop))));
             hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, m => harmony.Patch(m, postfix: Callback(nameof(PostThrow))));
             hooks.Install(typeof(PickupableBoatMooringRope), "OnTriggerEnter", new[] { typeof(UnityEngine.Collider) }, m => harmony.Patch(m, prefix: Callback(nameof(PreTrigger))));
-            // Auto-moor on drop arrived with the 0.41 hull-color component.
-            if (typeof(PickupableBoatMooringRope).Assembly.GetType("BoatCustomColors") != null)
+            // Test the drop/throw contract itself, not the presence of an unrelated hull-colour type.
+            if (ClassicNativeHooks.Rope)
             {
                 _returnRope = AccessTools.Method(typeof(PickupableBoatMooringRope), "ThrowRopeSequenceLocal", new[] { typeof(Vector3) });
                 _justUnmoored = AccessTools.Field(typeof(PickupableBoatMooringRope), "justUnmoored");
@@ -32,11 +32,10 @@ namespace SailwindCoop.Sync
                     if (_returnRope == null) throw new MissingMethodException("PickupableBoatMooringRope.ThrowRopeSequenceLocal");
                     harmony.Patch(m, prefix: Callback(nameof(PreRopeDrop)));
                 });
-            }
-            if (ClassicNativeHooks.Rope)
                 hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeSequence",
                     new[] { typeof(Vector3), typeof(GPButtonDockMooring) },
                     m => harmony.Patch(m, postfix: Callback(nameof(PostNativeThrowSequence))));
+            }
             PatchHealth.Report("Mooring carry", hooks);
         }
         private static HarmonyMethod Callback(string name) => new HarmonyMethod(typeof(MooringCarryPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic));

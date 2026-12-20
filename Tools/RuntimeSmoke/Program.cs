@@ -41,8 +41,9 @@ internal static partial class Program
     }
     private static int Main(string[] args)
     {
-        if (args.Length == 1 && args[0] == "--classic-native-only")
+        if ((args.Length == 1 || args.Length == 2) && args[0] == "--classic-native-only")
         {
+            if (args.Length == 2) _classicGameAssembly = Path.GetFullPath(args[1]);
             RunClassicNativeTests();
             Test("Classic startup diagnostics", VerifyClassicStartupNotice);
             Console.WriteLine("Classic native smoke: " + _passed + " passed, " + _failed + " failed");
@@ -1523,8 +1524,11 @@ internal static partial class Program
     private static bool _fixtureClient;
     private static bool BlockFixtureSleep() => PatchGuard.Prefix(() => !_fixtureClient, e => { });
 
+    // Focused checks can read a real archived managed assembly without swapping the installed game.
+    private static string _classicGameAssembly;
     private static string GameAssemblyPath()
     {
+        if (_classicGameAssembly != null) return _classicGameAssembly;
         var metadata = (AssemblyMetadataAttribute)Assembly.GetExecutingAssembly().GetCustomAttributes(
             typeof(AssemblyMetadataAttribute), false).First(a => ((AssemblyMetadataAttribute)a).Key == "GameDir");
         return Path.Combine(metadata.Value, "Sailwind_Data", "Managed", "Assembly-CSharp.dll");

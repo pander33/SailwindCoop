@@ -74,10 +74,18 @@ internal static partial class Program
         if (m.Mvid == Stable103Module || m.Mvid == Checked104)
             Assert(schema == ClassicMooringSchema.LiveField, "older builds read the instance field");
         Assert(ClassicNativeContract.Shipyard(m) && ClassicNativeContract.RopeThrow(m), "observed native game stock anchors/throw tail");
-        var move = m.GetType("PickupableBoatMooringRope").NestedTypes.Single(t => t.Name.StartsWith("<ThrowRopeSequence>"))
-            .Methods.Single(i => i.Name == "MoveNext").Body.Instructions;
+        var body = m.GetType("PickupableBoatMooringRope").NestedTypes.Single(t => t.Name.StartsWith("<ThrowRopeSequence>"))
+            .Methods.Single(i => i.Name == "MoveNext").Body;
+        var move = body.Instructions;
         var collider = move.Single(i => i.Operand is MethodReference c && c.FullName == "System.Void UnityEngine.Collider::set_enabled(System.Boolean)" &&
             i.Previous.OpCode == OpCodes.Ldc_I4_1);
+        // A compiler can switch from ldloc.1 to ldloc.s without changing the owner of the collider.
+        var getCollider = collider.Previous.Previous;
+        var actorLoad = getCollider.Previous;
+        var owner = body.Variables.Single(v => v.VariableType.FullName == "PickupableBoatMooringRope");
+        actorLoad.OpCode = OpCodes.Ldloc_S;
+        actorLoad.Operand = owner;
+        Assert(ClassicNativeContract.RopeThrow(m), "a semantically identical receiver load does not disable a patch");
         collider.Previous.OpCode = OpCodes.Ldc_I4_0;
         Assert(!ClassicNativeContract.RopeThrow(m) && ClassicNativeContract.Shipyard(m), "changed throw contract fails independently");
         var threshold = m.GetType("Anchor").Methods.Single(x => x.Name == "ExtraFixedUpdate").Body.Instructions.Single(
