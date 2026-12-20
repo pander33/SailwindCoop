@@ -81,6 +81,7 @@ namespace SailwindCoop.Sync
                 }, Report);
             }
             PatchHealth.Report("Anchor", patched, expected, patched + "/" + expected);
+            Plugin.Logger?.LogInfo("[AnchorPatches] ready=" + patched + "/" + expected + ", shipyard branch=" + _shipyardLogGuarded);
         }
 
         private static bool _shipyardLogGuarded;

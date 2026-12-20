@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using C = HarmonyLib.CodeInstruction;
@@ -171,12 +172,13 @@ internal static partial class Program
         var run = new R.DynamicMethod("AnchorBranchRun", typeof(void), new[] { fixture }, typeof(Program), true);
         var emitter = run.GetILGenerator();
         var continuation = emitter.DefineLabel();
+        var noYard = emitter.DefineLabel();
         var local = emitter.DeclareLocal(typeof(float));
         var branch = new[]
         {
             new C(R.OpCodes.Ldsfld, yard),
             new C(R.OpCodes.Call, Method(nameof(AnchorBranchFixture.IsPresent))),
-            new C(R.OpCodes.Brfalse_S, continuation),
+            new C(R.OpCodes.Brfalse_S, noYard),
             new C(R.OpCodes.Ldarg_0),
             new C(R.OpCodes.Ldfld, fixture.GetField(nameof(AnchorBranchFixture.Limit), members)),
             new C(R.OpCodes.Callvirt, Method(nameof(AnchorBranchFixture.ReadLimit))),
@@ -196,6 +198,7 @@ internal static partial class Program
             new C(R.OpCodes.Ret)
         };
         branch[15].labels.Add(continuation);
+        branch[15].labels.Add(noYard); // HarmonyX gives each incoming branch its own label.
         var changed = AnchorShipyardBranch.AddGate(branch, yard, log, reset, allow);
         Assert(changed.Count == branch.Length + 3 &&
                changed.Where((instruction, index) => index < 11 || index > 13).SequenceEqual(branch),
@@ -246,8 +249,64 @@ internal static partial class Program
         var wrongTarget = (C[])branch.Clone();
         wrongTarget[10] = new C(R.OpCodes.Ble_Un_S, emitter.DefineLabel());
         ExpectRejected(wrongTarget);
+        var otherDestination = emitter.DefineLabel();
+        var splitTarget = (C[])branch.Clone();
+        splitTarget[2] = new C(R.OpCodes.Brfalse_S, otherDestination);
+        splitTarget[16] = new C(branch[16].opcode, branch[16].operand);
+        splitTarget[16].labels.Add(otherDestination);
+        ExpectRejected(splitTarget);
         var extraReset = branch.Concat(new[] { new C(R.OpCodes.Call, reset) }).ToArray();
         ExpectRejected(extraReset);
+    }
+
+    private static void VerifyInstalledHarmonyAnchorBranch()
+    {
+        var path = GameAssemblyPath();
+        var selected = Path.GetDirectoryName(path);
+        var metadata = Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Single(a => a.Key == "GameDir");
+        var installed = Path.Combine(metadata.Value, "Sailwind_Data", "Managed");
+        // Archived snapshots retain the changed game DLLs; unchanged Unity dependencies come
+        // from the installed game. Nothing invokes the stock method or starts Unity.
+        ResolveEventHandler dependencies = (_, e) =>
+        {
+            string name = new AssemblyName(e.Name).Name + ".dll";
+            string sibling = Path.Combine(selected, name);
+            string fallback = Path.Combine(installed, name);
+            return File.Exists(sibling) ? Assembly.LoadFrom(sibling) :
+                File.Exists(fallback) ? Assembly.LoadFrom(fallback) : null;
+        };
+        AppDomain.CurrentDomain.AssemblyResolve += dependencies;
+        try
+        {
+            var game = Assembly.LoadFrom(path);
+            Assert(string.Equals(game.Location, path, StringComparison.OrdinalIgnoreCase), "wrong stock fixture loaded");
+            var anchor = game.GetType("Anchor", throwOnError: true);
+            var fixedStep = HarmonyLib.AccessTools.DeclaredMethod(anchor, "ExtraFixedUpdate", Type.EmptyTypes);
+            Assert(fixedStep != null, "stock Anchor.ExtraFixedUpdate not found");
+            var raw = HarmonyLib.PatchProcessor.GetOriginalInstructions(fixedStep);
+            int start = raw.FindIndex(i => i.opcode == R.OpCodes.Ldstr && Equals(i.operand, AnchorShipyardBranch.ResetLog));
+            Assert(start >= 11 && start + 4 < raw.Count &&
+                raw[start - 9].operand is R.Label noYard && raw[start + 4].labels.Contains(noYard) &&
+                raw[start - 1].operand is R.Label noLimit && raw[start + 4].labels.Contains(noLimit),
+                "the installed Harmony must resolve both original skips to the same instruction");
+
+            // Check the installed plugin's real patch entry point, including its ready flag.
+            var plugin = Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
+            var patches = plugin.GetType("SailwindCoop.Sync.AnchorPatches", throwOnError: true);
+            const BindingFlags privateStatic = BindingFlags.Static | BindingFlags.NonPublic;
+            var transpile = patches.GetMethod("GuardShipyardResetBranch", privateStatic);
+            var ready = patches.GetField("_shipyardLogGuarded", privateStatic);
+            Assert(transpile != null && ready != null, "production shipyard transpiler not found");
+            var output = ((IEnumerable<C>)transpile.Invoke(null, new object[] { raw })).ToList();
+            Assert((bool)ready.GetValue(null) && output.Count == raw.Count + 3 &&
+                output[start].opcode == R.OpCodes.Ldarg_0 && output[start + 1].opcode == R.OpCodes.Call &&
+                output[start + 1].operand is MethodInfo gate && gate.DeclaringType == patches && gate.Name == "PreShipyardReset" &&
+                output[start + 2].opcode == R.OpCodes.Brfalse && Equals(output[start + 2].operand, raw[start - 1].operand) &&
+                output.Where((_, i) => i < start || i >= start + 3).SequenceEqual(raw),
+                "production startup guard must install on the real Harmony body without rewriting the native path");
+        }
+        finally { AppDomain.CurrentDomain.AssemblyResolve -= dependencies; }
     }
 
     private static void VerifyStableGuestMooring()

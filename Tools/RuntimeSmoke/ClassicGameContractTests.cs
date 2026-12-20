@@ -16,6 +16,7 @@ internal static partial class Program
         Test("Classic title Co-op binds the native Settings quit template", VerifyStableTitleMenuLayout);
         Test("Classic shipyard resets only the edited host anchor", VerifyStableAnchorShipyard);
         Test("Classic unrelated anchors skip the stock shipyard log and keep physics", VerifyAnchorShipyardBranch);
+        Test("Classic shipyard transpiler accepts the original game body from the installed Harmony", VerifyInstalledHarmonyAnchorBranch);
         Test("Classic guest visual throw does not claim the host's mooring", VerifyStableGuestMooring);
         Test("Classic native behaviour matches installed game IL; drift fails closed", VerifyClassicNativeContracts);
         Test("Classic compatible patches negotiate actual native capabilities, not a version string", VerifyClassicJoinPolicy);

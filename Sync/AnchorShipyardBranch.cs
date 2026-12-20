@@ -24,9 +24,9 @@ namespace SailwindCoop.Sync
                 start = i;
             }
 
-            // Sailwind 1.0.3: both the currentShipyard and positive rope-limit tests
-            // jump to the same instruction just after the adjacent log and private reset.
-            // Reuse that verified continuation and do not touch any original instruction.
+            // Both stock tests skip the adjacent log/reset to the same instruction.
+            // HarmonyX can assign each incoming branch its own label on that instruction.
+            // Verify the actual destination, then reuse one label without modifying stock code.
             if (yard == null || log == null || reset == null || allow == null ||
                 start < 11 || start + 4 >= body.Count || resetCalls != 1 ||
                 body[start - 11].opcode != OpCodes.Ldsfld || !Equals(body[start - 11].operand, yard) ||
@@ -34,7 +34,8 @@ namespace SailwindCoop.Sync
                 body[start - 2].opcode != OpCodes.Ldc_R4 || !Equals(body[start - 2].operand, 0.01f) ||
                 !IsBranch(body[start - 1], OpCodes.Ble_Un, OpCodes.Ble_Un_S) ||
                 !(body[start - 1].operand is Label continuation) ||
-                !Equals(body[start - 9].operand, continuation) ||
+                !(body[start - 9].operand is Label noYard) ||
+                !body[start + 4].labels.Contains(noYard) ||
                 !body[start + 4].labels.Contains(continuation) ||
                 body[start + 1].opcode != OpCodes.Call || !Equals(body[start + 1].operand, log) ||
                 body[start + 2].opcode != OpCodes.Ldarg_0 ||
@@ -58,6 +59,6 @@ namespace SailwindCoop.Sync
             => instruction.opcode == longForm || instruction.opcode == shortForm;
 
         private static InvalidOperationException Unverified()
-            => new InvalidOperationException("Unverified Anchor.ExtraFixedUpdate shipyard log/reset branch; keeping only the private reset guard.");
+            => new InvalidOperationException("Unverified Anchor.ExtraFixedUpdate shipyard log/reset branch; no call-site guard was installed.");
     }
 }
