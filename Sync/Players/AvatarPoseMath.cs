@@ -328,6 +328,7 @@ namespace SailwindCoop.Sync
 
             bool standingIdle = !inp.Lying && !inp.SuppressIdleFidget &&
                                 seatedOrLean < 0.1f && s.SwimBlend < 0.1f && s.AirBlend < 0.1f &&
+                                s.CarryHeavy < 0.1f && s.ChartLean < 0.1f && s.Drunk < 0.35f &&
                                 s.SpeedMps < 0.08f && Math.Abs(s.Turn) < 0.1f;
             s.IdleStillSec = standingIdle ? Math.Min(60f, s.IdleStillSec + safeDt) : 0f;
 
@@ -1131,7 +1132,7 @@ namespace SailwindCoop.Sync
 
             // 2. Cold exposure hunch & intermittent shoulder shiver (when away from a lit stove)
             float chillLevel = InverseLerp(0.42f, 0.95f, s.Chill) * (1f - s.SwimBlend);
-            if (chillLevel > 0.01f && !inp.Lying)
+            if (chillLevel > 0.01f && !inp.Lying && !inp.SuppressIdleFidget)
             {
                 p.Spine1.Pitch += 3.2f * chillLevel;
                 p.Spine2.Pitch += 2.4f * chillLevel;

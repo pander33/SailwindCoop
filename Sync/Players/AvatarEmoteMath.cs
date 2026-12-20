@@ -567,10 +567,11 @@ namespace SailwindCoop.Sync
                     pose.WeightShiftX = -0.036f * sideWave * loopEnv;
 
                     // Full leg choreography: alternating brisk knee lifts & heel kicks + spring bounce
+                    // (RootOffsetY/Z are full-weight targets; ApplyEmoteFullLegs blends them by FullLegsWeight * standMask.)
                     pose.HasFullLegs = true;
                     pose.FullLegsWeight = loopEnv;
                     float dip = Math.Max(0f, -hop);
-                    pose.RootOffsetY = (0.028f * Math.Max(0f, hop) - 0.034f * dip) * loopEnv;
+                    pose.RootOffsetY = 0.028f * Math.Max(0f, hop) - 0.034f * dip;
 
                     float lThigh = -44f * liftL - 10f * dip;
                     float lShin = 72f * liftL + 22f * dip;
@@ -627,7 +628,7 @@ namespace SailwindCoop.Sync
                     float baseThigh = -22f * kneeDip;
                     float baseShin = 44f * kneeDip;
                     float legDrop = ComputeLegShortening(baseThigh, baseShin, thighLen, shinLen);
-                    pose.RootOffsetY = -legDrop * loopEnv;
+                    pose.RootOffsetY = -legDrop;
 
                     float lThigh = baseThigh - 28f * stompL;
                     float lShin = baseShin + 44f * stompL;
@@ -760,8 +761,8 @@ namespace SailwindCoop.Sync
                     pose.HasFullLegs = true;
                     pose.FullLegsWeight = bEnv;
                     float legDrop = ComputeLegShortening(-14f, 24f, thighLen, shinLen);
-                    pose.RootOffsetY = -legDrop * bEnv;
-                    pose.RootOffsetZ = -0.04f * bEnv;
+                    pose.RootOffsetY = -legDrop;
+                    pose.RootOffsetZ = -0.04f;
                     pose.ThighL = new AvatarPoseMath.BoneEuler(-16f, -6f, -3f);
                     pose.ShinL = new AvatarPoseMath.BoneEuler(26f, 0f, 0f);
                     pose.FootL = new AvatarPoseMath.BoneEuler(-10f, 0f, 0f);
@@ -851,8 +852,8 @@ namespace SailwindCoop.Sync
                     float thighDeg = -64f * sq;
                     float shinDeg = 120f * sq;
                     float drop = ComputeLegShortening(thighDeg, shinDeg, thighLen, shinLen);
-                    pose.RootOffsetY = -drop * loopEnv;
-                    pose.RootOffsetZ = -0.065f * sq * loopEnv;
+                    pose.RootOffsetY = -drop;
+                    pose.RootOffsetZ = -0.065f * sq;
 
                     float ankleComp = -(thighDeg + shinDeg);
                     pose.ThighL = new AvatarPoseMath.BoneEuler(thighDeg, -10f * sq, -4f * sq);

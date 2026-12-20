@@ -1156,12 +1156,15 @@ namespace SailwindCoop.Sync
                 // Жест берёт только те руки, которыми пользуется; вторая остаётся на предмете.
                 EmotePose pose;
                 long serverTickMs = _net.Clock.ServerTick;
+                long emoteAgeMs = serverTickMs - a.EmoteTick;
+                // Absorb minor ±TimeSync clock jitter on fresh remote emotes without snapping to idle.
+                float emoteElapsedSec = emoteAgeMs < 0L && emoteAgeMs >= -250L ? 0f : emoteAgeMs / 1000f;
                 float thighLen = a.NpcLoco?.RigMap != null ? a.NpcLoco.RigMap.ThighLengthM : 0.42f;
                 float shinLen = a.NpcLoco?.RigMap != null ? a.NpcLoco.RigMap.ShinLengthM : 0.42f;
                 if (!suppressHandsForLie && a.Emote != EmoteId.None &&
                     EmoteCatalog.Evaluate(
                         a.Emote,
-                        (serverTickMs - a.EmoteTick) / 1000f,
+                        emoteElapsedSec,
                         serverTickMs,
                         LookPitch(a),
                         a.Drunk,
@@ -1191,14 +1194,19 @@ namespace SailwindCoop.Sync
                         a.Rig.Loco.SetEmoteLowerBody(in pose);
                     }
 
-                    if (EmoteCatalog.IsBeatSynced(a.Emote) && !a.Sitting && !StepSignal.Swims(a.Hands))
+                    bool danceAudioAllowed = !silent && Time.timeScale > 0f &&
+                                             CoopBehaviour.Instance?.WorldGameplayPaused != true &&
+                                             !a.Sitting && !StepSignal.Swims(a.Hands) &&
+                                             a.NpcTargetSpeedMps < 0.35f &&
+                                             StepSignal.Ground(a.Hands) != StepGround.None;
+                    if (EmoteCatalog.IsBeatSynced(a.Emote) && danceAudioAllowed)
                     {
                         float curPhase = AvatarEmoteMath.ComputeBeatPhase01(serverTickMs, EmoteCatalog.BeatPeriodMs(a.Emote));
                         if (a.LastDanceEmote == a.Emote && a.LastDancePhase01 >= 0f)
                         {
                             AvatarEmoteMath.DetectDanceRhythmPulses(a.Emote, a.LastDancePhase01, curPhase, out bool dStep, out bool dClap);
                             if (dStep) a.PendingDanceStep = true;
-                            if (dClap && !silent)
+                            if (dClap)
                                 a.ActionAudio.Play(a.Head != null ? a.Head : a.Go.transform, PlayerSoundKind.Clap, 0, 0, a.NetId);
                         }
                         a.LastDanceEmote = a.Emote;

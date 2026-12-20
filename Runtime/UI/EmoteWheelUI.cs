@@ -42,6 +42,7 @@ namespace SailwindCoop.Runtime
         private int _hover = -1;
         private int _page;
         private float _openedAt;
+        private float _nextScrollPageAt;
 
         private bool _prevCursorVisible;
         private CursorLockMode _prevLockState;
@@ -80,10 +81,16 @@ namespace SailwindCoop.Runtime
             if (pageCount > 1)
             {
                 float scroll = Input.mouseScrollDelta.y;
-                if (Input.GetMouseButtonDown(1) || Input.GetKeyDown(KeyCode.Tab) || scroll < -0.05f)
+                float now = Time.unscaledTime;
+                if (Input.GetMouseButtonDown(1) || Input.GetKeyDown(KeyCode.Tab))
+                {
                     _page = (_page + 1) % pageCount;
-                else if (scroll > 0.05f)
-                    _page = (_page + pageCount - 1) % pageCount;
+                }
+                else if (now >= _nextScrollPageAt && Mathf.Abs(scroll) > 0.05f)
+                {
+                    _page = scroll < 0f ? (_page + 1) % pageCount : (_page + pageCount - 1) % pageCount;
+                    _nextScrollPageAt = now + 0.15f;
+                }
             }
 
             EmoteId[] activeWheel = CurrentWheel();
@@ -110,6 +117,7 @@ namespace SailwindCoop.Runtime
             _hover = -1;
             _page = 0;
             _openedAt = Time.unscaledTime;
+            _nextScrollPageAt = 0f;
             _prevCursorVisible = Cursor.visible;
             _prevLockState = Cursor.lockState;
             _prevMouseLook = MouseLook.MouseLookIsEnabled();

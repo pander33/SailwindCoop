@@ -667,6 +667,14 @@ namespace SailwindCoop.RuntimeSmoke
                     "CrossedArms must cancel on sitting");
                 assert(!AvatarEmoteMath.IsLoopingRaw((byte)EmoteId.Wave) && AvatarEmoteMath.IsLoopingRaw((byte)EmoteId.SeaJig),
                     "IsLoopingRaw must separate one-shots from looping dances for keepalive throttling");
+
+                // 7. Full-leg RootOffsetY is unscaled by FullLegsWeight so ApplyEmoteFullLegs blends linearly (not quadratically)
+                bool okHalf = AvatarEmoteMath.Evaluate(EmoteId.Squats, 0.14f, 800L, 0f, 0f, false, 0.42f, 0.42f, out var sqHalf);
+                bool okFull = AvatarEmoteMath.Evaluate(EmoteId.Squats, 1.00f, 800L, 0f, 0f, false, 0.42f, 0.42f, out var sqFull);
+                assert(okHalf && okFull, "Squats fade-in check");
+                assert(sqHalf.FullLegsWeight > 0.2f && sqHalf.FullLegsWeight < 0.8f &&
+                       Math.Abs(sqHalf.RootOffsetY - sqFull.RootOffsetY) < 1e-4f,
+                    $"Squats RootOffsetY must be full-weight target before ApplyEmoteFullLegs blend (half={sqHalf.RootOffsetY:F4}, full={sqFull.RootOffsetY:F4})");
             });
 
             test("Ambient idle fidgets, cold shiver, storm brace, and dice table overlays behave safely", () =>
@@ -689,6 +697,16 @@ namespace SailwindCoop.RuntimeSmoke
                     AssertFinitePose(in p, assert, "idle-fidget");
                 }
                 assert(st.IdleStillSec > 15f, "IdleStillSec did not accumulate while standing still");
+
+                // Heavy cargo / chart lean suppresses idle fidget accumulation
+                inp.CarryHeavy = 1f;
+                for (int i = 0; i < 15; i++)
+                {
+                    inp.TimeSec += 1f / 30f;
+                    AvatarPoseMath.Evaluate(ref st, in inp, 1f / 30f, 1f / 30f);
+                }
+                assert(st.IdleStillSec == 0f, "IdleStillSec must reset when carrying heavy cargo");
+                inp.CarryHeavy = 0f;
 
                 // Cold shiver + storm brace bend posture cleanly without NaNs
                 inp.ChillFactor = 0.9f;
