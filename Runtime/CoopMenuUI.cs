@@ -1039,6 +1039,9 @@ namespace SailwindCoop.Runtime
                     _status = "Join cancelled";
                 }
                 GUILayout.EndHorizontal();
+                if (_modView.CanPauseForPackageRepair &&
+                    GUILayout.Button("Pause to repair", _smallButton, GUILayout.Width(ButtonWidth), GUILayout.Height(ButtonHeight)))
+                    _coop.PauseJoinForPackageRepair();
             }
             GUILayout.EndVertical();
         }
