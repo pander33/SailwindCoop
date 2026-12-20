@@ -55,6 +55,12 @@ namespace SailwindCoop.Net
         /// <summary>Starts the Steam client API on first use. Safe to call again after a failure.</summary>
         public static bool EnsureReady()
         {
+            if (Runtime.IsolatedUnityQa.FixtureBuild)
+            {
+                PassiveInitFailureIsTerminal = true;
+                Error = "Steam integration is disabled in this isolated QA client.";
+                return false;
+            }
             if (Ready) return true;
             try
             {

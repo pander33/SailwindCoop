@@ -100,6 +100,11 @@ namespace SailwindCoop.Runtime
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
+            if (IsolatedUnityQa.FixtureBuild)
+            {
+                LastError = "Use the separate loopback fixture server from this private QA client.";
+                return false;
+            }
 
             if (port < 0 || port > 65535)
             {

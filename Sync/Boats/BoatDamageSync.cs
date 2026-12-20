@@ -169,10 +169,9 @@ namespace SailwindCoop.Sync
                 _fleet.Get(boatIndex)?.ResetRemoteWaterLevel(boatIndex, waterLevel);
                 return;
             }
-            float clamped = Mathf.Clamp01(FiniteOrZero(waterLevel));
-            _targetWaterLevel = _clientWaterLevel = _lastAppliedWaterLevel = clamped;
+            RemoteBoatWaterInterpolation.Seed(waterLevel, Time.unscaledTime, out _targetWaterLevel,
+                out _clientWaterLevel, out _lastAppliedWaterLevel, out _localPumpHoldUntil);
             _hasWaterSmoothing = true;
-            _localPumpHoldUntil = Time.unscaledTime + 0.6f;
         }
 
         public void OnDamageState(BoatDamageStateMsg msg, LiteNetLib.NetPeer fromPeer)
@@ -240,27 +239,8 @@ namespace SailwindCoop.Sync
         private void AdvanceClientWater(float dt)
         {
             if (_damage == null || !_hasWaterSmoothing) return;
-            float live = Mathf.Clamp01(FiniteOrZero(_damage.waterLevel));
-            if (live < _lastAppliedWaterLevel - 1e-5f)
-            {
-                _clientWaterLevel = live;
-                _localPumpHoldUntil = Time.unscaledTime + 0.6f;
-                if (_targetWaterLevel > _clientWaterLevel && _targetWaterLevel - _clientWaterLevel < 0.08f)
-                    _targetWaterLevel = _clientWaterLevel;
-            }
-            if (dt > 0f)
-            {
-                bool holdUp = Time.unscaledTime < _localPumpHoldUntil && _targetWaterLevel > _clientWaterLevel && _targetWaterLevel - _clientWaterLevel < 0.08f;
-                if (!holdUp)
-                {
-                    if (Mathf.Abs(_targetWaterLevel - _clientWaterLevel) > 0.25f)
-                        _clientWaterLevel = _targetWaterLevel;
-                    else
-                        _clientWaterLevel = Mathf.Lerp(_clientWaterLevel, _targetWaterLevel, 1f - Mathf.Exp(-10f * dt));
-                }
-            }
-            _damage.waterLevel = _clientWaterLevel;
-            _lastAppliedWaterLevel = _clientWaterLevel;
+            _damage.waterLevel = RemoteBoatWaterInterpolation.Advance(_damage.waterLevel, Time.unscaledTime, dt,
+                ref _targetWaterLevel, ref _clientWaterLevel, ref _lastAppliedWaterLevel, ref _localPumpHoldUntil);
         }
 
         private static float FiniteOrZero(float v) => float.IsNaN(v) || float.IsInfinity(v) ? 0f : v;

@@ -297,8 +297,23 @@ namespace SailwindCoop.WorldServer
                 _net.MtuOverride = mtuOverride;
         }
 
+        private bool _paidFixtureLoopback;
+        internal bool IsBoundToPaidFixtureLoopback => _paidFixtureLoopback && !_disposed && _net.IsRunning;
+
+        internal bool StartPaidFixtureLoopback(int port)
+        {
+            if (_disposed || _net.IsRunning || _paidFixtureLoopback) return false;
+            _maxClients = 2;
+            _net.IPv6Enabled = false;
+            _net.UnconnectedMessagesEnabled = false;
+            _net.BroadcastReceiveEnabled = false;
+            _paidFixtureLoopback = _net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, port);
+            return _paidFixtureLoopback;
+        }
+
         public bool Start(string bindAddress, int port, int maxClients)
         {
+            if (_paidFixtureLoopback) return false;
             _maxClients = Math.Max(1, maxClients);
             string trimmed = bindAddress != null ? bindAddress.Trim() : "";
             if (string.IsNullOrEmpty(trimmed) ||

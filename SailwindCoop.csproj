@@ -61,6 +61,28 @@
     <IntermediateOutputPath>obj\Thunderstore\</IntermediateOutputPath>
   </PropertyGroup>
 
+  <!-- Private loopback QA builds have a separate, fixed artifact and cannot be packed. -->
+  <PropertyGroup Condition="'$(PaidVesselFixture)'=='true'">
+    <QaFixtureOutput>$(MSBuildProjectDirectory)\bin\UnityQa\PaidVessel\</QaFixtureOutput>
+    <QaFixtureIntermediate>$(MSBuildProjectDirectory)\obj\UnityQa\PaidVessel\$(Configuration)\</QaFixtureIntermediate>
+    <OutputPath>$(QaFixtureOutput)</OutputPath>
+    <IntermediateOutputPath>$(QaFixtureIntermediate)</IntermediateOutputPath>
+    <DefineConstants>$(DefineConstants);ISOLATED_UNITY_QA;PAID_VESSEL_FIXTURE</DefineConstants>
+    <IsPackable>false</IsPackable>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+  <Target Name="VerifyPrivateUnityQaBuild" BeforeTargets="PrepareForBuild;Pack"
+          Condition="'$(PaidVesselFixture)'=='true'">
+    <Error Condition="'$(Edition)'!='Full' Or '$(IsPackable)'!='false' Or '$(GeneratePackageOnBuild)'!='false'"
+           Text="Paid vessel QA builds are Full, private and not packable." />
+    <PropertyGroup>
+      <QaEffectiveOut>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OutDir)'))</QaEffectiveOut>
+      <QaEffectiveObj>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))</QaEffectiveObj>
+    </PropertyGroup>
+    <Error Condition="'$(QaEffectiveOut)' != '$(MSBuildProjectDirectory)\bin\UnityQa\PaidVessel\' Or '$(QaEffectiveObj)' != '$(MSBuildProjectDirectory)\obj\UnityQa\PaidVessel\$(Configuration)\'"
+           Text="Keep the QA build in its separate bin/UnityQa and obj/UnityQa directories." />
+  </Target>
+
   <ItemGroup>
     <Compile Remove="Tools\**\*.cs" />
     <Compile Remove="Server\**\*.cs" />

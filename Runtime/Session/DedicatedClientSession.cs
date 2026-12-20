@@ -294,6 +294,8 @@ namespace SailwindCoop.Runtime
             if (!JoinPreferences.TryNormalizeHost(host?.Trim(), out host) || port < 1 || port > 65535)
                 return ConnectFailed("invalid-address", "Enter a valid host address and port (1..65535).");
 
+            if (!IsolatedUnityQa.AllowsEndpoint(host))
+                return ConnectFailed("private-fixture-address", "This private QA client only connects to 127.0.0.1.");
             return ConnectCore(host.Trim(), port, playerName, avatar, coopSlot, passcode);
         }
 
@@ -390,10 +392,19 @@ namespace SailwindCoop.Runtime
 
             try
             {
-                if (!_net.Start())
+                bool socketStarted;
+                if (IsolatedUnityQa.FixtureBuild)
+                {
+                    _net.IPv6Enabled = false;
+                    socketStarted = _net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, 0);
+                }
+                else socketStarted = _net.Start();
+                if (!socketStarted)
                     return ConnectFailed("socket-start-failed", "Could not start UDP client socket.");
                 State = DedicatedClientState.Connecting;
-                _serverPeer = _net.Connect(Host, Port, LiteNetLibWorldTransport.ConnectionKey);
+                _serverPeer = IsolatedUnityQa.FixtureBuild
+                    ? _net.Connect(new IPEndPoint(IPAddress.Loopback, Port), LiteNetLibWorldTransport.ConnectionKey)
+                    : _net.Connect(Host, Port, LiteNetLibWorldTransport.ConnectionKey);
             }
             catch (Exception e)
             {

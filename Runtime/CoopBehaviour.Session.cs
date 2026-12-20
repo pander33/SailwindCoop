@@ -1166,6 +1166,11 @@ namespace SailwindCoop.Runtime
                 CannotStart("Enter a valid Dedicated server address and port (1..65535), not a Steam account ID.");
                 return;
             }
+            if (!IsolatedUnityQa.AllowsEndpoint(trimmedHost))
+            {
+                CannotStart("This private QA client only connects to 127.0.0.1.");
+                return;
+            }
             if (SessionBlocked() || RestartPending())
             {
                 Reconnect.Cancel();

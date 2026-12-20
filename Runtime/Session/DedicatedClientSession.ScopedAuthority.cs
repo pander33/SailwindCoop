@@ -52,6 +52,7 @@ namespace SailwindCoop.Runtime
             _scopedBufferedBytes = 0;
             _projectingScopedJoin = _scopedLiveReceived = false;
             _scopedOffers.Clear();
+            _paidVesselOffers.Clear();
         }
 
         private bool CanSendScopedMessage(INetMessage msg)
@@ -105,6 +106,13 @@ namespace SailwindCoop.Runtime
         private bool HandleScopedPacket(MsgType type, INetMessage msg, NetPeer peer, byte channel,
             DeliveryMethod method, int packetBytes)
         {
+            if (msg is BubbleControlEnvelopeMsg paid && PaidVesselProofWire.IsSubtype(paid.SubType))
+            {
+                if (IsServerPeer(peer) && channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered)
+                    ReceiveStagedPaidVesselOffer(paid);
+                return true; // Private fixture frames never fall through into mods or normal gameplay.
+            }
+
             if (msg is BubbleControlEnvelopeMsg lamp && NativeLampSocketWire.IsEnvelope(lamp))
             {
                 if (!IsServerPeer(peer) || method != DeliveryMethod.ReliableOrdered) return true;
@@ -344,13 +352,18 @@ namespace SailwindCoop.Runtime
                     EndLink("scoped-lease-mailbox-overflow", "Too many pending vessel authority offers. Rejoin to recover.");
                     return;
                 }
+                if (_scopedOffers.TryGetValue(lease.Boat, out var previous) && !previous.Equals(lease))
+                    _paidVesselOffers.Remove(lease.Boat);
                 _scopedOffers[lease.Boat] = lease;
             }
             else if (op == ScopedAuthorityOp.LeaseGranted)
             {
                 if (_scopedOffers.TryGetValue(lease.Boat, out var expected) && expected.Equals(lease) &&
                     Handovers.NoteScopedGrant(lease))
+                {
                     _scopedOffers.Remove(lease.Boat);
+                    _paidVesselOffers.Remove(lease.Boat);
+                }
             }
         }
 
@@ -358,8 +371,9 @@ namespace SailwindCoop.Runtime
         {
             if (!_joinCommitted || snapshot == null || !_scopedOffers.TryGetValue(snapshot.BoatIndex, out var lease) ||
                 !lease.MatchesSnapshot(snapshot)) return;
+            _paidVesselOffers.TryGetValue(lease.Boat, out var paid);
             Handovers.OnScopedSnapshot(snapshot, lease, Send, () =>
-                EndLink("scoped-lease-projection-lost", "The granted vessel changed during preparation. Rejoin for a fresh snapshot."));
+                EndLink("scoped-lease-projection-lost", "The granted vessel changed during preparation. Rejoin for a fresh snapshot."), paid);
         }
 
         internal void PruneScopedOffers()
@@ -369,7 +383,11 @@ namespace SailwindCoop.Runtime
             foreach (var kv in _scopedOffers)
                 if (kv.Value.Bubble != _authority.ActiveBubbleId || kv.Value.Epoch != _authority.ActiveBubbleEpoch ||
                     !_authority.IsScopedLeasePending(kv.Key)) expired.Add(kv.Key);
-            foreach (ushort boat in expired) _scopedOffers.Remove(boat);
+            foreach (ushort boat in expired)
+            {
+                _scopedOffers.Remove(boat);
+                _paidVesselOffers.Remove(boat);
+            }
         }
 
         private void RequireFreshScopedBootstrap(string reason, string userMessage)

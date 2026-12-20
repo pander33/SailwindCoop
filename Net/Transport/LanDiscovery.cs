@@ -209,6 +209,9 @@ namespace SailwindCoop.Net
         /// <summary>Zero-allocation per-frame overload for 4 candidate ports.</summary>
         public void Tick(bool wanted, float now, int port0, int port1, int port2, int port3)
         {
+#if ISOLATED_UNITY_QA
+            wanted = false;
+#endif
             if (!wanted) { if (_net != null) Stop(); return; }
             _now = now;
             if (_net == null && !Start(now)) return;
@@ -230,6 +233,9 @@ namespace SailwindCoop.Net
         /// <summary>Every frame. <paramref name="ports"/> are the ports a host may listen on.</summary>
         public void Tick(bool wanted, float now, params int[] ports)
         {
+#if ISOLATED_UNITY_QA
+            wanted = false;
+#endif
             if (!wanted) { if (_net != null) Stop(); return; }
             _now = now;
             if (_net == null && !Start(now)) return;
@@ -290,6 +296,9 @@ namespace SailwindCoop.Net
         /// <summary>Registers a remote or bookmarked server (IP or DNS hostname) for live unicast status probing while the join menu is open.</summary>
         public void WatchEndpoint(string host, int port)
         {
+#if ISOLATED_UNITY_QA
+            if (Runtime.IsolatedUnityQa.FixtureBuild) return;
+#endif
             if (string.IsNullOrWhiteSpace(host) || port < 1 || port > 65535) return;
             string clean = host.Trim();
             if (clean.StartsWith("[", StringComparison.Ordinal) && clean.EndsWith("]", StringComparison.Ordinal) && clean.Length > 2)

@@ -148,7 +148,8 @@ namespace SailwindCoop.WorldServer
             IVerifiedSteamAccountResolver steamResolver = null, bool qualifyStagedRescueLayoutForTests = false,
             bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false,
             Action<string> publishStartupConfig = null, bool qualifyStagedPaidVesselLayoutForTests = false,
-            bool qualifyAtomicBoundMissionForTests = false, int atomicBoundMissionClaimLimitForTests = MaximumAtomicMissionClaims)
+            bool qualifyAtomicBoundMissionForTests = false, int atomicBoundMissionClaimLimitForTests = MaximumAtomicMissionClaims,
+            bool qualifyPaidVesselWireForTests = false)
         {
             bool productionWorld = standardStandaloneWorlds && !offlineMaintenanceMode;
             _qualifiedAtomicBoundMissionStage = qualifyAtomicBoundMissionForTests && !standardStandaloneWorlds && !offlineMaintenanceMode;
@@ -156,14 +157,21 @@ namespace SailwindCoop.WorldServer
                 ? Math.Max(0, Math.Min(MaximumAtomicMissionClaims, atomicBoundMissionClaimLimitForTests)) : MaximumAtomicMissionClaims;
             bool allowRescueLayout = offlineMaintenanceMode || qualifyStagedRescueLayoutForTests;
             bool allowPaidVesselLayout = offlineMaintenanceMode || qualifyStagedPaidVesselLayoutForTests;
+            _qualifiedPaidVesselWire = qualifyPaidVesselWireForTests && qualifyStagedPaidVesselLayoutForTests &&
+                !standardStandaloneWorlds && !offlineMaintenanceMode;
             _qualifiedNativeLampRuntime = qualifyNativeLampLayoutForTests && !offlineMaintenanceMode;
             Checkpoints = prelockedCheckpoints;
             _offlineMaintenanceMode = offlineMaintenanceMode;
             _qualifyNativeRescueForTests = qualifyStagedRescueLayoutForTests && !offlineMaintenanceMode;
             try
             {
+                if (qualifyPaidVesselWireForTests && qualifyAtomicBoundMissionForTests)
+                    throw new InvalidDataException("Staged freight and paid vessel wire fixtures must select separate worlds.");
                 _worldDir = worldDir ?? throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
                 _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+                if (qualifyPaidVesselWireForTests && (!_qualifiedPaidVesselWire || !IsPrivatePaidVesselTransport(_transport) ||
+                    !string.Equals(overrideConfig?.BindAddress, "127.0.0.1", StringComparison.Ordinal) || overrideConfig.MaxClients != 2))
+                    throw new InvalidDataException("Staged paid vessel evidence requires its own bound loopback test transport.");
                 Sessions = new SessionRegistry(_transport);
                 _sessionsById = Sessions.ById;
                 _sessionsByNetId = Sessions.ByNetId;
@@ -277,7 +285,11 @@ namespace SailwindCoop.WorldServer
                         if (Config.AtomicNativeShipyard)
                             throw new InvalidDataException("The staged paid vessel service layout cannot use the legacy shipyard pilot.");
                     }
-                    if (!standardStandaloneWorlds && !offlineMaintenanceMode && (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)!=0)
+                    if (_qualifiedPaidVesselWire && loadedDb.RequiredDurableFeatures !=
+                        (DedicatedWorldProfile.RequiredFeatures | DurableWorldFeatures.AtomicIntentV1 | DurableWorldFeatures.PaidVesselServiceV1))
+                        throw new InvalidDataException("The private paid vessel proof fixture requires the exact Dedicated staging layout.");
+                    if (!standardStandaloneWorlds && !offlineMaintenanceMode && !_qualifiedPaidVesselWire &&
+                        (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts) != 0)
                         throw new InvalidDataException("A public deck chart world requires the standalone Dedicated Server.");
                     bool scopedLayout = (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.ScopedAuthorityV1) != 0;
                     _requireScopedAuthorityV1 |= scopedLayout;
@@ -540,6 +552,7 @@ namespace SailwindCoop.WorldServer
                     ModSharing.GetSnapshot(0L);
 
                 RestoreAtomicMissionOpenFences();
+                RestoreStagedPaidVesselWireFences();
                 if (_transport is LiteNetLibWorldTransport liteNet)
                 {
                     liteNet.PeerConnected += OnPeerConnected;

@@ -187,7 +187,7 @@ internal static partial class Program
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
         Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
         Test("D4-1 Verified Steam account blacklist is separated from native UDP and passcode", TestVerifiedSteamAdmission);
-        Test("WST1–7 world, PRO5 profiles and epoch/bootstrap migration", TestWorldSchema7Migration);
+        Test("WST1вЂ“7 world, PRO5 profiles and epoch/bootstrap migration", TestWorldSchema7Migration);
         Test("Frozen 7f4b868 checkpoint and wallet WAL", () => TestStorageGoldens(tempRoot));
         Test("Fresh durable WST8 layout is sticky and fails closed before publication", () => TestDurableWorldLayout(tempRoot));
         Test("Durable rescue tickets are bound to actor and world and replay one exact decision", () => TestDurableRescueWal(tempRoot));
@@ -290,6 +290,8 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--paid-body-local-fixture")
+            return RunPaidBodyLocalFixture(args[1]);
         if (args.Length == 2 && args[0] == "--make-native-onsen-fixture")
             return MakeNativeOnsenRollbackFixture(args[1]);
         if (args.Length == 2 && args[0] == "--cargo-catalog-only")
@@ -4797,8 +4799,9 @@ internal static partial class Program
         }
     }
 
-    private sealed class CapturingTransport : IWorldServerTransport
+    private sealed class CapturingTransport : IWorldServerTransport, IInMemoryPaidVesselFixtureTransport
     {
+        public bool AllowsPaidVesselFixture { get; set; }
         public struct CapturedPacket { public uint SessionId; public byte Channel; public DeliveryMethod Method; public INetMessage Msg; }
         public readonly List<CapturedPacket> Sent = new List<CapturedPacket>();
 
@@ -9777,7 +9780,7 @@ internal static partial class Program
             WorldDatabase db = WorldDatabase.CreateDefault("c2-import-test");
             db.IsNewWorld = false;
             db.DefaultSpawnPos = new Vector3(-43634.7f, 1.5f, -44085.9f);
-            db.NextBoatIndex = 201; // First house index — PeekNextBoatIndex/AllocateBoatIndex must skip 201..206 and ship indices.
+            db.NextBoatIndex = 201; // First house index вЂ” PeekNextBoatIndex/AllocateBoatIndex must skip 201..206 and ship indices.
 
             Guid aliceId = Guid.NewGuid();
             Guid bobId = Guid.NewGuid();

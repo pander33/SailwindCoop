@@ -25,7 +25,7 @@ namespace SailwindCoop.Runtime
 
         public static void StartIfEnabled(bool enabled, string currentVersion)
         {
-            if (!enabled || _started) return;
+            if (IsolatedUnityQa.FixtureBuild || !enabled || _started) return;
             _started = true;
             Task.Run(() => CheckCore(currentVersion));
         }

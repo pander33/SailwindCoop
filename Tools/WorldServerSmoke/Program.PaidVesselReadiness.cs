@@ -12,6 +12,13 @@ internal static partial class Program
     {
         // The full smoke runner invokes the shipyard suite more than once per temporary root.
         string fixtureRoot = Path.Combine(root, "paid-vessel-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        Test("Paid vessel proof serializes only after native-instance readback and a later frame", TestPaidBodyProofFlow);
+        Test("Private paid body ingress requires the exact body, later authoritative Motion+Details and protected continuation",
+            () => TestPaidBodyWireIngress(fixtureRoot));
+        Test("Private Unity QA uses only verified isolated roots and the actual numeric loopback socket",
+            () => TestPaidFixtureIsolation(Path.Combine(fixtureRoot, "isolation")));
+        Test("Paid native body keeps nonzero water through remote interpolation before the later checkpoint",
+            TestPaidNonzeroWaterProjection);
         Test("Paid vessel marker commits with the wallet, replays once and survives the checkpoint cut",
             () => TestPaidVesselMarkerStorage(fixtureRoot));
         Test("Paid vessel scope: exact installed cut, bounded retry, restart and current component revision", TestPaidBodyReadiness);

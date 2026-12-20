@@ -65,6 +65,8 @@ namespace SailwindCoop.WorldServer
         private int _cutCount, _resends;
         private long _sendAt, _minTick;
         internal PaidVesselStage Stage { get; private set; }
+        private PaidVesselProofWire.Offer _wireOffer;
+        private long _wireBodyTick, _wireCheckpointTick;
 
         internal PaidVesselReadiness(PaidVesselServiceMarker marker, Guid run)
         {
@@ -93,6 +95,45 @@ namespace SailwindCoop.WorldServer
             Stage = PaidVesselStage.AwaitingBody;
             return true;
         }
+
+        internal bool TryOfferWire(ScopedLease route, PaidVesselProofWire.Body actual, long now, out PaidVesselProofWire.Offer offered)
+        {
+            offered = null;
+            if (actual == null) return false;
+            var colors = actual.CopyColors();
+            if (_wireOffer != null && _wireOffer.Cut.Lease.Equals(route))
+            {
+                if (!Matches(route, _wireOffer.Cut.Token) || !_wireOffer.Canonical.Same(actual)) return false;
+                offered = _wireOffer;
+                return true; // Exact replay, no token/clock renewal.
+            }
+            if (_token != Guid.Empty && !_route.Equals(route)) Retire(_route, _token);
+            ulong revision = _body?.Revision ?? Marker.MaterializationRevision;
+            if (_body != null && !_body.Matches(revision, colors, actual.Damage, actual.Water))
+            {
+                if (revision == ulong.MaxValue) return false;
+                revision++;
+            }
+            // A handover snapshot tick is not the new producer's clock.
+            // The token binds the route; require a positive first sample and
+            // an independently advancing producer tick after BodyApplied.
+            const long minimumTick = 1;
+            var body = new PaidVesselBodyCut(revision, colors, actual.Damage, actual.Water);
+            if (!TryOffer(route, body, minimumTick, now, out var token)) return false;
+            _wireBodyTick = _wireCheckpointTick = 0;
+            offered = _wireOffer = new PaidVesselProofWire.Offer(
+                new PaidVesselProofWire.Cut(route, token, Marker.PaidOp, revision), minimumTick, actual);
+            return true;
+        }
+
+        internal bool MatchesWireCut(PaidVesselProofWire.Cut cut) =>
+            _wireOffer != null && _wireOffer.Cut.Same(cut) && Matches(cut.Lease, cut.Token);
+        internal bool MayAcceptWireBody(long tick) =>
+            _wireOffer != null && tick >= _wireOffer.FirstTick && (_wireBodyTick == 0 || _wireBodyTick == tick);
+        internal void NoteWireBody(long tick) { _wireBodyTick = tick; }
+        internal bool MayAcceptWireCheckpoint(long tick) => _wireBodyTick != 0 && tick > _wireBodyTick && _wireCheckpointTick == 0;
+        internal void NoteWireCheckpoint(long tick) { _wireCheckpointTick = tick; }
+        internal bool IsSameAcceptedWireCheckpoint(long tick) => _wireCheckpointTick != 0 && tick == _wireCheckpointTick;
 
         // Stage is for diagnostics. Admission must bind the current durable
         // paid marker and live lease instead of reading ReadyForService alone.

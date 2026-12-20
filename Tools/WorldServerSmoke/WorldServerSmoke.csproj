@@ -11,10 +11,13 @@
     <Compile Include="..\AtomicCatalogSmoke\AtomicCatalogCases.cs" Link="AtomicCatalogCases.cs" />
     <!-- Slot-journal/authority acceptance uses the real private client, without a Unity player or network route. -->
     <Compile Include="..\..\Runtime\Session\AtomicCheckoutClient.cs" Link="Runtime\AtomicCheckoutClient.cs" />
+    <Compile Include="..\..\Runtime\Session\IsolatedUnityQa.cs" Link="Runtime\IsolatedUnityQa.cs" />
     <Compile Include="..\..\Runtime\Session\LocalInstanceSlot.cs" Link="Runtime\LocalInstanceSlot.cs" />
     <Compile Include="..\..\Runtime\Session\SlotCharacterReset.cs" Link="Runtime\SlotCharacterReset.cs" />
     <Compile Include="..\..\Sync\Save\AtomicOperationPendingJournal.cs" Link="Sync\AtomicOperationPendingJournal.cs" />
+    <Compile Include="..\..\Sync\Boats\RemoteBoatWaterInterpolation.cs" Link="Sync\RemoteBoatWaterInterpolation.cs" />
     <Compile Include="..\..\Sync\Boats\MooringRecovery.cs" Link="MooringRecovery.cs" />
+    <Compile Include="..\..\Sync\Bubbles\PaidVesselClientProof.cs" Link="Sync\PaidVesselClientProof.cs" />
     <Compile Include="..\..\Sync\Economy\ClassicCarrierJournal.cs" Link="ClassicCarrierJournal.cs" />
     <Compile Include="..\..\Sync\Economy\ClassicCarrierEscrow.cs" Link="ClassicCarrierEscrow.cs" />
     <Compile Include="..\..\Sync\Economy\MissionCargoProjection.cs" Link="MissionCargoProjection.cs" />

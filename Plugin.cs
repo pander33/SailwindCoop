@@ -80,6 +80,16 @@ namespace SailwindCoop
 
         private void Awake()
         {
+            if (Runtime.IsolatedUnityQa.FixtureBuild &&
+                !Runtime.IsolatedUnityQa.TryConfigure(Paths.GameRootPath, Application.dataPath, Paths.ConfigPath,
+                    Application.persistentDataPath, Application.companyName, Application.productName))
+            {
+                base.Logger.LogError("[UnityQa] Refused QA client outside its validated isolated copy. Install a normal build for play.");
+                return;
+            }
+            if (Runtime.IsolatedUnityQa.FixtureBuild)
+                base.Logger.LogInfo("[UnityQa] Isolated slot root: " + Runtime.IsolatedUnityQa.RequireLockRoot() +
+                    "; Steam, LAN discovery and update checks are off; Dedicated numeric loopback only.");
             Instance = this;
             Cfg = new CoopConfig(Config);
             // Off unless the user opted in: a normal session writes nothing to LogOutput.log.

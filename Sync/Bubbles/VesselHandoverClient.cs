@@ -11,7 +11,7 @@ namespace SailwindCoop.Sync
     /// Client state machine for Freeze -> Snapshot -> Commit vessel handovers between
     /// old and new BubbleLeaders, waiting for BoatLocalItems.SafeToEnableBoatPhysics().
     /// </summary>
-    public sealed class VesselHandoverClient
+    public sealed partial class VesselHandoverClient
     {
         private const float MaxItemsWaitSec = 3.0f;
 
@@ -30,6 +30,8 @@ namespace SailwindCoop.Sync
             public bool ScopedGrant;
             public float ScopedGrantedAt;
             public Action LostScopedProjection;
+            public PaidVesselClientProof Paid;
+            public BubbleControlEnvelopeMsg LastPaidCheckpoint;
         }
 
         // Only a signed scoped Freeze while the original grant is still
@@ -217,10 +219,11 @@ namespace SailwindCoop.Sync
         }
 
         internal void OnScopedSnapshot(VesselHandoverSnapshotMsg snapshot, ScopedLease offer,
-            Action<INetMessage, DeliveryMethod> sendReliable, Action lostProjection)
+            Action<INetMessage, DeliveryMethod> sendReliable, Action lostProjection, PaidVesselProofWire.Offer paid = null)
         {
-            if (!offer.MatchesSnapshot(snapshot) || !MatchesScopedRoute(offer)) return;
-            QueueSnapshot(snapshot, sendReliable, offer, lostProjection);
+            if (!offer.MatchesSnapshot(snapshot) || !MatchesScopedRoute(offer) ||
+                (paid != null && !paid.Cut.Lease.Equals(offer))) return;
+            QueueSnapshot(snapshot, sendReliable, offer, lostProjection, paid);
         }
 
         private bool MatchesScopedRoute(ScopedLease offer) => _authority.ActiveBubbleId == offer.Bubble &&
@@ -228,11 +231,11 @@ namespace SailwindCoop.Sync
             _authority.CanApplyVesselHandover(offer.Boat, offer.Epoch);
 
         private void QueueSnapshot(VesselHandoverSnapshotMsg snapshot, Action<INetMessage, DeliveryMethod> sendReliable,
-            ScopedLease? offer, Action lostProjection)
+            ScopedLease? offer, Action lostProjection, PaidVesselProofWire.Offer paid = null)
         {
             if (snapshot == null || sendReliable == null) return;
             if (!_authority.CanApplyVesselHandover(snapshot.BoatIndex, snapshot.NewEpoch) ||
-                (UsesDeckFence && _bubbles?.IsHandoverAwaitingSnapshot(snapshot.BoatIndex) != true))
+                ((UsesDeckFence || paid != null) && _bubbles?.IsHandoverAwaitingSnapshot(snapshot.BoatIndex) != true))
                 return;
 
             // Older senders can omit the generation. Pin those poses to the current
@@ -254,7 +257,13 @@ namespace SailwindCoop.Sync
                 {
                     if (offer.HasValue && old.ScopedOffer.HasValue && old.ScopedOffer.Value.Equals(offer.Value) &&
                         old.CommitSent && !old.ScopedGrant)
-                        sendReliable(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer.Value), DeliveryMethod.ReliableOrdered);
+                    {
+                        if (old.Paid == null && paid == null)
+                            sendReliable(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer.Value), DeliveryMethod.ReliableOrdered);
+                        else if (old.Paid?.Offer.Same(paid) == true && old.LastPaidCheckpoint != null &&
+                            PaidBodyStillCurrent(old, old.ReconciledBoat, old.StagedScopedBody))
+                            sendReliable(old.LastPaidCheckpoint, DeliveryMethod.ReliableOrdered);
+                    }
                     return;
                 }
                 _pendingTakeovers.RemoveAt(i);
@@ -269,6 +278,7 @@ namespace SailwindCoop.Sync
                 Generation = generation,
                 WaitElapsed = 0f,
                 ScopedOffer = offer,
+                Paid = paid == null ? null : new PaidVesselClientProof(paid),
                 LostScopedProjection = lostProjection,
             });
         }
@@ -320,7 +330,15 @@ namespace SailwindCoop.Sync
                 TryActivateScopedLease(i, item);
                 return;
             }
-            if (item.CommitSent) return;
+            if (item.CommitSent)
+            {
+                if (item.Paid != null && !PaidBodyStillCurrent(item, item.ReconciledBoat, item.StagedScopedBody))
+                {
+                    _pendingTakeovers.RemoveAt(i);
+                    item.LostScopedProjection?.Invoke();
+                }
+                return;
+            }
             if (Time.unscaledTime < item.RetryAt) return;
             item.RetryAt = Time.unscaledTime + (item.Reported ? 1f : 0.25f);
 
@@ -334,7 +352,7 @@ namespace SailwindCoop.Sync
             }
             Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIndex) : BoatLocator.FindByIndex(boatIndex);
             var items = ItemSync.Instance;
-            bool strict = UsesDeckFence;
+            bool strict = UsesDeckFence || item.Paid != null;
             bool grace = item.WaitElapsed < MaxItemsWaitSec;
             bool hullReady = closed && !ShipyardSync.Suspended(boatIndex) && order == GenerationOrder.Current &&
                 boat != null && (!strict || BoatSync.FindBody(boat) != null) &&
@@ -371,6 +389,12 @@ namespace SailwindCoop.Sync
                     return;
                 if (item.StagedScopedBody != body)
                 {
+                    if (item.Paid?.HasAppliedBody == true)
+                    {
+                        _pendingTakeovers.RemoveAt(i);
+                        item.LostScopedProjection?.Invoke(); // A different Unity body must receive a fresh cut.
+                        return;
+                    }
                     if (!ApplyTakeover(item.Snapshot, boat, staged: true) || BoatSync.FindBody(boat) != body || !body.isKinematic)
                         return;
                     item.StagedScopedBody = body;
@@ -381,6 +405,11 @@ namespace SailwindCoop.Sync
                 }
                 var native = SailwindCoop.Runtime.CoopBehaviour.Instance?.Dedicated;
                 if (native != null && !native.NativeLampBoatReadyForGrant(boatIndex)) return;
+                if (item.Paid != null)
+                {
+                    TickStagedPaidProof(item, boat, body, offer, serverTick);
+                    return; // Never send ordinary LeaseReady as paid body evidence.
+                }
                 item.CommitSent = true;
                 item.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer), DeliveryMethod.ReliableOrdered);
                 return;
@@ -435,6 +464,8 @@ namespace SailwindCoop.Sync
             foreach (var item in _pendingTakeovers)
             {
                 if (!item.CommitSent || !item.ScopedOffer.HasValue || !item.ScopedOffer.Value.Equals(grant)) continue;
+                if (item.Paid != null && !PaidBodyStillCurrent(item, item.ReconciledBoat, item.StagedScopedBody))
+                    continue;
                 if (!item.ScopedGrant) item.ScopedGrantedAt = Time.unscaledTime;
                 item.ScopedGrant = true;
                 return true;
@@ -451,6 +482,7 @@ namespace SailwindCoop.Sync
                 _bubbles != null && _bubbles.TryGetKnownVesselState(offer.Boat, out var manifest) &&
                 manifest.VesselId == offer.Vessel && manifest.Generation == offer.Generation &&
                 item.StagedScopedBody != null && BoatSync.FindBody(boat) == item.StagedScopedBody &&
+                (item.Paid == null || PaidBodyStillCurrent(item, boat, item.StagedScopedBody)) &&
                 !ShipyardSync.Suspended(offer.Boat) && !BoatSync.WaitingForCargo(boat))
             {
                 var snap = item.Snapshot;

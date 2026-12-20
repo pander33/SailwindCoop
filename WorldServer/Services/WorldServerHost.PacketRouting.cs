@@ -86,6 +86,7 @@ namespace SailwindCoop.WorldServer
                 if (TryHandleNativeConsumptionEnvelope(session, channel, method, payload)) return;
                 if (TryHandleHandTransferEnvelope(session, channel, method, payload)) return;
                 if (TryHandleNativeRescueEnvelope(session, channel, method, payload)) return;
+                if (TryHandleStagedPaidVesselPacket(session, channel, method, payload)) return;
                 if (TryHandleScopedAuthorityPacket(session, channel, method, payload)) return;
             }
             if (session.NativeRescue != null &&

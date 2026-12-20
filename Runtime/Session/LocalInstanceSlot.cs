@@ -78,11 +78,15 @@ namespace SailwindCoop.Runtime
 
         public static string DefaultLockDirectory()
         {
+#if ISOLATED_UNITY_QA
+            return IsolatedUnityQa.RequireLockRoot();
+#else
             string localAppData = null;
             try { localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData); }
             catch { }
             string baseDir = !string.IsNullOrWhiteSpace(localAppData) ? localAppData : Path.GetTempPath();
             return Path.Combine(baseDir, "SailwindCoop", "instances");
+#endif
         }
 
         public static string FormatSlotFileName(string fileName, int slot)
