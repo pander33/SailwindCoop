@@ -93,9 +93,10 @@ namespace SailwindCoop.WorldServer
 
         public void OnPeerDisconnected(uint sessionId, string reason)
         {
-            if (RequiresStorageRecovery) return; // Cleanup needs a healthy authoritative state.
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
+            RevokeScopedAtomicIntentRoute(session); // transient authority only; never appends a world mutation
+            if (RequiresStorageRecovery) return; // Persistent cleanup needs a healthy authoritative state.
 
             uint oldNetId = session.NetId;
             string oldName = session.PlayerName;

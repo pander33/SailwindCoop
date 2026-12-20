@@ -116,21 +116,12 @@ namespace SailwindCoop.WorldServer
                 if (wallet[offer.Currency] < offer.Debit)
                     return RejectedReceipt(intent.Id, OperationReceiptStatus.Rejected, "Insufficient funds.");
 
-                var item = new ItemRecord
-                {
-                    ItemId = PeekNextItemId(), PrefabIndex = offer.Prefab, IsSold = true,
-                    // Native Sell reparents the loose item to the world root.
-                    // Catalog scene provenance qualifies the offer, not custody.
-                    Placement = ItemPlacementKind.WorldShore, LocalPos = offer.Anchor,
-                    LocalRot = offer.Rotation, LastConfirmedKind = SupportAnchorKind.Shore,
-                    LastConfirmedPos = offer.Anchor, LastConfirmedRot = offer.Rotation,
-                    Health = offer.Health, Amount = offer.Amount, LastTickUtcMs = now,
-                };
-                if (item.ItemId == 0 || item.ItemId > int.MaxValue)
+                uint itemId = PeekNextItemId();
+                if (itemId == 0 || itemId > int.MaxValue)
                     return RejectedReceipt(intent.Id, OperationReceiptStatus.Rejected, disabled);
-                AssignPurchase(item, actor, false);
-                var facts = new NativeShelfCheckoutWal.Facts(_db.WorldEpoch, intent.Site, treasury?.CrewId ?? Guid.Empty,
-                    offer.Currency, offer.Debit, wallet[offer.Currency], stock, now + NativeShelfCheckoutWal.CooldownMs, item);
+                var facts = NativeShelfCheckoutWal.MakeFacts(_db.WorldEpoch, actor, treasury?.CrewId ?? Guid.Empty,
+                    itemId, offer, wallet[offer.Currency], stock, now);
+                var item = facts.Item;
                 var exactWallet = NativeShelfCheckoutWal.Validate(_db, actor, now, facts);
                 byte[] stockUpdate = facts.EncodeStock();
                 var receipt = CommitAndReceipt(WalOpKind.NativeShelfCheckoutV1, actor, intent.Id, now,

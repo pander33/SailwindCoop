@@ -218,13 +218,9 @@ namespace SailwindCoop.Runtime
             }
             if (reply.Type == W.Tag.Archived)
             {
-                if (!journal.Change(old =>
-                {
-                    if (!Active(old, reply.K)) return null;
-                    if (old.Phase != J.Stage.ArchivedNeedsSnapshot) old.ArchiveCut = reply.Cut;
-                    old.Cut = reply.Cut; old.Closed = reply.LastClosed; old.Phase = J.Stage.ArchivedNeedsSnapshot; return old;
-                })) return Notice.Ignored;
-                ForgetQuote(); return Notice.ArchivedNeedsSnapshot;
+                ForgetQuote();
+                if (!journal.RecordArchived(reply)) return Notice.Retained;
+                return Notice.ArchivedNeedsSnapshot;
             }
             if (current.Phase == J.Stage.ArchivedNeedsSnapshot) return Notice.Ignored;
             if (reply.Type != W.Tag.Pending && reply.Type != W.Tag.PendingNoLiveTicket && reply.Type != W.Tag.NotOpenAtCut &&

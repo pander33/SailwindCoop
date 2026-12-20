@@ -647,6 +647,7 @@ namespace SailwindCoop.WorldServer
                     {
                         sess.Routing.BubbleId = bubble.BubbleId;
                         sess.Routing.BubbleEpoch = bubble.BubbleEpoch;
+                        RefreshScopedAtomicIntentRoute(sess);
                         sess.Routing.IsBubbleLeader = bubble.LeaderNetId == netId;
                         Dice.ReassignOwnerBubble(sess.PlayerId, netId, bubble.BubbleId, step.BoatToBubbleId);
                     }

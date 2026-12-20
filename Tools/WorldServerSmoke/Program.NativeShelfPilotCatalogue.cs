@@ -20,15 +20,23 @@ internal static partial class Program
             "pilot contains exactly the verified shelf slots");
         foreach (var spec in specs)
         {
-            Assert(WorldServerHost.TryShelfPilotSpec(spec.site, out var port, out var prefab, out var currency,
-                out var rotation, out var scene) && port == spec.port && prefab == spec.prefab && currency == spec.currency &&
-                !string.IsNullOrEmpty(scene), $"pilot {spec.site} maps to the native item and region");
-            Assert(VanillaShelfSites.TryGet(spec.site, out var geometryPrefab, out var anchor) && geometryPrefab == prefab &&
-                WorldPortCatalog.FindNearestPort(anchor, out var nearest, out _) && nearest.PortIndex == port &&
-                NativeShelfOffer.ValidPose(anchor, rotation),
-                $"pilot {spec.site} matches the resource, port and world pose");
-            Assert(NativeShelfVanillaPrice104.TryPrice(120, 1f, 0, currency == 0 ? .22f : .5f, out var price) &&
-                price == spec.cost, $"pilot {spec.site} projects the pinned vanilla no-reputation retail");
+            Assert(NativeCompassShelfBindings104.TryGet(spec.site, out var row) && row.Port == spec.port &&
+                row.Prefab == spec.prefab && row.Currency == spec.currency && row.Spawner > 0 && row.Keeper > 0 &&
+                row.ShopArea > 0 && row.RegionScene == 24 && row.Region > 0 && !string.IsNullOrEmpty(row.Scene),
+                $"site {spec.site} maps native spawner, sole shop/keeper, stable region and port");
+            Assert(VanillaShelfSites.TryGet(spec.site, out var geometryPrefab, out var anchor) && geometryPrefab == row.Prefab &&
+                WorldPortCatalog.FindNearestPort(anchor, out var nearest, out _) && nearest.PortIndex == row.Port &&
+                NativeShelfOffer.ValidPose(anchor, row.Rotation),
+                $"site {spec.site} matches the native resource and placement");
+            float fx = row.Currency == 0 ? .22f : .5f;
+            var quote = row.Resolve(anchor, 0, fx);
+            var sameRounded = row.Resolve(anchor, 0, fx + .00001f);
+            Assert(quote.Debit == spec.cost && row.Resolve(anchor, 18000, fx).Debit == (row.Currency == 0 ? 20 : 45) &&
+                quote.DayOnly && quote.Amount == 0 && quote.Health == 0 && row.Resolve(anchor, 0, float.NaN) == null,
+                $"site {spec.site} uses verified native price, initial state and authoritative exchange rate only");
+            Assert(sameRounded.Debit == quote.Debit && !WorldServerHost.SameShelfTerms(sameRounded, quote) &&
+                !WorldServerHost.SameShelfTerms(row.Resolve(anchor, 1, fx), quote),
+                "changing a declared price input invalidates the quote even when the displayed total stays the same");
         }
     }
 }

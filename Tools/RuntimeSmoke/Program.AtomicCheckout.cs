@@ -139,12 +139,25 @@ internal static partial class Program
         {
             var x = new AtomicCase(root); var p = x.Ready(); var wrong = new W.Key(x.Scope, p.K.Sequence, Guid.NewGuid());
             Assert(x.C.Observe(new W.Frame(W.Tag.NoEffect, x.Run, wrong, 12, 1, 12, reason: 1)) == Client.Notice.Ignored, "other UUID");
+            var q = x.Quote(p); Assert(x.C.ConfirmExplicit(p.K, q.CopyBody()) != null, "local consent recorded");
+            var primary = Directory.GetFiles(x.Dir, "*.pending", SearchOption.AllDirectories).Single();
+            byte[] original = File.ReadAllBytes(primary);
+            string archive;
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                archive = Path.Combine(Path.GetDirectoryName(primary), BitConverter.ToString(sha.ComputeHash(original)).Replace("-", "") + ".archived-unknown");
             var a = new W.Frame(W.Tag.Archived, x.Run, p.K, 18, 3);
-            Assert(x.C.Observe(a) == Client.Notice.ArchivedNeedsSnapshot && x.Read().Pending, "no invented effect");
+            // Simulate interruption after the evidence was written but before the primary was replaced.
+            File.WriteAllBytes(archive, original);
+            using (File.Open(archive, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Assert(x.C.Observe(a) == Client.Notice.Retained && x.Read().Phase == J.Stage.ConfirmRecorded &&
+                    x.C.ScopeResynced(x.Scope, x.Run, 18) == Client.Notice.Retained, "cannot rotate away unarchived consent on I/O failure");
+            Assert(x.C.Observe(a) == Client.Notice.ArchivedNeedsSnapshot && x.Read().Pending, "idempotent retry, no invented effect");
             x.C.EndRoute(); x.Run = Guid.NewGuid(); x.Bind();
             x.C.ScopeResynced(x.Scope, Guid.NewGuid(), 100); x.C.ScopeResynced(x.Scope, x.Run, 17);
             Assert(x.Read().Pending && x.C.CancelExplicit(p.K) == null, "stale snapshot, no cancel archived");
             Assert(x.C.ScopeResynced(x.Scope, x.Run, 18) == Client.Notice.ArchivedUnknown && !x.Read().Pending, "scope recovered");
+            x.Head(19, 3);
+            Assert(File.ReadAllBytes(archive).SequenceEqual(original), "retains original consent even after last-good backup rotates");
         });
 
         Test("Atomic ticket expires or is invalidated on recovery; late duplicates cannot re-arm", () =>

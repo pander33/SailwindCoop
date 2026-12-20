@@ -475,6 +475,15 @@ namespace SailwindCoop.WorldServer
 
         public int PluginCount => _plugins.Count;
 
+        // Shelf checkout debits a wallet and creates an item. Either validating
+        // policy may veto it; an endpoint or a read-only observer is not a veto.
+        // Discover callbacks without executing plugin code in the atomic writer.
+        internal bool HasUnqualifiedAtomicTradeValidator =>
+            _plugins.Exists(p => !p.Suspended && !WorldServerHost.IsV4EndpointOwnerShim(p.Instance)) ||
+            EventBus?.HasSubscribers<EconomyOpValidatingEvent>() == true ||
+            EventBus?.HasSubscribers<ItemOpValidatingEvent>() == true;
+
+
         public void RegisterPlugin(ISailwindServerPlugin plugin, ISailwindServerContext context, IDisposable loaderHandle = null)
         {
             if (plugin == null) throw new ArgumentNullException(nameof(plugin));

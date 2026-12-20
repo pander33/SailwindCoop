@@ -18,12 +18,16 @@ namespace SailwindCoop.WorldServer
         internal readonly string Scene;
         internal readonly float Health, Amount;
         internal readonly bool DayOnly;
+        internal readonly int Reputation;
+        internal readonly float Fx;
 
         internal NativeShelfOffer(ushort site, int port, int prefab, int currency, int debit,
-            Vector3 anchor, Quaternion rotation, string scene, float health, float amount, bool dayOnly = false)
+            Vector3 anchor, Quaternion rotation, string scene, float health, float amount, bool dayOnly = false,
+            int reputation = 0, float fx = 0f)
         {
             Site = site; Port = port; Prefab = prefab; Currency = currency; Debit = debit;
             Anchor = anchor; Rotation = rotation; Scene = scene; Health = health; Amount = amount; DayOnly = dayOnly;
+            Reputation = reputation; Fx = fx;
         }
 
         internal bool IsValid => Site != 0 && Port >= 0 && Port <= ushort.MaxValue &&
@@ -142,10 +146,36 @@ namespace SailwindCoop.WorldServer
             });
         }
 
+        internal static Facts MakeFacts(ulong epoch, Guid actor, Guid treasury, uint itemId,
+            NativeShelfOffer offer, int before, ShelfCut stock, long utcMs)
+        {
+            // Purchase creates a sold, loose shore item. The merchant scene identifies
+            // the offer; it does not become an item parent or a confirmed scene anchor.
+            var item = new ItemRecord
+            {
+                ItemId = itemId, PrefabIndex = offer.Prefab, IsSold = true,
+                Placement = ItemPlacementKind.WorldShore, LocalPos = offer.Anchor, LocalRot = offer.Rotation,
+                LastConfirmedKind = SupportAnchorKind.Shore, LastConfirmedPos = offer.Anchor, LastConfirmedRot = offer.Rotation,
+                Health = offer.Health, Amount = offer.Amount, LastTickUtcMs = utcMs,
+            };
+            ItemAccessPolicyEngine.SetAccess(item, treasury == Guid.Empty ? ItemAccessMode.Personal : ItemAccessMode.Crew,
+                treasury == Guid.Empty ? actor : treasury);
+            return new Facts(epoch, offer.Site, treasury, offer.Currency, offer.Debit, before, stock,
+                checked(utcMs + CooldownMs), item);
+        }
+
         internal static int[] Validate(WorldDatabase db, Guid playerId, long now, Facts facts)
         {
+            if (!IsEnabled(db)) throw Invalid();
+            return ValidateEffect(db, playerId, now, facts);
+        }
+
+        // Shared invariant gate for the existing pilot and the engine-owned typed reducer.
+        // Each writer separately requires its own world-format admission.
+        internal static int[] ValidateEffect(WorldDatabase db, Guid playerId, long now, Facts facts)
+        {
             var item = facts.Item;
-            if (!IsEnabled(db) || db.WorldEpoch != facts.Epoch || facts.Site == 0 || now <= 0 ||
+            if (db.WorldEpoch != facts.Epoch || facts.Site == 0 || now <= 0 ||
                 now > long.MaxValue - CooldownMs || facts.ReadyUtcMs != now + CooldownMs ||
                 facts.StockBefore.Revision >= MaximumRevision || facts.StockBefore.ReadyUtcMs > now ||
                 (facts.StockBefore.Revision == 0 ? facts.StockBefore.ReadyUtcMs != 0 : facts.StockBefore.ReadyUtcMs <= 0) ||

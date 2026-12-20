@@ -87,7 +87,8 @@ namespace SailwindCoop.WorldServer
             prior.Site == current.Site && prior.Port == current.Port && prior.Prefab == current.Prefab &&
             prior.Currency == current.Currency && prior.Debit == current.Debit && prior.DayOnly == current.DayOnly &&
             prior.Scene == current.Scene && prior.Anchor.Equals(current.Anchor) && prior.Rotation.Equals(current.Rotation) &&
-            prior.Health.Equals(current.Health) && prior.Amount.Equals(current.Amount);
+            prior.Health.Equals(current.Health) && prior.Amount.Equals(current.Amount) &&
+            prior.Reputation == current.Reputation && prior.Fx.Equals(current.Fx);
 
         private Guid CurrentNativeShelfTreasury(Guid player)
         {

@@ -154,12 +154,15 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private AtomicIntentReply Inspect(AtomicIntentKey k, AtomicStreamRow row, Guid route, long now)
+        private AtomicIntentReply Inspect(AtomicIntentKey k, AtomicStreamRow row, Guid route, long now, bool readOnlyStatus = false)
         {
             if (k.Sequence < row.LastClosed) return Base(k, row, AtomicIntentStatus.Archived);
             if (k.Sequence == row.LastClosed)
             {
-                if (k.IntentId != row.LastId) return Base(k, row, AtomicIntentStatus.Conflict);
+                // The sequence cannot be used again. The losing slot may retire its exact K on a
+                // read, without learning which other K occupied it or how that operation ended.
+                if (k.IntentId != row.LastId)
+                    return Base(k, row, readOnlyStatus ? AtomicIntentStatus.Archived : AtomicIntentStatus.Conflict);
                 var closed = Base(k, row, row.ClosedAs == AtomicFrame.Applied ? AtomicIntentStatus.Applied : AtomicIntentStatus.NoEffect);
                 closed.Kind = row.ClosedKind; closed.OperationId = row.ClosedOperation; closed.Reason = row.Reason;
                 closed.Result = row.Result;
@@ -176,9 +179,16 @@ namespace SailwindCoop.WorldServer
         }
 
         // actor and route must be supplied by the already authenticated current peer, never deserialized identity.
-        internal AtomicIntentReply GetStatus(Guid actor, AtomicIntentKey k, Guid route, long now)
+        internal AtomicIntentReply GetStatus(Guid actor, AtomicIntentKey k, Guid route, long now) =>
+            ReadAdmitted(actor, k, route, now, readOnlyStatus: true);
+
+        // Domain planners must see the command's actual conflict, not a recovery-only observation.
+        internal AtomicIntentReply GetCommandPreflight(Guid actor, AtomicIntentKey k, Guid route, long now) =>
+            ReadAdmitted(actor, k, route, now, readOnlyStatus: false);
+
+        private AtomicIntentReply ReadAdmitted(Guid actor, AtomicIntentKey k, Guid route, long now, bool readOnlyStatus)
         {
-            lock (_tx.SyncRoot) return Admit(actor, k, route) ?? Inspect(k, ReadRow(k), route, now);
+            lock (_tx.SyncRoot) return Admit(actor, k, route) ?? Inspect(k, ReadRow(k), route, now, readOnlyStatus);
         }
         internal AtomicIntentReply GetHead(Guid actor, AtomicIntentKey query, Guid route)
         {

@@ -47,6 +47,10 @@ namespace SailwindCoop.WorldServer
             public ModHookVerdict OnBeforeModPacketRelay(ModPacketRelayHookContext packet) => ModHookVerdict.Allow();
         }
 
+        // A v4 endpoint owner is represented by our own sealed no-op legacy
+        // shim. Its actual validators, if any, are visible on the event bus.
+        internal static bool IsV4EndpointOwnerShim(ISailwindServerPlugin instance) => instance is LegacyBridgeShim;
+
         private readonly List<RegisteredV4Plugin> _v4Plugins = new List<RegisteredV4Plugin>();
         private readonly ServiceContainer _pluginServices = new ServiceContainer();
 

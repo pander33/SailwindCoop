@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
+using SailwindCoop.Server.Contracts;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
@@ -9,6 +10,13 @@ internal static partial class Program
 {
     private static void RunNativeShelfCheckoutTests(string root)
     {
+        Test("Host confirms the current shelf, even when scope, shop hours or validators changed without a WAL cut", () => TestAtomicCompassHost104(root));
+        Test("Private encoded shelf intent recovers its single paid compass after a missed reply and readmission", () => TestAtomicCompassWire104(root));
+        Test("An item-only v4 validator blocks a typed shelf both before and after the quote",
+            () => TestAtomicCompassPolicy104<ItemOpValidatingEvent>(root, e => e.Verdict = PluginHookVerdict.Deny("item policy")));
+        Test("An economy-only v4 validator blocks a typed shelf both before and after the quote",
+            () => TestAtomicCompassPolicy104<EconomyOpValidatingEvent>(root, e => e.Verdict = PluginHookVerdict.Deny("economy policy")));
+        Test("Typed ordinary shelf uses installed offers, one last-item winner and catalog-independent recovery", () => TestAtomicCompassReducer104(root));
         Test("Native shelf quote is pinned to one buyer's scope, retail price, revision and expiry",
             TestNativeShelfQuotePinning);
         Test("Scoped native shelf packets keep purchases private while buyers, observers and late joiners see stock",

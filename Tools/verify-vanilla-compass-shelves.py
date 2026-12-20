@@ -133,11 +133,48 @@ def load_static(a, path, unitypy):
                 groups[n].append((file.name, obj.path_id, f, go, raw))
     return groups, inputs
 
-def verify(data):
+# The current build is independently pinned; the older audit remains reproducible.
+BUILD104 = "27491577"
+PINS104 = {
+    "Managed/Assembly-CSharp.dll": "60ba92ab8ef83293a3b77a8f859f24c60bce1a3d9c2fcec29068c61f21e85706",
+    "globalgamemanagers": "57a656e1fc95b235e2058b74dd82a310cd408bd0b0dff8a7aa136beba22dca40",
+    "globalgamemanagers.assets": "3fe300a6466e58c3f89aed7ec2c83501df81356364490d511c8321cf03355b8a",
+    "level24": "e33ed83881a4b80dd655e02f15930fbb6b1a9df382a37971d2c23e46a8543b55",
+}
+# Server port index and canonical native scene name are not native Region indices.
+PORTS104 = {3: (2, "island 3 A Neverdin"), 15: (15, "island 15 M (Fort)"),
+            20: (6, "island 20 A (Oasis)"), 21: (18, "island 21 M (siren song)"),
+            25: (21, "island 25 (chronos)")}
+REVIEWED104 = (355, 1082, 1107, 1482, 1589, 1754)
+BINDINGS104 = HERE.parent / "WorldServer" / "Data" / "vanilla-compass-shelf-offers-27491577.csv"
+TABLE104 = "b68aba4d89a9f14d287c8308441bc5e5a4622b6ab81485d1b0716d55da9d4dfe"
+SOURCE104 = "de242eb8a0261551cfe299c63f8afcc470a39f68454ade7846a16604120d5acb"
+EXPECTED104 = "31c0d4970bc99feff22f11e5f1aad526c112bd89c8a6e9757040dc1f51a55cd9"
+
+def compact_bindings(record):
+    rows = record["Slots"]
+    require(tuple(r["Slot"] for r in rows) == REVIEWED104, "new or missing site requires review")
+    lines = ["site,scene,spawner,area,keeper,regionScene,region,prefab,port,currency,baseValue,multiplier,qx,qy,qz,qw,sceneName"]
+    for row in rows:
+        port, scene_name = PORTS104[row["Scene"]]
+        mult = struct.unpack("<f", struct.pack("<I", row["MultiplierBits"]))[0]
+        num = lambda n: format(f32(n) if n != 0 else 0, ".9g")
+        fields = [row[k] for k in ("Slot", "Scene", "Spawner", "ShopArea", "Shopkeeper", "RegionScene", "Region", "Prefab")]
+        fields += [port, row["Currency"], row["BaseValue"], num(mult), *map(num, row["Rotation"]), scene_name]
+        lines.append(",".join(map(str, fields)))
+    return "\n".join(lines) + "\n"
+
+def verify(data, build104=False):
     import UnityPy
+    pins = PINS104 if build104 else S["FILES"]
     for name in ("Managed/Assembly-CSharp.dll", "globalgamemanagers", "globalgamemanagers.assets", "level24"):
-        require(S["digest"](data / name) == S["FILES"][name], "unsupported native data: " + name)
+        require(S["digest"](data / name) == pins[name], "unsupported native data: " + name)
     a = Assets(data)
+    if build104:
+        settings, = [o.read_typetree() for o in a.files["globalgamemanagers"].objects.values()
+                     if o.type.name == "BuildSettings"]
+        for index, (_, label) in PORTS104.items():
+            require(Path(settings["scenes"][index]).stem == label, "incorrect 1.0.4 native scene binding")
     scene, inputs = load_static(a, data, UnityPy)
     require({k: len(v) for k, v in scene.items()} ==
             {"Region": 8, "ShopArea": 165, "Shopkeeper": 165, "ShopItemSpawner": 2660}, "unexpected native layout")
@@ -244,16 +281,23 @@ def verify(data):
             rn, rid, currency, trigger = reg[0]
             require(0 <= currency <= 3 and trigger.depth(keeper.center) > keeper.radius + MIN_CLEARANCE and
                     trigger.depth(hpos) > keeper.radius + MIN_CLEARANCE, "keeper region is not stable at both positions")
+            if build104:
+                require(raw[44:48] == bytes(4) and raw[52:64] == bytes(12),
+                        "changed native compass spawner policy")
             rows.append(dict(Slot=slot, Prefab=prefab, Scene=int(sn[5:]), Spawner=spawner,
                              ShopArea=area_id, Shopkeeper=keeper_id, RegionScene=int(rn[5:]), Region=rid,
                              Currency=currency, BaseValue=value, MultiplierBits=price_bits,
                              RawAtLevel0=native_compass_price(value, multiplier, 0, 1.),
                              RawAtLevel10=native_compass_price(value, multiplier, 10, 1.)))
+            if build104:
+                # The serialized spawner policy, native item state and orientation are
+                # part of the reviewed build, not inferred from a similar item name.
+                rows[-1]["Rotation"] = [f32(n) for n in q]
         except ValueError as error:
             rejected.append(dict(Slot=slot, Reason=str(error)))
             continue  # unproved slots stay outside the pilot
     require(considered == 14 and considered == len(rejected) + len(rows), "compass pilot missing")
-    return dict(GameBuild=S["BUILD"], StaticOnly=True, ReviewedSlots=considered,
+    return dict(GameBuild=BUILD104 if build104 else S["BUILD"], StaticOnly=True, ReviewedSlots=considered,
                 RejectedSlots=sorted(rejected, key=lambda x: x["Slot"]),
                 DataHashes={n: S["digest"](data / n) for n in
                             sorted(candidate_inputs | {"Managed/Assembly-CSharp.dll", "globalgamemanagers",
@@ -265,6 +309,9 @@ def main():
     parser.add_argument("--data", type=Path, help="directory containing the local installed Sailwind_Data files")
     parser.add_argument("--self-test", action="store_true", help="run geometric and native rounding tests only")
     parser.add_argument("--verify", action="store_true", help="require the reviewed static manifest fingerprint")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--check-bindings104", action="store_true", help="compare generated 1.0.4 offer data to the embedded table")
+    group.add_argument("--emit-bindings104", action="store_true", help="print the verified 1.0.4 CSV (no file modifications)")
     args = parser.parse_args()
     try:
         self_test()
@@ -272,11 +319,25 @@ def main():
             print("Static shelf geometry and pricing checks passed")
             return 0
         require(args.data is not None, "pass --data with the local Sailwind_Data path")
-        record = verify(args.data)
+        is104 = args.check_bindings104 or args.emit_bindings104
+        record = verify(args.data, is104)
         compact = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
         digest = hashlib.sha256(compact).hexdigest()
-        if args.verify:
-            require(digest == EXPECTED, "native shelf pilot fingerprint mismatch")
+        expected = EXPECTED104 if is104 else EXPECTED
+        if args.verify or is104:
+            require(digest == expected, "native shelf pilot fingerprint mismatch")
+        if is104:
+            content = compact_bindings(record)
+            table_pin = hashlib.sha256(content.encode("ascii")).hexdigest()
+            require(table_pin == TABLE104 and
+                    hashlib.sha256(f"native-compass-104-v1\n{digest}\n{table_pin}\n".encode("ascii")).hexdigest() == SOURCE104,
+                    "1.0.4 compact offer provenance mismatch")
+            if args.emit_bindings104:
+                print(content, end="")
+            else:
+                require(BINDINGS104.read_text(encoding="ascii") == content, "1.0.4 shelf binding table is stale")
+                print(f"Verified {len(record['Slots'])} compass shelf bindings; {len(record['RejectedSlots'])} excluded ({digest}).")
+            return 0
         record["ManifestSha256"] = digest
         record["FingerprintMatches"] = digest == EXPECTED
         print(json.dumps(record, indent=2, sort_keys=True))

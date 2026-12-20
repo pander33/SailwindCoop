@@ -126,6 +126,24 @@ namespace SailwindCoop.Sync
             Persist(old, next); return true;
         });
 
+        // Archive the exact local action/consent bytes before replacing its phase. A rotating
+        // .bak is not an archive, and a closed sequence is not a receipt for this operation.
+        internal bool RecordArchived(W.Frame reply) => Change(old =>
+        {
+            if (reply == null || reply.Type != W.Tag.Archived || old == null || !old.Pending ||
+                !old.K.Equals(reply.K) || !old.Stream.Equals(owner) || old.Cut > reply.Cut || old.Closed > reply.LastClosed)
+                return null;
+            if (old.Phase != Stage.ArchivedNeedsSnapshot)
+            {
+                byte[] evidence;
+                using (var mem = new MemoryStream()) { Write(mem, old); evidence = mem.ToArray(); }
+                if (!PreserveEvidence(evidence, ".archived-unknown")) return null;
+                old.ArchiveCut = reply.Cut;
+            }
+            old.Cut = reply.Cut; old.Closed = reply.LastClosed; old.Phase = Stage.ArchivedNeedsSnapshot;
+            return old;
+        });
+
         void Persist(State old, State next)
         {
             if (old == null) AtomicSaveFile.WriteNew(file, s => Write(s, next));
@@ -203,21 +221,29 @@ namespace SailwindCoop.Sync
                     if (input.Length > MaxFile) return false;
                     using (var reader = new BinaryReader(input)) evidence = reader.ReadBytes(checked((int)input.Length));
                 }
-                string id;
-                using (var sha = SHA256.Create()) id = BitConverter.ToString(sha.ComputeHash(evidence)).Replace("-", "");
-                string quarantined = Path.Combine(Path.GetDirectoryName(file), id + ".damaged-history");
-                try
-                {
-                    using (var existing = File.OpenRead(quarantined))
-                    {
-                        if (existing.Length != evidence.Length) return false;
-                        foreach (var b in evidence) if (existing.ReadByte() != b) return false;
-                    }
-                }
-                catch (FileNotFoundException) { AtomicSaveFile.WriteNew(quarantined, s => s.Write(evidence, 0, evidence.Length)); }
+                if (!PreserveEvidence(evidence, ".damaged-history")) return false;
                 AtomicSaveFile.Write(file, s => Write(s, next), preserveBackup: true);
             }
             else AtomicSaveFile.WriteNew(file, s => Write(s, next));
+            return true;
+        }
+
+        // Content addressing makes an interrupted archive+primary replacement safe to retry.
+        // Never overwrite conflicting evidence, even when the name already exists.
+        bool PreserveEvidence(byte[] evidence, string suffix)
+        {
+            string id;
+            using (var sha = SHA256.Create()) id = BitConverter.ToString(sha.ComputeHash(evidence)).Replace("-", "");
+            string path = Path.Combine(Path.GetDirectoryName(file), id + suffix);
+            try
+            {
+                using (var existing = File.OpenRead(path))
+                {
+                    if (existing.Length != evidence.Length) return false;
+                    foreach (var b in evidence) if (existing.ReadByte() != b) return false;
+                }
+            }
+            catch (FileNotFoundException) { AtomicSaveFile.WriteNew(path, s => s.Write(evidence, 0, evidence.Length)); }
             return true;
         }
 

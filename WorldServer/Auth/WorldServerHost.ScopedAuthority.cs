@@ -38,6 +38,7 @@ namespace SailwindCoop.WorldServer
 
         private void BeginScopedJoin(WorldClientSession s, long baselineTick)
         {
+            RevokeScopedAtomicIntentRoute(s);
             Economy.ObserveScopedPrivateJoin();
             s.ScopedJoin = new ScopedJoinKey(_scopedRunId, s.SessionId, s.SubscriptionId,
                 Database.WorldEpoch, baselineTick, Database.LastOperationId, Database.DomainRevision);
@@ -118,6 +119,7 @@ namespace SailwindCoop.WorldServer
             session.Stage = PeerJoinStage.Playing;
             session.ScopedJoinItems = null;
             session.Routing.IsPlaying = true;
+            RefreshScopedAtomicIntentRoute(session);
             session.JoinedPlayingAtMs = logicNowMs;
             // Stored scene hulls are absent from the bootstrap but present in the Unity scene.
             foreach (var stored in Database.Vessels.Values)

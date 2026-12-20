@@ -39,6 +39,29 @@ namespace SailwindCoop.WorldServer
         public long LoadingStartedMs;
         public uint NextBarrierSeq = 1;
         public uint CatchUpBarrierMaxSeq;
+        // A transient ticket belongs to this authenticated connection *and*
+        // authority scope, not the player GUID alone. Never serialized.
+        private Guid _atomicRoute;
+        private uint _atomicBubble, _atomicEpoch;
+        private ScopedJoinKey _atomicJoin;
+        internal Guid CurrentAtomicIntentRoute() =>
+            Routing.BubbleId != 0 && Routing.BubbleEpoch != 0 && ScopedJoin.IsValid &&
+            _atomicBubble == Routing.BubbleId && _atomicEpoch == Routing.BubbleEpoch && _atomicJoin.Equals(ScopedJoin)
+                ? _atomicRoute : Guid.Empty;
+
+        internal Guid IssueAtomicIntentRoute()
+        {
+            _atomicJoin = ScopedJoin; _atomicBubble = Routing.BubbleId; _atomicEpoch = Routing.BubbleEpoch;
+            return _atomicRoute = Guid.NewGuid();
+        }
+
+        internal Guid ForgetAtomicIntentRoute()
+        {
+            var old = _atomicRoute;
+            _atomicRoute = Guid.Empty; _atomicJoin = default; _atomicBubble = _atomicEpoch = 0;
+            return old;
+        }
+
         internal ScopedJoinKey ScopedJoin;
         internal NativeShelfPreparedQuote PreparedNativeShelfQuote;
         internal ulong ScopedCoveredOperation;

@@ -38,15 +38,8 @@ namespace SailwindCoop.WorldServer
 
         // 1.0.4 pilot sites with audited spawner/prefab and unambiguous keeper
         // geometry. Membership alone never authorizes a live quote or debit.
-        internal static readonly IReadOnlyList<ushort> NativeCheckoutSites =
-            Array.AsReadOnly(new ushort[] { 355, 1082, 1107, 1482, 1589, 1754 });
-
-        internal static bool IsNativeCheckoutSite(ushort site)
-        {
-            foreach (ushort candidate in NativeCheckoutSites)
-                if (candidate == site) return true;
-            return false;
-        }
+        internal static IReadOnlyList<ushort> NativeCheckoutSites => NativeCompassShelfBindings104.Sites;
+        internal static bool IsNativeCheckoutSite(ushort site) => NativeCompassShelfBindings104.TryGet(site, out _);
 
         internal static bool TryGet(ushort site, out int prefab, out Vector3 anchor)
         {

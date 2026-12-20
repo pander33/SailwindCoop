@@ -508,7 +508,8 @@ namespace SailwindCoop.WorldServer
                     EmitLog("[Mods] Added Signal Flares consumables to the required world mods. Rollback requires the pre-migration backup.");
                 }
                 if (!offlineMaintenanceMode) PrepareWorldContentCatalog();
-                if (!offlineMaintenanceMode && NativeShelfCheckoutWal.IsEnabled(Database)) ConfigureNativeShelfPilot();
+                if (!offlineMaintenanceMode && (NativeShelfCheckoutWal.IsEnabled(Database) ||
+                    (Database.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)) ConfigureNativeShelfPilot();
                 Services.Register(ModCompat);
                 ModSharing = new ServerModSharing(Config, _worldDir, EmitLog);
                 if (!offlineMaintenanceMode && !deferModSharingScan)
