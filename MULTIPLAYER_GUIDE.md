@@ -4,13 +4,14 @@ This guide explains how co-op gameplay works for actions that behave differently
 
 The short rule is: the host owns the world, while each player keeps their own character progress where possible.
 
-Use the same patched Classic mod on the host and each guest. On Sailwind 1.0.x from 1.0.3
-onward, matching patch numbers are not required if the native mooring and save layouts agree.
-The mod checks registered docks by their actual slot, island and position, not just how many there are.
-If the game reports different mooring layouts, update both games to the same build before joining.
-The original unpatched 0.14.0 mod can join only on its original 1.0.3 game build. Classic uses
-**protocol 132** for player-hosted Classic co-op over Steam, LAN or VPN. Standalone dedicated
-servers are not supported by this release. Some features still await end-to-end in-game verification.
+Use Sailwind Co-op 0.14.1 on the host and each guest. On Sailwind 1.0.5 and compatible 1.0.x
+patches from 1.0.3 onward, game versions do not need to be identical if the native mooring and save
+layouts agree. The mod checks registered docks by their slot, island and position within that island,
+not just how many there are. Sailwind 1.0.4 and 1.0.5 restore moorings differently and cannot join each
+other. If the check fails, use the same supported game build on both sides.
+The original 0.14.0 mod can join only on its original stock 1.0.3 game build. The current build
+uses **protocol 132** for Classic player-hosted co-op over Steam, LAN or VPN. Standalone dedicated
+servers are not supported by this release.
 
 <!--full-->
 ## Editions
@@ -19,7 +20,7 @@ The mod comes in two editions that use the same protocol and can play together. 
 edition** (<https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>) plays over LAN, VPN or Steam and
 compares mods when joining. The **full edition** adds
 downloading missing mods from the host. The title of the status overlay shows the edition,
-for example `Sailwind Co-op 0.14.0 (Thunderstore)`. Sections below that apply to one edition say so.
+for example `Sailwind Co-op 0.14.1 (Thunderstore)`. Sections below that apply to one edition say so.
 
 <!--/full-->
 

@@ -1,7 +1,10 @@
 # Runtime reference
 
-Current implementation: plugin 0.14.0 (Protocol 132), Classic co-op on Sailwind 1.0.3. The Hello handshake compares
-the players' game versions before the host sends the world.
+Current implementation: plugin 0.14.1 (Protocol 132), Classic co-op on Sailwind 1.0.5 and
+compatible 1.0.x patches from 1.0.3 onward. The Hello handshake checks the wire version,
+native mooring save behaviour and ordered dock table before transferring the world. Existing
+prefab and save checks still apply; the version label alone does not establish compatibility.
+An unmarked legacy peer is supported only on the original stock 1.0.3 game build.
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
 Protocol numbers within subsystem descriptions identify when a feature was introduced.
