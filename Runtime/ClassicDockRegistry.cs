@@ -21,7 +21,8 @@ namespace SailwindCoop.Runtime
             {
                 if (ordinals.TryGetValue(node, out int result)) return result;
                 var parent = node.parent;
-                if (parent == null || parent.childCount > 8192) throw new InvalidDataException("Invalid dock hierarchy.");
+                if (parent == null || parent.childCount > 8192 || ordinals.Count + parent.childCount > 131072)
+                    throw new InvalidDataException("The registered dock hierarchy exceeds its bounds.");
                 var byName = new Dictionary<string, int>(StringComparer.Ordinal);
                 for (int i = 0; i < parent.childCount; i++)
                 {

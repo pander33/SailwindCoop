@@ -87,6 +87,14 @@ internal static partial class Program
         var check = il.FindIndex(i => i.Operand is MethodReference c && c.Name == "SnapshotMooringsMatch");
         var load = il.FindIndex(i => i.Operand is MethodReference c && c.Name == "ApplyHostSave");
         Assert(check >= 0 && check < load, "the current guest registry is verified before slot staging");
+        var coop = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+        var send = coop.NestedTypes.Single(t => t.Name.StartsWith("<StreamSaveToClientInner>")).Methods.Single(m => m.Name == "MoveNext");
+        var host = send.Body.Instructions.ToList();
+        bool Call(Instruction i, string name) => i.Operand is MethodReference c && c.Name == name;
+        int pre = host.FindIndex(i => Call(i, "RejectChangedMooringTable")), after = host.FindLastIndex(i => Call(i, "RejectChangedMooringTable"));
+        int preparing = host.FindIndex(i => Call(i, "TryPrepareWorldCompatibility")), held = host.FindIndex(i => Call(i, "Hold"));
+        Assert(pre >= 0 && pre < preparing && preparing < after && after < held && held < host.FindIndex(i => Call(i, "SendSaveTo")),
+            "the host rechecks after asynchronous packing and before pause/send");
     }
 
     private static void VerifyClassicNativeContracts()

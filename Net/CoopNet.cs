@@ -16,7 +16,7 @@ namespace SailwindCoop.Net
     {
         public NetPeer Peer;
         public bool HandshakeDone;
-        internal byte[] SnapshotMooringLayout; // null only for an admitted original 1.0.3 client
+        internal byte[] SnapshotMooringLayout; // local agreement cut; even an admitted old peer cannot change this side
         public uint PlayerNetId;
         public string PlayerName = "";
         public string PlayerGuid = "";
@@ -120,8 +120,7 @@ namespace SailwindCoop.Net
             else if (Role == Role.Client && peer == null && State == LinkState.Connected)
                 expected = _acceptedMooringLayout;
             else return false;
-            if (expected == null) return Released103Module && GameBuild == "1.0.3"; // original unmarked protocol-132 peer
-            return ClassicMooringLayout.Matches(expected, CurrentMooringLayout());
+            return expected != null && ClassicMooringLayout.Matches(expected, CurrentMooringLayout());
         }
         public Func<string> WorldIdProvider = () => "";   // host's save identity ("" = unknown)
         public string PlayerName = "Player";
@@ -1062,7 +1061,7 @@ namespace SailwindCoop.Net
             uint assigned = Registry.AllocateId();
             Registry.Register(assigned, NetObjKind.Player, assigned);
             session.HandshakeDone = true;
-            session.SnapshotMooringLayout = hello.NativeMooringSchema == ClassicMooringSchema.None ? null : localLayout;
+            session.SnapshotMooringLayout = localLayout;
             session.PlayerNetId = assigned;
             session.PlayerGuid = hello.PlayerGuid;
             session.ModVersion = ModVersions.Clean(hello.ModVersion);
@@ -1081,7 +1080,7 @@ namespace SailwindCoop.Net
                 // Reply in the original format to an admitted legacy 1.0.3 guest.
                 NativeMooringSchema = hello.NativeMooringSchema == ClassicMooringSchema.None
                     ? ClassicMooringSchema.None : NativeMooringSchema,
-                NativeMooringLayout = session.SnapshotMooringLayout,
+                NativeMooringLayout = hello.NativeMooringSchema == ClassicMooringSchema.None ? null : localLayout,
             }, DeliveryMethod.ReliableOrdered);
 
             _log("[CoopNet] Client accepted: " + session.PlayerName + " -> NetId " + assigned +
@@ -1210,7 +1209,7 @@ namespace SailwindCoop.Net
                 _hostPeer?.Disconnect();
                 return;
             }
-            _acceptedMooringLayout = ack.NativeMooringSchema == ClassicMooringSchema.None ? null : _sentMooringLayout;
+            _acceptedMooringLayout = _sentMooringLayout;
             State = LinkState.Connected;
             LastError = "";
             LastDisconnectReason = "";

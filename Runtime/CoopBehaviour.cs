@@ -1504,6 +1504,16 @@ namespace SailwindCoop.Runtime
         /// <c>yield return null</c> resumes on the next frame regardless of <c>timeScale</c>, so this
         /// wait still progresses while the host is frozen for the client ahead in the queue.
         /// </summary>
+        private bool RejectChangedMooringTable(LiteNetLib.NetPeer peer, uint netId)
+        {
+            if (Net.SnapshotMooringsMatch(peer)) return false;
+            const string reason = "The registered dock table changed since joining. Reconnect before loading the world.";
+            Notice(reason);
+            Net.SetMemberState(netId, MemberJoinState.Failed);
+            Net.DisconnectPlayer(netId, reason, kicked: false);
+            return true;
+        }
+
         private IEnumerator StreamSaveToClient(LiteNetLib.NetPeer peer, uint netId)
         {
             int sessionGen = _sessionGen;
@@ -1649,14 +1659,7 @@ namespace SailwindCoop.Runtime
             // release it and would sit until the 120 s safety timeout.
             if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
 
-            if (!Net.SnapshotMooringsMatch(peer))
-            {
-                const string reason = "The registered dock table changed since joining. Reconnect before loading the world.";
-                Notice(reason);
-                Net.SetMemberState(netId, MemberJoinState.Failed);
-                Net.DisconnectPlayer(netId, reason, kicked: false);
-                yield break;
-            }
+            if (RejectChangedMooringTable(peer, netId)) yield break;
             if (!SaveTransfer.TryPrepareWorldCompatibility(out byte[] worldCompatibility, out string compatibilityProblem))
             {
                 Notice(compatibilityProblem);
@@ -1684,6 +1687,9 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
             if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+            // Packing yielded to the game. A mod or scene reload could have changed the table;
+            // do the final main-thread check immediately before pausing and putting bytes on the wire.
+            if (RejectChangedMooringTable(peer, netId)) yield break;
             byte[] packed = packTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? packTask.Result : null;
 
             bool held = false;
