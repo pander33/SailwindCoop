@@ -74,6 +74,7 @@ namespace SailwindCoop.Runtime
         private bool Bound => Current && _checkout?.RouteIsCurrent == true;
         internal bool Visible => Bound && _bootstrapped && (_observed != null || _confirmation != null || _pending.HasValue ||
             _recovery != null || _message.Length != 0);
+        internal bool CanDrawPanel(bool explicitlyOpen) => Visible || explicitlyOpen && Bound && _bootstrapped;
         internal W.Scope BoundScope => Bound ? _binding.Scope : default(W.Scope);
         internal bool NeedsRebind => Current && _needsRebind;
         internal Guid BoundRun => Bound ? _binding.Run : Guid.Empty;

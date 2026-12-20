@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using W = SailwindCoop.Net.AtomicIntentWire;
 using T = SailwindCoop.Net.AtomicBoundMissionTransport;
@@ -7,6 +8,7 @@ using P = SailwindCoop.Net.AtomicBoundMissionPresentation;
 using J = SailwindCoop.Sync.AtomicOperationPendingJournal;
 using Client = SailwindCoop.Runtime.AtomicMissionHandInClient;
 using Checkout = SailwindCoop.Runtime.AtomicCheckoutClient;
+using Panel = SailwindCoop.Runtime.AtomicMissionHandInPanel;
 using Message = SailwindCoop.Net.WorldAdminEnvelopeMsg;
 
 internal static partial class Program
@@ -100,6 +102,9 @@ internal static partial class Program
             return state;
         }
 
+        internal void DamageJournal() => File.WriteAllBytes(
+            Directory.GetFiles(_directory, "*.pending", SearchOption.AllDirectories).Single(), new byte[] { 1, 2, 3 });
+
         internal bool ContainsJournal(Guid token)
         {
             byte[] needle = token.ToByteArray();
@@ -135,6 +140,22 @@ internal static partial class Program
             w.Write((byte)1); w.Write(1); w.Write(2); w.Write((byte)0); w.Write(amount); w.Write(9);
             return buffer.ToArray();
         }
+    }
+
+
+    // Exercise the same button/dispatch control flow as the staged Unity panel.
+    private static Message PressMissionPanel(Client client, bool explicitlyOpen, string pressed, out string[] choices)
+    {
+        var buttons = new List<string>();
+        Message sent = null;
+        Panel.Render(client, explicitlyOpen, packet =>
+        {
+            Assert(sent == null, "one UI action emits at most one frame");
+            sent = packet;
+            return true;
+        }, _ => { }, text => { buttons.Add(text); return text == pressed; });
+        choices = buttons.ToArray();
+        return sent;
     }
 
     private static void RunAtomicMissionHandInTests(string root)
@@ -190,6 +211,7 @@ internal static partial class Program
             Assert(rotated.C.ObservePrivate(superseded, true) && rotated.C.NeedsRebind &&
                 rotated.C.ConfirmDisplayed(shown) == null && rotated.C.BoundRun == Guid.Empty &&
                 !rotated.C.ObservePrivate(superseded, true), "a scope move revokes approval and needs a fresh bind nonce");
+            rotated.Route = T.TryReadBinding(superseded, out var rotatedBinding) ? rotatedBinding.Route : Guid.Empty;
             rotated.Bind();
             Assert(rotated.BoundNonce != originalNonce && !rotated.C.NeedsRebind, "new locally correlated bind");
             rotated.C.ScopeResynced(rotated.Scope, rotated.Run, 12);
@@ -238,12 +260,16 @@ internal static partial class Program
             var f = new MissionClientCase(root);
             f.Bind(); f.C.ScopeResynced(f.Scope, f.Run, 22);
             Guid open = Guid.NewGuid();
-            f.Head(cut: 22, open: open);
-            Assert(f.C.RecoveredOpen?.Cargo.Equals(f.Cargo) == true && !f.Read().Pending, "head alone does not adopt");
-            var review = f.C.RecoveredOpen;
-            Assert(f.C.AdoptDisplayed(review) && !f.C.AdoptDisplayed(review) &&
+            Assert(!f.C.Visible && PressMissionPanel(f.C, false, "Check delivery status", out var hidden) == null &&
+                hidden.Length == 0, "do not globally open the staged panel on an idle client");
+            var head = f.Request(PressMissionPanel(f.C, true, "Check delivery status", out var opened), W.Tag.GetHead, Guid.Empty);
+            Assert(opened.SequenceEqual(new[] { "Check delivery status" }), "explicitly opened, no event or local record still exposes read-only recovery");
+            Assert(f.Reply(new W.Frame(W.Tag.Head, f.Run, head.K, 22, kind: P.Kind, payload: f.Cargo.Encode(), handle: open)) &&
+                f.C.RecoveredOpen?.Cargo.Equals(f.Cargo) == true && !f.Read().Pending, "head alone does not adopt");
+            Assert(PressMissionPanel(f.C, true, "Review previous hand-in", out var reviewButtons) == null &&
+                reviewButtons.Contains("Review previous hand-in") && !reviewButtons.Contains("Hand in this crate") &&
                 f.Read().Phase == J.Stage.Recovered && f.C.Quote == null, "explicit adoption is only for status and cancellation");
-            var status = f.Request(f.C.ReadStatus(), W.Tag.Status, Guid.Empty);
+            var status = f.Request(PressMissionPanel(f.C, true, "Check delivery status", out _), W.Tag.Status, Guid.Empty);
             Assert(status.K.Id == open && f.C.ConfirmDisplayed(null) == null, "same unresolved intent, no new submission");
             var archived = new W.Frame(W.Tag.Archived, f.Run, status.K, 27, 1);
             Assert(f.Reply(archived) && f.C.NeedsSnapshot && f.C.CancelDisplayed(status.K) == null, "an archive is neither applied nor cancelled");
@@ -251,6 +277,19 @@ internal static partial class Program
             Assert(f.Read().Pending && f.C.NeedsSnapshot, "earlier snapshot cannot resolve archive");
             f.C.ScopeResynced(f.Scope, f.Run, 27);
             Assert(!f.Read().Pending && f.C.Message.Contains("outcome is unavailable"), "no fabricated negative or positive receipt");
+            var corrupt = new MissionClientCase(root);
+            var unresolved = corrupt.Prepare();
+            corrupt.DamageJournal();
+            corrupt.NewLink(); corrupt.Bind();
+            corrupt.C.ScopeResynced(corrupt.Scope, corrupt.Run, 12);
+            head = corrupt.Request(PressMissionPanel(corrupt.C, true, "Check delivery status", out var damagedButtons),
+                W.Tag.GetHead, Guid.Empty);
+            Assert(damagedButtons.SequenceEqual(new[] { "Check delivery status" }) &&
+                corrupt.Reply(new W.Frame(W.Tag.Head, corrupt.Run, head.K, 12, kind: P.Kind,
+                    payload: corrupt.Cargo.Encode(), handle: unresolved.K.Id)) &&
+                corrupt.C.Message.Contains("outcome is unknown") && corrupt.C.RecoveredOpen == null &&
+                corrupt.C.ConfirmDisplayed(null) == null,
+                "a damaged journal still has a safe read-only entry point; no consent is recovered");
         });
     }
 }
