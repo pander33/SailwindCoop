@@ -163,6 +163,7 @@ namespace SailwindCoop.Sync
         {
             if (!Ready || !Guest || !(__0 is ShipItem ingredient)) return true;
             return PatchGuard.Prefix(() =>
+                KemySinkCompat.OwnsBottleClick(__instance, __0) ||
                 !(__0 is ShipItemSoup) && !VittlesVessel(__instance) && !VittlesVessel(ingredient) && !UsesGrog(__instance, ingredient) ||
                 Forward(VittlesAction.Bottle, __instance, ingredient), Warn);
         }
@@ -193,6 +194,8 @@ namespace SailwindCoop.Sync
 
         private static bool BeforeEmptyCold(ShipItemSoup __0)
             => Forward(VittlesAction.EmptyCold, __0, null);
+
+        internal static bool IsCustomSinkVessel(ShipItem item) => Ready && VittlesVessel(item);
 
         private static bool VittlesVessel(ShipItem item) => item != null &&
             (item.GetComponent(_bowl) != null || item.GetComponent(_jar) != null || item.GetComponent(_sack) != null);

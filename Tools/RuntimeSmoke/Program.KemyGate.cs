@@ -52,6 +52,30 @@ internal static partial class Program
                     KemyCalls(FindKemyMethod(coOp, "SailwindCoop.Sync.ItemSync", "ApplyKemySink"))
                         .Any(m => m.Name == "HasReadyPeerFeature"),
                     "a negotiated packet path stopped checking the actual peer and local feature");
+
+                const string sink = "SailwindCoop.Sync.KemySinkCompat";
+                var setupSink = FindKemyMethod(coOp, sink, "Apply");
+                var vendorGuard = FindKemyMethod(coOp, sink, "BeforeVendorClick");
+                var guardCalls = KemyCalls(vendorGuard).ToArray();
+                var pollCalls = KemyCalls(FindKemyMethod(coOp, sink, "BeforeKettlePoll")).ToArray();
+                Assert(HasKemyString(setupSink, "BeforeVendorClick") && HasKemyString(setupSink, "BeforeKettlePoll") &&
+                    KemyCalls(FindKemyMethod(coOp, sink, "TryPatch")).Count(m => m.Name == "HasPrefix") == 2 &&
+                    guardCalls.Any(m => m.Name == "get_PlayingCoop") && guardCalls.Any(m => m.Name == "ResolveSink") &&
+                    guardCalls.Any(m => m.Name == "FindHeld") &&
+                    guardCalls.All(m => m.Name != "Process" && m.Name != "TryUseKemySink") &&
+                    pollCalls.Any(m => m.Name == "GetHeldItem") &&
+                    pollCalls.Any(m => m.Name == "GetComponent" && m is GenericInstanceMethod g &&
+                        g.GenericArguments.Any(t => t.Name == "ShipItemKettle")),
+                    "sink readiness no longer guards both native mutation bodies without submitting twice");
+                foreach (var hook in new[] { "ItemOperationPatches.PreOperation", "ItemPatches.PreBottleItemClick", "VittlesCompat.BeforeBottleClick" })
+                {
+                    var path = hook.Split('.');
+                    var patch = coOp.MainModule.GetType("SailwindCoop.Sync." + path[0]);
+                    Assert(AllKemyTypes(patch).SelectMany(t => t.Methods)
+                        .Where(m => m.HasBody && m.Name.Contains(path[1])).SelectMany(KemyCalls)
+                        .Any(m => m.Name == "OwnsBottleClick"),
+                        hook + " may submit a competing mutation for the exact sink pair");
+                }
             });
         if (fixtureDll == null) return;
         Test("Kemy released DLL and sibling asset bytes qualify together; a missing bundle does not", () =>

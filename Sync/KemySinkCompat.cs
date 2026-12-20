@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Reflection;
 using BepInEx.Bootstrap;
 using HarmonyLib;
@@ -9,8 +10,8 @@ namespace SailwindCoop.Sync
 {
     internal static class KemySinkCompat
     {
-
         private static Type _sinkLogic;
+        private static bool _bottleRoute;
         private static FieldInfo _pointedButton;
         private static AccessTools.FieldRef<CookableFood, float> _heat;
         internal static bool Ready { get; private set; }
@@ -18,7 +19,7 @@ namespace SailwindCoop.Sync
 
         internal static void Apply(Harmony harmony)
         {
-            Ready = false;
+            Ready = _bottleRoute = false;
             if (!Chainloader.PluginInfos.TryGetValue(KemyFurnitureCompat.Guid, out var info) || info.Instance == null)
                 return;
             var assembly = info.Instance.GetType().Assembly;
@@ -36,13 +37,15 @@ namespace SailwindCoop.Sync
             try { _heat = AccessTools.FieldRefAccess<CookableFood, float>("currentHeat"); }
             catch (Exception e) { Plugin.Logger.LogWarning("[KemySink] Kettle heat: " + e.Message); }
 
-            // Intercept the installed click/poll hooks even when unqualified, so known sink
-            // interactions can decline instead of predicting half a transfer. Solo is untouched.
-            bool bottleHook = TryPatch(harmony, bottle, nameof(BeforeClick));
-            bool baseHook = TryPatch(harmony, baseItem, nameof(BeforeClick));
+            // HarmonyX visits the remaining prefixes even after a prefix returns false.
+            // Kemy's lower stock prefix calls its own mutation body. Own the native
+            // callback boundary before claiming either stock click.
+            bool vendorGuard = nativeClick?.IsStatic == false && TryPatch(harmony, nativeClick, nameof(BeforeVendorClick));
+            _bottleRoute = vendorGuard && TryPatch(harmony, bottle, nameof(BeforeClick));
+            bool baseHook = vendorGuard && TryPatch(harmony, baseItem, nameof(BeforeClick));
             bool pollHook = poll?.IsStatic == true && TryPatch(harmony, poll, nameof(BeforeKettlePoll));
-            Ready = bottleHook && baseHook && pollHook && _heat != null &&
-                nativeClick?.ReturnType == typeof(bool) && _pointedButton?.FieldType == typeof(GoPointerButton) &&
+            Ready = vendorGuard && _bottleRoute && baseHook && pollHook && _heat != null &&
+                _pointedButton?.FieldType == typeof(GoPointerButton) &&
                 ReferenceEquals(assembly, KemyFurnitureProtocol.Published180Assembly) && KemyFurnitureProtocol.Published180ContentReady;
             Plugin.Logger.LogInfo("[KemySink] " + (Ready ? "Kemy 1.8.0 sink adapter ready." : "Sink adapter unavailable for this build."));
         }
@@ -52,8 +55,11 @@ namespace SailwindCoop.Sync
             if (target?.ReturnType != typeof(bool)) return false;
             try
             {
-                harmony.Patch(target, prefix: new HarmonyMethod(typeof(KemySinkCompat), prefix) { priority = Priority.First + 100 });
-                return true;
+                var callback = AccessTools.DeclaredMethod(typeof(KemySinkCompat), prefix);
+                if (callback == null) return false;
+                if (!HasPrefix(harmony, target, callback))
+                    harmony.Patch(target, prefix: new HarmonyMethod(callback) { priority = Priority.First + 100 });
+                return HasPrefix(harmony, target, callback);
             }
             catch (Exception e)
             {
@@ -61,6 +67,9 @@ namespace SailwindCoop.Sync
                 return false;
             }
         }
+
+        private static bool HasPrefix(Harmony harmony, MethodInfo target, MethodInfo callback) =>
+            Harmony.GetPatchInfo(target)?.Prefixes.Any(p => p.owner == harmony.Id && Equals(p.PatchMethod, callback)) == true;
 
         internal static bool IsSink(ShipItem item, int prefab) =>
             _sinkLogic != null && item is ShipItemBottle && KemySinkTransfer.IsSinkPrefab(prefab) &&
@@ -71,6 +80,11 @@ namespace SailwindCoop.Sync
             if (_sinkLogic == null || item == null) return null;
             var logic = item.GetComponent(_sinkLogic) ?? item.GetComponentInParent(_sinkLogic) ??
                 item.GetComponentInChildren(_sinkLogic);
+            return ResolveSink(logic);
+        }
+
+        private static ShipItemBottle ResolveSink(Component logic)
+        {
             if (logic == null) return null;
             var bottle = logic.GetComponent<ShipItemBottle>();
             var identity = logic.GetComponent<SaveablePrefab>();
@@ -87,33 +101,53 @@ namespace SailwindCoop.Sync
         private static ShipItem FindHeld<T>(PickupableItem item) where T : ShipItem =>
             item.GetComponent<T>() ?? item.GetComponentInParent<T>() ?? item.GetComponentInChildren<T>();
 
-        private static bool BeforeClick(ShipItem __instance, PickupableItem __0, ref bool __result)
+        // Generic scalar watchers and the optional Vittles request must leave our exact
+        // owned stock bottle pair to the sink intent, even on a refusal.
+        internal static bool OwnsBottleClick(ShipItemBottle target, PickupableItem held) =>
+            _bottleRoute && CoopBehaviour.Instance?.PlayingCoop == true && FindSink(target) != null && FindHeld(held) != null;
+
+        private static bool BeforeClick(ShipItem __instance, PickupableItem __0, ref bool __result, bool __runOriginal)
         {
-            if (CoopBehaviour.Instance?.PlayingCoop != true) return true;
+            if (!__runOriginal || CoopBehaviour.Instance?.PlayingCoop != true) return true;
             var sink = FindSink(__instance);
             var held = FindHeld(__0);
             if (sink == null || held == null) return true; // not the Kemy water interaction
             __result = false;
-            if (!InteractionContext.Suppressed)
+            if (!InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
                 Process(sink, held, KemySinkInput.Click);
             return false;
         }
 
-        private static bool BeforeKettlePoll(ref bool __result)
+        private static bool BeforeVendorClick(Component __instance, PickupableItem __1, ref bool __result)
         {
-            if (CoopBehaviour.Instance?.PlayingCoop != true) return true;
+            if (CoopBehaviour.Instance?.PlayingCoop != true || ResolveSink(__instance) == null || FindHeld(__1) == null)
+                return true;
+            // "Handled" is the vendor callback's result, not the stock click's.
+            // Its calling prefix retains the item in hand. No request or mutation here:
+            // the owned outer click already chose submit, pause, or compatibility refusal.
+            __result = true;
+            return false;
+        }
+
+        private static bool BeforeKettlePoll(ref bool __result, bool __runOriginal)
+        {
+            if (!__runOriginal || CoopBehaviour.Instance?.PlayingCoop != true) return true;
             // Match the exact alternate input's pointed-item + button fallback. Never replace
             // AutoLeveler's Update, placement methods or unrelated keyboard shortcuts.
             foreach (var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())
             {
-                if (pointer == null || !(pointer.GetHeldItem() is ShipItemKettle held) || !held.sold) continue;
+                if (pointer == null) continue;
+                // The audited vendor helper finds the component on the held object, not via a cast.
+                var pickup = pointer.GetHeldItem();
+                var held = pickup != null ? pickup.GetComponent<ShipItemKettle>() : null;
+                if (held == null || !held.sold) continue;
                 var target = pointer.GetPointedAtItem();
                 if (target == null && _pointedButton?.GetValue(pointer) is GoPointerButton button && button != null)
                     target = button.GetComponent<ShipItem>() ?? button.GetComponentInParent<ShipItem>();
                 var sink = FindSink(target);
                 if (sink == null) continue;
                 __result = true;
-                if (!InteractionContext.Suppressed)
+                if (!InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
                     Process(sink, held, KemySinkInput.LookedKettle);
                 return false;
             }

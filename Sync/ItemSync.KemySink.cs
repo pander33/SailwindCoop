@@ -208,7 +208,8 @@ namespace SailwindCoop.Sync
             contents = default(KemySinkTransfer.Contents);
             vessel = KemySinkVessel.Bottle;
             cook = null;
-            if (item is ShipItemBottle bottle) return ReadKemyBottle(bottle, out contents);
+            if (item is ShipItemBottle bottle)
+                return !VittlesCompat.IsCustomSinkVessel(bottle) && ReadKemyBottle(bottle, out contents);
             if (item is ShipItemKettle kettle)
             {
                 cook = kettle.GetComponent<CookableFood>();

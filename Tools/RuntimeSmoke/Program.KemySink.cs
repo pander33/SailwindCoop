@@ -5,6 +5,8 @@ internal static partial class Program
 {
     private static void RunKemySinkSmoke()
     {
+        RunKemySinkHarmonyBoundarySmoke();
+
         const float cabinet = KemySinkTransfer.CabinetCapacity;
         const int water = KemySinkTransfer.Water, wine = 3;
 

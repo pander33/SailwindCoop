@@ -147,6 +147,11 @@ namespace SailwindCoop.Sync
             bool run = true;
             PatchGuard.Run(() => {
                 string name = __originalMethod.Name;
+                // The paired sink result is already accounted for; HarmonyX still invokes
+                // this prefix on a handled stock method. Keep all other capture routes.
+                if (name == "OnItemClick" && __originalMethod.DeclaringType == typeof(ShipItemBottle) &&
+                    __instance is ShipItemBottle cabinet && __args.Length == 1 &&
+                    KemySinkCompat.OwnsBottleClick(cabinet, __args[0] as PickupableItem)) return;
                 // The alternative action on an item that is still for sale is its purchase
                 // (ShipItem.OnAltActivate -> Shopkeeper.TryToSellItem), not the item's own operation.
                 // A capture opened here would absorb the report of the bought item, and the host
