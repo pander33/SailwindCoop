@@ -125,6 +125,9 @@ namespace SailwindCoop.Sync
             {
                 AvatarPoseMath.LocomotionInputs inp = BuildInputs(Time.time);
                 _state.Snap(in inp);
+                _emoteWeightShift = _emoteWeightShiftTarget;
+                _emoteKneeBounce = _emoteKneeBounceTarget;
+                _emoteHips = _emoteHipsTarget;
                 _pose = AvatarPoseMath.Evaluate(ref _state, in inp, 1f / 60f, 1f / 60f);
                 _pendingStep = false;
             }
@@ -178,6 +181,10 @@ namespace SailwindCoop.Sync
                         _pose.ShinL = AvatarPoseMath.BoneEuler.Lerp(in _pose.ShinL, in _overlay.ShinLAdd, climbMask);
                         _pose.ThighR = AvatarPoseMath.BoneEuler.Lerp(in _pose.ThighR, in _overlay.ThighRAdd, climbMask);
                         _pose.ShinR = AvatarPoseMath.BoneEuler.Lerp(in _pose.ShinR, in _overlay.ShinRAdd, climbMask);
+                        var footLClimb = new AvatarPoseMath.BoneEuler(-(_overlay.ThighLAdd.Pitch + _overlay.ShinLAdd.Pitch) * 0.55f, 0f, 0f);
+                        var footRClimb = new AvatarPoseMath.BoneEuler(-(_overlay.ThighRAdd.Pitch + _overlay.ShinRAdd.Pitch) * 0.55f, 0f, 0f);
+                        _pose.FootL = AvatarPoseMath.BoneEuler.Lerp(in _pose.FootL, in footLClimb, climbMask);
+                        _pose.FootR = AvatarPoseMath.BoneEuler.Lerp(in _pose.FootR, in footRClimb, climbMask);
                     }
                     AvatarPoseMath.ClampAnatomicalJoints(ref _pose);
                 }
@@ -448,11 +455,13 @@ namespace SailwindCoop.Sync
             public void CancelHeldItemShift()
             {
                 _lastOverrideOverlayKind = 0;
+                _lastOverlayItemRot = default;
                 Ik?.CancelHeldItemShift();
             }
 
             private readonly NativePropContact _nativeContact = new NativePropContact();
             private byte _lastOverrideOverlayKind;
+            private AvatarPoseMath.BoneEuler _lastOverlayItemRot;
             private uint _lastCrewStrikeSeq;
             private float _lastBroomSweepStart = -999f;
 
@@ -570,16 +579,25 @@ namespace SailwindCoop.Sync
                         if (RotaryAnchor.AnchorLeft) Ik.UpdateLockstepTarget(false, rotLeftLocal);
                     }
                     Ik.Solve();
-                    if (BodyEffects != null && !eyeOverride && _lastOverrideOverlayKind != 0 && Ik.TryGetRightOverlayWorldShift(out Vector3 itemShift))
+                    if (BodyEffects != null && !eyeOverride && _lastOverrideOverlayKind != 0 &&
+                        Ik.TryGetRightOverlayWorldShift(out Vector3 itemShift, out float returnWeight))
                     {
-                        AvatarPoseMath.BoneEuler itemRot = (Loco != null && Loco.ActiveOverlay.Active)
-                            ? Loco.ActiveOverlay.HeldItemRotDelta
-                            : default;
+                        AvatarPoseMath.BoneEuler itemRot;
+                        if (Loco != null && Loco.ActiveOverlay.Active)
+                        {
+                            _lastOverlayItemRot = Loco.ActiveOverlay.HeldItemRotDelta;
+                            itemRot = AvatarPoseMath.BoneEuler.Scale(in _lastOverlayItemRot, returnWeight);
+                        }
+                        else
+                        {
+                            itemRot = AvatarPoseMath.BoneEuler.Scale(in _lastOverlayItemRot, returnWeight);
+                        }
                         BodyEffects.ApplyOverlayHeldItemShift(NetId, itemShift, _lastOverrideOverlayKind, root, itemRot);
                     }
                     else
                     {
                         _lastOverrideOverlayKind = 0;
+                        _lastOverlayItemRot = default;
                     }
                     if (OwnerAvatar != null)
                         ShowCoin(OwnerAvatar, Ik, ShowOfferCoin);

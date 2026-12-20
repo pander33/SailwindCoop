@@ -847,7 +847,7 @@ namespace SailwindCoop.Sync
             public Quaternion ClavicleBind, UpperBind, LowerBind, HandBind;
             public Quaternion ClavModelToBone, ClavBoneToModel;
             public Quaternion HandModelToBone, HandBoneToModel;
-            public Quaternion UpperFrameInBone, LowerFrameInBone;
+            public Quaternion UpperFrameInv, LowerFrameInv;
             public bool HasPlaneFrames;
             public float Side;            // +1 right, -1 left
             public bool Active;
@@ -931,26 +931,37 @@ namespace SailwindCoop.Sync
         /// World-space displacement applied to the right hand by an item-carrying action overlay
         /// (e.g. bringing pipe/elixir to mouth), so remote 1-handed held props travel with the hand.
         /// </summary>
-        public bool TryGetRightOverlayWorldShift(out Vector3 worldShift)
+        public bool TryGetRightOverlayWorldShift(out Vector3 worldShift, out float returnWeight)
         {
             worldShift = Vector3.zero;
+            returnWeight = 0f;
             if (!_right.Active || _right.TargetRelative ||
                 (!_right.AppliedOverlayOverride && !_right.ReturningFromOverlayOverride) ||
                 _right.Weight <= 0.001f || _root == null)
                 return false;
-            Vector3 baseWorld = _root.TransformPoint(_right.Target);
-            worldShift = (_right.LastSolvedTargetWorld - baseWorld) * Mathf.SmoothStep(0f, 1f, _right.Weight);
+            float smoothW = Mathf.SmoothStep(0f, 1f, _right.Weight);
             // The analytic wrist is clamped to arm reach but a native carry target can
             // lie beyond it. Their distance is not a valid end condition by itself.
-            if (_right.ReturningFromOverlayOverride)
-                worldShift *= AvatarPoseMath.HeldOverlayReturnWeight(_right.OverlayReturnSeconds);
-            if (worldShift.sqrMagnitude <= 1e-6f)
+            returnWeight = _right.ReturningFromOverlayOverride
+                ? smoothW * AvatarPoseMath.HeldOverlayReturnWeight(_right.OverlayReturnSeconds)
+                : smoothW;
+            if (returnWeight <= 1e-4f)
+            {
+                _right.ReturningFromOverlayOverride = false;
+                return false;
+            }
+            Vector3 baseWorld = _root.TransformPoint(_right.Target);
+            worldShift = (_right.LastSolvedTargetWorld - baseWorld) * returnWeight;
+            if (worldShift.sqrMagnitude <= 1e-6f && _right.ReturningFromOverlayOverride)
             {
                 _right.ReturningFromOverlayOverride = false;
                 return false;
             }
             return true;
         }
+
+        public bool TryGetRightOverlayWorldShift(out Vector3 worldShift)
+            => TryGetRightOverlayWorldShift(out worldShift, out _);
 
         public void CancelHeldItemShift()
         {
@@ -1033,8 +1044,8 @@ namespace SailwindCoop.Sync
                     lBackModel.Normalize();
                     Quaternion upperModelToBone = Quaternion.Inverse(invModel * arm.Upper.rotation);
                     Quaternion lowerModelToBone = Quaternion.Inverse(invModel * arm.Lower.rotation);
-                    arm.UpperFrameInBone = upperModelToBone * Quaternion.LookRotation(uBindModel, uBackModel);
-                    arm.LowerFrameInBone = lowerModelToBone * Quaternion.LookRotation(lBindModel, lBackModel);
+                    arm.UpperFrameInv = Quaternion.Inverse(upperModelToBone * Quaternion.LookRotation(uBindModel, uBackModel));
+                    arm.LowerFrameInv = Quaternion.Inverse(lowerModelToBone * Quaternion.LookRotation(lBindModel, lBackModel));
                     arm.HasPlaneFrames = true;
                 }
             }
@@ -1436,7 +1447,8 @@ namespace SailwindCoop.Sync
                 : _root.TransformPoint(arm.Smoothed);
 
             Vector3 toTarget = target - a;
-            float dist = Mathf.Clamp(toTarget.magnitude, reach * 0.16f, reach * 0.997f);
+            float minDist = Mathf.Min(reach * 0.95f, Mathf.Max(reach * 0.16f, Mathf.Abs(upperLen - lowerLen) + 0.02f));
+            float dist = Mathf.Clamp(toTarget.magnitude, minDist, reach * 0.997f);
             Vector3 dir = toTarget.sqrMagnitude > 1e-8f ? toTarget.normalized : _model.forward;
             arm.LastSolvedTargetWorld = a + dir * dist;
 
@@ -1473,10 +1485,10 @@ namespace SailwindCoop.Sync
                 Vector3 lDir = (dir * cosB - pole * sinB).normalized;
                 Vector3 lBack = (dir * sinB + pole * cosB).normalized;
 
-                arm.Upper.rotation = Quaternion.LookRotation(uDir, uBack) * Quaternion.Inverse(arm.UpperFrameInBone);
+                arm.Upper.rotation = Quaternion.LookRotation(uDir, uBack) * arm.UpperFrameInv;
                 ikUpperLocal = arm.Upper.localRotation;
 
-                Quaternion lowerWorld = Quaternion.LookRotation(lDir, lBack) * Quaternion.Inverse(arm.LowerFrameInBone);
+                Quaternion lowerWorld = Quaternion.LookRotation(lDir, lBack) * arm.LowerFrameInv;
                 if (arm.EffectiveHasWrist && Mathf.Abs(arm.EffectiveWrist.Yaw) > 0.01f)
                 {
                     // Distribute ~62% of pronation/supination along the forearm axis so low-poly

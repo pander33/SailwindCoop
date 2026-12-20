@@ -625,9 +625,12 @@ namespace SailwindCoop.Sync
                 case KindRodCast:
                 {
                     if (emoteActive) return;
-                    float cast = u < 0.35f
-                        ? -AvatarPoseMath.SmoothStep01(u / 0.35f)
-                        : AvatarPoseMath.Lerp(-1f, 1f, AvatarPoseMath.SmoothStep01((u - 0.35f) / 0.65f));
+                    // Wind-up (0..0.32) -> cast whip (0.32..0.66) -> smooth recovery back to neutral (0.66..1.0)
+                    float cast = u < 0.32f
+                        ? -AvatarPoseMath.SmoothStep01(u / 0.32f)
+                        : (u < 0.66f
+                            ? AvatarPoseMath.Lerp(-1f, 1f, AvatarPoseMath.SmoothStep01((u - 0.32f) / 0.34f))
+                            : (1f - AvatarPoseMath.SmoothStep01((u - 0.66f) / 0.34f)));
                     p.Active = true;
                     p.RightHand = true;
                     p.RightRelTarget = new AvatarPoseMath.Vec3(0.08f, 0.38f - 0.22f * cast, 0.38f + 0.42f * Math.Max(0f, cast));

@@ -493,9 +493,12 @@ namespace SailwindCoop.RuntimeSmoke
                        oakum.HasRightWrist && Math.Abs(oakum.HeldItemRotDelta.Pitch) > 5f,
                     "OakumCaulk must set wrist orientation and tool rotation");
                 ov.Notify(AvatarActionOverlays.KindRodCast, 0, 0, 86.0f);
-                assert(ov.Evaluate(86.50f, 0f, 0f, false, false, out var cast) &&
+                assert(ov.Evaluate(86.42f, 0f, 0f, false, false, out var cast) &&
                        cast.HasRightWrist && Math.Abs(cast.HeldItemRotDelta.Pitch) > 8f,
                     "RodCast must set wrist orientation and rod pitch swing");
+                assert(ov.Evaluate(86.675f, 0f, 0f, false, false, out var castEnd) &&
+                       Math.Abs(castEnd.HeldItemRotDelta.Pitch) < 2f,
+                    $"RodCast must recover smoothly near 0 at end of cast (got {castEnd.HeldItemRotDelta.Pitch:F1} deg)");
                 ov.Notify(AvatarActionOverlays.KindRiggingClimb, 0, 0, 88.0f);
                 assert(ov.Evaluate(88.34f, 0f, 0f, false, false, out var climbWrists) &&
                        climbWrists.HasRightWrist && climbWrists.HasLeftWrist,

@@ -493,7 +493,10 @@ namespace SailwindCoop.Avatar
             bool hasWave = _motion == PreviewMotion.Wave &&
                            EmoteCatalog.Evaluate(EmoteId.Wave, unscaledTime % 2.65f, 0f, out waveEp);
             if (hasWave)
+            {
                 AvatarPoseMath.ApplyEmoteLowerBody(ref pose, waveEp.WeightShiftX, waveEp.KneeBounce, in waveEp.HipsAdd, 1f);
+                AvatarPoseMath.ClampAnatomicalJoints(ref pose);
+            }
             _rigMap.ApplyPose(in pose);
 
             // When seated in FullBody framing, soften vertical drop so the figure stays centered in the viewport
