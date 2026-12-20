@@ -20,8 +20,9 @@ namespace SailwindCoop.WorldServer
             internal AtomicIntentKey? OpenKey;
         }
 
-        private bool AtomicMissionStageAvailable => _qualifiedAtomicBoundMissionStage && !IsDraining &&
+        private bool AtomicMissionStageConfigured => _qualifiedAtomicBoundMissionStage &&
             (Database.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0;
+        private bool AtomicMissionStageAvailable => AtomicMissionStageConfigured && !IsDraining;
 
         private bool TryGetAtomicMissionBinding(WorldClientSession session, out T.Binding binding)
         {

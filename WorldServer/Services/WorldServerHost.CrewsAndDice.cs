@@ -939,6 +939,15 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (AtomicMissionStageConfigured)
+            {
+                // A notification without an exact freight/item identity cannot
+                // settle a second path in a staged world. Verified ordinary
+                // hand-ins still use their existing PreparedDelivery entry.
+                SendPersonalWalletSnapshot(session);
+                return;
+            }
+
             CreditAndNotifyMissionReward(session, actor, crew, reward, wallNowMs, null);
         }
 
