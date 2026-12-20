@@ -36,6 +36,7 @@
     <Compile Include="..\..\Sync\OperationLedger.cs" Link="OperationLedger.cs" />
     <Compile Include="..\..\Sync\ItemAuthoring.cs" Link="ItemAuthoring.cs" />
     <Compile Include="..\..\Sync\ItemResultProgress.cs" Link="ItemResultProgress.cs" />
+    <Compile Include="..\..\Sync\KemySinkTransfer.cs" Link="KemySinkTransfer.cs" />
     <Compile Include="..\..\Sync\ItemStateGate.cs" Link="ItemStateGate.cs" />
     <Compile Include="..\..\Sync\ItemAgeing.cs" Link="ItemAgeing.cs" />
     <Compile Include="..\..\Net\ItemDetails.cs" Link="Net\ItemDetails.cs" />
@@ -73,6 +74,7 @@
     <Compile Include="..\..\Sync\AnchorShipyardPolicy.cs" Link="AnchorShipyardPolicy.cs" />
     <Compile Include="..\..\Sync\AnchorShipyardBranch.cs" Link="AnchorShipyardBranch.cs" />
     <Compile Include="..\..\Sync\KemyShopMeshContract.cs" Link="KemyShopMeshContract.cs" />
+    <Compile Include="..\..\Sync\KemyPublishedContent.cs" Link="KemyPublishedContent.cs" />
     <Compile Include="..\..\Sync\NativeGuestMooringThrow.cs" Link="NativeGuestMooringThrow.cs" />
     <Compile Include="..\..\Sync\StepSignal.cs" Link="StepSignal.cs" />
     <Compile Include="..\..\Sync\SplashDetector.cs" Link="SplashDetector.cs" />

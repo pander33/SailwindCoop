@@ -41,10 +41,34 @@ internal static partial class Program
     }
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--kemy-sink-only")
+        {
+            RunKemySinkSmoke();
+            Console.WriteLine("Kemy sink smoke: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if ((args.Length == 1 || args.Length == 2) && args[0] == "--kemy-mesh-only")
         {
             KemyShopMeshTests.Run(Test, Assert, args.Length == 2 ? Path.GetFullPath(args[1]) : null);
             Console.WriteLine("Kemy mesh smoke: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length >= 1 && args.Length <= 3 && args[0] == "--kemy-gate-only")
+        {
+            RunKemyGateSmoke(args.Length >= 2 ? Path.GetFullPath(args[1]) : null,
+                args.Length == 3 ? Path.GetFullPath(args[2]) : null);
+            Console.WriteLine("Kemy feature gate smoke: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Length != 0 && args[0] == "--kemy-storage-only")
+        {
+            if (args.Length != 4)
+            {
+                Console.Error.WriteLine("Usage: RuntimeSmoke --kemy-storage-only <candidate-coop-dll> <0.14.1-coop-dll> <published-kemy-1.8.0-dll>");
+                return 2;
+            }
+            RunKemyFurnitureSmoke(args[1], args[2], args[3]);
+            Console.WriteLine("Kemy furniture smoke: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
         if ((args.Length == 1 || args.Length == 2) && args[0] == "--classic-native-only")
@@ -68,6 +92,8 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            RunKemySinkSmoke();
+            RunKemyGateSmoke(null);
             KemyShopMeshTests.Run(Test, Assert);
             Test("world pause keeps the clock held until the last reason clears", () => {
                 var clock = new WorldPauseClock();

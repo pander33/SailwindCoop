@@ -7,7 +7,7 @@ using SailwindCoop.Net;
 
 namespace ProtocolSmoke
 {
-    internal static class Program
+    internal static partial class Program
     {
         private static int Main()
         {
@@ -61,8 +61,10 @@ namespace ProtocolSmoke
             TestRosterVersions(failures);
             TestDeckForceBatches(failures);
             TestOperationFieldMerge(failures);
+            TestKemySinkRequest(failures);
             TestVittlesState(failures);
             TestCargoTradeJournal(failures);
+            TestKemyPortablePump(failures);
             int populated = 0, truncated = 0;
             TestChannelRouting(failures);
             TestVoiceProtocol(failures);
@@ -904,6 +906,57 @@ namespace ProtocolSmoke
                         failures.Add("Malformed native handshake suffix was accepted");
                 }
             }
+        }
+
+        private static void TestKemySinkRequest(List<string> failures)
+        {
+            try
+            {
+                var old = new ItemOperationRequestMsg { OperationId = 29 };
+                byte[] original = Protocol.Write(old).CopyData();
+                if (Protocol.Version != 132 || original.Length != 18 ||
+                    !original.SequenceEqual(new byte[] { (byte)MsgType.ItemOperationRequest, 29, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }))
+                    throw new Exception("legacy operation bytes changed");
+                old.WorldEffects = ItemOperationRequestMsg.KemySinkPair;
+                old.Sink = new KemySinkRequest(2, 39, 497, 10, 79, 82, 9);
+                byte[] data = Protocol.Write(old).CopyData();
+                var reader = new NetDataReader(data, 1, data.Length);
+                var decoded = Protocol.ReadBody(old.Type, reader) as ItemOperationRequestMsg;
+                if (data.Length != original.Length + 25 || reader.AvailableBytes != 0 || decoded == null ||
+                    decoded.Sink.Input != 2 || decoded.Sink.SinkId != 39 || decoded.Sink.SinkPrefab != 497 ||
+                    decoded.Sink.SinkRevision != 10 || decoded.Sink.HeldId != 79 || decoded.Sink.HeldPrefab != 82 ||
+                    decoded.Sink.HeldRevision != 9 || decoded.Changes.Length != 0 ||
+                    PeerExt.ChannelFor(old.Type) != PeerExt.InteractiveChannel)
+                    throw new Exception("optional exact-pair request changed");
+                for (int length = original.Length; length < data.Length; ++length)
+                    if (Protocol.ReadBody(old.Type, new NetDataReader(data, 1, length)) != null)
+                        throw new Exception("accepted truncated optional suffix");
+                byte[] extra = new byte[data.Length + 1]; Buffer.BlockCopy(data, 0, extra, 0, data.Length);
+                if (Protocol.ReadBody(old.Type, new NetDataReader(extra, 1, extra.Length)) != null)
+                    throw new Exception("accepted bytes after optional suffix");
+                // Results require no feature bit or new tag. Legacy clients receive the same two
+                // ordinary absolute item states they've always rendered.
+                foreach (byte status in new[] { ItemOperationBody.Applied, ItemOperationBody.MissingTarget })
+                {
+                    var result = new ItemOperationResultMsg
+                    {
+                        OperationId = 29, Actor = 7, Status = status,
+                        Changed = new[] { new ItemStateMsg { InstanceId = 39, Health = 10, Requester = 7, RequestId = 29 },
+                            new ItemStateMsg { InstanceId = 79, Health = 3, Requester = 7, RequestId = 29 } },
+                    };
+                    byte[] reply = Protocol.Write(result).CopyData();
+                    var decodedReply = Protocol.ReadBody(result.Type, new NetDataReader(reply, 1, reply.Length))
+                        as ItemOperationResultMsg;
+                    if (decodedReply == null || decodedReply.Status != status ||
+                        decodedReply.WorldEffects != 0 || decodedReply.Changed.Length != 2 ||
+                        decodedReply.Changed[0].Health != 10 || decodedReply.Changed[1].Health != 3 ||
+                        decodedReply.Changed.Any(state => state.Requester != 7 || state.RequestId != 29) ||
+                        PeerExt.ChannelFor(result.Type) != PeerExt.InteractiveChannel)
+                        throw new Exception("result or prediction correction no longer uses the legacy pair projection");
+                }
+            }
+            catch (Exception e) { failures.Add("Kemy sink protocol: " + e.Message); }
         }
 
         private static void CheckPopulatedMessage(INetMessage msg, List<string> failures, ref int populated, ref int truncated)

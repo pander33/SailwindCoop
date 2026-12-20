@@ -1562,6 +1562,13 @@ namespace SailwindCoop.Sync
 
             bool acceptClientScalars = (msg.Action == ItemAction.State || msg.Action == ItemAction.Drop) &&
                 !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision);
+            // Moving/nailing a cabinet still uses ordinary custody and pose replication. Its
+            // two liquid scalars, however, only change through the accepted host pair.
+            if (acceptClientScalars && KemySinkCompat.IsSink(e.Item, e.PrefabIndex))
+            {
+                msg.Amount = e.Item.amount;
+                msg.Health = e.Item.health;
+            }
             bool worldDrop = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.World;
             bool delayedContainerDrop = msg.Action == ItemAction.Drop && msg.CargoIndex == -2;
             bool attachedDrop = msg.Action == ItemAction.Drop && msg.Attached;
@@ -1685,6 +1692,7 @@ namespace SailwindCoop.Sync
             if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != _net.MyNetId);
             if (!locallyHeld && pose) PushRemoteItemPose(e, msg);
             e.AppliedRemoteState = ownReport || locallyHeld ? null : msg;
+            ObserveKemyPumpPlacement(msg, e.Item);
             e.AppliedLocalRequest = e.LastLocalRequest;
             e.Gate.Commit(accepted);
             return ItemApplyStatus.Applied;
@@ -2733,6 +2741,7 @@ namespace SailwindCoop.Sync
                 if (allowReuse && ReferenceEquals(state, _extraScratch)) _extraScratch = null;
             }
             state.Revision = e.Revision;
+            if (_net.Role == Role.Host) ObserveKemyPumpPlacement(state, e.Item);
             e.InstrumentEpoch.Observe(state.Revision, state.Requester, state.RequestId);
             return state;
         }

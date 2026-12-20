@@ -682,6 +682,7 @@ namespace SailwindCoop.Sync
             (ClimateCompat.Ready ? ModFeatures.Climate : ModFeatures.None) |
             (ThrowingHooksCompat.Ready ? ModFeatures.ThrowingHooks : ModFeatures.None) |
             (SailCustomizationCompat.Ready ? ModFeatures.SailCustomization : ModFeatures.None) |
+            KemyFurnitureProtocol.LocalFeature |
             (SeaLifeCompat.Enabled ? ModFeatures.SeaLife : ModFeatures.None) |
             (EconomicEventsCompat.Ready ? ModFeatures.EconomicEvents : ModFeatures.None) |
             (BetterTradeBookCompat.Ready ? ModFeatures.BetterTradeBook : ModFeatures.None) |

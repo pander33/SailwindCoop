@@ -1514,6 +1514,11 @@ namespace SailwindCoop.Net
             => peer != null && _sessions.TryGetValue(peer.Id, out var session) && session.Peer == peer
                 ? session.ModFeatures : ModFeatures.None;
 
+        internal bool HasReadyPeerFeature(NetPeer peer, ModFeatures feature)
+            => Role == Role.Host && peer != null && _sessions.TryGetValue(peer.Id, out var session) &&
+                session.Peer == peer && session.HandshakeDone && session.JoinState == MemberJoinState.Ready &&
+                (session.ModFeatures & feature) == feature;
+
         internal ModFeatures HostModFeatures { get; set; }
 
         internal bool HasModPeer(ModFeatures feature)

@@ -163,6 +163,7 @@ namespace SailwindCoop.Net
         Climate = 1u << 19,
         ThrowingHooks = 1u << 20,
         SailCustomization = 1u << 21,
+        KemyFurnitureInteractions = 1u << 22,
         Clothesline = 1u << 23,
         SeaLife = 1u << 24,
         MissionRework = 1u << 25,
