@@ -32,6 +32,12 @@ namespace ProtocolSmoke
 
             var keyA = new PortablePumpTarget(77, 9, 10, 3);
             var keyB = new PortablePumpTarget(78, 9, 10, 3);
+            Check(keyA.MatchesGuestProjection(true, false, 9) &&
+                !keyA.MatchesGuestProjection(false, false, 9) &&
+                !keyA.MatchesGuestProjection(true, true, 9) &&
+                !keyA.MatchesGuestProjection(true, false, 10) &&
+                !default(PortablePumpTarget).MatchesGuestProjection(true, false, 0),
+                "guest visual needs the latest canonically applied placement and cannot use a pending or stale one");
             var installed = new[] { keyB, keyA }; // one peer's enumeration differs from the other's.
             var stroke = new PumpStrokeMsg { BoatIndex = 10, Generation = 3, PumpIndex = PortablePumpTarget.Marker,
                 PortableTarget = keyA, Rotation = 7f, Effort = .5f };

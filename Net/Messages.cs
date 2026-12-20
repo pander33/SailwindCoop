@@ -1287,6 +1287,9 @@ namespace SailwindCoop.Net
             return true;
         }
 
+        internal bool MatchesGuestProjection(bool hasAppliedState, bool placementPending, uint appliedRevision)
+            => Valid && hasAppliedState && !placementPending && Placement == appliedRevision;
+
         internal bool IsSame(PortablePumpTarget other) => Valid && other.Valid && Equals(other);
         public bool Equals(PortablePumpTarget other) => Item == other.Item && Placement == other.Placement &&
             Boat == other.Boat && Generation == other.Generation;

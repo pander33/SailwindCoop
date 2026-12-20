@@ -74,7 +74,7 @@ namespace SailwindCoop.Sync
         {
             boat = null; index = BoatLocator.NoBoat; axis = Vector3.up; sign = 1f;
             if (!Ready || !IsPortableItem(item) || !item.gameObject.activeInHierarchy ||
-                !item.sold || !item.nailed || item.held != null || item.currentActualBoat == null)
+                !item.sold || !item.nailed || item.held != null)
                 return false;
             var companion = item.GetComponent(_companion);
             if (companion == null || !(companion is Behaviour behaviour) || !behaviour.isActiveAndEnabled ||
@@ -83,25 +83,59 @@ namespace SailwindCoop.Sync
             if (resolved == null || !resolved.isActiveAndEnabled || (handle != null && handle != resolved) ||
                 MovableRoot(resolved) != item || resolved.damage == null || resolved.damage.sunk) return false;
 
-            // Match Kemy's canonical native BoatDamage resolution. Do not
-            // accept its loose fallback to walk collider/ancestry when the
-            // shared item's actual boat is absent or points to another hull.
             var current = item.currentActualBoat;
-            var nativeDamage = current.GetComponent<BoatDamage>() ?? current.GetComponentInParent<BoatDamage>() ??
-                current.GetComponentInChildren<BoatDamage>();
-            if (nativeDamage == null || nativeDamage != resolved.damage) return false;
-            for (var t = current; t != null; t = t.parent)
+            if (current != null)
             {
-                ushort found = BoatLocator.IndexOf(t);
-                if (found == BoatLocator.NoBoat || BoatLocator.FindByIndex(found) != t) continue;
-                boat = t; index = found; break;
+                // A real native attachment stays authoritative, including on
+                // the host. A conflicting native attachment never gets a fallback.
+                if (NativeBoatDamage(current) != resolved.damage) return false;
+                for (var t = current; t != null; t = t.parent)
+                {
+                    ushort found = BoatLocator.IndexOf(t);
+                    if (found == BoatLocator.NoBoat || BoatLocator.FindByIndex(found) != t) continue;
+                    boat = t; index = found; break;
+                }
+                if (boat == null) return false;
             }
-            if (boat == null) return false;
+            else if (!TryGuestProjection(item, resolved, out boat, out index)) return false;
             var values = (Vector3)_axis.GetValue(companion);
             if (!Finite(values.x) || !Finite(values.y) || !Finite(values.z) || !Finite(values.sqrMagnitude)) return false;
             axis = values.sqrMagnitude > .0001f ? values.normalized : Vector3.up;
             sign = (bool)_invert.GetValue(companion) ? -1f : 1f;
             return true;
+        }
+
+        private static BoatDamage NativeBoatDamage(Transform boat)
+            => boat.GetComponent<BoatDamage>() ?? boat.GetComponentInParent<BoatDamage>() ??
+                boat.GetComponentInChildren<BoatDamage>();
+
+        // A nailed guest replica can be correctly parented after receiving
+        // ItemState without vanilla's physics fields. Use only its exact
+        // approved deck projection; don't initialize or rewrite native fields.
+        private static bool TryGuestProjection(ShipItem item, BilgePump handle, out Transform boat, out ushort index)
+        {
+            boat = null; index = BoatLocator.NoBoat;
+            var coop = CoopBehaviour.Instance;
+            if (coop?.PlayingCoop != true || coop.Net.Role != Role.Client || ItemSync.Instance == null)
+                return false;
+
+            var visualDamage = item.GetComponentInParent<BoatDamage>();
+            if (visualDamage == null || visualDamage != handle.damage) return false;
+            var walk = item.currentWalkCol;
+            if (walk != null && (walk.GetComponentInParent<BoatDamage>() ??
+                walk.GetComponentInChildren<BoatDamage>()) != visualDamage) return false;
+
+            for (var t = item.transform.parent; t != null; t = t.parent)
+            {
+                ushort found = BoatLocator.IndexOf(t);
+                if (found == BoatLocator.NoBoat) continue;
+                // The first tracked ancestor is the actual geometry. Don't
+                // skip a conflicting nested hull to reach the expected one.
+                if (BoatLocator.FindByIndex(found) != t || NativeBoatDamage(t) != visualDamage ||
+                    !ItemSync.Instance.HasCurrentKemyPumpReplica(item, found)) return false;
+                boat = t; index = found; return true;
+            }
+            return false;
         }
 
         internal static BilgePump Handle(ShipItem item)
