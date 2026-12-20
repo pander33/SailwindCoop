@@ -99,6 +99,8 @@ namespace SailwindCoop.Net
         // Identity supplied by the runtime layer.
         public string ModVersion = "0.0.1";
         public string GameBuild = "";
+        internal ClassicMooringSchema NativeMooringSchema;
+        internal bool Released103Module;
         public Func<string> WorldIdProvider = () => "";   // host's save identity ("" = unknown)
         public string PlayerName = "Player";
         public string PlayerGuid = "";
@@ -765,6 +767,7 @@ namespace SailwindCoop.Net
                     ModVersion = ModVersion,
                     WorldId = WorldIdProvider(),
                     GameBuild = GameBuild,
+                    NativeMooringSchema = NativeMooringSchema,
                     PlayerName = PlayerName,
                     SelectedAvatar = mySelection,
                     PlayerGuid = PlayerGuid,
@@ -1043,6 +1046,9 @@ namespace SailwindCoop.Net
                 AssignedNetId = assigned,
                 ServerTick = Clock.ServerTick,
                 HostPlayerName = PlayerName,
+                // Reply in the original format to an admitted legacy 1.0.3 guest.
+                NativeMooringSchema = hello.NativeMooringSchema == ClassicMooringSchema.None
+                    ? ClassicMooringSchema.None : NativeMooringSchema,
             }, DeliveryMethod.ReliableOrdered);
 
             _log("[CoopNet] Client accepted: " + session.PlayerName + " -> NetId " + assigned +
@@ -1127,9 +1133,11 @@ namespace SailwindCoop.Net
                 detail = ModVersions.ProtocolMismatch(Protocol.Version, h.ProtocolVersion, ModVersion);
                 return RejectReason.ProtocolMismatch;
             }
-            if (!string.IsNullOrEmpty(GameBuild) && !string.Equals(GameBuild, h.GameBuild, StringComparison.Ordinal))
+            string problem = ClassicGameCompatibility.CheckHello(GameBuild, h.GameBuild, NativeMooringSchema,
+                h.NativeMooringSchema, Released103Module);
+            if (problem != null)
             {
-                detail = "host Sailwind " + GameBuild + ", guest Sailwind " +
+                detail = problem + "; host Sailwind " + GameBuild + ", guest Sailwind " +
                     (string.IsNullOrEmpty(h.GameBuild) ? "unknown" : h.GameBuild);
                 return RejectReason.GameBuildMismatch;
             }
@@ -1158,7 +1166,15 @@ namespace SailwindCoop.Net
 
         private void HandleHelloAck(HelloAckMsg ack)
         {
-            if (Role != Role.Client) return;
+            if (Role != Role.Client || State != LinkState.Handshaking) return;
+            string problem = ClassicGameCompatibility.CheckPeer(NativeMooringSchema, ack.NativeMooringSchema,
+                Released103Module && GameBuild == "1.0.3");
+            if (problem != null)
+            {
+                HandleReject(new RejectMsg { Reason = RejectReason.GameBuildMismatch, Detail = problem });
+                _hostPeer?.Disconnect();
+                return;
+            }
             State = LinkState.Connected;
             LastError = "";
             LastDisconnectReason = "";
@@ -1179,7 +1195,7 @@ namespace SailwindCoop.Net
             if (Role != Role.Client) return;
             State = LinkState.Rejected;
             LastError = rej.Reason == RejectReason.GameBuildMismatch
-                ? "Different game versions: " + rej.Detail + "."
+                ? "Incompatible game or mod builds: " + rej.Detail + "."
                 : rej.Reason == RejectReason.ProtocolMismatch && !string.IsNullOrEmpty(rej.Detail)
                 ? "Different mod versions: " + rej.Detail + "."
                 : "Host rejected: " + rej.Reason + " (" + rej.Detail + ")";

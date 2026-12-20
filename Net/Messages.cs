@@ -245,6 +245,7 @@ namespace SailwindCoop.Net
         public string SelectedAvatar = ""; // avatar bundle file name, e.g. "avatar1.bundle"
         public string PlayerGuid = "";
         public string GameBuild = "";
+        public ClassicMooringSchema NativeMooringSchema;
 
         public MsgType Type => MsgType.Hello;
 
@@ -257,6 +258,7 @@ namespace SailwindCoop.Net
             w.Put(SelectedAvatar ?? "");
             w.Put(PlayerGuid ?? "");
             w.Put(GameBuild ?? "", 64);
+            ClassicGameCompatibility.Write(w, NativeMooringSchema);
         }
 
         public void Deserialize(NetDataReader r)
@@ -268,6 +270,7 @@ namespace SailwindCoop.Net
             SelectedAvatar = r.GetString();
             PlayerGuid = r.GetString(64);
             GameBuild = r.GetString(64);
+            NativeMooringSchema = ClassicGameCompatibility.Read(r);
         }
     }
 
@@ -276,6 +279,7 @@ namespace SailwindCoop.Net
         public uint AssignedNetId;       // the joining player's NetId
         public long ServerTick;          // host clock at send (ms)
         public string HostPlayerName = "";
+        public ClassicMooringSchema NativeMooringSchema;
 
         public MsgType Type => MsgType.HelloAck;
 
@@ -284,6 +288,7 @@ namespace SailwindCoop.Net
             w.Put(AssignedNetId);
             w.Put(ServerTick);
             w.Put(HostPlayerName);
+            ClassicGameCompatibility.Write(w, NativeMooringSchema);
         }
 
         public void Deserialize(NetDataReader r)
@@ -291,6 +296,7 @@ namespace SailwindCoop.Net
             AssignedNetId = r.GetUInt();
             ServerTick = r.GetLong();
             HostPlayerName = r.GetString();
+            NativeMooringSchema = ClassicGameCompatibility.Read(r);
         }
     }
 

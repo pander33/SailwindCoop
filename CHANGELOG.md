@@ -2,6 +2,14 @@
 
 All notable user-facing changes are documented in this file.
 
+## Unreleased (Classic)
+
+- Restore guest mooring throws and protect unrelated anchors in the shipyard on Sailwind 1.0.5.
+- Compatible 1.0.x maintenance updates no longer require exactly matching game version strings.
+  Both peers check the native hooks and must agree on how saved moorings load. The 1.0.4 and
+  1.0.5 save behaviours differ, so that pair must match game builds. Wire protocol 132, save
+  format and world item checks are unchanged. Use this patched mod on both sides.
+
 ## [0.14.0] - 2026-12-17
 
 Sailwind 1.0.3 compatibility release for Classic player-hosted co-op over Steam, LAN or VPN.

@@ -33,7 +33,7 @@ namespace SailwindCoop.Sync
                     harmony.Patch(m, prefix: Callback(nameof(PreRopeDrop)));
                 });
             }
-            if (Sailwind103Abi.Verified)
+            if (ClassicNativeHooks.Rope)
                 hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeSequence",
                     new[] { typeof(Vector3), typeof(GPButtonDockMooring) },
                     m => harmony.Patch(m, postfix: Callback(nameof(PostNativeThrowSequence))));

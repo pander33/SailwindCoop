@@ -41,6 +41,13 @@ internal static partial class Program
     }
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--classic-native-only")
+        {
+            RunClassicNativeTests();
+            Test("Classic startup diagnostics", VerifyClassicStartupNotice);
+            Console.WriteLine("Classic native smoke: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Length == 2)
         {
             if (args[0] == "before") AtomicSaveFile.Write(args[1], s => {
@@ -1244,33 +1251,7 @@ internal static partial class Program
                 Assert(trail[399].Contains(" WARN www") && trail[399].Length < 330, "a long line is cut");
                 Assert(log.RecentSnapshot().Length == 1, "information does not push warnings out of the short list");
             });
-            Test("stable Sailwind 1.0.3 startup notice describes the native fault or version mismatch", () => {
-                const string fault = "TypeLoadException: source reason\nstack";
-                foreach (string game in new[] { "1.0.3", "1.0.3f1", "1.0.3.0", "v1.0.3" })
-                {
-                    string message = SailwindCoop.Runtime.StartupText.Describe(game, fault);
-                    Assert(message.Contains("(" + game + ")") && message.Contains("source reason") &&
-                        !message.Contains("stack") && !message.Contains("Update"), game + " must keep the actual startup fault");
-                }
-                foreach (string game in new[] { "1.0.4", "1.1", "v1.1", "1.0.3.1" })
-                {
-                    string message = SailwindCoop.Runtime.StartupText.Describe(game, fault);
-                    Assert(message.Contains("built for Sailwind 1.0.3") && message.Contains(game) &&
-                        message.Contains("Update Sailwind Co-op") && !message.Contains("source reason"), message);
-                }
-                foreach (string game in new[] { "0.39", "1.0.2" })
-                {
-                    string message = SailwindCoop.Runtime.StartupText.Describe(game, fault);
-                    Assert(message.Contains("needs Sailwind 1.0.3") && message.Contains(game) &&
-                        message.Contains("Update the game") && !message.Contains("source reason"), message);
-                }
-                foreach (string game in new[] { null, "dev" })
-                {
-                    string message = SailwindCoop.Runtime.StartupText.Describe(game, fault);
-                    Assert(message.Contains("this game is " + (game ?? "unknown")) &&
-                        message.Contains("Check that your game and mod versions match"), message);
-                }
-            });
+            Test("Classic startup explains native faults separately from an unsupported version family", VerifyClassicStartupNotice);
             Test("the step signal fits beside the hand bits, and steps follow the distance walked", () => {
                 for (int ground = 0; ground <= 5; ground++)
                     foreach (bool water in new[] { false, true })
@@ -1408,11 +1389,7 @@ internal static partial class Program
             SailwindCoop.RuntimeSmoke.VoiceChatTests.Run(Test, Assert, dir);
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
-            Test("Sailwind 1.0.3 native settings swap keeps accessible pause controls on failure", VerifyNativeSettingsPageToggle);
-            Test("Sailwind 1.0.3 title Co-op builds from the Settings panel's native quit template", VerifyStableTitleMenuLayout);
-            Test("Sailwind 1.0.3 shipyard reset is limited to the edited host anchor", VerifyStableAnchorShipyard);
-            Test("Sailwind 1.0.3 unrelated anchors skip the stock shipyard log and keep physics", VerifyAnchorShipyardBranch);
-            Test("Sailwind 1.0.3 Classic guest visual throw does not claim the host's mooring", VerifyStableGuestMooring);
+            RunClassicNativeTests();
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
                 var host = new ItemDetails
                 {

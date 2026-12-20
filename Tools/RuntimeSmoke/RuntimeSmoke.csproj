@@ -64,6 +64,8 @@
     <Compile Include="..\..\Voice\VoiceAvatarVisuals.cs" Link="Voice\VoiceAvatarVisuals.cs" />
     <Compile Include="..\..\Voice\VoiceWorker.cs" Link="Voice\VoiceWorker.cs" />
     <Compile Include="..\..\Runtime\CoopLog.cs" Link="CoopLog.cs" />
+    <Compile Include="..\..\Net\ClassicGameCompatibility.cs" Link="Net\ClassicGameCompatibility.cs" />
+    <Compile Include="..\..\Runtime\ClassicNativeContract.cs" Link="Runtime\ClassicNativeContract.cs" />
     <Compile Include="..\..\Runtime\StartupText.cs" Link="StartupText.cs" />
     <Compile Include="..\..\Runtime\NativeSettingsPageToggle.cs" Link="NativeSettingsPageToggle.cs" />
     <Compile Include="..\..\Runtime\NativeGameMenuLayout.cs" Link="NativeGameMenuLayout.cs" />

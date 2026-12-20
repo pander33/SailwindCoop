@@ -1,7 +1,7 @@
 # ⚓ Sailwind LAN/Steam Co-op
 
 [![Version](https://img.shields.io/github/v/release/pander33/SailwindCoop?label=version&color=blue)](https://github.com/pander33/SailwindCoop/releases/latest)
-[![Game](https://img.shields.io/badge/game-Sailwind%201.0.3-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
+[![Game](https://img.shields.io/badge/game-Sailwind%201.0.x-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
 [![Players](https://img.shields.io/badge/players-2--11-brightgreen)](#features)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -11,9 +11,14 @@ local network, a VPN, or Steam.
 
 **Current version:** 0.14.0
 
-**Game:** Sailwind 1.0.3 (Steam build 27456040), Windows x64, with BepInEx 5.x.
+**Game:** Sailwind 1.0.x from 1.0.3 onward, Windows x64, with BepInEx 5.x. The unreleased
+Classic compatibility patch checks the game's mooring and shipyard code, not just its version number.
+The Steam 1.0.5 build (27539301) has passed automated native-code checks; two-player playtesting is still pending.
 
-**Wire protocol:** 132. Use 0.14.0 on the host and all guests to get these fixes.
+**Wire protocol:** 132. Use the patched mod on the host and every guest. Different game patches can
+join if their native mooring save layout and the world's save format and item registrations agree.
+1.0.4 and 1.0.5 restore moorings differently: use the same game build for that pairing.
+The original 0.14.0 mod remains compatible on the original Steam 1.0.3 build (27456040).
 
 This is Classic co-op: one player hosts a world from their game. This release does not include
 or connect to a standalone dedicated server.
@@ -133,7 +138,7 @@ in the file. The ones most often changed:
 
 ## Troubleshooting
 
-- **Friends can't connect:** use Sailwind 1.0.3 and Sailwind Co-op 0.14.0 on both machines.
+- **Friends can't connect:** update the mod on both PCs. If a mooring save layout differs, match the game builds too.
   Allow the game through the firewall on the host; over the internet without a VPN, forward UDP 7777.
 - **Better Fishing 1.7.2 reports an item mismatch:** install the same Better Fishing package
   on both machines and update the joining player's Sailwind Co-op to 0.14.0.

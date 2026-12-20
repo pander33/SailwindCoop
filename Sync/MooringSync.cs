@@ -593,7 +593,7 @@ namespace SailwindCoop.Sync
             var hooks = new SailwindCoop.Runtime.PatchHookCatalog();
             Install(harmony, hooks, "Unmoor", Type.EmptyTypes, nameof(PreState), nameof(PostUnmoor));
             Install(harmony, hooks, "MoorTo", new[] { typeof(GPButtonDockMooring) },
-                Sailwind103Abi.Verified ? nameof(PreMoorTo) : nameof(PreState), nameof(PostMoorTo));
+                ClassicNativeHooks.Rope ? nameof(PreMoorTo) : nameof(PreState), nameof(PostMoorTo));
             Install(harmony, hooks, "ChangeRopeLength", new[] { typeof(float) }, nameof(PreState), nameof(PostChangeLength));
             Install(harmony, hooks, "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, nameof(PreThrow), null);
             SailwindCoop.Runtime.PatchHealth.Report("Mooring", hooks);

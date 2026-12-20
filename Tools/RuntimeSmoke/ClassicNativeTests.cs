@@ -101,7 +101,7 @@ internal static partial class Program
             "the exact host-owned edited body alone can reset an unheld anchor");
 
         using var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
-        Assert(game.MainModule.Mvid == Stable103Module, "tests target Sailwind Steam build 27456040");
+        Assert(ClassicNativeContract.Shipyard(game.MainModule), "the installed shipyard branch must qualify");
         var anchor = game.MainModule.GetType("Anchor");
         var reset = anchor.Methods.Single(m => m.Name == "ResetAnchor");
         Assert(reset.IsPrivate && !reset.IsStatic && !reset.HasGenericParameters && reset.Parameters.Count == 0 &&
@@ -109,10 +109,9 @@ internal static partial class Program
         var itsCallers = Stable103Types(game.MainModule.Types).SelectMany(t => t.Methods)
             .Where(m => m.HasBody && m.Body.Instructions.Any(i =>
                 i.Operand is MethodReference call && call.FullName == reset.FullName)).ToArray();
-        Assert(itsCallers.Length == 1 && itsCallers[0].Name == "ExtraFixedUpdate" &&
-            itsCallers[0].Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "currentShipyard"),
-            "the shipped reset is confined to the shipyard branch of the native physics loop");
-        var native = itsCallers[0].Body.Instructions.ToList();
+        if (game.MainModule.Mvid == Stable103Module || game.MainModule.Mvid == Checked105)
+            Assert(itsCallers.Length == 1, "the two builds using the private prefix have only one native reset caller");
+        var native = itsCallers.Single(m => m.DeclaringType == anchor && m.Name == "ExtraFixedUpdate").Body.Instructions.ToList();
         int start = native.FindIndex(i => i.OpCode == OpCodes.Ldstr && Equals(i.Operand, AnchorShipyardBranch.ResetLog));
         Assert(start >= 11 && start + 4 < native.Count &&
             native[start - 11].OpCode == OpCodes.Ldsfld &&
@@ -283,7 +282,7 @@ internal static partial class Program
         Assert(authoritativeProjection == 1, "a subsequent host reply is not inside the guest visual scope");
 
         using var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
-        Assert(game.MainModule.Mvid == Stable103Module, "tests target Sailwind Steam build 27456040");
+        Assert(ClassicNativeContract.RopeThrow(game.MainModule), "the installed guest throw must qualify");
         var gameRope = game.MainModule.GetType("PickupableBoatMooringRope");
         var move = gameRope.NestedTypes.Single(t => t.Name.StartsWith("<ThrowRopeSequence>"))
             .Methods.Single(m => m.Name == "MoveNext").Body.Instructions.ToList();

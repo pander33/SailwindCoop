@@ -59,20 +59,22 @@ namespace SailwindCoop.Sync
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Anchor), "ExtraFixedUpdate"),
                 prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PrePhysics))); patched++; }, Report);
             int expected = 3;
-            if (Sailwind103Abi.Verified)
+            if (ClassicNativeHooks.Yard)
             {
-                expected += 2;
+                expected += ClassicNativeHooks.KnownResetCallers ? 2 : 1;
                 PatchGuard.Run(() =>
                 {
                     var reset = AccessTools.DeclaredMethod(typeof(Anchor), "ResetAnchor", Type.EmptyTypes);
                     if (reset == null || !reset.IsPrivate || reset.IsStatic || reset.IsGenericMethod ||
                         reset.ReturnType != typeof(void))
                         throw new MissingMethodException("Anchor", "ResetAnchor()");
-                    harmony.Patch(reset, prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PreShipyardReset)));
-                    patched++;
+                    if (ClassicNativeHooks.KnownResetCallers)
+                    {
+                        harmony.Patch(reset, prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PreShipyardReset)));
+                        patched++;
+                    }
 
-                    // Keep the private prefix as a fallback if another patch has changed the
-                    // native branch. Only the exact branch skips the now-spurious vanilla log.
+                    // On future patches, guard only the verified yard call site, never unrelated calls.
                     var physics = AccessTools.DeclaredMethod(typeof(Anchor), "ExtraFixedUpdate", Type.EmptyTypes);
                     harmony.Patch(physics, transpiler: new HarmonyMethod(typeof(AnchorPatches), nameof(GuardShipyardResetBranch)));
                     if (_shipyardLogGuarded) patched++;

@@ -371,6 +371,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Anchor", () => AnchorPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Interactions", () => InteractionPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Mooring", () => MooringPatches.Apply(_harmony), patchFault);
+            ClassicNativeHooks.Complete(Net);
             PatchHealth.Install("Mooring Line Fix", () => MooringLineFixCompat.Install(_harmony), patchFault);
             PatchHealth.Install("NANDCommand", () => NandCommandCompat.Install(_harmony), patchFault);
             PatchHealth.Install("Dizzy.Clothesline", () => ClotheslineCompat.Install(_harmony), patchFault);
