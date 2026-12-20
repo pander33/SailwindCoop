@@ -10,6 +10,10 @@ internal static partial class Program
 {
     private static void RunAtomicBoundMissionTests(string root)
     {
+        Test("Freight private ingress is dormant on the exact standard profile and on marker-only worlds",
+            () => { TestAtomicMissionIngress(root, standard: true); TestAtomicMissionIngress(root, standard: false, staged: false); });
+        Test("Freight private ingress follows observed drops, fences old delivery, and recovers one receipt",
+            () => TestAtomicMissionIngress(root, standard: false, staged: true));
         Test("Staged bound freight commands conflict at the last closed sequence, unlike read-only recovery",
             () => TestAtomicBoundMissionCommandConflict(root));
         Test("Staged bound freight: exact custody and membership; cancel and requote leave both cargo and treasury alone",

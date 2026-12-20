@@ -53,6 +53,13 @@ namespace SailwindCoop.WorldServer
             void Reply(uint requestId, bool delivered, string message) =>
                 SendObservedMissionResult(source, requestId, released?.ObserverReceipt, delivered, message);
 
+            if (!witnessedRelease && request.InstanceId > 0 && BlocksLegacyAtomicBoundMission((uint)request.InstanceId))
+            {
+                if (request.RequestId != 0)
+                    Reply(request.RequestId, false, "This drop belongs to the cargo owner's pending hand-in.");
+                return;
+            }
+
             // For a policy-aware sender the existing PrepareOnly bit is also a
             // no-downgrade intent. The server still decides whether it fits.
             bool requiresPreparation = source.SupportsMissionPortPolicy && request.PrepareOnly;
@@ -255,6 +262,7 @@ namespace SailwindCoop.WorldServer
         private void FinishOwnMissionDelivery(WorldClientSession source, PlayerRecord actor, CrewRecord crew,
             ActiveBubble bubble, DeliveryRoute route, bool positionConfirmed)
         {
+            if (TryStageAtomicBoundMission(source, route, positionConfirmed)) return;
             MissionEntry settled = default;
             bool delivered = positionConfirmed && TryCommitPreparedDelivery(source, actor, crew, bubble, route, out settled);
             SendObservedMissionResult(source, route.ClientRequest, route.ObserverReceipt, delivered,

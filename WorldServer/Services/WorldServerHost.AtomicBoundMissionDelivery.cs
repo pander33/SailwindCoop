@@ -4,9 +4,8 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
-        // Staging adapter, intentionally not dispatched. The future handler must
-        // supply the exact retained server-owned route after native observation;
-        // it must not also settle that witness via the current automatic route.
+        // Only the staged dispatcher can supply the exact retained native route.
+        // Its claim fences the automatic path before creating a user intent.
         private AtomicBoundMissionDelivery.Witness ResolveAtomicBoundMissionWitness(WorldClientSession session,
             DeliveryRoute proof, long now, out long leaseMs)
         {

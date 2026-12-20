@@ -144,9 +144,10 @@ namespace SailwindCoop.WorldServer
             CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false,
             IVerifiedSteamAccountResolver steamResolver = null, bool qualifyStagedRescueLayoutForTests = false,
             bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false,
-            Action<string> publishStartupConfig = null)
+            Action<string> publishStartupConfig = null, bool qualifyAtomicBoundMissionForTests = false)
         {
             bool productionWorld = standardStandaloneWorlds && !offlineMaintenanceMode;
+            _qualifiedAtomicBoundMissionStage = qualifyAtomicBoundMissionForTests && !standardStandaloneWorlds && !offlineMaintenanceMode;
             bool allowRescueLayout = offlineMaintenanceMode || qualifyStagedRescueLayoutForTests;
             _qualifiedNativeLampRuntime = qualifyNativeLampLayoutForTests && !offlineMaintenanceMode;
             Checkpoints = prelockedCheckpoints;

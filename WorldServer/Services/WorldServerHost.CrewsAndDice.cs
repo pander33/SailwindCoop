@@ -959,9 +959,17 @@ namespace SailwindCoop.WorldServer
             }
 
             int total = reward.Amount;
-            if (!Economy.CreditCrewMissionReward(actor.PlayerId, reward.Region, total, crewIds, wallNowMs,
-                out int each, out int actorAmount, out bool shared, delivery))
-                return false;
+            int each, actorAmount;
+            bool shared;
+            lock (Economy.TxSyncRoot)
+            {
+                // Both ownership selection and the old mutation meet at the
+                // same writer. Do not send legacy notices while holding it.
+                if (delivery != null && BlocksLegacyAtomicBoundMission(delivery.Item) ||
+                    !Economy.CreditCrewMissionReward(actor.PlayerId, reward.Region, total, crewIds, wallNowMs,
+                        out each, out actorAmount, out shared, delivery))
+                    return false;
+            }
 
             // Split the actual payment and the late fee separately. Splitting
             // nominal and actual totals independently can assign the submitter
