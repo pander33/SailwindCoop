@@ -41,6 +41,12 @@ internal static partial class Program
     }
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--kemy-sink-only")
+        {
+            RunKemySinkSmoke();
+            Console.WriteLine("Kemy sink smoke: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if ((args.Length == 1 || args.Length == 2) && args[0] == "--classic-native-only")
         {
             if (args.Length == 2) _classicGameAssembly = Path.GetFullPath(args[1]);
@@ -62,6 +68,7 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            RunKemySinkSmoke();
             Test("world pause keeps the clock held until the last reason clears", () => {
                 var clock = new WorldPauseClock();
                 float scale = 4f;

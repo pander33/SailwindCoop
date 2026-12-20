@@ -66,6 +66,8 @@ namespace SailwindCoop.Net
         public ItemOperationChange[] Changes = Array.Empty<ItemOperationChange>();
         public int SealNailsId, SealNailsPrefab;
         public float SealNailsDelta;
+        internal const byte KemySinkPair = 8; // optional request-only extension; never sent to unnegotiated peers
+        internal KemySinkRequest Sink;
 
         public override void Serialize(NetDataWriter w)
         {
@@ -78,6 +80,7 @@ namespace SailwindCoop.Net
             {
                 w.Put(SealNailsId); w.Put(SealNailsPrefab); w.Put(SealNailsDelta);
             }
+            if ((WorldEffects & KemySinkPair) != 0) Sink.Write(w);
         }
 
         public override void Deserialize(NetDataReader r)
@@ -97,7 +100,43 @@ namespace SailwindCoop.Net
             {
                 SealNailsId = r.GetInt(); SealNailsPrefab = r.GetInt(); SealNailsDelta = r.GetFloat();
             }
+            if ((WorldEffects & KemySinkPair) != 0) Sink = KemySinkRequest.Read(r);
         }
     }
+
+    /// <summary>References two canonical item revisions, never a quantity or liquid supplied by a peer.</summary>
+    internal readonly struct KemySinkRequest
+    {
+        internal readonly byte Input;
+        internal readonly int SinkId, SinkPrefab, HeldId, HeldPrefab;
+        internal readonly uint SinkRevision, HeldRevision;
+        internal KemySinkRequest(byte input, int sinkId, int sinkPrefab, uint sinkRevision,
+            int heldId, int heldPrefab, uint heldRevision)
+        {
+            Input = input; SinkId = sinkId; SinkPrefab = sinkPrefab; SinkRevision = sinkRevision;
+            HeldId = heldId; HeldPrefab = heldPrefab; HeldRevision = heldRevision;
+        }
+
+        internal bool WellFormed => (Input == 1 || Input == 2) &&
+            SinkId > 0 && HeldId > 0 && SinkId != HeldId && SinkPrefab > 0 && HeldPrefab > 0 &&
+            SinkRevision != 0 && HeldRevision != 0;
+
+        internal void Write(NetDataWriter writer)
+        {
+            if (!WellFormed) throw new InvalidDataException("invalid Kemy sink reference");
+            writer.Put(Input); writer.Put(SinkId); writer.Put(SinkPrefab); writer.Put(SinkRevision);
+            writer.Put(HeldId); writer.Put(HeldPrefab); writer.Put(HeldRevision);
+        }
+
+        internal static KemySinkRequest Read(NetDataReader reader)
+        {
+            if (reader.AvailableBytes != 25) throw new InvalidDataException("invalid Kemy sink payload length");
+            var value = new KemySinkRequest(reader.GetByte(), reader.GetInt(), reader.GetInt(), reader.GetUInt(),
+                reader.GetInt(), reader.GetInt(), reader.GetUInt());
+            if (!value.WellFormed) throw new InvalidDataException("invalid Kemy sink reference");
+            return value;
+        }
+    }
+
     public sealed class ItemOperationResultMsg : ItemOperationBody { public override MsgType Type => MsgType.ItemOperationResult; }
 }

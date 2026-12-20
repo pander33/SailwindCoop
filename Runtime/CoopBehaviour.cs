@@ -399,6 +399,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Postal Expansion", () => { PostalExpansionCompat.Init(); PostalExpansionCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("FreeCam", () => { FreeCamCompat.Init(); }, patchFault);
             PatchHealth.Install("KemyFurniture", () => { KemyFurnitureCompat.Init(); KemyFurnitureCompat.ApplyPatches(_harmony); }, patchFault);
+            PatchHealth.Install("KemySink", () => KemySinkCompat.Apply(_harmony), patchFault);
             PatchHealth.Install("BetterTables", () => { BetterTablesCompat.Init(); BetterTablesCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("RadRefinements", () => { RadRefinementsCompat.Init(); RadRefinementsCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("Vittles", () => VittlesCompat.Install(_harmony), patchFault);

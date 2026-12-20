@@ -352,9 +352,14 @@ namespace SailwindCoop.Sync
             if (_net.Role != Role.Host) return;
             uint actor = _net.PlayerNetIdForPeer(peer);
             if (actor == 0) return;
+            msg.Actor = actor; // never trust a packet's claimed author.
+            if ((msg.WorldEffects & ItemOperationRequestMsg.KemySinkPair) != 0)
+            {
+                ApplyKemySink(msg, peer);
+                return;
+            }
             if ((msg.WorldEffects & ItemOperationBody.SealCrate) != 0 &&
                 (msg.Changes.Length != 0 || msg.SealNailsId == 0 || msg.Created.Length != 1 || msg.Consumed.Length < 2)) return;
-            msg.Actor = actor; // never trust a packet's claimed author.
             ApplyOperation(msg, peer);
         }
         private void ApplyOperation(ItemOperationRequestMsg msg, LiteNetLib.NetPeer peer, bool refreshItems = true)
@@ -392,6 +397,13 @@ namespace SailwindCoop.Sync
                 {
                     var state = change.Values;
                     var item = HostLookup(state.InstanceId, state.PrefabIndex)?.Item;
+                    if (change.Has(ItemOperationFields.Amount | ItemOperationFields.AmountSpent | ItemOperationFields.Health) &&
+                        KemySinkCompat.IsSink(item, state.PrefabIndex))
+                    {
+                        FinishMissingTarget(msg, key, "sink contents require a paired operation");
+                        NotifyKemySinkPeer(msg.Actor, "Update Co-op to use this sink. Other interactions are unchanged.");
+                        return;
+                    }
                     if (change.Has(ItemOperationFields.LampFuel) && _tombstones.Contains(change.OilSourceId))
                     { FinishMissingTarget(msg, key, "lamp fuel source already consumed"); return; }
                     if (change.SaltTargetId != 0 && _tombstones.Contains(change.SaltTargetId))

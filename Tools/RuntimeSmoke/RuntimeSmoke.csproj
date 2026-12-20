@@ -36,6 +36,7 @@
     <Compile Include="..\..\Sync\OperationLedger.cs" Link="OperationLedger.cs" />
     <Compile Include="..\..\Sync\ItemAuthoring.cs" Link="ItemAuthoring.cs" />
     <Compile Include="..\..\Sync\ItemResultProgress.cs" Link="ItemResultProgress.cs" />
+    <Compile Include="..\..\Sync\KemySinkTransfer.cs" Link="KemySinkTransfer.cs" />
     <Compile Include="..\..\Sync\ItemStateGate.cs" Link="ItemStateGate.cs" />
     <Compile Include="..\..\Sync\ItemAgeing.cs" Link="ItemAgeing.cs" />
     <Compile Include="..\..\Net\ItemDetails.cs" Link="Net\ItemDetails.cs" />

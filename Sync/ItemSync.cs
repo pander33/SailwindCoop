@@ -1562,6 +1562,13 @@ namespace SailwindCoop.Sync
 
             bool acceptClientScalars = (msg.Action == ItemAction.State || msg.Action == ItemAction.Drop) &&
                 !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision);
+            // Moving/nailing a cabinet still uses ordinary custody and pose replication. Its
+            // two liquid scalars, however, only change through the accepted host pair.
+            if (acceptClientScalars && KemySinkCompat.IsSink(e.Item, e.PrefabIndex))
+            {
+                msg.Amount = e.Item.amount;
+                msg.Health = e.Item.health;
+            }
             bool worldDrop = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.World;
             bool delayedContainerDrop = msg.Action == ItemAction.Drop && msg.CargoIndex == -2;
             bool attachedDrop = msg.Action == ItemAction.Drop && msg.Attached;
