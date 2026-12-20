@@ -550,6 +550,7 @@ namespace SailwindCoop.Sync
         private static void PostHammerAltActivate(NailBefore __state) => PostNailItem(__state);
 
         // Рыба сорвалась (ReleaseFish) или шанс при CollectFish: держащий потерял крючок — форвардим.
+        [HarmonyPriority(Priority.Last)]
         private static void PostDetachHook(ShipItemFishingRod __instance, HealthBefore __state)
         {
             try { if (__state.Captured && __instance != null && !__state.Value.Equals(__instance.health)) ItemSync.Instance?.OnLocalRodHook(__instance, attached: false, consumedHook: null); }
@@ -558,8 +559,10 @@ namespace SailwindCoop.Sync
 
         // Attach крючка: ваниль в OnItemClick ставит health=1 и уничтожает крючок-предмет. Ловим
         // переход health 0→>0 (prefix запоминает старое значение) и форвардим + Consume за крючок.
+        // Priority.First / Priority.Last гарантируют захват до префиксов модов (например BetterFishing.AttachHookType).
         private struct HealthBefore { internal bool Captured; internal float Value; }
 
+        [HarmonyPriority(Priority.First)]
         private static void PreRodItemClick(ShipItemFishingRod __instance, out HealthBefore __state)
         {
             __state = default(HealthBefore);
@@ -567,6 +570,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { WarnPatch("[ItemPatches] PreRodItemClick: " + e); }
         }
 
+        [HarmonyPriority(Priority.Last)]
         private static void PostRodItemClick(ShipItemFishingRod __instance, PickupableItem __0, HealthBefore __state)
         {
             try

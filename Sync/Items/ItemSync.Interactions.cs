@@ -410,6 +410,15 @@ namespace SailwindCoop.Sync
             if (ItemOperationCapture.Absorb()) return;
             if (!IsClientSession) return;
             if (item == null) return;
+            // Check pending authored items first: a freshly swapped/withdrawn item has no host id yet
+            // (and its temporary local id could collide with an unrelated host item). Marking it here
+            // makes OnSpawnObject tombstone and consume the host copy as soon as its receipt lands.
+            int prefabIndex = PrefabIndexOf(item);
+            if (prefabIndex > 0 && _pendingClientItems.MarkSoldBeforeBind(item, prefabIndex))
+            {
+                Remember("out consume(pending) prefab=" + prefabIndex + " '" + item.name + "'");
+                return;
+            }
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
             SendRequest(e, ItemAction.Consume, reliable: true);
@@ -1494,6 +1503,7 @@ namespace SailwindCoop.Sync
                 if (good != null) good.RegisterAsMissionless();
                 saveable.prefabIndex = msg.PrefabIndex;
                 saveable.RegisterToSave();   // assigns a fresh nonzero host id
+                PowerfulOarCompat.OnSharedItemSpawned(msg.PrefabIndex, item);
                 ApplyScalarState(item, msg.Amount, msg.Health, msg.Sold, item.nailed);
                 // A mission good the client took from its belt keeps its mission: the game's own
                 // registration, as for a good the mission handed out. A slot that is empty here or

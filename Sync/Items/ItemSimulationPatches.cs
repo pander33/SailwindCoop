@@ -28,18 +28,24 @@ namespace SailwindCoop.Sync
             Capture(harmony, hooks, typeof(StoveFuel), "Update");
             Capture(harmony, hooks, typeof(ShipItemPipe), "ExtraLateUpdate");
             hooks.Install(typeof(ShipItem), "ExtraFixedUpdate", Type.EmptyTypes,
-                m => harmony.Patch(m, prefix: Callback(nameof(PreBoatMembership))));
+                m => harmony.Patch(m, prefix: Callback(nameof(PreBoatMembership), Priority.First)));
             hooks.Install(typeof(BoatMass), "UpdateMass", Type.EmptyTypes,
-                m => harmony.Patch(m, prefix: Callback(nameof(PreBoatMassUpdateMass)), finalizer: Callback(nameof(FinalBoatMassUpdateMass))));
+                m => harmony.Patch(m, prefix: Callback(nameof(PreBoatMassUpdateMass), Priority.First),
+                    finalizer: Callback(nameof(FinalBoatMassUpdateMass), Priority.Last)));
             PatchHealth.Report("Item simulation", hooks);
             Plugin.Logger.LogInfo("[ItemSimulationPatches] " + hooks.Detail);
         }
-        private static HarmonyMethod Callback(string name) => new HarmonyMethod(typeof(ItemSimulationPatches).GetMethod(name,
-            BindingFlags.Static | BindingFlags.NonPublic));
+        private static HarmonyMethod Callback(string name, int priority = Priority.Normal)
+            => new HarmonyMethod(typeof(ItemSimulationPatches).GetMethod(name,
+                BindingFlags.Static | BindingFlags.NonPublic)) { priority = priority };
+        // Run before third-party prefixes loaded via SoftDependency so remote simulation suppression
+        // and state-capture guards are never skipped by an earlier mod returning false.
         private static void Prefix(Harmony harmony, PatchHookCatalog hooks, Type type, string method, Type[] args)
-            => hooks.Install(type, method, args, m => harmony.Patch(m, prefix: Callback(nameof(PreWorld))));
+            => hooks.Install(type, method, args, m => harmony.Patch(m, prefix: Callback(nameof(PreWorld), Priority.First)));
         private static void Capture(Harmony harmony, PatchHookCatalog hooks, Type type, string method)
-            => hooks.Install(type, method, Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreSimulation)), postfix: Callback(nameof(PostSimulation))));
+            => hooks.Install(type, method, Type.EmptyTypes, m => harmony.Patch(m,
+                prefix: Callback(nameof(PreSimulation), Priority.First),
+                postfix: Callback(nameof(PostSimulation), Priority.Last)));
         private static void Report(Exception e) { try { Plugin.Logger?.LogWarning("[ItemSimulationPatches] " + e); } catch { } }
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<UnityEngine.Component, ShipItem> _componentItems =
             new System.Runtime.CompilerServices.ConditionalWeakTable<UnityEngine.Component, ShipItem>();

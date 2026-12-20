@@ -1857,6 +1857,7 @@ namespace SailwindCoop.Sync
                 item.amount = amount;
                 item.health = health;
                 SailorsKeepsakesCompat.OnScalarStateApplied(item);
+                PowerfulOarCompat.OnSharedItemSpawned(prefabIndex, item);
                 if (boatParent != null && item.transform.parent != boatParent) item.transform.parent = boatParent;
                 RemoveCachedLocalItem(instanceId);
                 return item;

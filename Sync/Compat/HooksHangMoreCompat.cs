@@ -36,6 +36,8 @@ namespace SailwindCoop.Sync
         private static PropertyInfo _attachedItem; // public PickupableItem AttachedItem
         private static PropertyInfo _holder;       // internal AttachableItemHolder Holder (on AttachableItem)
         private static PropertyInfo _attachedItems; // internal static Dictionary<PickupableItem, AttachableItemHolder>
+        private static MethodInfo _hookedRodPostfix; // AttachableFishingRodPatches+FishingRodFishPatches.Postfix
+        private static MethodInfo _hookedFoodDry;    // HangableFoodPatches+FoodStatePatches.HangDry
 
         // Suppress outgoing hook events during remote playback.
         private static bool _applying;
@@ -49,6 +51,8 @@ namespace SailwindCoop.Sync
         {
             IsInstalled = false;
             SyncEnabled = false;
+            _hookedRodPostfix = null;
+            _hookedFoodDry = null;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -74,6 +78,9 @@ namespace SailwindCoop.Sync
                 _rotationOffset = _attachableType != null ? AccessTools.Property(_attachableType, "RotationOffset") : null;
                 _attachedItems = pluginType != null ? AccessTools.Property(pluginType, "AttachedItems") : null;
 
+                _hookedRodPostfix = ResolveHookedRodPostfix(asm);
+                _hookedFoodDry = ResolveHookedFoodDry(asm);
+
                 SyncEnabled = _attachItem != null && _detachItem != null && _attachedItem != null && _holder != null && _attachedItems != null;
                 if (SyncEnabled)
                     Plugin.Logger.LogInfo($"[HHMCompat] HooksHangMore v{version} detected; hook sync enabled.");
@@ -88,24 +95,100 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static MethodInfo ResolveHookedRodPostfix(Assembly asm)
+        {
+            var type = asm?.GetType("HooksHangMore.AttachableFishingRodPatches+FishingRodFishPatches");
+            var method = type != null ? AccessTools.DeclaredMethod(type, "Postfix") : null;
+            if (method == null || !method.IsStatic) return null;
+            var args = method.GetParameters();
+            return args.Length >= 2 && args[0].ParameterType == typeof(FishingRodFish) &&
+                args[1].ParameterType == typeof(ShipItemFishingRod) ? method : null;
+        }
+
+        private static MethodInfo ResolveHookedFoodDry(Assembly asm)
+        {
+            var type = asm?.GetType("HooksHangMore.HangableFoodPatches+FoodStatePatches");
+            var method = type != null ? AccessTools.DeclaredMethod(type, "HangDry", new[] { typeof(FoodState), typeof(ShipItemFood) }) : null;
+            return method != null && method.IsStatic ? method : null;
+        }
+
         public static void ApplyPatches(HarmonyLib.Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (SyncEnabled)
+            {
+                try
+                {
+                    var attachPost = AccessTools.DeclaredMethod(typeof(HooksHangMoreCompat), nameof(AttachPostfix));
+                    var detachPre = AccessTools.DeclaredMethod(typeof(HooksHangMoreCompat), nameof(DetachPrefix));
+                    if (attachPost != null && Harmony.GetPatchInfo(_attachItem)?.Postfixes.Any(p => p.PatchMethod == attachPost) != true)
+                        harmony.Patch(_attachItem, postfix: new HarmonyMethod(attachPost));
+                    if (detachPre != null && Harmony.GetPatchInfo(_detachItem)?.Prefixes.Any(p => p.PatchMethod == detachPre) != true)
+                        harmony.Patch(_detachItem, prefix: new HarmonyMethod(detachPre));
+                    // HHM 2.3.1 infers attachments from temporary load-time overlaps. Only a Classic host
+                    // loading its own world should infer these; replicas must wait for an explicit bond.
+                    var trigger = AccessTools.Method(_attachableType, "OnTriggerEnter", new[] { typeof(Collider) });
+                    var allowTrigger = AccessTools.DeclaredMethod(typeof(HooksHangMoreCompat), nameof(AllowLoadTrigger));
+                    if (trigger != null && allowTrigger != null &&
+                        Harmony.GetPatchInfo(trigger)?.Prefixes.Any(p => p.PatchMethod == allowTrigger) != true)
+                        harmony.Patch(trigger, prefix: new HarmonyMethod(allowTrigger));
+                }
+                catch (Exception e)
+                {
+                    SyncEnabled = false;
+                    Plugin.Logger.LogWarning("[HHMCompat] Patching threw. Hook sync disabled. " + e);
+                }
+            }
+            ApplyClientSimulationGuards(harmony);
+        }
+
+        private static void ApplyClientSimulationGuards(HarmonyLib.Harmony harmony)
+        {
+            if (!IsInstalled) return;
+            TryPatchGuardPrefix(harmony, _hookedRodPostfix, nameof(PreHookedRodFishUpdate), "hooked rod catch guard");
+            TryPatchGuardPrefix(harmony, _hookedFoodDry, nameof(PreHookedFoodDry), "hanging food dry guard");
+        }
+
+        private static void TryPatchGuardPrefix(HarmonyLib.Harmony harmony, MethodInfo target, string prefixName, string label)
+        {
+            if (target == null) return;
             try
             {
-                harmony.Patch(_attachItem, postfix: new HarmonyMethod(typeof(HooksHangMoreCompat), nameof(AttachPostfix)));
-                harmony.Patch(_detachItem, prefix: new HarmonyMethod(typeof(HooksHangMoreCompat), nameof(DetachPrefix)));
-                // HHM 2.3.1 infers attachments from temporary load-time overlaps. Only a Classic host
-                // loading its own world should infer these; replicas must wait for an explicit bond.
-                var trigger = AccessTools.Method(_attachableType, "OnTriggerEnter", new[] { typeof(Collider) });
-                if (trigger != null)
-                    harmony.Patch(trigger, prefix: new HarmonyMethod(typeof(HooksHangMoreCompat), nameof(AllowLoadTrigger)));
+                var prefix = AccessTools.DeclaredMethod(typeof(HooksHangMoreCompat), prefixName);
+                if (prefix == null) return;
+                if (Harmony.GetPatchInfo(target)?.Prefixes.Any(p => p.PatchMethod == prefix) == true) return;
+                harmony.Patch(target, prefix: new HarmonyMethod(prefix));
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
-                Plugin.Logger.LogWarning("[HHMCompat] Patching threw. Hook sync disabled. " + e);
+                Plugin.Logger.LogWarning($"[HHMCompat] Failed to install {label}: {e.Message}");
             }
+        }
+
+        // HooksHangMore attaches Harmony postfixes to FishingRodFish.Update and FoodState.Update.
+        // Harmony runs postfixes even when our Priority.First prefix returns false, so suppress
+        // their host/leader-owned simulation on clients here without per-frame allocations.
+        private static bool PreHookedRodFishUpdate(FishingRodFish __0, ShipItemFishingRod __1)
+        {
+            var items = ItemSync.Instance;
+            if (items == null || !items.IsSessionActive) return true;
+            try
+            {
+                var rod = __1 != null ? __1 : ItemSync.ReadFishRod(__0);
+                return rod == null || !items.SuppressInstrumentSimulation(rod);
+            }
+            catch (Exception error) { Report(error); return true; }
+        }
+
+        private static bool PreHookedFoodDry(FoodState __0, ShipItemFood __1)
+        {
+            var items = ItemSync.Instance;
+            if (items == null || !items.IsClientSession) return true;
+            try
+            {
+                ShipItem item = __1 != null ? (ShipItem)__1 : (__0 != null ? __0.GetComponent<ShipItem>() : null);
+                return !items.IsRemoteSimulationItem(item);
+            }
+            catch (Exception error) { Report(error); return true; }
         }
 
         public static void Reset()

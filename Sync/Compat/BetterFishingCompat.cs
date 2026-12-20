@@ -1,6 +1,8 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Reflection;
 using BepInEx.Bootstrap;
@@ -16,11 +18,6 @@ namespace SailwindCoop.Sync
         internal const string Guid = "com.raddude.betterfishing";
         internal static bool Ready { get; private set; }
 
-        private static readonly Version AliasModVersion = new Version(1, 7, 2);
-        private static readonly System.Guid AliasAssemblyMvid = new System.Guid("1158c116-ff6f-4aeb-9ac4-af57afcecc8f");
-        private const long AliasBundleSize = 23089847;
-        private const string AliasDllHash = "21D1A5909D9483E978FE1CB40A09DD042A44A057973EBBEFCBF7D7E6E00FACA3";
-        private const string AliasBundleHash = "456D5DD1EA7365A547E9C63EEF35F599C5658EB523D68F10B64CAD5A53E5985E";
         private static Assembly _verifiedAliasAssembly;
         private static string _verifiedAliasLocation;
         private static bool _aliasPackageMatches;
@@ -28,12 +25,13 @@ namespace SailwindCoop.Sync
         internal static bool OwnsPinnedPrefabAlias(string itemsProperty, GameObject prefab)
         {
             if (prefab == null || !Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) ||
-                plugin?.Instance == null || !plugin.Instance.enabled || plugin.Metadata?.Version != AliasModVersion)
+                plugin?.Instance == null || !plugin.Instance.enabled ||
+                plugin.Metadata?.Version != BetterFishingPrefabAliases.Version172)
                 return false;
             try
             {
                 var assembly = plugin.Instance.GetType().Assembly;
-                if (assembly.ManifestModule.ModuleVersionId != AliasAssemblyMvid) return false;
+                if (assembly.ManifestModule.ModuleVersionId != BetterFishingPrefabAliases.Module172) return false;
                 var items = assembly.GetType("BetterFishing.Items");
                 var owned = items?.GetField("<" + itemsProperty + ">k__BackingField",
                     BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.NonPublic);
@@ -50,8 +48,8 @@ namespace SailwindCoop.Sync
                     var folder = Path.GetDirectoryName(location);
                     string bundle = Path.Combine(folder, "Assets", "tools_bundle");
                     if (!File.Exists(bundle)) bundle = Path.Combine(folder, "tools_bundle");
-                    _aliasPackageMatches = HasHash(location, 62976, AliasDllHash) &&
-                        HasHash(bundle, AliasBundleSize, AliasBundleHash);
+                    _aliasPackageMatches = HasHash(location, BetterFishingPrefabAliases.AssemblyLength172, BetterFishingPrefabAliases.AssemblySha256172) &&
+                        HasHash(bundle, BetterFishingPrefabAliases.ToolsBundleLength172, BetterFishingPrefabAliases.ToolsBundleSha256172);
                 }
                 return _aliasPackageMatches;
             }
@@ -74,10 +72,12 @@ namespace SailwindCoop.Sync
         private static MethodInfo _findFish;
         private static PropertyInfo _fishCrateIndex;
         private static PropertyInfo _movementFish;
+        private static PropertyInfo _goPointer;
 
         internal static void Init(Harmony harmony)
         {
             Ready = false;
+            _goPointer = null;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) || plugin.Instance == null) return;
             try
             {
@@ -99,12 +99,139 @@ namespace SailwindCoop.Sync
                     _fishCrateIndex?.PropertyType != typeof(int) || _movementFish?.PropertyType != typeof(FishingRodFish))
                     throw new MissingMemberException("Better Fishing crate sealing or fish movement");
 
-                harmony.Patch(sealCrate, prefix: new HarmonyMethod(typeof(BetterFishingCompat), nameof(PreSealCrate)));
-                harmony.Patch(movementUpdate, prefix: new HarmonyMethod(typeof(BetterFishingCompat), nameof(PreFishMovement)));
+                var preSeal = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreSealCrate));
+                var preMove = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreFishMovement));
+                if (preSeal != null && Harmony.GetPatchInfo(sealCrate)?.Prefixes.Any(p => p.PatchMethod == preSeal) != true)
+                    harmony.Patch(sealCrate, prefix: new HarmonyMethod(preSeal));
+                if (preMove != null && Harmony.GetPatchInfo(movementUpdate)?.Prefixes.Any(p => p.PatchMethod == preMove) != true)
+                    harmony.Patch(movementUpdate, prefix: new HarmonyMethod(preMove));
+                BetterFishingShopMeshPatch.TryInstall(harmony, plugin);
+                TryInstallLureSwapPatch(harmony, assembly);
+                TryInstallLineTensionGuard(harmony, assembly);
                 Ready = true;
                 Plugin.Logger.LogInfo("[BetterFishingCompat] Ready for Better Fishing " + plugin.Metadata.Version);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
+        }
+
+        private static void TryInstallLureSwapPatch(Harmony harmony, Assembly assembly)
+        {
+            try
+            {
+                var lurePatches = assembly.GetType("BetterFishing.LurePatches");
+                var goType = assembly.GetType("BetterFishing.Go");
+                var swapping = lurePatches != null ? AccessTools.DeclaredMethod(lurePatches, "SwappingLures",
+                    new[] { typeof(GameObject), typeof(PickupableItem) }) : null;
+                var pointer = goType != null ? AccessTools.DeclaredProperty(goType, "Pointer") : null;
+                if (swapping == null || swapping.ReturnType != typeof(IEnumerator) || !swapping.IsStatic ||
+                    pointer == null || pointer.PropertyType != typeof(GoPointer) || pointer.GetGetMethod(true)?.IsStatic != true)
+                {
+                    Plugin.Logger.LogWarning("[BetterFishingCompat] Optional lure swap sync was not installed: expected BetterFishing.LurePatches.SwappingLures or Go.Pointer was not found.");
+                    return;
+                }
+                var preSwap = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreSwappingLures));
+                if (preSwap == null) return;
+                _goPointer = pointer;
+                if (Harmony.GetPatchInfo(swapping)?.Prefixes.Any(p => p.PatchMethod == preSwap) == true) return;
+                harmony.Patch(swapping, prefix: new HarmonyMethod(preSwap));
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
+        }
+
+        private static bool PreSwappingLures(GameObject __0, PickupableItem __1, ref IEnumerator __result)
+        {
+            var items = ItemSync.Instance;
+            if (!Ready || items == null || !items.IsClientSession) return true;
+            if (InteractionContext.Suppressed)
+            {
+                __result = EmptyCoroutine();
+                return false;
+            }
+            __result = ClientSwapLures(__0, __1);
+            return false;
+        }
+
+        private static IEnumerator EmptyCoroutine() { yield break; }
+
+        private static IEnumerator ClientSwapLures(GameObject prefab, PickupableItem heldItem)
+        {
+            yield return new WaitForEndOfFrame();
+            if (prefab == null || heldItem == null || prefab.GetComponent<ShipItemFishingHook>() == null) yield break;
+            ShipItem shipItem = null;
+            try
+            {
+                var items = ItemSync.Instance;
+                var consumed = heldItem.GetComponent<ShipItem>();
+                Vector3 heldPos = heldItem.transform.position;
+                Quaternion heldRot = heldItem.transform.rotation;
+                Transform heldParent = heldItem.transform.parent;
+                if (consumed != null)
+                {
+                    // Notify host/leader to destroy the shared lure/hook before destroying our local copy.
+                    items?.NotifyConsume(consumed);
+                    consumed.DestroyItem();
+                }
+                var lure = UnityEngine.Object.Instantiate(prefab, heldPos, heldRot, heldParent);
+                if (lure == null) yield break;
+                lure.GetComponent<SaveablePrefab>()?.RegisterToSave();
+                shipItem = lure.GetComponent<ShipItemFishingHook>();
+                if (shipItem == null) yield break;
+                shipItem.sold = true;
+            }
+            catch (Exception error)
+            {
+                PatchGuard.Fail(Report, error);
+                yield break;
+            }
+            yield return new WaitForEndOfFrame();
+            if (shipItem == null) yield break;
+            try
+            {
+                var pointer = _goPointer != null ? _goPointer.GetValue(null, null) as GoPointer : null;
+                if (pointer != null && pointer.GetHeldItem() == null) pointer.PickUpItem(shipItem);
+                ItemSync.Instance?.NotifyClientAuthored(shipItem);
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
+        }
+
+        // HarmonyX still invokes subsequent prefixes after InstrumentPosePatches.PreFish returns false.
+        // Patch Better Fishing's FishingLineTension prefix directly so remote rods never simulate
+        // local bobber forces, tension audio or line snapping.
+        private static void TryInstallLineTensionGuard(Harmony harmony, Assembly assembly)
+        {
+            try
+            {
+                var rodPatches = assembly.GetType("BetterFishing.FishingPatches+FishingRodFishPatches");
+                var tension = rodPatches != null ? AccessTools.DeclaredMethod(rodPatches, "FishingLineTension") : null;
+                if (tension == null || !tension.IsStatic || tension.ReturnType != typeof(bool))
+                    return;
+                var args = tension.GetParameters();
+                if (args.Length < 3 || args[0].ParameterType != typeof(FishingRodFish) ||
+                    args[2].ParameterType != typeof(ShipItemFishingRod))
+                    return;
+                var pre = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreFishingLineTension));
+                if (pre == null) return;
+                if (Harmony.GetPatchInfo(tension)?.Prefixes.Any(p => p.PatchMethod == pre) == true) return;
+                harmony.Patch(tension, prefix: new HarmonyMethod(pre));
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
+        }
+
+        private static bool PreFishingLineTension(FishingRodFish __0, ShipItemFishingRod __2, ref bool __result)
+        {
+            var items = ItemSync.Instance;
+            if (!Ready || items == null || !items.IsSessionActive) return true;
+            try
+            {
+                var rod = __2 != null ? __2 : ItemSync.ReadFishRod(__0);
+                if (rod != null && items.SuppressInstrumentSimulation(rod))
+                {
+                    __result = false;
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); return true; }
         }
 
         private static bool PreSealCrate(Component __instance, ShipItemCrate __0)

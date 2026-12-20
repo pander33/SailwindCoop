@@ -783,7 +783,11 @@ namespace SailwindCoop.Sync
                     hooks.Install(type, method, method == "OnScroll" ? new[] { typeof(float) } : Type.EmptyTypes, m => harmony.Patch(m, postfix: Callback(nameof(PostInput))));
                 }
             }
-            foreach (string method in new[] { "Update", "FixedUpdate" }) hooks.Install(typeof(FishingRodFish), method, Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreFish))));
+            // Run before third-party prefixes such as Better Fishing's FishingLineTension so remote
+            // fishing rods never simulate local tension, forces or audio.
+            foreach (string method in new[] { "Update", "FixedUpdate" })
+                hooks.Install(typeof(FishingRodFish), method, Type.EmptyTypes,
+                    m => harmony.Patch(m, prefix: Callback(nameof(PreFish), Priority.First)));
             hooks.Install(typeof(GoPointer), "DropItem", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreDrop)), postfix: Callback(nameof(PostDrop), Priority.Last)));
             PatchHealth.Report("Instrument poses", hooks);
         }
