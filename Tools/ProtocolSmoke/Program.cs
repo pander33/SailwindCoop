@@ -7,7 +7,7 @@ using SailwindCoop.Net;
 
 namespace ProtocolSmoke
 {
-    internal static class Program
+    internal static partial class Program
     {
         private static int Main()
         {
@@ -64,6 +64,7 @@ namespace ProtocolSmoke
             TestKemySinkRequest(failures);
             TestVittlesState(failures);
             TestCargoTradeJournal(failures);
+            TestKemyPortablePump(failures);
             int populated = 0, truncated = 0;
             TestChannelRouting(failures);
             TestVoiceProtocol(failures);

@@ -1,3 +1,4 @@
+using System;
 using LiteNetLib.Utils;
 using UnityEngine;
 
@@ -1254,6 +1255,52 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader r) { BoatIndex = r.GetUShort(); LayoutHash = r.GetUInt(); Generation = r.GetUInt(); Index = r.GetUShort(); Open = r.GetBool(); }
     }
 
+    // A placed, synchronized item is not a slot in the hull's fixed
+    // pump array. v132 peers use this extension only after ModFeatures.
+    internal readonly struct PortablePumpTarget : IEquatable<PortablePumpTarget>
+    {
+        internal const int Prefab = 498;
+        internal const ushort Marker = ushort.MaxValue;
+        internal const byte Schema = 1;
+        internal const int TrailerBytes = sizeof(byte) + sizeof(int) + sizeof(uint);
+        internal const float MaxEffort = 25f;
+        internal const float MaxDegrees = 1000f;
+        internal readonly int Item;
+        internal readonly uint Placement;
+        internal readonly ushort Boat;
+        internal readonly uint Generation;
+
+        internal PortablePumpTarget(int item, uint placement, ushort boat, uint generation)
+        { Item = item; Placement = placement; Boat = boat; Generation = generation; }
+
+        internal bool Valid => Item > 0 && Placement != 0 && Boat != ushort.MaxValue && Generation != 0;
+        internal static bool Supports(ModFeatures features) => (features & ModFeatures.KemyFurnitureInteractions) != 0;
+        internal static bool ValidStroke(float degrees, float effort) =>
+            degrees >= 0f && degrees <= MaxDegrees && effort >= 0f && effort <= MaxEffort && (degrees > 0f || effort > 0f);
+        internal static bool TryCanonicalDrain(float water, float effort, float drainRate, out float after)
+        {
+            after = water;
+            if (!(water >= 0f && water <= 1f && effort > 0f && effort <= MaxEffort &&
+                drainRate > 0f && drainRate <= 1f)) return false;
+            after = Math.Max(0f, water - effort * drainRate);
+            return true;
+        }
+
+        internal bool IsSame(PortablePumpTarget other) => Valid && other.Valid && Equals(other);
+        public bool Equals(PortablePumpTarget other) => Item == other.Item && Placement == other.Placement &&
+            Boat == other.Boat && Generation == other.Generation;
+        public override bool Equals(object obj) => obj is PortablePumpTarget other && Equals(other);
+        public override int GetHashCode()
+        {
+            unchecked { return ((Item * 397 ^ (int)Placement) * 397 ^ Boat) * 397 ^ (int)Generation; }
+        }
+
+        // A v0.14.1 reader cached the raw traversal. It is safe only while
+        // every fixed slot is still the identical raw prefix. Once a mixed
+        // hull has shown otherwise the unverified legacy map stays closed.
+        internal static bool LegacySafe(bool negotiated, bool rawPrefixKnown) => negotiated || rawPrefixKnown;
+    }
+
     public sealed class PumpStrokeMsg : INetMessage, IBoatLayoutMessage
     {
         public ushort BoatIndex;
@@ -1261,20 +1308,34 @@ namespace SailwindCoop.Net
         public ushort PumpIndex;
         public float Rotation;
         public float Effort;
+        internal PortablePumpTarget PortableTarget;
+        internal bool IsPortable => PumpIndex == PortablePumpTarget.Marker;
 
         ushort IBoatLayoutMessage.LayoutBoat => BoatIndex;
         uint IBoatLayoutMessage.LayoutGeneration { get => Generation; set => Generation = value; }
         public MsgType Type => MsgType.PumpStroke;
-
         public void Serialize(NetDataWriter w)
         {
             w.Put(BoatIndex); w.Put(Generation); w.Put(PumpIndex); w.Put(Rotation); w.Put(Effort);
+            if (IsPortable)
+            {
+                if (!PortableTarget.Valid || PortableTarget.Boat != BoatIndex || PortableTarget.Generation != Generation ||
+                    !PortablePumpTarget.ValidStroke(Rotation, Effort))
+                    throw new InvalidOperationException("Invalid portable pump stroke.");
+                w.Put(PortablePumpTarget.Schema);
+                w.Put(PortableTarget.Item);
+                w.Put(PortableTarget.Placement);
+            }
         }
 
         public void Deserialize(NetDataReader r)
         {
             BoatIndex = r.GetUShort(); Generation = r.GetUInt(); PumpIndex = r.GetUShort();
             Rotation = r.GetFloat(); Effort = r.GetFloat();
+            PortableTarget = default;
+            if (IsPortable && r.AvailableBytes == PortablePumpTarget.TrailerBytes &&
+                r.GetByte() == PortablePumpTarget.Schema && PortablePumpTarget.ValidStroke(Rotation, Effort))
+                PortableTarget = new PortablePumpTarget(r.GetInt(), r.GetUInt(), BoatIndex, Generation);
         }
     }
 

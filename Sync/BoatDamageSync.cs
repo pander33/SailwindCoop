@@ -45,7 +45,7 @@ namespace SailwindCoop.Sync
                 {
                     long s = BoatLayout.BeginStamp();
                     BoatLayout.AddGroup<BoatDamage>(ref s, boat);
-                    BoatLayout.AddGroup<BilgePump>(ref s, boat);
+                    KemyPortableBilgePump.AddFixedStamp(ref s, boat);
                     return s;
                 });
         }
@@ -94,6 +94,9 @@ namespace SailwindCoop.Sync
 
         internal void RecordPumpStroke(BilgePump pump, float input)
             => _pumpSync?.Record(pump, input);
+
+        internal void NotePortablePumpHull(ushort boat)
+            => _pumpSync?.NotePortableHull(boat);
 
         public void OnPumpStroke(PumpStrokeMsg msg, LiteNetLib.NetPeer peer)
             => _pumpSync?.Receive(msg, peer);
@@ -273,7 +276,7 @@ namespace SailwindCoop.Sync
             _damage = boat.GetComponent<BoatDamage>()
                       ?? boat.GetComponentInParent<BoatDamage>()
                       ?? boat.GetComponentInChildren<BoatDamage>(true);
-            _pumps = boat.GetComponentsInChildren<BilgePump>(true);
+            _pumps = KemyPortableBilgePump.FixedHandles(boat);
             _layoutHash = BoatLayout.Hash(boat, boat.GetComponentsInChildren<BoatDamage>(true), _pumps);
 
             Plugin.Logger.LogInfo("[BoatDamageSync] Boat changed: damage=" + (_damage != null) +
@@ -328,6 +331,7 @@ namespace SailwindCoop.Sync
             bool update = TryPatch(harmony, typeof(BoatDamage), "Update", System.Type.EmptyTypes, nameof(PreClientUpdate), nameof(PostClientUpdate));
             bool daily = TryPatch(harmony, typeof(BoatDamage), "DailyDamage", System.Type.EmptyTypes, nameof(PreClientDailyDamage), null);
             bool pump = TryPatch(harmony, typeof(BilgePump), "ApplyRotation", System.Type.EmptyTypes, null, nameof(PostPumpRotation));
+            KemyPortableBilgePump.Install(harmony, pump);
 
             Plugin.Logger.LogInfo("[BoatDamagePatches] Damage patches: HullOakum=" + hull +
                                   ", WaterBail=" + water + ", OakumAlt=" + oakumAlt +

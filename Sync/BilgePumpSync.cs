@@ -9,7 +9,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>Transfers completed work in finite batches, independently of who holds the handle.</summary>
-    internal sealed class BilgePumpSync
+    internal sealed partial class BilgePumpSync
     {
         private sealed class Pump
         {
@@ -19,6 +19,10 @@ namespace SailwindCoop.Sync
             public PumpVisualMotion GuestMotion;
             public AudioSource RemoteAudio;
             public float RemoteAudioLevel;
+            public ShipItem PortableItem;
+            public PortablePumpTarget Target;
+            public Vector3 Axis;
+            public float Sign;
         }
 
         private sealed class Hull
@@ -39,6 +43,12 @@ namespace SailwindCoop.Sync
         internal void Record(BilgePump handle, float input)
         {
             if (input <= 0f || Time.deltaTime <= 0f || !Ready || InteractionContext.Suppressed) return;
+            var movable = KemyPortableBilgePump.MovableRoot(handle);
+            if (movable != null)
+            {
+                if (KemyPortableBilgePump.IsPortableItem(movable)) RecordPortable(handle, movable, input);
+                return; // A movable item never reserves a fixed stock index.
+            }
             if (!_bindings.TryGetValue(handle, out var pump))
             {
                 for (var t = handle.transform; t != null; t = t.parent)
@@ -65,10 +75,16 @@ namespace SailwindCoop.Sync
             if (!Ready) return;
             bool host = _net.Role == Role.Host;
             if (host ? _net.PlayerNetIdForPeer(peer) == 0 : !_net.IsHostPeer(peer)) return;
+            if (msg.IsPortable)
+            {
+                ReceivePortable(msg, peer, host);
+                return;
+            }
 
             var boat = BoatLocator.FindByIndex(msg.BoatIndex);
             if (boat == null) return;
             var hull = ResolveHull(msg.BoatIndex, boat);
+            if (!PortablePumpTarget.LegacySafe(PeerUsesFixedPumpMap(peer, host), LegacyPumpMapSafe(msg.BoatIndex, hull))) return;
             if (msg.PumpIndex >= hull.Pumps.Length) return;
             var pump = hull.Pumps[msg.PumpIndex];
             if (pump.Handle == null) return;
@@ -81,7 +97,8 @@ namespace SailwindCoop.Sync
             pump.InRotation += msg.Rotation;
             if (BoatLocator.FindBoats().Contains(boat)) pump.InEffort += msg.Effort;
             msg.Effort = 0f;
-            _net.RelayExcept(msg, peer, DeliveryMethod.ReliableOrdered);
+            if (LegacyPumpMapSafe(msg.BoatIndex, hull)) _net.RelayExcept(msg, peer, DeliveryMethod.ReliableOrdered);
+            else _net.SendMod(msg, ModFeatures.KemyFurnitureInteractions, DeliveryMethod.ReliableOrdered, peer);
         }
 
         internal void Tick(float dt)
@@ -96,12 +113,16 @@ namespace SailwindCoop.Sync
             if (send) _sendTimer %= SendInterval;
             bool guest = _net.Role == Role.Client;
             float blend = guest ? 0f : 1f - Mathf.Exp(-dt / SendInterval);
+            _stalePortable.Clear();
             foreach (var pump in _bindings.Values)
             {
                 var handle = pump.Handle;
-                if (handle == null || ShipyardSync.Suspended(pump.BoatIndex))
+                bool portable = pump.Target.Valid;
+                if (handle == null || ShipyardSync.Suspended(pump.BoatIndex) ||
+                    (portable && !SamePortablePlacement(pump)))
                 {
                     DestroyPumpAudio(pump);
+                    if (portable) _stalePortable.Add(handle);
                     continue;
                 }
                 float step;
@@ -111,7 +132,8 @@ namespace SailwindCoop.Sync
                     step = Mathf.Abs(pump.InRotation) < 0.05f ? pump.InRotation : pump.InRotation * blend;
                     pump.InRotation -= step;
                 }
-                if (step != 0f) handle.transform.Rotate(Vector3.forward, step, Space.Self);
+                if (step != 0f) handle.transform.Rotate(portable ? pump.Axis : Vector3.forward,
+                    portable ? step * pump.Sign : step, Space.Self);
                 UpdatePumpAudio(pump, handle, step, dt);
                 if (pump.InEffort != 0f)
                 {
@@ -121,13 +143,25 @@ namespace SailwindCoop.Sync
                     pump.InEffort = 0f;
                 }
                 if (!send || (pump.OutRotation == 0f && pump.OutEffort == 0f)) continue;
-                _net.Broadcast(new PumpStrokeMsg
+                if (portable) SendPortable(pump.Target, pump.OutRotation, pump.OutEffort);
+                else
                 {
-                    BoatIndex = pump.BoatIndex, Generation = BoatGenerationBook.Session.Get(pump.BoatIndex),
-                    PumpIndex = pump.Index, Rotation = pump.OutRotation, Effort = pump.OutEffort
-                }, DeliveryMethod.ReliableOrdered);
+                    var message = new PumpStrokeMsg
+                    {
+                        BoatIndex = pump.BoatIndex, Generation = BoatGenerationBook.Session.Get(pump.BoatIndex),
+                        PumpIndex = pump.Index, Rotation = pump.OutRotation, Effort = pump.OutEffort
+                    };
+                    if (_hulls.TryGetValue(pump.BoatIndex, out var hull) && LegacyPumpMapSafe(pump.BoatIndex, hull))
+                        _net.Broadcast(message, DeliveryMethod.ReliableOrdered);
+                    else if (!guest || PortablePumpTarget.Supports(_net.HostModFeatures))
+                        _net.SendMod(message, ModFeatures.KemyFurnitureInteractions, DeliveryMethod.ReliableOrdered);
+                    else
+                        KemyPortableBilgePump.Notice("A portable pump changed this boat's layout. Update the host to sync its fixed pumps.");
+                }
                 pump.OutRotation = pump.OutEffort = 0f;
             }
+            foreach (var handle in _stalePortable) _bindings.Remove(handle);
+            _stalePortable.Clear();
         }
 
         private bool Ready => _net.State == LinkState.Connected && GameState.playing && !GameState.currentlyLoading;
@@ -136,7 +170,7 @@ namespace SailwindCoop.Sync
         {
             if (_hulls.TryGetValue(id, out var hull) && hull.Boat == boat) return hull;
             Invalidate(id);
-            var handles = boat.GetComponentsInChildren<BilgePump>(true);
+            var handles = KemyPortableBilgePump.FixedHandles(boat);
             hull = new Hull { Boat = boat, Pumps = new Pump[handles.Length] };
             for (int i = 0; i < handles.Length; i++)
             {
@@ -150,13 +184,25 @@ namespace SailwindCoop.Sync
 
         internal void Invalidate(ushort id)
         {
-            if (!_hulls.TryGetValue(id, out var hull)) return;
-            foreach (var pump in hull.Pumps)
+            _stockProbeFrames.Remove(id);
+            if (_hulls.TryGetValue(id, out var hull))
             {
-                DestroyPumpAudio(pump);
-                _bindings.Remove(pump.Handle);
+                foreach (var pump in hull.Pumps)
+                {
+                    DestroyPumpAudio(pump);
+                    _bindings.Remove(pump.Handle);
+                }
+                _hulls.Remove(id);
             }
-            _hulls.Remove(id);
+            _stalePortable.Clear();
+            foreach (var pump in _bindings.Values)
+                if (pump.Target.Valid && pump.BoatIndex == id)
+                {
+                    DestroyPumpAudio(pump);
+                    _stalePortable.Add(pump.Handle);
+                }
+            foreach (var handle in _stalePortable) _bindings.Remove(handle);
+            _stalePortable.Clear();
         }
 
         internal void Clear()
@@ -165,6 +211,9 @@ namespace SailwindCoop.Sync
                 DestroyPumpAudio(pump);
             _hulls.Clear();
             _bindings.Clear();
+            _knownMovableHulls.Clear();
+            _stockProbeFrames.Clear();
+            _stalePortable.Clear();
             _sendTimer = 0f;
         }
 
