@@ -19,9 +19,9 @@ namespace SailwindCoop.Sync
         private static Assembly _assembly;
         private static Type _companion;
         private static FieldInfo _pump, _item, _axis, _invert;
+        private static readonly FieldInfo NativePumpAudio = AccessTools.Field(typeof(BilgePump), "audio");
         private static bool _hooksReady;
         private static float _noticeAt = -1f;
-        private static readonly List<BilgePump> Scratch = new List<BilgePump>(8);
 
         internal static bool Ready => _hooksReady && ResolvePublishedType();
 
@@ -73,15 +73,6 @@ namespace SailwindCoop.Sync
             return result.ToArray();
         }
 
-        internal static void AddFixedStamp(ref long stamp, Transform boat)
-        {
-            Scratch.Clear();
-            boat.GetComponentsInChildren(true, Scratch);
-            foreach (var handle in Scratch)
-                if (handle != null && MovableRoot(handle) == null) BoatLayout.AddStamp(ref stamp, handle);
-            Scratch.Clear();
-        }
-
         internal static bool TryPlacement(ShipItem item, BilgePump handle, out Transform boat,
             out ushort index, out Vector3 axis, out float sign)
         {
@@ -124,8 +115,9 @@ namespace SailwindCoop.Sync
             return c != null ? _pump.GetValue(c) as BilgePump : null;
         }
 
-        private static bool HasKemyCompanion(ShipItem item)
+        internal static bool HasKemyCompanion(ShipItem item)
         {
+            if (!IsPortableItem(item)) return false;
             if (Ready) return item.GetComponent(_companion) != null;
             // Do not change another add-on's item merely for sharing a number.
             foreach (var b in item.GetComponents<MonoBehaviour>())
@@ -164,7 +156,14 @@ namespace SailwindCoop.Sync
         private static bool BeforeUpdate(BilgePump __instance, out DrainGuard __state)
         {
             __state = default;
-            if (!Permit(__instance, alwaysNotice: false, out bool guestPortable)) return false;
+            if (!Permit(__instance, alwaysNotice: false, out bool guestPortable))
+            {
+                // Skipping native Update also skips its end-of-stroke audio
+                // fade; do not leave a loop playing on a detached/denied pump.
+                var audio = __instance != null ? NativePumpAudio?.GetValue(__instance) as AudioSource : null;
+                if (audio != null && audio.isPlaying) audio.Stop();
+                return false;
+            }
             if (guestPortable)
             {
                 // Preserve local crank animation, gauge/audio and costs, but
@@ -187,10 +186,18 @@ namespace SailwindCoop.Sync
             var net = CoopBehaviour.Instance?.Net;
             if (net == null || net.State != LinkState.Connected || net.Role == Role.None) return true;
             var item = MovableRoot(handle);
-            if (!IsPortableItem(item) || !HasKemyCompanion(item)) return true;
-
             bool guest = net.Role == Role.Client;
             bool tell = alwaysNotice || (handle != null && (handle.IsStickyClicked() || handle.IsCliked()));
+            if (!HasKemyCompanion(item))
+            {
+                if (item == null && tell && guest && !PortablePumpTarget.Supports(net.HostModFeatures) &&
+                    BoatDamageSync.Instance?.CanUseLegacyFixedPump(handle) == false)
+                {
+                    Notice("This boat's pump layout changed. Update the host before using its fixed pumps from a guest.");
+                    return false;
+                }
+                return true;
+            }
             try
             {
                 bool placed = TryPlacement(item, handle, out _, out ushort boat, out _, out _) &&
@@ -198,15 +205,18 @@ namespace SailwindCoop.Sync
                 if (placed)
                 {
                     BoatDamageSync.Instance?.NotePortablePumpHull(boat);
-                    if (!guest) return true; // host-local action remains native and is never drained again by sync.
-                    if (PortablePumpTarget.Supports(net.HostModFeatures) && ItemSync.Instance != null &&
-                        ItemSync.Instance.TryKemyPumpPlacement(item, boat, out _))
-                    { guestPortable = true; return true; }
+                    if (ItemSync.Instance != null && ItemSync.Instance.TryKemyPumpPlacement(item, boat, out _) &&
+                        (!guest || PortablePumpTarget.Supports(net.HostModFeatures)))
+                    {
+                        guestPortable = guest;
+                        return true; // host-local native drain is not repeated by sync.
+                    }
                 }
                 if (tell)
-                    Notice(guest && !PortablePumpTarget.Supports(net.HostModFeatures)
-                        ? "This portable pump needs a host with updated Co-op and supported Kemy Furniture 1.8."
-                        : "Wait for this portable pump to be nailed down and synced to its boat.");
+                    Notice(!Ready ? "Portable pumping needs the supported Kemy Furniture 1.8.0 release and Co-op adapter here."
+                        : guest && !PortablePumpTarget.Supports(net.HostModFeatures)
+                            ? "This portable pump needs a host with updated Co-op and supported Kemy Furniture 1.8."
+                            : "Wait for this portable pump to be nailed down and synced to its boat.");
             }
             catch (Exception e)
             {

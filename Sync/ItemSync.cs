@@ -1692,6 +1692,7 @@ namespace SailwindCoop.Sync
             if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != _net.MyNetId);
             if (!locallyHeld && pose) PushRemoteItemPose(e, msg);
             e.AppliedRemoteState = ownReport || locallyHeld ? null : msg;
+            ObserveKemyPumpPlacement(msg);
             e.AppliedLocalRequest = e.LastLocalRequest;
             e.Gate.Commit(accepted);
             return ItemApplyStatus.Applied;
@@ -2740,6 +2741,7 @@ namespace SailwindCoop.Sync
                 if (allowReuse && ReferenceEquals(state, _extraScratch)) _extraScratch = null;
             }
             state.Revision = e.Revision;
+            if (_net.Role == Role.Host) ObserveKemyPumpPlacement(state);
             e.InstrumentEpoch.Observe(state.Revision, state.Requester, state.RequestId);
             return state;
         }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using LiteNetLib.Utils;
 using UnityEngine;
 
@@ -1299,6 +1300,17 @@ namespace SailwindCoop.Net
         // every fixed slot is still the identical raw prefix. Once a mixed
         // hull has shown otherwise the unverified legacy map stays closed.
         internal static bool LegacySafe(bool negotiated, bool rawPrefixKnown) => negotiated || rawPrefixKnown;
+    }
+
+    // Per-session observation. Removal does not attest what an earlier
+    // v0.14.1 reader cached, so a seen mixed hull never returns to raw ordinals
+    // during the same session.
+    internal sealed class StockPumpLegacyHistory
+    {
+        private readonly HashSet<ushort> _mixed = new HashSet<ushort>();
+        internal void ObserveMovable(ushort boat) { if (boat != ushort.MaxValue) _mixed.Add(boat); }
+        internal bool HasSeenMovable(ushort boat) => _mixed.Contains(boat);
+        internal void Reset() => _mixed.Clear();
     }
 
     public sealed class PumpStrokeMsg : INetMessage, IBoatLayoutMessage

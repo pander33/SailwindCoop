@@ -4,13 +4,24 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class ItemSync
     {
+        private static void ObserveKemyPumpPlacement(ItemStateMsg state)
+        {
+            // Capture the canonical observation before the rendering/
+            // reparent completes. A later item removal cannot unobserve it.
+            if (state.PrefabIndex == PortablePumpTarget.Prefab && state.HolderNetId == 0 &&
+                state.Frame == CoordFrame.Boat && state.BoatIndex != BoatLocator.NoBoat &&
+                KemyPortableBilgePump.Ready)
+                BoatDamageSync.Instance?.NotePortablePumpHull(state.BoatIndex);
+        }
+
         // A legacy peer may already have cached this movable handle in
         // its stock array, even before our local reparent/visual catches up.
         internal bool HasKemyPumpOnBoat(ushort boat)
         {
             foreach (var e in _items)
             {
-                if (e.PrefabIndex != PortablePumpTarget.Prefab || e.Item == null || e.HolderNetId != 0) continue;
+                if (e.PrefabIndex != PortablePumpTarget.Prefab || e.Item == null || e.HolderNetId != 0 ||
+                    !KemyPortableBilgePump.HasKemyCompanion(e.Item)) continue;
                 var state = _net.Role == Role.Host ? e.LastSemantic : e.AppliedRemoteState;
                 if (state != null && state.Frame == CoordFrame.Boat && state.BoatIndex == boat) return true;
                 var actual = e.Item.currentActualBoat;
@@ -26,7 +37,8 @@ namespace SailwindCoop.Sync
         {
             key = default;
             if (!_baselineReady || item == null || !item.sold || !item.nailed || item.held != null ||
-                !_byItem.TryGetValue(item, out var entry) || entry.Item != item || entry.HolderNetId != 0 ||
+                !_byItem.TryGetValue(item, out var entry) || entry.Item != item || !IsCurrentItemEntry(entry) ||
+                entry.HolderNetId != 0 ||
                 entry.InventorySlot >= 0 || entry.PrefabIndex != PortablePumpTarget.Prefab || entry.InstanceId <= 0 ||
                 !ReferenceEquals(HostLookup(entry.InstanceId, entry.PrefabIndex), entry)) return false;
 

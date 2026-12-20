@@ -45,7 +45,7 @@ namespace SailwindCoop.Sync
                 {
                     long s = BoatLayout.BeginStamp();
                     BoatLayout.AddGroup<BoatDamage>(ref s, boat);
-                    KemyPortableBilgePump.AddFixedStamp(ref s, boat);
+                    BoatLayout.AddGroup<BilgePump>(ref s, boat);
                     return s;
                 });
         }
@@ -97,6 +97,9 @@ namespace SailwindCoop.Sync
 
         internal void NotePortablePumpHull(ushort boat)
             => _pumpSync?.NotePortableHull(boat);
+
+        internal bool CanUseLegacyFixedPump(BilgePump handle)
+            => _pumpSync?.CanUseLegacyFixedPump(handle) != false;
 
         public void OnPumpStroke(PumpStrokeMsg msg, LiteNetLib.NetPeer peer)
             => _pumpSync?.Receive(msg, peer);
@@ -276,7 +279,7 @@ namespace SailwindCoop.Sync
             _damage = boat.GetComponent<BoatDamage>()
                       ?? boat.GetComponentInParent<BoatDamage>()
                       ?? boat.GetComponentInChildren<BoatDamage>(true);
-            _pumps = KemyPortableBilgePump.FixedHandles(boat);
+            _pumps = boat.GetComponentsInChildren<BilgePump>(true);
             _layoutHash = BoatLayout.Hash(boat, boat.GetComponentsInChildren<BoatDamage>(true), _pumps);
 
             Plugin.Logger.LogInfo("[BoatDamageSync] Boat changed: damage=" + (_damage != null) +

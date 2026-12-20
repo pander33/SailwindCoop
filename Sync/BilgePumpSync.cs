@@ -211,7 +211,7 @@ namespace SailwindCoop.Sync
                 DestroyPumpAudio(pump);
             _hulls.Clear();
             _bindings.Clear();
-            _knownMovableHulls.Clear();
+            _legacyHistory.Reset();
             _stockProbeFrames.Clear();
             _stalePortable.Clear();
             _sendTimer = 0f;

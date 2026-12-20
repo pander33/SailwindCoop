@@ -9,19 +9,34 @@ namespace SailwindCoop.Sync
 {
     internal sealed partial class BilgePumpSync
     {
-        private readonly HashSet<ushort> _knownMovableHulls = new HashSet<ushort>();
+        private readonly StockPumpLegacyHistory _legacyHistory = new StockPumpLegacyHistory();
         private readonly List<BilgePump> _stalePortable = new List<BilgePump>();
         private readonly List<BilgePump> _stockProbe = new List<BilgePump>(8);
         private readonly Dictionary<ushort, int> _stockProbeFrames = new Dictionary<ushort, int>();
 
         internal void NotePortableHull(ushort boat)
         {
-            if (boat != BoatLocator.NoBoat) _knownMovableHulls.Add(boat);
+            _legacyHistory.ObserveMovable(boat);
+        }
+
+        // A new guest must not run native Update on a fixed handle whose
+        // physical effort cannot safely be credited by the older host.
+        internal bool CanUseLegacyFixedPump(BilgePump handle)
+        {
+            if (handle == null) return true;
+            for (var t = handle.transform; t != null; t = t.parent)
+            {
+                ushort boat = BoatLocator.IndexOf(t);
+                if (boat == BoatLocator.NoBoat || BoatLocator.FindByIndex(boat) != t) continue;
+                if (_legacyHistory.HasSeenMovable(boat)) return false;
+                return LegacyPumpMapSafe(boat, ResolveHull(boat, t));
+            }
+            return true;
         }
 
         private bool LegacyPumpMapSafe(ushort boat, Hull hull)
         {
-            if (hull == null || hull.Boat == null || _knownMovableHulls.Contains(boat)) return false;
+            if (hull == null || hull.Boat == null || _legacyHistory.HasSeenMovable(boat)) return false;
             if (ItemSync.Instance?.HasKemyPumpOnBoat(boat) == true)
             {
                 NotePortableHull(boat);

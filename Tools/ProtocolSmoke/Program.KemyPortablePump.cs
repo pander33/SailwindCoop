@@ -55,6 +55,15 @@ namespace ProtocolSmoke
                 !PortablePumpTarget.TryCanonicalDrain(.12f, 0f, .0005f, out var observer) && observer == .12f &&
                 PortablePumpTarget.TryCanonicalDrain(.0001f, 20f, .0005f, out var dry) && dry == 0f,
                 "only credited positive work drains native water; observer motion applies no drain");
+            var history = new StockPumpLegacyHistory();
+            history.ObserveMovable(10); // canonical placement arrives before any local stock probe
+            history.ObserveMovable(11); // moved/removed from the first hull before the new client acts
+            Check(history.HasSeenMovable(10) && history.HasSeenMovable(11) && !history.HasSeenMovable(12) &&
+                !PortablePumpTarget.LegacySafe(false, !history.HasSeenMovable(10)) &&
+                PortablePumpTarget.LegacySafe(true, !history.HasSeenMovable(10)),
+                "removed/moved pump still closes the old unproven slot on affected hulls only");
+            history.Reset();
+            Check(!history.HasSeenMovable(10), "a new authenticated session does not inherit staging history");
             Check(!PortablePumpTarget.Supports(ModFeatures.None) &&
                 PortablePumpTarget.Supports(ModFeatures.KemyFurnitureInteractions) &&
                 PortablePumpTarget.LegacySafe(false, true) &&
