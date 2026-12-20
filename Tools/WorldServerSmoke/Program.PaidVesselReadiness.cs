@@ -65,7 +65,7 @@ internal static partial class Program
         var wire = new CapturingTransport();
         string world = Path.Combine(root, "paid-checkpoint-qualification");
         SeedPaidVesselWorld(world, cfg);
-        using var host = new WorldServerHost(world, wire, cfg);
+        using var host = new WorldServerHost(world, wire, cfg, prelockedCheckpoints: null, qualifyStagedPaidVesselLayoutForTests: true);
         host.Tick(50);
         Assert(WorldPortCatalog.TryGetPort(0, out var port), "known harbor");
         Vector3 pier = new Vector3(port.X, 0, port.Z);

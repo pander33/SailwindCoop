@@ -135,6 +135,9 @@ namespace SailwindCoop.WorldServer
         /// <summary>Optional sink invoked for live player/admin activity messages.</summary>
         public Action<string> LogSink;
 
+        private const string StagedPaidVesselLayoutRefusal =
+            "This world requires staged paid vessel service support with no qualified live client. Use offline inspection.";
+
         public WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig = null)
             : this(worldDir, transport, overrideConfig, prelockedCheckpoints: null, offlineMaintenanceMode: false)
         {
@@ -144,10 +147,11 @@ namespace SailwindCoop.WorldServer
             CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false,
             IVerifiedSteamAccountResolver steamResolver = null, bool qualifyStagedRescueLayoutForTests = false,
             bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false,
-            Action<string> publishStartupConfig = null)
+            Action<string> publishStartupConfig = null, bool qualifyStagedPaidVesselLayoutForTests = false)
         {
             bool productionWorld = standardStandaloneWorlds && !offlineMaintenanceMode;
             bool allowRescueLayout = offlineMaintenanceMode || qualifyStagedRescueLayoutForTests;
+            bool allowPaidVesselLayout = offlineMaintenanceMode || qualifyStagedPaidVesselLayoutForTests;
             _qualifiedNativeLampRuntime = qualifyNativeLampLayoutForTests && !offlineMaintenanceMode;
             Checkpoints = prelockedCheckpoints;
             _offlineMaintenanceMode = offlineMaintenanceMode;
@@ -164,6 +168,14 @@ namespace SailwindCoop.WorldServer
 
                 if (prelockedCheckpoints == null)
                     CheckpointWriter.RequireNoPendingReplacement(_worldDir);
+                // Reject a staged world for every live host, even if a caller
+                // supplied a checkpoint lock or deferred config publication.
+                // This first check runs before any default config is written.
+                if (!allowPaidVesselLayout && CheckpointWriter.HasDurableCommandLayoutIn(_worldDir) &&
+                    (DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(_worldDir)) &
+                        DurableWorldFeatures.PaidVesselServiceV1) != 0)
+                    throw new InvalidDataException(StagedPaidVesselLayoutRefusal);
+
                 void ValidateStartupConfig(ServerConfig candidate)
                 {
                     // Reject conflicting ownership modes before letting a provider persist a pin.
@@ -253,6 +265,14 @@ namespace SailwindCoop.WorldServer
                 if (productionWorld ? haveCheckpoint : Checkpoints.TryLoadLatestValid(out loadedDb, out checkpointReceipts, out loadedManifest))
                 {
                     if (!productionWorld) Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
+                    // Recheck the actually selected checkpoint under the world lock,
+                    // before initializing a replay or opening WAL for repair.
+                    if (loadedDb.RequiresPaidVesselService && !offlineMaintenanceMode)
+                    {
+                        if (!allowPaidVesselLayout) throw new InvalidDataException(StagedPaidVesselLayoutRefusal);
+                        if (Config.AtomicNativeShipyard)
+                            throw new InvalidDataException("The staged paid vessel service layout cannot use the legacy shipyard pilot.");
+                    }
                     if (!standardStandaloneWorlds && !offlineMaintenanceMode && (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)!=0)
                         throw new InvalidDataException("A public deck chart world requires the standalone Dedicated Server.");
                     bool scopedLayout = (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.ScopedAuthorityV1) != 0;
@@ -381,11 +401,6 @@ namespace SailwindCoop.WorldServer
                     if (Config.WorldId != Database.WorldId)
                         Config.WorldId = Database.WorldId;
                 }
-
-                // The staged service layout has no Unity BodyApplied publisher yet. Do not
-                // expose the older checkout protocol on a world requiring that new fence.
-                if (!offlineMaintenanceMode && Config.AtomicNativeShipyard && Database.RequiresPaidVesselService)
-                    throw new InvalidDataException("The staged paid vessel service layout cannot use the legacy shipyard pilot.");
 
                 DeckChartsEnabled = (Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)!=0;
                 Economy = new EconomyEngine(Database, Wal, Receipts, Config.IsSingleCrewMode)

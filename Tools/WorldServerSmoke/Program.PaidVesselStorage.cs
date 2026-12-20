@@ -62,18 +62,38 @@ internal static partial class Program
         SeedPaidVesselWorld(world, cfg);
         string current = Path.Combine(world, "current.manifest");
         byte[] before = File.ReadAllBytes(current);
+        RefusePaidVesselFixture(() => { using var unused = new WorldServerHost(world, new NullTransport()); },
+            "no qualified live client");
+        using (var prelocked = new CheckpointWriter(world))
+        {
+            prelocked.AcquireWorldLock();
+            RefusePaidVesselFixture(() =>
+            {
+                // Same shared host entry and transferred world lock as Embedded.
+                using var unused = new WorldServerHost(world, new NullTransport(), cfg, prelocked, deferModSharingScan: true);
+            }, "no qualified live client");
+        }
         cfg.AtomicNativeShipyard = true;
-        RefusePaidVesselFixture(() => { using var unused = new WorldServerHost(world, new NullTransport(), cfg); },
-            "cannot use the legacy shipyard pilot");
-        Assert(File.ReadAllBytes(current).SequenceEqual(before), "Declining the unqualified pilot never rewrites the staged world.");
+        RefusePaidVesselFixture(() =>
+        {
+            using var unused = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null,
+                qualifyStagedPaidVesselLayoutForTests: true);
+        }, "cannot use the legacy shipyard pilot");
         cfg.AtomicNativeShipyard = false;
+
+        Assert(File.ReadAllBytes(current).SequenceEqual(before) && !File.Exists(Path.Combine(world, "server.config.json")) &&
+            !Directory.Exists(Path.Combine(world, "operations")) &&
+            CheckpointWriter.TryLoadCurrentValidReadOnly(world, out var inspection, out _, out _) &&
+            inspection.RequiresPaidVesselService,
+            "Unqualified live startup cannot write config, checkpoint or WAL; offline inspection still reads the staged cut.");
 
         EconomyEngine.NativeShipyardTerms paid;
         WorldDatabase beforePayment;
         uint cargoId;
         ulong priorCut;
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null,
+            qualifyStagedPaidVesselLayoutForTests: true))
         {
             var ship = host.Database.AddStarterVessel(20, new Vector3(15, 0, 7));
             paid = PaidVesselOrder(host, ship);
@@ -129,7 +149,8 @@ internal static partial class Program
         RefuseMismatchedRecord(legacyTag: false);
 
         long generation;
-        using (var replayed = new WorldServerHost(world, new NullTransport(), cfg))
+        using (var replayed = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null,
+            qualifyStagedPaidVesselLayoutForTests: true))
         {
             var ship = replayed.Database.Vessels[paid.Vessel];
             Assert(replayed.ReplayedWalRecords > 0 && replayed.Database.LastOperationId == record.OperationId &&
@@ -150,7 +171,8 @@ internal static partial class Program
             replayed.SimulateCrashDispose();
         }
 
-        using var fromCheckpoint = new WorldServerHost(world, new NullTransport(), cfg);
+        using var fromCheckpoint = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null,
+            qualifyStagedPaidVesselLayoutForTests: true);
         bool attached = fromCheckpoint.TryFenceCommittedPaidVessel(paid.Vessel, out var next);
         Assert(fromCheckpoint.Checkpoints.CurrentGeneration == generation && fromCheckpoint.ReplayedWalRecords == 0 && attached &&
             next.Marker.PaidOp == record.OperationId && next.Marker.MaterializationRevision == record.OperationId &&
