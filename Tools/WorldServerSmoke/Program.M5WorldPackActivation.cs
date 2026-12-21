@@ -228,7 +228,7 @@ internal static partial class Program
         Assert(M4SameFiles(f.World.Source, source) && M4SameFiles(f.Destination, committed),
             "Preparing and confirming an already committed result changes neither world nor its lock files.");
 
-        M5OpenActivatedDestination(f);
+        M5OpenActivatedDestination(f, embedded: true);
         var successor = M4FileSnapshot(f.Destination);
         M5StageRefuses(() => { using var replayed = M5PrepareActivation(f); }, "closed checkpoint manifest or operation cut has changed");
         Assert(M4SameFiles(f.Destination, successor) && M4SameFiles(f.World.Source, source),
@@ -270,12 +270,15 @@ internal static partial class Program
         using (var readOnly = M5PrepareActivation(f))
         {
             File.AppendAllText(primary, " ");
-            var wrongConfig = M4FileSnapshot(f.Destination);
+            string editedPrimary = CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(primary));
+            Assert(editedPrimary != committed["server.config.json"],
+                "The authorized preview was followed by an independent test edit.");
+            committed["server.config.json"] = editedPrimary;
             M5StageRefuses(() => readOnly.Activate(readOnly.Preview), "primary configuration changed");
-            Assert(M4SameFiles(f.Destination, wrongConfig), "Even after preview, do not repair or accept a changed primary.");
         }
-        Assert(M4SameFiles(f.World.Source, source) && !M4SameFiles(f.Destination, committed),
-            "Refusing historical confirmation does not rewrite either side or clear retirement.");
+        // Snapshot the lock file only after both read-only leases have closed.
+        Assert(M4SameFiles(f.World.Source, source) && M4SameFiles(f.Destination, committed),
+            "Refusing historical confirmation keeps the independent edit and changes nothing else.");
     }
 
     private static void M5ActivationBoundaryFault(M5RetirementFixture f, bool afterCommit)
@@ -577,10 +580,16 @@ internal static partial class Program
             "The retired source still has its exact original readable cut.");
     }
 
-    private static void M5OpenActivatedDestination(M5RetirementFixture f)
+    private static void M5OpenActivatedDestination(M5RetirementFixture f, bool embedded = false)
     {
         M5StageRefuses(() => M5OrdinaryStartup(f.World.Source), "retired for transfer");
-        var launch = M5OrdinaryStartup(f.Destination);
+        PlayableWorldStartup launch;
+        if (embedded)
+        {
+            var owner = EmbeddedOwnedWorld.SelectCurrent(Path.GetDirectoryName(f.Destination), f.World.WorldId, f.World.OwnerKey);
+            launch = PlayableWorldStartup.PrepareEmbedded(owner.WorldDirectory, PlayableWorldSelection.ForOwnedWorld(owner));
+        }
+        else launch = M5OrdinaryStartup(f.Destination);
         Assert(!launch.CreatedNewConfig, "An activated destination uses its ordinary existing self-contained config.");
         using var server = launch.Open(new NullTransport());
         Assert(server.Database.WorldId == f.World.WorldId.ToString("N") && server.Database.WorldEpoch == f.World.Epoch &&
