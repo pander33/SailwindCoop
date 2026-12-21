@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>SailwindCoop.EmbeddedQaSupervisorSmoke</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <DefineConstants>$(DefineConstants);EMBEDDED_OWNER_UNITY_QA</DefineConstants>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../Runtime/Session/EmbeddedQaSupervisorPublicObservation.cs" Link="PublicObservation.cs" />
+  </ItemGroup>
+  <Target Name="NoDeployment" BeforeTargets="Pack;Publish;GenerateNuspec">
+    <Error Text="This closed QA smoke runner is not a distributable product." />
+  </Target>
+</Project>

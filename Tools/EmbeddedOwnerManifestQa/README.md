@@ -35,11 +35,13 @@ the same reviewed staging pin, rechecks both exact observations, and expires
 after five seconds. Its one-shot ticket never grants a slot or admits a
 connection.
 
-No reviewed A/B process supervisor is implemented here. The package check
-above cannot attest a running process or live slot lease, and the A-only
-observer does not launch a second copy. No file or IPC message can supply an
-observation. A cold B has no cached identity to observe. In the verified
-disposable B copy, open **Show Status** at the idle title screen and choose
+The package check above cannot attest a running process or live slot lease, and
+the A-only observer does not launch a second copy. There is no live A/B game
+supervisor. The private runtime exposes a read-only public projection of the
+already verified owner cut and the ordinary B-cache observation. It does not
+read another profile or consume incoming IPC bytes as a source. A cold B has
+no cached identity to observe. In the verified disposable B copy, open
+**Show Status** at the idle title screen and choose
 **Inspect Existing Guest Profile** to check the selected slot's existing
 primary and see its public player ID. Viewing the panel does not read the
 profile. The explicit check does not create, repair or load a signing
@@ -47,3 +49,23 @@ identity into the client and never falls back to a backup. It is not a
 handoff observation, a permission to join, or evidence that two copies work
 together. Ordinary identity loading, the signed Hello, scoped access rules
 and live two-copy acceptance are still separate requirements.
+
+
+### Closed process-boundary smoke
+
+Build the non-distributable .NET 10 project
+`Tools/EmbeddedOwnerManifestQa/SupervisorSmoke/SupervisorSmoke.csproj` and
+run its Windows apphost with `--smoke`. It starts only two of its own hidden
+synthetic roles per case. The parent retains each exact Process and the
+anonymous standard pipes established at creation. There is no named inbox,
+process discovery, game launch, network, profile data, or fallback to a file.
+
+Each role gets one 64-byte request and can return one 116-byte public metadata
+frame tied to its approved synthetic run, manifest, selected role/slot and
+request generation. The parent checks its own process handles, common deadline
+and exact frame. The role rechecks the same local source after the explicit
+completion signal; the parent also requires clean exact exits and no extra
+output. This establishes only a past synthetic observation. Real use would
+require retaining the separately approved live A/B launch and threading their
+current source projections into the process channel. The smoke results cannot
+be fed into the planner and do not authorize a connection, slot, or ACL.

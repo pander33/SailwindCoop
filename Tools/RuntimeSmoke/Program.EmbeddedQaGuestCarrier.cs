@@ -47,23 +47,33 @@ internal static partial class Program
         var reserve = Find(candidates, "TryReserveUnityQaGuestCarrier");
         var observe = Find(candidates, "TryObserveUnityQaGuestCarrierPostAuth");
         var nestedReads = candidates.NestedTypes.SelectMany(t => t.Methods).Where(m => m.HasBody).ToArray();
-        var witnessReads = window.NestedTypes.SelectMany(t => t.Methods).Concat(window.Methods)
-            .Where(m => m.HasBody && m.Name.Contains("HasExactOffer")).ToArray();
+        var retain = Find(candidates, "TryRetainUnityQaGuestPlan");
+        Assert(Find(window, "TryReserve").Body.Instructions.Count(i =>
+                i.Operand is MethodReference reference && reference.Name == "ReadInitialOwnerOnly") == 2 &&
+            !Calls(Find(window, "TryRetainSelected"), "ReadInitialOwnerOnly") &&
+            nestedReads.Any(m => Calls(m, "HasOnlyUnityQaOwnerForNewGuest")),
+            "the real carrier rechecks one peer at reservation publication, never during retained pair reads");
         Assert(Calls(Find(candidates, "HasLiveUnityQaGuestCarrierOwner"), "WithActivePrivateQaLease") &&
             nestedReads.Any(m => Calls(m, "MatchesLiveCarrierOwner") && Calls(m, "TryReadPrivateQaOwnerRoute") &&
                 Calls(m, "MatchesUnityQaOrdinaryPublishedServerRoute")) &&
-            nestedReads.Any(m => Calls(m, "HasLiveUnityQaGuestCarrierOwner") && Calls(m, "IsSelected")) &&
+            Calls(Find(candidates, "MatchesRetainedUnityQaSelectedGuestOwner"), "HasLiveUnityQaGuestCarrierOwner") &&
+            Calls(Find(candidates, "MatchesRetainedUnityQaSelectedGuestOwner"), "IsSelected") &&
+            Calls(retain, "TryGetUnityQaTrackedGuest") && Calls(retain, "TryRetainUnityQaGuestSelection") &&
+            Calls(retain, "TryReadUnityQaGuestCarrierPeer") &&
             Calls(observe, "TryReadUnityQaGuestCarrierPeer") && Calls(observe, "TryObserveUnityQaGuestPostAuth") &&
-            witnessReads.Any(m => Calls(m, "MatchesApprovedWitness")) &&
+            Calls(Find(window, "TryDescribePhase"), "MatchesApprovedWitness") &&
             Calls(Find(candidates, "TryReadUnityQaGuestCarrierPeer"), "TryReadUnityQaGuestMappedPeer") &&
             Calls(Find(carrier, "TryReadUnityQaGuestMappedPeer"), "MatchesUnityQaOrdinaryMappedPeer"),
             "the seam reads the actual ordinary mapped candidate and offered witness, not a phase supplied by the caller");
         string[] disallowed = { "Connect", "Accept", "Start", "DisconnectPeer", "AddWhitelist", "GrantAdmin", "AuthorizeJoin", "WriteCheckpoint" };
-        Assert(new[] { reserve, observe, Find(candidates, "TryTrackUnityQaGuestCarrier") }.Concat(window.Methods.Where(m => m.HasBody))
+        Assert(new[] { reserve, observe, retain, Find(candidates, "TryTrackUnityQaGuestCarrier") }.Concat(window.Methods.Where(m => m.HasBody))
             .All(m => !disallowed.Any(n => Calls(m, n))), "the observation never starts a route or grants access");
     }
 
-    private static void VerifyEmbeddedQaGuestCarrierLifetime()
+    private static void VerifyEmbeddedQaGuestCarrierLifetime() => VerifyEmbeddedQaGuestCarrierLifetime(retention: false);
+    private static void VerifyEmbeddedQaGuestCarrierRetention() => VerifyEmbeddedQaGuestCarrierLifetime(retention: true);
+
+    private static void VerifyEmbeddedQaGuestCarrierLifetime(bool retention)
     {
         WithRuntimeAssembly(assembly =>
         {
@@ -101,6 +111,7 @@ internal static partial class Program
                 return args[13];
             }
             var owner = Capture(5);
+            object currentOwner = owner;
             object Choose() => New(selectionType, owner, proof);
             var choice = Choose();
             long ticks = 30L;
@@ -110,6 +121,8 @@ internal static partial class Program
             Set(session, "SessionId", 50u);
             object latest = choice, exactTicket = null;
             bool retain = true, scopeCurrent = true, foundExistingMembership = true;
+            int ordinaryPeers = 1, physicalPeers = 1;
+            var initialOwnerOnly = new Func<bool>(() => ordinaryPeers == 1 && physicalPeers == 1);
             Action policyEffect = null, boundEffect = null;
             string witness = new string('0', 64);
             var policy = typeof(Func<,>).MakeGenericType(selectionType, typeof(bool));
@@ -119,7 +132,10 @@ internal static partial class Program
             var assignedArg = Expression.Parameter(typeof(uint), "assigned");
             Func<object, bool> currentCheck = s =>
             { policyEffect?.Invoke(); return retain && ReferenceEquals(s, latest); };
-            Func<object, bool> scopeCheck = s => scopeCurrent && ReferenceEquals(s, latest);
+            var reservedCatalog = ApprovedCatalog();
+            object currentCatalog = reservedCatalog;
+            Func<object, bool> scopeCheck = s => scopeCurrent && ReferenceEquals(s, latest) &&
+                ReferenceEquals(currentCatalog, reservedCatalog) && (bool)Call(cutType, owner, "Matches", currentOwner);
             Func<object, object, uint, bool> boundCheck = (s, r, id) =>
             { boundEffect?.Invoke(); return foundExistingMembership && ReferenceEquals(r, exactTicket) && id == 50u; };
             Delegate scope = Expression.Lambda(policy,
@@ -133,9 +149,9 @@ internal static partial class Program
                 selectedArg, reservationArg, assignedArg).Compile();
             bool Reserve(object selected, object cut, Delegate access, out object ticket)
             {
-                object[] args = { selected, cut, scope, access, bound, null };
+                object[] args = { selected, cut, initialOwnerOnly, scope, access, bound, reservedCatalog, witness, null };
                 bool ok = (bool)Call(windowType, window, "TryReserve", args);
-                ticket = args[5];
+                ticket = args[8];
                 Assert(ok == (ticket != null), "refusals never produce a pending carrier observation");
                 return ok;
             }
@@ -173,7 +189,97 @@ internal static partial class Program
                 Set(mapped, "PendingAuthHello", New(Get("Net.HelloExtMsg")));
                 Set(mapped, "PendingAuthPlayerId", actor);
                 Set(mapped, "PendingAuthPubKeyHex", publicKey);
-                Set(mapped, "OfferedModCatalog", catalog ?? ApprovedCatalog());
+                Set(mapped, "OfferedModCatalog", catalog ?? reservedCatalog);
+            }
+            void ResetCandidate()
+            {
+                Set(session, "Stage", Enum.Parse(stageType, "Connected"));
+                Set(session, "PendingAuthHello", null);
+                Set(session, "PendingAuthPlayerId", Guid.Empty);
+                Set(session, "PendingAuthPubKeyHex", "");
+                Set(session, "OfferedModCatalog", null);
+            }
+            bool Retain(object selected, bool alone, object mappedPeer, object mappedSession) =>
+                (bool)Call(windowType, window, "TryRetainSelected", selected, alone, mappedPeer, mappedSession);
+            bool WindowIsDormant(object mapped) =>
+                (uint)sessionType.GetField("NetId", all).GetValue(mapped) == 0u &&
+                (Guid)sessionType.GetField("PlayerId", all).GetValue(mapped) == Guid.Empty;
+
+            if (retention)
+            {
+                bool Alone() => Retain(latest, true, null, null);
+                bool Pair(object p, object s) => Retain(latest, false, p, s);
+                void Fresh(bool track = true)
+                {
+                    latest = Choose();
+                    ordinaryPeers = physicalPeers = 1;
+                    ResetCandidate();
+                    Call(windowType, window, "Reconcile"); // forgotten old choice cannot occupy this one.
+                    Assert(Reserve(latest, owner, current, out exactTicket) && Alone(), "reserved choice starts with exact A only");
+                    if (track)
+                    {
+                        ordinaryPeers = physicalPeers = 2;
+                        Assert(Track(exactTicket, peer, session), "the actual existing provisional B mapping can now be followed");
+                    }
+                }
+
+                Assert(Alone() && !Pair(peer, session), "initial one-peer choice is not evidence for a second peer");
+                Fresh(track: false);
+                Assert(!Pair(peer, session) && !HasPending() && !Alone(),
+                    "a new unknown peer before actual reservation binding burns this choice rather than keeping it");
+                Fresh();
+                Assert(Pair(peer, session) && !Observe(exactTicket, peer, session),
+                    "exact 1 to 2 can retain A during Connected without reporting ordinary authentication");
+                Offer(session, b, new string('c', 64));
+                Assert(Pair(peer, session) && Observe(exactTicket, peer, session) && Pair(peer, session) &&
+                    !Observe(exactTicket, peer, session), "one emitted observation does not destroy or repeat the exact pending pair read");
+                Call(windowType, window, "ForgetMapped", new object(), 50u);
+                Assert(Pair(peer, session), "a stale disconnect cannot destroy the exact B observation");
+                Call(windowType, window, "ForgetMapped", peer, 50u);
+                Assert(!Alone() && !Pair(peer, session) && !Reserve(latest, owner, current, out _),
+                    "2 to 1 retires the used choice and 2 again cannot revive it");
+
+                Fresh();
+                object sameNumber = New(sessionType);
+                Set(sameNumber, "SessionId", 50u);
+                Assert(!Pair(peer, sameNumber) && !HasPending(), "same ID on the wrong live session object is not the bound pair");
+                Fresh();
+                Offer(session, b, new string('c', 64), ApprovedCatalog());
+                Assert(!Pair(peer, session) && !HasPending(), "equal contents in a different ordinary offered catalog do not preserve A");
+
+                Fresh();
+                Offer(session, b, new string('c', 64));
+                Assert(Pair(peer, session), "the original genuine pending ordinary offer may retain A");
+                ResetCandidate();
+                Assert(!Pair(peer, session) && !HasPending(), "CheckingMods cannot fall back to a raw Connected proof on the same pair");
+                Fresh();
+                boundEffect = () => currentCatalog = ApprovedCatalog();
+                Assert(!Pair(peer, session) && !HasPending(), "even pre-auth cannot retain A across the loss of the exact approved server catalog");
+                boundEffect = null;
+                currentCatalog = reservedCatalog;
+                Fresh();
+                Offer(session, b, new string('c', 64));
+                boundEffect = () => currentOwner = Capture(6);
+                Assert(!Pair(peer, session) && !HasPending(), "an owner epoch change during a provider read revokes the exact plan");
+                boundEffect = null;
+                currentOwner = owner;
+                Fresh();
+                Offer(session, b, new string('c', 64));
+                boundEffect = () => latest = Choose();
+                var lost = latest;
+                Assert(!Retain(lost, false, peer, session) && !HasPending(),
+                    "a reentrant replacement selection cannot retain the old paired proof");
+                boundEffect = null;
+                Assert(Alone(), "a stale reconciliation did not clear the new selection under strict A-only proof");
+
+                Fresh();
+                ticks += 5L;
+                Assert(!Pair(peer, session) && !Alone(), "expiry retires the used plan even if A is still published");
+                Fresh();
+                Call(windowType, window, "Retire");
+                Assert(!Pair(peer, session) && !Alone(), "stop or replacement carrier cannot retain the old fallback");
+                Assert(WindowIsDormant(session), "the complete focused transition never publishes B or allocates a NetId");
+                return;
             }
 
             Assert(!Reserve(choice, owner, null, out _) && !Reserve(choice, Capture(6), current, out _) && !HasPending(),
@@ -185,6 +291,14 @@ internal static partial class Program
             Assert(!Reserve(choice, owner, current, out _) && !HasPending(),
                 "a withdrawn exact plan cannot become a reservation even when the ordinary callback reports success");
             scopeCurrent = true;
+            policyEffect = () => physicalPeers = 2;
+            Assert(!Reserve(choice, owner, current, out _) && !HasPending(),
+                "a second physical peer during a true policy read cannot publish an initial reservation");
+            physicalPeers = 1;
+            policyEffect = () => ordinaryPeers = 2;
+            Assert(!Reserve(choice, owner, current, out _) && !HasPending(),
+                "a second ordinary session during that same A policy read also closes reservation publication");
+            ordinaryPeers = 1;
             policyEffect = null;
             Assert(Reserve(choice, owner, current, out exactTicket) && !Reserve(Choose(), owner, current, out _),
                 "only one explicitly retained observation fits");
@@ -207,7 +321,8 @@ internal static partial class Program
                 "the observer grants no net identity or Playing state");
 
             latest = Choose();
-            Set(session, "Stage", Enum.Parse(stageType, "Connected"));
+            ResetCandidate();
+            Call(windowType, window, "Reconcile");
             Assert(Reserve(latest, owner, current, out exactTicket) && Track(exactTicket, peer, session),
                 "stage one exact candidate before an ordinary offer is replaced");
             Offer(session, b, new string('c', 64));
@@ -218,7 +333,7 @@ internal static partial class Program
             boundEffect = null;
 
             latest = Choose();
-            Set(session, "Stage", Enum.Parse(stageType, "Connected"));
+            ResetCandidate();
             Assert(Reserve(latest, owner, current, out exactTicket) && Track(exactTicket, peer, session),
                 "stage a fresh candidate before owner consent is withdrawn at readback");
             Offer(session, b, new string('c', 64));
@@ -229,7 +344,7 @@ internal static partial class Program
 
             latest = Choose();
             Assert(Reserve(latest, owner, current, out exactTicket), "new explicit selection stages again");
-            Set(session, "Stage", Enum.Parse(stageType, "Connected"));
+            ResetCandidate();
             foundExistingMembership = false;
             Assert(!Track(exactTicket, peer, session) && !HasPending(),
                 "mapping without the exact ordinary one-shot membership burns the observation");

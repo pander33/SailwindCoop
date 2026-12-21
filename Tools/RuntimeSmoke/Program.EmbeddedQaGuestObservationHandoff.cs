@@ -98,6 +98,49 @@ internal static partial class Program
             {
                 object NewBridge() => New(bridgeType, link, plan, new Func<long>(() => time), 5L);
                 object SamePublicData() => New(guest, expected, slot, bId, bKey);
+
+                var supervisor = Get("Runtime.EmbeddedQaSupervisorObservationSource");
+                var role = Get("Runtime.EmbeddedQaObservationRole");
+                var context = Get("Runtime.EmbeddedQaObservationContext");
+                object Context(string exactRole, int exactSlot, string digest)
+                {
+                    object[] args = { Enum.Parse(role, exactRole), Guid.ParseExact(run, "N"), digest, exactSlot, null };
+                    Assert((bool)Invoke(context, null, "TryCreate", args), "closed supervisor stage context");
+                    return args[4];
+                }
+                IDisposable TryProject(object expectedContext)
+                {
+                    object[] args = { b, expectedContext, null };
+                    bool ok = (bool)Invoke(supervisor, null, "TryOpenOnGuest", args);
+                    Assert(ok == (args[2] != null), "no supervisor projection on refusal");
+                    return (IDisposable)args[2];
+                }
+                var reviewed = Context("GuestB", slot, new string('a', 64));
+                Assert(TryProject(Context("OwnerA", slot, new string('a', 64))) == null &&
+                    TryProject(Context("GuestB", slot + 1, new string('a', 64))) == null &&
+                    TryProject(Context("GuestB", slot, new string('b', 64))) == null,
+                    "the existing B producer cannot be substituted for another role, slot or stage");
+                using (var projected = TryProject(reviewed))
+                {
+                    Assert(projected != null, "exact supervisor view of the existing B producer");
+                    bool ProjectionReads(bool expectedValue)
+                    {
+                        object[] args = { reviewed, null };
+                        bool valid = (bool)Invoke(supervisor, projected, "TryRead", args);
+                        var sample = args[1];
+                        Assert((Guid)sample.GetType().GetField("Player", all).GetValue(sample) ==
+                            (expectedValue ? bId : Guid.Empty) &&
+                            (string)sample.GetType().GetField("PublicKey", all).GetValue(sample) ==
+                            (expectedValue ? bKey : null), "only typed public metadata is handed out");
+                        return valid;
+                    }
+                    Assert(ProjectionReads(true), "verified existing B source has public metadata now");
+                    latestB = SamePublicData();
+                    Assert(!ProjectionReads(false), "same bytes from a replacement are not a live B attestation");
+                    latestB = observedB;
+                    Assert(!ProjectionReads(false), "a lost producer retires this specific supervisor view permanently");
+                }
+
                 Assert(Stage(displayed, b, out var oldB), "prepare the original B observation");
                 latestB = SamePublicData();
                 Assert(!Consume(oldB, out _) && !Pending(),

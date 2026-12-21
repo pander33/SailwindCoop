@@ -48,6 +48,9 @@ internal static partial class Program
         Assert(!lease.IsPublic && issue.Parameters[0].ParameterType.Name == "PrivateQaOwnerLink" &&
             issue.Parameters[2].ParameterType.Name == "EmbeddedHostController" &&
             lease.NestedTypes.SelectMany(t => t.Methods).Where(m => m.HasBody).Any(m => Calls(m, controllerPolicy.Name)) &&
+            lease.NestedTypes.SelectMany(t => t.Methods).Where(m => m.HasBody).Any(m => Calls(m, "ReadPrivateQaSelectedGuestOwner")) &&
+            Calls(issue, "CanIssuePrivateQaGuestMembership") &&
+            Calls(controller.Methods.Single(m => m.Name == "CanIssuePrivateQaGuestMembership"), "HasOnlyUnityQaOwnerForNewGuest") &&
             Calls(controllerPolicy, "IsPrivateUnityQaOfferLinkObservable") && Calls(controllerPolicy, candidatePolicy.Name) &&
             Calls(candidatePolicy, "TryDescribeUnityQaOrdinaryPort") && Calls(candidatePolicy, "get_IsSessionLocked") &&
             Calls(candidatePolicy, "get_Identity") &&
@@ -322,8 +325,8 @@ internal static partial class Program
                 }
 
                 var detachedController = New(controllerType);
-                object[] unattached = { link, selection, detachedController, target, null };
-                Assert(!(bool)Invoke(leaseType, null, "TryIssue", unattached) && unattached[4] == null,
+                object[] unattached = { link, selection, detachedController, null };
+                Assert(!(bool)Invoke(leaseType, null, "TryIssue", unattached) && unattached[3] == null,
                     "a published marker and matching plan cannot supply the actual host's policy without a retained candidate");
                 using var lease = (IDisposable)Issue(plan, selection);
                 Assert(lease != null && Issue(plan, selection) == null &&

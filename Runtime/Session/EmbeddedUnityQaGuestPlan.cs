@@ -1,6 +1,7 @@
 #if EMBEDDED_OWNER_UNITY_QA
 using System;
 using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Runtime
 {
@@ -81,6 +82,7 @@ namespace SailwindCoop.Runtime
 
         private Selection _selected;
         internal bool HasSelection => _selected != null;
+        internal Selection SelectedForRetention => _selected;
 
         internal bool TrySelect(EmbeddedQaGuestOwnerCut approved, EmbeddedQaGuestOwnerCut current,
             int slot, EmbeddedUnityQaGuestSlotProof guest, out Selection selected)
@@ -179,10 +181,39 @@ namespace SailwindCoop.Runtime
         private void ReconcilePrivateQaGuestPlan(EmbeddedHostController.PrivateQaOwnerLink link)
         {
             if (!link.GuestPlan.HasSelection && !link.GuestObservation.HasPending) return;
-            TryReadPrivateQaGuestPlanningOwner(out var current);
-            link.GuestObservation.Reconcile(current);
-            link.GuestPlan.Reconcile(current);
+            var selected = link.GuestPlan.SelectedForRetention;
+            TryReadPrivateQaGuestPlanningOwner(out var initial);
+            // An unconsumed handoff still needs the initial one-peer proof.
+            link.GuestObservation.Reconcile(initial);
+            if (selected == null) return;
+            var host = EmbeddedHost;
+            if (!ReferenceEquals(_privateOwnerJoin, link) || !PrivateOwnerPlaying ||
+                host?.TryRetainPrivateQaGuestPlan(link, selected, initial) != true ||
+                !ReferenceEquals(host, EmbeddedHost) || !ReferenceEquals(_privateOwnerJoin, link) || !PrivateOwnerPlaying)
+                link.GuestPlan.TryForget(selected);
         }
+    }
+
+    public sealed partial class EmbeddedHostController
+    {
+        internal EmbeddedQaGuestOwnerCut ReadPrivateQaSelectedGuestOwner(PrivateQaOwnerLink link,
+            EmbeddedQaGuestPlanMailbox.Selection selection)
+        {
+            if (link?.Published != true || _menuStopInProgress || _releasing || RecoveryRequired ||
+                !IsPrivateUnityQaOfferLinkObservable(link) ||
+                !_startCandidates.MatchesRetainedUnityQaSelectedGuestOwner(link, selection)) return default;
+            return selection.Owner; // only return the previous cut after revalidating its exact real A route.
+        }
+
+        internal bool CanIssuePrivateQaGuestMembership(PrivateQaOwnerLink link, EmbeddedQaGuestPlanMailbox.Selection selection) =>
+            selection != null && ReadPrivateQaSelectedGuestOwner(link, selection).Matches(selection.Owner) &&
+            _startCandidates.HasOnlyUnityQaOwnerForNewGuest(link.Preparation.Candidate);
+
+        internal bool TryRetainPrivateQaGuestPlan(PrivateQaOwnerLink link, EmbeddedQaGuestPlanMailbox.Selection selection,
+            EmbeddedQaGuestOwnerCut initial) =>
+            selection != null && ReadPrivateQaSelectedGuestOwner(link, selection).Matches(selection.Owner) &&
+            _startCandidates.TryRetainUnityQaGuestPlan(link, selection, initial) &&
+            ReadPrivateQaSelectedGuestOwner(link, selection).Matches(selection.Owner);
     }
 }
 #endif

@@ -1,0 +1,252 @@
+#nullable enable
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using SailwindCoop.Runtime;
+
+// Closed smoke executable. Children can only run its bounded synthetic role,
+// never an arbitrary path, real QA profile, game, shell command or listener.
+internal static class Program
+{
+    private enum Simulation
+    {
+        Normal, NoLease, LeaseLostAfterReply, StaleGeneration, WrongProcessId,
+        DuplicateFrame, ShortFrame, Stall, ExitsAfterReply, WrongReplyRole,
+    }
+
+    private enum Result { Observed, Refused, Deadline }
+
+    private const byte ObservationComplete = 0xA7;
+    private static long _generation = 100;
+    private static readonly Guid Run = new("944b2b08-73eb-4ecd-a6e7-9e61fab4cad2");
+    private static readonly string ReviewedSyntheticManifest = new('a', 64);
+    private static readonly TimeSpan NormalDeadline = TimeSpan.FromSeconds(5);
+
+    private static async Task<int> Main(string[] args)
+    {
+        try
+        {
+            if (args.Length != 0 && args[0] == "--synthetic-child")
+                return await RunChild(args);
+            if (!OperatingSystem.IsWindows() || args is not ["--smoke"]) return 2;
+            await RunCases();
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine("Closed QA supervisor failed: " + e.GetType().Name + ": " + e.Message);
+            return 1;
+        }
+    }
+
+    private static EmbeddedQaObservationContext Pin(EmbeddedQaObservationRole role, int slot,
+        Guid? run = null, string? digest = null)
+    {
+        if (!EmbeddedQaObservationContext.TryCreate(role, run ?? Run, digest ?? ReviewedSyntheticManifest, slot, out var pin))
+            throw new InvalidOperationException("Bad synthetic stage pin.");
+        return pin;
+    }
+
+    private static async Task RunCases()
+    {
+        var a = Pin(EmbeddedQaObservationRole.OwnerA, 0);
+        var b = Pin(EmbeddedQaObservationRole.GuestB, 2);
+        await Check("Two separately owned child pipes, same reviewed fixture stage", b, Simulation.Normal, Result.Observed);
+        await Check("A child cannot reply on behalf of selected role B", a, Simulation.Normal, Result.Refused);
+        await Check("A different pinned run is not this B", Pin(b.Role, b.Slot, Guid.NewGuid()), Simulation.Normal, Result.Refused);
+        await Check("A different reviewed manifest is not this B", Pin(b.Role, b.Slot, digest: new string('b', 64)),
+            Simulation.Normal, Result.Refused);
+        await Check("Another slot cannot stand in for selected B", Pin(b.Role, b.Slot + 1), Simulation.Normal, Result.Refused);
+        await Check("No live B producer", b, Simulation.NoLease, Result.Refused);
+        await Check("B lease lost after bytes were sent", b, Simulation.LeaseLostAfterReply, Result.Refused);
+        await Check("Prior observation cannot satisfy the current generation", b, Simulation.StaleGeneration, Result.Refused);
+        await Check("A child-claimed PID cannot substitute for the retained Process", b, Simulation.WrongProcessId, Result.Refused);
+        await Check("Correct child process cannot send a different role in a metadata frame", b, Simulation.WrongReplyRole,
+            Result.Refused);
+        await Check("A second reply is not accepted", b, Simulation.DuplicateFrame, Result.Refused);
+        await Check("Truncated metadata is not accepted", b, Simulation.ShortFrame, Result.Refused);
+        await Check("Process exited without supervisor release", b, Simulation.ExitsAfterReply, Result.Refused);
+        await Check("A stalled child is bounded and reaped", b, Simulation.Stall, Result.Deadline, TimeSpan.FromSeconds(1));
+        Console.WriteLine("Inherited QA supervisor pipes: 14 passed, 0 failed (synthetic only).");
+
+        async Task Check(string name, EmbeddedQaObservationContext launchB, Simulation mode, Result expected,
+            TimeSpan? deadline = null)
+        {
+            var verdict = await ObservePair(a, b, launchB, mode, deadline ?? NormalDeadline);
+            if (verdict != expected)
+                throw new InvalidOperationException(name + ": expected " + expected + ", got " + verdict);
+            Console.WriteLine("PASS " + name);
+        }
+    }
+
+    private static async Task<Result> ObservePair(EmbeddedQaObservationContext a,
+        EmbeddedQaObservationContext b, EmbeddedQaObservationContext launchB, Simulation mode, TimeSpan timeout)
+    {
+        if (a.Role != EmbeddedQaObservationRole.OwnerA || b.Role != EmbeddedQaObservationRole.GuestB ||
+            !a.HasSameStage(b)) return Result.Refused;
+        long generation = Interlocked.Increment(ref _generation);
+        using var owner = Child.Start(a, Simulation.Normal);
+        using var guest = Child.Start(launchB, mode);
+        if (owner.Pid == guest.Pid) return Result.Refused;
+        using var deadline = new CancellationTokenSource(timeout);
+        try
+        {
+            var cuts = await Task.WhenAll(owner.Read(a, generation, deadline.Token), guest.Read(b, generation, deadline.Token))
+                .WaitAsync(deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            if (!owner.StillOwned(a) || !guest.StillOwned(b) || cuts[0].Player == cuts[1].Player ||
+                cuts[0].PublicKey == cuts[1].PublicKey) return Result.Refused;
+
+            // Both children wait on their own inherited input for an explicit
+            // completion signal then EOF, and recheck the same local source.
+            // Clean exits describe a past observation, not reusable live grants.
+            await Task.WhenAll(owner.FinishObservation(deadline.Token), guest.FinishObservation(deadline.Token))
+                .WaitAsync(deadline.Token);
+            var complete = await Task.WhenAll(owner.ConfirmExit(deadline.Token), guest.ConfirmExit(deadline.Token))
+                .WaitAsync(deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            return complete.All(x => x) ? Result.Observed : Result.Refused;
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested) { return Result.Deadline; }
+        catch (IOException) { return Result.Refused; }
+    }
+
+    private sealed class Child : IDisposable
+    {
+        private readonly EmbeddedQaObservationContext _assigned;
+        private readonly Process _process;
+        private readonly SafeProcessHandle _handle;
+        private readonly Stream _request, _reply;
+        private bool _spent;
+
+        private Child(Process started, EmbeddedQaObservationContext assigned)
+        {
+            _assigned = assigned; _process = started; _handle = started.SafeHandle; Pid = started.Id;
+            _request = started.StandardInput.BaseStream; _reply = started.StandardOutput.BaseStream;
+        }
+
+        internal int Pid { get; }
+
+        internal static Child Start(EmbeddedQaObservationContext assigned, Simulation mode)
+        {
+            // Fixed self-apphost only. Redirection is inherited anonymously by
+            // the created process, with no named endpoint or later PID attach.
+            string app = Path.ChangeExtension(typeof(Program).Assembly.Location, ".exe");
+            if (!string.Equals(Path.GetFullPath(app), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Use the built Windows smoke executable directly.");
+            var start = new ProcessStartInfo(app)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true,
+                StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+                WorkingDirectory = AppContext.BaseDirectory,
+            };
+            foreach (string value in new[] { "--synthetic-child", ((byte)assigned.Role).ToString(CultureInfo.InvariantCulture),
+                assigned.Run.ToString("N"), assigned.ManifestSha256, assigned.Slot.ToString(CultureInfo.InvariantCulture), mode.ToString() })
+                start.ArgumentList.Add(value);
+            var p = Process.Start(start) ?? throw new InvalidOperationException("Synthetic QA child did not start.");
+            try { return new Child(p, assigned); }
+            catch { try { Reap(p); } finally { p.Dispose(); } throw; }
+        }
+
+        internal bool StillOwned(EmbeddedQaObservationContext expected) => _assigned.Matches(expected) &&
+            !_handle.IsInvalid && !_handle.IsClosed && ReferenceEquals(_process.SafeHandle, _handle) &&
+            _process.Id == Pid && !_process.HasExited;
+
+        internal async Task<EmbeddedQaPublicObservation> Read(EmbeddedQaObservationContext expected,
+            long generation, CancellationToken deadline)
+        {
+            if (_spent || !StillOwned(expected)) throw new IOException("Wrong or unavailable role process.");
+            _spent = true;
+            await _request.WriteAsync(ObservationFrame.Request(expected, generation), deadline);
+            await _request.FlushAsync(deadline);
+            var frame = new byte[ObservationFrame.ReplyBytes];
+            await _reply.ReadExactlyAsync(frame, deadline);
+            if (!StillOwned(expected) || !ObservationFrame.TryReadReply(frame, expected, generation, Pid, out var snapshot))
+                throw new IOException("Wrong observation context, generation or process.");
+            return snapshot;
+        }
+
+        internal async Task FinishObservation(CancellationToken deadline)
+        {
+            if (!StillOwned(_assigned)) throw new IOException("Observation role already lost.");
+            await _request.WriteAsync(new byte[] { ObservationComplete }, deadline);
+            await _request.FlushAsync(deadline);
+            _request.Dispose();
+        }
+
+        internal async Task<bool> ConfirmExit(CancellationToken deadline)
+        {
+            var extra = new byte[1];
+            if (await _reply.ReadAsync(extra, deadline) != 0) return false;
+            await _process.WaitForExitAsync(deadline);
+            return !_handle.IsInvalid && !_handle.IsClosed && ReferenceEquals(_handle, _process.SafeHandle) &&
+                _process.Id == Pid && _process.ExitCode == 0;
+        }
+
+        public void Dispose()
+        {
+            try { _request.Dispose(); }
+            finally
+            {
+                try { Reap(_process); }
+                finally
+                {
+                    try { _reply.Dispose(); }
+                    finally { _process.Dispose(); }
+                }
+            }
+        }
+
+        private static void Reap(Process p)
+        {
+            if (p.HasExited) return;
+            try { p.Kill(); } catch (InvalidOperationException) when (p.HasExited) { }
+            if (!p.WaitForExit(2000))
+                throw new InvalidOperationException("The exact synthetic QA child did not exit.");
+        }
+    }
+
+    private static async Task<int> RunChild(string[] args)
+    {
+        if (!OperatingSystem.IsWindows() || !Console.IsInputRedirected || !Console.IsOutputRedirected ||
+            args.Length != 6 || !byte.TryParse(args[1], out byte role) ||
+            !Guid.TryParseExact(args[2], "N", out var run) ||
+            !int.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out int slot) ||
+            !Enum.TryParse<Simulation>(args[5], out var mode) || !Enum.IsDefined(mode) ||
+            !EmbeddedQaObservationContext.TryCreate((EmbeddedQaObservationRole)role, run, args[3], slot, out var assigned))
+            return 2;
+
+        using var input = Console.OpenStandardInput();
+        using var output = Console.OpenStandardOutput();
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        var request = new byte[ObservationFrame.RequestBytes];
+        await input.ReadExactlyAsync(request, lifetime.Token).AsTask().WaitAsync(lifetime.Token);
+        if (!ObservationFrame.TryReadRequest(request, out var expected, out long generation) || !assigned.Matches(expected)) return 3;
+        bool current = mode != Simulation.NoLease;
+        var player = assigned.Role == EmbeddedQaObservationRole.OwnerA
+            ? new Guid("2441a861-3c45-47f3-88f6-34f0e5c72eec") : new Guid("1b757146-cbe1-44db-b2bd-c526808cf6ca");
+        if (!EmbeddedQaPublicObservation.TryCreate(assigned, player,
+            new string(assigned.Role == EmbeddedQaObservationRole.OwnerA ? '1' : '2', 64), out var local)) return 4;
+        using var source = EmbeddedQaSupervisorObservationSource.CreateSynthetic(local, () => current);
+        if (!source.TryRead(expected, out var observed)) return 5;
+        if (mode == Simulation.Stall) { await Task.Delay(TimeSpan.FromSeconds(4)); return 6; }
+        var response = ObservationFrame.Reply(observed, mode == Simulation.StaleGeneration ? generation - 1 : generation,
+            mode == Simulation.WrongProcessId ? -1 : Environment.ProcessId);
+        if (mode == Simulation.WrongReplyRole) response[3] = (byte)EmbeddedQaObservationRole.OwnerA;
+        await output.WriteAsync(response.AsMemory(0, mode == Simulation.ShortFrame ? response.Length - 1 : response.Length),
+            lifetime.Token);
+        if (mode == Simulation.DuplicateFrame) await output.WriteAsync(response, lifetime.Token);
+        await output.FlushAsync(lifetime.Token);
+        if (mode is Simulation.ShortFrame or Simulation.ExitsAfterReply) return 7;
+        if (mode == Simulation.LeaseLostAfterReply) current = false;
+
+        var trailingRequest = new byte[1];
+        if (await input.ReadAsync(trailingRequest, lifetime.Token).AsTask().WaitAsync(lifetime.Token) != 1 ||
+            trailingRequest[0] != ObservationComplete ||
+            await input.ReadAsync(trailingRequest, lifetime.Token).AsTask().WaitAsync(lifetime.Token) != 0 ||
+            !source.TryRead(expected, out var final) || !observed.Matches(final)) return 8;
+        return 0;
+    }
+}

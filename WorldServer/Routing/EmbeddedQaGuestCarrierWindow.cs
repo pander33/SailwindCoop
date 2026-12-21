@@ -1,6 +1,7 @@
 #if EMBEDDED_OWNER_UNITY_QA
 using System;
 using System.Diagnostics;
+using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 
 namespace SailwindCoop.WorldServer
@@ -19,16 +20,21 @@ namespace SailwindCoop.WorldServer
             internal readonly Func<EmbeddedQaGuestPlanMailbox.Selection, bool> ExactScope, CurrentMembership;
             internal readonly Func<EmbeddedQaGuestPlanMailbox.Selection, object, uint, bool> OrdinaryBoundMembership;
             internal readonly long Start, End;
+            internal readonly ServerModCatalogSnapshot Catalog;
+            internal readonly string Witness;
             internal object Peer;
             internal WorldClientSession Candidate;
             internal uint Session;
+            internal HelloExtMsg ObservedHello;
+            internal bool Reported;
 
             internal Entry(EmbeddedQaGuestPlanMailbox.Selection selection, long start, long end,
+                ServerModCatalogSnapshot catalog, string witness,
                 Func<EmbeddedQaGuestPlanMailbox.Selection, bool> exactScope,
                 Func<EmbeddedQaGuestPlanMailbox.Selection, bool> currentMembership,
                 Func<EmbeddedQaGuestPlanMailbox.Selection, object, uint, bool> ordinaryBoundMembership)
             {
-                Selection = selection; Start = start; End = end;
+                Selection = selection; Start = start; End = end; Catalog = catalog; Witness = witness;
                 ExactScope = exactScope; CurrentMembership = currentMembership;
                 OrdinaryBoundMembership = ordinaryBoundMembership;
             }
@@ -53,23 +59,31 @@ namespace SailwindCoop.WorldServer
         internal bool HasPending => _pending != null;
 
         internal bool TryReserve(EmbeddedQaGuestPlanMailbox.Selection selection, EmbeddedQaGuestOwnerCut owner,
-            Func<EmbeddedQaGuestPlanMailbox.Selection, bool> exactScope,
+            Func<bool> initialOwnerOnly, Func<EmbeddedQaGuestPlanMailbox.Selection, bool> exactScope,
             Func<EmbeddedQaGuestPlanMailbox.Selection, bool> currentMembership,
-            Func<EmbeddedQaGuestPlanMailbox.Selection, object, uint, bool> ordinaryBoundMembership, out Ticket ticket)
+            Func<EmbeddedQaGuestPlanMailbox.Selection, object, uint, bool> ordinaryBoundMembership,
+            ServerModCatalogSnapshot catalog, string witness, out Ticket ticket)
         {
             ticket = null;
-            if (_busy || _closed || selection == null || exactScope == null || currentMembership == null ||
-                ordinaryBoundMembership == null ||
-                ReferenceEquals(selection, _used) || !selection.Owner.Matches(owner)) return false;
+            if (_busy || _closed || selection == null || initialOwnerOnly == null || exactScope == null || currentMembership == null ||
+                ordinaryBoundMembership == null || ReferenceEquals(selection, _used) || !selection.Owner.Matches(owner) ||
+                !EmbeddedUnityManifestQa.MatchesApprovedWitness(catalog, witness)) return false;
             _busy = true;
             try
             {
-                if (!TryNow(out long start) || start > long.MaxValue - _window) return false;
+                if (!ReadInitialOwnerOnly(initialOwnerOnly) || !TryNow(out long start) || start > long.MaxValue - _window) return false;
                 Expire(start);
                 if (_pending != null) return false;
-                var entry = new Entry(selection, start, start + _window, exactScope, currentMembership, ordinaryBoundMembership);
-                if (!IsWithin(entry) || !ReadCurrent(entry, false) || !IsWithin(entry) || _closed) return false;
-                _used = selection; // the exact handed-off selection cannot extend its observation window.
+                var entry = new Entry(selection, start, start + _window, catalog, witness,
+                    exactScope, currentMembership, ordinaryBoundMembership);
+                if (!IsWithin(entry) || !ReadCurrent(entry, false) || !IsWithin(entry) || _closed ||
+                    !EmbeddedUnityManifestQa.MatchesApprovedWitness(catalog, witness) ||
+                    !ReadInitialOwnerOnly(initialOwnerOnly)) return false;
+
+                // A reentrant provider may leave the same authoritative A
+                // intact while changing occupancy. Keep this final 1/A
+                // guard scoped to publication; an issued pair never uses it.
+                _used = selection; // this selection cannot extend its observation window.
                 _pending = entry;
                 ticket = entry.Ticket;
                 return true;
@@ -77,13 +91,19 @@ namespace SailwindCoop.WorldServer
             finally { _busy = false; }
         }
 
+        private bool ReadInitialOwnerOnly(Func<bool> read)
+        {
+            try { return !_closed && read() && !_closed; }
+            catch (Exception) { return false; }
+        }
+
         // This only follows a peer that the ordinary carrier has already
-        // mapped and the membership provider has already bound. It reserves no
-        // capacity and never changes the carrier's peer tables.
+        // mapped and the membership provider has already bound.
         internal bool TryTrackMapped(Ticket ticket, object peer, WorldClientSession session)
         {
             var entry = _pending;
-            if (!Owns(ticket, entry) || _busy || entry.Peer != null || peer == null || session == null || session.SessionId == 0 ||
+            if (!Owns(ticket, entry) || _busy || entry.Peer != null || peer == null || session == null ||
+                !entry.Selection.Owner.IsDistinctGuestSession(session.SessionId) ||
                 session.Stage != PeerJoinStage.Connected) return false;
             _busy = true;
             try
@@ -91,42 +111,95 @@ namespace SailwindCoop.WorldServer
                 entry.Peer = peer;
                 entry.Candidate = session;
                 entry.Session = session.SessionId;
-                if (CheckExact(entry) && session.Stage == PeerJoinStage.Connected) return true;
-                ForgetMapped(peer, entry.Session);
+                if (TryReadStablePhase(entry, false, peer, session, out var hello) && hello == null) return true;
+                ForgetSelection(entry.Selection);
                 return false;
             }
             finally { _busy = false; }
         }
 
-        // The adapter must supply the actual host's CheckingMods session for
-        // this exact carrier mapping, not a phase or identity supplied on wire.
-        internal bool TryObserveOrdinaryPostAuth(Ticket ticket, object peer, WorldClientSession session, string witness)
+        internal bool TryGetTrackedSession(EmbeddedQaGuestPlanMailbox.Selection selection, out uint id)
         {
+            id = 0;
             var entry = _pending;
-            if (!Owns(ticket, entry) || _busy || peer == null || !ReferenceEquals(entry.Peer, peer) ||
-                !ReferenceEquals(entry.Candidate, session) || entry.Session != session.SessionId) return false;
-            var offered = session.OfferedModCatalog;
-            var ordinaryHello = session.PendingAuthHello;
-            bool HasExactOffer() => ReferenceEquals(offered, session.OfferedModCatalog) &&
-                ordinaryHello != null && ReferenceEquals(ordinaryHello, session.PendingAuthHello) &&
-                session.Stage == PeerJoinStage.CheckingMods && session.NetId == 0 &&
-                session.PendingAuthPlayerId == entry.Selection.GuestPlayerId &&
-                string.Equals(session.PendingAuthPubKeyHex, entry.Selection.GuestPublicKey, StringComparison.Ordinal) &&
-                EmbeddedUnityManifestQa.MatchesApprovedWitness(offered, witness);
+            if (_closed || _busy || entry?.Peer == null || !ReferenceEquals(entry.Selection, selection)) return false;
+            id = entry.Session;
+            return true;
+        }
 
+        // Call only with real current map/session evidence. The strict initial
+        // proof can keep an unused choice, never revive a used one after B left.
+        internal bool TryRetainSelected(EmbeddedQaGuestPlanMailbox.Selection selection, bool ownerAlone,
+            object peer, WorldClientSession session)
+        {
+            if (_closed || _busy || selection == null) return false;
+            if (!ReferenceEquals(selection, _used)) return ownerAlone && peer == null && session == null;
+            var entry = _pending;
+            if (entry == null || !ReferenceEquals(selection, entry.Selection)) return false;
             _busy = true;
             try
             {
-                if (!HasExactOffer() || !CheckExact(entry)) return false;
-                if (!HasExactOffer())
+                if (!TryReadStablePhase(entry, ownerAlone, peer, session, out var hello))
                 {
-                    ForgetMapped(peer, entry.Session);
+                    ForgetSelection(selection);
                     return false;
                 }
-                _pending = null; // one read witness; the normal manifest/join pipeline owns what happens next.
+                if (hello != null) entry.ObservedHello = hello;
                 return true;
             }
             finally { _busy = false; }
+        }
+
+        // Report at most once. Afterwards the same pending offer can retain
+        // A's choice until expiry or phase/map loss; it cannot report again.
+        internal bool TryObserveOrdinaryPostAuth(Ticket ticket, object peer, WorldClientSession session, string witness)
+        {
+            var entry = _pending;
+            if (!Owns(ticket, entry) || _busy || entry.Reported ||
+                !string.Equals(entry.Witness, witness, StringComparison.Ordinal) ||
+                !TryDescribePhase(entry, false, peer, session, out var hello) || hello == null) return false;
+            _busy = true;
+            try
+            {
+                if (!TryReadStablePhase(entry, false, peer, session, out var after) || !ReferenceEquals(hello, after))
+                {
+                    ForgetSelection(entry.Selection);
+                    return false;
+                }
+                entry.ObservedHello = hello;
+                entry.Reported = true;
+                return true;
+            }
+            finally { _busy = false; }
+        }
+
+        private bool TryReadStablePhase(Entry entry, bool ownerAlone, object peer, WorldClientSession session,
+            out HelloExtMsg hello)
+        {
+            hello = null;
+            return TryDescribePhase(entry, ownerAlone, peer, session, out var before) && CheckExact(entry) &&
+                TryDescribePhase(entry, ownerAlone, peer, session, out hello) && ReferenceEquals(before, hello);
+        }
+
+        private static bool TryDescribePhase(Entry entry, bool ownerAlone, object peer, WorldClientSession session,
+            out HelloExtMsg hello)
+        {
+            hello = null;
+            if (!EmbeddedUnityManifestQa.MatchesApprovedWitness(entry.Catalog, entry.Witness)) return false;
+            if (ownerAlone) return entry.Peer == null && peer == null && session == null;
+            if (peer == null || session == null || !ReferenceEquals(entry.Peer, peer) ||
+                !ReferenceEquals(entry.Candidate, session) || entry.Session != session.SessionId ||
+                session.NetId != 0 || session.PlayerId != Guid.Empty || session.Routing.IsPlaying) return false;
+            if (session.Stage == PeerJoinStage.Connected)
+                return entry.ObservedHello == null && session.OfferedModCatalog == null && session.PendingAuthHello == null &&
+                    session.PendingAuthPlayerId == Guid.Empty && string.IsNullOrEmpty(session.PendingAuthPubKeyHex);
+            if (session.Stage != PeerJoinStage.CheckingMods || session.PendingAuthHello == null ||
+                (entry.ObservedHello != null && !ReferenceEquals(entry.ObservedHello, session.PendingAuthHello)) ||
+                !ReferenceEquals(entry.Catalog, session.OfferedModCatalog) ||
+                session.PendingAuthPlayerId != entry.Selection.GuestPlayerId ||
+                !string.Equals(session.PendingAuthPubKeyHex, entry.Selection.GuestPublicKey, StringComparison.Ordinal)) return false;
+            hello = session.PendingAuthHello;
+            return true;
         }
 
         internal void Reconcile()
@@ -136,6 +209,11 @@ namespace SailwindCoop.WorldServer
             _busy = true;
             try { CheckExact(entry); }
             finally { _busy = false; }
+        }
+
+        internal void ForgetSelection(EmbeddedQaGuestPlanMailbox.Selection selection)
+        {
+            if (selection != null && ReferenceEquals(_pending?.Selection, selection)) _pending = null;
         }
 
         internal void ForgetMapped(object peer, uint session)

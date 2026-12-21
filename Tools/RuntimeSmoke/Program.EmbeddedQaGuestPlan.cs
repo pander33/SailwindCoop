@@ -20,6 +20,7 @@ internal static partial class Program
             Test("Private B observations are short-lived, exact, one-shot and retire with A", VerifyEmbeddedQaGuestObservationHandoff);
             Test("Private B observation cannot survive lease replacement, reentry or a reversed clock", VerifyEmbeddedQaGuestObservationReentry);
             Test("Private B carrier follows one exact ordinary observation and retires it once", VerifyEmbeddedQaGuestCarrierLifetime);
+            Test("Only the exact reserved pending B can retain A across the private one-to-two peer boundary", VerifyEmbeddedQaGuestCarrierRetention);
         }
     }
 
@@ -39,6 +40,8 @@ internal static partial class Program
             {
                 Assert(Runtime("EmbeddedQaGuestOwnerCut") == null && Runtime("EmbeddedQaGuestObservationHandoff") == null &&
                     Runtime("EmbeddedQaGuestObservationSource") == null &&
+                    Runtime("EmbeddedQaSupervisorObservationSource") == null &&
+                    Runtime("EmbeddedQaPublicObservation") == null &&
                     !coop.Methods.Any(m => m.Name == "TrySelectPrivateQaGuestPlan" || m.Name == "TryStagePrivateQaGuestObservation"),
                     "only the private QA artifact contains the planning candidate");
                 return;
@@ -49,6 +52,15 @@ internal static partial class Program
             var read = Find(coop, "ReadPrivateQaGuestPlanningOwnerOrEmpty");
             var bridge = Runtime("EmbeddedQaGuestObservationHandoff");
             var source = Runtime("EmbeddedQaGuestObservationSource");
+            var supervisor = Runtime("EmbeddedQaSupervisorObservationSource");
+            var supervisorA = Find(supervisor, "TryOpenOnOwner");
+            var supervisorB = Find(supervisor, "TryOpenOnGuest");
+            Assert(!supervisor.IsPublic && !supervisor.Methods.Any(m => m.Name == "CreateSynthetic") &&
+                Calls(supervisorA, "TryReadPrivateQaGuestPlanningOwner") &&
+                Calls(supervisorB, "TryRead") && supervisorB.Parameters[0].ParameterType.FullName == source.FullName &&
+                !module.Types.Where(t => t != supervisor).SelectMany(t => t.Methods).Where(m => m.HasBody)
+                    .Any(m => Calls(m, supervisorA.Name) || Calls(m, supervisorB.Name)),
+                "supervisor projection is private source-only, with no package/process/game adapter caller");
             var consume = Find(bridge, "TryConsume");
             var ticket = bridge.NestedTypes.Single(t => t.Name == "Ticket");
             Assert(!ticket.IsNestedPublic && ticket.Fields.Select(f => f.Name).OrderBy(n => n).SequenceEqual(
@@ -75,7 +87,10 @@ internal static partial class Program
                 Calls(Find(coop, "ForgetPrivateOwnerJoin"), "ForgetOwner") &&
                 Calls(Find(coop, "ForgetPrivateOwnerJoin"), "RetireOwner") &&
                 Calls(Find(coop, "PumpPrivateOwnerServer"), "ReconcilePrivateQaGuestPlan") &&
-                Calls(Find(coop, "ReconcilePrivateQaGuestPlan"), "get_HasPending"),
+                Calls(Find(coop, "ReconcilePrivateQaGuestPlan"), "get_HasPending") &&
+                Calls(Find(coop, "ReconcilePrivateQaGuestPlan"), "TryReadPrivateQaGuestPlanningOwner") &&
+                Calls(Find(coop, "ReconcilePrivateQaGuestPlan"), "TryRetainPrivateQaGuestPlan") &&
+                Calls(Find(coop, "ReconcilePrivateQaGuestPlan"), "TryForget"),
                 "the real owner pump and both exact retirement paths clear the planning observation");
 
             string[] forbidden = { "Send", "Connect", "Accept", "TryBindUnityQaOrdinaryLoopback",

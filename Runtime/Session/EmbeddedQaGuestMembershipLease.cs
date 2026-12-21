@@ -37,15 +37,17 @@ namespace SailwindCoop.Runtime
 
         internal static bool TryIssue(EmbeddedHostController.PrivateQaOwnerLink exactOwner,
             EmbeddedQaGuestPlanMailbox.Selection selection, EmbeddedHostController controller,
-            Func<EmbeddedQaGuestOwnerCut> readOwner, out EmbeddedQaGuestMembershipLease lease)
+            out EmbeddedQaGuestMembershipLease lease)
         {
             lease = null;
             // Neither a parallel mailbox nor an arbitrary policy/lock reader
             // from the caller can stand in for the actual published A host.
             return controller != null && exactOwner?.Published == true && selection != null &&
                 ReferenceEquals(selection.Owner.Link, exactOwner) &&
+                controller.CanIssuePrivateQaGuestMembership(exactOwner, selection) &&
                 TryIssueCore(exactOwner.GuestPlan, selection, () => controller.ReadPrivateQaGuestOrdinaryIdentity(exactOwner),
-                    readOwner, Stopwatch.GetTimestamp, checked(20L * Stopwatch.Frequency), out lease);
+                    () => controller.ReadPrivateQaSelectedGuestOwner(exactOwner, selection),
+                    Stopwatch.GetTimestamp, checked(20L * Stopwatch.Frequency), out lease);
         }
 
         private static bool TryIssueCore(EmbeddedQaGuestPlanMailbox plans, EmbeddedQaGuestPlanMailbox.Selection selection,
