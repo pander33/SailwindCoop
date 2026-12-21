@@ -13,6 +13,7 @@ namespace SailwindCoop.Runtime
     {
         private bool _returningToMainMenu, _mainMenuExitCommitted;
         private bool _discardStoppedEmbeddedScene;
+        private object _expectedStoppedEmbeddedTitle;
         private SavePatches.MenuWorldSave _mainMenuNativeSave;
         private MainMenuExitApproval _activeMainMenuExitApproval;
         internal bool ReturningToMainMenu => _returningToMainMenu;
@@ -229,12 +230,61 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        private bool TryReloadStoppedEmbeddedTitle(out object expected, Action beforeReload = null)
+        {
+            expected = _expectedStoppedEmbeddedTitle = new object();
+            _discardDedicatedWorldOnLoadEnd = _leavingWorld = _mainMenuExitCommitted = true;
+            if (Guarded("Returning to the title screen", () =>
+            {
+                beforeReload?.Invoke();
+                ReloadGameScenes();
+            })) return true;
+            HoldFailedEmbeddedTitle();
+            return false;
+        }
+
+        private bool IsExpectedStoppedEmbeddedTitle(object expected) =>
+            expected != null && ReferenceEquals(_expectedStoppedEmbeddedTitle, expected);
+
+        private void FinishStoppedEmbeddedTitle(object expected)
+        {
+            if (!IsExpectedStoppedEmbeddedTitle(expected)) return;
+            _expectedStoppedEmbeddedTitle = null;
+            _discardDedicatedWorldOnLoadEnd = _leavingWorld = _mainMenuExitCommitted = false;
+        }
+
+        private IEnumerator WaitForFreshNativeTitle(StartMenu prior, bool requireReady, Action<bool> completed)
+        {
+            for (float t = 0f; t < 90f; t += Time.unscaledDeltaTime)
+            {
+                yield return null;
+                StartMenu current = UnityEngine.Object.FindObjectOfType<StartMenu>();
+                if (current != null && !ReferenceEquals(current, prior) &&
+                    (!requireReady || GameMenuUI.IsNativeTitleReady(current)))
+                {
+                    completed(true);
+                    yield break;
+                }
+            }
+            completed(false);
+        }
+
+        private IEnumerator FinishDeferredEmbeddedTitle(StartMenu prior, object expected)
+        {
+            bool title = false;
+            yield return WaitForFreshNativeTitle(prior, requireReady: true, completed: found => title = found);
+            if (!IsExpectedStoppedEmbeddedTitle(expected)) yield break;
+            if (title) FinishStoppedEmbeddedTitle(expected);
+            else HoldFailedEmbeddedTitle();
+        }
+
         private void HoldFailedEmbeddedTitle()
         {
             // The writer is already retired. If Unity could not reload its
             // title, keep both the no-poll and borrowed-world save fences.
             // Restart, rather than resume or retry an uncertain scene change.
             _discardStoppedEmbeddedScene = false;
+            _expectedStoppedEmbeddedTitle = null;
             _discardDedicatedWorldOnLoadEnd = _leavingWorld = _mainMenuExitCommitted = true;
             CommitBoundMainMenuDeparture();
             MainMenuExitError = "The hosted world stopped, but the main menu did not load. Restart Sailwind.";

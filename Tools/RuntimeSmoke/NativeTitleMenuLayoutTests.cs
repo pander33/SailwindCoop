@@ -501,11 +501,13 @@ internal static partial class Program
             Assert(boot.Body.Instructions.Any(i => i.OpCode == OpCodes.Stsfld &&
                 i.Operand is FieldReference field && field.Name == fieldName), "reset stale native " + fieldName);
         var exit = Iterator(coop, "LeaveWorld");
+        var wait = Iterator(coop, "WaitForFreshNativeTitle");
         int reloadCall = CallIndex(exit, "ReloadGameScenes");
-        int readyCall = CallIndex(exit, "IsNativeTitleReady");
-        Assert(reloadCall >= 0 && reloadCall < readyCall &&
-            exit.Body.Instructions.Skip(reloadCall + 1).Take(readyCall - reloadCall - 1).Any(i =>
-                i.Operand is FieldReference f && f.Name.StartsWith("<previousMenu>", StringComparison.Ordinal) &&
+        int waitCall = CallIndex(exit, "WaitForFreshNativeTitle");
+        int readyCall = CallIndex(wait, "IsNativeTitleReady");
+        Assert(reloadCall >= 0 && reloadCall < waitCall && readyCall > 0 &&
+            wait.Body.Instructions.Take(readyCall).Any(i =>
+                i.Operand is FieldReference f && f.Name == "prior" &&
                 (i.Next.OpCode == OpCodes.Beq || i.Next.OpCode == OpCodes.Beq_S || i.Next.OpCode == OpCodes.Ceq ||
                  i.Next.Operand is MethodReference comparison && comparison.Name == "ReferenceEquals")),
             "wait for a different StartMenu after the reload");

@@ -986,6 +986,9 @@ namespace SailwindCoop.Runtime
             try
             {
                 TickJoinFlow();
+                // A deferred stopped-owner unload may have acquired the
+                // departure fence inside this frame's JoinFlow.
+                if (_mainMenuExitCommitted) return;
                 if (Mods?.HasDedicatedLocalModToast == true && IsDedicatedPlaying && Dedicated.IsConnected && PlayingCoop && _notifications != null)
                 {
                     var key = Plugin.Cfg.MenuKey.Value;
