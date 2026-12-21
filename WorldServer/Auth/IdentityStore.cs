@@ -198,21 +198,50 @@ namespace SailwindCoop.WorldServer
             ClientIdentity created = GenerateIdentity();
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            AtomicSaveFile.Write(path, s =>
-            {
-                using (var bw = new BinaryWriter(s, Encoding.UTF8, true))
-                {
-                    bw.Write(0x44495753u);
-                    bw.Write(1u);
-                    bw.Write(created.PrivateKey);
-                    bw.Write(created.PublicKey);
-                    byte[] check = new byte[64];
-                    Buffer.BlockCopy(created.PrivateKey, 0, check, 0, 32);
-                    Buffer.BlockCopy(created.PublicKey, 0, check, 32, 32);
-                    bw.Write(Crc32.Compute(check));
-                }
-            }, preserveBackup: false);
+            AtomicSaveFile.Write(path, stream => WriteKeyFileStream(stream, created), preserveBackup: false);
             return created;
+        }
+
+        // Explicit New only. Unlike LoadOrCreate, neither primary nor backup
+        // may be present, damaged, inaccessible or recovered into this name.
+        internal static bool TryCreateMissingOwnerKeyFile(string path, Func<bool> ownsSelectedSlot)
+        {
+            if (string.IsNullOrWhiteSpace(path) || ownsSelectedSlot == null ||
+                !ownsSelectedSlot() || !MissingKeyFile(path) || !MissingKeyFile(path + ".bak")) return false;
+            ClientIdentity created = GenerateIdentity();
+            try
+            {
+                AtomicSaveFile.WriteNew(path, stream => WriteKeyFileStream(stream, created), beforeMove: () =>
+                {
+                    if (!ownsSelectedSlot() || !MissingKeyFile(path) || !MissingKeyFile(path + ".bak"))
+                        throw new IOException("The empty local owner profile changed before it could be created.");
+                });
+                return true;
+            }
+            finally { Array.Clear(created.PrivateKey, 0, created.PrivateKey.Length); }
+        }
+
+        private static bool MissingKeyFile(string path)
+        {
+            try { File.GetAttributes(path); return false; }
+            catch (FileNotFoundException) { return true; }
+        }
+
+        private static void WriteKeyFileStream(Stream stream, ClientIdentity identity)
+        {
+            using var writer = new BinaryWriter(stream, Encoding.UTF8, true);
+            writer.Write(0x44495753u);
+            writer.Write(1u);
+            writer.Write(identity.PrivateKey);
+            writer.Write(identity.PublicKey);
+            byte[] check = new byte[64];
+            try
+            {
+                Buffer.BlockCopy(identity.PrivateKey, 0, check, 0, 32);
+                Buffer.BlockCopy(identity.PublicKey, 0, check, 32, 32);
+                writer.Write(Crc32.Compute(check));
+            }
+            finally { Array.Clear(check, 0, check.Length); }
         }
 
         private static ClientIdentity ReadKeyFileStream(Stream s)

@@ -43,8 +43,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 string directory = Normalize(configDirectory);
-                string key = Path.Combine(directory, "SailwindCoop",
-                    LocalInstanceSlot.FormatSlotFileName("coop_identity.key", lease.Slot));
+                string key = KeyPathFor(directory, lease);
                 VerifyKeyLocation(key);
                 var pin = EmbeddedLocalOwnerPin.ReadExisting(key);
                 if (!LocalInstanceSlot.IsActiveOwnerLease(lease)) return false;
@@ -54,6 +53,58 @@ namespace SailwindCoop.Runtime
             }
             catch (Exception e) when (IsReadFailure(e)) { return false; }
         }
+
+        // Only the explicit ordinary New command reaches this step. Read-only
+        // New/Continue selection still needs a previously available identity.
+        internal static bool TryInitializeForExplicitNew(string configDirectory, string saveDirectory,
+            bool mayCreate, out EmbeddedOwnerProfile profile)
+        {
+            profile = null;
+            var selected = LocalInstanceSlot.ReadActiveOwnerLease();
+            if (selected == null || string.IsNullOrWhiteSpace(configDirectory)) return false;
+
+            using var initialization = LocalInstanceSlot.TryBeginOwnerKeyInitialization(selected);
+            if (initialization == null) return false;
+            bool StillEligible() => initialization.IsCurrent() &&
+                !SlotCharacterReset.HasPendingMarker(selected.LockPath) && initialization.IsCurrent();
+            if (!StillEligible()) return false;
+            if (TryRead(configDirectory, out var existing))
+            {
+                if (!ReferenceEquals(existing._lease, selected) || !StillEligible()) return false;
+                profile = existing;
+                return true;
+            }
+
+            if (!mayCreate || string.IsNullOrWhiteSpace(saveDirectory)) return false;
+            try
+            {
+                string config = Normalize(configDirectory);
+                string saves = Normalize(saveDirectory);
+                string key = KeyPathFor(config, selected);
+                string keyDirectory = Path.GetDirectoryName(key);
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(config, allowMissing: false);
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(keyDirectory, allowMissing: true);
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(saves, allowMissing: true);
+                if (!SlotCharacterReset.IsEmptyForNewOwner(keyDirectory, saves, selected.Slot) ||
+                    !StillEligible()) return false;
+                Directory.CreateDirectory(keyDirectory);
+                bool OwnsCommitTarget()
+                {
+                    if (!StillEligible()) return false;
+                    VerifyKeyLocation(key);
+                    return StillEligible();
+                }
+                if (!IdentityCrypto.TryCreateMissingOwnerKeyFile(key, OwnsCommitTarget) ||
+                    !TryRead(config, out var created) || !ReferenceEquals(created._lease, selected) ||
+                    !StillEligible()) return false;
+                profile = created;
+                return true;
+            }
+            catch (Exception e) when (IsReadFailure(e)) { return false; }
+        }
+
+        private static string KeyPathFor(string configDirectory, LocalInstanceSlot.Lease slot) =>
+            Path.Combine(configDirectory, "SailwindCoop", LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot.Slot));
 
         internal bool IsHeld(string configDirectory)
         {
@@ -124,6 +175,21 @@ namespace SailwindCoop.Runtime
     {
         internal bool HasCachedEmbeddedOwnerProfile(EmbeddedOwnerProfile profile) =>
             profile != null && profile.IsHeld(Paths.ConfigPath) && profile.Matches(_identity) && PlayerId == profile.PlayerId;
+
+        internal bool TryPrepareExplicitNewOwnerProfile(out EmbeddedOwnerProfile profile)
+        {
+            profile = null;
+            if (_disposed || IsolatedUnityQa.FixtureBuild || State != DedicatedClientState.Idle) return false;
+            // An already cached actor cannot become the author of another key
+            // merely because its currently selected file went missing.
+            var cached = _identity;
+            if (!EmbeddedOwnerProfile.TryInitializeForExplicitNew(Paths.ConfigPath,
+                    UnityEngine.Application.persistentDataPath, mayCreate: cached == null, out var exact) ||
+                _disposed || State != DedicatedClientState.Idle || !ReferenceEquals(_identity, cached) ||
+                (cached != null && !HasCachedEmbeddedOwnerProfile(exact))) return false;
+            profile = exact;
+            return true;
+        }
 
         // Prepare the cached identity using only the ordinary existing key
         // decoder. The normal Connect path still has to sign its Hello.

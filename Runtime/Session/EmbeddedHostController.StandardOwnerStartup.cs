@@ -119,8 +119,16 @@ namespace SailwindCoop.Runtime
         internal bool TrySelectStandardEmbeddedOwnedWorld(Guid? worldToContinue, out PlayableWorldSelection selection)
         {
             selection = null;
-            if (IsolatedUnityQa.FixtureBuild || !CanStartOwner() || EmbeddedHost.RecoveryRequired ||
-                !EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out var profile)) return false;
+            return !IsolatedUnityQa.FixtureBuild && CanStartOwner() && !EmbeddedHost.RecoveryRequired &&
+                EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out var profile) &&
+                TrySelectStandardOwnedWorldForProfile(profile, worldToContinue, out selection);
+        }
+
+        private bool TrySelectStandardOwnedWorldForProfile(EmbeddedOwnerProfile profile, Guid? worldToContinue,
+            out PlayableWorldSelection selection)
+        {
+            selection = null;
+            if (!profile.IsHeld(Paths.ConfigPath)) return false;
             try
             {
                 var owned = worldToContinue.HasValue
@@ -132,6 +140,20 @@ namespace SailwindCoop.Runtime
                 return true;
             }
             catch (Exception e) when (EmbeddedOwnerProfile.IsReadFailure(e)) { return false; }
+        }
+
+        // Only a future confirmed New action may call this internal command.
+        // List/Continue and the prepared-world driver never mint an identity.
+        internal bool TryStartNewStandardEmbeddedOwnerSession(string passcode = "")
+        {
+            var client = Dedicated;
+            var host = EmbeddedHost;
+            return !IsolatedUnityQa.FixtureBuild && CanStartOwner() &&
+                !host.RetainsHostedWorld && !host.RecoveryRequired &&
+                client.TryPrepareExplicitNewOwnerProfile(out var profile) &&
+                ReferenceEquals(client, Dedicated) && ReferenceEquals(host, EmbeddedHost) &&
+                TrySelectStandardOwnedWorldForProfile(profile, null, out var selection) &&
+                TryStartStandardEmbeddedOwnerSession(selection, passcode);
         }
 
         internal bool TryStartStandardEmbeddedOwnerSession(PlayableWorldSelection selection, string passcode = "")

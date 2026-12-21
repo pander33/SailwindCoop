@@ -60,6 +60,40 @@ namespace SailwindCoop.Runtime
 
         private static readonly object Gate = new object();
         private static Lease _processLease;
+        private static OwnerKeyInitialization _ownerKeyInitialization;
+
+        // A short in-process reservation around the explicit New file
+        // commit. The existing OS slot lease remains held, without holding
+        // Gate across filesystem work or allowing a slot reset/switch.
+        internal sealed class OwnerKeyInitialization : IDisposable
+        {
+            private readonly Lease _slot;
+            internal OwnerKeyInitialization(Lease slot) { _slot = slot; }
+
+            internal bool IsCurrent()
+            {
+                lock (Gate) return ReferenceEquals(_ownerKeyInitialization, this) &&
+                    ReferenceEquals(_processLease, _slot) && _slot.HasLock && !_activeResetRequiresRecovery;
+            }
+
+            public void Dispose()
+            {
+                lock (Gate)
+                    if (ReferenceEquals(_ownerKeyInitialization, this)) _ownerKeyInitialization = null;
+            }
+        }
+
+        internal static OwnerKeyInitialization TryBeginOwnerKeyInitialization(Lease selected)
+        {
+            lock (Gate)
+            {
+                if (_ownerKeyInitialization != null || selected?.HasLock != true ||
+                    _activeResetRequiresRecovery || !ReferenceEquals(_processLease, selected)) return null;
+                return _ownerKeyInitialization = new OwnerKeyInitialization(selected);
+            }
+        }
+
+        private const string OwnerKeyInitializationBusy = "Wait for the local owner profile to finish preparing.";
         private static volatile bool _activeResetRequiresRecovery;
         internal static bool ActiveResetRequiresRecovery => _activeResetRequiresRecovery;
 
@@ -374,6 +408,7 @@ namespace SailwindCoop.Runtime
         {
             lock (Gate)
             {
+                if (_ownerKeyInitialization != null) { error = OwnerKeyInitializationBusy; return false; }
                 string dir = DefaultLockDirectory();
                 if (_activeResetRequiresRecovery)
                 {
@@ -420,6 +455,12 @@ namespace SailwindCoop.Runtime
         {
             lock (Gate)
             {
+                if (_ownerKeyInitialization != null)
+                {
+                    newSlot = _processLease.Slot;
+                    error = OwnerKeyInitializationBusy;
+                    return false;
+                }
                 string dir = DefaultLockDirectory();
                 if (_processLease == null)
                     _processLease = AcquireInDirectory(dir);
@@ -485,6 +526,13 @@ namespace SailwindCoop.Runtime
         {
             lock (Gate)
             {
+                if (_ownerKeyInitialization != null)
+                {
+                    freshSlot = _processLease.Slot;
+                    resetReusedSlot = false;
+                    error = OwnerKeyInitializationBusy;
+                    return false;
+                }
                 string dir = DefaultLockDirectory();
                 if (_processLease == null)
                     _processLease = AcquireInDirectory(dir);
@@ -586,6 +634,12 @@ namespace SailwindCoop.Runtime
         {
             lock (Gate)
             {
+                if (_ownerKeyInitialization != null)
+                {
+                    archived = 0;
+                    error = OwnerKeyInitializationBusy;
+                    return false;
+                }
                 if (_activeResetRequiresRecovery)
                 {
                     archived = 0;

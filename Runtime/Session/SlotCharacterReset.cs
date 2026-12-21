@@ -128,6 +128,11 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        // Reuse the strict, read-only inventory for an explicit New owner's
+        // missing-key case. An inaccessible or malformed path cannot look empty.
+        internal static bool IsEmptyForNewOwner(string configDirectory, string saveDirectory, int slot) =>
+            BuildPlan(configDirectory, saveDirectory, slot).Count == 0;
+
         private static List<string> BuildPlan(string configDirectory, string saveDirectory, int slot)
         {
             var files = new List<string>();

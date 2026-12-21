@@ -112,12 +112,15 @@ internal static partial class Program
             if (!host.NestedTypes.Any(t => t.Name == "PrivateQaOwnerLink"))
             {
                 var command = coop.Methods.Single(m => m.Name == "TryStartStandardEmbeddedOwnerSession");
+                var newCommand = coop.Methods.Single(m => m.Name == "TryStartNewStandardEmbeddedOwnerSession");
                 var calls = module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
                     .SelectMany(m => m.Body.Instructions.Select(i => new { caller = m, target = i.Operand as MethodReference }));
-                Assert(!command.IsPublic && !calls.Any(c => c.target?.FullName == command.FullName ||
+                Assert(!command.IsPublic && !newCommand.IsPublic && !calls.Any(c =>
+                    c.target?.FullName == newCommand.FullName ||
+                    (c.caller != newCommand && c.target?.FullName == command.FullName) ||
                     (c.caller != command && c.target?.FullName == start.FullName) ||
                     (c.caller != start && (c.target?.FullName == connect.FullName || c.target?.FullName == listener.FullName))),
-                    "the ordinary internal owner command has no shipping caller; no shipping path bypasses the common driver");
+                    "the only ordinary New wrapper remains unwired; no shipping path bypasses the common driver");
             }
         }
         WithRuntimeAssembly(assembly =>

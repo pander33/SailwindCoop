@@ -20,12 +20,20 @@ internal static partial class Program
             var profile = Runtime("EmbeddedOwnerProfile");
             var command = Find(coop, "TryStartStandardEmbeddedOwnerSession");
             var selector = Find(coop, "TrySelectStandardEmbeddedOwnedWorld");
+            var selectForProfile = Find(coop, "TrySelectStandardOwnedWorldForProfile");
+            var newCommand = Find(coop, "TryStartNewStandardEmbeddedOwnerSession");
+            var explicitProfile = Find(Runtime("DedicatedClientSession"), "TryPrepareExplicitNewOwnerProfile");
             var adapter = host.NestedTypes.Single(t => t.Name == "StandardOwnerPreparation");
             var link = host.NestedTypes.Single(t => t.Name == "StandardOwnerLink");
-            Assert(!command.IsPublic && !selector.IsPublic &&
-                !module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
-                    .Any(m => Calls(m, command.Name) || Calls(m, selector.Name)) &&
-                Calls(selector, "SelectNew") && Calls(selector, "SelectCurrent") &&
+            Assert(!command.IsPublic && !selector.IsPublic && !newCommand.IsPublic && !explicitProfile.IsPublic &&
+                !module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody).Any(m =>
+                    Calls(m, newCommand.Name) || Calls(m, selector.Name) ||
+                    (m != newCommand && (Calls(m, command.Name) || Calls(m, explicitProfile.Name))) ||
+                    (m != explicitProfile && Calls(m, "TryInitializeForExplicitNew"))) &&
+                Calls(selector, "TryRead") && Calls(selector, selectForProfile.Name) &&
+                Calls(selectForProfile, "SelectNew") && Calls(selectForProfile, "SelectCurrent") &&
+                Calls(newCommand, explicitProfile.Name) && Calls(newCommand, selectForProfile.Name) &&
+                Calls(newCommand, command.Name) && Calls(explicitProfile, "TryInitializeForExplicitNew") &&
                 Calls(command, "TryPrepareStandardEmbeddedOwner") && Calls(command, "TryStartPreparedOwner") &&
                 Calls(Find(coop, "TryStartPreparedOwner"), "TryOwnStagedOwnerLink") &&
                 Calls(Find(coop, "TryStartPreparedOwner"), "CancelUnstartedOwnerPreparation") &&
