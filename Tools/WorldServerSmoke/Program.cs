@@ -117,6 +117,7 @@ internal static partial class Program
         Test("Private Embedded loopback proves signed owner and manifest without publishing", () => TestEmbeddedSignedOwnerProbe(tempRoot));
         Test("Private Embedded owner reaches canonical spawn commit without scene readiness", () => TestEmbeddedOwnerSpawnCut(tempRoot));
         RunEmbeddedWorldOriginTests();
+        RunEmbeddedOwnedWorldTests(tempRoot);
         Test("Fresh Dedicated profile admits verified native domains without a hard patch-version gate", () => TestNativeDomainAdmission(tempRoot));
         AtomicCatalogCases.Run(Test, tempRoot);
         RunAtomicCatalogClosureTests(tempRoot);
@@ -328,6 +329,19 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--embedded-owned-world-only")
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sailwind-m4-ownership-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                RunEmbeddedWorldOriginTests();
+                RunEmbeddedOwnedWorldTests(root);
+                Console.WriteLine("Embedded owned world: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            finally { Directory.Delete(root, true); }
+        }
         if (args.Length == 1 && args[0] == "--embedded-origin-only")
         {
             RunEmbeddedWorldOriginTests();

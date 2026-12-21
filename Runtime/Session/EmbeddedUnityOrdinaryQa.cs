@@ -37,6 +37,7 @@ namespace SailwindCoop.Runtime
 
         internal bool TryPreparePrivateUnityQaAccess(UnityOwnerPreparation preparation, EmbeddedUnityWholeAttempt attempt) =>
             CanAdvancePrivateUnityQaOrdinary(preparation, attempt) &&
+            TryRevalidatePrivateUnityOwnerSelection(preparation, out _) &&
             preparation.Client.TryLoadPrivateOwnerIdentity(preparation.Pin) &&
             CanAdvancePrivateUnityQaOrdinary(preparation, attempt) &&
             _startCandidates.TryPrepareUnityQaAccess(preparation.Candidate, preparation.Pin);
@@ -62,10 +63,7 @@ namespace SailwindCoop.Runtime
             bool retained = false;
             try
             {
-                if (!IsolatedUnityQa.TryGetOwnerCandidateWorld(out var world) ||
-                    !string.Equals(preparation.Candidate.WorldDirectory, world, StringComparison.OrdinalIgnoreCase) ||
-                    !preparation.Client.TryPinPrivateUnityOwner(out var pin) || !preparation.Pin.Matches(pin) ||
-                    !OwnsLiveLease()) return false;
+                if (!TryRevalidatePrivateUnityOwnerSelection(preparation, out var pin) || !OwnsLiveLease()) return false;
                 if (!_startCandidates.TryBindStagedUnityQaOrdinary(preparation.Candidate, pin, witness, OwnsLiveLease,
                     out int boundPort) || !OwnsLiveLease()) return false;
                 port = boundPort;

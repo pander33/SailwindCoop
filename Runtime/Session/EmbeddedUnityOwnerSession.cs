@@ -6,13 +6,32 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class CoopBehaviour
     {
-        private bool CanStartPrivateOwner() =>
+        private bool IsPrivateOwnerAtIdleTitle() =>
             ReferenceEquals(Instance, this) && EmbeddedHost != null && Dedicated?.State == DedicatedClientState.Idle &&
             _privateOwnerJoin == null && _activeJoinTarget == null && _sessionJoinTarget == null &&
             _retryJoinTarget == null && _pendingWorldJoin == null && !_leavingWorld && !_waitingForOwnSave &&
             !_inHostWorldCopy && !_sessionIsDedicated && !_clientCoopWorldLoaded && !_fastReconnectFallbackPending &&
             !_discardDedicatedWorldOnLoadEnd && !GameState.playing && !GameState.currentlyLoading && !GameState.recovering &&
-            ClassicTransportIdle && !SessionBlocked() && !RestartPending();
+            ClassicTransportIdle;
+
+        // Availability and storage selection must not show a toast, log a
+        // refusal, or open the Co-op menu. The explicit start still owns those
+        // existing session side effects.
+        private string ReadPrivateOwnerClientBlock()
+        {
+            if (LocalInstanceSlot.ActiveResetRequiresRecovery)
+                return "This client profile needs reset recovery. See the game log.";
+            string patchBlock = PatchHealth.Blocker;
+            if (patchBlock != null) return "Co-op is unavailable with this game version: " + patchBlock + ".";
+            if (Mods == null) return "Client setup is not ready.";
+            return Mods.RestartRequired ? "Restart Sailwind to finish installing mods before hosting." : null;
+        }
+
+        private bool CanSelectPrivateOwner() =>
+            IsPrivateOwnerAtIdleTitle() && ReadPrivateOwnerClientBlock() == null;
+
+        private bool CanStartPrivateOwner() =>
+            IsPrivateOwnerAtIdleTitle() && !SessionBlocked() && !RestartPending();
 
         // Explicit private entry only. Selection comes from New or a previously
         // read generation. Neither a directory nor a network endpoint is input.

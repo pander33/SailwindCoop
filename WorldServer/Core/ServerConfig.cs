@@ -1017,12 +1017,27 @@ namespace SailwindCoop.WorldServer
         // defer writing defaults/identity until checkpoint and WAL verification.
         internal static ServerConfig PrepareLoadOrCreate(string configFilePath, out bool createdNew,
             string defaultWorldDirectory, Action<ServerConfig> beforeWrite, out Action<string> publish,
-            bool canonicalDedicated = false)
+            bool canonicalDedicated = false, bool requireExactPrimary = false)
         {
             if (string.IsNullOrWhiteSpace(configFilePath))
                 throw new ArgumentException("Config file path must not be empty.", nameof(configFilePath));
 
             string fullPath = Path.GetFullPath(configFilePath);
+            if (requireExactPrimary)
+            {
+                // Owned Embedded Continue is a new hosting decision, not an
+                // operator request to restore older access rules from a backup.
+                var loaded = ReadRequiredPrimaryConfig(fullPath, canonicalDedicated, out string digest);
+                beforeWrite?.Invoke(loaded);
+                loaded.RevalidateStartupConfig = () =>
+                {
+                    ReadRequiredPrimaryConfig(fullPath, canonicalDedicated, out string currentDigest);
+                    if (!string.Equals(digest, currentDigest, StringComparison.Ordinal)) throw StartupConfigChanged();
+                };
+                createdNew = false;
+                publish = _ => { };
+                return loaded;
+            }
             if (canonicalDedicated && Directory.Exists(fullPath))
                 throw new InvalidDataException("The selected server configuration path is a directory, not a file.");
 
@@ -1113,6 +1128,39 @@ namespace SailwindCoop.WorldServer
             };
             createdNew = true;
             return created;
+        }
+
+        private static ServerConfig ReadRequiredPrimaryConfig(string path, bool canonicalDedicated, out string digest)
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    throw new InvalidDataException("A linked file or directory cannot be the primary configuration.");
+                using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                long length = input.Length;
+                if (length == 0 || length > 256 * 1024)
+                    throw new InvalidDataException("The primary configuration is outside its expected size.");
+                using var reader = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
+                byte[] bytes = reader.ReadBytes((int)length);
+                if (bytes.Length != length || input.ReadByte() != -1) throw StartupConfigChanged();
+
+                // Use the ordinary config grammar, but compare the exact bytes
+                // consumed from this handle and never reopen the name or .bak.
+                using var text = new StreamReader(new MemoryStream(bytes, writable: false), new UTF8Encoding(false, true));
+                var fields = SimpleJson.ParseObject(text.ReadToEnd());
+                if (IsPlaceholderOrEmptyWorldId(SimpleJson.GetString(fields, "WorldId", "")))
+                    throw new InvalidDataException("An explicit WorldId in the primary configuration is required.");
+                ServerConfig config = FromFields(fields, canonicalDedicated);
+                config.ConfigFilePath = path;
+                config.UseRealStarterWorld = true;
+                digest = CheckpointWriter.ComputeSha256Hex(bytes);
+                return config;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException ||
+                ex is FormatException || ex is ArgumentException)
+            {
+                throw new InvalidDataException("The selected Embedded world requires a valid primary server configuration. Restore it explicitly before hosting.", ex);
+            }
         }
 
         private static InvalidDataException StartupConfigChanged(Exception inner = null) =>

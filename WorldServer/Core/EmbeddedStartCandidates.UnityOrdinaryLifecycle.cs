@@ -27,7 +27,7 @@ namespace SailwindCoop.WorldServer
             var config = _prepared.Config;
             if (config.AdminIds.Count != 0 || !string.IsNullOrEmpty(config.AdminToken) ||
                 config.BlacklistIds.Count != 0) return false;
-            if (ReferenceEquals(ticket.Selection, PlayableWorldSelection.New))
+            if (ticket.Selection.IsNew)
             {
                 if (!_prepared.CreatedNewConfig || config.WhitelistIds.Count != 0) return false;
                 // ToFields retains the new list for the guarded first config publication.

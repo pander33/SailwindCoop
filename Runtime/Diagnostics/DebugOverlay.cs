@@ -50,6 +50,9 @@ namespace SailwindCoop.Runtime
         private string _viewControlReq = "";
         private bool _viewShowError;
         private string _viewError = "";
+#if EMBEDDED_OWNER_UNITY_QA
+        private string _viewPrivateEmbeddedStatus = "";
+#endif
 
         public DebugOverlay(NetClock clock, NetRegistry registry)
         {
@@ -72,6 +75,10 @@ namespace SailwindCoop.Runtime
 
             Line("Mode:", _viewMode);
             Line("State:", _viewState);
+#if EMBEDDED_OWNER_UNITY_QA
+            if (_viewPrivateEmbeddedStatus.Length != 0)
+                GUILayout.Label(_viewPrivateEmbeddedStatus, _label);
+#endif
             if (_viewShowClientSlot)
                 Line("Client:", _viewClientSlot);
 
@@ -131,13 +138,19 @@ namespace SailwindCoop.Runtime
                         | (hasBubble ? (1 << 12) : 0)
                         | (connected ? (1 << 13) : 0)
                         | ((clientSlot & 0x3F) << 14);
-
+#if EMBEDDED_OWNER_UNITY_QA
+            bool showPrivateHost = coop != null && IsolatedUnityQa.HasVerifiedOwnerRun;
+            if (showPrivateHost) modeKey |= 1 << 20;
+#endif
             float now = Time.unscaledTime;
             if (modeKey == _lastModeKey && now < _nextSampleAt)
                 return;
             _lastModeKey = modeKey;
             _nextSampleAt = now + SampleIntervalSec;
-
+#if EMBEDDED_OWNER_UNITY_QA
+            // The read-only status overlay is usable without admin privileges.
+            _viewPrivateEmbeddedStatus = showPrivateHost ? coop.ReadEmbeddedHostStatus().SummaryText : "";
+#endif
             _viewShowClientSlot = clientSlot > 0;
             if (_viewShowClientSlot)
                 _viewClientSlot = "#" + (clientSlot + 1) + " (slot " + clientSlot + ")";

@@ -143,6 +143,7 @@ namespace SailwindCoop.WorldServer
             internal int LastSegment = 1;
             internal string LastPath;
             internal long FileLength, ValidLength;
+            internal bool RequireRegularPaths;
         }
 
         public List<WalRecord> OpenAndScan(ulong checkpointLastOpId, out List<WalRecord> replayRecords)
@@ -155,12 +156,12 @@ namespace SailwindCoop.WorldServer
 
         // Separate inspection from repair/open for the stopped-world migration. A
         // caller can copy the original bytes and validate replay before we touch it.
-        internal StartupRead ScanForStartup(ulong checkpointLastOpId)
+        internal StartupRead ScanForStartup(ulong checkpointLastOpId, bool requireRegularPaths = false)
         {
             ThrowIfRecoveryRequired(); // Never attempt recovery inside the poisoned live journal instance.
             if (_disposed || _stream != null || IsStartupReadOnly)
                 throw new InvalidOperationException("Startup scan requires a closed WAL with no pending scan.");
-            var scanned = new StartupRead();
+            var scanned = new StartupRead { RequireRegularPaths = requireRegularPaths };
 
             ulong previous = 0, through = checkpointLastOpId;
             void Validate(WalRecord record)
@@ -176,7 +177,7 @@ namespace SailwindCoop.WorldServer
                 through = previous;
             }
 
-            var segments = DiscoverSegments();
+            var segments = DiscoverSegments(_operationsDir, requireRegularPaths);
             _segmentMaxOpId.Clear();
             for (int s = 0; s < segments.Count; s++)
             {
@@ -215,6 +216,16 @@ namespace SailwindCoop.WorldServer
             ThrowIfRecoveryRequired();
             if (scanned == null || !ReferenceEquals(scanned, _pendingStartup) || _disposed || _stream != null)
                 throw new InvalidOperationException("A fresh scan is required to open the WAL.");
+            if (scanned.RequireRegularPaths)
+            {
+                // Only the owner-bound startup opts in. Keep ordinary torn-tail
+                // recovery, but never repair or open an operation through a link.
+                RequireOperationsDirectory(_operationsDir);
+                RequireSegmentFile(OperationSegmentPath(scanned.LastSegment), optional: true);
+                if (scanned.ValidLength >= _rotateBytes)
+                    RequireSegmentFile(OperationSegmentPath(scanned.LastSegment + 1), optional: true);
+                if (scanned.LastPath != null) RequireSegmentFile(scanned.LastPath, optional: false);
+            }
             if (scanned.LastPath != null)
             {
                 // A normal world.lock owner has excluded every cooperating writer
@@ -460,9 +471,11 @@ namespace SailwindCoop.WorldServer
             return deleted;
         }
 
+        private static string FormatSegmentIndex(int index) => index.ToString("D6", CultureInfo.InvariantCulture);
+
         public static string SegmentPath(string worldDir, int segmentIndex)
         {
-            return Path.Combine(worldDir, "operations", segmentIndex.ToString("D6", CultureInfo.InvariantCulture) + ".journal");
+            return Path.Combine(worldDir, "operations", FormatSegmentIndex(segmentIndex) + ".journal");
         }
 
         public static List<WalRecord> ScanReadOnly(string worldDir, ulong checkpointLastOpId, out List<WalRecord> replayRecords)
@@ -539,10 +552,17 @@ namespace SailwindCoop.WorldServer
 
         private List<KeyValuePair<int, string>> DiscoverSegments() => DiscoverSegments(_operationsDir);
 
-        private static List<KeyValuePair<int, string>> DiscoverSegments(string operationsDir)
+        private static List<KeyValuePair<int, string>> DiscoverSegments(string operationsDir, bool requireRegularPaths = false)
         {
+            if (requireRegularPaths) RequireOperationsDirectory(operationsDir);
             string[] files;
-            try { files = Directory.GetFiles(operationsDir, "*.journal"); }
+            try
+            {
+                // Include a directory masquerading as a journal file, so an
+                // empty or newly rotated segment cannot resolve into it later.
+                files = requireRegularPaths ? Directory.GetFileSystemEntries(operationsDir, "*.journal") :
+                    Directory.GetFiles(operationsDir, "*.journal");
+            }
             catch (DirectoryNotFoundException) when (!File.Exists(operationsDir))
             {
                 return new List<KeyValuePair<int, string>>();
@@ -552,7 +572,17 @@ namespace SailwindCoop.WorldServer
             {
                 string stem = Path.GetFileNameWithoutExtension(files[i]);
                 if (int.TryParse(stem, NumberStyles.None, CultureInfo.InvariantCulture, out int idx) && idx > 0)
+                {
+                    if (requireRegularPaths)
+                    {
+                        // This name will be used again by the writer after
+                        // replay. Don't let an alias open a second segment.
+                        if (!string.Equals(stem, FormatSegmentIndex(idx), StringComparison.Ordinal))
+                            throw new InvalidDataException("A journal segment has a noncanonical number. Restore its original name explicitly before hosting.");
+                        RequireSegmentFile(files[i], optional: false);
+                    }
                     list.Add(new KeyValuePair<int, string>(idx, files[i]));
+                }
             }
             list.Sort((a, b) => a.Key.CompareTo(b.Key));
             return list;
@@ -612,9 +642,33 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private static void RequireOperationsDirectory(string path)
+        {
+            FileAttributes? attributes = ReadOperationAttributes(path, optional: true);
+            if (attributes.HasValue && (attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new InvalidDataException("The operation journal directory must be a regular directory, not a link.");
+        }
+
+        private static void RequireSegmentFile(string path, bool optional)
+        {
+            FileAttributes? attributes = ReadOperationAttributes(path, optional);
+            if (attributes.HasValue && (attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                throw new InvalidDataException("An operation journal segment must be a regular file, not a link.");
+        }
+
+        private static FileAttributes? ReadOperationAttributes(string path, bool optional)
+        {
+            try { return File.GetAttributes(path); }
+            catch (FileNotFoundException) when (optional) { return null; }
+            catch (DirectoryNotFoundException) when (optional) { return null; }
+        }
+
+        private string OperationSegmentPath(int index) =>
+            Path.Combine(_operationsDir, FormatSegmentIndex(index) + ".journal");
+
         private void OpenSegment(int index)
         {
-            string path = Path.Combine(_operationsDir, index.ToString("D6", CultureInfo.InvariantCulture) + ".journal");
+            string path = OperationSegmentPath(index);
             FileStream opened = null;
             try
             {

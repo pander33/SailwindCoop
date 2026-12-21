@@ -310,7 +310,11 @@ namespace SailwindCoop.Runtime
                 return !HasDedicatedSceneOrTransition && !_inHostWorldCopy && !TryGetClassicClient(out _);
             }
         }
-        internal bool InternalMenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
+        internal bool InternalMenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText
+#if EMBEDDED_OWNER_UNITY_QA
+            || PrivateOwnerActionsTyping
+#endif
+            ;
         public bool MenuTypingText => InternalMenuTypingText || ModApi.ModApiRuntime.AnyModTypingText;
         internal bool IsMoneyHandOffering => _moneyHand != null && _moneyHand.IsOffering;
         internal bool IsDedicatedActive => Dedicated != null && Dedicated.IsActive;
@@ -1259,7 +1263,13 @@ namespace SailwindCoop.Runtime
                 if (_notifications != null) _notifications.Draw();
                 if (Plugin.Cfg.ConnectionIndicator.Value && _linkHealth.Issue != LinkIssueKind.None && !CoopMenuOpen)
                     DrawLinkWarningBanner();
-                if (_overlayVisible) _overlay.Draw();
+                if (_overlayVisible)
+                {
+                    _overlay.Draw();
+#if EMBEDDED_OWNER_UNITY_QA
+                    DrawPrivateOwnerActions();
+#endif
+                }
                 _debugPanel.Draw();
                 if (_avatarUI != null) _avatarUI.Draw();
             }

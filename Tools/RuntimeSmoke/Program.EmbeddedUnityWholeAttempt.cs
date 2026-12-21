@@ -30,14 +30,16 @@ internal static partial class Program
                 !Calls(Find(host, "Stop"), "TryHoldExactPrivateQaCandidateDuringCanonicalReset"),
                 "only the private ordinary entry can pass one exact reset hold; public Stop is never held");
             var driver = Find(coop, "TryStartPrivateOwnerSession");
-            Assert(Calls(driver, "TryStartPrivateUnityQaCanonicalConnect") &&
+            var explicitAction = Find(coop, "StartPrivateOwnerFromActions");
+            Assert(Calls(explicitAction, "TryStartPrivateOwnerSession") &&
+                Calls(driver, "TryStartPrivateUnityQaCanonicalConnect") &&
                 Calls(driver, "TryPreparePrivateUnityQaAccess") && Calls(driver, "TryCancelPrivateUnityQaOwner") &&
                 Calls(entry, "RollbackPrivateOwnerConnect") && Calls(reset, "ForgetPrivateOwnerJoin") &&
                 Calls(Find(coop, "TryPublishPrivateOwnerJoin"), "HasPrivateUnityQaMatchingCanonicalOffers") &&
                 !plugin.MainModule.Types.SelectMany(t => t.Methods).Where(m => m.HasBody).Any(
-                    m => Calls(m, "TryStartPrivateOwnerSession") ||
+                    m => (m != explicitAction && Calls(m, "TryStartPrivateOwnerSession")) ||
                         (m != driver && Calls(m, "TryStartPrivateUnityQaCanonicalConnect"))),
-                "only explicit private driver owns canonical connect, cleanup and paired live grant");
+                "only the explicit private action can enter the staged driver, and only the driver owns canonical connect");
         }
 
         WithRuntimeAssembly(assembly =>

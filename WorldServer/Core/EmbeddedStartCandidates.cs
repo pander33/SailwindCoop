@@ -257,7 +257,7 @@ namespace SailwindCoop.WorldServer
                 // The caller has never received the transport or host, and no
                 // APIs here can bind, tick, or publish them. Verify the cut a
                 // second time at disposal before suppressing a redundant save.
-                if (host != null && !ReferenceEquals(ticket?.Selection, PlayableWorldSelection.New) &&
+                if (host != null && ticket?.Selection?.IsNew == false &&
                     host.TrySuppressExtraUnpublishedContinueCheckpoint(transport, _openedTick, _openedOpId, _openedGeneration))
                     return;
 

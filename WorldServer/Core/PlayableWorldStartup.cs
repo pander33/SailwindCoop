@@ -11,6 +11,14 @@ namespace SailwindCoop.WorldServer
         private readonly string _id;
         private readonly ulong _epoch;
         private readonly long _generation;
+        internal EmbeddedOwnedWorld OwnedWorld { get; }
+        internal bool IsNew => OwnedWorld?.IsNew ?? _id == null;
+
+        private PlayableWorldSelection(EmbeddedOwnedWorld owned) =>
+            OwnedWorld = owned ?? throw new ArgumentNullException(nameof(owned));
+
+        internal static PlayableWorldSelection ForOwnedWorld(EmbeddedOwnedWorld owned) =>
+            new PlayableWorldSelection(owned);
 
         private PlayableWorldSelection(string id, ulong epoch, long generation)
         {
@@ -31,6 +39,11 @@ namespace SailwindCoop.WorldServer
 
         internal void Verify(WorldDatabase db, GenerationManifest manifest)
         {
+            if (OwnedWorld != null)
+            {
+                OwnedWorld.VerifyLoaded(db, manifest);
+                return;
+            }
             if (_id == null && db == null && manifest == null) return;
             if (_id != null && db != null && manifest != null && _id == db.WorldId &&
                 _epoch == db.WorldEpoch && _generation == manifest.Generation) return;
@@ -67,6 +80,7 @@ namespace SailwindCoop.WorldServer
             if (selection == null) throw new ArgumentNullException(nameof(selection));
             if (string.IsNullOrWhiteSpace(directory)) throw new ArgumentException("Select a world directory.", nameof(directory));
             string full = Path.GetFullPath(directory);
+            selection.OwnedWorld?.VerifyLocation(full);
             return Prepare(Path.Combine(full, "server.config.json"), full, full, true, selection);
         }
 
@@ -89,7 +103,14 @@ namespace SailwindCoop.WorldServer
                     if (string.IsNullOrWhiteSpace(explicitWorld))
                         directory = candidate.ResolveWorldDirectory(configDirectory);
                     else if (selection != null)
+                    {
                         ValidateEmbeddedConfig(directory, candidate);
+                        if (selection.OwnedWorld is EmbeddedOwnedWorld owned)
+                        {
+                            if (owned.IsNew) candidate.WorldId = owned.WorldId;
+                            owned.RequireMatchingConfig(candidate);
+                        }
+                    }
                     else
                     {
                         try { unrelated = !candidate.PointsAtWorld(candidate.ConfigFilePath, directory); }
@@ -101,11 +122,16 @@ namespace SailwindCoop.WorldServer
                         if (unrelated) candidate.WorldId = Guid.NewGuid().ToString("N");
                     }
                     CheckpointWriter.RequireNoPendingReplacement(directory);
-                    DedicatedWorldProfile.Preflight(directory, candidate, selection);
+                    if (selection?.OwnedWorld?.IsNew == false)
+                    {
+                        DedicatedWorldProfile.RejectRawImport(candidate);
+                        selection.OwnedWorld.VerifyPreparedCurrent();
+                    }
+                    else DedicatedWorldProfile.Preflight(directory, candidate, selection);
                     ValidateRules(directory, candidate);
-                }, out var publish, canonicalDedicated: true);
+                }, out var publish, canonicalDedicated: true, requireExactPrimary: selection?.OwnedWorld?.IsNew == false);
 
-            if (selection == PlayableWorldSelection.New && !created)
+            if (selection?.IsNew == true && !created)
                 throw new InvalidDataException("Choose a new world directory without an existing server configuration.");
             if (unrelated)
             {
@@ -150,7 +176,13 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidOperationException("Prepare a new startup after each host attempt.");
             // Config is mutable while the caller binds the transport. The locked disk
             // check in WorldServerHost cannot detect edits to the in-memory candidate.
-            if (_selection != null) ValidateEmbeddedConfig(WorldDirectory, Config);
+            if (_selection != null)
+            {
+                ValidateEmbeddedConfig(WorldDirectory, Config);
+                _selection.OwnedWorld?.VerifyLocation(WorldDirectory);
+                _selection.OwnedWorld?.RequireMatchingConfig(Config);
+                _selection.OwnedWorld?.VerifyNewBeforeOpening();
+            }
             return new WorldServerHost(WorldDirectory, transport, Config, prelockedCheckpoints: null,
                 deferModSharingScan: _selection != null, standardStandaloneWorlds: true,
                 publishStartupConfig: _publish, selection: _selection

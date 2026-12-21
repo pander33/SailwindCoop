@@ -129,14 +129,15 @@ namespace SailwindCoop.Runtime
             !_disposed && preparation != null && ReferenceEquals(_unityQaOwner, preparation) &&
             _startCandidates.OwnsUnityQaCandidate(preparation.Candidate);
 
-        // Private and dormant: no menu/cmdline caller. The only possible world
-        // is the new run's disposable directory, not a supplied user save.
+        // Private and dormant: no menu/cmdline caller. Both selection modes
+        // resolve beneath this run's disposable root, never a supplied user save.
         internal bool TryPreparePrivateUnityQaOwner(DedicatedClientSession client, PlayableWorldSelection selection,
             out UnityOwnerPreparation preparation)
         {
             preparation = null;
-            if (client == null || !IsolatedUnityQa.TryGetOwnerCandidateWorld(out string world) ||
-                !client.TryPinPrivateUnityOwner(out var pin) || !TryPrepareCanonicalCandidate(world, selection, out var ticket))
+            if (client == null || !TryResolvePrivateUnityOwnerWorld(selection, out string world) ||
+                !client.TryPinPrivateUnityOwnerForSelection(selection, out var pin) ||
+                !TryPrepareCanonicalCandidate(world, selection, out var ticket))
                 return false;
             preparation = _unityQaOwner = new UnityOwnerPreparation(ticket, client, pin);
             return true;
@@ -151,9 +152,7 @@ namespace SailwindCoop.Runtime
         {
             if (!IsCurrentUnityQaOwner(preparation) ||
                 !_startCandidates.CanOpenUnityQaCandidate(preparation.Candidate)) return false;
-            if (!IsolatedUnityQa.TryGetOwnerCandidateWorld(out string world) ||
-                !string.Equals(preparation.Candidate.WorldDirectory, world, StringComparison.OrdinalIgnoreCase) ||
-                !preparation.Client.TryPinPrivateUnityOwner(out var current) || !preparation.Pin.Matches(current))
+            if (!TryRevalidatePrivateUnityOwnerSelection(preparation, out _))
             {
                 TryCancelPrivateUnityQaOwner(preparation);
                 return false;

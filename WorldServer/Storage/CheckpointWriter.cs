@@ -224,7 +224,13 @@ namespace SailwindCoop.WorldServer
             if (_lockStream != null) return;
             string lockPath = Path.Combine(_worldDir, "world.lock");
             _lockStream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+            WriteWorldLockMarker();
+        }
+
+        private void WriteWorldLockMarker()
+        {
             _lockStream.SetLength(0);
+            _lockStream.Position = 0;
             byte[] marker = Encoding.UTF8.GetBytes("pid=" + System.Diagnostics.Process.GetCurrentProcess().Id +
                 ";utc=" + DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) + Environment.NewLine);
             _lockStream.Write(marker, 0, marker.Length);

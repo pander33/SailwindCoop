@@ -213,6 +213,14 @@ internal static partial class Program
             Console.WriteLine("Dedicated join: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--embedded-host-status-only"))
+        {
+            Test("Embedded status projects exact lifecycle and owner evidence", VerifyEmbeddedHostStatusProjection);
+            Test("Private Embedded status is delivered by a read-only panel hook", VerifyPrivateEmbeddedStatusReadOnlyWiring);
+            Test("The verified private owner, not a guest or admin role, selects the Embedded status", VerifyEmbeddedStatusQaAudience);
+            Console.WriteLine("Embedded host status: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-owner-final-character-only"))
         {
             Test("Embedded final character capture and native stamps", VerifyEmbeddedOwnerFinalCharacter);
@@ -250,6 +258,21 @@ internal static partial class Program
         {
             Test("Dormant Unity owner ordinary offer restriction", VerifyEmbeddedUnityOwnerJoinCut);
             Console.WriteLine("Embedded Unity owner offer: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--embedded-private-owner-actions-only"))
+        {
+            Test("Private owner buttons follow exact explicit dispatch and refusal", VerifyEmbeddedPrivateOwnerActions);
+            Console.WriteLine("Private owner actions: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--embedded-private-owned-start-only"))
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sw-private-owned-start-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try { Test("Private owned New/Continue selection through exact slot and existing start", () => VerifyEmbeddedPrivateOwnedStart(root)); }
+            finally { Directory.Delete(root, true); }
+            Console.WriteLine("Private owned Embedded start: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
         if (args.Contains("--embedded-unity-owner-prep-only"))

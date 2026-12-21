@@ -18,6 +18,7 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_OWNER_UNITY_QA
         private static string _verifiedOwnerConfig;
         private static string _verifiedOwnerRunRoot;
+        internal static bool HasVerifiedOwnerRun => _verifiedOwnerConfig != null && _verifiedOwnerRunRoot != null;
 #endif
         private static string _lockRoot;
         internal static string VerifiedRunId { get; private set; }
@@ -86,6 +87,17 @@ namespace SailwindCoop.Runtime
         internal static bool IsVerifiedOwnerConfig(string configDirectory) =>
             _verifiedOwnerConfig != null && SamePath(configDirectory, _verifiedOwnerConfig) &&
             HasNoPathAliases(_verifiedOwnerConfig);
+
+        internal static bool TryGetOwnerWorldRoot(out string root)
+        {
+            root = null;
+            if (_verifiedOwnerRunRoot == null ||
+                !IsVerifiedOwnerConfig(Path.Combine(_verifiedOwnerRunRoot, "clientA", "BepInEx", "config"))) return false;
+            string candidate = Path.Combine(_verifiedOwnerRunRoot, "worlds");
+            if (!HasNoPathAliases(candidate)) return false;
+            root = candidate;
+            return true;
+        }
 
         internal static bool TryGetOwnerCandidateWorld(out string world)
         {

@@ -175,6 +175,8 @@ namespace SailwindCoop.WorldServer
             )
         {
             bool productionWorld = standardStandaloneWorlds && !offlineMaintenanceMode;
+            EmbeddedOwnedWorld ownedWorld = selection?.OwnedWorld;
+            bool ownedContinue = ownedWorld?.IsNew == false;
             _qualifiedAtomicBoundMissionStage = qualifyAtomicBoundMissionForTests && !standardStandaloneWorlds && !offlineMaintenanceMode;
             _atomicMissionClaimLimit = _qualifiedAtomicBoundMissionStage
                 ? Math.Max(0, Math.Min(MaximumAtomicMissionClaims, atomicBoundMissionClaimLimitForTests)) : MaximumAtomicMissionClaims;
@@ -191,6 +193,9 @@ namespace SailwindCoop.WorldServer
                 if (qualifyPaidVesselWireForTests && qualifyAtomicBoundMissionForTests)
                     throw new InvalidDataException("Staged freight and paid vessel wire fixtures must select separate worlds.");
                 _worldDir = worldDir ?? throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
+                if (ownedWorld != null && (!productionWorld || prelockedCheckpoints != null || overrideConfig == null ||
+                    publishStartupConfig == null))
+                    throw new InvalidOperationException("The selected Embedded world requires the common playable-world factory.");
                 _transport = transport ?? throw new ArgumentNullException(nameof(transport));
                 if (qualifyPaidVesselWireForTests && (!_qualifiedPaidVesselWire || !IsPrivatePaidVesselTransport(_transport) ||
                     !string.Equals(overrideConfig?.BindAddress, "127.0.0.1", StringComparison.Ordinal) || overrideConfig.MaxClients != 2))
@@ -264,9 +269,18 @@ namespace SailwindCoop.WorldServer
                     // The early check protects configuration recovery. Re-select the state under
                     // the world lock before scanning the WAL. Opening it for
                     // writes remains a separate step after config publication.
-                    Checkpoints = prelockedCheckpoints ?? new CheckpointWriter(_worldDir);
-                    Checkpoints.AcquireWorldLock();
-                    haveCheckpoint = Checkpoints.TryLoadLatestValid(out loadedDb, out checkpointReceipts, out loadedManifest);
+                    if (ownedContinue)
+                    {
+                        Checkpoints = CheckpointWriter.OpenForOwnedEmbeddedContinue(_worldDir);
+                        Checkpoints.LoadOwnedEmbeddedCurrent(out loadedDb, out checkpointReceipts, out loadedManifest);
+                        haveCheckpoint = true;
+                    }
+                    else
+                    {
+                        Checkpoints = prelockedCheckpoints ?? new CheckpointWriter(_worldDir);
+                        Checkpoints.AcquireWorldLock();
+                        haveCheckpoint = Checkpoints.TryLoadLatestValid(out loadedDb, out checkpointReceipts, out loadedManifest);
+                    }
                     if (haveCheckpoint)
                     {
                         Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
@@ -278,6 +292,8 @@ namespace SailwindCoop.WorldServer
                             throw new InvalidDataException("A verified current Dedicated checkpoint is required; incomplete world data was left in place.");
                         DedicatedWorldProfile.RejectDroppedSave(_worldDir, Config);
                     }
+                    ownedWorld?.VerifyLocation(_worldDir);
+                    ownedWorld?.RequireMatchingConfig(Config);
                     selection?.Verify(loadedDb, loadedManifest);
 #if EMBEDDED_OWNER_UNITY_QA
                     if (privateOwner != null && haveCheckpoint)
@@ -353,7 +369,7 @@ namespace SailwindCoop.WorldServer
                     needsCheckpointUpgrade = loadedManifest.VerifiedWorldStateVersion < WorldDatabase.CurrentSchemaVersion;
                     if (needsCheckpointUpgrade)
                         WorldStorageService.BackupBeforeUpgrade(_worldDir, loadedManifest);
-                    Checkpoints.LoadCheckpointTemplate(loadedManifest);
+                    if (!ownedContinue) Checkpoints.LoadCheckpointTemplate(loadedManifest);
                     profileBaseline = loadedManifest;
                     Database = loadedDb;
                     Database.RestoreSpawnSidecar();
@@ -486,7 +502,7 @@ namespace SailwindCoop.WorldServer
                 // Apply the validated WAL to memory with the writer gate closed.
                 // This covers every genesis of private profile state, without
                 // guessing from record kinds (or staging for unrelated records).
-                var walStartup = Wal.ScanForStartup(checkpointOpId);
+                var walStartup = Wal.ScanForStartup(checkpointOpId, requireRegularPaths: ownedContinue);
                 if (Receipts.Count == 0)
                     WalTx.RestoreCoveredLegacyReceipts(walStartup.AllRecords, checkpointOpId);
                 ReplayedWalRecords = WalTx.ReplayAll(walStartup.Replay);
@@ -495,6 +511,7 @@ namespace SailwindCoop.WorldServer
                 // A missing config may lose its publish race even after the
                 // locked recheck. Do not repair WAL or create rollback/fence
                 // artifacts until that non-overwriting publication succeeds.
+                if (ownedContinue) Config.RevalidateStartupConfig?.Invoke();
                 publishStartupConfig?.Invoke(Database.WorldId);
                 bool fence = profileBaseline != null && (profileBaseline.VerifiedPro6 ||
                     System.Linq.Enumerable.Any(Database.Players.Values, p => p.HasPrivateMissionState));
@@ -504,6 +521,7 @@ namespace SailwindCoop.WorldServer
                     Database.WorldEpoch, accessPath, requiresExact: fence))
                     Checkpoints.PublishPrivateProfileBackup(backup, Wal.LastOperationId, fence);
                 Wal.OpenAfterStartupScan(walStartup);
+                if (ownedContinue) Checkpoints.MarkVerifiedEmbeddedWriter();
                 if (fence) Checkpoints.FencePrivateProfileCheckpoint();
                 // Legacy identity writes retain their previous recovery order.
                 if (publishStartupConfig == null && !offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)
@@ -591,6 +609,14 @@ namespace SailwindCoop.WorldServer
 
                 RestoreAtomicMissionOpenFences();
                 RestoreStagedPaidVesselWireFences();
+                if (ownedWorld?.IsNew == true)
+                {
+                    // Startup may have produced an ordinary baseline/backup, but that
+                    // baseline must never advertise an incomplete New as owner Continue.
+                    ownedWorld.RecordReadyGenesis(Database);
+                    if (WriteAndPruneCheckpoint() == null)
+                        throw new IOException("Could not publish the new Embedded world's owner checkpoint.");
+                }
                 if (_transport is LiteNetLibWorldTransport liteNet)
                 {
                     liteNet.PeerConnected += OnPeerConnected;
