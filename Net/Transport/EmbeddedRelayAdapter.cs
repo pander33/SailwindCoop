@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 
 namespace SailwindCoop.Net
@@ -87,58 +88,98 @@ namespace SailwindCoop.Net
 
         // The lifetime owner assigns the host-scoped, increasing serial when observing the SDK
         // connection (never from a packet). A refresh is compare-and-swap against the old binding.
-        internal bool TryBind(IEmbeddedRelayPeer peer, long generation, Binding expectedOld, out Binding next)
+        internal bool TryBind(IEmbeddedRelayPeer peer, long generation, Binding expectedOld, out Binding next) =>
+            TryBind(peer, generation, expectedOld, null, out next);
+
+        internal bool TryBind(IEmbeddedRelayPeer peer, long generation, Binding expectedOld,
+            Func<bool> mayCommit, out Binding next)
         {
             next = null;
-            if (!RunningOnOwner || _opening || peer == null || peer.Account == 0 || peer.Handle == 0 ||
-                generation <= _lastGeneration) return false;
-            int index = -1;
-            for (int i = 0; i < _routes.Length; i++)
-            {
-                Route r = _routes[i];
-                if (r == null) { if (index < 0) index = i; continue; }
-                if (r.Key.Account == peer.Account)
-                {
-                    if (!ReferenceEquals(r.Key, expectedOld) || ReferenceEquals(r.Steam, peer)) return false;
-                    index = i;
-                }
-                else if (r.Key.Handle == peer.Handle) return false;
-            }
-            if (index < 0 || !ReferenceEquals(_routes[index]?.Key, expectedOld)) return false;
+            if (!RunningOnOwner || _opening || peer == null || generation <= _lastGeneration) return false;
 
             _opening = true;
             IEmbeddedWorldDatagrams candidate = null;
+            Exception primaryFailure = null;
+            void CloseCandidate()
+            {
+                var uninstalled = candidate;
+                candidate = null; // A throwing Dispose is never retried in finally.
+                Close(uninstalled);
+            }
+
             try
             {
+                ulong account = peer.Account;
+                uint handle = peer.Handle;
+                if (account == 0 || handle == 0) return false;
+                int index = -1;
+                for (int i = 0; i < _routes.Length; i++)
+                {
+                    Route r = _routes[i];
+                    if (r == null) { if (index < 0) index = i; continue; }
+                    if (r.Key.Account == account)
+                    {
+                        if (!ReferenceEquals(r.Key, expectedOld) || ReferenceEquals(r.Steam, peer)) return false;
+                        index = i;
+                    }
+                    else if (r.Key.Handle == handle) return false;
+                }
+                if (index < 0 || !ReferenceEquals(_routes[index]?.Key, expectedOld)) return false;
+
                 for (int i = 0; i < PortAttempts; i++)
                 {
                     candidate = _openPort();
                     if (candidate == null) return false;
                     var ep = candidate.LocalEndpoint;
                     if (ep == null || !IPAddress.Loopback.Equals(ep.Address) || ep.Port <= 0) return false;
-                    if (!_usedPorts[ep.Port])
+                    int port = ep.Port;
+                    if (!_usedPorts[port])
                     {
+                        // Do not touch the previous route if opening its replacement
+                        // already lost admission. Invalidate the exact old slot before
+                        // invoking its I/O callback, but do not expose the new slot yet.
+                        if (mayCommit != null && !mayCommit()) return false;
                         if (!RunningOnOwner || !ReferenceEquals(_routes[index]?.Key, expectedOld)) return false;
-                        var key = new Binding(peer.Account, peer.Handle, generation, ep.Port, index);
+                        var key = new Binding(account, handle, generation, port, index);
+                        var fresh = new Route { Key = key, Steam = peer, World = candidate };
                         var old = _routes[index];
-                        var fresh = new Route { Key = key, Steam = peer, World = candidate, LastIncoming = _now() };
-                        _usedPorts[key.Port] = true;
+                        if (old != null)
+                        {
+                            _routes[index] = null;
+                            Release(old); // On failure the tentative port remains private.
+                        }
+                        if (!RunningOnOwner) return false;
+                        fresh.LastIncoming = _now();
+                        // Old teardown can revoke either the whole host or just
+                        // this owner's admission. Revalidate before publishing.
+                        if (!RunningOnOwner || (mayCommit != null && !mayCommit())) return false;
+                        if (!RunningOnOwner || _routes[index] != null) return false;
+
+                        // No more callbacks before the caller receives the binding.
+                        _usedPorts[port] = true;
                         _lastGeneration = generation;
                         _routes[index] = fresh;
                         candidate = null;
-                        Release(old); // Past callbacks already see a non-current route.
-                        if (Current(key) == null) return false;
                         next = key;
                         return true;
                     }
-                    Close(candidate);
-                    candidate = null;
+                    CloseCandidate();
                     if (!RunningOnOwner) return false;
                 }
                 return false; // Port exhaustion must never alias an earlier guest or direct connection.
             }
             catch (System.Net.Sockets.SocketException) { return false; }
-            finally { Close(candidate); _opening = false; }
+            catch (Exception e) { primaryFailure = e; throw; }
+            finally
+            {
+                try { CloseCandidate(); }
+                catch (Exception cleanupFailure) when (primaryFailure != null)
+                {
+                    throw new AggregateException("Relay binding failed and the tentative port could not be released.",
+                        primaryFailure, cleanupFailure);
+                }
+                finally { _opening = false; }
+            }
         }
 
         private Route Current(Binding key)
@@ -249,12 +290,17 @@ namespace SailwindCoop.Net
         {
             if (!Owner || _stopped) return false;
             _stopped = true;
+            Exception firstFailure = null;
             for (int i = 0; i < _routes.Length; i++)
             {
                 var route = _routes[i];
                 _routes[i] = null;
-                Release(route);
+                try { Release(route); }
+                catch (Exception e) { if (firstFailure == null) firstFailure = e; }
             }
+            // All route queues and ports were retired, even if a port failed to
+            // dispose. Preserve the first failure without retrying its callback.
+            if (firstFailure != null) ExceptionDispatchInfo.Capture(firstFailure).Throw();
             return true;
         }
 

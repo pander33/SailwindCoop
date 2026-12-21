@@ -24,7 +24,7 @@ internal static class EmbeddedRelayAdapterTests
         public IPEndPoint LocalEndpoint { get; }
         internal int Closes;
         internal bool CanSend = true;
-        internal Action AfterRead;
+        internal Action AfterRead, Closing;
         internal readonly List<byte[]> Attempts = new List<byte[]>();
         internal readonly Queue<byte[]> Replies = new Queue<byte[]>();
         internal World(int port) { LocalEndpoint = new IPEndPoint(IPAddress.Loopback, port); }
@@ -47,7 +47,7 @@ internal static class EmbeddedRelayAdapterTests
             callback?.Invoke();
             return true;
         }
-        public void Dispose() { Closes++; }
+        public void Dispose() { Closes++; Closing?.Invoke(); }
     }
 
     private sealed class Host
@@ -56,6 +56,7 @@ internal static class EmbeddedRelayAdapterTests
         internal readonly List<World> Ports = new List<World>();
         internal readonly Queue<int> NextPorts = new Queue<int>();
         internal long Now;
+        internal Action<World> Opening;
         private int _next = 21000;
         internal Host(bool start = true)
         {
@@ -63,6 +64,7 @@ internal static class EmbeddedRelayAdapterTests
             {
                 var socket = new World(NextPorts.Count == 0 ? ++_next : NextPorts.Dequeue());
                 Ports.Add(socket);
+                Opening?.Invoke(socket);
                 return socket;
             }, () => Now);
             if (start) Check(Adapter.TryStart(), "start");
@@ -84,6 +86,8 @@ internal static class EmbeddedRelayAdapterTests
         test("M6 default-off, owner thread and host scopes", DefaultAndOwner);
         test("M6 two guests: opaque packets and endpoint provenance in both directions", Isolation);
         test("M6 reconnect fences old callbacks, queued bytes and in-flight UDP replies", Reconnect);
+        test("M6 a throwing old port never publishes an unreachable replacement", OldPortCleanupFailure);
+        test("M6 a throwing tentative port cannot strand the opening flag or mask the old failure", CandidateCleanupFailure);
         test("M6 retired UDP source ports are never reassigned, including exhaustion", PortReuse);
         test("M6 packet, byte, MTU and per-guest fairness bounds", QueueBounds);
         test("M6 loss/backpressure does not retry or grow, expired queues and idle routes", LossAndExpiry);
@@ -186,6 +190,83 @@ internal static class EmbeddedRelayAdapterTests
         w.Replies.Enqueue(Packet(55)); a.PumpWorld(); a.FlushSteam();
         Check(latest != null && a.IsCurrent(latest) && w.Closes == 1 && Bytes(next.Attempts, 8) &&
             newest.Attempts.Count == 0 && a.IsCurrent(otherKey), "return from retired port cannot populate the successor queue");
+        a.Stop();
+    }
+
+    private static void OldPortCleanupFailure()
+    {
+        var h = new Host(); var a = h.Adapter;
+        var p = new Steam(13, 30); var q = new Steam(14, 31);
+        var old = h.Bind(p, 1); var other = h.Bind(q, 2);
+        var retired = h.Ports[0]; var next = new Steam(13, 30);
+        retired.Replies.Enqueue(Packet(72));
+        a.PumpWorld(); // Old egress and ingress are both pending.
+        Check(a.FromSteam(old, p, Packet(73), 1), "old ingress accepted");
+        var failure = new InvalidOperationException("old port dispose failed");
+        bool freshVisibleDuringClose = true, nestedBind = true;
+        retired.Closing = () =>
+        {
+            freshVisibleDuringClose = a.ClassifySource(h.Ports[2].LocalEndpoint, out _) == EmbeddedRelayOrigin.Current;
+            nestedBind = a.TryBind(new Steam(16, 33), 4, null, out _);
+            throw failure;
+        };
+
+        EmbeddedRelayAdapter.Binding unreturned = null;
+        Exception observed = null;
+        try { a.TryBind(next, 3, old, out unreturned); }
+        catch (InvalidOperationException e) { observed = e; }
+        a.FlushSteam();
+        Check(ReferenceEquals(observed, failure) && unreturned == null && !freshVisibleDuringClose && !nestedBind &&
+            retired.Closes == 1 && h.Ports[2].Closes == 1 && a.IsCurrent(other) &&
+            a.ClassifySource(retired.LocalEndpoint, out _) == EmbeddedRelayOrigin.Retired &&
+            a.ClassifySource(h.Ports[2].LocalEndpoint, out _) != EmbeddedRelayOrigin.Current &&
+            !a.FromSteam(old, p, Packet(74), 1) && p.Attempts.Count == 0 && retired.Attempts.Count == 0,
+            "a failed replacement keeps neither route live and does not conceal or repeat old cleanup");
+
+        var resumed = h.Bind(next, 4);
+        Check(a.FromSteam(resumed, next, Packet(75), 1), "retry can bind the same account/handle as a fresh generation");
+        a.PumpWorld();
+        Check(Bytes(h.Ports.Last().Attempts, 75) && a.IsCurrent(other), "retry and other guest are unaffected");
+        a.Stop();
+    }
+
+    private static void CandidateCleanupFailure()
+    {
+        var h = new Host(); var a = h.Adapter;
+        var p = new Steam(18, 38); var old = h.Bind(p, 1); var next = new Steam(18, 38);
+        var candidateFailure = new InvalidOperationException("tentative port dispose failed");
+        h.Opening = port => port.Closing = () => throw candidateFailure;
+        Exception observed = null;
+        try { a.TryBind(next, 2, old, () => false, out _); }
+        catch (InvalidOperationException e) { observed = e; }
+        Check(ReferenceEquals(observed, candidateFailure) && h.Ports[1].Closes == 1 && h.Ports[0].Closes == 0 &&
+            a.IsCurrent(old), "precommit refusal closes only its candidate, even when that disposal fails");
+        h.Opening = null;
+        var latest = h.Bind(next, 3, old);
+        Check(a.IsCurrent(latest), "opening flag reset after rejected candidate threw in finally");
+
+        var oldFailure = new ArgumentException("previous port dispose also failed");
+        h.Ports[2].Closing = () => throw oldFailure;
+        h.Opening = port => port.Closing = () => throw candidateFailure;
+        observed = null;
+        try { a.TryBind(new Steam(18, 38), 4, latest, out _); }
+        catch (AggregateException e) { observed = e; }
+        Check(observed is AggregateException both && both.InnerExceptions.SequenceEqual(new Exception[] { oldFailure, candidateFailure }) &&
+            h.Ports[2].Closes == 1 && h.Ports[3].Closes == 1 && !a.IsCurrent(latest),
+            "if both disposals fail, preserve the old result and the cleanup error");
+
+        // A port recycled by the OS is discarded inside the opening loop.
+        // Disposal there must not be retried by the final cleanup block either.
+        h.NextPorts.Enqueue(old.Port);
+        observed = null;
+        try { a.TryBind(new Steam(18, 38), 5, null, out _); }
+        catch (InvalidOperationException e) { observed = e; }
+        Check(ReferenceEquals(observed, candidateFailure) && h.Ports[4].Closes == 1 &&
+            a.ClassifySource(h.Ports[4].LocalEndpoint, out _) == EmbeddedRelayOrigin.Retired,
+            "discarding a recycled candidate invokes Dispose once");
+        h.Opening = null;
+        var resumed = h.Bind(new Steam(18, 38), 6);
+        Check(a.IsCurrent(resumed) && h.Ports.Count == 6, "a next operation can succeed after both candidate cleanup failures");
         a.Stop();
     }
 

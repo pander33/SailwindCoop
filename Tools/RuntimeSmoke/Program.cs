@@ -238,6 +238,7 @@ internal static partial class Program
         if (args.Contains("--m6-relay-adapter-only"))
         {
             EmbeddedRelayAdapterTests.Run(Test);
+            EmbeddedRelayLifetimeTests.Run(Test);
             Console.WriteLine("M6 fake relay: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
@@ -827,6 +828,7 @@ internal static partial class Program
             DiceTests.Run(Test);
             ModSharingTests.Run(Test);
             EmbeddedRelayAdapterTests.Run(Test);
+            EmbeddedRelayLifetimeTests.Run(Test);
             TunnelTests.Run(Test);
             LanSearchTests.Run(Test);
             Test("a later mod version in the crew is found, an unreadable one is ignored", () => {
