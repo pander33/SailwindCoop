@@ -129,21 +129,76 @@ namespace SailwindCoop.WorldServer
                 Verify(Path.Combine(_stage, file.Relative), file);
                 if (file.CheckSource) Verify(Path.Combine(_source, file.Relative), file);
             }
-            RequireExactStageInventory();
+            RequireExactInventory(_stage, _directories);
             // The copied sidecar bytes remain pinned above. Recheck loose
             // configuration and dependencies too: an operator need not take
             // the world lock to add a catalog override.
             ReadPortablePrimaryConfig();
         }
 
-        private void RequireExactStageInventory()
+        // Windows cannot rename the tree containing the original, exclusive
+        // stopped lease. Build only a second disposable payload, with the
+        // durable fence as its first file and no open child handle at rename.
+        internal void MirrorFencedPayload(CheckpointWriter originalStage, string payload)
         {
-            string lockPath = Path.Combine(_stage, "world.lock");
+            if (originalStage.RequireStoppedWorldLease() != _stage ||
+                Path.GetDirectoryName(payload) != Path.GetDirectoryName(_stage) ||
+                string.Equals(payload, _stage, EmbeddedLocalOwnerPin.PathComparison) ||
+                _written.Count == 0 || _written[0].Relative != CheckpointWriter.WorldPackStageMarker ||
+                _written[_written.Count - 1].Relative != PointerName)
+                throw new InvalidDataException("Only a complete verified staging image can be delivered.");
+
+            EmbeddedOwnedWorld.RequireUnlinkedDirectory(payload, allowMissing: false);
+            if (Directory.EnumerateFileSystemEntries(payload).Any())
+                throw new IOException("The elected World Pack payload directory is not empty.");
+            var mirror = new StoppedWorldPackCopy(_stage, payload);
+            foreach (var file in _written)
+            {
+                if (file.Relative == PointerName)
+                {
+                    mirror.MakeSubdirectory(Path.Combine(payload, "operations"));
+                    for (int i = mirror._directories.Count - 1; i >= 0; --i)
+                        CheckpointWriter.SyncStorageDirectory(mirror._directories[i]);
+                }
+                mirror.CopyFile(file.Relative, file.Length, file.Digest);
+                if (file.Relative == CheckpointWriter.WorldPackStageMarker)
+                    CheckpointWriter.SyncStorageDirectory(payload);
+            }
+            // This is an inert empty file, not a released lease. The moved
+            // copy will first obtain its ordinary stopped lease at the actual
+            // destination. The source and approved stage leases never close.
+            using (var marker = new FileStream(Path.Combine(payload, "world.lock"),
+                FileMode.CreateNew, FileAccess.Write, FileShare.None)) marker.Flush(true);
+            CheckpointWriter.SyncStorageDirectory(payload);
+            VerifyDeliveryImage(payload);
+        }
+
+        internal void VerifyDeliveryImage(string directory)
+        {
+            if (!WalJournal.ListClosedTransferSegments(directory).SequenceEqual(_segments))
+                throw new InvalidDataException("The delivered World Pack's journal inventory differs.");
+            var mappedDirectories = _directories
+                .Select(p => Path.Combine(directory, p.Substring(_stage.Length + 1))).ToArray();
+            RequireExactInventory(directory, mappedDirectories);
+            if (_written.Count == 0 || _written[0].Relative != CheckpointWriter.WorldPackStageMarker)
+                throw new InvalidDataException("The delivered World Pack has no pinned offline fence.");
+            for (int i = 1; i < _written.Count; ++i)
+            {
+                var file = _written[i];
+                Verify(Path.Combine(directory, file.Relative), file);
+            }
+            // Read the fence last, after all potentially long payload hashing.
+            Verify(Path.Combine(directory, CheckpointWriter.WorldPackStageMarker), _written[0]);
+        }
+
+        private void RequireExactInventory(string root, IReadOnlyList<string> directories)
+        {
+            string lockPath = Path.Combine(root, "world.lock");
             RequireRegularFile(lockPath);
             if (new FileInfo(lockPath).Length != 0)
                 throw new InvalidDataException("The private World Pack lock marker changed.");
-            var remaining = new HashSet<string>(_directories, StringComparer.Ordinal) { lockPath };
-            foreach (var file in _written) remaining.Add(Path.GetFullPath(Path.Combine(_stage, file.Relative)));
+            var remaining = new HashSet<string>(directories, StringComparer.Ordinal) { lockPath };
+            foreach (var file in _written) remaining.Add(Path.GetFullPath(Path.Combine(root, file.Relative)));
 
             void Check(string directory)
             {
@@ -154,8 +209,8 @@ namespace SailwindCoop.WorldServer
             }
 
             // Do not descend into any directory not created by this copy.
-            Check(_stage);
-            foreach (string directory in _directories) Check(directory);
+            Check(root);
+            foreach (string directory in directories) Check(directory);
             if (remaining.Count != 0) throw new InvalidDataException("The World Pack staging inventory is incomplete.");
         }
 

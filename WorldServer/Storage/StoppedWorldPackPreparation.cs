@@ -37,15 +37,22 @@ namespace SailwindCoop.WorldServer
 
         private readonly object _gate = new object();
         private CheckpointWriter _source, _stage;
+        private readonly StoppedWorldCopyCut _selected;
         private readonly StoppedWorldCopyCut.PreparedStage _verified;
         private readonly StoppedWorldPackCopy _createdCopy;
+        private bool _operationActive;
         internal Intent Preview { get; }
+#if HEADLESS_SERVER
+        internal Action<string> BeforeFencedDeliveryRenameForTest { get; set; }
+        internal Action<string> AfterFencedDestinationLeaseForTest { get; set; }
+#endif
 
-        private StoppedWorldPackPreparation(CheckpointWriter source, CheckpointWriter stage,
+        private StoppedWorldPackPreparation(CheckpointWriter source, CheckpointWriter stage, StoppedWorldCopyCut selected,
             StoppedWorldCopyCut.PreparedStage verified, Intent preview, StoppedWorldPackCopy createdCopy)
         {
             _source = source;
             _stage = stage;
+            _selected = selected;
             _verified = verified;
             _createdCopy = createdCopy;
             Preview = preview;
@@ -97,7 +104,7 @@ namespace SailwindCoop.WorldServer
                 if (shell == TargetShell.Embedded && verified.RequiresStandalonePlugins)
                     throw new InvalidDataException("This staged configuration requires server plugins and a Dedicated destination.");
                 RequirePrivateLayout(source, stage, destination);
-                return new StoppedWorldPackPreparation(sourceLease, stageLease, verified,
+                return new StoppedWorldPackPreparation(sourceLease, stageLease, cut, verified,
                     new Intent(source, stage, destination, shell, cut), copy);
             }
             catch
@@ -123,24 +130,111 @@ namespace SailwindCoop.WorldServer
         {
             lock (_gate)
             {
-                if (_source == null || _stage == null)
-                    throw new InvalidOperationException("The stopped transfer preparation ended. Prepare it again.");
+                BeginOperation();
                 try
                 {
-                    if (!ReferenceEquals(Preview, confirmed))
-                        throw new InvalidDataException("The exact stopped transfer preview must be confirmed again.");
-                    RequirePrivateLayout(Preview.Source, Preview.Stage, Preview.Destination);
-                    _createdCopy?.RecheckFiles();
-                    _verified.Recheck();
-                    RequirePrivateLayout(Preview.Source, Preview.Stage, Preview.Destination);
+                    RequireExactPreview(confirmed);
+                    RecheckHeldEvidence(destinationMustBeAbsent: true);
                 }
-                finally { Release(); }
+                finally { EndOperation(); }
             }
+        }
+
+        // This action is separate from preview confirmation. The explicit
+        // request delivers a fenced copy only. Neither original authority nor
+        // private recipient changes, so the destination must stay unplayable.
+        internal void DeliverFenced(StoppedWorldPackDeliveryArea area, Intent exactPreview)
+        {
+            lock (_gate)
+            {
+                BeginOperation();
+                try
+                {
+                    RequireExactPreview(exactPreview);
+                    if (area == null || _createdCopy == null)
+                        throw new InvalidDataException("Fenced delivery needs an app-owned area and a verified stage created by this preparation.");
+                    RecheckHeldEvidence(destinationMustBeAbsent: true);
+                    area.WithExactDestination(Preview.Stage, Preview.Destination, payload =>
+                    {
+                        _createdCopy.MirrorFencedPayload(_stage, payload);
+#if HEADLESS_SERVER
+                        BeforeFencedDeliveryRenameForTest?.Invoke(Preview.Destination);
+#endif
+                        // The live reservation already required absence. Move
+                        // itself is the final atomic no-overwrite check.
+                        RecheckHeldEvidence(destinationMustBeAbsent: false);
+                        _createdCopy.VerifyDeliveryImage(payload);
+                        try { Directory.Move(payload, Preview.Destination); }
+                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                        {
+                            throw new IOException("The local filesystem refused the non-overwriting World Pack move. No existing destination was replaced. Any remaining scratch copy is for offline inspection only.", ex);
+                        }
+
+                        try
+                        {
+                            using var delivered = CheckpointWriter.OpenExistingStoppedWorld(Preview.Destination);
+#if HEADLESS_SERVER
+                            AfterFencedDestinationLeaseForTest?.Invoke(Preview.Destination);
+#endif
+                            RecheckHeldEvidence(destinationMustBeAbsent: false);
+                            _createdCopy.VerifyDeliveryImage(delivered.RequireStoppedWorldLease());
+                            _createdCopy.RequireExactStagedConfig(_selected.VerifyStage(delivered));
+                        }
+                        catch (Exception ex) when (ex is InvalidDataException || ex is IOException || ex is UnauthorizedAccessException)
+                        {
+                            // Never remove the fence or modify either world to
+                            // make delivery succeed. Also never delete a
+                            // destination whose identity cannot be verified.
+                            throw new InvalidDataException("The moved World Pack failed verification. Hosting was not authorized; leave the destination offline for recovery.", ex);
+                        }
+                    });
+                }
+                finally { EndOperation(); }
+            }
+        }
+
+        private void BeginOperation()
+        {
+            // Monitor permits same-thread reentry (including host test hooks).
+            // A rejected inner action must not acquire its own Release finally.
+            RequireIdle();
+            if (_source == null || _stage == null)
+                throw new InvalidOperationException("The stopped transfer preparation ended. Prepare it again.");
+            _operationActive = true;
+        }
+
+        private void EndOperation()
+        {
+            try { Release(); }
+            finally { _operationActive = false; }
+        }
+
+        private void RequireIdle()
+        {
+            if (_operationActive) throw new InvalidOperationException("The stopped transfer already has an active operation.");
+        }
+
+        private void RequireExactPreview(Intent confirmed)
+        {
+            if (!ReferenceEquals(Preview, confirmed))
+                throw new InvalidDataException("The exact stopped transfer preview must be confirmed again.");
+        }
+
+        private void RecheckHeldEvidence(bool destinationMustBeAbsent)
+        {
+            RequirePrivateLayout(Preview.Source, Preview.Stage, Preview.Destination, destinationMustBeAbsent);
+            _createdCopy?.RecheckFiles();
+            _verified.Recheck();
+            RequirePrivateLayout(Preview.Source, Preview.Stage, Preview.Destination, destinationMustBeAbsent);
         }
 
         public void Dispose()
         {
-            lock (_gate) Release();
+            lock (_gate)
+            {
+                RequireIdle();
+                Release();
+            }
         }
 
         private void Release()
@@ -171,7 +265,7 @@ namespace SailwindCoop.WorldServer
         }
 
         private const string StagePrefix = CheckpointWriter.WorldPackStagePrefix;
-        private static void RequirePrivateLayout(string source, string stage, string destination)
+        private static void RequirePrivateLayout(string source, string stage, string destination, bool destinationMustBeAbsent = true)
         {
             string stageName = Path.GetFileName(stage);
             string parent = Path.GetDirectoryName(destination);
@@ -182,6 +276,13 @@ namespace SailwindCoop.WorldServer
                 Overlaps(source, stage) || Overlaps(source, destination) || Overlaps(stage, destination))
                 throw new InvalidDataException("Select a private staged sibling and a distinct new world destination.");
 
+            RequireIndependentStorageParent(parent);
+            if (destinationMustBeAbsent && Exists(destination))
+                throw new IOException("The proposed world destination already exists. Prepare a different destination explicitly.");
+        }
+
+        internal static void RequireIndependentStorageParent(string parent)
+        {
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(parent, allowMissing: false);
             for (var dir = new DirectoryInfo(parent); dir != null; dir = dir.Parent)
             {
@@ -199,8 +300,6 @@ namespace SailwindCoop.WorldServer
                     Exists(Path.Combine(dir.FullName, "previous.manifest.bak")))
                     throw new InvalidDataException("Prepare the copy outside existing world directories.");
             }
-            if (Exists(destination))
-                throw new IOException("The proposed world destination already exists. Prepare a different destination explicitly.");
         }
 
         private static bool Overlaps(string first, string second)
