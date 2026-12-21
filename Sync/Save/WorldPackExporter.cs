@@ -184,18 +184,53 @@ namespace SailwindCoop.Sync
                     DedicatedGameplayPolicy.Apply(candidate);
                 }, canonicalDedicated: true);
             DedicatedWorldProfile.RequireWorldId(cfg.WorldId);
-            var db = WorldDatabase.CreateDefault(cfg.WorldId);
+            var db = ConvertTrustedSolo(source, rawSourceBytes, cfg.WorldId, ownerPlayerId, worldEpoch,
+                privateOwnerTransfer, Guid.Empty, out byte[] neutralTemplate, () =>
+                {
+                    if (!string.IsNullOrWhiteSpace(worldName)) cfg.WorldName = worldName.Trim();
+                    cfg.Save(Path.Combine(targetWorldDir, "server.config.json"));
+                });
+
+            // Preserve the established generic converter and its public behavior.
+            cp.CreateFreshDurableCommandLayout(DedicatedWorldProfile.RequiredFeatures);
+            cp.EnsureTemplate(neutralTemplate);
+            return cp.WriteCheckpoint(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+        }
+
+        internal static GenerationManifest StageVerifiedPrivateSolo(SaveContainer trustedLocal, byte[] sourceBytes,
+            string directory, Guid worldId, string worldName, EmbeddedLocalOwnerPin owner, Action reserveApprovedStage,
+            out string configDigest)
+        {
+            var cfg = new ServerConfig
+            {
+                WorldId = worldId.ToString("N"), WorldDirectory = ".", WorldName = worldName,
+                ImportOwnerPlayerId = owner.PlayerId, PauseWhenEmpty = true, BackupIntervalMinutes = 60,
+            };
+            DedicatedGameplayPolicy.Apply(cfg);
+            var db = ConvertTrustedSolo(trustedLocal, sourceBytes, cfg.WorldId, Guid.Empty, 1UL,
+                privateOwnerTransfer: true, intendedPrivateRecipient: owner.PlayerId, out byte[] neutralTemplate);
+            EmbeddedWorldOrigin.RecordNew(db, owner.PlayerId, owner.PublicKey);
+            var snapshot = db.CloneSnapshot();
+            // The detached conversion may materialize additional sidecars.
+            // Check their literal filenames before the controller can reserve
+            // even an empty directory or emit its first durable fence.
+            CheckpointWriter.RequireSoloImportPathBudget(directory, snapshot);
+            reserveApprovedStage();
+            return CheckpointWriter.WriteFreshSoloImportGenesis(directory, snapshot, cfg, neutralTemplate, out configDigest);
+        }
+
+        private static WorldDatabase ConvertTrustedSolo(SaveContainer source, byte[] rawSourceBytes, string worldId,
+            Guid ownerPlayerId, ulong worldEpoch, bool privateOwnerTransfer, Guid intendedPrivateRecipient,
+            out byte[] neutralTemplate, Action afterTemplate = null)
+        {
+            var db = WorldDatabase.CreateDefault(worldId);
             db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
             db.WorldEpoch = worldEpoch;
             db.GameDay = Math.Max(1, source.day);
             VanillaExportState.CaptureCurrencyRates(db, source.currencyRates);
             VanillaExportState.CaptureModData(db, source.modData);
-            byte[] neutralTemplate = BuildNeutralTemplateBytes(rawSourceBytes, source);
-
-            if (!string.IsNullOrWhiteSpace(worldName))
-                cfg.WorldName = worldName.Trim();
-            cfg.Save(Path.Combine(targetWorldDir, "server.config.json"));
-
+            neutralTemplate = BuildNeutralTemplateBytes(rawSourceBytes, source);
+            afterTemplate?.Invoke();
             db.IsNewWorld = false;
             db.StartRegion = (source.currentCurrency >= 0 && source.currentCurrency <= 2) ? source.currentCurrency : 0;
             db.TimeOfDay = (float.IsNaN(source.time) || float.IsInfinity(source.time) || source.time < 0f) ? 10.0f : (source.time % 24f);
@@ -322,7 +357,7 @@ namespace SailwindCoop.Sync
             }
 
             PlayerRecord ownerRecord = ownerPlayerId != Guid.Empty ? db.GetOrCreatePlayer(ownerPlayerId, "", "") : null;
-            var ownerState = ownerRecord ?? new PlayerRecord();
+            var ownerState = ownerRecord ?? new PlayerRecord { PlayerId = intendedPrivateRecipient };
             if (source.playerCurrency != null)
                 Array.Copy(source.playerCurrency, ownerState.Currencies, Math.Min(ownerState.Currencies.Length, source.playerCurrency.Length));
             ownerState.CurrentCurrency = Math.Max(0, Math.Min(ownerState.Currencies.Length - 1, source.currentCurrency));
@@ -534,10 +569,7 @@ namespace SailwindCoop.Sync
             if (ownerRecord == null)
                 VanillaOwnerImport.Capture(db, ownerState, ownerJournal, privateWallet: privateOwnerTransfer,
                     pendingAssetCrewId: pendingAssetCrew?.CrewId ?? Guid.Empty);
-            // This is a new, checked destination. Never stamp an existing world or edit the source save.
-            cp.CreateFreshDurableCommandLayout(DedicatedWorldProfile.RequiredFeatures);
-            cp.EnsureTemplate(neutralTemplate);
-            return cp.WriteCheckpoint(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+            return db;
         }
 
         private static List<MissionEntry> ReadSavedMissions(SaveMissionData[] missions)

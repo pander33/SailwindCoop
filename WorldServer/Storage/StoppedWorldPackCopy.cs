@@ -17,6 +17,7 @@ namespace SailwindCoop.WorldServer
         private const string ConfigName = "server.config.json";
         private const string PointerName = "current.manifest";
         private const string StageFence = "SailwindCoop offline World Pack stage v1\n";
+        internal static byte[] NewStageFenceBytes() => Encoding.UTF8.GetBytes(StageFence);
         private readonly string _source, _stage;
         private readonly List<string> _directories = new List<string>();
         private readonly List<Written> _written = new List<Written>();
@@ -82,7 +83,7 @@ namespace SailwindCoop.WorldServer
             // Persist a separate operational fence before the first payload.
             // The common writer checks the file even if somebody renames the
             // stage out of its reserved basename. Offline readers still work.
-            WriteGenerated(CheckpointWriter.WorldPackStageMarker, Encoding.UTF8.GetBytes(StageFence));
+            WriteGenerated(CheckpointWriter.WorldPackStageMarker, NewStageFenceBytes());
             CheckpointWriter.SyncStorageDirectory(_stage);
             config.WorldDirectory = ".";
             _stagedConfigDigest = WriteGenerated(ConfigName, Encoding.UTF8.GetBytes(config.ToJson()));
@@ -203,7 +204,7 @@ namespace SailwindCoop.WorldServer
 
         internal static void RequireKnownFence(string directory, string name)
         {
-            if (!ReadSmall(Path.Combine(directory, name), 256).SequenceEqual(Encoding.UTF8.GetBytes(StageFence)))
+            if (!ReadSmall(Path.Combine(directory, name), 256).SequenceEqual(NewStageFenceBytes()))
                 throw new InvalidDataException("The delivered World Pack's offline fence changed.");
         }
 

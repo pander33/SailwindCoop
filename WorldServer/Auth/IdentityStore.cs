@@ -81,6 +81,27 @@ namespace SailwindCoop.WorldServer
             }, out _);
         }
 
+        // The import owns an existing, exclusively pinned-for-read primary
+        // handle. Use the same key decoder without fallback or key creation.
+        internal static void ReadHeldPrimaryPublicIdentity(FileStream primary, out Guid playerId, out string publicKey)
+        {
+            if (primary == null || !primary.CanRead || primary.CanWrite || primary.Position != 0 ||
+                primary.Length <= 0 || primary.Length > 256)
+                throw new InvalidDataException("A verified, read-only primary local identity file is required.");
+            var key = ReadKeyFileStream(primary);
+            try
+            {
+                if (primary.Position != primary.Length || key.PlayerId == Guid.Empty || key.PublicKey?.Length != 32)
+                    throw new InvalidDataException("The selected primary local identity is incomplete.");
+                playerId = key.PlayerId;
+                publicKey = ToHex(key.PublicKey);
+            }
+            finally
+            {
+                Array.Clear(key.PrivateKey, 0, key.PrivateKey.Length);
+            }
+        }
+
 #if EMBEDDED_OWNER_UNITY_QA
         // Both explicit QA actions use the same ordinary decoder on one
         // checked file handle. This path does not repair, mint or fall back.

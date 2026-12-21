@@ -37,6 +37,12 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal static EmbeddedLocalOwnerPin ReadHeldPrimary(FileStream heldPrimary)
+        {
+            IdentityCrypto.ReadHeldPrimaryPublicIdentity(heldPrimary, out Guid id, out string key);
+            return new EmbeddedLocalOwnerPin(Path.GetFullPath(heldPrimary.Name), id, key);
+        }
+
         internal bool MatchesSelection(string path, Guid playerId, string publicKey)
         {
             if (string.IsNullOrWhiteSpace(path) || playerId != PlayerId ||

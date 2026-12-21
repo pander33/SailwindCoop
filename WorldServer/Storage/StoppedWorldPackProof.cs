@@ -15,6 +15,7 @@ namespace SailwindCoop.WorldServer
         internal const string RetirementMarker = ".world-pack-retired";
         internal const string ActivationPendingMarker = ".world-pack-activation-pending";
         internal const string ActivatedMarker = ".world-pack-activated";
+        internal const string SoloImportReceipt = ".world-pack-solo-import";
         private const uint DeliveredKind = 0x31504457; // WDP1
         private const uint RetiredKind = 0x31505257; // WRP1
         private const int Size = 4 + 4 * 16 + 3 * 8 + 6 * 64;
@@ -210,6 +211,37 @@ namespace SailwindCoop.WorldServer
             catch (DirectoryNotFoundException) { return false; }
         }
 
+        internal static void CreateReservedSoloStageDirectory(string directory)
+        {
+            string leaf = Path.GetFileName(directory);
+            string prefix = CheckpointWriter.WorldPackStagePrefix;
+            if (!string.Equals(Path.GetFullPath(directory), directory, EmbeddedLocalOwnerPin.PathComparison) ||
+                !leaf.StartsWith(prefix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(leaf.Substring(prefix.Length), "N", out var id) || id == Guid.Empty)
+                throw new InvalidDataException("A normalized, literal reserved Solo stage name is required.");
+            if (!SupportsActivationVolume(directory))
+                throw new PlatformNotSupportedException("Durable Solo staging requires local Windows NTFS storage.");
+            StoppedWorldPackPreparation.RequireIndependentStorageParent(Path.GetDirectoryName(directory));
+            // Unlike managed Directory.CreateDirectory, this call owns the
+            // new name only on success. Never adopt an existing empty root.
+            if (!CreateDirectoryW(ExtendedLocalPath(directory), IntPtr.Zero))
+                throw new IOException("The exact new Solo stage directory could not be reserved; nothing was replaced.",
+                    new Win32Exception(Marshal.GetLastWin32Error()));
+        }
+
+        internal static void PublishSoloImportReceipt(CheckpointWriter stopped, byte[] receipt, Action<string> revalidate)
+        {
+            string directory = stopped.RequireSoloImportStoppedLease();
+            if (!SupportsActivationVolume(directory))
+                throw new PlatformNotSupportedException("Durable Solo import receipts require local Windows NTFS storage.");
+            string name = Path.Combine(directory, SoloImportReceipt);
+            AtomicSaveFile.WriteStaged(name, stream => stream.Write(receipt, 0, receipt.Length), temporary =>
+            {
+                revalidate(temporary);
+                MoveProofThrough(temporary, name);
+            });
+        }
+
         private void PublishNew(string directory, bool retired, Action beforePublish)
         {
             if (!StoppedWorldPackDeliveryArea.SupportsLocalVolume(directory))
@@ -277,5 +309,9 @@ namespace SailwindCoop.WorldServer
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool MoveFileExW(string source, string destination, uint flags);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CreateDirectoryW(string path, IntPtr securityAttributes);
     }
 }

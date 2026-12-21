@@ -46,6 +46,13 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal static bool IsFreshBoundPrivateTransfer(WorldDatabase db, Guid recipient)
+        {
+            if (recipient == Guid.Empty || db.Players.Count != 0) return false;
+            var pending = Read(db);
+            return pending != null && pending.PrivateWallet && pending.RestoreProfile && pending.Profile.PlayerId == recipient;
+        }
+
         // A transfer can preserve an already-recorded recipient, never choose
         // one. A present but unbound carrier is not the same as no remainder.
         internal static Guid? ReadPendingPrivateRecipientForTransfer(WorldDatabase db)

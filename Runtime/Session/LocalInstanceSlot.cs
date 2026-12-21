@@ -113,6 +113,8 @@ namespace SailwindCoop.Runtime
 #endif
         }
 
+        internal static bool IsValidSlot(int slot) => slot >= 0 && slot < MaxSlots;
+
         public static string FormatSlotFileName(string fileName, int slot)
         {
             if (slot <= 0 || string.IsNullOrEmpty(fileName)) return fileName;

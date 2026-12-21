@@ -207,6 +207,7 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--m5-solo-import-only")) return RunM5SoloImportOnly();
         if (args.Contains("--dedicated-join-only"))
         {
             RunDedicatedJoinAttemptTests();

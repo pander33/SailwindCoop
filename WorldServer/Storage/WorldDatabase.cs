@@ -95,6 +95,11 @@ namespace SailwindCoop.WorldServer
 
         internal static int MaxCheckpointMaterializations => CheckpointMaterializations.Length;
 
+        internal static IEnumerable<string> PossibleCheckpointMaterializationKeys()
+        {
+            foreach (var projection in CheckpointMaterializations) yield return projection.Key;
+        }
+
         internal int MissingCheckpointMaterializations()
         {
             int missing = 0;

@@ -168,7 +168,7 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Create durable command worlds in a fresh, isolated world directory.");
             // Legacy readers already refuse to initialize when generations contains any file.
             // Write the fence before the first template, journal or checkpoint pointer exists.
-            WriteFileDurable(Path.Combine(_worldDir, DurableCommandArchiveMarker), DurableWorldLayout.Encode(features));
+            WriteCheckpointEntry(Path.Combine(_worldDir, DurableCommandArchiveMarker), DurableWorldLayout.Encode(features));
             AfterDurableLayoutFenceForTest?.Invoke();
         }
 
@@ -220,13 +220,19 @@ namespace SailwindCoop.WorldServer
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             if (leaf.StartsWith(WorldPackStagePrefix, StringComparison.OrdinalIgnoreCase) ||
                 StoppedWorldPackProof.MarkerExists(worldDir, WorldPackStageMarker) ||
-                StoppedWorldPackProof.MarkerExists(worldDir, StoppedWorldPackProof.DeliveryMarker))
+                StoppedWorldPackProof.MarkerExists(worldDir, StoppedWorldPackProof.DeliveryMarker) ||
+                StoppedWorldPackProof.MarkerExists(worldDir, StoppedWorldPackProof.SoloImportReceipt))
                 throw new InvalidDataException("This World Pack is staged offline. It cannot be opened for hosting.");
             return StoppedWorldPackProof.ReadCompletedActivationIfPresent(worldDir);
         }
 
-        private void RequireWorldPackMutation(WorldDatabase snapshot = null)
+        private void RequireWorldPackMutation(WorldDatabase snapshot = null, bool soloTemplate = false)
         {
+            if (_soloGenesis != null && (soloTemplate || snapshot != null))
+            {
+                RequireSoloGenesisMutation(snapshot);
+                return;
+            }
             var activation = ReadHostingFence(_worldDir);
             if (activation == null) return;
             if (_lockStream?.CanWrite != true)
@@ -293,6 +299,16 @@ namespace SailwindCoop.WorldServer
 
         public void EnsureTemplate(byte[] initialBytes = null, bool overwrite = false)
         {
+            if (_soloGenesis != null)
+            {
+                if (overwrite || initialBytes == null || initialBytes.Length == 0)
+                    throw new InvalidOperationException("The first private Solo template can only be created, not replaced.");
+                RequireWorldPackMutation(soloTemplate: true);
+                WriteCheckpointEntry(TemplatePath(_worldDir), initialBytes);
+                _templateBytes = initialBytes;
+                _templateSha256 = ComputeSha256Hex(initialBytes);
+                return;
+            }
             if (StoppedWorldPackProof.HasActivationEvidence(_worldDir))
             {
                 var activated = ReadHostingFence(_worldDir);
@@ -384,6 +400,8 @@ namespace SailwindCoop.WorldServer
             long gen = Math.Max(1, _nextGeneration);
             string genFolderName = gen.ToString("D6", CultureInfo.InvariantCulture);
             string genDir = Path.Combine(_generationsDir, genFolderName);
+            if (_soloGenesis != null && (gen != 1L || StoppedWorldPackProof.MarkerExists(_generationsDir, genFolderName)))
+                throw new IOException("The first private Solo generation is already occupied.");
             while (Directory.Exists(genDir))
             {
                 gen++;
@@ -401,16 +419,16 @@ namespace SailwindCoop.WorldServer
             // a generation that the same packed-sidecar reader would reject.
             if (!HasSidecarRoom(snapshot, 0)) throw new InvalidDataException("Invalid checkpoint sidecar count.");
 
-            WriteFileDurable(Path.Combine(genDir, "world-state.bin"), worldBytes);
-            WriteFileDurable(Path.Combine(genDir, "profiles.bin"), profilesBytes);
-            WriteFileDurable(Path.Combine(genDir, "markets.bin"), marketsBytes);
+            WriteCheckpointEntry(Path.Combine(genDir, "world-state.bin"), worldBytes);
+            WriteCheckpointEntry(Path.Combine(genDir, "profiles.bin"), profilesBytes);
+            WriteCheckpointEntry(Path.Combine(genDir, "markets.bin"), marketsBytes);
 
             byte[] sidecarsBytes = SerializeSidecars(snapshot.Sidecars);
-            WriteFileDurable(Path.Combine(sidecarDir, "sidecars.pack"), sidecarsBytes);
+            WriteCheckpointEntry(Path.Combine(sidecarDir, "sidecars.pack"), sidecarsBytes);
             foreach (var kv in snapshot.Sidecars)
             {
                 string safeName = SanitizeFileName(kv.Key) + ".bin";
-                WriteFileDurable(Path.Combine(sidecarDir, safeName), kv.Value ?? Array.Empty<byte>());
+                WriteCheckpointEntry(Path.Combine(sidecarDir, safeName), kv.Value ?? Array.Empty<byte>());
             }
 
             var manifest = new GenerationManifest
@@ -431,7 +449,7 @@ namespace SailwindCoop.WorldServer
             string json = manifest.ToJson();
             byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
             string candidatePath = Path.Combine(genDir, "manifest.json");
-            WriteFileDurable(candidatePath, jsonBytes);
+            WriteCheckpointEntry(candidatePath, jsonBytes);
 
             BeforeStagedVerificationForTest?.Invoke(genDir);
             long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -451,10 +469,15 @@ namespace SailwindCoop.WorldServer
             if (stagedAtomicContentPin != null && stagedAtomicContentPin != FingerprintAtomicContentCheckpoint(candidate))
                 throw new InvalidDataException("Staged atomic catalog checkpoint pointer changed before publication.");
 
-            bool primaryWasGood = TryReadVerifiedRecoveryPointer(_currentManifestPath, verifiedTemplateHash, out var oldCurrent);
-            if (!primaryWasGood)
-                TryReadVerifiedRecoveryPointer(_currentManifestPath + ".bak", verifiedTemplateHash, out oldCurrent);
-            bool previousWasGood = TryReadVerifiedRecoveryPointer(_previousManifestPath, verifiedTemplateHash, out var oldPrevious);
+            GenerationManifest oldCurrent = null, oldPrevious = null;
+            bool primaryWasGood = false, previousWasGood = false;
+            if (_soloGenesis == null)
+            {
+                primaryWasGood = TryReadVerifiedRecoveryPointer(_currentManifestPath, verifiedTemplateHash, out oldCurrent);
+                if (!primaryWasGood)
+                    TryReadVerifiedRecoveryPointer(_currentManifestPath + ".bak", verifiedTemplateHash, out oldCurrent);
+                previousWasGood = TryReadVerifiedRecoveryPointer(_previousManifestPath, verifiedTemplateHash, out oldPrevious);
+            }
 
             // Do not collapse two independent pointers before the new current is durable.
             // AtomicSaveFile keeps the verified former primary as current.manifest.bak.
@@ -472,7 +495,10 @@ namespace SailwindCoop.WorldServer
                 SyncCatalogDirectory(_worldDir);
             }
             VerificationTicks += System.Diagnostics.Stopwatch.GetTimestamp() - verifyStart;
-            if (requiresCatalogCut)
+            if (_soloGenesis != null)
+                AtomicSaveFile.WriteNew(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
+                    () => RequireSoloGenesisMutation(snapshot));
+            else if (requiresCatalogCut)
                 PublishCatalogPointer(manifest, jsonBytes, preserveBackup: !primaryWasGood);
             else
                 AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
