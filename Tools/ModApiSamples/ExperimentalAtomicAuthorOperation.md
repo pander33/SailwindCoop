@@ -41,4 +41,14 @@ The managed test runs against the existing A11 reservation, wallet and item
 reducer and the real client slot journal, without Unity, Steam, or sockets.
 Remaining before integration: real scoped Unity merchant/body evidence,
 trusted feature negotiation and ingress, and a reviewed public contract.
-Published v4 APIs and message formats are unchanged.
+Published APIs and message formats are unchanged.
+
+## Keep legacy transactions separate
+
+Legacy V2 `SubmitTransaction` calls create a new GUID by design: a second call
+is a distinct command, not a resume. A missing reply means the outcome is
+unknown; do not automatically resubmit. The legacy receipt cache and retained
+checkpoint receipts do not bind the original mod and exact canonical request
+needed by the typed protocol. An old cached receipt cannot resolve a typed
+operation even if the opaque GUID is identical. Resume only the complete
+typed handle through its verified route and existing intent writer.

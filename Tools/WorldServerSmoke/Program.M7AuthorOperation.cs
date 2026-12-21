@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using Ex = SailwindCoop.WorldServer.ModStateStore.AtomicModCompassPurchase;
 using Client = SailwindCoop.Runtime.AtomicCheckoutClient;
@@ -16,6 +17,8 @@ internal static partial class Program
             () => M7AuthorUnsupported(root));
         Test("M7 author example: one existing A11 commit, durable caller handle, exact Status after both restarts",
             () => M7AuthorLostReply(root));
+        Test("M7 author example: an ordinary legacy receipt does not resolve a pending typed key after restart",
+            () => M7AuthorLegacyReceiptIsolated(root));
     }
 
     static void M7AuthorUnsupported(string root)
@@ -73,15 +76,7 @@ internal static partial class Program
                 oldDraft.Operation.Key.Sequence == 1 && original.TryReadCurrentJournal(out var before) && !before.Pending,
                 "describing a draft selects scope and sequence without recording consent");
 
-            // This is the caller's passive business record in the disposable fixture,
-            // not a second transaction log or serialization contract for the product.
-            using (var output = new FileStream(record, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            using (var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true))
-            {
-                W.WriteKey(writer, oldDraft.Operation.Key);
-                writer.Write(oldDraft.Operation.DisplayedDebit);
-                writer.Flush(); output.Flush(true);
-            }
+            WriteM7AuthorRecord(record, oldDraft.Operation);
             var recorded = ReadM7AuthorRecord(record);
             var wrongBytes = Sample.Handle.Restore(recorded.Key, recorded.DisplayedDebit + 1);
             Assert(sample.PrepareExplicit(oldDraft, wrongBytes, out _) == Sample.Decision.Refused, "changed author bytes");
@@ -156,6 +151,85 @@ internal static partial class Program
         Assert(rejoin.Observe(recovered.Project(headQuery, nextHead)) == Client.Notice.HeadReady &&
             rejoin.CanStartNewIntent && rejoin.PrepareExact(saved.Key, Ex.Domain, Ex.Request(saved.DisplayedDebit)) == null,
             "the exact caller key is not rebound to a later sequence, even under a fresh head");
+    }
+
+    static void M7AuthorLegacyReceiptIsolated(string root)
+    {
+        string path = NewIntentPath(root), local = Path.Combine(path, "private-slot");
+        string record = Path.Combine(local, "fixture-business-operation.bin");
+        var db = M7CompassWorld(100, out var buyer, out var other, CatalogClosureFeatures);
+        using var cp = new CheckpointWriter(path);
+        cp.AcquireWorldLock(); cp.CreateFreshDurableCommandLayout(db.RequiredDurableFeatures); cp.EnsureTemplate();
+        M7CompassFixture.StageFixtureCatalog(path, db);
+        var ordinaryRequestId = Guid.NewGuid();
+        OperationReceiptMsg legacy;
+
+        using (var s = new M7CompassFixture(path, db, buyer, other))
+        {
+            // One ordinary client CAS, zero prior revision, negotiated mod,
+            // and its own private player row. Never submit the v2 request again.
+            var message = new ModStateWriteMsg
+            {
+                ClientRequestGuid = ordinaryRequestId,
+                ModId = s.Mod, WriteMode = ModStateWriteMode.DurableWalTransaction,
+                Ops = new[] { new ModStateWriteOp
+                {
+                    Scope = ModStateScope.Player, EntityGuid = buyer, KeyId = Ex.Counter + 1,
+                    Visibility = ModVisibility.OwnerOnly, WritePolicy = ModWritePolicy.EntityOwnerOnly,
+                    OpFlags = ModStateOpFlags.CheckExpectedRevision | ModStateOpFlags.Persistent,
+                    ExpectedRevision = 0, Value = new byte[] { 17 },
+                } },
+            };
+            Assert(s.State.ApplyClientWrite(buyer, s.Player.NetId, null, false, 0,
+                Array.Empty<ModCapabilityEntry>(), s.Player.ModApis, message, M7CompassFixture.At,
+                out legacy, out _) && legacy.Status == (byte)OperationReceiptStatus.Applied &&
+                legacy.OperationId != 0 && legacy.ClientRequestGuid == ordinaryRequestId,
+                "successfully commit one ordinary authorized v2 operation");
+            s.Checkpoint(cp);
+
+            // The identical opaque GUID alone is not the full typed key. Record
+            // an unsent fixture Prepare in the existing journal, not on the server.
+            var baseClient = s.OpenLocalJournal(local);
+            var sample = new Sample(baseClient, () => true);
+            Assert(sample.DescribeNew(ordinaryRequestId, M7CompassFixture.Price, out var draft) == Sample.Decision.Ready,
+                "use the verified typed world/actor/lineage and next sequence, not a legacy receipt");
+            WriteM7AuthorRecord(record, draft.Operation);
+            Assert(sample.PrepareExplicit(draft, ReadM7AuthorRecord(record), out var unsent) == Sample.Decision.Ready &&
+                unsent.Frame.K.Id == ordinaryRequestId && s.Db.LastOperationId == legacy.OperationId,
+                "the local typed journal contains an unexecuted operation");
+        }
+
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(path, out var checkpoint, out var savedReceipts, out _) &&
+            checkpoint.LastOperationId == legacy.OperationId && savedReceipts.Count == 1 &&
+            savedReceipts[0].OpKind == (ushort)WalOpKind.ModStateTransaction,
+            "exercise a real persisted legacy receipt, not a mock cache record");
+        using var reopened = new M7CompassFixture(path, checkpoint, buyer, other);
+        foreach (var existing in savedReceipts) reopened.Cache.Add(existing); // ordinary checkpoint receipt load
+        var client = reopened.OpenLocalJournal(local);
+        var restored = new Sample(client, () => true);
+        var recorded = ReadM7AuthorRecord(record);
+        Assert(restored.ReadStatusOnly(recorded, out var status) == Sample.Decision.Ready &&
+            status.Frame.Type == W.Tag.Status && status.Frame.K.Equals(recorded.Key), "only exact Status on the pending typed handle");
+        var observed = DeliverM7AuthorFrame(reopened, status);
+        Assert(observed.Type == W.Tag.NotOpenAtCut && observed.Operation == 0 && observed.BodySize == 0 &&
+            restored.Observe(status, observed, out var resolved) == Client.Notice.Retained && resolved == null &&
+            client.TryReadCurrentJournal(out var pending) && pending.K.Equals(recorded.Key) && pending.Phase == J.Stage.Preparing &&
+            reopened.Cache.TryGet(buyer, ordinaryRequestId, M7CompassFixture.At, out var cached) &&
+            cached.OpKind == (ushort)WalOpKind.ModStateTransaction && cached.OperationId == legacy.OperationId &&
+            legacy.ResultPayload.AsSpan().SequenceEqual(cached.ResultPayload) &&
+            reopened.Db.LastOperationId == legacy.OperationId && reopened.Log.LastOperationId == legacy.OperationId &&
+            reopened.Db.Players[buyer].Currencies[0] == 100 && reopened.Db.Items.Count == 0,
+            "a durable v2 result cannot resolve the typed operation; no new ledger entry or economic effect");
+    }
+
+    static void WriteM7AuthorRecord(string path, Sample.Handle handle)
+    {
+        // Caller business record for this disposable fixture, not a second
+        // transaction log or a product serialization contract.
+        using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
+        W.WriteKey(writer, handle.Key); writer.Write(handle.DisplayedDebit);
+        writer.Flush(); output.Flush(true);
     }
 
     static Sample.Handle ReadM7AuthorRecord(string path)
