@@ -114,6 +114,10 @@ namespace SailwindCoop.ModApi
             public uint ModId;
             public uint StreamId;
             public uint TargetNetId;
+            public ModMediaKind MediaKind;
+            public byte[] Payload;
+            public int Offset;
+            public ushort NextChunkIndex;
             public bool Aborted;
         }
 

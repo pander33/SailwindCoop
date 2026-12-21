@@ -237,7 +237,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(active[i].Key);
                     bw.Write(active[i].Value);
                 }
-                ModApi.TryWriteState(
+                ModApi.TryWriteSystemState(
                     SystemServerEndpointsModId,
                     ModStateScope.Global,
                     SystemServerEndpointsKeyId,

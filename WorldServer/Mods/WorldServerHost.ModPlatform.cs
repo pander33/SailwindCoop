@@ -1291,10 +1291,19 @@ namespace SailwindCoop.WorldServer
                 _host.PluginHost.RegisterCrewObserver(owner, observer);
             }
 
+            private static bool IsReservedPluginPacket(uint modId, ushort messageId) =>
+                modId == 0u ||
+                modId == ModStateStore.SystemPeerDirectoryModId ||
+                modId == SystemServerEndpointsModId ||
+                messageId == ModConsumable.RequestId ||
+                messageId == ModConsumable.ResponseId;
+
             public void SendModPacketToPeer(uint targetNetId, uint modId, ushort messageId, byte[] payload, bool reliable = true)
             {
-                if (targetNetId == 0u || modId == 0u) return;
+                if (targetNetId == 0u || IsReservedPluginPacket(modId, messageId)) return;
                 if (!_host._sessionsByNetId.TryGetValue(targetNetId, out WorldClientSession sess) || sess.Stage != PeerJoinStage.Playing)
+                    return;
+                if (!HasModId(sess.ModApis, modId))
                     return;
                 byte[] safePayload = payload ?? Array.Empty<byte>();
                 if (reliable)
@@ -1328,7 +1337,7 @@ namespace SailwindCoop.WorldServer
 
             public void BroadcastModPacket(uint modId, ushort messageId, byte[] payload, bool reliable = true, uint bubbleId = 0u)
             {
-                if (modId == 0u) return;
+                if (IsReservedPluginPacket(modId, messageId)) return;
                 byte[] safePayload = payload ?? Array.Empty<byte>();
                 if (reliable && safePayload.Length > ModPacketReliableMsg.MaxPayloadBytes) return;
                 if (!reliable && safePayload.Length > ModPacketUnreliableMsg.MaxPayloadBytes) return;

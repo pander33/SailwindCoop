@@ -626,7 +626,9 @@ namespace SailwindCoop.WorldServer
         private bool EvaluateFirstClientOfferedSimulationMods(HelloExtMsg hello, ServerModCatalogSnapshot catalog, out string detail)
         {
             detail = "";
-            if (!Config.PinFirstClientMods || ModCompat == null || ModCompat.HasPinnedCapabilities)
+            bool enforceCatalog = Config.AutoRequireSharedClientMods ||
+                (Config.PinFirstClientMods && ModCompat != null && !ModCompat.HasPinnedCapabilities);
+            if (!enforceCatalog)
                 return true;
             if (catalog == null || catalog.Entries == null || catalog.Entries.Length == 0)
                 return true;

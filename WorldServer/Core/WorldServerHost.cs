@@ -435,7 +435,7 @@ namespace SailwindCoop.WorldServer
                 Dice = new ServerDiceEngine(Economy, deferRollAdvance: true);
                 PluginHost = new ServerPluginHost(EmitLog);
                 Economy.PluginHooks = PluginHost;
-                ModApi = new ModStateStore(Database, Economy, Wal, Receipts, Config, PluginHost);
+                ModApi = new ModStateStore(Database, Economy, Wal, Receipts, Config, PluginHost, EmitLog);
                 ModApi.ServerPluginDeltaEmitted += BroadcastServerPluginDelta;
                 ModRouter = new ModApiRouter(_transport, PluginHost)
                 {

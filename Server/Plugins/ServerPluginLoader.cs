@@ -146,7 +146,12 @@ namespace SailwindCoop.Server
                     continue;
                 }
 
-                PluginPermission? manifestPermCap = TryReadManifestPermissions(dllPath, log);
+                PluginPermission? manifestPermCap = TryReadManifestPermissions(dllPath, log, out bool manifestInvalid);
+                if (manifestInvalid)
+                {
+                    log?.Invoke("[ServerPluginLoader] Skipped plugin DLL \"" + fileName + "\" due to invalid or unsafe permission manifest.");
+                    continue;
+                }
 
                 PluginLoadContext alc = null;
                 LoadedAlcHandle sharedHandle = null;
@@ -372,18 +377,30 @@ namespace SailwindCoop.Server
                 return result;
         }
 
-        private static PluginPermission? TryReadManifestPermissions(string dllPath, Action<string> log)
+        private static PluginPermission? TryReadManifestPermissions(string dllPath, Action<string> log, out bool manifestInvalid)
         {
+            manifestInvalid = false;
+            string manifestPath = Path.ChangeExtension(dllPath, ".plugin.json");
+            if (!File.Exists(manifestPath))
+                return null;
+
             try
             {
-                string manifestPath = Path.ChangeExtension(dllPath, ".plugin.json");
-                if (!File.Exists(manifestPath))
-                    return null;
                 if ((File.GetAttributes(manifestPath) & FileAttributes.ReparsePoint) != 0)
-                    return null;
+                {
+                    log?.Invoke("[ServerPluginLoader] Rejected symlink/reparse manifest for " + Path.GetFileName(dllPath));
+                    manifestInvalid = true;
+                    return PluginPermission.None;
+                }
+
                 Dictionary<string, object> obj = SimpleJson.ParseObject(File.ReadAllText(manifestPath, Encoding.UTF8));
-                if (!obj.TryGetValue("permissions", out object permsObj) || !(permsObj is List<object> list))
-                    return null;
+                if (obj == null || !obj.TryGetValue("permissions", out object permsObj) || !(permsObj is List<object> list))
+                {
+                    log?.Invoke("[ServerPluginLoader] Rejected manifest without valid \"permissions\" array for " + Path.GetFileName(dllPath));
+                    manifestInvalid = true;
+                    return PluginPermission.None;
+                }
+
                 PluginPermission mask = PluginPermission.None;
                 for (int i = 0; i < list.Count; i++)
                 {
@@ -394,15 +411,21 @@ namespace SailwindCoop.Server
                         mask = PluginPermission.All;
                         break;
                     }
-                    if (Enum.TryParse(name, ignoreCase: true, out PluginPermission flag))
-                        mask |= flag;
+                    if (!Enum.TryParse(name, ignoreCase: true, out PluginPermission flag))
+                    {
+                        log?.Invoke("[ServerPluginLoader] Rejected unknown permission \"" + name + "\" in manifest for " + Path.GetFileName(dllPath));
+                        manifestInvalid = true;
+                        return PluginPermission.None;
+                    }
+                    mask |= flag;
                 }
                 return mask;
             }
             catch (Exception ex)
             {
-                log?.Invoke("[ServerPluginLoader] Ignored invalid manifest for " + Path.GetFileName(dllPath) + ": " + ex.Message);
-                return null;
+                log?.Invoke("[ServerPluginLoader] Rejected invalid manifest for " + Path.GetFileName(dllPath) + ": " + ex.Message);
+                manifestInvalid = true;
+                return PluginPermission.None;
             }
         }
 

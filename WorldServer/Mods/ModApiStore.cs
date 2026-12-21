@@ -128,6 +128,7 @@ namespace SailwindCoop.WorldServer
         private readonly ReceiptCache _receipts;
         private readonly ServerConfig _config;
         private readonly ServerPluginHost _plugins;
+        private readonly Action<string> _log;
 
         private readonly Dictionary<ModStateKey, StoredModEntry> _entries = new Dictionary<ModStateKey, StoredModEntry>();
         private readonly Dictionary<ModEntityQuotaKey, int> _entityKeyCounts = new Dictionary<ModEntityQuotaKey, int>();
@@ -166,7 +167,8 @@ namespace SailwindCoop.WorldServer
             WalJournal wal = null,
             ReceiptCache receipts = null,
             ServerConfig config = null,
-            ServerPluginHost plugins = null)
+            ServerPluginHost plugins = null,
+            Action<string> log = null)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
             _economy = economy;
@@ -174,6 +176,7 @@ namespace SailwindCoop.WorldServer
             _receipts = receipts;
             _config = config ?? new ServerConfig();
             _plugins = plugins;
+            _log = log;
             LoadFromSidecar(_db);
         }
 
@@ -295,14 +298,76 @@ namespace SailwindCoop.WorldServer
             bool delete,
             out uint newRevision)
         {
+            return TryWriteStateCore(
+                modId,
+                scope,
+                keyId,
+                entityGuid,
+                entityUInt,
+                sceneKey,
+                value,
+                visibility,
+                writePolicy,
+                persistent,
+                delete,
+                allowSystemEndpoints: false,
+                out newRevision);
+        }
+
+        internal bool TryWriteSystemState(
+            uint modId,
+            ModStateScope scope,
+            ushort keyId,
+            Guid entityGuid,
+            uint entityUInt,
+            string sceneKey,
+            byte[] value,
+            ModVisibility visibility,
+            ModWritePolicy writePolicy,
+            bool persistent,
+            bool delete,
+            out uint newRevision)
+        {
+            return TryWriteStateCore(
+                modId,
+                scope,
+                keyId,
+                entityGuid,
+                entityUInt,
+                sceneKey,
+                value,
+                visibility,
+                writePolicy,
+                persistent,
+                delete,
+                allowSystemEndpoints: true,
+                out newRevision);
+        }
+
+        private bool TryWriteStateCore(
+            uint modId,
+            ModStateScope scope,
+            ushort keyId,
+            Guid entityGuid,
+            uint entityUInt,
+            string sceneKey,
+            byte[] value,
+            ModVisibility visibility,
+            ModWritePolicy writePolicy,
+            bool persistent,
+            bool delete,
+            bool allowSystemEndpoints,
+            out uint newRevision)
+        {
             newRevision = 0u;
-            if (modId == 0u || modId == SystemPeerDirectoryModId)
+            if (modId == 0u || modId == SystemPeerDirectoryModId ||
+                (!allowSystemEndpoints && modId == WorldServerHost.SystemServerEndpointsModId))
                 return false;
             if (!Enum.IsDefined(typeof(ModVisibility), visibility) ||
                 !Enum.IsDefined(typeof(ModWritePolicy), writePolicy))
                 return false;
 
-            byte[] val = value ?? Array.Empty<byte>();
+            byte[] val = delete ? Array.Empty<byte>() : (value ?? Array.Empty<byte>());
             if (val.Length > ModStateWriteOp.MaxValueBytes)
                 return false;
 
@@ -323,17 +388,46 @@ namespace SailwindCoop.WorldServer
                 if (!CheckKeyQuotasLocked(key, delete, val.Length, out _, stagedKeys, stagedEntityDeltas, ref stagedTotalBytes, ref stagedNewDictEntries))
                     return false;
 
-                newRevision = ApplySingleMutationLocked(
-                    key,
-                    schemaVersion: 1,
-                    visibility,
-                    writePolicy,
-                    persistent,
-                    delete,
-                    fromPlugin: true,
-                    val,
-                    nowUtcMs,
-                    out emittedDelta);
+                if (persistent && _wal != null)
+                {
+                    _entries.TryGetValue(key, out StoredModEntry existing);
+                    uint hw = _highWaterRevisionByMod.TryGetValue(key.ModId, out uint prevHw) ? prevHw : 0u;
+                    uint nextRev = Math.Max(hw, existing != null ? existing.Revision : 0u) + 1u;
+                    if (nextRev == 0u) nextRev = 1u;
+
+                    var prepared = new List<PreparedOp>(1)
+                    {
+                        new PreparedOp
+                        {
+                            Key = key,
+                            SchemaVersion = 1,
+                            Visibility = visibility,
+                            WritePolicy = writePolicy,
+                            Persistent = true,
+                            Delete = delete,
+                            Value = val,
+                            NewRevision = nextRev,
+                        }
+                    };
+                    var deltasOut = new List<ModStateDeltaEntry>(1);
+                    CommitServerWalOpsLocked(modId, prepared, nowUtcMs, deltasOut);
+                    newRevision = nextRev;
+                    if (deltasOut.Count > 0) emittedDelta = deltasOut[0];
+                }
+                else
+                {
+                    newRevision = ApplySingleMutationLocked(
+                        key,
+                        schemaVersion: 1,
+                        visibility,
+                        writePolicy,
+                        persistent,
+                        delete,
+                        fromPlugin: true,
+                        val,
+                        nowUtcMs,
+                        out emittedDelta);
+                }
             }
 
             if (emittedDelta != null)
@@ -341,6 +435,55 @@ namespace SailwindCoop.WorldServer
                 try { ServerPluginDeltaEmitted?.Invoke(emittedDelta); } catch { }
             }
             return true;
+        }
+
+        private void CommitServerWalOpsLocked(uint modId, List<PreparedOp> prepared, long nowUtcMs, List<ModStateDeltaEntry> deltasOut)
+        {
+            uint[] newRevs = new uint[prepared.Count];
+            for (int i = 0; i < prepared.Count; i++)
+                newRevs[i] = prepared[i].NewRevision;
+
+            byte[] resultPayload = EncodeTransactionResultPayload(newRevs);
+            byte[] facts = EncodeWalFacts(modId, prepared);
+
+            if (_economy != null)
+            {
+                _economy.CommitExternalWalTransaction(
+                    WalOpKind.ModStateTransaction,
+                    Guid.Empty,
+                    Guid.Empty,
+                    nowUtcMs,
+                    facts,
+                    resultPayload,
+                    opId =>
+                    {
+                        ApplyPreparedOpsLocked(prepared, nowUtcMs, fromPlugin: true, deltasOut);
+                        _economy.AdvanceExternalOp(opId);
+                    });
+            }
+            else if (_wal != null)
+            {
+                ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
+                _wal.AppendAndApply(new WalRecord
+                {
+                    OperationId = nextOpId,
+                    OpKind = (ushort)WalOpKind.ModStateTransaction,
+                    PlayerId = Guid.Empty,
+                    ClientRequestGuid = Guid.Empty,
+                    UtcMs = nowUtcMs,
+                    Facts = facts,
+                    Receipt = resultPayload,
+                }, op =>
+                {
+                    ApplyPreparedOpsLocked(prepared, nowUtcMs, fromPlugin: true, deltasOut);
+                    _db.LastOperationId = op;
+                    _db.DomainRevision++;
+                });
+            }
+            else
+            {
+                ApplyPreparedOpsLocked(prepared, nowUtcMs, fromPlugin: true, deltasOut);
+            }
         }
 
         public bool ApplyClientWrite(
@@ -908,20 +1051,71 @@ namespace SailwindCoop.WorldServer
                 targetModId = ModIdHasher.ComputeModId(trimmed);
             }
 
+            if (targetModId == 0u || targetModId == SystemPeerDirectoryModId ||
+                targetModId == WorldServerHost.SystemServerEndpointsModId)
+                return 0;
+
+            long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             int removed = 0;
+            var emittedDeltas = new List<ModStateDeltaEntry>();
             lock (SyncRoot)
             {
-                var keys = new List<ModStateKey>();
-                foreach (var k in _entries.Keys)
+                _walTx?.EnsureCommittedCutLocked();
+                _wal?.EnsureNonMutatingReadIsClosed();
+
+                var persistentOps = new List<PreparedOp>();
+                var nonPersistentOps = new List<PreparedOp>();
+                uint stagedHw = _highWaterRevisionByMod.TryGetValue(targetModId, out uint prevHw) ? prevHw : 0u;
+
+                foreach (StoredModEntry entry in _entries.Values)
                 {
-                    if (k.ModId == targetModId)
-                        keys.Add(k);
+                    if (entry.Key.ModId != targetModId)
+                        continue;
+
+                    uint nextRev = Math.Max(stagedHw, entry.Revision) + 1u;
+                    if (nextRev == 0u) nextRev = 1u;
+                    stagedHw = nextRev;
+
+                    var op = new PreparedOp
+                    {
+                        Key = entry.Key,
+                        SchemaVersion = entry.SchemaVersion,
+                        Visibility = entry.Visibility,
+                        WritePolicy = entry.WritePolicy,
+                        Persistent = entry.Persistent,
+                        Delete = true,
+                        Value = Array.Empty<byte>(),
+                        NewRevision = nextRev,
+                    };
+                    if (entry.Persistent)
+                        persistentOps.Add(op);
+                    else
+                        nonPersistentOps.Add(op);
                 }
-                for (int i = 0; i < keys.Count; i++)
+
+                removed = persistentOps.Count + nonPersistentOps.Count;
+                if (persistentOps.Count > 0)
                 {
-                    if (RemoveEntryCompletelyLocked(keys[i]))
-                        removed++;
+                    const int maxBatch = 512;
+                    for (int offset = 0; offset < persistentOps.Count; offset += maxBatch)
+                    {
+                        int count = Math.Min(maxBatch, persistentOps.Count - offset);
+                        var slice = persistentOps.GetRange(offset, count);
+                        if (_wal != null)
+                            CommitServerWalOpsLocked(targetModId, slice, nowUtcMs, emittedDeltas);
+                        else
+                            ApplyPreparedOpsLocked(slice, nowUtcMs, fromPlugin: true, emittedDeltas);
+                    }
                 }
+                if (nonPersistentOps.Count > 0)
+                {
+                    ApplyPreparedOpsLocked(nonPersistentOps, nowUtcMs, fromPlugin: true, emittedDeltas);
+                }
+            }
+
+            for (int i = 0; i < emittedDeltas.Count; i++)
+            {
+                try { ServerPluginDeltaEmitted?.Invoke(emittedDeltas[i]); } catch { }
             }
             return removed;
         }
@@ -1013,18 +1207,34 @@ namespace SailwindCoop.WorldServer
                 try
                 {
                     uint magic = BitConverter.ToUInt32(raw, 0);
-                    if (magic != MagicSma1) return;
+                    if (magic != MagicSma1)
+                    {
+                        _log?.Invoke("[ModApiStore] Warning: ignoring sidecar with invalid SMA1 magic 0x" + magic.ToString("X8"));
+                        return;
+                    }
                     int bodyLen = raw.Length - 8;
-                    if (bodyLen < 2) return;
+                    if (bodyLen < 2)
+                    {
+                        _log?.Invoke("[ModApiStore] Warning: ignoring truncated SMA1 sidecar (" + raw.Length + " bytes)");
+                        return;
+                    }
                     uint expectedCrc = BitConverter.ToUInt32(raw, raw.Length - 4);
                     uint actualCrc = Crc32.Compute(raw, 4, bodyLen);
-                    if (expectedCrc != actualCrc) return;
+                    if (expectedCrc != actualCrc)
+                    {
+                        _log?.Invoke("[ModApiStore] Warning: ignoring SMA1 sidecar with CRC mismatch (expected 0x" + expectedCrc.ToString("X8") + ", actual 0x" + actualCrc.ToString("X8") + ")");
+                        return;
+                    }
 
                     using (var ms = new MemoryStream(raw, 4, bodyLen, false))
                     using (var br = new BinaryReader(ms, Encoding.UTF8, true))
                     {
                         ushort version = br.ReadUInt16();
-                        if (version != FormatVersion) return;
+                        if (version != FormatVersion)
+                        {
+                            _log?.Invoke("[ModApiStore] Warning: ignoring SMA1 sidecar with unsupported version " + version);
+                            return;
+                        }
 
                         _entries.Clear();
                         _entityKeyCounts.Clear();
@@ -1082,8 +1292,9 @@ namespace SailwindCoop.WorldServer
                         }
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
+                    _log?.Invoke("[ModApiStore] Warning: failed to decode SMA1 sidecar, resetting in-memory store: " + ex.Message);
                     _entries.Clear();
                     _entityKeyCounts.Clear();
                     _bytesByModId.Clear();

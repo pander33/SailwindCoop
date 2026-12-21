@@ -541,6 +541,14 @@ namespace SailwindCoop.WorldServer
         public bool RequireVerifiedSteamIdentity;
         public List<string> RequiredModGuids = new List<string>();
         public bool PinFirstClientMods;
+        /// <summary>When false (default), rejects known P2P-only/incompatible mods (Terra Incognita, Scrambled Seas, Ship Shuffle, Vittles, Player Home) unless explicitly listed in RequiredModGuids.</summary>
+        public bool AllowUnsupportedDedicatedMods;
+        /// <summary>When true, requires all simulation mods present in the server's client catalog on every joining client.</summary>
+        public bool AutoRequireSharedClientMods;
+        /// <summary>When true, rejects clients whose simulation mod config entries differ from server client_configs/.</summary>
+        public bool EnforceSimulationConfigs;
+        /// <summary>Optional directory (relative to server/world root) containing BepInEx .cfg files for ModCatalog.SimulationSettings comparison.</summary>
+        public string ClientConfigsDirectory = "";
         /// <summary>Startup-only opt-in for adding the exact Signal Flares consumables catalog to a pinned world.</summary>
         public bool AddSignalFlaresConsumablesToWorld;
         public bool AuthoritativeCargoTrade;
@@ -702,6 +710,10 @@ namespace SailwindCoop.WorldServer
             if (RequireVerifiedSteamIdentity) dict["RequireVerifiedSteamIdentity"] = true;
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
+            if (AllowUnsupportedDedicatedMods != defaults.AllowUnsupportedDedicatedMods) dict["AllowUnsupportedDedicatedMods"] = AllowUnsupportedDedicatedMods;
+            if (AutoRequireSharedClientMods != defaults.AutoRequireSharedClientMods) dict["AutoRequireSharedClientMods"] = AutoRequireSharedClientMods;
+            if (EnforceSimulationConfigs != defaults.EnforceSimulationConfigs) dict["EnforceSimulationConfigs"] = EnforceSimulationConfigs;
+            if (!string.IsNullOrWhiteSpace(ClientConfigsDirectory)) dict["ClientConfigsDirectory"] = ClientConfigsDirectory.Trim();
             if (AddSignalFlaresConsumablesToWorld) dict["AddSignalFlaresConsumablesToWorld"] = true;
             if (VanillaWarehouseCheckout) dict["VanillaWarehouseCheckout"] = true;
             if (AtomicNativeShipyard) dict["AtomicNativeShipyard"] = true;
@@ -866,6 +878,10 @@ namespace SailwindCoop.WorldServer
             cfg.RequireVerifiedSteamIdentity = SimpleJson.GetBool(map, "RequireVerifiedSteamIdentity", cfg.RequireVerifiedSteamIdentity);
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
+            cfg.AllowUnsupportedDedicatedMods = SimpleJson.GetBool(map, "AllowUnsupportedDedicatedMods", cfg.AllowUnsupportedDedicatedMods);
+            cfg.AutoRequireSharedClientMods = SimpleJson.GetBool(map, "AutoRequireSharedClientMods", cfg.AutoRequireSharedClientMods);
+            cfg.EnforceSimulationConfigs = SimpleJson.GetBool(map, "EnforceSimulationConfigs", cfg.EnforceSimulationConfigs);
+            cfg.ClientConfigsDirectory = (SimpleJson.GetString(map, "ClientConfigsDirectory", cfg.ClientConfigsDirectory) ?? "").Trim();
             cfg.AddSignalFlaresConsumablesToWorld = SimpleJson.GetBool(map, "AddSignalFlaresConsumablesToWorld", false);
             cfg.VanillaWarehouseCheckout = SimpleJson.GetBool(map, "VanillaWarehouseCheckout", false);
             cfg.AtomicNativeShipyard = SimpleJson.GetBool(map, "AtomicNativeShipyard", false);

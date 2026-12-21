@@ -79,25 +79,64 @@ namespace SailwindCoop.Runtime
                     }
                     if (EconomyOverhaulCompat.MarketsOn)
                         baseFlags |= (ulong)ModFeatures.SharedMarkets;
+                    return baseFlags;
                 }
-                else if (string.Equals(guid, BetterStovesCompat.Guid, StringComparison.OrdinalIgnoreCase))
-                {
+                if (string.Equals(guid, BetterStovesCompat.Guid, StringComparison.OrdinalIgnoreCase))
                     return BetterStovesCompat.SyncEnabled ? (ulong)BetterStovesCompat.Feature : 0UL;
-                }
-                else if (string.Equals(guid, WorldContentCompat.BetterPortsGuid, StringComparison.OrdinalIgnoreCase))
-                {
+                if (string.Equals(guid, WorldContentCompat.BetterPortsGuid, StringComparison.OrdinalIgnoreCase))
                     return BetterPortsDockSync.Ready ? (ulong)ModFeatures.BetterPorts : 0UL;
-                }
-                else if (string.Equals(guid, RadioCompat.Guid, StringComparison.OrdinalIgnoreCase))
-                {
+                if (string.Equals(guid, RadioCompat.Guid, StringComparison.OrdinalIgnoreCase))
                     return RadioCompat.Ready ? (ulong)ModFeatures.SailwindRadio : 0UL;
-                }
-                else if (string.Equals(guid, CustomPaintingsCompat.Guid, StringComparison.OrdinalIgnoreCase))
-                {
+                if (string.Equals(guid, CustomPaintingsCompat.Guid, StringComparison.OrdinalIgnoreCase))
                     return CustomPaintingsCompat.Ready ? (ulong)ModFeatures.CustomPaintings : 0UL;
-                }
+                if (string.Equals(guid, "com.nandbrew.shipyardexpansion", StringComparison.OrdinalIgnoreCase))
+                    return ShipyardExpansionRig.Present ? (ulong)ModFeatures.ShipyardExpansion : 0UL;
+                if (string.Equals(guid, HooksHangMoreCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return HooksHangMoreCompat.SyncEnabled ? (ulong)ModFeatures.HooksHangMore : 0UL;
+                if (string.Equals(guid, SailDamageCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return SailDamageCompat.SyncEnabled ? (ulong)ModFeatures.SailDamage : 0UL;
+                if (string.Equals(guid, FurstMateCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return FurstMateCompat.SyncEnabled ? (ulong)ModFeatures.FurstMate : 0UL;
+                if (string.Equals(guid, PostalExpansionCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return PostalExpansionCompat.SyncEnabled ? (ulong)ModFeatures.PostalExpansion : 0UL;
+                if (string.Equals(guid, BoatColorsCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return BoatColorsCompat.SyncEnabled ? (ulong)ModFeatures.BoatColors : 0UL;
+                if (string.Equals(guid, TentandPlankCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return TentandPlankCompat.SyncEnabled ? (ulong)ModFeatures.TentandPlank : 0UL;
+                if (string.Equals(guid, SailorsKeepsakesCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return SailorsKeepsakesCompat.SyncEnabled ? (ulong)ModFeatures.SailorsKeepsakes : 0UL;
+                if (string.Equals(guid, PlayerHomeCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return PlayerHomeCompat.SyncEnabled ? (ulong)ModFeatures.PlayerHome : 0UL;
+                if (string.Equals(guid, LeopardCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return LeopardCompat.SyncEnabled ? (ulong)ModFeatures.Leopard : 0UL;
+                if (string.Equals(guid, BetterFishingCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return BetterFishingCompat.Ready ? (ulong)ModFeatures.BetterFishing : 0UL;
+                if (string.Equals(guid, BetterStormCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return BetterStormCompat.Ready ? (ulong)ModFeatures.BetterStorm : 0UL;
+                if (string.Equals(guid, AlarmClockCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return AlarmClockCompat.Ready ? (ulong)ModFeatures.AlarmClock : 0UL;
+                if (string.Equals(guid, ClimateCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return ClimateCompat.Ready ? (ulong)ModFeatures.Climate : 0UL;
+                if (string.Equals(guid, ThrowingHooksCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return ThrowingHooksCompat.Ready ? (ulong)ModFeatures.ThrowingHooks : 0UL;
+                if (string.Equals(guid, SailCustomizationCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return SailCustomizationCompat.Ready ? (ulong)ModFeatures.SailCustomization : 0UL;
+                if (string.Equals(guid, ClotheslineCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return ClotheslineCompat.Ready ? (ulong)ModFeatures.Clothesline : 0UL;
+                if (string.Equals(guid, MissionReworkCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return MissionReworkCompat.Ready ? (ulong)ModFeatures.MissionRework : 0UL;
+                if (string.Equals(guid, BetterTradeBookCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return BetterTradeBookCompat.Ready ? (ulong)ModFeatures.BetterTradeBook : 0UL;
+                if (string.Equals(guid, EconomicEventsCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return EconomicEventsCompat.Ready ? (ulong)ModFeatures.EconomicEvents : 0UL;
+                if (string.Equals(guid, VirtualCrewCompat.PluginGuid, StringComparison.OrdinalIgnoreCase))
+                    return VirtualCrewCompat.IsInstalled ? (ulong)ModFeatures.VirtualCrewTrade : 0UL;
+                if (string.Equals(guid, WorldContentCompat.GaffPackGuid, StringComparison.OrdinalIgnoreCase))
+                    return (WorldContentCompat.Features & ModFeatures.CrystalIslesGaff) != 0 ? (ulong)ModFeatures.CrystalIslesGaff : 0UL;
+                if (string.Equals(guid, BetterStovesCompat.VittlesGuid, StringComparison.OrdinalIgnoreCase))
+                    return VittlesCompat.Ready ? (ulong)ModFeatures.VittlesSoup : 0UL;
             }
-            catch { }
+            catch { return 0UL; }
             return baseFlags;
         }
 

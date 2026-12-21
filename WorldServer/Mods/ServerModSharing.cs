@@ -56,8 +56,6 @@ namespace SailwindCoop.WorldServer
             public ModUpload File;
         }
 
-        private readonly ServerConfig _config;
-        private readonly string _worldDir;
         private readonly Dictionary<uint, ActiveStream> _uploads = new Dictionary<uint, ActiveStream>();
         private readonly List<uint> _finished = new List<uint>();
         private Func<bool> _explicitShareEnabledProvider;

@@ -499,6 +499,30 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            if (!cfg.AllowUnsupportedDedicatedMods)
+            {
+                List<string> unsupported = null;
+                for (int i = 0; i < normalizedList.Count; i++)
+                {
+                    ModCapabilityEntry entry = normalizedList[i];
+                    if (entry == null || string.IsNullOrEmpty(entry.Guid)) continue;
+                    if (explicitlyRequired != null && explicitlyRequired.Contains(entry.Guid)) continue;
+                    if (TryGetUnsupportedDedicatedModName(entry.Guid, out string modName))
+                        (unsupported ?? (unsupported = new List<string>())).Add(modName + " (" + entry.Guid + ")");
+                }
+                if (unsupported != null && unsupported.Count > 0)
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = (unsupported.Count == 1
+                        ? "Unsupported mod on Dedicated server: "
+                        : "Unsupported mods on Dedicated server: ") +
+                        string.Join(", ", unsupported) +
+                        ". Remove them to join this Dedicated world (or enable AllowUnsupportedDedicatedMods on the server).";
+                    pinnedMods = GetPinnedCapabilities();
+                    return false;
+                }
+            }
+
             if (cfg.PinFirstClientMods)
             {
                 if (!_hasPinnedCaps)
@@ -543,7 +567,14 @@ namespace SailwindCoop.WorldServer
 
             // This classification is owned by the server, not by an arbitrary ClientOptional
             // registration. Limit external mods to known releases with no shared simulation.
-            bool knownOptional = string.Equals(entry.Guid, ModCapabilityMap.HelmVrGuid, StringComparison.OrdinalIgnoreCase) ||
+            bool knownOptional =
+                string.Equals(entry.Guid, ModCapabilityMap.HelmVrGuid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(entry.Guid, "com.DogEggz.sailwind.freecameraandcollision", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(entry.Guid, "DogEggz.Moorlinefix", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(entry.Guid, "com.nandbrew.nandcommand", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(entry.Guid, "com.nandbrew.bettertables", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(entry.Guid, "com.skeptic043.sailwind.voyagerecorder", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(entry.Guid, "com.skeptic043.sailwind.newbeginnings", StringComparison.OrdinalIgnoreCase) ||
                 (string.Equals(entry.Guid, "com.pander33.sailwind.heraldchat", StringComparison.OrdinalIgnoreCase) &&
                  string.Equals(entry.Version, "0.1.0", StringComparison.Ordinal)) ||
                 (string.Equals(entry.Guid, "com.pander33.sailwind.newyearfireworks", StringComparison.OrdinalIgnoreCase) &&

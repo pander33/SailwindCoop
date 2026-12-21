@@ -484,6 +484,7 @@ namespace SailwindCoop.ModApi
         public static void Tick(float dt)
         {
             TickConsumables();
+            PumpOutboundStreams();
             ModHandle[] snapshot;
             QueuedCallback[] callbacks;
             PendingVesselAcquiredSnapshot(out PendingVesselDispatch[] flushAcquired);

@@ -9,6 +9,7 @@ using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
 using SailwindCoop.Server;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
@@ -1605,6 +1606,263 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
 
             host.PluginHost.ShutdownAll();
             loader.Dispose();
+        }
+    }
+
+    private static void TestSprint1ModPlatformHardening(string tempRoot)
+    {
+        // 1. ServerConfig JSON round-trip for new Sprint 1 flags
+        var cfgRoundTrip = new ServerConfig
+        {
+            WorldId = "sprint1-cfg",
+            AllowUnsupportedDedicatedMods = true,
+            AutoRequireSharedClientMods = true,
+            EnforceSimulationConfigs = true,
+            ClientConfigsDirectory = "client_configs",
+        };
+        ServerConfig parsedCfg = ServerConfig.FromJson(cfgRoundTrip.ToJson());
+        Assert(parsedCfg.AllowUnsupportedDedicatedMods &&
+               parsedCfg.AutoRequireSharedClientMods &&
+               parsedCfg.EnforceSimulationConfigs &&
+               parsedCfg.ClientConfigsDirectory == "client_configs",
+            "Expected Sprint 1 ServerConfig fields to survive JSON round-trip");
+
+        // 2. ModApiStore: block 0x53574550, WAL persistence for TryWriteState & PruneMod, delete deltas, SMA1 warning log
+        string walWorldDir = Path.Combine(tempRoot, "sprint1-modapi-wal");
+        Directory.CreateDirectory(walWorldDir);
+        var walCfg = new ServerConfig { WorldId = "sprint1-wal", WorldName = "Sprint1Wal", ShareMods = false };
+        var idClient = IdentityCrypto.GenerateIdentity();
+        var mod = MakeModRec("com.smoke.sprint1", ModRequirementPolicy.ClientOptional, schema: 1);
+
+        var t1 = new ModApiSmokeTransport();
+        using (var host1 = new WorldServerHost(walWorldDir, t1, walCfg))
+        {
+            uint net1 = AuthenticateModClient(host1, t1, 101u, idClient, "Sprint1Sailor", new[] { mod }, out bool rej1);
+            Assert(!rej1 && net1 != 0u, "Client should authenticate cleanly");
+
+            // Public TryWriteState must reject SystemServerEndpointsModId (0x53574550)
+            bool sysWrite = host1.ModApi.TryWriteState(
+                WorldServerHost.SystemServerEndpointsModId,
+                ModStateScope.Global,
+                1,
+                Guid.Empty,
+                0u,
+                "",
+                new byte[] { 1, 2, 3 },
+                ModVisibility.Public,
+                ModWritePolicy.ServerPluginOnly,
+                persistent: false,
+                delete: false,
+                out _);
+            Assert(!sysWrite, "Public ModStateStore.TryWriteState must reject SystemServerEndpointsModId (0x53574550)");
+
+            // Persistent TryWriteState must persist into WAL (survive crash without checkpoint)
+            bool okWrite = host1.ModApi.TryWriteState(
+                mod.ModId,
+                ModStateScope.Global,
+                77,
+                Guid.Empty,
+                0u,
+                "",
+                new byte[] { 0xDE, 0xAD, 0xBE, 0xEF },
+                ModVisibility.Public,
+                ModWritePolicy.ServerPluginOnly,
+                persistent: true,
+                delete: false,
+                out uint writeRev);
+            Assert(okWrite && writeRev == 1u, "Expected persistent plugin TryWriteState to succeed with rev=1");
+
+            // Simulate crash without writing a checkpoint
+            host1.SimulateCrashDispose();
+        }
+
+        // Reopen world -> WAL replay must restore key 77!
+        var t2 = new ModApiSmokeTransport();
+        using (var host2 = new WorldServerHost(walWorldDir, t2, walCfg))
+        {
+            Assert(host2.ModApi.TryGetGlobal(mod.ModId, 77, out byte[] restoredVal, out uint restoredRev) &&
+                   restoredRev == 1u &&
+                   restoredVal.SequenceEqual(new byte[] { 0xDE, 0xAD, 0xBE, 0xEF }),
+                "Persistent TryWriteState must survive crash via WAL replay");
+
+            uint net2 = AuthenticateModClient(host2, t2, 102u, idClient, "Sprint1Sailor", new[] { mod }, out bool rej2);
+            Assert(!rej2 && net2 != 0u, "Client should reconnect cleanly");
+            t2.Sent.Clear();
+
+            // PruneMod must refuse system mod IDs
+            Assert(host2.ModApi.PruneMod("0x53574550") == 0, "PruneMod must refuse SystemServerEndpointsModId");
+
+            // PruneMod must remove entry, emit delete delta to online client, AND persist deletion to WAL
+            int pruned = host2.ModApi.PruneMod("com.smoke.sprint1");
+            Assert(pruned == 1 && !host2.ModApi.TryGetGlobal(mod.ModId, 77, out _, out _),
+                "PruneMod should delete key 77 in memory");
+            Assert(t2.Sent.Any(p => p.SessionId == 102u && p.Msg is ModStateDeltaMsg dm &&
+                                    dm.ModId == mod.ModId &&
+                                    dm.Entries.Any(e => e.KeyId == 77 && (e.DeltaFlags & ModStateDeltaFlags.Deleted) != 0)),
+                "PruneMod must broadcast Deleted delta to online clients");
+
+            // Reserved packet guard on plugin context: 0xFB10/0xFB11 and SystemServerEndpointsModId must be dropped
+            t2.Sent.Clear();
+            var dummyPlugin = new Sprint1ReservedPacketProbePlugin(mod.ModId, net2);
+            host2.RegisterServerPlugin(dummyPlugin);
+            dummyPlugin.FireReservedPackets();
+            Assert(!t2.Sent.Any(p => p.Msg is ModPacketReliableMsg rm &&
+                                     (rm.MessageId == ModConsumable.RequestId ||
+                                      rm.MessageId == ModConsumable.ResponseId ||
+                                      rm.ModId == WorldServerHost.SystemServerEndpointsModId)),
+                "Server plugin SendModPacketToPeer/BroadcastModPacket must block 0xFB10/0xFB11 and 0x53574550");
+            Assert(t2.Sent.Any(p => p.Msg is ModPacketReliableMsg rm && rm.ModId == mod.ModId && rm.MessageId == 777),
+                "Server plugin SendModPacketToPeer must still deliver normal mod packets");
+
+            host2.SimulateCrashDispose();
+        }
+
+        // Reopen again -> WAL replay must keep key 77 pruned!
+        var t3 = new ModApiSmokeTransport();
+        using (var host3 = new WorldServerHost(walWorldDir, t3, walCfg))
+        {
+            Assert(!host3.ModApi.TryGetGlobal(mod.ModId, 77, out _, out _),
+                "PruneMod deletion must survive crash via WAL replay");
+        }
+
+        // Corrupt SMA1 sidecar must log warning instead of silent swallow
+        var corruptDb = WorldDatabase.CreateStarterWorld("sprint1-corrupt-sma1", 0);
+        corruptDb.Sidecars[ModStateStore.SidecarKey] = new byte[] { 0x31, 0x41, 0x4D, 0x53, 1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };
+        var smaLogs = new List<string>();
+        _ = new ModStateStore(corruptDb, log: msg => smaLogs.Add(msg));
+        Assert(smaLogs.Any(m => m.Contains("CRC mismatch", StringComparison.OrdinalIgnoreCase)),
+            "Corrupt SMA1 sidecar must emit a warning log (got: " + string.Join("; ", smaLogs) + ")");
+
+        // 3. Unsupported Dedicated mod policy + expanded IsKnownOptionalInventory
+        var blockCfg = new ServerConfig { PinFirstClientMods = true, AllowUnsupportedDedicatedMods = false };
+        var blockCoord = new ServerModCompatCoordinator(WorldDatabase.CreateStarterWorld("sprint1-unsupported", 0), blockCfg);
+        var terraHello = new HelloExtMsg
+        {
+            Capabilities = new[] { new ModCapabilityEntry { Guid = "com.terraincognita", Version = "1.0.0", FeatureFlags = 0UL } },
+        };
+        Assert(!blockCoord.EvaluateCapabilities(terraHello, blockCfg, out RejectReason unsupRej, out string unsupDetail, out _, commitPins: false) &&
+               unsupRej == RejectReason.ModVersionMismatch &&
+               unsupDetail.Contains("Terra Incognita", StringComparison.OrdinalIgnoreCase),
+            "Unsupported Dedicated mod Terra Incognita must be rejected by default");
+
+        var allowCfg = new ServerConfig { PinFirstClientMods = false, AllowUnsupportedDedicatedMods = true };
+        Assert(blockCoord.EvaluateCapabilities(terraHello, allowCfg, out _, out _, out _, commitPins: false),
+            "AllowUnsupportedDedicatedMods=true must allow Terra Incognita");
+
+        var explicitReqCfg = new ServerConfig { PinFirstClientMods = false, AllowUnsupportedDedicatedMods = false };
+        explicitReqCfg.RequiredModGuids.Add("com.terraincognita");
+        Assert(blockCoord.EvaluateCapabilities(terraHello, explicitReqCfg, out _, out _, out _, commitPins: false),
+            "Explicit RequiredModGuids entry must override unsupported Dedicated mod block");
+
+        // Zero-feature local client mods must not be pinned by PinFirstClientMods
+        var optDb = WorldDatabase.CreateStarterWorld("sprint1-optional-local", 0);
+        var optCoord = new ServerModCompatCoordinator(optDb, blockCfg);
+        var localModsHello = new HelloExtMsg
+        {
+            Capabilities = new[]
+            {
+                new ModCapabilityEntry { Guid = "com.DogEggz.sailwind.freecameraandcollision", Version = "1.0.0" },
+                new ModCapabilityEntry { Guid = "DogEggz.Moorlinefix", Version = "1.0.0" },
+                new ModCapabilityEntry { Guid = "com.nandbrew.nandcommand", Version = "1.0.0" },
+                new ModCapabilityEntry { Guid = "com.nandbrew.bettertables", Version = "1.0.0" },
+                new ModCapabilityEntry { Guid = "com.skeptic043.sailwind.voyagerecorder", Version = "1.0.0" },
+                new ModCapabilityEntry { Guid = "com.skeptic043.sailwind.newbeginnings", Version = "1.0.0" },
+            },
+        };
+        Assert(optCoord.EvaluateCapabilities(localModsHello, blockCfg, out _, out _, out var optPinned, commitPins: true) &&
+               optPinned.Length == 0,
+            "Zero-feature built-in local client mods must not be pinned by PinFirstClientMods (got " + optPinned.Length + ")");
+
+        // 4. Standalone Dedicated SimulationSettings reading from client_configs/
+        string cfgRoot = Path.Combine(tempRoot, "sprint1-client-configs");
+        string clientConfigsDir = Path.Combine(cfgRoot, "client_configs");
+        Directory.CreateDirectory(clientConfigsDir);
+        File.WriteAllText(Path.Combine(clientConfigsDir, "com.raddude.climate.cfg"),
+            "# Climate config\n[Settings]\nDays In A Year = 365\nEnable Custom Winds = true\n", Encoding.UTF8);
+        var simCfg = new ServerConfig
+        {
+            WorldId = "sprint1-simcfg",
+            WorldName = "SimCfgWorld",
+            ConfigFilePath = Path.Combine(cfgRoot, "server.config.json"),
+            EnforceSimulationConfigs = true,
+        };
+        var sharing = new ServerModSharing(simCfg, Path.Combine(cfgRoot, "world"));
+        ModSetting[] manifestSettings = sharing.BuildManifestSettings("SimCfgWorld", "");
+        Assert(ModCatalog.SettingValue(manifestSettings, DedicatedManifestMeta.MetaGuid, DedicatedManifestMeta.Section, DedicatedManifestMeta.EnforceSettingsKey) == "true",
+            "Expected EnforceSimulationConfigs metadata flag in manifest settings");
+        Assert(ModCatalog.SettingValue(manifestSettings, ModCatalog.ClimateGuid, "Settings", "Days In A Year") == "365" &&
+               ModCatalog.SettingValue(manifestSettings, ModCatalog.ClimateGuid, "Settings", "Enable Custom Winds") == "true",
+            "Expected standalone ServerModSharing to read BepInEx .cfg entries from client_configs/");
+
+        // 5. ServerPluginLoader fail-closed on malformed .plugin.json
+        string badPlugRoot = Path.Combine(tempRoot, "sprint1-bad-manifest");
+        string badPlugDir = Path.Combine(badPlugRoot, "server_plugins");
+        Directory.CreateDirectory(badPlugDir);
+        // Copy WorldMap plugin DLL alongside a corrupt .plugin.json
+        string serverOutDir = Path.GetDirectoryName(typeof(WorldServerHost).Assembly.Location);
+        string worldMapDll = Path.Combine(serverOutDir, "SailwindWorldMap.ServerPlugin.dll");
+        if (!File.Exists(worldMapDll))
+            worldMapDll = Path.Combine(serverOutDir, "server_plugins", "SailwindWorldMap.ServerPlugin.dll");
+        if (File.Exists(worldMapDll))
+        {
+            string dstDll = Path.Combine(badPlugDir, "BadManifestPlugin.dll");
+            File.Copy(worldMapDll, dstDll, overwrite: true);
+            File.WriteAllText(Path.ChangeExtension(dstDll, ".plugin.json"), "{ invalid json !!!", Encoding.UTF8);
+            var badPlugCfg = new ServerConfig
+            {
+                WorldId = "sprint1-bad-plug",
+                EnableServerPlugins = true,
+                ServerPluginsDirectory = "server_plugins",
+            };
+            var loaderLogs = new List<string>();
+            using (var badHost = new WorldServerHost(Path.Combine(badPlugRoot, "world"), new ModApiSmokeTransport(), badPlugCfg))
+            using (var badLoader = new ServerPluginLoader())
+            {
+                int loaded = badLoader.LoadFromConfig(badHost, badPlugRoot, msg => loaderLogs.Add(msg));
+                Assert(loaded == 0 && badHost.V4PluginCount == 0,
+                    "ServerPluginLoader must fail-closed and skip DLL when .plugin.json is malformed (loaded=" + loaded + ")");
+                Assert(loaderLogs.Any(m => m.Contains("Rejected invalid manifest", StringComparison.OrdinalIgnoreCase)),
+                    "Expected clear rejection log for malformed .plugin.json");
+            }
+        }
+    }
+
+    private sealed class Sprint1ReservedPacketProbePlugin : ISailwindServerPlugin
+    {
+        private readonly uint _modId;
+        private readonly uint _targetNetId;
+        private ISailwindServerContext _ctx;
+
+        public Sprint1ReservedPacketProbePlugin(uint modId, uint targetNetId)
+        {
+            _modId = modId;
+            _targetNetId = targetNetId;
+        }
+
+        public int TargetServerPluginApiVersion => 3;
+        public string PluginGuid => "com.smoke.sprint1.probe";
+        public string DisplayName => "Sprint1 Probe";
+        public string Version => "1.0.0";
+        public void Initialize(ISailwindServerContext context) => _ctx = context;
+        public void Shutdown() { }
+        public void OnServerTick(long serverTick, double deltaSeconds) { }
+        public ModHookVerdict OnPeerAuthenticating(PeerAuthContext auth) => ModHookVerdict.Allow();
+        public void OnPeerJoined(PeerSessionSnapshot peer) { }
+        public void OnPeerLeft(PeerSessionSnapshot peer, string reason) { }
+        public bool OnConsoleOrAdminCommand(AdminCommandContext cmd) => false;
+        public ModHookVerdict OnBeforeEconomyOp(EconomyOpHookContext op) => ModHookVerdict.Allow();
+        public ModHookVerdict OnBeforeItemOp(ItemOpHookContext op) => ModHookVerdict.Allow();
+        public ModHookVerdict OnBeforeModStateWrite(ModStateWriteHookContext write) => ModHookVerdict.Allow();
+        public ModHookVerdict OnBeforeModPacketRelay(ModPacketRelayHookContext packet) => ModHookVerdict.Allow();
+
+        public void FireReservedPackets()
+        {
+            _ctx.SendModPacketToPeer(_targetNetId, _modId, ModConsumable.RequestId, new byte[] { 1 });
+            _ctx.SendModPacketToPeer(_targetNetId, _modId, ModConsumable.ResponseId, new byte[] { 2 });
+            _ctx.SendModPacketToPeer(_targetNetId, WorldServerHost.SystemServerEndpointsModId, 1, new byte[] { 3 });
+            _ctx.BroadcastModPacket(_modId, ModConsumable.ResponseId, new byte[] { 4 });
+            _ctx.BroadcastModPacket(WorldServerHost.SystemServerEndpointsModId, 1, new byte[] { 5 });
+            _ctx.SendModPacketToPeer(_targetNetId, _modId, 777, new byte[] { 6 });
         }
     }
 }

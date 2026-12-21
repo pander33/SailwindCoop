@@ -93,6 +93,23 @@ namespace SailwindCoop.WorldServer
             "com.dizzy.sailwind.clothesline",
         };
 
+        private static readonly Dictionary<string, string> UnsupportedDedicatedMods =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "com.terraincognita", "Terra Incognita" },
+                { "com.nandbrew.scrambledseas", "Scrambled Seas" },
+                { "com.skeptic043.sailwind.shipshuffle", "Ship Shuffle" },
+                { "com.dixiecapt.sailwind.vittles", "Vittles" },
+                { "com.yourname.playerhome", "Player Home" },
+            };
+
+        public static bool TryGetUnsupportedDedicatedModName(string guid, out string displayName)
+        {
+            displayName = null;
+            if (string.IsNullOrWhiteSpace(guid)) return false;
+            return UnsupportedDedicatedMods.TryGetValue(guid.Trim(), out displayName);
+        }
+
         private static readonly HashSet<string> NonRequirableClientExcludedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "com.sailwind.coop",

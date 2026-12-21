@@ -1094,6 +1094,8 @@ namespace SailwindCoop.Runtime
                         try { PlayerSounds.Tick(); }
                         catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Solo player action visual tick failed", e, ref _idleCleanupFailures); }
                     }
+                    try { SailwindCoop.ModApi.ModApiRuntime.Tick(Time.unscaledDeltaTime); }
+                    catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Solo ModApi tick failed", e, ref _idleCleanupFailures); }
                 }
                 if (CustomPaintingsCompat.Ready && GameState.playing && !GameState.currentlyLoading)
                 {

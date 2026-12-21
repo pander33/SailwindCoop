@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
 
@@ -94,6 +95,8 @@ namespace SailwindCoop.WorldServer
             "com.sailwind.coop.devconsole",
         };
 
+        private readonly ServerConfig _config;
+        private readonly string _worldDir;
         private readonly Action<string> _log;
         private bool _hasExplicitSource;
         private string _explicitPluginsRoot = "";
@@ -106,10 +109,8 @@ namespace SailwindCoop.WorldServer
 
         public ServerModSharing(ServerConfig config, string worldDir, Action<string> log = null)
         {
-#if !THUNDERSTORE
             _config = config ?? throw new ArgumentNullException(nameof(config));
             _worldDir = worldDir ?? "";
-#endif
             _log = log;
         }
 
@@ -189,6 +190,17 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            if (_config != null && _config.EnforceSimulationConfigs && list.Count < ModLimits.MaxSettings)
+            {
+                list.Add(new ModSetting
+                {
+                    Guid = DedicatedManifestMeta.MetaGuid,
+                    Section = DedicatedManifestMeta.Section,
+                    Key = DedicatedManifestMeta.EnforceSettingsKey,
+                    Value = "true",
+                });
+            }
+
             if (_explicitSettingsProvider != null)
             {
                 try
@@ -200,8 +212,204 @@ namespace SailwindCoop.WorldServer
                 }
                 catch (Exception ex) { _log?.Invoke("[Mods] Could not read embedded host simulation settings: " + ex.Message); }
             }
+            else
+            {
+                AppendStandaloneSimulationSettings(list);
+            }
 
             return list.Count == 0 ? Array.Empty<ModSetting>() : list.ToArray();
+        }
+
+        private void AppendStandaloneSimulationSettings(List<ModSetting> dest)
+        {
+            if (dest == null || dest.Count >= ModLimits.MaxSettings || _config == null)
+                return;
+
+            string configDir = ResolveClientConfigsDirectory();
+            if (string.IsNullOrEmpty(configDir) || !Directory.Exists(configDir))
+                return;
+
+            var parsedFiles = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (ModSettingRule rule in ModCatalog.SimulationSettings)
+            {
+                if (dest.Count >= ModLimits.MaxSettings)
+                    break;
+                if (rule == null || string.IsNullOrEmpty(rule.Guid) || string.IsNullOrEmpty(rule.Section) || string.IsNullOrEmpty(rule.Key))
+                    continue;
+                if (string.Equals(rule.Section, ModCatalog.RegionsSection, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(rule.Key, ModCatalog.RegionsKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (!parsedFiles.TryGetValue(rule.Guid, out Dictionary<string, string> kv))
+                {
+                    kv = ReadBepInExCfg(configDir, rule.Guid);
+                    parsedFiles[rule.Guid] = kv;
+                }
+                if (kv == null)
+                    continue;
+
+                string lookupKey = rule.Section + "\0" + rule.Key;
+                if (!kv.TryGetValue(lookupKey, out string val))
+                    continue;
+
+                dest.Add(new ModSetting
+                {
+                    Guid = ClipText(rule.Guid),
+                    Section = ClipText(rule.Section),
+                    Key = ClipText(rule.Key),
+                    Value = ClipText(val),
+                });
+            }
+        }
+
+        internal string ResolveClientConfigsDirectory()
+        {
+            if (_config == null)
+                return "";
+
+            string baseDir = ResolveManifestBaseDirectory();
+            string configured = (_config.ClientConfigsDirectory ?? "").Trim();
+            if (configured.Length > 0)
+            {
+                if (!TryConfineConfigDirectory(baseDir, configured, out string validated, out string reason))
+                {
+                    _log?.Invoke("[Mods] Rejected ClientConfigsDirectory '" + configured + "': " + reason);
+                    return "";
+                }
+                return validated;
+            }
+
+            string localBase = Path.Combine(baseDir, "client_configs");
+            if (Directory.Exists(localBase) && TryConfineConfigDirectory(baseDir, localBase, out string validatedBase, out _))
+                return validatedBase;
+
+            if (!string.IsNullOrWhiteSpace(_worldDir))
+            {
+                string worldFull = Path.GetFullPath(_worldDir);
+                string localWorld = Path.Combine(worldFull, "client_configs");
+                if (Directory.Exists(localWorld) && TryConfineConfigDirectory(worldFull, localWorld, out string validatedWorld, out _))
+                    return validatedWorld;
+            }
+
+            return "";
+        }
+
+        private string ResolveManifestBaseDirectory()
+        {
+            if (!string.IsNullOrWhiteSpace(_config.ConfigFilePath))
+            {
+                string dir = Path.GetDirectoryName(Path.GetFullPath(_config.ConfigFilePath));
+                if (!string.IsNullOrEmpty(dir))
+                    return dir;
+            }
+            if (!string.IsNullOrWhiteSpace(_config.SecondarySaveSearchDir))
+                return Path.GetFullPath(_config.SecondarySaveSearchDir);
+            if (!string.IsNullOrWhiteSpace(_worldDir))
+                return Path.GetFullPath(_worldDir);
+            return Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory ?? ".");
+        }
+
+        private static bool TryConfineConfigDirectory(string rootDir, string candidateRaw, out string resolved, out string reason)
+        {
+            resolved = "";
+            reason = "";
+            if (string.IsNullOrWhiteSpace(rootDir) || string.IsNullOrWhiteSpace(candidateRaw))
+            {
+                reason = "empty path";
+                return false;
+            }
+
+            string raw = candidateRaw.Trim();
+            if (raw.StartsWith("\\\\", StringComparison.Ordinal) ||
+                raw.StartsWith("//", StringComparison.Ordinal) ||
+                raw.StartsWith("/\\", StringComparison.Ordinal) ||
+                raw.StartsWith("\\/", StringComparison.Ordinal))
+            {
+                reason = "network path is not permitted";
+                return false;
+            }
+
+            try
+            {
+                string rootFull = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string full = Path.IsPathRooted(raw)
+                    ? Path.GetFullPath(raw)
+                    : Path.GetFullPath(Path.Combine(rootFull, raw));
+                full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+                StringComparison cmp = Path.DirectorySeparatorChar == '\\'
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+                string rootWithSep = rootFull + Path.DirectorySeparatorChar;
+                if (!string.Equals(full, rootFull, cmp) && !full.StartsWith(rootWithSep, cmp))
+                {
+                    reason = "path escapes server root";
+                    return false;
+                }
+
+                if (Directory.Exists(full) && (File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0)
+                {
+                    reason = "symlink/reparse point is not permitted";
+                    return false;
+                }
+
+                resolved = full;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                reason = ex.Message;
+                return false;
+            }
+        }
+
+        private Dictionary<string, string> ReadBepInExCfg(string configDir, string guid)
+        {
+            if (string.IsNullOrEmpty(configDir) || string.IsNullOrEmpty(guid))
+                return null;
+            string fileName = guid.Trim() + ".cfg";
+            if (!ModPathRules.IsSafeName(fileName))
+                return null;
+
+            string path = Path.Combine(configDir, fileName);
+            if (!File.Exists(path))
+                return null;
+
+            try
+            {
+                var info = new FileInfo(path);
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > 1024 * 1024)
+                    return null;
+
+                var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                string currentSection = "";
+                foreach (string rawLine in File.ReadAllLines(path, Encoding.UTF8))
+                {
+                    if (string.IsNullOrWhiteSpace(rawLine))
+                        continue;
+                    string line = rawLine.Trim();
+                    if (line.Length == 0 || line[0] == '#' || line[0] == ';')
+                        continue;
+                    if (line[0] == '[' && line[line.Length - 1] == ']')
+                    {
+                        currentSection = line.Substring(1, line.Length - 2).Trim();
+                        continue;
+                    }
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0 || string.IsNullOrEmpty(currentSection))
+                        continue;
+                    string key = line.Substring(0, eq).Trim();
+                    string val = line.Substring(eq + 1).Trim();
+                    if (key.Length > 0)
+                        map[currentSection + "\0" + key] = val;
+                }
+                return map;
+            }
+            catch (Exception ex)
+            {
+                _log?.Invoke("[Mods] Could not read client config '" + fileName + "': " + ex.Message);
+                return null;
+            }
         }
 
         private ServerModCatalogSnapshot BuildExplicitSnapshot()

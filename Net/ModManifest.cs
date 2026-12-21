@@ -26,6 +26,7 @@ namespace SailwindCoop.Net
         public const string Section = "DedicatedServer";
         public const string ServerNameKey = "ServerName";
         public const string BlockingProblemKeyPrefix = "RequiredProblem";
+        public const string EnforceSettingsKey = "EnforceSimulationConfigs";
         public const int MaxProblemParts = 8;
     }
 

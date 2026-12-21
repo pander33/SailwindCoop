@@ -508,24 +508,35 @@ namespace SailwindCoop.ModApi
                 return 0u;
             }
 
+            SessionTopology topo = CurrentTopology;
+            if (topo == SessionTopology.Offline)
+                return 0u;
+
+            byte[] payloadCopy = null;
+            if (firstLen < data.Length)
+            {
+                payloadCopy = new byte[data.Length];
+                Buffer.BlockCopy(data, 0, payloadCopy, 0, data.Length);
+            }
+
             uint streamId;
             lock (Sync)
             {
                 streamId = _nextStreamId++;
                 if (streamId == 0u) streamId = _nextStreamId++;
-                OutboundStreams[streamId] = new OutboundStreamRecord
+                if (payloadCopy != null)
                 {
-                    ModId = owner.ModId,
-                    StreamId = streamId,
-                    TargetNetId = targetNetId,
-                };
-            }
-
-            SessionTopology topo = CurrentTopology;
-            if (topo == SessionTopology.Offline)
-            {
-                lock (Sync) OutboundStreams.Remove(streamId);
-                return 0u;
+                    OutboundStreams[streamId] = new OutboundStreamRecord
+                    {
+                        ModId = owner.ModId,
+                        StreamId = streamId,
+                        TargetNetId = targetNetId,
+                        MediaKind = mediaKind,
+                        Payload = payloadCopy,
+                        Offset = firstLen,
+                        NextChunkIndex = 1,
+                    };
+                }
             }
 
             var beginMsg = new ModStreamChunkMsg
@@ -542,69 +553,136 @@ namespace SailwindCoop.ModApi
             };
             SendStreamWireMessage(beginMsg, targetNetId);
 
-            int offset = firstLen;
-            ushort chunkIdx = 1;
-            while (offset < data.Length)
+            if (payloadCopy == null)
             {
-                lock (Sync)
-                {
-                    if (OutboundStreams.TryGetValue(streamId, out OutboundStreamRecord rec) && rec.Aborted)
-                    {
-                        OutboundStreams.Remove(streamId);
-                        return 0u;
-                    }
-                }
-                int len = Math.Min(ModStreamInspector.MaxStreamChunkBytes, data.Length - offset);
-                var slice = new byte[len];
-                Buffer.BlockCopy(data, offset, slice, 0, len);
                 SendStreamWireMessage(new ModStreamChunkMsg
                 {
                     ModId = owner.ModId,
                     StreamId = streamId,
                     PeerNetId = targetNetId,
-                    Stage = ModStreamStage.Data,
+                    Stage = ModStreamStage.End,
                     MediaKind = mediaKind,
                     TotalBytes = (uint)data.Length,
-                    ChunkIndex = chunkIdx++,
-                    Data = slice,
+                    ChunkIndex = 1,
                 }, targetNetId);
-                offset += len;
             }
 
-            SendStreamWireMessage(new ModStreamChunkMsg
-            {
-                ModId = owner.ModId,
-                StreamId = streamId,
-                PeerNetId = targetNetId,
-                Stage = ModStreamStage.End,
-                MediaKind = mediaKind,
-                TotalBytes = (uint)data.Length,
-                ChunkIndex = chunkIdx,
-            }, targetNetId);
-
-            lock (Sync) OutboundStreams.Remove(streamId);
             return streamId;
+        }
+
+        internal static int ActiveOutboundStreamCount
+        {
+            get
+            {
+                lock (Sync) return OutboundStreams.Count;
+            }
+        }
+
+        private const int OutboundStreamChunksPerTick = 4;
+
+        private static void PumpOutboundStreams()
+        {
+            List<KeyValuePair<ModStreamChunkMsg, uint>> toSend = null;
+            lock (Sync)
+            {
+                if (OutboundStreams.Count == 0)
+                    return;
+
+                if (CurrentTopology == SessionTopology.Offline)
+                {
+                    OutboundStreams.Clear();
+                    return;
+                }
+
+                toSend = new List<KeyValuePair<ModStreamChunkMsg, uint>>(OutboundStreamChunksPerTick);
+                List<uint> finished = null;
+                int budget = OutboundStreamChunksPerTick;
+
+                foreach (KeyValuePair<uint, OutboundStreamRecord> kv in OutboundStreams)
+                {
+                    OutboundStreamRecord rec = kv.Value;
+                    if (rec == null || rec.Aborted || rec.Payload == null)
+                    {
+                        (finished ?? (finished = new List<uint>())).Add(kv.Key);
+                        continue;
+                    }
+
+                    while (budget > 0 && rec.Offset < rec.Payload.Length)
+                    {
+                        int len = Math.Min(ModStreamInspector.MaxStreamChunkBytes, rec.Payload.Length - rec.Offset);
+                        var slice = new byte[len];
+                        Buffer.BlockCopy(rec.Payload, rec.Offset, slice, 0, len);
+                        toSend.Add(new KeyValuePair<ModStreamChunkMsg, uint>(new ModStreamChunkMsg
+                        {
+                            ModId = rec.ModId,
+                            StreamId = rec.StreamId,
+                            PeerNetId = rec.TargetNetId,
+                            Stage = ModStreamStage.Data,
+                            MediaKind = rec.MediaKind,
+                            TotalBytes = (uint)rec.Payload.Length,
+                            ChunkIndex = rec.NextChunkIndex++,
+                            Data = slice,
+                        }, rec.TargetNetId));
+                        rec.Offset += len;
+                        budget--;
+                    }
+
+                    if (rec.Offset >= rec.Payload.Length)
+                    {
+                        toSend.Add(new KeyValuePair<ModStreamChunkMsg, uint>(new ModStreamChunkMsg
+                        {
+                            ModId = rec.ModId,
+                            StreamId = rec.StreamId,
+                            PeerNetId = rec.TargetNetId,
+                            Stage = ModStreamStage.End,
+                            MediaKind = rec.MediaKind,
+                            TotalBytes = (uint)rec.Payload.Length,
+                            ChunkIndex = rec.NextChunkIndex,
+                        }, rec.TargetNetId));
+                        (finished ?? (finished = new List<uint>())).Add(kv.Key);
+                    }
+
+                    if (budget <= 0)
+                        break;
+                }
+
+                if (finished != null)
+                {
+                    for (int i = 0; i < finished.Count; i++)
+                        OutboundStreams.Remove(finished[i]);
+                }
+            }
+
+            if (toSend != null)
+            {
+                for (int i = 0; i < toSend.Count; i++)
+                    SendStreamWireMessage(toSend[i].Key, toSend[i].Value);
+            }
         }
 
         private static void AbortOutboundStreamInternal(ModHandle owner, uint streamId)
         {
-            uint targetNetId = 0u;
+            if (owner == null || streamId == 0u) return;
+            OutboundStreamRecord abortedRec = null;
             lock (Sync)
             {
-                if (OutboundStreams.TryGetValue(streamId, out OutboundStreamRecord rec) && rec.ModId == owner.ModId)
-                {
-                    rec.Aborted = true;
-                    targetNetId = rec.TargetNetId;
-                }
+                if (!OutboundStreams.TryGetValue(streamId, out OutboundStreamRecord rec) || rec == null || rec.ModId != owner.ModId)
+                    return;
+                rec.Aborted = true;
+                abortedRec = rec;
                 OutboundStreams.Remove(streamId);
             }
+
             SendStreamWireMessage(new ModStreamChunkMsg
             {
                 ModId = owner.ModId,
                 StreamId = streamId,
-                PeerNetId = targetNetId,
+                PeerNetId = abortedRec.TargetNetId,
                 Stage = ModStreamStage.Abort,
-            }, targetNetId);
+                MediaKind = abortedRec.MediaKind,
+                TotalBytes = abortedRec.Payload != null ? (uint)abortedRec.Payload.Length : 0u,
+                ChunkIndex = abortedRec.NextChunkIndex,
+            }, abortedRec.TargetNetId);
         }
 
         private static void SendStreamWireMessage(ModStreamChunkMsg msg, uint targetNetId)

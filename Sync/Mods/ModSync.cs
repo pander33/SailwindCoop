@@ -537,6 +537,25 @@ namespace SailwindCoop.Sync
 #endif
                 _localOnly = ModCatalog.LocalOnly(mods, local, excludedSet);
                 _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, ReadSettings("Client"));
+                bool enforceSettings = string.Equals(
+                    ModCatalog.SettingValue(
+                        _remoteSettings,
+                        DedicatedManifestMeta.MetaGuid,
+                        DedicatedManifestMeta.Section,
+                        DedicatedManifestMeta.EnforceSettingsKey),
+                    "true",
+                    StringComparison.OrdinalIgnoreCase);
+                if (enforceSettings && _settingDiffs.Count > 0 && string.IsNullOrEmpty(_clientSimulationProblem))
+                {
+                    var cfgErr = new StringBuilder("Simulation mod settings differ from server: ");
+                    for (int i = 0; i < _settingDiffs.Count; i++)
+                    {
+                        if (i > 0) cfgErr.Append("; ");
+                        cfgErr.Append(ModCatalog.DescribeSetting(_settingDiffs[i]));
+                    }
+                    cfgErr.Append(". Match the server config and reconnect.");
+                    _clientSimulationProblem = cfgErr.ToString();
+                }
                 _simulationChecked = true;
 
                 Count(out int missing, out int different);
