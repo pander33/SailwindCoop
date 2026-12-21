@@ -26,13 +26,13 @@ namespace SailwindCoop.Sync
         {
             internal readonly int SaveSlot, ProfileSlot;
             internal readonly Guid Recipient, WorldId;
-            internal readonly string SourceDigest, WorldName, StageDirectory, EmbeddedDestination;
+            internal readonly string SourceDigest, SourcePathPin, WorldName, StageDirectory, EmbeddedDestination;
 
-            internal Intent(int saveSlot, int profileSlot, Guid recipient, Guid world, string digest, string title,
-                string stage, SoloImportDestination destination)
+            internal Intent(int saveSlot, int profileSlot, Guid recipient, Guid world, string digest, string sourcePathPin,
+                string title, string stage, SoloImportDestination destination)
             {
                 SaveSlot = saveSlot; ProfileSlot = profileSlot; Recipient = recipient; WorldId = world;
-                SourceDigest = digest; WorldName = title; StageDirectory = stage;
+                SourceDigest = digest; SourcePathPin = sourcePathPin; WorldName = title; StageDirectory = stage;
                 EmbeddedDestination = destination?.WorldDirectory;
             }
         }
@@ -53,8 +53,8 @@ namespace SailwindCoop.Sync
             Guid worldId = StageWorldId(saveSlot, owner.PlayerId, sourceDigest);
             if (trustedEmbeddedWorldsRoot != null)
                 _destination = SoloImportDestination.Select(trustedEmbeddedWorldsRoot, worldId, primary.Name, identity.Name);
-            Preview = new Intent(saveSlot, profileSlot, owner.PlayerId, worldId, sourceDigest, title,
-                ReservedStagePath(root, worldId), _destination);
+            Preview = new Intent(saveSlot, profileSlot, owner.PlayerId, worldId, sourceDigest,
+                StoppedWorldPackProof.PathPin(primary.Name), title, ReservedStagePath(root, worldId), _destination);
         }
 
         // The future owner controller must obtain the trusted directory from
@@ -387,7 +387,7 @@ namespace SailwindCoop.Sync
             StoppedWorldPackPreparation.RequireIndependentStorageParent(stagingRoot);
         }
 
-        private static Guid StageWorldId(int slot, Guid owner, string digest)
+        internal static Guid StageWorldId(int slot, Guid owner, string digest)
         {
             string choice = "SailwindCoop/SoloImport/v1\n" + slot.ToString(CultureInfo.InvariantCulture) +
                 "\n" + owner.ToString("N") + "\n" + digest;

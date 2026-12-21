@@ -119,9 +119,10 @@ internal static partial class Program
                 { Path.GetDirectoryName(Primary), Primary, Slot, ConfigPath, ProfileSlot, Owner, StageRoot, "Fixture Solo",
                     trustedRoot, current ?? (Func<bool>)(() => true) });
 
-        internal IDisposable PrepareDelivery(string stage, string target, Guid world, string digest, Func<bool> current = null) =>
+        internal IDisposable PrepareDelivery(string stage, string target, Guid world, string digest, string sourcePathPin,
+            Func<bool> current = null) =>
             (IDisposable)Plugin.GetType("SailwindCoop.Sync.PreparedSoloWorldDelivery", true)
-                .GetMethod("Prepare", M5SoloStatic).Invoke(null, new object[] { stage, target, world, digest, Key,
+                .GetMethod("Prepare", M5SoloStatic).Invoke(null, new object[] { stage, target, world, digest, sourcePathPin, Key,
                     current ?? (Func<bool>)(() => true) });
 
         internal string Deliver(IDisposable pending, object intent = null) =>
@@ -238,12 +239,12 @@ internal static partial class Program
 
     private sealed class M5SoloDeliveryFixture
     {
-        internal readonly string Stage, Root, Destination, Digest;
+        internal readonly string Stage, Root, Destination, Digest, SourcePathPin;
         internal readonly Guid World;
 
-        internal M5SoloDeliveryFixture(string stage, string root, Guid world, string digest)
+        internal M5SoloDeliveryFixture(string stage, string root, Guid world, string digest, string sourcePathPin)
         {
-            Stage = stage; Root = root; World = world; Digest = digest;
+            Stage = stage; Root = root; World = world; Digest = digest; SourcePathPin = sourcePathPin;
             Destination = Path.Combine(root, world.ToString("N"));
         }
     }
@@ -255,7 +256,8 @@ internal static partial class Program
         using var prepared = oldReceipt ? f.Prepare() : f.PrepareForEmbedded(root);
         var intent = f.Preview(prepared);
         var world = (Guid)M5SoloField(intent, "WorldId");
-        return new M5SoloDeliveryFixture(f.Stage(prepared), root, world, (string)M5SoloField(intent, "SourceDigest"));
+        return new M5SoloDeliveryFixture(f.Stage(prepared), root, world, (string)M5SoloField(intent, "SourceDigest"),
+            (string)M5SoloField(intent, "SourcePathPin"));
     }
 
     private static void M5SoloRejectHosting(M5SoloFixture f, string root, Guid world)
@@ -276,18 +278,18 @@ internal static partial class Program
         using (new FileStream(f.Primary, FileMode.Open, FileAccess.Read, FileShare.None))
         {
             object stale;
-            using (var prior = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest)) stale = f.Preview(prior);
-            using (var fresh = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+            using (var prior = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin)) stale = f.Preview(prior);
+            using (var fresh = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
                 M5SoloRefuses(() => f.Deliver(fresh, stale), "exact staged Solo delivery preview");
             Assert(!Directory.EnumerateFileSystemEntries(cut.Root).Any(), "Preview and refusal leave the selected root empty.");
-            using (var copy = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+            using (var copy = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
                 Assert(f.Deliver(copy) == "Delivered", "The actual first operation moves one verified fenced image.");
             M5SoloRejectHosting(f, cut.Root, cut.World);
             var delivered = M5SoloSnapshot(cut.Destination);
             Assert(delivered.Count == initial.Count && initial.All(p => delivered.TryGetValue(
                 Path.Combine(cut.Destination, p.Key.Substring(cut.Stage.Length + 1)), out string hash) && hash == p.Value),
                 "The full closed staged inventory, not merely the checkpoint, is identical at the exact destination.");
-            using (var reopened = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+            using (var reopened = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
                 Assert(f.Deliver(reopened) == "AlreadyDelivered", "A later exact stopped verification is a read-only outcome.");
             Assert(M5SoloSameFiles(cut.Destination, delivered) && M5SoloSameFiles(cut.Stage, initial) &&
                 Directory.GetFileSystemEntries(cut.Root).SequenceEqual(new[] { cut.Destination }),
@@ -311,7 +313,7 @@ internal static partial class Program
             }
             return true;
         }
-        using (var copy = collision.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, Race))
+        using (var copy = collision.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin, Race))
             M5SoloRefuses(() => collision.Deliver(copy), "no-overwrite World Pack transition");
         Assert(File.ReadAllBytes(competitor).SequenceEqual(note) && Directory.GetFileSystemEntries(cut.Destination).Length == 1 &&
             M5SoloSameFiles(cut.Stage, stage) && File.Exists(Path.Combine(
@@ -321,13 +323,13 @@ internal static partial class Program
 
         cut = M5SoloMakeDeliveryStage(lost);
         stage = M5SoloSnapshot(cut.Stage);
-        using (var interrupted = lost.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest,
+        using (var interrupted = lost.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin,
             () => !Directory.Exists(cut.Destination)))
             M5SoloRefuses(() => lost.Deliver(interrupted), "could not be verified as the exact fenced Solo delivery");
         Assert(Directory.Exists(cut.Destination), "The deterministic fault is after the actual rename, not before copying.");
         M5SoloRejectHosting(lost, cut.Root, cut.World);
         var delivered = M5SoloSnapshot(cut.Destination);
-        using (var recovery = lost.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+        using (var recovery = lost.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
             Assert(lost.Deliver(recovery) == "AlreadyDelivered", "Restart can reconcile, without republishing, the exact fenced outcome.");
         Assert(M5SoloSameFiles(cut.Destination, delivered) && M5SoloSameFiles(cut.Stage, stage),
             "No proof or fence changed during the recovery.");
@@ -338,7 +340,7 @@ internal static partial class Program
     {
         var cut = M5SoloMakeDeliveryStage(legacy, oldReceipt: true);
         var stage = M5SoloSnapshot(cut.Stage);
-        M5SoloRefuses(() => { using var denied = legacy.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest); },
+        M5SoloRefuses(() => { using var denied = legacy.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin); },
             "not bound to this exact slot");
         Assert(M5SoloSameFiles(cut.Stage, stage) && !Directory.EnumerateFileSystemEntries(cut.Root).Any(),
             "Delivery cannot elevate SWSO1 into acceptance of any canonical root.");
@@ -347,12 +349,30 @@ internal static partial class Program
         cut = M5SoloMakeDeliveryStage(foreign);
         string other = Path.Combine(foreign.Root, "other-embedded");
         Directory.CreateDirectory(other);
-        M5SoloRefuses(() => { using var denied = foreign.PrepareDelivery(cut.Stage, other, cut.World, cut.Digest); },
+        M5SoloRefuses(() => { using var denied = foreign.PrepareDelivery(cut.Stage, other, cut.World, cut.Digest, cut.SourcePathPin); },
             "not bound to this exact slot");
+        string receipt = Path.Combine(cut.Stage, ".world-pack-solo-import");
+        byte[] approved = File.ReadAllBytes(receipt);
+        void ChangeReceiptField(int field, string replacement)
+        {
+            string[] parts = Encoding.ASCII.GetString(approved).Split('\n');
+            parts[field] = replacement;
+            File.WriteAllText(receipt, string.Join("\n", parts), Encoding.ASCII);
+            var modified = M5SoloSnapshot(cut.Stage);
+            M5SoloRefuses(() =>
+            {
+                using var denied = foreign.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin);
+            }, "not bound to this exact slot");
+            Assert(M5SoloSameFiles(cut.Stage, modified) && !Directory.EnumerateFileSystemEntries(cut.Root).Any(),
+                "Refusing a fixture's altered source stamp makes no destination and does not restore its receipt.");
+        }
+        ChangeReceiptField(1, "2"); // Another valid native slot, not the one defining this world UUID.
+        ChangeReceiptField(5, (cut.SourcePathPin[0] == '0' ? "1" : "0") + cut.SourcePathPin.Substring(1));
+        File.WriteAllBytes(receipt, approved);
         Directory.CreateDirectory(cut.Destination);
         File.WriteAllText(Path.Combine(cut.Destination, "foreign.fixture"), "do not replace");
         var occupied = M5SoloSnapshot(cut.Destination);
-        using (var pending = foreign.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+        using (var pending = foreign.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
             M5SoloRefuses(() => foreign.Deliver(pending), "could not be verified as the exact fenced Solo delivery");
         Assert(M5SoloSameFiles(cut.Destination, occupied) &&
             Directory.GetFileSystemEntries(cut.Root).SequenceEqual(new[] { cut.Destination }) &&

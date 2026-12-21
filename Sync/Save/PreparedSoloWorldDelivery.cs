@@ -39,7 +39,7 @@ namespace SailwindCoop.Sync
             }
 
             internal static StagedReceipt Read(string stage, string identity, SoloImportDestination target,
-                string selectedSourceDigest, Guid selectedOwner)
+                string selectedSourceDigest, string selectedSourcePathPin, Guid selectedOwner)
             {
                 using var file = PreparedSoloWorldImport.OpenPrimary(Path.Combine(stage, StoppedWorldPackProof.SoloImportReceipt));
                 byte[] bytes = ReadBounded(file);
@@ -50,7 +50,8 @@ namespace SailwindCoop.Sync
                     !CanonicalSlot(fields[2], out int profileSlot) || !LocalInstanceSlot.IsValidSlot(profileSlot) ||
                     Path.GetFileName(identity) != LocalInstanceSlot.FormatSlotFileName("coop_identity.key", profileSlot) ||
                     fields[3] != selectedOwner.ToString("N") || fields[4] != target.WorldId.ToString("N") ||
-                    fields[6] != StoppedWorldPackProof.PathPin(identity) ||
+                    target.WorldId != PreparedSoloWorldImport.StageWorldId(soloSlot, selectedOwner, selectedSourceDigest.ToLowerInvariant()) ||
+                    fields[5] != selectedSourcePathPin || fields[6] != StoppedWorldPackProof.PathPin(identity) ||
                     fields[7] != StoppedWorldPackProof.PathPin(stage) ||
                     fields[8] != StoppedWorldPackProof.PathPin(target.OwnerRoot) ||
                     fields[9] != StoppedWorldPackProof.PathPin(target.WorldDirectory) ||
@@ -111,7 +112,8 @@ namespace SailwindCoop.Sync
         // Get the current root and key from the ordinary held owner profile, not
         // from the receipt, and keep checking that same profile/slot selection.
         internal static PreparedSoloWorldDelivery Prepare(string selectedStage, string trustedEmbeddedWorldsRoot,
-            Guid selectedWorldId, string approvedSourceDigest, string selectedLocalIdentityPath, Func<bool> ownerStillSelected)
+            Guid selectedWorldId, string approvedSourceDigest, string approvedSourcePathPin,
+            string selectedLocalIdentityPath, Func<bool> ownerStillSelected)
         {
             if (ownerStillSelected == null || !ownerStillSelected())
                 throw new InvalidDataException("Confirm the current local owner before delivering the staged Solo world.");
@@ -133,7 +135,8 @@ namespace SailwindCoop.Sync
                 identity = PreparedSoloWorldImport.OpenPrimary(key);
                 var owner = EmbeddedLocalOwnerPin.ReadHeldPrimary(identity);
                 var receipt = StagedReceipt.Read(stopped.RequireSoloImportStoppedLease(), key, target,
-                    StoppedWorldPackProof.Digest(approvedSourceDigest), owner.PlayerId);
+                    StoppedWorldPackProof.Digest(approvedSourceDigest), StoppedWorldPackProof.Digest(approvedSourcePathPin),
+                    owner.PlayerId);
                 var preparation = new PreparedSoloWorldDelivery(stopped, identity, target, owner, ownerStillSelected, receipt);
                 preparation.RequireCurrentOwner();
                 return preparation;
