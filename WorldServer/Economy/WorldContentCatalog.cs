@@ -5,22 +5,34 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using SailwindCoop.Net;
+using SailwindCoop.Server.Contracts.Atomics;
 using UnityEngine;
 
 namespace SailwindCoop.WorldServer
 {
-    // One immutable, operator-supplied catalog per world. Client registration never adds offers.
+    // One immutable, operator-supplied catalog per world (schema v1 consumables + schema v2 items/cargo/shelf sites).
+    // Client registration never adds offers.
     internal sealed class WorldContentCatalog
     {
         internal const string FileName = "world-content.v1.json";
         internal const string PinKey = "world.content.v1.sha256";
         private const int MaxMods = 16, MaxProducts = 128, MaxOffers = 64;
 
+        internal enum ProductKind : byte
+        {
+            ConsumableBox = 0,
+            SingleItem = 1,
+            Cargo = 2,
+        }
+
         internal sealed class Product
         {
             internal string Key;
             internal ModPackage Mod;
+            internal ProductKind Kind;
             internal int Box, Unit, Capacity;
+            internal float Weight;
+            internal string Category = "misc";
         }
 
         internal sealed class Offer
@@ -28,6 +40,7 @@ namespace SailwindCoop.WorldServer
             internal string Key;
             internal Product Product;
             internal int Port, Currency, Price, RestockMs;
+            internal int NativeSite = -1;
             internal Vector3 Position;
             internal string StockKey => "world.content.v1.stock." + Product.Mod.Registration.ModId.ToString("x8", CultureInfo.InvariantCulture) + "." + Key;
         }
@@ -49,6 +62,7 @@ namespace SailwindCoop.WorldServer
         internal readonly Dictionary<uint, ModPackage> Mods = new Dictionary<uint, ModPackage>();
         internal readonly Dictionary<int, Product> Prefabs = new Dictionary<int, Product>();
         internal readonly List<Offer> Offers = new List<Offer>();
+        internal int SchemaVersion = 1;
         internal byte[] Digest;
 
         internal bool TryResolve(uint modId, ModConsumable.Request request, out Product product, out Offer offer)
@@ -60,8 +74,68 @@ namespace SailwindCoop.WorldServer
             if (request.Op == 1)
                 return mod.Offers.TryGetValue(request.OfferKey, out offer) && offer.Product == product &&
                     request.PrefabIndex == product.Box && request.ExpectedAmount == product.Capacity;
+            if (product.Kind != ProductKind.ConsumableBox)
+                return false;
             return request.Op == 2 ? request.PrefabIndex == product.Box && request.ExpectedAmount <= product.Capacity :
                 request.Op == 3 && request.PrefabIndex == product.Unit;
+        }
+
+        /// <summary>
+        /// Projects this WorldContent catalog into deterministic <see cref="AtomicProviderPack"/> definitions
+        /// compatible with <see cref="AtomicCatalogManifestV1.Compile"/>.
+        /// </summary>
+        internal List<AtomicProviderPack> ToAtomicProviderPacks(string gameBuild = "1.0.5")
+        {
+            var packs = new List<AtomicProviderPack>(Mods.Count);
+            int syntheticSiteBase = 50000;
+            foreach (ModPackage pkg in Mods.Values)
+            {
+                string owner = pkg.Registration.ModGuid;
+                var items = new List<AtomicItemDefinition>();
+                var seenPrefabs = new HashSet<int>();
+                var itemKeyByProduct = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (Product prod in Prefabs.Values)
+                {
+                    if (prod.Mod != pkg || !seenPrefabs.Add(prod.Box)) continue;
+                    string itemKey = owner + ":item." + prod.Key;
+                    itemKeyByProduct[prod.Key] = itemKey;
+                    items.Add(new AtomicItemDefinition(
+                        itemKey,
+                        revision: 1,
+                        stateSchemaRevision: 1,
+                        nativePrefab: prod.Box,
+                        projectionKey: owner + ":projection." + prod.Kind.ToString().ToLowerInvariant()));
+                }
+
+                string ruleKey = owner + ":price.fixed";
+                var rules = new[]
+                {
+                    new AtomicPriceRuleDefinition(ruleKey, revision: 1, AtomicPriceInputs.BaseValue),
+                };
+
+                var offers = new List<AtomicShelfOfferDefinition>(pkg.Offers.Count);
+                foreach (Offer off in pkg.Offers.Values)
+                {
+                    if (!itemKeyByProduct.TryGetValue(off.Product.Key, out string itemKey)) continue;
+                    int site = off.NativeSite >= 0 ? off.NativeSite : syntheticSiteBase++;
+                    offers.Add(new AtomicShelfOfferDefinition(
+                        owner + ":offer." + off.Key,
+                        revision: 1,
+                        itemKey: itemKey,
+                        nativeSite: site,
+                        basePriceRuleKey: ruleKey,
+                        availableInputs: AtomicPriceInputs.BaseValue));
+                }
+
+                packs.Add(new AtomicProviderPack(
+                    providerId: owner,
+                    revision: Math.Max(1, (int)pkg.Registration.SchemaVersion),
+                    gameBuild: gameBuild,
+                    items: items.ToArray(),
+                    offers: offers.ToArray(),
+                    rules: rules));
+            }
+            return packs;
         }
 
         internal static WorldContentCatalog Read(string path, ItemCatalogService items)
@@ -72,8 +146,8 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("World content catalog is missing, linked or too large.");
             byte[] raw = File.ReadAllBytes(path);
             var root = SimpleJson.ParseObject(new UTF8Encoding(false, true).GetString(raw));
-            Require(Integer(root, "schema", 1, 1) == 1, "unsupported schema");
-            var result = new WorldContentCatalog();
+            int schema = Integer(root, "schema", 1, 2);
+            var result = new WorldContentCatalog { SchemaVersion = schema };
             using (var sha = SHA256.Create()) result.Digest = sha.ComputeHash(raw);
             var modRows = SimpleJson.GetObjectList(root, "mods");
             Require(modRows.Count > 0 && modRows.Count <= MaxMods, "invalid mod count");
@@ -104,17 +178,46 @@ namespace SailwindCoop.WorldServer
                 foreach (var desc in SimpleJson.GetObjectList(row, "products"))
                 {
                     string key = Key(desc, "key");
+                    ProductKind kind = ProductKind.ConsumableBox;
+                    if (schema >= 2 && desc.ContainsKey("kind"))
+                    {
+                        string rawKind = SimpleJson.GetString(desc, "kind", "consumable").Trim().ToLowerInvariant();
+                        if (rawKind == "consumable") kind = ProductKind.ConsumableBox;
+                        else if (rawKind == "item") kind = ProductKind.SingleItem;
+                        else if (rawKind == "cargo") kind = ProductKind.Cargo;
+                        else Require(false, "unknown product kind '" + rawKind + "'");
+                    }
+
                     int box = Integer(desc, "boxPrefab", ModConsumable.FirstWorldContentPrefab, short.MaxValue);
-                    int unit = Integer(desc, "unitPrefab", ModConsumable.FirstWorldContentPrefab, short.MaxValue);
-                    Require(box != unit && !result.Prefabs.ContainsKey(box) && !result.Prefabs.ContainsKey(unit) &&
+                    int unit = kind == ProductKind.ConsumableBox || desc.ContainsKey("unitPrefab")
+                        ? Integer(desc, "unitPrefab", ModConsumable.FirstWorldContentPrefab, short.MaxValue)
+                        : box;
+                    bool distinctUnit = kind == ProductKind.ConsumableBox;
+                    Require((!distinctUnit || box != unit) &&
+                        !result.Prefabs.ContainsKey(box) && (!distinctUnit || !result.Prefabs.ContainsKey(unit)) &&
                         !products.ContainsKey(key) && products.Count < MaxProducts && result.Prefabs.Count < 2 * MaxProducts &&
-                        !items.TryGetItem(box, out _) && !items.TryGetItem(unit, out _),
+                        !items.TryGetItem(box, out _) && (!distinctUnit || !items.TryGetItem(unit, out _)),
                         "duplicate or reserved product key/prefab");
-                    var item = new Product { Mod = package, Key = key, Box = box, Unit = unit,
-                        Capacity = Integer(desc, "capacity", 1, ModConsumable.MaxWorldContentCapacity) };
+                    int capacity = kind == ProductKind.SingleItem && !desc.ContainsKey("capacity")
+                        ? 1
+                        : Integer(desc, "capacity", 1, ModConsumable.MaxWorldContentCapacity);
+                    float weight = desc.ContainsKey("weight") ? Math.Max(0f, Number(desc, "weight")) : 0f;
+                    string category = SimpleJson.GetString(desc, "category", kind == ProductKind.Cargo ? "cargo" : "misc");
+                    if (category.Length > 32) category = category.Substring(0, 32);
+                    var item = new Product
+                    {
+                        Mod = package,
+                        Key = key,
+                        Kind = kind,
+                        Box = box,
+                        Unit = unit,
+                        Capacity = capacity,
+                        Weight = weight,
+                        Category = category,
+                    };
                     products.Add(key, item);
                     result.Prefabs.Add(box, item);
-                    result.Prefabs.Add(unit, item);
+                    if (unit != box) result.Prefabs.Add(unit, item);
                 }
                 Require(products.Count > 0, "missing products");
                 var fingerprintRows = new List<string>(products.Count);
@@ -136,9 +239,13 @@ namespace SailwindCoop.WorldServer
                     foreach (var prior in result.Offers)
                         Require(prior.Product.Box != product.Box || (prior.Position - pos).sqrMagnitude >= 1f,
                             "ambiguous shelf for the same product");
+                    int nativeSite = schema >= 2 && desc.ContainsKey("nativeSite")
+                        ? Integer(desc, "nativeSite", 0, int.MaxValue)
+                        : -1;
                     var offer = new Offer { Key = key, Product = product, Position = pos, Port = portId,
                         Currency = Integer(desc, "currency", 0, 3), Price = Integer(desc, "price", 1, 10_000_000),
-                        RestockMs = Integer(desc, "restockMs", 1000, ShopTakenMsg.RespawnMs) };
+                        RestockMs = Integer(desc, "restockMs", 1000, ShopTakenMsg.RespawnMs),
+                        NativeSite = nativeSite };
                     package.Offers.Add(key, offer);
                     result.Offers.Add(offer);
                 }

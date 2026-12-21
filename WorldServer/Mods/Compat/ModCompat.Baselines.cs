@@ -351,6 +351,9 @@ namespace SailwindCoop.WorldServer
                     continue;
                 }
 
+                int cargoPort = WorldServerHost.TryExtractCargoInventorySlot(rec.SceneKey, out int invSlot) && invSlot >= 100
+                    ? invSlot - 100
+                    : -1;
                 AddBaseline(list, new ItemStateMsg
                 {
                     InstanceId = unchecked((int)rec.ItemId),
@@ -359,12 +362,16 @@ namespace SailwindCoop.WorldServer
                     BoatIndex = boatIndex,
                     Pos = pos,
                     Rot = rot,
+                    CrateId = unchecked((int)rec.ParentItemId),
+                    CargoPort = cargoPort,
+                    InventorySlot = -1,
                     Amount = rec.Amount,
                     Health = rec.Health,
                     Sold = rec.IsSold,
                     Nailed = rec.Nailed,
                     Attached = rec.Nailed || rec.Placement == ItemPlacementKind.Fixture,
                     Revision = rec.ItemRevision,
+                    Extras = rec.ExtraValues != null ? (float[])rec.ExtraValues.Clone() : Array.Empty<float>(),
                     Details = new ItemDetails
                     {
                         Hammock = hammock,

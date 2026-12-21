@@ -144,9 +144,9 @@ namespace SailwindCoop.Sync
                     if (_pending.Day > GameState.day) return;
                     if (Apply(_pending))
                     {
+                        _daySent = _pending.Day;
                         _pending = null;
                         _dirty = false;
-                        _daySent = GameState.day;
                     }
                     return;
                 }

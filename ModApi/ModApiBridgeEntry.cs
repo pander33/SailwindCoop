@@ -900,5 +900,13 @@ namespace SailwindCoop.ModApi
 
         public static uint ComputeConfigFingerprint(string[] keyValues)
             => CoopModApi.ComputeConfigFingerprint(keyValues);
+
+        public static bool RegisterNetworkLateTick(string modGuid, Action<float> onLateTick)
+        {
+            if (onLateTick == null || !CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return false;
+            handle.NetworkLateTick += onLateTick;
+            return true;
+        }
     }
 }

@@ -812,7 +812,7 @@ namespace SailwindCoop.WorldServer
         private SpawnObjectMsg BuildDirectItemSpawnMsg(ItemRecord item, VesselRecord vessel)
         {
             bool onBoat = vessel != null;
-            return new SpawnObjectMsg
+            var msg = new SpawnObjectMsg
             {
                 Kind = (byte)NetObjKind.Item,
                 IsSnapshot = true,
@@ -834,6 +834,12 @@ namespace SailwindCoop.WorldServer
                 Amount = item.Amount,
                 Extras = item.ExtraValues ?? Array.Empty<float>(),
             };
+            if (ModCompat != null && ModCompat.TryGetCompatItemDetails(item.ItemId, out string hammock, out byte ovenDoor))
+            {
+                if (!string.IsNullOrEmpty(hammock)) msg.Details.Hammock = hammock;
+                if (ovenDoor != 0) msg.Details.OvenDoor = ovenDoor;
+            }
+            return msg;
         }
 
         private static List<uint> CollectRestoredVesselItemsParentFirst(WorldDatabase db, Guid vesselId)

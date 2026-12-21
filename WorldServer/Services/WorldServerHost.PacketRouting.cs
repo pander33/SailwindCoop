@@ -212,6 +212,14 @@ namespace SailwindCoop.WorldServer
             // Dual-role bubble messages: BubbleLeader broadcasts state, non-leader forwards stamped request to BubbleLeader
             if (handshaked && (type == MsgType.ControlEvent || type == MsgType.PumpStroke || type == MsgType.ItemRequest))
             {
+                if (type == MsgType.PumpStroke)
+                {
+                    var pumpReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                    if (!(Protocol.ReadBody(type, pumpReader) is PumpStrokeMsg pumpMsg))
+                        return;
+                    if (pumpMsg.IsPortable && (session.ModFeatures & ModFeatures.KemyFurnitureInteractions) == 0)
+                        return;
+                }
                 // Direct ItemRequest is checked below so a frozen exact belt sequence
                 // can be retained before the mandatory deck fence drops the packet.
                 if (RequiresScopedAuthorityV1 && type != MsgType.ItemRequest &&

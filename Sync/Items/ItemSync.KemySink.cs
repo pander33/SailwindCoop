@@ -89,7 +89,15 @@ namespace SailwindCoop.Sync
             {
                 if (!localInitiated && retained != null)
                 {
-                    if (peer != null) peer.Send(retained, DeliveryMethod.ReliableOrdered);
+                    if (peer != null)
+                        peer.Send(retained, DeliveryMethod.ReliableOrdered);
+                    else if (SessionGateway.IsDedicatedPlaying && retained.Length > 1)
+                    {
+                        var r = new LiteNetLib.Utils.NetDataReader(retained);
+                        if ((MsgType)r.GetByte() == MsgType.ItemOperationResult &&
+                            Protocol.ReadBody(MsgType.ItemOperationResult, r) is ItemOperationResultMsg decoded)
+                            SessionGateway.Send(decoded, DeliveryMethod.ReliableOrdered);
+                    }
                 }
                 return;
             }
@@ -181,6 +189,11 @@ namespace SailwindCoop.Sync
             CommitKemySinkState(held, heldState, myNetId);
             _operationResults.Replace(result.Actor, result.OperationId, receipt);
             SessionGateway.Send(result, DeliveryMethod.ReliableOrdered);
+            if (SessionGateway.IsDedicatedPlaying)
+            {
+                SessionGateway.Send(sinkState, DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(heldState, DeliveryMethod.ReliableOrdered);
+            }
             RefreshKemySinkVisual(sink.Item);
             RefreshKemySinkVisual(held.Item);
         }

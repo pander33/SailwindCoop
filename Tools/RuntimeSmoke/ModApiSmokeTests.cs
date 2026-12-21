@@ -1336,6 +1336,14 @@ public static class BridgeSmokeProgram
             throw new Exception(""Custom berths leaked to the next session"");
         if ((bool)hasEpProp.GetValue(lcHandle, null))
             throw new Exception(""HasServerEndpoint must clear on session teardown"");
+
+        // Verify NetworkLateTick event wires through CoopModBridge ABI 4
+        int lateTicks = 0;
+        lcBridge.NetworkLateTick += delegate(float dt) { if (dt > 0f) lateTicks++; };
+        MethodInfo lateTickMi = rtType.GetMethod(""LateTick"", BindingFlags.Public | BindingFlags.Static);
+        if (lateTickMi == null) throw new Exception(""Missing ModApiRuntime.LateTick"");
+        lateTickMi.Invoke(null, new object[] { 0.016f });
+        if (lateTicks != 1) throw new Exception(""CoopModBridge.NetworkLateTick did not fire on LateTick (got "" + lateTicks + "")"");
     }
 }";
 

@@ -1930,8 +1930,10 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Assert(coord.HandleModMessage(new ClotheslineStateMsg { Lines = new[] { new ClotheslineStateMsg.Line { HookA = 10, HookB = 11, Items = Array.Empty<ClotheslineStateMsg.Hung>() } } }, leaderA, transport, peers), "Clothesline A");
         Assert(coord.HandleModMessage(new ClotheslineStateMsg { Lines = new[] { new ClotheslineStateMsg.Line { HookA = 20, HookB = 21, Items = Array.Empty<ClotheslineStateMsg.Hung>() } } }, leaderB, transport, peers), "Clothesline B");
 
-        db.Items[501u] = new ItemRecord { ItemId = 501u, PrefabIndex = 100, Placement = ItemPlacementKind.WorldShore, LocalPos = new Vector3(5, 1, 5), LocalRot = Quaternion.identity, Health = 1f, Amount = 1f, ItemRevision = 3u };
+        db.Items[501u] = new ItemRecord { ItemId = 501u, PrefabIndex = 100, Placement = ItemPlacementKind.WorldShore, LocalPos = new Vector3(5, 1, 5), LocalRot = Quaternion.identity, Health = 1f, Amount = 1f, ItemRevision = 3u, ParentItemId = 99u, ExtraValues = new[] { 42.5f } };
         coord.RecordCompatItemDetails(501u, new ItemDetails { Hammock = "hammock:v1:mast", OvenDoor = 2 });
+        coord.RecordCompatItemDetails(999u, new ItemDetails { Hammock = "", OvenDoor = 0 });
+        Assert(!coord.TryGetCompatItemDetails(999u, out _, out _), "Unhung empty hammock must not allocate compat item details");
 
         // Reload coordinator from database sidecars
         var reloaded = new ServerModCompatCoordinator(db, cfg);
@@ -1946,8 +1948,9 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Assert(!reloaded.BuildBaselineMessages(ModFeatures.BetterNpcBoats, Guid.Empty, 1u).Any(b => b.Message is FishingBoatStateMsg),
             "FishingBoats must not replay stale boats after reload");
         var itemDetMsg = reloaded.BuildBaselineMessages(ModFeatures.BetterStoves, Guid.Empty, 1u).Select(b => b.Message).OfType<ItemStateMsg>().Single(m => m.InstanceId == 501);
-        Assert(itemDetMsg.Details.Hammock == "hammock:v1:mast" && itemDetMsg.Details.OvenDoor == 2,
-            "Persisted ItemDetails (Hammock + OvenDoor) must survive reload and emit baseline ItemStateMsg");
+        Assert(itemDetMsg.Details.Hammock == "hammock:v1:mast" && itemDetMsg.Details.OvenDoor == 2 &&
+               itemDetMsg.CrateId == 99 && itemDetMsg.Extras != null && itemDetMsg.Extras.Length == 1 && itemDetMsg.Extras[0] == 42.5f,
+            "Persisted ItemDetails (Hammock + OvenDoor) must survive reload and preserve CrateId/Extras");
     }
 
     private sealed class Sprint3BProbePlugin : SailwindCoop.Server.Contracts.ServerPluginBase
@@ -2088,14 +2091,26 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             Assert(ctx.Items.DespawnItem(spawnedId, out string dsErr), "DespawnItem failed: " + dsErr);
             Assert(plugin.Despawned.Count == 1 && plugin.Despawned[0].ItemId == spawnedId && plugin.Despawned[0].Reason == "PluginDespawn",
                 "ItemDespawnedEvent must fire on despawn");
+
+            // Deleting a previously persistent key with persistent:false must still log to WAL so it does not resurrect
+            Assert(ctx.State.TryWriteState(probeModId, SailwindCoop.Server.Contracts.ContractModStateScope.Global, 12,
+                Guid.Empty, 0u, "", new byte[] { 0x55 }, SailwindCoop.Server.Contracts.ContractModVisibility.Public,
+                SailwindCoop.Server.Contracts.ContractModWritePolicy.ServerPluginOnly, persistent: true, delete: false, out _),
+                "Write persistent key 12");
+            Assert(ctx.State.TryWriteState(probeModId, SailwindCoop.Server.Contracts.ContractModStateScope.Global, 12,
+                Guid.Empty, 0u, "", Array.Empty<byte>(), SailwindCoop.Server.Contracts.ContractModVisibility.Public,
+                SailwindCoop.Server.Contracts.ContractModWritePolicy.ServerPluginOnly, persistent: false, delete: true, out _),
+                "Delete persistent key 12 with persistent:false");
         }
 
-        // Reload world and verify WAL durability of SubmitTransaction
+        // Reload world and verify WAL durability of SubmitTransaction and persistent:false deletion
         using (var host2 = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfg))
         {
             Assert(host2.ModApi.TryGetGlobal(probeModId, 10, out byte[] reloadedVal, out uint reloadedRev) &&
                    reloadedVal.Length == 3 && reloadedVal[0] == 1 && reloadedRev > 0u,
                 "SubmitTransaction WAL write must survive server restart");
+            Assert(!host2.ModApi.TryGetGlobal(probeModId, 12, out _, out _),
+                "Deleting a persistent key with persistent:false must not resurrect after WAL replay");
         }
     }
 
@@ -2147,6 +2162,12 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             Assert(host.Database.Sidecars.TryGetValue(CatalogOverrideGuard.SidecarCatalogOverridesPin, out byte[] storedPin) &&
                    Encoding.UTF8.GetString(storedPin) == pin1,
                 "Combined catalog override pin must be persisted in world sidecar");
+            var manifestSettings = host.ModSharing.BuildManifestSettings("sprint4-catalog", "");
+            Assert(manifestSettings.Any(s =>
+                string.Equals(s.Guid, DedicatedManifestMeta.MetaGuid, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(s.Key, DedicatedManifestMeta.CatalogOverridesPinKey, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(s.Value, pin1, StringComparison.Ordinal)),
+                "Manifest settings must advertise CatalogOverridesPinKey matching CombinedPinHex");
 
             // 2. IPluginContext.AtomicCatalog permission + provider namespace guard
             var deniedPlugin = new Sprint4AtomicPlugin(SailwindCoop.Server.Contracts.PluginPermission.WorldRead);
@@ -2186,8 +2207,71 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
 
             okPlugin.Ctx.AtomicCatalog.Submit(new SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack(
                 "com.smoke.sprint4.atomic", 1, "1.0.5",
-                items: new[] { new SailwindCoop.Server.Contracts.Atomics.AtomicItemDefinition("com.smoke.sprint4.atomic:compass", 1, 1, 25003, "vanilla.generic") }));
-            Assert(host2.GetSubmittedPluginAtomicPacks().Count == 1, "Submitted atomic pack must be stored on WorldServerHost");
+                items: new[] { new SailwindCoop.Server.Contracts.Atomics.AtomicItemDefinition("com.smoke.sprint4.atomic:compass", 1, 1, 25003, "com.smoke.sprint4.atomic:projection.generic") }));
+            okPlugin.Ctx.AtomicCatalog.Submit(new SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack(
+                "com.smoke.sprint4.atomic", 2, "1.0.5",
+                items: new[] { new SailwindCoop.Server.Contracts.Atomics.AtomicItemDefinition("com.smoke.sprint4.atomic:compass", 1, 1, 25003, "com.smoke.sprint4.atomic:projection.generic") }));
+            Assert(host2.GetSubmittedPluginAtomicPacks().Count == 1 && host2.GetSubmittedPluginAtomicPacks()[0].Revision == 2,
+                "Re-submitting same ProviderId from same plugin must replace in place without duplicating");
+
+            // Compile plugin atomic packs through AtomicCatalogRegistryV1 -> immutable AtomicCatalogManifestV1
+            var compiledManifest = host2.CompileSubmittedPluginAtomicCatalog("1.0.5", 1);
+            Assert(compiledManifest != null && compiledManifest.Pin.Length == 64 &&
+                   host2.PluginAtomicCatalogPin == compiledManifest.Pin &&
+                   compiledManifest.TryGetItem("com.smoke.sprint4.atomic:compass", out var compiledItem) &&
+                   compiledItem.NativePrefab == 25003,
+                "CompileSubmittedPluginAtomicCatalog must compile plugin packs into immutable manifest with 64-hex pin");
+
+            host2.ShutdownAllV4Plugins();
+            Assert(host2.GetSubmittedPluginAtomicPacks().Count == 0 && host2.PluginAtomicCatalogPin == "",
+                "Tearing down a plugin must remove its submitted atomic packs and clear compiled pin");
+
+            // 3. WorldContent v2 schema (SingleItem + Cargo + nativeSite) + projection into AtomicCatalogManifestV1
+            var v2ProdRows = new[]
+            {
+                "brass-sextant:25101:25101:1",
+                "spice-crate:25102:25102:4",
+            };
+            var v2OfferRows = new[]
+            {
+                "gdc-sextant:brass-sextant:0:0:450:60000",
+                "gdc-spices:spice-crate:0:0:900:120000",
+            };
+            string v2PrefabFp = ModConsumable.WorldContentPrefabFingerprint(v2ProdRows).ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
+            string v2ConfigFp = ModConsumable.WorldContentFingerprint(v2OfferRows).ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
+            Assert(WorldPortCatalog.TryGetPort(0, out var port0), "Port 0 must exist");
+            string v2Path = Path.Combine(worldDir, "world-content.v2.test.json");
+            File.WriteAllText(v2Path,
+                "{\"schema\":2,\"mods\":[{\"guid\":\"com.smoke.wc2\",\"version\":\"1.0.0\",\"schema\":1," +
+                "\"prefabFingerprint\":\"" + v2PrefabFp + "\",\"configFingerprint\":\"" + v2ConfigFp + "\"," +
+                "\"products\":[" +
+                "{\"key\":\"brass-sextant\",\"kind\":\"item\",\"boxPrefab\":25101,\"category\":\"tool\",\"weight\":1.5}," +
+                "{\"key\":\"spice-crate\",\"kind\":\"cargo\",\"boxPrefab\":25102,\"capacity\":4,\"category\":\"spices\",\"weight\":18.0}]," +
+                "\"offers\":[" +
+                "{\"key\":\"gdc-sextant\",\"product\":\"brass-sextant\",\"port\":0,\"currency\":0,\"price\":450,\"restockMs\":60000,\"nativeSite\":7001,\"x\":" +
+                port0.X.ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"y\":2,\"z\":" +
+                port0.Z.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}," +
+                "{\"key\":\"gdc-spices\",\"product\":\"spice-crate\",\"port\":0,\"currency\":0,\"price\":900,\"restockMs\":120000,\"nativeSite\":7002,\"x\":" +
+                (port0.X + 2f).ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"y\":2,\"z\":" +
+                port0.Z.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}]}]}",
+                Encoding.UTF8);
+
+            var wc2 = WorldContentCatalog.Read(v2Path, host2.ItemCatalog);
+            Assert(wc2.SchemaVersion == 2 && wc2.Offers.Count == 2 && wc2.Prefabs[25101].Kind == WorldContentCatalog.ProductKind.SingleItem &&
+                   wc2.Prefabs[25102].Kind == WorldContentCatalog.ProductKind.Cargo && wc2.Prefabs[25102].Weight == 18f,
+                "WorldContentCatalog schema 2 must parse SingleItem and Cargo products with weight/category");
+            uint wc2ModId = ModIdHasher.ComputeModId("com.smoke.wc2");
+            Assert(wc2.TryResolve(wc2ModId, new ModConsumable.Request { Op = 1, OfferKey = "gdc-sextant", PrefabIndex = 25101, ExpectedAmount = 1 }, out _, out _),
+                "WorldContent v2 SingleItem must resolve Op=1 buy");
+            Assert(!wc2.TryResolve(wc2ModId, new ModConsumable.Request { Op = 2, SourceId = 1, PrefabIndex = 25101, ExpectedAmount = 1 }, out _, out _),
+                "WorldContent v2 SingleItem must reject Op=2 consumable unpack");
+            var wc2Packs = wc2.ToAtomicProviderPacks("1.0.5");
+            Assert(wc2Packs.Count == 1, "Expected 1 atomic pack projected from WorldContent v2");
+            var wc2Reg = new AtomicCatalogRegistryV1("1.0.5", 1, new SailwindCoop.Server.Contracts.Atomics.AtomicProviderDependency("com.smoke.wc2", 1));
+            wc2Reg.ForProvider("com.smoke.wc2", AtomicCatalogManifestV1.Hash(Encoding.UTF8.GetBytes("wc2-pin"))).Submit(wc2Packs[0]);
+            var wc2Manifest = wc2Reg.Freeze();
+            Assert(wc2Manifest.Pin.Length == 64 && wc2Manifest.TryGetShelfSite(7001, out var s7001) && s7001.ItemKey == "com.smoke.wc2:item.brass-sextant",
+                "WorldContent v2 projected packs must compile cleanly into AtomicCatalogManifestV1 with native shelf sites");
         }
     }
 }

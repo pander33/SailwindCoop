@@ -421,7 +421,8 @@ namespace SailwindCoop.WorldServer
                     if (nextRev == 0u) nextRev = 1u;
                     stagedHw = nextRev;
                     stagedRevisions[key] = nextRev;
-                    if (op.Persistent) anyPersistent = true;
+                    if (op.Persistent || (existing != null && existing.Persistent))
+                        anyPersistent = true;
 
                     prepared.Add(new PreparedOp
                     {
@@ -557,9 +558,10 @@ namespace SailwindCoop.WorldServer
                 if (!CheckKeyQuotasLocked(key, delete, val.Length, out _, stagedKeys, stagedEntityDeltas, ref stagedTotalBytes, ref stagedNewDictEntries))
                     return false;
 
-                if (persistent && _wal != null)
+                _entries.TryGetValue(key, out StoredModEntry existing);
+                bool needsWal = _wal != null && (persistent || (existing != null && existing.Persistent));
+                if (needsWal)
                 {
-                    _entries.TryGetValue(key, out StoredModEntry existing);
                     uint hw = _highWaterRevisionByMod.TryGetValue(key.ModId, out uint prevHw) ? prevHw : 0u;
                     uint nextRev = Math.Max(hw, existing != null ? existing.Revision : 0u) + 1u;
                     if (nextRev == 0u) nextRev = 1u;
@@ -572,7 +574,7 @@ namespace SailwindCoop.WorldServer
                             SchemaVersion = 1,
                             Visibility = visibility,
                             WritePolicy = writePolicy,
-                            Persistent = true,
+                            Persistent = persistent,
                             Delete = delete,
                             Value = val,
                             NewRevision = nextRev,

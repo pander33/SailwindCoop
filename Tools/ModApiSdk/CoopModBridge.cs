@@ -154,6 +154,7 @@ namespace SailwindCoop.ModBridge
         private delegate void DisposeInterpolatorDel(uint handleId);
         private delegate uint ComputeConfigFingerprintDel(string[] keyValues);
         private delegate bool DeclareWorldContentAutoDel(string modGuid, string[] productKeys, int[] boxPrefabs, int[] unitPrefabs, int[] capacities, out uint computedFingerprint);
+        private delegate bool RegisterNetworkLateTickDel(string modGuid, Action<float> onLateTick);
 
         private static readonly object BindLock = new object();
         private static volatile bool _bindAttempted;
@@ -248,6 +249,7 @@ namespace SailwindCoop.ModBridge
         private static DisposeInterpolatorDel _disposeInterpolator;
         private static ComputeConfigFingerprintDel _computeConfigFingerprint;
         private static DeclareWorldContentAutoDel _declareWorldContentAuto;
+        private static RegisterNetworkLateTickDel _registerNetworkLateTick;
 
         private struct SoloStateKey : IEquatable<SoloStateKey>
         {
@@ -314,6 +316,7 @@ namespace SailwindCoop.ModBridge
         public event Action<uint, int, GameObject> ItemRegistered;
         public event Action<uint> ItemDespawned;
         public event Action<float> NetworkTick;
+        public event Action<float> NetworkLateTick;
         public event Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> StateChanged;
 
         public CoopModBridge(
@@ -352,6 +355,8 @@ namespace SailwindCoop.ModBridge
                         RaiseItemRegistered,
                         RaiseItemDespawned);
                 }
+                if (_registerNetworkLateTick != null)
+                    _registerNetworkLateTick(ModGuid, RaiseNetworkLateTick);
             }
         }
 
@@ -1153,6 +1158,12 @@ namespace SailwindCoop.ModBridge
             if (cb != null) cb(dt);
         }
 
+        private void RaiseNetworkLateTick(float dt)
+        {
+            Action<float> cb = NetworkLateTick;
+            if (cb != null) cb(dt);
+        }
+
         private void RaiseStateChanged(
             byte scope,
             ushort keyId,
@@ -1322,6 +1333,7 @@ namespace SailwindCoop.ModBridge
                         _disposeInterpolator = TryBindOptional<DisposeInterpolatorDel>(entryType, "DisposeInterpolator");
                         _computeConfigFingerprint = TryBindOptional<ComputeConfigFingerprintDel>(entryType, "ComputeConfigFingerprint");
                         _declareWorldContentAuto = TryBindOptional<DeclareWorldContentAutoDel>(entryType, "DeclareWorldContentAuto");
+                        _registerNetworkLateTick = TryBindOptional<RegisterNetworkLateTickDel>(entryType, "RegisterNetworkLateTick");
                         _hasBridgeV4 = _hasBridgeV3 &&
                                        _registerCustomPrefabs != null &&
                                        _isBubbleLeader != null &&

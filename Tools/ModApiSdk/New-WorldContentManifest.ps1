@@ -28,7 +28,8 @@ function Get-Crc32([byte[]]$Bytes) {
 }
 
 function Get-RowFingerprint([string[]]$Rows) {
-    $sorted = [string[]]($Rows | Sort-Object { $_ } -CaseSensitive)
+    [string[]]$sorted = @($Rows)
+    [Array]::Sort($sorted, [StringComparer]::Ordinal)
     $text = ($sorted -join "`n") + "`n"
     $bytes = [Text.Encoding]::UTF8.GetBytes($text)
     return Get-Crc32 $bytes
@@ -37,7 +38,7 @@ function Get-RowFingerprint([string[]]$Rows) {
 $fullPath = (Resolve-Path -LiteralPath $ManifestPath).Path
 $rawText = [IO.File]::ReadAllText($fullPath)
 $doc = $rawText | ConvertFrom-Json
-if ($doc.schema -ne 1) { throw "Unsupported world-content schema '$($doc.schema)'. Expected 1." }
+if ($doc.schema -ne 1 -and $doc.schema -ne 2) { throw "Unsupported world-content schema '$($doc.schema)'. Expected 1 or 2." }
 if (!$doc.mods -or $doc.mods.Count -eq 0) { throw 'Manifest contains no mods.' }
 
 $summary = @()
@@ -52,15 +53,24 @@ foreach ($mod in $doc.mods) {
     $usedPrefabs = [Collections.Generic.HashSet[int]]::new()
     foreach ($p in $mod.products) {
         $key = [string]$p.key
+        $kind = 'consumable'
+        if ($doc.schema -ge 2 -and $null -ne $p.PSObject.Properties['kind'] -and ![string]::IsNullOrWhiteSpace([string]$p.kind)) {
+            $kind = ([string]$p.kind).Trim().ToLowerInvariant()
+            if ($kind -ne 'consumable' -and $kind -ne 'item' -and $kind -ne 'cargo') {
+                throw "Product '$key' has unknown kind '$kind' (expected consumable, item, or cargo)."
+            }
+        }
         $box = [int]$p.boxPrefab
-        $unit = [int]$p.unitPrefab
-        $cap = [int]$p.capacity
+        $hasUnit = ($null -ne $p.PSObject.Properties['unitPrefab'] -and $null -ne $p.unitPrefab)
+        $unit = if ($kind -eq 'consumable' -or $hasUnit) { [int]$p.unitPrefab } else { $box }
+        $hasCap = ($null -ne $p.PSObject.Properties['capacity'] -and $null -ne $p.capacity)
+        $cap = if ($kind -eq 'item' -and !$hasCap) { 1 } else { [int]$p.capacity }
         if ($key -notmatch '^[a-z0-9_-]{1,48}$') { throw "Invalid product key '$key' in '$guid'." }
         if (!$productKeys.Add($key)) { throw "Duplicate product key '$key' in '$guid'." }
-        if ($box -lt 24560 -or $box -gt 32767 -or $unit -lt 24560 -or $unit -gt 32767 -or $box -eq $unit) {
-            throw "Product '$key' prefabs ($box, $unit) must be distinct and within 24560..32767."
+        if ($box -lt 24568 -or $box -gt 32767 -or $unit -lt 24568 -or $unit -gt 32767 -or ($kind -eq 'consumable' -and $box -eq $unit)) {
+            throw "Product '$key' prefabs ($box, $unit) must be within 24568..32767 (and distinct for consumable)."
         }
-        if (!$usedPrefabs.Add($box) -or !$usedPrefabs.Add($unit)) {
+        if (!$usedPrefabs.Add($box) -or ($unit -ne $box -and !$usedPrefabs.Add($unit))) {
             throw "Duplicate prefab slot in '$guid'."
         }
         if ($cap -lt 1 -or $cap -gt 64) { throw "Product '$key' capacity ($cap) must be in 1..64." }

@@ -161,6 +161,7 @@ namespace SailwindCoop.Sync
                 // BoatColors' EnterBoat postfix loads the boat's colours into its config sliders, whose
                 // SettingChanged calls UpdateColor with the colour already shown.
                 if (!__state.Known || Same(__state.Before, __1)) return;
+                _pendingColors.Remove(__0);
                 SessionGateway.SendMod(new BoatColorStateMsg
                 {
                     Key = __0,
@@ -187,6 +188,7 @@ namespace SailwindCoop.Sync
                 if (mat == null) return;
                 Color c = mat.color;
                 if (!__state.Known || Same(__state.Before, c)) return;   // already the default colour
+                _pendingColors.Remove(__0);
                 SessionGateway.SendMod(new BoatColorStateMsg { Key = __0, R = c.r, G = c.g, B = c.b, A = c.a },
                     ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered);
             }

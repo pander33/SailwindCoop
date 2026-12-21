@@ -603,7 +603,10 @@ namespace SailwindCoop.WorldServer
                 if (!offlineMaintenanceMode && (NativeShelfCheckoutWal.IsEnabled(Database) ||
                     (Database.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)) ConfigureNativeShelfPilot();
                 Services.Register(ModCompat);
-                ModSharing = new ServerModSharing(Config, _worldDir, EmitLog);
+                ModSharing = new ServerModSharing(Config, _worldDir, EmitLog)
+                {
+                    CatalogOverridesPinProvider = () => CatalogOverrides?.CombinedPinHex ?? "",
+                };
                 if (!offlineMaintenanceMode && !deferModSharingScan)
                     ModSharing.GetSnapshot(0L);
 

@@ -98,6 +98,7 @@ namespace SailwindCoop.WorldServer
         private readonly ServerConfig _config;
         private readonly string _worldDir;
         private readonly Action<string> _log;
+        internal Func<string> CatalogOverridesPinProvider;
         private bool _hasExplicitSource;
         private string _explicitPluginsRoot = "";
         private Func<List<LoadedPlugin>> _explicitPluginsProvider;
@@ -198,6 +199,18 @@ namespace SailwindCoop.WorldServer
                     Section = DedicatedManifestMeta.Section,
                     Key = DedicatedManifestMeta.EnforceSettingsKey,
                     Value = "true",
+                });
+            }
+
+            string catalogPin = (CatalogOverridesPinProvider?.Invoke() ?? "").Trim();
+            if (catalogPin.Length > 0 && list.Count < ModLimits.MaxSettings)
+            {
+                list.Add(new ModSetting
+                {
+                    Guid = DedicatedManifestMeta.MetaGuid,
+                    Section = DedicatedManifestMeta.Section,
+                    Key = DedicatedManifestMeta.CatalogOverridesPinKey,
+                    Value = ClipText(catalogPin),
                 });
             }
 

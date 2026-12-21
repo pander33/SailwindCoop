@@ -105,42 +105,65 @@ namespace SailwindCoop.Sync
 
         private static bool BeforeClick(ShipItem __instance, PickupableItem __0, ref bool __result, bool __runOriginal)
         {
-            if (!__runOriginal || !SessionGateway.IsGameplayConnected()) return true;
-            var sink = FindSink(__instance);
-            var held = FindHeld(__0);
-            if (sink == null || held == null) return true;
-            __result = false;
-            if (!InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
-                Process(sink, held, KemySinkInput.Click);
-            return false;
+            try
+            {
+                if (!__runOriginal || !SessionGateway.IsGameplayConnected()) return true;
+                var sink = FindSink(__instance);
+                var held = FindHeld(__0);
+                if (sink == null || held == null) return true;
+                __result = false;
+                if (!InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
+                    Process(sink, held, KemySinkInput.Click);
+                return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[KemySink] BeforeClick: " + e.Message);
+                return true;
+            }
         }
 
         private static bool BeforeVendorClick(Component __instance, PickupableItem __1, ref bool __result)
         {
-            if (!SessionGateway.IsGameplayConnected() || ResolveSink(__instance) == null || FindHeld(__1) == null)
+            try
+            {
+                if (!SessionGateway.IsGameplayConnected() || ResolveSink(__instance) == null || FindHeld(__1) == null)
+                    return true;
+                __result = true;
+                return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[KemySink] BeforeVendorClick: " + e.Message);
                 return true;
-            __result = true;
-            return false;
+            }
         }
 
         private static bool BeforeKettlePoll(ref bool __result, bool __runOriginal)
         {
-            if (!__runOriginal || !SessionGateway.IsGameplayConnected()) return true;
-            foreach (var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())
+            try
             {
-                if (pointer == null) continue;
-                var pickup = pointer.GetHeldItem();
-                var held = pickup != null ? pickup.GetComponent<ShipItemKettle>() : null;
-                if (held == null || !held.sold) continue;
-                var target = pointer.GetPointedAtItem();
-                if (target == null && _pointedButton?.GetValue(pointer) is GoPointerButton button && button != null)
-                    target = button.GetComponent<ShipItem>() ?? button.GetComponentInParent<ShipItem>();
-                var sink = FindSink(target);
-                if (sink == null) continue;
-                __result = true;
-                if (!InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
-                    Process(sink, held, KemySinkInput.LookedKettle);
-                return false;
+                if (!__runOriginal || !SessionGateway.IsGameplayConnected()) return true;
+                foreach (var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())
+                {
+                    if (pointer == null) continue;
+                    var pickup = pointer.GetHeldItem();
+                    var held = pickup != null ? pickup.GetComponent<ShipItemKettle>() : null;
+                    if (held == null || !held.sold) continue;
+                    var target = pointer.GetPointedAtItem();
+                    if (target == null && _pointedButton?.GetValue(pointer) is GoPointerButton button && button != null)
+                        target = button.GetComponent<ShipItem>() ?? button.GetComponentInParent<ShipItem>();
+                    var sink = FindSink(target);
+                    if (sink == null) continue;
+                    __result = true;
+                    if (!InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
+                        Process(sink, held, KemySinkInput.LookedKettle);
+                    return false;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[KemySink] BeforeKettlePoll: " + e.Message);
             }
             return true;
         }

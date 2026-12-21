@@ -78,6 +78,8 @@ namespace SailwindCoop.Sync
         private readonly HashSet<uint> _awaiting = new HashSet<uint>();
         private string _hostSimulationProblem;
         private bool _requiresClassicEconomy, _validatedClassicEconomy;
+        /// <summary>Dedicated: SHA-256 combined pin of the server's active catalog overrides (empty if none).</summary>
+        public string RemoteCatalogOverridesPin { get; private set; } = "";
 
         // Client.
         private Phase _phase;
@@ -188,6 +190,7 @@ namespace SailwindCoop.Sync
             _hostSettings = new ModSetting[0];
             _remoteSettings = new ModSetting[0];
             _hostSimulationProblem = _clientSimulationProblem = null;
+            RemoteCatalogOverridesPin = "";
             _requiresClassicEconomy = _validatedClassicEconomy = false;
             _simulationChecked = false;
             _diffs = new List<ModDiff>();
@@ -554,6 +557,14 @@ namespace SailwindCoop.Sync
 #endif
                 _localOnly = ModCatalog.LocalOnly(mods, local, excludedSet);
                 _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, ReadSettings("Client"));
+                RemoteCatalogOverridesPin = ModCatalog.SettingValue(
+                    _remoteSettings,
+                    DedicatedManifestMeta.MetaGuid,
+                    DedicatedManifestMeta.Section,
+                    DedicatedManifestMeta.CatalogOverridesPinKey) ?? "";
+                if (RemoteCatalogOverridesPin.Length > 0)
+                    Plugin.Logger.LogInfo("[Mods] role=DedicatedClient server catalog overrides pin: " +
+                        RemoteCatalogOverridesPin.Substring(0, Math.Min(12, RemoteCatalogOverridesPin.Length)));
                 bool enforceSettings = string.Equals(
                     ModCatalog.SettingValue(
                         _remoteSettings,

@@ -157,14 +157,24 @@ namespace SailwindCoop.Sync
             {
                 if (rawPayload != null)
                     _pendingWorldPayload = rawPayload;
-                else if (startPos >= 0 && r.BaseStream is MemoryStream ms)
+                else if (startPos >= 0 && r.BaseStream.CanSeek)
                 {
-                    int len = (int)(r.BaseStream.Position - startPos);
-                    if (len > 0 && startPos + len <= ms.Length)
+                    long endPos = r.BaseStream.Position;
+                    int len = (int)(endPos - startPos);
+                    if (len > 0 && endPos <= r.BaseStream.Length)
                     {
                         var copy = new byte[len];
-                        Buffer.BlockCopy(ms.GetBuffer(), (int)startPos, copy, 0, len);
-                        _pendingWorldPayload = copy;
+                        r.BaseStream.Position = startPos;
+                        int read = 0;
+                        while (read < len)
+                        {
+                            int n = r.BaseStream.Read(copy, read, len - read);
+                            if (n <= 0) break;
+                            read += n;
+                        }
+                        r.BaseStream.Position = endPos;
+                        if (read == len)
+                            _pendingWorldPayload = copy;
                     }
                 }
                 _nextPendingWorldRetry = Time.unscaledTime + 0.5f;

@@ -404,14 +404,27 @@ namespace SailwindCoop.Server
                 PluginPermission mask = PluginPermission.None;
                 for (int i = 0; i < list.Count; i++)
                 {
-                    string name = (Convert.ToString(list[i]) ?? "").Trim();
-                    if (name.Length == 0) continue;
+                    if (!(list[i] is string rawName))
+                    {
+                        log?.Invoke("[ServerPluginLoader] Rejected non-string permission entry in manifest for " + Path.GetFileName(dllPath));
+                        manifestInvalid = true;
+                        return PluginPermission.None;
+                    }
+                    string name = rawName.Trim();
+                    if (name.Length == 0)
+                    {
+                        log?.Invoke("[ServerPluginLoader] Rejected empty permission entry in manifest for " + Path.GetFileName(dllPath));
+                        manifestInvalid = true;
+                        return PluginPermission.None;
+                    }
                     if (name == "*" || string.Equals(name, "All", StringComparison.OrdinalIgnoreCase))
                     {
                         mask = PluginPermission.All;
-                        break;
+                        continue;
                     }
-                    if (!Enum.TryParse(name, ignoreCase: true, out PluginPermission flag))
+                    if (!char.IsLetter(name[0]) || name.IndexOf(',') >= 0 ||
+                        !Enum.TryParse(name, ignoreCase: true, out PluginPermission flag) ||
+                        !Enum.IsDefined(typeof(PluginPermission), flag))
                     {
                         log?.Invoke("[ServerPluginLoader] Rejected unknown permission \"" + name + "\" in manifest for " + Path.GetFileName(dllPath));
                         manifestInvalid = true;

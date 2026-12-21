@@ -750,19 +750,20 @@ namespace SailwindCoop.Sync
                     }
                     else
                     {
+                        int pendingKey = msg.Kind == KeepsakeKind.IncenseToggle
+                            ? msg.HolderInstanceId
+                            : unchecked((msg.HolderInstanceId * 397) ^ ((int)msg.Slot << 20) ^ 0x5A5A);
                         var holder = items?.FindByInstanceId(msg.HolderInstanceId);
                         bool missingItem = msg.Kind == KeepsakeKind.RackAttach &&
                             (items == null || items.FindByInstanceId(msg.ItemInstanceId) == null);
                         if (holder == null || missingItem)
                         {
-                            int key = msg.Kind == KeepsakeKind.IncenseToggle
-                                ? msg.HolderInstanceId
-                                : unchecked((msg.HolderInstanceId * 397) ^ ((int)msg.Slot << 20) ^ msg.ItemInstanceId);
-                            _pendingStates.Receive(key, msg, Time.unscaledTime, TryApplyPendingState);
+                            _pendingStates.Receive(pendingKey, msg, Time.unscaledTime, TryApplyPendingState);
                             _nextPendingPoll = 0f;
                         }
                         else
                         {
+                            _pendingStates.Remove(pendingKey);
                             ApplyHolderState(msg, holder, items);
                         }
                     }

@@ -51,15 +51,69 @@ namespace SailwindCoop.WorldServer
         // shim. Its actual validators, if any, are visible on the event bus.
         internal static bool IsV4EndpointOwnerShim(ISailwindServerPlugin instance) => instance is LegacyBridgeShim;
 
+        private sealed class SubmittedAtomicPackEntry
+        {
+            public string OwnerGuid;
+            public string ProviderId;
+            public SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack Pack;
+        }
+
         private readonly List<RegisteredV4Plugin> _v4Plugins = new List<RegisteredV4Plugin>();
         private readonly ServiceContainer _pluginServices = new ServiceContainer();
-        private readonly List<SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack> _submittedAtomicPacks =
-            new List<SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack>();
+        private readonly List<SubmittedAtomicPackEntry> _submittedAtomicPacks =
+            new List<SubmittedAtomicPackEntry>();
 
         public int V4PluginCount => _v4Plugins.Count;
+        internal AtomicCatalogManifestV1 CompiledPluginAtomicCatalog { get; private set; }
+        public string PluginAtomicCatalogPin { get; private set; } = "";
+
         public IReadOnlyList<SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack> GetSubmittedPluginAtomicPacks()
         {
-            lock (_submittedAtomicPacks) return _submittedAtomicPacks.ToArray();
+            lock (_submittedAtomicPacks)
+            {
+                var result = new SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack[_submittedAtomicPacks.Count];
+                for (int i = 0; i < _submittedAtomicPacks.Count; i++)
+                    result[i] = _submittedAtomicPacks[i].Pack;
+                return result;
+            }
+        }
+
+        /// <summary>
+        /// Compiles all plugin-submitted <see cref="SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack"/> entries
+        /// through <see cref="AtomicCatalogRegistryV1"/> / <see cref="AtomicCatalogManifestV1"/> so cross-plugin collisions,
+        /// dependency graphs, and schema invariants fail closed with a deterministic SHA-256 catalog pin.
+        /// </summary>
+        internal AtomicCatalogManifestV1 CompileSubmittedPluginAtomicCatalog(string gameBuild = "1.0.5", int revision = 1)
+        {
+            SubmittedAtomicPackEntry[] snapshot;
+            lock (_submittedAtomicPacks)
+                snapshot = _submittedAtomicPacks.ToArray();
+
+            if (snapshot.Length == 0)
+            {
+                CompiledPluginAtomicCatalog = null;
+                PluginAtomicCatalogPin = "";
+                return null;
+            }
+
+            var expected = new SailwindCoop.Server.Contracts.Atomics.AtomicProviderDependency[snapshot.Length];
+            for (int i = 0; i < snapshot.Length; i++)
+                expected[i] = new SailwindCoop.Server.Contracts.Atomics.AtomicProviderDependency(snapshot[i].ProviderId, snapshot[i].Pack.Revision);
+
+            var registry = new AtomicCatalogRegistryV1(gameBuild, revision, expected);
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                SubmittedAtomicPackEntry entry = snapshot[i];
+                string sourcePin = AtomicCatalogManifestV1.Hash(
+                    System.Text.Encoding.UTF8.GetBytes("plugin:" + entry.OwnerGuid + "|provider:" + entry.ProviderId + "|rev:" + entry.Pack.Revision));
+                registry.ForProvider(entry.ProviderId, sourcePin).Submit(entry.Pack);
+            }
+
+            AtomicCatalogManifestV1 manifest = registry.Freeze();
+            CompiledPluginAtomicCatalog = manifest;
+            PluginAtomicCatalogPin = manifest.Pin;
+            EmitLog("[AtomicCatalog] Compiled " + snapshot.Length + " plugin atomic pack(s); pin=" + manifest.Pin.Substring(0, Math.Min(12, manifest.Pin.Length)));
+            return manifest;
         }
 
         private static bool MeetsMinimumVersion(string actual, string minimum)
@@ -210,6 +264,14 @@ namespace SailwindCoop.WorldServer
             _pluginServices.UnregisterOwner(guid);
             Ports?.UnregisterOwner(guid);
             Economy?.UnregisterMarketPriceModifiersByOwner(guid);
+            lock (_submittedAtomicPacks)
+            {
+                if (_submittedAtomicPacks.RemoveAll(e => string.Equals(e.OwnerGuid, guid, StringComparison.OrdinalIgnoreCase)) > 0)
+                {
+                    CompiledPluginAtomicCatalog = null;
+                    PluginAtomicCatalogPin = "";
+                }
+            }
             PluginHost?.RemovePluginAndEndpoints(entry.LegacyOwnerShim);
             try { entry.LoaderHandle?.Dispose(); } catch { }
             entry.LoaderHandle = null;
@@ -1816,9 +1878,24 @@ namespace SailwindCoop.WorldServer
                 }
                 lock (_host._submittedAtomicPacks)
                 {
+                    for (int i = 0; i < _host._submittedAtomicPacks.Count; i++)
+                    {
+                        SubmittedAtomicPackEntry existing = _host._submittedAtomicPacks[i];
+                        if (!string.Equals(existing.ProviderId, providerId, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (!string.Equals(existing.OwnerGuid, pluginGuid, StringComparison.OrdinalIgnoreCase))
+                            throw new UnauthorizedAccessException("AtomicProviderPack.ProviderId '" + providerId + "' is already owned by another plugin.");
+                        existing.Pack = pack;
+                        return;
+                    }
                     if (_host._submittedAtomicPacks.Count >= 64)
                         throw new InvalidOperationException("Plugin atomic pack limit reached (64).");
-                    _host._submittedAtomicPacks.Add(pack);
+                    _host._submittedAtomicPacks.Add(new SubmittedAtomicPackEntry
+                    {
+                        OwnerGuid = pluginGuid,
+                        ProviderId = providerId,
+                        Pack = pack,
+                    });
                 }
             }
         }

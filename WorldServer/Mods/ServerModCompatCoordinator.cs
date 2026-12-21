@@ -391,6 +391,8 @@ namespace SailwindCoop.WorldServer
             bool changed = false;
             if (!_compatItemDetails.TryGetValue(itemId, out PersistedCompatItemDetails entry))
             {
+                if ((!hasHammock || details.Hammock.Length == 0) && !hasOvenDoor)
+                    return;
                 if (_compatItemDetails.Count >= MaxEntriesPerMap) return;
                 entry = new PersistedCompatItemDetails();
                 _compatItemDetails[itemId] = entry;

@@ -178,28 +178,40 @@ namespace SailwindCoop.Sync
         private struct DrainGuard { internal bool Active; internal float NativeRate; }
 
         private static bool BeforeActivate(BilgePump __instance)
-            => Permit(__instance, alwaysNotice: true, out _);
+        {
+            try { return Permit(__instance, alwaysNotice: true, out _); }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[KemyPortablePump] BeforeActivate: " + e.Message); return true; }
+        }
 
         private static bool BeforeUpdate(BilgePump __instance, out DrainGuard __state)
         {
             __state = default;
-            if (!Permit(__instance, alwaysNotice: false, out bool guestPortable))
+            try
             {
-                var audio = __instance != null ? NativePumpAudio?.GetValue(__instance) as AudioSource : null;
-                if (audio != null && audio.isPlaying) audio.Stop();
-                return false;
+                if (!Permit(__instance, alwaysNotice: false, out bool guestPortable))
+                {
+                    var audio = __instance != null ? NativePumpAudio?.GetValue(__instance) as AudioSource : null;
+                    if (audio != null && audio.isPlaying) audio.Stop();
+                    return false;
+                }
+                if (guestPortable)
+                {
+                    __state = new DrainGuard { Active = true, NativeRate = __instance.drainRate };
+                    __instance.drainRate = 0f;
+                }
+                return true;
             }
-            if (guestPortable)
+            catch (Exception e)
             {
-                __state = new DrainGuard { Active = true, NativeRate = __instance.drainRate };
-                __instance.drainRate = 0f;
+                Plugin.Logger?.LogWarning("[KemyPortablePump] BeforeUpdate: " + e.Message);
+                return true;
             }
-            return true;
         }
 
         private static Exception AfterUpdate(BilgePump __instance, DrainGuard __state, Exception __exception)
         {
-            if (__state.Active && __instance != null) __instance.drainRate = __state.NativeRate;
+            try { if (__state.Active && __instance != null) __instance.drainRate = __state.NativeRate; }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[KemyPortablePump] AfterUpdate: " + e.Message); }
             return __exception;
         }
 

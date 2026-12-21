@@ -65,7 +65,7 @@ namespace ServerCompanionSample
                     gameBuild: "1.0.5",
                     items: new[]
                     {
-                        new AtomicItemDefinition(PluginGuid + ":sample-token", 1, 1, 24600, "vanilla.generic"),
+                        new AtomicItemDefinition(PluginGuid + ":sample-token", 1, 1, 24600, PluginGuid + ":projection.generic"),
                     }));
             }
         }
