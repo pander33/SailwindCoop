@@ -20,6 +20,41 @@ namespace SailwindCoop.Runtime
             public override int GetHashCode() => Key.GetHashCode() ^ Command.GetHashCode();
         }
 
+        // An internal binding for the compiled-only author sample. Copy immutable
+        // canonical bytes, retain the whole scoped key, and share the same checkout
+        // and slot journal. Restoring this value grants neither consent nor authority.
+        internal sealed class AuthorOperation
+        {
+            internal readonly W.Key Key;
+            internal readonly ushort Kind;
+            private readonly byte[] _request;
+            private readonly AtomicCheckoutClient _draftOwner;
+
+            private AuthorOperation(W.Key key, ushort kind, byte[] request, AtomicCheckoutClient draftOwner)
+            { Key = key; Kind = kind; _request = (byte[])request.Clone(); _draftOwner = draftOwner; }
+
+            private static bool Valid(W.Key key, ushort kind, byte[] request) =>
+                key.Stream.Valid && key.Sequence != 0 && key.Id != Guid.Empty && kind != 0 &&
+                request != null && request.Length > 0 && request.Length <= W.MaxRequest;
+
+            internal static AuthorOperation Restore(W.Key key, ushort kind, byte[] canonicalRequest) =>
+                Valid(key, kind, canonicalRequest) ? new AuthorOperation(key, kind, canonicalRequest, null) : null;
+
+            internal static AuthorOperation DescribeNew(AtomicCheckoutClient checkout, Guid callerOperationId,
+                ushort kind, byte[] canonicalRequest)
+            {
+                if (!checkout.TryPlanNextKey(callerOperationId, out var key) ||
+                    !checkout.TryReadCurrentJournal(out var current) || current?.Pending == true) return null;
+                return Valid(key, kind, canonicalRequest) ? new AuthorOperation(key, kind, canonicalRequest, checkout) : null;
+            }
+
+            internal bool MatchesPending(AtomicCheckoutClient checkout) =>
+                checkout.HasExactPending(Key, Kind, _request);
+            internal W.Frame PrepareExplicit(AtomicCheckoutClient checkout) =>
+                checkout != null && ReferenceEquals(checkout, _draftOwner) ? checkout.PrepareExact(Key, Kind, _request) : null;
+            internal W.Frame StatusOnly(AtomicCheckoutClient checkout) => checkout.StatusExact(Key, Kind, _request);
+        }
+
         // Status / Cancel use the existing empty-body W.Frame. The typed command is
         // supplied separately to the private domain adapter for exact binding.
         // No new public wire or room endpoint is registered by this sample.

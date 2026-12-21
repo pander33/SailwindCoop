@@ -12,6 +12,7 @@ internal static partial class Program
     {
         RunM7ModOperationClient(root);
         RunM7ModCompassPurchase(root);
+        RunM7AuthorExample(root);
         RunM7CompassReadiness(root);
         RunM7PluginAtomicRegistryTests(root);
         Test("M7 legacy atomic rows: unchanged open/closed and pre-M7 checkpoint recovery", () => { AtomicOpen(root); AtomicRestart(root); });

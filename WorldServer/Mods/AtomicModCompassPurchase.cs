@@ -179,6 +179,15 @@ namespace SailwindCoop.WorldServer
                     throw AtomicIntentCodec.Bad();
             }
 
+            // The compiled-only author presenter uses the same bounded decoder
+            // as the reducer, without gaining access to a writer or a shelf witness.
+            internal static bool MatchesQuotedTerms(byte[] terms, int expectedDebit)
+            {
+                if (expectedDebit <= 0) return false;
+                try { ReadTerms(terms, expectedDebit, out _, out _, out _); return true; }
+                catch (InvalidDataException) { return false; }
+            }
+
             public void ValidateRequest(byte[] request) { if (!TryRequest(request, out _)) throw AtomicIntentCodec.Bad(); }
 
             public void ValidateOpen(AtomicIntentKey key, byte[] request, byte[] terms)

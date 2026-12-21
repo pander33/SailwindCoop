@@ -12,6 +12,7 @@
     <!-- Slot-journal/authority acceptance uses the real private client, without a Unity player or network route. -->
     <Compile Include="..\..\Runtime\Session\AtomicCheckoutClient.cs" Link="Runtime\AtomicCheckoutClient.cs" />
     <Compile Include="..\..\Runtime\Session\AtomicModOperationClient.cs" Link="Runtime\AtomicModOperationClient.cs" />
+    <Compile Include="..\ModApiSamples\ExperimentalAtomicAuthorOperation.cs" Link="Experimental\ExperimentalAtomicAuthorOperation.cs" />
     <Compile Include="..\..\Runtime\Session\IsolatedUnityQa.cs" Link="Runtime\IsolatedUnityQa.cs" />
     <Compile Include="..\..\Runtime\Session\LocalInstanceSlot.cs" Link="Runtime\LocalInstanceSlot.cs" />
     <Compile Include="..\..\Runtime\Session\SlotCharacterReset.cs" Link="Runtime\SlotCharacterReset.cs" />

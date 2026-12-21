@@ -103,7 +103,28 @@ namespace SailwindCoop.Runtime
         {
             if (!CanStartNewIntent || !ValidCommand(kind, normalizedCommand))
                 return null;
-            var k = new W.Key(scope, head.LastClosed + 1, Guid.NewGuid());
+            return SavePrepare(new W.Key(scope, head.LastClosed + 1, Guid.NewGuid()), kind, normalizedCommand);
+        }
+
+        // Proposes the exact next key for a caller-owned durable record. It is
+        // not an allocation, permission to submit, or an instruction to retry.
+        internal bool TryPlanNextKey(Guid operationId, out W.Key key)
+        {
+            key = default;
+            if (operationId == Guid.Empty || !CanStartNewIntent) return false;
+            key = new W.Key(scope, head.LastClosed + 1, operationId);
+            return true;
+        }
+
+        internal W.Frame PrepareExact(W.Key key, ushort kind, byte[] normalizedCommand)
+        {
+            if (!TryPlanNextKey(key.Id, out var latest) || !key.Equals(latest) || !ValidCommand(kind, normalizedCommand))
+                return null;
+            return SavePrepare(key, kind, normalizedCommand);
+        }
+
+        private W.Frame SavePrepare(W.Key k, ushort kind, byte[] normalizedCommand)
+        {
             var request = new W.Frame(W.Tag.Prepare, run, k, kind: kind, payload: normalizedCommand);
             bool saved = journal.Change(old => old != null &&
                 (old.Pending || !old.Stream.Equals(scope) || old.Cut > head.Cut || old.Closed > head.LastClosed) ? null :
@@ -140,11 +161,14 @@ namespace SailwindCoop.Runtime
         // to an unrelated head query. Legacy presenters still use Status() above.
         internal W.Frame StatusExact(W.Key key, ushort kind, byte[] command)
         {
-            if (!Current || needsHealthyHead || !journal.TryRead(out var s) || !Active(s, key) ||
-                !s.Stream.Equals(scope) || s.Kind != kind || !SameCommand(s.Command, command)) return null;
+            if (needsHealthyHead || !HasExactPending(key, kind, command)) return null;
             ForgetQuote();
             return new W.Frame(W.Tag.Status, run, key);
         }
+
+        internal bool HasExactPending(W.Key key, ushort kind, byte[] command) =>
+            TryReadCurrentJournal(out var state) && Active(state, key) && state.Kind == kind &&
+            SameCommand(state.Command, command);
 
         private static bool SameCommand(byte[] saved, byte[] command)
         {
