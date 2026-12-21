@@ -9,17 +9,17 @@
 A co-op multiplayer mod for Sailwind: sail one world together with up to ten friends, over a
 local network, a VPN, or Steam.
 
-**Current version:** 0.14.1
+**Current version:** 0.14.3
 
 **Game:** Sailwind 1.0.5 (Steam build 27539301) and compatible 1.0.x patches from 1.0.3
 onward, on Windows x64 with BepInEx 5.x. The Co-op menu was checked in game on 1.0.5.
 Automated native-code checks also cover 1.0.3 and 1.0.4.
 
-**Wire protocol:** 132. Update the host and all guests to 0.14.1. Different game patches can
+**Wire protocol:** 132. Update the host and all guests to 0.14.3. Different game patches can
 join if their native mooring behaviour, ordered dock table, save format and world item registrations agree.
 Sailwind 1.0.4 and 1.0.5 restore moorings differently and cannot join each other.
 The original 0.14.0 mod can still join on stock Steam 1.0.3 (build 27456040), but it cannot
-report its own dock table. Use 0.14.1 on both sides for modified worlds.
+report its own dock table. Use 0.14.3 on both sides for modified worlds.
 
 This is Classic co-op: one player hosts a world from their game. This release does not include
 or connect to a standalone dedicated server.
@@ -64,7 +64,7 @@ The mod comes in two editions that play together. The **Thunderstore edition** i
 a mod manager: <https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>. The **full
 edition** (GitHub) can also download mods the host has and you are missing. The title of the
 status overlay (F8 -> Settings -> Show Status) shows the edition, for example
-`Sailwind Co-op 0.14.1 (Thunderstore)`.
+`Sailwind Co-op 0.14.3 (Thunderstore)`.
 
 Manual install of the full edition:
 

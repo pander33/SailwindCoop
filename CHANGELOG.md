@@ -2,6 +2,42 @@
 
 All notable user-facing changes are documented in this file.
 
+## [0.14.3] - 2026-12-21
+
+Classic player-hosted co-op for Sailwind 1.0.5 and compatible 1.0.x patches from 1.0.3 onward.
+Wire protocol **132** is unchanged. Update both host and guests to **0.14.3** to enable all new
+mod compatibility integrations. This release does not include a standalone dedicated server.
+
+### Mod Compatibility
+
+- **Kemy's Furniture 1.8.0:** Added host-authoritative sink liquid transfers (bottles, kegs, kettles,
+  soups) and synchronized portable bilge pumps when both sides run the published 1.8.0 release and
+  asset bundle; shop display previews now use shared meshes without mutating registered furniture
+  prefabs, and join diagnostics explain missing/mismatched `kemyfurnitureassets` bundles.
+- **Better Fishing 1.7.2:** Fixed shared-mesh join rejections across stock crate prefabs (slots 802
+  and 806–808), synchronized client lure swaps and host-authoritative fish crate sealing
+  (`HammerCrateSealer.SealCrate`), bracketed rod-hook Harmony priorities alongside `HooksHangMore`,
+  and added shared shop/price config checks.
+- **HooksHangMore 2.3.1:** Added client postfix guards so hooked-rod fishing catch rolls and
+  hanging-food drying simulate on the host only.
+- **PowerfulOar 1.1.5:** Added co-op adapter forwarding `Q`-key reverse rowing thrust to the host
+  and authoring the Bone Island BFO 5000 display item on the host when picked up by a guest
+  (clearing unpicked local copies across the crew).
+- **Windicators 1.2.2:** Added `WindicatorsCompat` to unlock `WindiBridge.AutoLevel` while carried
+  by a remote player and reconcile `InvSwitcher.toSwitch` visuals across remote pickups, drops,
+  wall attachments, hanging telltales and disconnects.
+- **ISA_RainCollector 1.0.2:** Added `RainCollectorCompat` to rebind `rainAudioSources`,
+  `swUISoundPlayer` and the Al'Nilem well collider across scene reloads and reconnects, keep rain
+  collection host-authoritative, and relay well refills immediately through `ItemSync`.
+- **Audited out of the box:** Verified **All Sails in All Shipyards 1.0.2** and **BetterDrag 1.4.0**
+  in [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md).
+
+### Fixed
+
+- `ItemSync.ApplyScalarState` now refreshes `ShipItemBottle.UpdateLookText()` and `UpdateMass()`
+  when replicated bottle/barrel liquid scalars change, keeping tooltips and boat cargo weight in
+  sync after remote refills and pours.
+
 ## [0.14.1] - 2026-12-20
 
 Classic player-hosted co-op for Sailwind 1.0.5 and compatible 1.0.x patches from 1.0.3 onward.
