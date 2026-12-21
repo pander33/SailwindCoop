@@ -1494,6 +1494,7 @@ namespace SailwindCoop.Sync
                     SnapHangableToHook(e.Item, hook);
                     MoveProxyToItem(e.Item, kinematic: true, Vector3.zero);
                     SetProxyAttached(e.Item, true);
+                    WindicatorsCompat.SyncVisual(e.Item, remoteHeld: false, inInventory: false, attached: true);
                     RestoreInteractableLayer(e.Item);
                     SetRootCollider(e.Item, true);
                     try
@@ -1596,7 +1597,10 @@ namespace SailwindCoop.Sync
                 if (e.Item is ShipItemLight light) LightSync.ApplyState(light, msg.LightOn, msg.Health);
             }
             if (msg.Action == ItemAction.Pickup)
+            {
                 EnterRemoteHeldVisual(e.Item, "host pickup #" + e.Index);
+                WindicatorsCompat.SyncVisual(e.Item, remoteHeld: true, inInventory: false, attached: false);
+            }
             else if (msg.Action == ItemAction.Drop)
             {
                 if (attachedDrop)
@@ -1605,6 +1609,7 @@ namespace SailwindCoop.Sync
                     ScheduleFreeDynamic(e.Item, msg.Frame, msg.Vel, "host delayed drop #" + e.Index);
                 else
                     EnterFreeDynamic(e.Item, msg.Frame, msg.Vel, "host drop #" + e.Index);
+                WindicatorsCompat.SyncVisual(e.Item, remoteHeld: false, inInventory: false, attached: attachedDrop);
             }
             var state = BuildState(e, _net.Clock.ServerTick);
             if (msg.Action != ItemAction.Pose && msg.Action != ItemAction.State && state.HolderNetId == actor)
@@ -1686,6 +1691,10 @@ namespace SailwindCoop.Sync
                 // The host refused a hook this client hung the item on (occupied there), or another
                 // player took it: a joint made by this machine's own hook click must not stay.
                 if (!msg.Attached && msg.HolderNetId != _net.MyNetId) DisconnectHangable(e.Item);
+                WindicatorsCompat.SyncVisual(e.Item,
+                    remoteHeld: msg.HolderNetId != 0 && msg.HolderNetId != _net.MyNetId,
+                    inInventory: msg.InventorySlot >= 0 || msg.CrateId != 0 || msg.CargoPort >= 0,
+                    attached: msg.Attached);
             }
             if (ItemComponents.HasPendingBinding(e.Item)) return WaitForItemState(msg, "binding apply");
             // The call below switches the root collider back on, which a log in a stove must not have.
@@ -2849,6 +2858,7 @@ namespace SailwindCoop.Sync
                 (item is ShipItemFoldable || SailorsKeepsakesCompat.IsLanternPost(item));
             if (localOwnedAmount) amount = item.amount; // Do not undo a fresh local fold or height tweak with an old host echo.
             bool amountChanged = !item.amount.Equals(amount);
+            bool healthChanged = !item.health.Equals(health);
             item.amount = amount;
             item.health = health;
             item.sold = sold;
@@ -2859,6 +2869,8 @@ namespace SailwindCoop.Sync
             if (item is ShipItemFishingRod fr) InvokeRodUpdateHook(fr);
             if (item is ShipItemFoldable foldable && !localOwnedAmount) FoldableState.Apply(foldable, amount);
             if (amountChanged && !localOwnedAmount) SailorsKeepsakesCompat.OnScalarStateApplied(item);
+            if ((amountChanged || healthChanged) && item is ShipItemBottle)
+                try { item.UpdateLookText(); } catch { }
         }
 
         private static readonly MethodInfo RodUpdateHookMethod = typeof(ShipItemFishingRod).GetMethod(
@@ -5693,6 +5705,7 @@ namespace SailwindCoop.Sync
                     SetProxyAttached(item, false);
                     EnterRemoteHeldVisual(item, "host author held");
                 }
+                WindicatorsCompat.SyncVisual(item, remoteHeld: msg.Held, inInventory: false, attached: false);
                 if (boat != null)
                     EnsureBoatParentState(item, msg.BoatIndex);
                 _pendingAuthored.Add(item, retained);

@@ -310,6 +310,92 @@ internal static class ModCompatTests
             assert(ModCatalog.SimulationSettings.Length + 16 <= ModLimits.MaxSettings,
                 "ModLimits.MaxSettings cannot hold all SimulationSettings and build signatures");
         });
+
+        test("Windicators InvSwitcher visual policy matches sold, held, inventory, hanging and wall-attach rules", () =>
+        {
+            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(false, true, false, true, true, true, true),
+                "unsold shop item should keep InvSwitcher visual hidden");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, true, false, false, false, false, false),
+                "remote-held item should show InvSwitcher visual");
+            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, true, true, true, true, true),
+                "item in inventory/crate should hide InvSwitcher visual");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, true, false, false, true),
+                "locally hanging HangableItem should show InvSwitcher visual");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, false, true),
+                "client puppet of a remote-hung HangableItem (attached=true) should show InvSwitcher visual");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, true, false),
+                "wall-attached item should show InvSwitcher visual");
+            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, false, false),
+                "non-wall, non-hangable attached item should not force InvSwitcher visual");
+            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, false, true, true),
+                "loose dropped item should fold InvSwitcher visual");
+        });
+
+        test("ISA_RainCollector policy keeps rain simulation host-authoritative and detects well refill deltas", () =>
+        {
+            assert(RainCollectorPolicy.ShouldRunRainCollection(playingCoop: false, isClient: false, worldPaused: false),
+                "single-player rain collection should run");
+            assert(RainCollectorPolicy.ShouldRunRainCollection(playingCoop: true, isClient: false, worldPaused: false),
+                "host rain collection should run when unpaused");
+            assert(!RainCollectorPolicy.ShouldRunRainCollection(playingCoop: true, isClient: false, worldPaused: true),
+                "host rain collection should pause when world is paused");
+            assert(!RainCollectorPolicy.ShouldRunRainCollection(playingCoop: true, isClient: true, worldPaused: false),
+                "client rain collection should stay suppressed in co-op");
+            assert(!RainCollectorPolicy.DidBottleScalarChange(1f, 10f, 1f, 10f), "unchanged bottle flagged as changed");
+            assert(RainCollectorPolicy.DidBottleScalarChange(1f, 10f, 1f, 20f), "well health refill not detected");
+            assert(RainCollectorPolicy.DidBottleScalarChange(0f, 0f, 1f, 10f), "liquid type change not detected");
+        });
+
+        test("Windicators and ISA_RainCollector adapters are wired into Plugin, CoopBehaviour, and ItemSync", () =>
+        {
+            string pluginPath = ItemReliabilityTests.PluginPath();
+            var resolver = new Mono.Cecil.DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(Path.Combine(ItemReliabilityTests.GameDirPath(), "BepInEx", "core"));
+            resolver.AddSearchDirectory(Path.Combine(ItemReliabilityTests.GameDirPath(), "Sailwind_Data", "Managed"));
+            using (var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(pluginPath,
+                new Mono.Cecil.ReaderParameters { AssemblyResolver = resolver }))
+            {
+                bool Calls(Mono.Cecil.MethodDefinition m, string typeName, string methodName) =>
+                    m != null && m.HasBody && m.Body.Instructions.Any(i =>
+                        i.Operand is Mono.Cecil.MethodReference r &&
+                        r.Name == methodName &&
+                        (typeName == null || r.DeclaringType.FullName == typeName));
+
+                var pluginType = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Plugin");
+                var deps = new HashSet<string>(pluginType.CustomAttributes
+                    .Where(a => a.AttributeType.Name == "BepInDependency" && a.ConstructorArguments.Count > 0)
+                    .Select(a => a.ConstructorArguments[0].Value as string), StringComparer.Ordinal);
+                assert(deps.Contains("com.nandbrew.Windicators"), "Plugin missing SoftDependency for Windicators");
+                assert(deps.Contains("ISA_RainCollector"), "Plugin missing SoftDependency for ISA_RainCollector");
+
+                var behaviour = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+                var allBehaviourMethods = behaviour.Methods.Concat(behaviour.NestedTypes.SelectMany(nt => nt.Methods)).ToList();
+                assert(allBehaviourMethods.Any(m => Calls(m, "SailwindCoop.Sync.WindicatorsCompat", "ApplyPatches")),
+                    "CoopBehaviour does not install WindicatorsCompat");
+                assert(allBehaviourMethods.Any(m => Calls(m, "SailwindCoop.Sync.WindicatorsCompat", "Reset")),
+                    "CoopBehaviour does not reset WindicatorsCompat");
+                assert(allBehaviourMethods.Any(m => Calls(m, "SailwindCoop.Sync.RainCollectorCompat", "Init")),
+                    "CoopBehaviour does not install RainCollectorCompat");
+                assert(allBehaviourMethods.Any(m => Calls(m, "SailwindCoop.Sync.RainCollectorCompat", "Reset")),
+                    "CoopBehaviour does not reset RainCollectorCompat");
+
+                var items = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+                var applyScalar = items.Methods.FirstOrDefault(m => m.Name == "ApplyScalarState");
+                assert(Calls(applyScalar, null, "UpdateLookText"),
+                    "ItemSync.ApplyScalarState does not refresh ShipItemBottle look text");
+                var tryApply = items.Methods.FirstOrDefault(m => m.Name == "TryApplyItemState");
+                assert(Calls(tryApply, "SailwindCoop.Sync.WindicatorsCompat", "SyncVisual"),
+                    "ItemSync.TryApplyItemState does not reconcile Windicators InvSwitcher visuals");
+
+                var rain = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.RainCollectorCompat");
+                var postWell = rain.Methods.FirstOrDefault(m => m.Name == "PostWellClick");
+                assert(Calls(postWell, "SailwindCoop.Sync.ItemSync", "NotifyItemStateChanged"),
+                    "RainCollectorCompat.PostWellClick does not relay client well refills to ItemSync");
+                var initRain = rain.Methods.FirstOrDefault(m => m.Name == "Init");
+                assert(Calls(initRain, null, "add_sceneLoaded"),
+                    "RainCollectorCompat.Init does not subscribe to SceneManager.sceneLoaded for reconnect rebinding");
+            }
+        });
     }
 
     private static bool CanReadWorldManifest(byte[] bytes)

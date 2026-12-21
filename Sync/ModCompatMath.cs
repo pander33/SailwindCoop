@@ -97,4 +97,32 @@ namespace SailwindCoop.Sync
             return true;
         }
     }
+
+    /// <summary>Pure visual visibility rules for Windicators InvSwitcher.toSwitch (kept Unity-free for RuntimeSmoke).</summary>
+    internal static class WindicatorsVisualPolicy
+    {
+        public static bool ShouldShowInvSwitcher(bool sold, bool held, bool inInventory, bool hanging,
+            bool attached, bool wallAttachment, bool hasHangable)
+        {
+            if (!sold) return false;
+            if (held) return true;
+            if (inInventory) return false;
+            if (hanging) return true;
+            return attached && (wallAttachment || hasHangable);
+        }
+    }
+
+    /// <summary>Pure simulation & well-sync rules for ISA_RainCollector (kept Unity-free for RuntimeSmoke).</summary>
+    internal static class RainCollectorPolicy
+    {
+        public const float ScalarEpsilon = 0.0001f;
+
+        /// <summary>Rain collection runs only on the host in co-op (or in single-player) while world time is running.</summary>
+        public static bool ShouldRunRainCollection(bool playingCoop, bool isClient, bool worldPaused)
+            => !playingCoop || (!isClient && !worldPaused);
+
+        public static bool DidBottleScalarChange(float beforeAmount, float beforeHealth, float afterAmount, float afterHealth)
+            => Math.Abs(afterAmount - beforeAmount) > ScalarEpsilon ||
+               Math.Abs(afterHealth - beforeHealth) > ScalarEpsilon;
+    }
 }
