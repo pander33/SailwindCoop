@@ -36,7 +36,8 @@ internal static partial class Program
             var active = boatType.GetProperty("Instance");
             object previous = active.GetValue(null);
             object runtime = FormatterServices.GetUninitializedObject(coopType);
-            object dedicated = FormatterServices.GetUninitializedObject(sessionType);
+            object authority = Activator.CreateInstance(assembly.GetType("SailwindCoop.Sync.CoopSessionContext", true));
+            object dedicated = Activator.CreateInstance(sessionType, authority, null, null, null);
             object currentPeer = FormatterServices.GetUninitializedObject(peerType);
             object previousPeer = FormatterServices.GetUninitializedObject(peerType);
             object classic = FormatterServices.GetUninitializedObject(classicType);
@@ -76,6 +77,11 @@ internal static partial class Program
                 }
 
                 Phase("Playing");
+                sessionType.GetProperty("SupportsScopedAuthorityV1", hidden).SetValue(dedicated, true);
+                Assert(Actor(withClassic, currentPeer, 42) == 0, "provisional Playing cannot observe a live pose");
+                sessionType.GetField("_joinCommitted", hidden).SetValue(dedicated, true);
+                Assert(Actor(production, currentPeer, 42) == 0, "commit without a scoped live grant cannot observe a live pose");
+                sessionType.GetField("_scopedLiveReceived", hidden).SetValue(dedicated, true);
                 Assert(Actor(production, currentPeer, 42) == 42 && Actor(production, previousPeer, 42) == 0 &&
                     Actor(production, currentPeer, 0) == 0 && Actor(production, null, 42) == 0,
                     "only a nonzero pose actor from the exact selected peer may be observed while playing");

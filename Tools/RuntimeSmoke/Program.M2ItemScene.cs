@@ -53,8 +53,8 @@ partial class Program
             asm.GetType("SailwindCoop.Net.NetRegistry", true) };
         var constructor = itemType.GetConstructor(Hidden, null, requiredTypes, null);
         var world = FormatterServices.GetUninitializedObject(coopType);
-        var session = FormatterServices.GetUninitializedObject(sessionType);
         var authority = Activator.CreateInstance(authType);
+        var session = Activator.CreateInstance(sessionType, authority, null, null, null);
         var coopInstance = coopType.GetProperty("Instance");
         var itemInstance = itemType.GetProperty("Instance");
         var previousWorld = coopInstance.GetValue(null);
@@ -123,6 +123,10 @@ partial class Program
                 return message;
             }
             var replay = Method("OnOperationResult");
+            replay.Invoke(sync, new[] { Result(77), serverPeer });
+            Assert(pending.Contains(9u) && Completed() == 0,
+                "a provisional Playing client does not apply or consume a live receipt");
+            sessionType.GetField("_joinCommitted", Hidden).SetValue(session, true);
             replay.Invoke(sync, new[] { Result(42), serverPeer });
             Assert(pending.Contains(9u) && Completed() == 1, "same operation id from another actor must not finish our request");
             var own = Result(77);

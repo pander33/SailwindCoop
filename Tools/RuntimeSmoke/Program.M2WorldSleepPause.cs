@@ -52,6 +52,9 @@ internal static partial class Program
         var peerType = Type.GetType("LiteNetLib.NetPeer, LiteNetLib", true);
         var currentPeer = FormatterServices.GetUninitializedObject(peerType);
         var replacedPeer = FormatterServices.GetUninitializedObject(peerType);
+        var connectionState = peerType.GetProperty("ConnectionState").PropertyType;
+        var peerConnection = peerType.GetFields(hidden | BindingFlags.Public).Single(f => f.FieldType == connectionState);
+        peerConnection.SetValue(currentPeer, Enum.Parse(connectionState, "Connected"));
         clientType.GetField("_serverPeer", hidden).SetValue(client, currentPeer);
         clientType.GetProperty("AssignedNetId").SetValue(client, 17u);
         var state = clientType.GetProperty("State");
