@@ -841,8 +841,15 @@ namespace SailwindCoop.Runtime
         {
             if (_identity != null) return;
             string path = ResolveIdentityKeyPath(out string fileName);
+#if EMBEDDED_OWNER_UNITY_QA
+            _identity = LoadPrivateQaIdentityWithOrigin(Paths.ConfigPath, path, out var origin);
+#else
             _identity = IdentityCrypto.LoadOrCreateKeyFile(path);
+#endif
             PlayerId = _identity.PlayerId;
+#if EMBEDDED_OWNER_UNITY_QA
+            ObservePrivateQaGuestCache(Paths.ConfigPath, origin);
+#endif
             if (LocalInstanceSlot.CurrentSlot > 0)
                 Plugin.Logger.LogInfo("[DedicatedClient] Multi-instance slot " + LocalInstanceSlot.CurrentSlot + ": using identity " + fileName);
         }

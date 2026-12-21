@@ -126,8 +126,10 @@ namespace SailwindCoop.Runtime
         }
 
 #if EMBEDDED_OWNER_UNITY_QA
-        internal EmbeddedHostStatus ReadPrivateOwnerStatus(PrivateQaOwnerLink link, bool scenePublished)
+        internal EmbeddedHostStatus ReadPrivateOwnerStatus(PrivateQaOwnerLink link, bool scenePublished,
+            out DedicatedClientSession.PrivateQaAdmissionObservation published)
         {
+            published = default;
             var owner = EmbeddedHostStatus.Owner.NotPublished;
             if (link?.Published == true && ReferenceEquals(_unityQaOwnerLink, link) && IsCurrentUnityQaOwner(link.Preparation))
             {
@@ -139,7 +141,10 @@ namespace SailwindCoop.Runtime
                         out var clientJoin, out int localPort) &&
                     _startCandidates.MatchesUnityQaOrdinaryPublishedServerRoute(link.Preparation.Candidate,
                         link.Port, localPort, clientJoin, link.Preparation.Pin))
+                {
                     owner = EmbeddedHostStatus.Owner.PublishedRoute;
+                    published = clientJoin;
+                }
             }
             return _startCandidates.ReadHostStatus(ReadStatusOfShell(), owner, privateLoopback: true);
         }
@@ -155,7 +160,7 @@ namespace SailwindCoop.Runtime
             if (host == null) return default;
 #if EMBEDDED_OWNER_UNITY_QA
             if (IsolatedUnityQa.HasVerifiedOwnerRun)
-                return host.ReadPrivateOwnerStatus(_privateOwnerJoin, PrivateOwnerPlaying);
+                return host.ReadPrivateOwnerStatus(_privateOwnerJoin, PrivateOwnerPlaying, out _);
 #endif
             return host.ReadLocalOwnerStatus(Dedicated, _clientCoopWorldLoaded);
         }

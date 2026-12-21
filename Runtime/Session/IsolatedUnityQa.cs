@@ -16,8 +16,13 @@ namespace SailwindCoop.Runtime
 #endif
 
 #if EMBEDDED_OWNER_UNITY_QA
+        // Supplied by a reviewed private supervisor after the offline package
+        // check; a digest by itself never enables a guest or the owner.
+        internal const string PairManifestEnvironment = "SAILWIND_COOP_UNITY_QA_PAIR_MANIFEST_SHA256";
         private static string _verifiedOwnerConfig;
         private static string _verifiedOwnerRunRoot;
+        private static VerifiedGuestProfile _verifiedGuestProfile;
+        private static VerifiedOwnerPair _verifiedOwnerPair;
         internal static bool HasVerifiedOwnerRun => _verifiedOwnerConfig != null && _verifiedOwnerRunRoot != null;
 #endif
         private static string _lockRoot;
@@ -36,6 +41,8 @@ namespace SailwindCoop.Runtime
             if (!FixtureBuild) return false;
 #if EMBEDDED_OWNER_UNITY_QA
             _verifiedOwnerConfig = _verifiedOwnerRunRoot = null;
+            _verifiedGuestProfile = null;
+            _verifiedOwnerPair = null;
 #endif
             string run = Environment.GetEnvironmentVariable(RunEnvironment);
             if (!TryResolveLayout(Path.GetTempPath(), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -47,7 +54,13 @@ namespace SailwindCoop.Runtime
             {
                 _verifiedOwnerConfig = Path.GetFullPath(configDirectory);
                 _verifiedOwnerRunRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "SailwindCoop.UnityQA", run));
+                if (EmbeddedUnityQaStagePin.TryCreateExpected(run, Environment.GetEnvironmentVariable(PairManifestEnvironment),
+                    out var expectedPair))
+                    _verifiedOwnerPair = new VerifiedOwnerPair(_verifiedOwnerConfig, validated, expectedPair);
             }
+            else if (string.Equals(product, "SailwindCoopUnityQA_" + run + "_B", StringComparison.Ordinal) &&
+                EmbeddedUnityQaStagePin.TryCreateExpected(run, Environment.GetEnvironmentVariable(PairManifestEnvironment), out var stage))
+                _verifiedGuestProfile = new VerifiedGuestProfile(Path.GetFullPath(configDirectory), validated, stage);
 #endif
             return true;
         }
@@ -84,6 +97,82 @@ namespace SailwindCoop.Runtime
         }
 
 #if EMBEDDED_OWNER_UNITY_QA
+        // Optional supervision pin captured once during the same A layout
+        // validation as the run. Reading an active plan never re-reads the
+        // environment or opens a profile/key file.
+        internal sealed class VerifiedOwnerPair
+        {
+            internal readonly string Config, LockRoot;
+            internal readonly EmbeddedUnityQaStagePin Stage;
+
+            internal VerifiedOwnerPair(string config, string lockRoot, EmbeddedUnityQaStagePin stage)
+            { Config = config; LockRoot = lockRoot; Stage = stage; }
+
+            internal bool MatchesHeldSlot(int slot, string lockPath)
+            {
+                try
+                {
+                    return MatchesRegularQaSlotLock(LockRoot, slot, lockPath);
+                }
+                catch (Exception e) when (EmbeddedUnityQaOwnerPin.IsIdentityReadFailure(e)) { return false; }
+            }
+        }
+
+        internal static bool TryGetVerifiedOwnerPair(out VerifiedOwnerPair proof)
+        {
+            proof = null;
+            var checkedPair = _verifiedOwnerPair;
+            try
+            {
+                if (!HasVerifiedOwnerRun || checkedPair == null || checkedPair.Stage.Run != VerifiedRunId ||
+                    !SamePath(_lockRoot, checkedPair.LockRoot) || !IsVerifiedOwnerConfig(checkedPair.Config))
+                    return false;
+                proof = checkedPair;
+                return true;
+            }
+            catch (Exception e) when (EmbeddedUnityQaOwnerPin.IsIdentityReadFailure(e)) { return false; }
+        }
+
+        internal sealed class VerifiedGuestProfile
+        {
+            internal readonly string Config, LockRoot;
+            internal readonly EmbeddedUnityQaStagePin Stage;
+
+            internal VerifiedGuestProfile(string config, string lockRoot, EmbeddedUnityQaStagePin stage)
+            { Config = config; LockRoot = lockRoot; Stage = stage; }
+
+            internal bool MatchesSlotPaths(int slot, string lockPath, object heldLease, string loadedIdentityPath)
+            {
+                try
+                {
+                    if (!MatchesRegularQaSlotLock(LockRoot, slot, lockPath) ||
+                        !(heldLease is LocalInstanceSlot.Lease active) ||
+                        !active.MatchesPrivateQaLockHandle(Path.Combine(LockRoot, "slot-" + slot + ".lock")))
+                        return false;
+                    string localKeys = Path.Combine(Config, "SailwindCoop");
+                    string expected = Path.Combine(localKeys, LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot));
+                    return HasNoPathAliases(localKeys) && SamePath(loadedIdentityPath, expected) &&
+                        TryVerifyExistingKeyFile(expected, out bool primary) && primary &&
+                        TryVerifyExistingKeyFile(expected + ".bak", out _);
+                }
+                catch (Exception e) when (EmbeddedUnityQaOwnerPin.IsIdentityReadFailure(e)) { return false; }
+            }
+        }
+
+        internal static bool TryGetVerifiedGuestProfile(string configDirectory, out VerifiedGuestProfile profile)
+        {
+            profile = null;
+            var current = _verifiedGuestProfile;
+            try
+            {
+                if (current == null || current.Stage.Run != VerifiedRunId ||
+                    !SamePath(configDirectory, current.Config) || !HasNoPathAliases(current.Config)) return false;
+                profile = current;
+                return true;
+            }
+            catch (Exception e) when (EmbeddedUnityQaOwnerPin.IsIdentityReadFailure(e)) { return false; }
+        }
+
         internal static bool IsVerifiedOwnerConfig(string configDirectory) =>
             _verifiedOwnerConfig != null && SamePath(configDirectory, _verifiedOwnerConfig) &&
             HasNoPathAliases(_verifiedOwnerConfig);
@@ -131,13 +220,20 @@ namespace SailwindCoop.Runtime
                 TryVerifyExistingKeyFile(file + ".bak", out bool backup) && (primary || backup);
         }
 
+        private static bool MatchesRegularQaSlotLock(string root, int slot, string heldPath)
+        {
+            if (slot < 0 || !HasNoPathAliases(root)) return false;
+            string expected = Path.Combine(root, "slot-" + slot + ".lock");
+            return SamePath(heldPath, expected) && TryVerifyExistingKeyFile(expected, out bool present) && present;
+        }
+
         private static bool TryVerifyExistingKeyFile(string path, out bool present)
         {
             present = false;
             try
             {
                 var attrs = File.GetAttributes(path);
-                present = (attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
+                present = (attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) == 0;
                 return present;
             }
             catch (FileNotFoundException) { return true; }

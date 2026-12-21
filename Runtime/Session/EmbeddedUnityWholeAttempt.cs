@@ -31,6 +31,8 @@ namespace SailwindCoop.Runtime
             _unityQaWholeAttempt = null;
             var link = _unityQaOwnerLink;
             _unityQaOwnerLink = null;
+            link?.GuestObservation.RetireOwner(link);
+            link?.GuestPlan.ForgetOwner(link);
             preparation.Client?.ClearPrivateQaComparedOffer(link);
             exact?.DetachForOwnerRetirement(preparation);
         }

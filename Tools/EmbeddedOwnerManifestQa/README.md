@@ -26,3 +26,18 @@ procedure for those checks. The existing A-only observer is unchanged.
 
 Run the offline regression with `pwsh -NoProfile -File Tools/EmbeddedOwnerManifestQa/Test-ABStagedPackage.ps1`.
 It creates only synthetic text fixtures in a fresh temporary directory.
+
+## Private guest observation (not a launch path)
+
+The private Unity fixture can pass one public, current B-slot observation to
+an already published, owner-only A planner in memory. The bridge requires
+the same reviewed staging pin, rechecks both exact observations, and expires
+after five seconds. Its one-shot ticket never grants a slot or admits a
+connection.
+
+No reviewed A/B process supervisor is implemented here. The package check
+above cannot attest a running process or live slot lease, and the A-only
+observer does not launch a second copy. No file or IPC message can supply an
+observation. A cold B has no cached identity to observe; ordinary identity
+loading, the signed Hello, scoped access rules and live two-copy acceptance
+are separate requirements.

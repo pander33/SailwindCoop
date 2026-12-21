@@ -97,7 +97,11 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
-                if (!healthy && EmbeddedHost?.RecoveryRequired != true) AbortPrivateOwnerSession(link);
+                try
+                {
+                    if (!healthy && EmbeddedHost?.RecoveryRequired != true) AbortPrivateOwnerSession(link);
+                }
+                finally { ReconcilePrivateQaGuestPlan(link); }
             }
         }
 

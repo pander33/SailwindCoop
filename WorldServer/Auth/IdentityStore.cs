@@ -81,8 +81,21 @@ namespace SailwindCoop.WorldServer
             }, out _);
         }
 
+#if EMBEDDED_OWNER_UNITY_QA
         public static ClientIdentity LoadOrCreateKeyFile(string path)
+            => LoadOrCreateKeyFileObserved(path, null, out _);
+
+        // A private diagnostic may observe the handle the normal reader opened.
+        // Its failure is not a loader failure and must not trigger recovery.
+        internal static ClientIdentity LoadOrCreateKeyFileObserved(string path, Func<FileStream, bool> observe,
+            out bool observedPrimary)
+#else
+        public static ClientIdentity LoadOrCreateKeyFile(string path)
+#endif
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            observedPrimary = false;
+#endif
             if (string.IsNullOrWhiteSpace(path))
                 throw new ArgumentException("Identity path must not be empty.", nameof(path));
 
@@ -90,6 +103,24 @@ namespace SailwindCoop.WorldServer
             {
                 try
                 {
+#if EMBEDDED_OWNER_UNITY_QA
+                    if (observe != null)
+                    {
+                        bool proved = false;
+                        var identity = AtomicSaveFile.Read(path, stream =>
+                        {
+                            var loaded = ReadKeyFileStream(stream);
+                            try
+                            {
+                                proved = stream is FileStream file && stream.Position == stream.Length && observe(file);
+                            }
+                            catch (Exception) { proved = false; }
+                            return loaded;
+                        }, out bool usedBackup);
+                        observedPrimary = proved && !usedBackup;
+                        return identity;
+                    }
+#endif
                     return AtomicSaveFile.Read(path, ReadKeyFileStream, out _);
                 }
                 catch

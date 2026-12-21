@@ -38,6 +38,10 @@ namespace SailwindCoop.Runtime
             public string LockPath { get; }
             public bool HasLock => _stream != null;
 
+#if EMBEDDED_OWNER_UNITY_QA
+            internal bool MatchesPrivateQaLockHandle(string expected) => EmbeddedUnityQaRegularHandle.Matches(_stream, expected);
+#endif
+
             public void Dispose()
             {
                 if (_disposed) return;
@@ -58,6 +62,20 @@ namespace SailwindCoop.Runtime
             lock (Gate)
                 return _processLease?.HasLock == true && !_activeResetRequiresRecovery && action(_processLease.Slot);
         }
+
+#if EMBEDDED_OWNER_UNITY_QA
+        // Read the active lease, not CurrentSlot which may lazily allocate one.
+        // The opaque reference can be compared later but is never exported.
+        internal static bool WithActivePrivateQaLease(Func<int, string, object, bool> observe)
+        {
+            lock (Gate)
+            {
+                var current = _processLease;
+                return current?.HasLock == true && !_activeResetRequiresRecovery &&
+                    observe(current.Slot, current.LockPath, current);
+            }
+        }
+#endif
 
         /// <summary>Optional display name override supplied on the process command line (<c>-coop-name</c>).</summary>
         public static string StartupNameOverride { get; private set; }

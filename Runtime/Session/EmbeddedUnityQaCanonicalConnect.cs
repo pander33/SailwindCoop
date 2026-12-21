@@ -106,8 +106,10 @@ namespace SailwindCoop.Runtime
 
         private void ForgetPrivateOwnerJoin(EmbeddedHostController.PrivateQaOwnerLink link)
         {
-            if (!ReferenceEquals(_privateOwnerJoin, link)) return;
+            if (link == null || !ReferenceEquals(_privateOwnerJoin, link)) return;
             _privateOwnerJoin = null;
+            link.GuestObservation.RetireOwner(link);
+            link.GuestPlan.ForgetOwner(link);
             if (ReferenceEquals(_activeJoinTarget, link.Target)) _activeJoinTarget = null;
             if (ReferenceEquals(_retryJoinTarget, link.Target)) _retryJoinTarget = null;
             if (ReferenceEquals(_loadedDedicatedTarget, link.Target)) _loadedDedicatedTarget = null;

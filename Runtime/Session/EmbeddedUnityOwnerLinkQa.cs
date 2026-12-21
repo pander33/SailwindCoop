@@ -15,6 +15,8 @@ namespace SailwindCoop.Runtime
             internal readonly int Port;
             internal readonly long Ticket;
             internal readonly EmbeddedUnityQaConnectOnce CanonicalConnect;
+            internal readonly EmbeddedQaGuestPlanMailbox GuestPlan = new EmbeddedQaGuestPlanMailbox();
+            internal readonly EmbeddedQaGuestObservationHandoff GuestObservation;
             internal JoinTarget Target;
             internal bool Published;
 
@@ -26,6 +28,7 @@ namespace SailwindCoop.Runtime
                 Port = port;
                 Ticket = ticket;
                 CanonicalConnect = new EmbeddedUnityQaConnectOnce(this, ticket);
+                GuestObservation = new EmbeddedQaGuestObservationHandoff(this, GuestPlan);
             }
         }
 

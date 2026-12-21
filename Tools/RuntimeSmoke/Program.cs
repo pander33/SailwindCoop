@@ -220,6 +220,19 @@ internal static partial class Program
             Console.WriteLine("Private QA second-client prerequisite: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--embedded-qa-guest-plan-only"))
+        {
+            RunEmbeddedQaGuestPlanTests();
+            Console.WriteLine("Embedded QA guest plan: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--embedded-qa-guest-proof-only"))
+        {
+            Test("Private B guest slot proof stays out of release and cannot join or read a key", VerifyEmbeddedGuestSlotProofBoundary);
+            Test("Private B follows the held paired profile; ordinary builds have no proof source", VerifyEmbeddedGuestSlotProofFromHeldProfile);
+            Console.WriteLine("Embedded QA guest slot proof: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-host-status-only"))
         {
             Test("Embedded status projects exact lifecycle and owner evidence", VerifyEmbeddedHostStatusProjection);
