@@ -19,7 +19,7 @@ namespace SailwindCoop.WorldServer
             internal readonly int Port;
             internal readonly Func<bool> Current;
             internal Seat Seat;
-            internal bool WasPublished;
+            internal bool Sealed, WasPublished;
 
             internal Owner(object link, long ticket, int port, Func<bool> current)
             { Link = link; Ticket = ticket; Port = port; Current = current; }
@@ -94,8 +94,11 @@ namespace SailwindCoop.WorldServer
                 // Old provisional B may own the single unapplied scene fence.
                 // Already-playing peers are not coupled to owner recovery.
                 _host.RetirePreviousEmbeddedGuestJoins(this);
-                retained = OwnsOwner(owner);
-                return retained;
+                if (!Operational || !ReferenceEquals(_owner, owner)) return false;
+                // Retirement can synchronously re-enter the transport. This
+                // exact arm is not eligible until that work has returned.
+                owner.Sealed = retained = true;
+                return true;
             }
             finally
             {
@@ -146,7 +149,7 @@ namespace SailwindCoop.WorldServer
             finally { _reading = false; }
         }
 
-        private bool OwnsOwner(Owner owner) => Operational && owner != null && ReferenceEquals(_owner, owner);
+        private bool OwnsOwner(Owner owner) => Operational && owner?.Sealed == true && ReferenceEquals(_owner, owner);
 
         private bool ObserveOwnerProof(Owner owner)
         {

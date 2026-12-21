@@ -188,10 +188,12 @@ internal static partial class Program
         var failed = new object();
         var replacement = new object();
         var failure = new InvalidOperationException("Synthetic failure while disconnecting the old provisional guest.");
+        var duringCleanup = EmbeddedGuestAdmission.Admission.Full;
         f.Transport.BeforeDisconnect = peer =>
         {
             if (peer != pending.SessionId) return;
             f.Transport.BeforeDisconnect = null;
+            duringCleanup = f.Reserve(3);
             if (replaceDuringDisconnect)
             {
                 f.Host.OnPeerDisconnected(peer, "managed fixture reentrant retirement");
@@ -208,6 +210,8 @@ internal static partial class Program
         Assert(surfaced && !f.Host.Sessions.ById.ContainsKey(pending.SessionId) &&
             f.Host.Sessions.ById[original.SessionId] == original && f.Host.PlayingCount == 1,
             "the ordinary retirement fault is visible, the exact old guest is gone, and the playing owner is untouched");
+        Assert(duringCleanup == EmbeddedGuestAdmission.Admission.Closed,
+            "a transport callback cannot reserve the selected port before the owner arm is sealed");
         Assert(f.Reserve(3) == EmbeddedGuestAdmission.Admission.Closed &&
             !f.Gate.TryArmOwner(f.Lease, failed, 2, f.SourcePort(3), () => true),
             "the failed port stays closed and the failed ticket is consumed");
