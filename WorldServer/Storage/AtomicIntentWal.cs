@@ -47,6 +47,15 @@ namespace SailwindCoop.WorldServer
         internal bool IsRegistered(IAtomicDomainReducer reducer) => reducer != null &&
             _domains.TryGetValue(reducer.Kind, out var registered) && ReferenceEquals(reducer, registered);
 
+        // Read-only composition lookup: resolves the exact already registered instance
+        // on this writer's current actor/profile binding, never a caller's candidate.
+        // Status itself still owns the health check and committed result lookup.
+        internal T ResolveRegisteredBoundDomain<T>(ushort kind, Guid actor, Guid route) where T : class, IAtomicBoundRequestDomain
+        {
+            lock (_tx.SyncRoot)
+                return HasBoundProfile(actor, route) && _domains.TryGetValue(kind, out var domain) ? domain as T : null;
+        }
+
         private void RegisterDomain(IAtomicDomainReducer reducer)
         {
             lock (_tx.SyncRoot)
@@ -172,11 +181,14 @@ namespace SailwindCoop.WorldServer
                 return true;
             }
         }
+        private bool HasBoundProfile(Guid actor, Guid route) =>
+            actor != Guid.Empty && route != Guid.Empty && _routes.TryGetValue(actor, out var binding) &&
+            binding.Route == route && Db.Players.TryGetValue(actor, out var profile) && ReferenceEquals(binding.Profile, profile);
+
         private AtomicIntentReply Admit(Guid actor, AtomicIntentKey k, Guid route, bool head = false)
         {
             if (!Available()) return Error(AtomicIntentStatus.Unavailable);
-            if (actor == Guid.Empty || k.Actor != actor || route == Guid.Empty || !_routes.TryGetValue(actor, out var binding) ||
-                binding.Route != route || !Db.Players.TryGetValue(actor, out var profile) || !ReferenceEquals(binding.Profile, profile) ||
+            if (k.Actor != actor || !HasBoundProfile(actor, route) ||
                 (head ? (k.Sequence != 0 || k.IntentId == Guid.Empty) : !k.Valid)) return Error(AtomicIntentStatus.Refused);
             if (!Guid.TryParse(Db.WorldId, out var world) || k.WorldId != world || k.WorldEpoch != Db.WorldEpoch ||
                 k.Lineage != ReadLineage(Db)) return Error(AtomicIntentStatus.WrongLineage);

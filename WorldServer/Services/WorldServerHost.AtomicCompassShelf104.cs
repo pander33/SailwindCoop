@@ -1,6 +1,7 @@
 using System;
 using SailwindCoop.Net;
 using W = SailwindCoop.Net.AtomicIntentWire;
+using M7 = SailwindCoop.WorldServer.ModStateStore.AtomicModCompassPurchase;
 
 namespace SailwindCoop.WorldServer
 {
@@ -18,15 +19,22 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        // Explicitly opted-in composition only. Nothing here selects/registers the private
-        // reducer, enables a payment or sends on the wire. The eventual typed owner dispatcher
-        // must already have negotiated support and captured the receive route and command.
-        internal bool TryReadAtomicModCompassStatus(ModStateStore.AtomicModCompassPurchase selected,
-            WorldClientSession buyer, Guid receivedRoute, W.Frame status, byte[] originalCommand, out W.Frame reply)
+        // No domain is supplied by the dispatcher or manufactured here. A caller must
+        // have separately negotiated this private feature and captured the receive route.
+        internal bool TryResolveAtomicModCompassReceiptReader(WorldClientSession buyer, Guid receivedRoute,
+            out M7.ReceiptReaderV1 reader)
+        {
+            reader = null;
+            return RequiresScopedAuthorityV1 &&
+                M7.ReceiptReaderV1.TryResolve(ModApi, WalTx, Sessions, buyer, receivedRoute, out reader);
+        }
+
+        internal bool TryReadAtomicModCompassStatus(WorldClientSession buyer, Guid receivedRoute,
+            W.Frame status, M7.ReceiptLookupV1 original, out W.Frame reply)
         {
             reply = null;
-            return selected != null && RequiresScopedAuthorityV1 &&
-                selected.TryReadStatusFrame(WalTx, Sessions, buyer, receivedRoute, status, originalCommand, CurrentLogicMs(), out reply);
+            return TryResolveAtomicModCompassReceiptReader(buyer, receivedRoute, out var reader) &&
+                reader.TryReadStatus(status, original, CurrentLogicMs(), out reply);
         }
 
         private static AtomicIntentReply ShelfReply(AtomicIntentReply reply) =>

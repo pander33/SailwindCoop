@@ -127,48 +127,126 @@ namespace SailwindCoop.WorldServer
                 return seen;
             }
 
-            // Private recovery ingress for the explicitly selected reducer instance. The caller
-            // supplies the route captured at authenticated receive and the original versioned
-            // canonical request. Status stays empty on the existing wire and cannot execute.
-            // Call on the serialized host event loop. This does not negotiate/register a capability.
-            internal bool TryReadStatusFrame(WalTransactionService tx, SessionRegistry sessions, WorldClientSession peer,
-                Guid receivedRoute, W.Frame status, byte[] originalCommand, long now, out W.Frame reply)
+            // Internal author recovery input, not a second file format. Restore only from the
+            // full recorded handle. A Status frame's empty body never supplies this command.
+            internal sealed class ReceiptLookupV1
             {
-                reply = null;
-                if (tx == null || receivedRoute == Guid.Empty || status?.Type != W.Tag.Status) return false;
-                var request = CopyCanonicalRequest(originalCommand, out int debit);
-                if (request == null) return false;
+                internal readonly W.Key Key;
+                internal readonly int Debit;
+                private readonly byte[] command;
+                private ReceiptLookupV1(W.Key key, byte[] command, int debit)
+                { Key = key; this.command = command; Debit = debit; }
 
-                lock (tx.SyncRoot)
+                internal static ReceiptLookupV1 Restore(ushort version, W.Key key, byte[] originalCommand)
                 {
-                    try
+                    if (version != ReceiptReaderV1.Version || !key.Stream.Valid || key.Sequence == 0 || key.Id == Guid.Empty)
+                        return null;
+                    var immutable = CopyCanonicalRequest(originalCommand, out int debit);
+                    return immutable == null ? null : new ReceiptLookupV1(key, immutable, debit);
+                }
+
+                internal byte[] CopyCommand() => AtomicIntentCodec.Copy(command);
+            }
+
+            // Optional host composition descriptor for V1 receipt recovery only. It is not
+            // durable replay selection, a public capability, a native witness, or an authorization
+            // to open/cancel/settle any operation. Normal replay still registers no A11 reducer.
+            internal sealed class ReceiptReaderV1
+            {
+                internal const ushort Version = 1;
+                private readonly AtomicModCompassPurchase selected;
+                private readonly WalTransactionService writer;
+                private readonly SessionRegistry sessions;
+                private readonly WorldClientSession peer;
+                private readonly Guid route, run;
+                private readonly W.Scope scope;
+
+                private ReceiptReaderV1(AtomicModCompassPurchase selected, WalTransactionService writer,
+                    SessionRegistry sessions, WorldClientSession peer, Guid route, Guid run, W.Scope scope)
+                {
+                    this.selected = selected; this.writer = writer; this.sessions = sessions; this.peer = peer;
+                    this.route = route; this.run = run; this.scope = scope;
+                }
+
+                internal static bool TryResolve(ModStateStore expectedStore, WalTransactionService writer,
+                    SessionRegistry sessions, WorldClientSession peer, Guid receivedRoute, out ReceiptReaderV1 reader)
+                {
+                    reader = null;
+                    if (expectedStore == null || writer == null || peer == null || receivedRoute == Guid.Empty) return false;
+                    lock (writer.SyncRoot)
                     {
-                        if (!store.TryGetAtomicModRoute(tx, this, sessions, peer, Mod, Owner, Schema, out var route) ||
-                            route != receivedRoute || status.Run != peer.ScopedJoin.Run) return false;
-
-                        var db = tx.Database;
-                        const DurableWorldFeatures required = DurableWorldFeatures.ScopedAuthorityV1 | DurableWorldFeatures.AtomicIntentV1;
-                        if (!ReferenceEquals(db, store._db) || !db.IsDurableCommandWorld ||
-                            (db.RequiredDurableFeatures & required) != required || !Guid.TryParse(db.WorldId, out var world)) return false;
-
-                        var actual = new W.Scope(world, db.WorldEpoch, AtomicIntentWal.ReadLineage(db), peer.PlayerId);
-                        if (!actual.SameActorWorld(status.K.Stream)) return false;
-
-                        // Preserve the request's lineage for the ordinary WrongLineage diagnostic;
-                        // never reinterpret a receipt or use the active lineage to re-key it.
-                        var key = new AtomicIntentKey(actual.World, actual.Epoch, status.K.Stream.Lineage,
-                            actual.Actor, status.K.Sequence, status.K.Id);
-                        var result = ReadBoundResult(tx, actual.Actor, key, route, now, request, debit, readOnlyStatus: true);
-                        if (!store.TryGetAtomicModRoute(tx, this, sessions, peer, Mod, Owner, Schema, out route))
-                            return false;
-                        return AtomicIntentWireAdapter.TryMap(peer.ScopedJoin.Run, receivedRoute, route, actual, status, result, out reply);
-                    }
-                    catch (Exception e) when (e is IOException || e is InvalidDataException || e is InvalidOperationException)
-                    {
-                        reply = null;
-                        return false; // No correlated historical payload from a cut we could not read.
+                        try
+                        {
+                            var current = writer.AtomicIntents?.ResolveRegisteredBoundDomain<AtomicModCompassPurchase>(
+                                Domain, peer.PlayerId, receivedRoute);
+                            if (current == null || !ReferenceEquals(current.store, expectedStore) ||
+                                !current.TryReadReceiptScope(writer, sessions, peer, receivedRoute, out var scope, out var run)) return false;
+                            reader = new ReceiptReaderV1(current, writer, sessions, peer, receivedRoute, run, scope);
+                            return true;
+                        }
+                        catch (Exception e) when (ReceiptReadUnavailable(e)) { return false; }
                     }
                 }
+
+                // Both the exact reader and the recorded command are local to the already
+                // vetted request. The original captured route and scope can never be refreshed
+                // by the descriptor; a new authenticated receive requires a new one.
+                internal bool TryReadStatus(W.Frame status, ReceiptLookupV1 original, long now, out W.Frame reply)
+                {
+                    reply = null;
+                    if (status?.Type != W.Tag.Status || status.Run != run || original == null ||
+                        !status.K.Equals(original.Key) || !scope.SameActorWorld(status.K.Stream)) return false;
+                    lock (writer.SyncRoot)
+                    {
+                        try
+                        {
+                            if (!IsCurrent()) return false;
+                            // Preserve the requested lineage for a zero-cut WrongLineage response;
+                            // a recovered receipt must not be relabelled onto current history.
+                            var key = new AtomicIntentKey(scope.World, scope.Epoch, status.K.Stream.Lineage,
+                                scope.Actor, status.K.Sequence, status.K.Id);
+                            var result = ReadBoundResult(writer, scope.Actor, key, route, now, original.CopyCommand(),
+                                original.Debit, readOnlyStatus: true);
+                            return IsCurrent() && AtomicIntentWireAdapter.TryMap(run, route, peer.CurrentAtomicIntentRoute(),
+                                scope, status, result, out reply);
+                        }
+                        catch (Exception e) when (ReceiptReadUnavailable(e))
+                        {
+                            reply = null;
+                            return false;
+                        }
+                    }
+                }
+
+                private bool IsCurrent() =>
+                    selected.TryReadReceiptScope(writer, sessions, peer, route, out var seen, out var currentRun) &&
+                    seen.Equals(scope) && currentRun == run &&
+                    ReferenceEquals(selected, writer.AtomicIntents.ResolveRegisteredBoundDomain<AtomicModCompassPurchase>(
+                        Domain, scope.Actor, route));
+            }
+
+            private static bool ReceiptReadUnavailable(Exception e) =>
+                e is IOException || e is InvalidDataException || e is InvalidOperationException;
+
+            // Both reader creation and use run on the serialized host event loop under
+            // the existing transaction lock. The coordinator still authenticates its own
+            // actor/profile binding before returning a committed row.
+            private bool TryReadReceiptScope(WalTransactionService tx, SessionRegistry sessions, WorldClientSession peer,
+                Guid receivedRoute, out W.Scope scope, out Guid run)
+            {
+                scope = default;
+                run = Guid.Empty;
+                if (!store.TryGetAtomicModRoute(tx, this, sessions, peer, Mod, Owner, Schema, out var route) ||
+                    route != receivedRoute) return false;
+
+                var db = tx.Database;
+                const DurableWorldFeatures required = DurableWorldFeatures.ScopedAuthorityV1 | DurableWorldFeatures.AtomicIntentV1;
+                if (!ReferenceEquals(db, store._db) || !db.IsDurableCommandWorld ||
+                    (db.RequiredDurableFeatures & required) != required || !Guid.TryParse(db.WorldId, out var world)) return false;
+
+                scope = new W.Scope(world, db.WorldEpoch, AtomicIntentWal.ReadLineage(db), peer.PlayerId);
+                run = peer.ScopedJoin.Run;
+                return scope.Valid && run != Guid.Empty;
             }
 
             internal AtomicIntentReply Handle(WalTransactionService tx, SessionRegistry sessions, WorldClientSession peer,

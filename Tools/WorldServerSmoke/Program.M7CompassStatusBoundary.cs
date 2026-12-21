@@ -23,16 +23,16 @@ internal static partial class Program
         var request = new W.Frame(W.Tag.Status, buyer.ScopedJoin.Run,
             new W.Key(new W.Scope(key.WorldId, key.WorldEpoch, key.Lineage, key.Actor), key.Sequence, key.IntentId));
         Guid route = buyer.CurrentAtomicIntentRoute();
-        byte[] command = Ex.Request(M7CompassFixture.Price);
-        var unregistered = new Ex(host.ModApi);
+        var original = Ex.ReceiptLookupV1.Restore(Ex.ReceiptReaderV1.Version, request.K, Ex.Request(M7CompassFixture.Price));
         int beforePackets = wire.Sent.Count, beforeItems = host.Database.Items.Count;
         ulong beforeCut = host.Database.LastOperationId;
-        Assert(route != Guid.Empty && !host.WalTx.AtomicIntents.IsRegistered(unregistered) &&
-            !host.TryReadAtomicModCompassStatus(null, buyer, route, request, command, out var missing) && missing == null &&
-            !host.TryReadAtomicModCompassStatus(unregistered, buyer, route, request, command, out var unselected) && unselected == null &&
+        Assert(route != Guid.Empty && original != null &&
+            host.WalTx.AtomicIntents.ResolveRegisteredBoundDomain<Ex>(Ex.Domain, buyer.PlayerId, route) == null &&
+            !host.TryResolveAtomicModCompassReceiptReader(buyer, route, out var unavailable) && unavailable == null &&
+            !host.TryReadAtomicModCompassStatus(buyer, route, request, original, out var unselected) && unselected == null &&
             host.Database.LastOperationId == beforeCut && host.Database.Items.Count == beforeItems &&
             host.Database.Players[buyer.PlayerId].Currencies[0] == 100 && wire.Sent.Count == beforePackets,
-            "a genuine signed Playing route plus an ad-hoc instance is not an opt-in domain, and nothing sends or writes");
+            "a genuine signed Playing route without a registered domain cannot resolve a reader, and nothing sends or writes");
     }
 
     static void M7CompassStatusExact(string root)
@@ -48,8 +48,21 @@ internal static partial class Program
         Guid captured = s.Player.CurrentAtomicIntentRoute();
         var query = new W.Frame(W.Tag.Status, run, k);
         byte[] command = Ex.Request(M7CompassFixture.Price);
-        bool Query(W.Frame frame, Guid receiveRoute, byte[] body, out W.Frame reply) =>
-            s.Purchase.TryReadStatusFrame(s.Tx, s.Sessions, s.Player, receiveRoute, frame, body, 100, out reply);
+        var original = Ex.ReceiptLookupV1.Restore(Ex.ReceiptReaderV1.Version, k, command);
+        bool Query(W.Frame frame, Guid receiveRoute, byte[] body, out W.Frame reply)
+        {
+            reply = null;
+            return Ex.ReceiptReaderV1.TryResolve(s.State, s.Tx, s.Sessions, s.Player, receiveRoute, out var descriptor) &&
+                descriptor.TryReadStatus(frame, Ex.ReceiptLookupV1.Restore(Ex.ReceiptReaderV1.Version, frame.K, body), 100, out reply);
+        }
+
+        Assert(Ex.ReceiptReaderV1.TryResolve(s.State, s.Tx, s.Sessions, s.Player, captured, out var oldReader),
+            "resolve the exact already registered reducer and current receipt scope");
+        Assert(ReferenceEquals(s.Tx.AtomicIntents.ResolveRegisteredBoundDomain<Ex>(Ex.Domain, buyer, captured), s.Purchase) &&
+            !Ex.ReceiptReaderV1.TryResolve(new ModStateStore(db), s.Tx, s.Sessions, s.Player, captured, out var otherStore) &&
+            otherStore == null && Ex.ReceiptLookupV1.Restore((ushort)(Ex.ReceiptReaderV1.Version + 1), k, command) == null &&
+            Ex.ReceiptLookupV1.Restore(Ex.ReceiptReaderV1.Version, new W.Key(scope, 0, k.Id), command) == null,
+            "typed resolution cannot install a reducer, select a different store or accept an unsupported lookup version");
 
         var quote = s.Call(key, Ex.Action.Prepare);
         Assert(quote.Status == AtomicIntentStatus.Quoted, "open a real existing bounded intent");
@@ -73,16 +86,23 @@ internal static partial class Program
             Query(query, captured, Ex.Request(M7CompassFixture.Price + 1), out var conflicting) &&
             conflicting.Type == W.Tag.Conflict && conflicting.Operation == 0 && conflicting.BodySize == 0 &&
             !Query(query, captured, new byte[] { 1 }, out _) &&
-            !new Ex(s.State).TryReadStatusFrame(s.Tx, s.Sessions, s.Player, captured, query, command, 100, out _),
-            "positive receipt is from the exact selected instance and original canonical request");
+            !oldReader.TryReadStatus(query, Ex.ReceiptLookupV1.Restore(Ex.ReceiptReaderV1.Version,
+                new W.Key(scope, key.Sequence, Guid.NewGuid()), command), 100, out _),
+            "positive receipt is from the exact selected instance and exact scoped lookup");
+        byte[] edited = Ex.Request(M7CompassFixture.Price);
+        var detached = Ex.ReceiptLookupV1.Restore(Ex.ReceiptReaderV1.Version, k, edited);
+        edited[edited.Length - 1] ^= 1;
+        Assert(oldReader.TryReadStatus(query, detached, 100, out var copied) && copied.BodyEquals(paid.Result),
+            "typing the recorded handle also detaches its original command bytes");
 
         W.Frame StatusAs(Guid world, ulong epoch, Guid lineage, Guid who, Guid claimedRun) =>
             new W.Frame(W.Tag.Status, claimedRun, new W.Key(new W.Scope(world, epoch, lineage, who), key.Sequence, key.IntentId));
+        Assert(Ex.ReceiptReaderV1.TryResolve(s.State, s.Tx, s.Sessions, s.Other, s.Other.CurrentAtomicIntentRoute(), out var otherReader),
+            "a different authorised player may resolve only their own exact scope");
         Assert(!Query(StatusAs(Guid.NewGuid(), scope.Epoch, scope.Lineage, buyer, run), captured, command, out _) &&
             !Query(StatusAs(scope.World, scope.Epoch + 1, scope.Lineage, buyer, run), captured, command, out _) &&
             !Query(StatusAs(scope.World, scope.Epoch, scope.Lineage, buyer, Guid.NewGuid()), captured, command, out _) &&
-            !s.Purchase.TryReadStatusFrame(s.Tx, s.Sessions, s.Other, s.Other.CurrentAtomicIntentRoute(),
-                query, command, 100, out _) &&
+            !otherReader.TryReadStatus(query, original, 100, out _) &&
             Query(StatusAs(scope.World, scope.Epoch, Guid.NewGuid(), buyer, run), captured, command, out var stale) &&
             stale.Type == W.Tag.WrongLineage && stale.Cut == 0 && stale.LastClosed == 0 && stale.Operation == 0 && stale.BodySize == 0,
             "a foreign world/epoch/actor or wrong run gets no reply, stale own history only gets a zero-cut diagnostic");
@@ -91,12 +111,26 @@ internal static partial class Program
         try
         {
             db.Sidecars[DurableWorldLayout.FeatureSidecar] = new byte[] { 1 };
-            Assert(!Query(query, captured, command, out var unreadable) && unreadable == null &&
-                db.LastOperationId == paidCut && s.Log.LastOperationId == paidCut,
+            Assert(!oldReader.TryReadStatus(query, original, 100, out var unreadable) && unreadable == null &&
+                !Query(query, captured, command, out _) && db.LastOperationId == paidCut && s.Log.LastOperationId == paidCut,
                 "do not publish history from an unreadable required durability marker");
         }
         finally { db.Sidecars[DurableWorldLayout.FeatureSidecar] = marker; }
 
+        byte[] historyPin = db.Sidecars[AtomicIntentWal.LineageKey];
+        try
+        {
+            db.Sidecars[AtomicIntentWal.LineageKey] = Guid.NewGuid().ToByteArray();
+            Assert(!oldReader.TryReadStatus(query, original, 100, out var replacedLineage) && replacedLineage == null,
+                "same peer/route/run cannot reuse a reader selected on a different current lineage");
+        }
+        finally { db.Sidecars[AtomicIntentWal.LineageKey] = historyPin; }
+
+        s.Tx.AtomicIntents.RevokeRoute(buyer, captured);
+        Assert(s.Player.CurrentAtomicIntentRoute() == captured &&
+            !Ex.ReceiptReaderV1.TryResolve(s.State, s.Tx, s.Sessions, s.Player, captured, out var revoked) && revoked == null &&
+            !oldReader.TryReadStatus(query, original, 100, out _),
+            "an exact current session object cannot retain or elect a reader after the writer binding was revoked");
         s.Player.ForgetAtomicIntentRoute();
         Guid nextRoute = s.Player.IssueAtomicIntentRoute();
         Assert(nextRoute != captured && s.Player.ScopedJoin.Run == run &&
@@ -105,7 +139,8 @@ internal static partial class Program
         s.Player.EffectiveModApis = Array.Empty<SailwindCoop.Net.NegotiatedModApiEntry>();
         Assert(!Query(query, nextRoute, command, out _), "permission is re-elected, not inferred from the receipt");
         s.Player.EffectiveModApis = effective;
-        Assert(!Query(query, captured, command, out var staleReceive) && staleReceive == null &&
+        Assert(!oldReader.TryReadStatus(query, original, 100, out var staleReader) && staleReader == null &&
+            !Query(query, captured, command, out var staleReceive) && staleReceive == null &&
             Query(query, nextRoute, command, out var again) && again.Type == W.Tag.Applied &&
             again.Operation == paid.OperationId && again.BodyEquals(paid.Result) &&
             db.LastOperationId == paidCut && s.Log.LastOperationId == paidCut &&
@@ -117,8 +152,10 @@ internal static partial class Program
 
     static W.Frame RequireM7CompassStatus(M7CompassFixture s, W.Frame request, byte[] command)
     {
-        Assert(s.Purchase.TryReadStatusFrame(s.Tx, s.Sessions, s.Player, s.Player.CurrentAtomicIntentRoute(),
-            request, command, 100, out var reply), "the selected private Status boundary");
+        Assert(Ex.ReceiptReaderV1.TryResolve(s.State, s.Tx, s.Sessions, s.Player, s.Player.CurrentAtomicIntentRoute(),
+            out var descriptor), "resolve the same exact registered receipt reader on the recovered writer");
+        var saved = Ex.ReceiptLookupV1.Restore(Ex.ReceiptReaderV1.Version, request.K, command);
+        Assert(descriptor.TryReadStatus(request, saved, 100, out var reply), "use only the existing exact Status boundary");
         Assert(W.TryDecode(W.Encode(reply), request: false, out var parsed), "the existing bounded status response grammar");
         return parsed;
     }
