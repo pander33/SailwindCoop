@@ -330,6 +330,8 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--m5-activation-runtime-bounds-only")
+            return RunM5ActivationRuntimeBoundsOnly();
         if (args.Length == 1 && args[0] == "--m5-owner-bound-pack-stage-only")
         {
             string root = Path.Combine(Path.GetTempPath(), "sailwind-m5-owner-stage-" + Guid.NewGuid().ToString("N"));

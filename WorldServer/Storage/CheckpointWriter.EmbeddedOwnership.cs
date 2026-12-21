@@ -36,9 +36,13 @@ namespace SailwindCoop.WorldServer
         private static void ReadVerifiedEmbeddedCurrent(string worldDir, out WorldDatabase db,
             out List<OperationReceiptRecord> receipts, out GenerationManifest manifest)
         {
-            if (!TryLoadCurrentValidReadOnly(worldDir, out db, out receipts, out manifest))
+            var activation = StoppedWorldPackProof.ReadCompletedActivationIfPresent(worldDir);
+            if (!(activation == null
+                ? TryLoadCurrentValidReadOnly(worldDir, out db, out receipts, out manifest)
+                : TryLoadActivatedCurrentReadOnly(worldDir, out db, out receipts, out manifest)))
                 throw new InvalidDataException("The selected Embedded world has no verified current checkpoint. Restore it explicitly before hosting.");
             DedicatedWorldProfile.RequirePlayableCheckpoint(db, manifest);
+            activation?.VerifySelectedCheckpoint(db, manifest);
             if (db.WorldEpoch == 0 || db.ServerTick != manifest.ServerTick || db.LastOperationId != manifest.LastOperationId ||
                 manifest.Generation >= long.MaxValue - 1)
                 throw new InvalidDataException("The current Embedded checkpoint's generation or applied cut is invalid.");

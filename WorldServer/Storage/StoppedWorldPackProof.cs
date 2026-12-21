@@ -13,6 +13,8 @@ namespace SailwindCoop.WorldServer
     {
         internal const string DeliveryMarker = ".world-pack-delivered";
         internal const string RetirementMarker = ".world-pack-retired";
+        internal const string ActivationPendingMarker = ".world-pack-activation-pending";
+        internal const string ActivatedMarker = ".world-pack-activated";
         private const uint DeliveredKind = 0x31504457; // WDP1
         private const uint RetiredKind = 0x31505257; // WRP1
         private const int Size = 4 + 4 * 16 + 3 * 8 + 6 * 64;
@@ -65,7 +67,7 @@ namespace SailwindCoop.WorldServer
                 Generation != selected.Generation || Operation != selected.OperationId ||
                 Fingerprint != Digest(selected.Fingerprint) || SourceConfigPin != Digest(selected.PrimaryConfigDigest) ||
                 DestinationConfigPin != Digest(delivered.PrimaryConfigDigest) || ImagePin != Digest(image))
-                throw new InvalidDataException("The delivered image, recipient or primary configuration changed. No World Pack retirement was approved.");
+                throw new InvalidDataException("The delivered image, recipient or primary configuration changed. Verify the stopped World Pack again.");
         }
 
         internal bool SameDelivery(StoppedWorldPackProof other) =>
@@ -77,13 +79,18 @@ namespace SailwindCoop.WorldServer
         internal static StoppedWorldPackProof Read(CheckpointWriter stopped, bool retired)
         {
             string name = retired ? RetirementMarker : DeliveryMarker;
-            string path = Path.Combine(stopped.RequireStoppedWorldLease(), name);
+            return ReadRegularProof(Path.Combine(stopped.RequireStoppedWorldLease(), name),
+                retired ? RetiredKind : DeliveredKind);
+        }
+
+        private static StoppedWorldPackProof ReadRegularProof(string path, uint role)
+        {
             if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
                 throw new InvalidDataException("The selected World Pack proof must be a regular file.");
             using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             using (var reader = new BinaryReader(file))
             {
-                if (file.Length != Size || reader.ReadUInt32() != (retired ? RetiredKind : DeliveredKind))
+                if (file.Length != Size || reader.ReadUInt32() != role)
                     throw new InvalidDataException("The required local World Pack proof is incomplete or has the wrong role.");
                 var result = new StoppedWorldPackProof(ReadGuid(reader), ReadGuid(reader), ReadGuid(reader), ReadGuid(reader),
                     reader.ReadUInt64(), reader.ReadInt64(), reader.ReadUInt64(), ReadDigest(reader), ReadDigest(reader),
@@ -97,6 +104,112 @@ namespace SailwindCoop.WorldServer
         internal void RetireSource(CheckpointWriter source, Action revalidate) =>
             PublishNew(source.RequireStoppedWorldLease(), retired: true, beforePublish: revalidate);
 
+        // While an activation is pending, the original delivery name always
+        // remains a hard fence. A retained prepare marker is also a fence if
+        // its exact destination-bound audit is ever missing or invalid.
+        internal static bool ActivationNeedsFirstRename(CheckpointWriter destination)
+        {
+            string root = destination.RequireStoppedWorldLease();
+            bool staged = MarkerExists(root, CheckpointWriter.WorldPackStageMarker);
+            bool prepared = MarkerExists(root, ActivationPendingMarker);
+            if (staged == prepared || MarkerExists(root, ActivatedMarker))
+                throw new InvalidDataException("The required World Pack activation markers are incomplete, ambiguous or already activated.");
+            return staged;
+        }
+
+        internal static void RetainActivationFence(CheckpointWriter destination) =>
+            RenameActivationMarker(destination, CheckpointWriter.WorldPackStageMarker, ActivationPendingMarker);
+
+        internal static void CommitActivation(CheckpointWriter destination) =>
+            RenameActivationMarker(destination, DeliveryMarker, ActivatedMarker);
+
+        // Only the Windows NTFS rename path was exercised for this one-way
+        // transition. Don't infer crash semantics from drive type alone.
+        internal static bool SupportsActivationVolume(string directory) =>
+            StoppedWorldPackDeliveryArea.SupportsLocalVolume(directory) &&
+            string.Equals(new DriveInfo(Path.GetPathRoot(Path.GetFullPath(directory))).DriveFormat,
+                "NTFS", StringComparison.OrdinalIgnoreCase);
+
+        private static void RenameActivationMarker(CheckpointWriter stopped, string before, string after)
+        {
+            string directory = stopped.RequireStoppedWorldLease();
+            if (!SupportsActivationVolume(directory))
+                throw new PlatformNotSupportedException("Durable World Pack activation requires tested local Windows NTFS storage.");
+            MoveProofThrough(Path.Combine(directory, before), Path.Combine(directory, after));
+        }
+
+        internal void VerifyActivated(CheckpointWriter destination)
+        {
+            if (!SameDelivery(ReadActivePair(destination.RequireStoppedWorldLease())))
+                throw new InvalidDataException("The activated World Pack audit changed. Inspect the destination offline.");
+        }
+
+        internal static bool HasActivationEvidence(string directory) =>
+            MarkerExists(directory, ActivationPendingMarker) || MarkerExists(directory, ActivatedMarker);
+
+        internal static StoppedWorldPackProof ReadCompletedActivationIfPresent(string directory)
+        {
+            if (!HasActivationEvidence(directory)) return null;
+            EmbeddedOwnedWorld.RequireUnlinkedDirectory(directory, allowMissing: false);
+            var audit = ReadActivePair(directory);
+            // Cheap early fence, also used by ordinary saves. Validate the
+            // actual primary payload in the normal read/open path below.
+            if (!CheckpointWriter.IsRegularCheckpointEntry(Path.Combine(directory, CheckpointWriter.DurableCommandArchiveMarker)) ||
+                !CheckpointWriter.IsRegularCheckpointEntry(Path.Combine(directory, "current.manifest")) ||
+                !CheckpointWriter.IsRegularCheckpointEntry(Path.Combine(directory, "world.lock")))
+                throw new InvalidDataException("The activated World Pack has no complete layout, lock or literal current checkpoint. Recover it offline.");
+            return audit;
+        }
+
+        internal GenerationManifest VerifyLiteralCurrent(string directory)
+        {
+            if (!CheckpointWriter.TryLoadActivatedCurrentReadOnly(directory, out var db, out _, out var current))
+                throw new InvalidDataException("The activated World Pack has no verified literal current checkpoint. Recover it offline.");
+            VerifySelectedCheckpoint(db, current);
+            return current;
+        }
+
+        internal void VerifySelectedCheckpoint(WorldDatabase db, GenerationManifest current)
+        {
+            VerifyWorldLineage(db);
+            if (current == null || current.Generation < Generation || current.Generation >= long.MaxValue - 1 ||
+                current.LastOperationId != db.LastOperationId ||
+                (current.Generation == Generation && Digest(current.DurableFingerprint()) != Fingerprint))
+                throw new InvalidDataException("The selected checkpoint predates or differs from the verified World Pack activation cut.");
+        }
+
+        internal void VerifyWorldLineage(WorldDatabase db)
+        {
+            if (db == null || db.WorldId != WorldId.ToString("N") || db.WorldEpoch != Epoch ||
+                !db.Sidecars.TryGetValue(EmbeddedWorldOrigin.SidecarKey, out byte[] originBytes) ||
+                !EmbeddedWorldOrigin.TryDecode(originBytes, out var origin) || origin.WorldId != WorldId ||
+                origin.Epoch != Epoch || origin.OwnerPlayerId != Owner)
+                throw new InvalidDataException("The active World Pack checkpoint does not match the recorded world lineage.");
+            if (db.LastOperationId < Operation)
+                throw new InvalidDataException("The selected checkpoint predates the verified World Pack activation operation cut.");
+        }
+
+        private static StoppedWorldPackProof ReadActivePair(string directory)
+        {
+            if (!MarkerExists(directory, ActivationPendingMarker) || !MarkerExists(directory, ActivatedMarker))
+                throw new InvalidDataException("This World Pack is staged offline. Its activation evidence is incomplete.");
+            StoppedWorldPackCopy.RequireKnownFence(directory, ActivationPendingMarker);
+            // The final operation moves the original WDP1 receipt unchanged.
+            // This audit does not require the playable world to remain at its
+            // original cut, and never reads the retired source on startup.
+            var audit = ReadRegularProof(Path.Combine(directory, ActivatedMarker), DeliveredKind);
+            if (audit.DestinationPathPin != PathPin(directory))
+                throw new InvalidDataException("The World Pack activation audit names another destination.");
+            return audit;
+        }
+
+        internal static bool MarkerExists(string directory, string name)
+        {
+            try { File.GetAttributes(Path.Combine(directory, name)); return true; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+
         private void PublishNew(string directory, bool retired, Action beforePublish)
         {
             if (!StoppedWorldPackDeliveryArea.SupportsLocalVolume(directory))
@@ -109,12 +222,18 @@ namespace SailwindCoop.WorldServer
             AtomicSaveFile.WriteStaged(path, stream => Write(stream, retired), temporary =>
             {
                 beforePublish?.Invoke();
-                // FileStream is long-path aware; let the exact same
-                // normalized drive path reach this native rename as well.
-                if (!MoveFileExW(ExtendedLocalPath(temporary), ExtendedLocalPath(path), MoveWriteThrough))
-                    throw new IOException("The local filesystem did not confirm the no-overwrite World Pack proof. Inspect the existing fence before retrying.",
-                        new Win32Exception(Marshal.GetLastWin32Error()));
+                MoveProofThrough(temporary, path);
             });
+        }
+
+        private static void MoveProofThrough(string source, string destination)
+        {
+            // Callers construct same-directory paths. Request synchronous
+            // publication, without cross-volume copy or replacement flags.
+            // Use the same normalized local path for the native rename.
+            if (!MoveFileExW(ExtendedLocalPath(source), ExtendedLocalPath(destination), MoveWriteThrough))
+                throw new IOException("The local filesystem did not confirm the no-overwrite World Pack transition. Inspect the existing evidence before retrying.",
+                    new Win32Exception(Marshal.GetLastWin32Error()));
         }
 
         private void Write(Stream stream, bool retired)

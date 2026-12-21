@@ -194,17 +194,24 @@ namespace SailwindCoop.WorldServer
 
         internal string VerifiedDeliveryImagePin() => InventoryPin(_written);
 
-        internal static void RequireKnownDeliveryFence(CheckpointWriter destination)
+        private static string StageFenceName(bool activationPending) => activationPending
+            ? StoppedWorldPackProof.ActivationPendingMarker
+            : CheckpointWriter.WorldPackStageMarker;
+
+        internal static void RequireKnownDeliveryFence(CheckpointWriter destination, bool activationPending = false) =>
+            RequireKnownFence(destination.RequireStoppedWorldLease(), StageFenceName(activationPending));
+
+        internal static void RequireKnownFence(string directory, string name)
         {
-            string path = Path.Combine(destination.RequireStoppedWorldLease(), CheckpointWriter.WorldPackStageMarker);
-            if (!ReadSmall(path, 256).SequenceEqual(Encoding.UTF8.GetBytes(StageFence)))
+            if (!ReadSmall(Path.Combine(directory, name), 256).SequenceEqual(Encoding.UTF8.GetBytes(StageFence)))
                 throw new InvalidDataException("The delivered World Pack's offline fence changed.");
         }
 
         // Recreate the same allowlisted closure after restart. Never treat a
         // directory name, a receipt alone, or a successful checkpoint read as
         // evidence for the actual bytes that were delivered.
-        internal static string ReadDeliveredImagePin(CheckpointWriter destination, long generation, CheckpointWriter source)
+        internal static string ReadDeliveredImagePin(CheckpointWriter destination, long generation, CheckpointWriter source,
+            bool activationPending = false)
         {
             string original = source.RequireStoppedWorldLease(), root = destination.RequireStoppedWorldLease();
             string gen = Path.Combine("generations", generation.ToString("D6", CultureInfo.InvariantCulture));
@@ -220,7 +227,8 @@ namespace SailwindCoop.WorldServer
             if (!WalJournal.ListClosedTransferSegments(original).SequenceEqual(names))
                 throw new InvalidDataException("The delivered World Pack's journal differs from the original source.");
             string[] journal = names.Select(p => Path.Combine("operations", p)).ToArray();
-            var payload = files.Concat(journal).Concat(new[] { CheckpointWriter.WorldPackStageMarker });
+            string physicalFence = StageFenceName(activationPending);
+            var payload = files.Concat(journal).Concat(new[] { physicalFence });
             RequireExactInventory(root, directories, payload.Concat(new[] { StoppedWorldPackProof.DeliveryMarker }));
             var image = new List<Written>();
             long journalAvailable = JournalLimit;
@@ -232,8 +240,11 @@ namespace SailwindCoop.WorldServer
                     long length = read.Length;
                     if (length > (operationFile ? journalAvailable : PayloadLimit))
                         throw new InvalidDataException("A delivered World Pack file exceeds its offline proof limit.");
-                    var row = new Written { Relative = file, Length = length, Digest = Hash(read) };
-                    if (file != ConfigName && file != CheckpointWriter.WorldPackStageMarker)
+                    // Moving the exact offline fence into its retained name
+                    // doesn't change the logical file or its pinned bytes.
+                    string logicalFile = file == physicalFence ? CheckpointWriter.WorldPackStageMarker : file;
+                    var row = new Written { Relative = logicalFile, Length = length, Digest = Hash(read) };
+                    if (file != ConfigName && file != physicalFence)
                         Verify(Path.Combine(original, file), row);
                     image.Add(row);
                     if (operationFile) journalAvailable -= length;

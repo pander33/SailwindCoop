@@ -24,10 +24,16 @@ namespace SailwindCoop.WorldServer
             RejectRawImport(config);
             if (IsInitializedOrIncomplete(directory))
             {
+                var activation = StoppedWorldPackProof.ReadCompletedActivationIfPresent(directory);
+                WorldDatabase db;
+                GenerationManifest manifest;
                 if (!HasCurrentMarker(directory) ||
-                    !CheckpointWriter.TryLoadLatestValidReadOnly(directory, out var db, out _, out var manifest))
+                    !(activation == null
+                        ? CheckpointWriter.TryLoadLatestValidReadOnly(directory, out db, out _, out manifest)
+                        : CheckpointWriter.TryLoadActivatedCurrentReadOnly(directory, out db, out _, out manifest)))
                     throw Incompatible();
                 RequirePlayableCheckpoint(db, manifest);
+                activation?.VerifySelectedCheckpoint(db, manifest);
                 selection?.Verify(db, manifest);
             }
             else
@@ -66,6 +72,7 @@ namespace SailwindCoop.WorldServer
         // storage directories and an open lock file are normal during a first launch.
         internal static bool IsInitializedOrIncomplete(string directory)
         {
+            if (StoppedWorldPackProof.HasActivationEvidence(directory)) return true;
             foreach (string name in new[] { "current.manifest", "previous.manifest", "current.manifest.bak",
                 "previous.manifest.bak", "template.save", "template.save.bak", CheckpointWriter.Pro6TemplateName, "plugin_data" })
             {

@@ -118,9 +118,8 @@ namespace SailwindCoop.WorldServer
             _generationsDir = Path.Combine(_worldDir, "generations");
             _currentManifestPath = Path.Combine(_worldDir, "current.manifest");
             _previousManifestPath = Path.Combine(_worldDir, "previous.manifest");
-            if (createDirectories)
+            if (createDirectories && ReadHostingFence(_worldDir) == null)
             {
-                RequireUnstagedForHosting(_worldDir);
                 Directory.CreateDirectory(_worldDir);
                 Directory.CreateDirectory(_generationsDir);
             }
@@ -211,23 +210,28 @@ namespace SailwindCoop.WorldServer
         // A completed offline copy still has the source UUID and epoch. Never
         // open a writer on it by changing the path or supplying an explicit
         // config. Read-only stopped verification deliberately does not use this.
-        internal static void RequireUnstagedForHosting(string worldDir)
+        internal static void RequireUnstagedForHosting(string worldDir) => ReadHostingFence(worldDir);
+
+        private static StoppedWorldPackProof ReadHostingFence(string worldDir)
         {
-            if (ExistsWorldFence(worldDir, StoppedWorldPackProof.RetirementMarker))
+            if (StoppedWorldPackProof.MarkerExists(worldDir, StoppedWorldPackProof.RetirementMarker))
                 throw new InvalidDataException("This World Pack source is marked retired for transfer. It is read-only and cannot be opened for hosting.");
             string leaf = Path.GetFileName(Path.GetFullPath(worldDir)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             if (leaf.StartsWith(WorldPackStagePrefix, StringComparison.OrdinalIgnoreCase) ||
-                ExistsWorldFence(worldDir, WorldPackStageMarker) || ExistsWorldFence(worldDir, StoppedWorldPackProof.DeliveryMarker))
+                StoppedWorldPackProof.MarkerExists(worldDir, WorldPackStageMarker) ||
+                StoppedWorldPackProof.MarkerExists(worldDir, StoppedWorldPackProof.DeliveryMarker))
                 throw new InvalidDataException("This World Pack is staged offline. It cannot be opened for hosting.");
+            return StoppedWorldPackProof.ReadCompletedActivationIfPresent(worldDir);
         }
 
-        private static bool ExistsWorldFence(string worldDir, string marker)
+        private void RequireWorldPackMutation(WorldDatabase snapshot = null)
         {
-            // Malformed or uncertain existing evidence never opens a writer.
-            try { File.GetAttributes(Path.Combine(worldDir, marker)); return true; }
-            catch (FileNotFoundException) { return false; }
-            catch (DirectoryNotFoundException) { return false; }
+            var activation = ReadHostingFence(_worldDir);
+            if (activation == null) return;
+            if (_lockStream?.CanWrite != true)
+                throw new InvalidOperationException("An activated World Pack requires its ordinary verified writer lease.");
+            if (snapshot != null) activation.VerifyWorldLineage(snapshot);
         }
 
         internal static void RequireNoPendingReplacement(string worldDir)
@@ -256,13 +260,22 @@ namespace SailwindCoop.WorldServer
 
         private void AcquireWorldLockCore()
         {
-            RequireUnstagedForHosting(_worldDir);
+            var before = ReadHostingFence(_worldDir);
             if (_lockStream != null) return;
             string lockPath = Path.Combine(_worldDir, "world.lock");
-            _lockStream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+            _lockStream = new FileStream(lockPath, before == null ? FileMode.OpenOrCreate : FileMode.Open,
+                FileAccess.ReadWrite, FileShare.Read);
             try
             {
-                RequireUnstagedForHosting(_worldDir);
+                var current = ReadHostingFence(_worldDir);
+                if (before != null && (current == null || !before.SameDelivery(current)))
+                    throw new InvalidDataException("The World Pack activation audit changed while acquiring the writer lease.");
+                if (current != null)
+                {
+                    var verified = current.VerifyLiteralCurrent(_worldDir);
+                    LoadCheckpointTemplate(verified);
+                    _nextGeneration = verified.Generation + 1;
+                }
                 WriteWorldLockMarker();
             }
             catch { Dispose(); throw; }
@@ -280,10 +293,19 @@ namespace SailwindCoop.WorldServer
 
         public void EnsureTemplate(byte[] initialBytes = null, bool overwrite = false)
         {
+            if (StoppedWorldPackProof.HasActivationEvidence(_worldDir))
+            {
+                var activated = ReadHostingFence(_worldDir);
+                if (overwrite || initialBytes != null || _lockStream?.CanWrite != true)
+                    throw new InvalidOperationException("The activated World Pack requires its verified checkpoint template; it cannot be created or replaced.");
+                LoadCheckpointTemplate(activated.VerifyLiteralCurrent(_worldDir));
+                return;
+            }
+
             string templatePath = TemplatePath(_worldDir);
             if (overwrite || !File.Exists(templatePath))
             {
-                RequireUnstagedForHosting(_worldDir);
+                RequireWorldPackMutation();
                 byte[] seed = initialBytes ?? Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n");
                 WriteFileDurable(templatePath, seed);
             }
@@ -293,6 +315,9 @@ namespace SailwindCoop.WorldServer
 
         internal void LoadCheckpointTemplate(GenerationManifest manifest)
         {
+            if (StoppedWorldPackProof.HasActivationEvidence(_worldDir) &&
+                !IsRegularCheckpointEntry(TemplatePath(_worldDir)))
+                throw new InvalidDataException("The activated World Pack's checkpoint template must be an existing regular file.");
             _templateBytes = ReadCheckpointTemplate(_worldDir, manifest, out _templateSha256);
         }
 
@@ -341,7 +366,7 @@ namespace SailwindCoop.WorldServer
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
             // An earlier constructor cannot authorize writes after the
             // directory acquires an offline World Pack fence.
-            RequireUnstagedForHosting(_worldDir);
+            RequireWorldPackMutation(snapshot);
             if (snapshot.IsDurableCommandWorld != HasDurableCommandLayout)
                 throw new InvalidDataException("Cannot publish a world checkpoint outside its storage layout.");
             if (snapshot.IsDurableCommandWorld &&
@@ -549,7 +574,7 @@ namespace SailwindCoop.WorldServer
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
             if (_disposed || keepCount <= 0 || !Directory.Exists(_generationsDir))
                 return 0;
-            RequireUnstagedForHosting(_worldDir);
+            RequireWorldPackMutation();
 
             int effectiveKeep = Math.Max(3, keepCount);
             var protectedGens = new HashSet<long>();
@@ -731,9 +756,12 @@ namespace SailwindCoop.WorldServer
             _observedAtomicContentCheckpointPin = null;
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
 
+            var activation = StoppedWorldPackProof.ReadCompletedActivationIfPresent(_worldDir);
             if (TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out db, out receipts, out loadedManifest,
-                    out InvalidDataException catalogFailure, out bool fromLiteralPrimary))
+                    out InvalidDataException catalogFailure, out bool fromLiteralPrimary, allowPointerBackup: activation == null,
+                    enforceOfflineBounds: false, requireRegularPaths: activation != null))
             {
+                activation?.VerifySelectedCheckpoint(db, loadedManifest);
                 // A verified, published generation with missing catalog bytes
                 // cannot silently roll back to the previous selection.
                 AtomicCatalogCheckpoint.VerifyPacks(_worldDir, db);
@@ -746,6 +774,8 @@ namespace SailwindCoop.WorldServer
             }
 
             if (catalogFailure != null) throw catalogFailure;
+            if (activation != null)
+                throw new InvalidDataException("The activated World Pack has no verified literal current checkpoint. Recover it offline.");
 
             if (TryLoadFromManifestPointerCore(_worldDir, _previousManifestPath, out db, out receipts, out loadedManifest,
                     out catalogFailure))
@@ -785,10 +815,23 @@ namespace SailwindCoop.WorldServer
         }
 
         internal static bool TryLoadCurrentValidReadOnly(
-            string worldDir, out WorldDatabase db, out List<OperationReceiptRecord> receipts, out GenerationManifest manifest)
+            string worldDir, out WorldDatabase db, out List<OperationReceiptRecord> receipts, out GenerationManifest manifest) =>
+            TryLoadLiteralCurrentReadOnly(worldDir, out db, out receipts, out manifest, enforceOfflineBounds: true);
+
+        // A stopped transfer's byte budget is not the normal writer's output
+        // limit. Preserve a strict literal pointer and regular file paths,
+        // but accept the same checkpoint sizes as its ordinary writer.
+        internal static bool TryLoadActivatedCurrentReadOnly(
+            string worldDir, out WorldDatabase db, out List<OperationReceiptRecord> receipts, out GenerationManifest manifest) =>
+            TryLoadLiteralCurrentReadOnly(worldDir, out db, out receipts, out manifest, enforceOfflineBounds: false);
+
+        private static bool TryLoadLiteralCurrentReadOnly(string worldDir,
+            out WorldDatabase db, out List<OperationReceiptRecord> receipts, out GenerationManifest manifest,
+            bool enforceOfflineBounds)
         {
             if (TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "current.manifest"),
-                out db, out receipts, out manifest, out InvalidDataException catalogFailure, allowPointerBackup: false))
+                out db, out receipts, out manifest, out InvalidDataException catalogFailure, out _, allowPointerBackup: false,
+                enforceOfflineBounds: enforceOfflineBounds, requireRegularPaths: !enforceOfflineBounds))
                 return ValidateReadOnlyLayout(worldDir, ref db, ref receipts, ref manifest);
             if (catalogFailure != null) manifest = null;
             return false;
@@ -844,7 +887,8 @@ namespace SailwindCoop.WorldServer
             out InvalidDataException catalogFailure,
             out bool fromLiteralPrimary,
             bool allowPointerBackup = true,
-            bool enforceOfflineBounds = true)
+            bool enforceOfflineBounds = true,
+            bool requireRegularPaths = false)
         {
             fromLiteralPrimary = false;
             db = null;
@@ -856,6 +900,8 @@ namespace SailwindCoop.WorldServer
 
             try
             {
+                if (requireRegularPaths && !IsRegularCheckpointEntry(pointerPath))
+                    return false;
                 bool parsedPrimary = true;
                 manifest = allowPointerBackup
                     ? ReadManifestShared(pointerPath, out parsedPrimary)
@@ -870,8 +916,11 @@ namespace SailwindCoop.WorldServer
 
                 bool boundedRead = !allowPointerBackup && enforceOfflineBounds;
                 int perFileLimit = boundedRead ? 128 * 1024 * 1024 : int.MaxValue;
-                if (boundedRead && ((File.GetAttributes(Path.GetDirectoryName(genDir)) |
+                if ((boundedRead || requireRegularPaths) && ((File.GetAttributes(Path.GetDirectoryName(genDir)) |
                     File.GetAttributes(genDir)) & FileAttributes.ReparsePoint) != 0)
+                    return false;
+                if (requireRegularPaths && (!IsRegularCheckpointEntry(worldPath) ||
+                    !IsRegularCheckpointEntry(profilesPath) || !IsRegularCheckpointEntry(marketsPath)))
                     return false;
                 byte[] worldBytes = ReadAllBytesShared(worldPath, perFileLimit);
                 byte[] profilesBytes = ReadAllBytesShared(profilesPath, perFileLimit);
@@ -891,7 +940,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (catalogRequired && manifest.RequiredDurableFeatures != verifiedLayout)
                         throw new InvalidDataException("The selected checkpoint's catalog layout does not match its world state.");
-                    loadedSidecars = ReadVerifiedSidecars(genDir, manifest, perFileLimit);
+                    loadedSidecars = ReadVerifiedSidecars(genDir, manifest, perFileLimit, requireRegularPaths);
                     if (loaded.IsDurableCommandWorld)
                     {
                         // Extension readers may already have used the embedded mask to decode typed rows.
@@ -1021,13 +1070,29 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Missing pinned checkpoint sidecars.");
         }
 
-        private static Dictionary<string, byte[]> ReadVerifiedSidecars(string generationDir, GenerationManifest manifest, int maximumBytes)
+        internal static bool IsRegularCheckpointEntry(string path)
+        {
+            try
+            {
+                return (File.GetAttributes(path) &
+                    (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) == 0;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+
+        private static Dictionary<string, byte[]> ReadVerifiedSidecars(string generationDir, GenerationManifest manifest,
+            int maximumBytes, bool requireRegularPaths = false)
         {
             if (string.IsNullOrEmpty(manifest.SidecarsSha256)) return null;
             string sidecarDirectory = Path.Combine(generationDir, "sidecars");
-            if (maximumBytes != int.MaxValue && (File.GetAttributes(sidecarDirectory) & FileAttributes.ReparsePoint) != 0)
+            string pack = Path.Combine(sidecarDirectory, "sidecars.pack");
+            if ((maximumBytes != int.MaxValue || requireRegularPaths) &&
+                (File.GetAttributes(sidecarDirectory) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("Cannot verify linked checkpoint sidecars.");
-            byte[] bytes = ReadAllBytesShared(Path.Combine(sidecarDirectory, "sidecars.pack"), maximumBytes);
+            if (requireRegularPaths && !IsRegularCheckpointEntry(pack))
+                throw new InvalidDataException("The selected checkpoint sidecar pack is not an existing regular file.");
+            byte[] bytes = ReadAllBytesShared(pack, maximumBytes);
             if (!string.Equals(ComputeSha256Hex(bytes), manifest.SidecarsSha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Checkpoint sidecar checksum mismatch.");
             return DeserializeSidecars(bytes, AtomicCatalogCheckpoint.IsRequired(manifest.RequiredDurableFeatures));
