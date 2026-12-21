@@ -38,7 +38,7 @@ internal static partial class Program
 
     private static Dictionary<string, string> M5FencedPhysicalImage(string directory) =>
         Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
-            .Where(p => Path.GetFileName(p) != "world.lock")
+            .Where(p => Path.GetFileName(p) != "world.lock" && Path.GetFileName(p) != StoppedWorldPackProof.DeliveryMarker)
             .ToDictionary(p => Path.GetRelativePath(directory, p),
                 p => CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(p)), StringComparer.Ordinal);
 
@@ -98,14 +98,15 @@ internal static partial class Program
             M5ExpectExistingWorldBusy(destination);
             checkedAfter = true;
         };
-        copy.DeliverFenced(area, preview);
-        Assert(checkedBefore && checkedAfter &&
+        Guid deliveryId = copy.DeliverFenced(area, preview);
+        Assert(deliveryId != Guid.Empty && checkedBefore && checkedAfter &&
             M5SameFencedPhysicalImage(preview.Destination, stage) && M5SameFencedPhysicalImage(preview.Stage, stage) &&
             M4SameFiles(f.Source, source) && Directory.Exists(preview.Stage),
             "Delivery does not rename, alter or unlock both originals to make the move succeed.");
         using (var stopped = CheckpointWriter.OpenExistingStoppedWorld(preview.Destination))
         {
-            Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(stopped.RequireStoppedWorldLease(), out var db, out _, out var current) &&
+            Assert(StoppedWorldPackProof.Read(stopped, retired: false).DeliveryId == deliveryId &&
+                CheckpointWriter.TryLoadCurrentValidReadOnly(stopped.RequireStoppedWorldLease(), out var db, out _, out var current) &&
                 db.WorldEpoch == f.Epoch && f.Fingerprint == current.DurableFingerprint() &&
                 VanillaOwnerImport.ReadPendingPrivateRecipientForTransfer(db) == f.Recipient,
                 "The exact delivered checkpoint and recipient are independently readable under the destination lease.");

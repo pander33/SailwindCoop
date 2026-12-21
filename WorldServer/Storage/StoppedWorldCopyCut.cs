@@ -163,6 +163,17 @@ namespace SailwindCoop.WorldServer
                 if (_selected.ReadPair(_stage).ConfigDigest != PrimaryConfigDigest)
                     throw new InvalidDataException("The prepared stage's primary configuration changed. Verify the stage again.");
             }
+
+            // For a caller that just verified the whole cut under these same
+            // leases and then hashed payloads, recheck small externally edited
+            // inputs without placing another large read after the final fence.
+            internal void RecheckOwnerAndPrimaries()
+            {
+                RequireUnchangedPrimary(Path.Combine(_selected._source.RequireStoppedWorldLease(), "server.config.json"),
+                    _selected._sourceCut.ConfigDigest);
+                RequireUnchangedPrimary(Path.Combine(_stage.RequireStoppedWorldLease(), "server.config.json"), PrimaryConfigDigest);
+                _selected._owner.RequireUnchanged();
+            }
         }
     }
 }

@@ -9,6 +9,7 @@ internal static partial class Program
         RunM5StoppedPackPreparationTests(root);
         RunM5StoppedPackCopyTests(root);
         RunM5FencedPackDeliveryTests(root);
+        RunM5WorldPackRetirementTests(root);
         Test("M5 owner-bound staged cut carries the same origin and unpaid import remainder in either direction",
             () => M5OwnedPackBothDirections(root));
         Test("M5 neither an operator nor an import recipient can adopt a world or redirect private remainder",

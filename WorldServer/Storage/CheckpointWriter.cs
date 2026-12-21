@@ -213,15 +213,21 @@ namespace SailwindCoop.WorldServer
         // config. Read-only stopped verification deliberately does not use this.
         internal static void RequireUnstagedForHosting(string worldDir)
         {
+            if (ExistsWorldFence(worldDir, StoppedWorldPackProof.RetirementMarker))
+                throw new InvalidDataException("This World Pack source is marked retired for transfer. It is read-only and cannot be opened for hosting.");
             string leaf = Path.GetFileName(Path.GetFullPath(worldDir)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-            if (!leaf.StartsWith(WorldPackStagePrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                try { File.GetAttributes(Path.Combine(worldDir, WorldPackStageMarker)); }
-                catch (FileNotFoundException) { return; }
-                catch (DirectoryNotFoundException) { return; }
-            }
-            throw new InvalidDataException("This World Pack is staged offline. It cannot be opened for hosting.");
+            if (leaf.StartsWith(WorldPackStagePrefix, StringComparison.OrdinalIgnoreCase) ||
+                ExistsWorldFence(worldDir, WorldPackStageMarker) || ExistsWorldFence(worldDir, StoppedWorldPackProof.DeliveryMarker))
+                throw new InvalidDataException("This World Pack is staged offline. It cannot be opened for hosting.");
+        }
+
+        private static bool ExistsWorldFence(string worldDir, string marker)
+        {
+            // Malformed or uncertain existing evidence never opens a writer.
+            try { File.GetAttributes(Path.Combine(worldDir, marker)); return true; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
         }
 
         internal static void RequireNoPendingReplacement(string worldDir)
@@ -543,6 +549,7 @@ namespace SailwindCoop.WorldServer
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
             if (_disposed || keepCount <= 0 || !Directory.Exists(_generationsDir))
                 return 0;
+            RequireUnstagedForHosting(_worldDir);
 
             int effectiveKeep = Math.Max(3, keepCount);
             var protectedGens = new HashSet<long>();

@@ -16,6 +16,7 @@ namespace SailwindCoop.WorldServer
         private const long JournalLimit = 512L * 1024 * 1024;
         private const string ConfigName = "server.config.json";
         private const string PointerName = "current.manifest";
+        private const string StageFence = "SailwindCoop offline World Pack stage v1\n";
         private readonly string _source, _stage;
         private readonly List<string> _directories = new List<string>();
         private readonly List<Written> _written = new List<Written>();
@@ -81,7 +82,7 @@ namespace SailwindCoop.WorldServer
             // Persist a separate operational fence before the first payload.
             // The common writer checks the file even if somebody renames the
             // stage out of its reserved basename. Offline readers still work.
-            WriteGenerated(CheckpointWriter.WorldPackStageMarker, Encoding.UTF8.GetBytes("SailwindCoop offline World Pack stage v1\n"));
+            WriteGenerated(CheckpointWriter.WorldPackStageMarker, Encoding.UTF8.GetBytes(StageFence));
             CheckpointWriter.SyncStorageDirectory(_stage);
             config.WorldDirectory = ".";
             _stagedConfigDigest = WriteGenerated(ConfigName, Encoding.UTF8.GetBytes(config.ToJson()));
@@ -191,14 +192,76 @@ namespace SailwindCoop.WorldServer
             Verify(Path.Combine(directory, CheckpointWriter.WorldPackStageMarker), _written[0]);
         }
 
-        private void RequireExactInventory(string root, IReadOnlyList<string> directories)
+        internal string VerifiedDeliveryImagePin() => InventoryPin(_written);
+
+        internal static void RequireKnownDeliveryFence(CheckpointWriter destination)
+        {
+            string path = Path.Combine(destination.RequireStoppedWorldLease(), CheckpointWriter.WorldPackStageMarker);
+            if (!ReadSmall(path, 256).SequenceEqual(Encoding.UTF8.GetBytes(StageFence)))
+                throw new InvalidDataException("The delivered World Pack's offline fence changed.");
+        }
+
+        // Recreate the same allowlisted closure after restart. Never treat a
+        // directory name, a receipt alone, or a successful checkpoint read as
+        // evidence for the actual bytes that were delivered.
+        internal static string ReadDeliveredImagePin(CheckpointWriter destination, long generation, CheckpointWriter source)
+        {
+            string original = source.RequireStoppedWorldLease(), root = destination.RequireStoppedWorldLease();
+            string gen = Path.Combine("generations", generation.ToString("D6", CultureInfo.InvariantCulture));
+            string[] directories = { Path.Combine(root, "generations"), Path.Combine(root, gen),
+                Path.Combine(root, gen, "sidecars"), Path.Combine(root, "operations") };
+            var files = new List<string> { ConfigName, CheckpointWriter.DurableCommandArchiveMarker, Path.Combine(gen, "manifest.json"),
+                Path.Combine(gen, "world-state.bin"), Path.Combine(gen, "profiles.bin"),
+                Path.Combine(gen, "markets.bin"), Path.Combine(gen, "sidecars", "sidecars.pack"),
+                Path.GetFileName(CheckpointWriter.TemplatePath(root)), PointerName };
+            foreach (string name in new[] { WorldContentCatalog.FileName, CargoTradeCatalog.FileName, CargoCarrierFeeCatalog.FileName })
+                if (Exists(Path.Combine(root, name))) files.Add(name);
+            var names = WalJournal.ListClosedTransferSegments(root);
+            if (!WalJournal.ListClosedTransferSegments(original).SequenceEqual(names))
+                throw new InvalidDataException("The delivered World Pack's journal differs from the original source.");
+            string[] journal = names.Select(p => Path.Combine("operations", p)).ToArray();
+            var payload = files.Concat(journal).Concat(new[] { CheckpointWriter.WorldPackStageMarker });
+            RequireExactInventory(root, directories, payload.Concat(new[] { StoppedWorldPackProof.DeliveryMarker }));
+            var image = new List<Written>();
+            long journalAvailable = JournalLimit;
+            foreach (string file in payload)
+            {
+                bool operationFile = file.StartsWith("operations" + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+                using (var read = OpenRegularRead(Path.Combine(root, file)))
+                {
+                    long length = read.Length;
+                    if (length > (operationFile ? journalAvailable : PayloadLimit))
+                        throw new InvalidDataException("A delivered World Pack file exceeds its offline proof limit.");
+                    var row = new Written { Relative = file, Length = length, Digest = Hash(read) };
+                    if (file != ConfigName && file != CheckpointWriter.WorldPackStageMarker)
+                        Verify(Path.Combine(original, file), row);
+                    image.Add(row);
+                    if (operationFile) journalAvailable -= length;
+                }
+            }
+            return InventoryPin(image);
+        }
+
+        private static string InventoryPin(IEnumerable<Written> files)
+        {
+            var text = new StringBuilder();
+            foreach (var file in files.OrderBy(f => f.Relative.Replace((char)92, '/'), StringComparer.Ordinal))
+                text.Append(file.Relative.Replace((char)92, '/')).Append(':')
+                    .Append(file.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(file.Digest).Append((char)10);
+            return CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(text.ToString()));
+        }
+
+        private void RequireExactInventory(string root, IReadOnlyList<string> directories) =>
+            RequireExactInventory(root, directories, _written.Select(f => f.Relative));
+
+        private static void RequireExactInventory(string root, IReadOnlyList<string> directories, IEnumerable<string> relativeFiles)
         {
             string lockPath = Path.Combine(root, "world.lock");
             RequireRegularFile(lockPath);
             if (new FileInfo(lockPath).Length != 0)
                 throw new InvalidDataException("The private World Pack lock marker changed.");
             var remaining = new HashSet<string>(directories, StringComparer.Ordinal) { lockPath };
-            foreach (var file in _written) remaining.Add(Path.GetFullPath(Path.Combine(root, file.Relative)));
+            foreach (var file in relativeFiles) remaining.Add(Path.GetFullPath(Path.Combine(root, file)));
 
             void Check(string directory)
             {
@@ -290,14 +353,19 @@ namespace SailwindCoop.WorldServer
                 config.PinFirstClientMods || config.RequiredModGuids.Count != 0 ||
                 !string.IsNullOrWhiteSpace(SimpleJson.GetString(fields, "ClientModsDirectory", "")))
                 throw new InvalidDataException("This World Pack copy needs an explicit dependency transfer before copying a modded world.");
+            RequireNoLooseTransferInputs(_source);
+            return config;
+        }
+
+        internal static void RequireNoLooseTransferInputs(string directory)
+        {
             foreach (string name in new[] { "plugin_data", "client_configs", "client_mods", "server_plugins" })
-                if (Exists(Path.Combine(_source, name)))
+                if (Exists(Path.Combine(directory, name)))
                     throw new InvalidDataException("World Pack copy cannot silently omit external plugin or client-mod data.");
             foreach (string name in new[] { ItemCatalogService.OverrideFileName, VesselCatalogService.OverrideFileName,
                 SailCatalogService.OverrideFileName, PortCatalogService.OverrideFileName })
-                if (Exists(Path.Combine(_source, name)))
+                if (Exists(Path.Combine(directory, name)))
                     throw new InvalidDataException("This World Pack copy cannot transfer a world with catalog overrides. These dependencies need a separate transfer.");
-            return config;
         }
 
         private void CopyCatalog(Dictionary<string, byte[]> pins, string key, string name, bool binary)

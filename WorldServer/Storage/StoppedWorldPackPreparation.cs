@@ -143,7 +143,7 @@ namespace SailwindCoop.WorldServer
         // This action is separate from preview confirmation. The explicit
         // request delivers a fenced copy only. Neither original authority nor
         // private recipient changes, so the destination must stay unplayable.
-        internal void DeliverFenced(StoppedWorldPackDeliveryArea area, Intent exactPreview)
+        internal Guid DeliverFenced(StoppedWorldPackDeliveryArea area, Intent exactPreview)
         {
             lock (_gate)
             {
@@ -154,6 +154,7 @@ namespace SailwindCoop.WorldServer
                     if (area == null || _createdCopy == null)
                         throw new InvalidDataException("Fenced delivery needs an app-owned area and a verified stage created by this preparation.");
                     RecheckHeldEvidence(destinationMustBeAbsent: true);
+                    Guid deliveryId = Guid.Empty;
                     area.WithExactDestination(Preview.Stage, Preview.Destination, payload =>
                     {
                         _createdCopy.MirrorFencedPayload(_stage, payload);
@@ -178,7 +179,10 @@ namespace SailwindCoop.WorldServer
 #endif
                             RecheckHeldEvidence(destinationMustBeAbsent: false);
                             _createdCopy.VerifyDeliveryImage(delivered.RequireStoppedWorldLease());
-                            _createdCopy.RequireExactStagedConfig(_selected.VerifyStage(delivered));
+                            var proof = _selected.VerifyStage(delivered);
+                            _createdCopy.RequireExactStagedConfig(proof);
+                            deliveryId = StoppedWorldPackProof.RecordDelivery(_source, delivered, _selected, proof,
+                                _createdCopy.VerifiedDeliveryImagePin());
                         }
                         catch (Exception ex) when (ex is InvalidDataException || ex is IOException || ex is UnauthorizedAccessException)
                         {
@@ -188,6 +192,7 @@ namespace SailwindCoop.WorldServer
                             throw new InvalidDataException("The moved World Pack failed verification. Hosting was not authorized; leave the destination offline for recovery.", ex);
                         }
                     });
+                    return deliveryId;
                 }
                 finally { EndOperation(); }
             }
@@ -247,7 +252,7 @@ namespace SailwindCoop.WorldServer
             finally { source?.Dispose(); }
         }
 
-        private static string ResolveNamedDirectory(string path)
+        internal static string ResolveNamedDirectory(string path)
         {
             if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("Select the exact world directory.");
             // Win32 GetFullPath can silently remove a trailing dot or space,
