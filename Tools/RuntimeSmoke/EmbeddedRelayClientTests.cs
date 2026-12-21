@@ -137,14 +137,16 @@ internal static class EmbeddedRelayClientTests
         var attempt = f.Begin();
         int originalLocal = f.Local.Port;
         f.Local.Port++;
-        Check(f.Ports.Count == 0 && c.IsPending(attempt) && !c.IsCurrent(null) &&
+        Check(f.Ports.Count == 0 && c.IsPending(attempt) && !c.TryGetLoopbackEndpoint(null, out var pendingEndpoint) && pendingEndpoint == null &&
             !c.TryBind(attempt, wire, wire.Handle, f.Target.Account + 1, () => true, wire.Send, out _) &&
             f.Ports.Count == 0, "typed intent is dormant and a wrong peer does not allocate a socket");
 
         var binding = f.Bind(attempt, wire);
-        int exactPort = binding.LoopbackEndpoint.Port;
-        binding.LoopbackEndpoint.Port++;
-        Check(c.IsCurrent(binding) && binding.LoopbackEndpoint.Port == exactPort &&
+        Check(c.TryGetLoopbackEndpoint(binding, out var snapshot) && snapshot.Address.Equals(IPAddress.Loopback),
+            "the exact verified binding can hand off an IPv4 loopback endpoint");
+        int exactPort = snapshot.Port;
+        snapshot.Port++;
+        Check(c.TryGetLoopbackEndpoint(binding, out var current) && current.Port == exactPort &&
             binding.Attempt.Target.VirtualPort == 19 && f.Requests.SequenceEqual(new[] { originalLocal }) &&
             !f.TryBind(attempt, new Wire(wire.Handle), out _),
             "one immutable local handoff on the verified transport generation");
@@ -156,7 +158,8 @@ internal static class EmbeddedRelayClientTests
         c.Pump(binding);
         Check(f.Ports[0].Received.SequenceEqual(new byte[] { 3 }) && wire.Sent.SequenceEqual(new byte[] { 4 }),
             "socket to SDK and copied SDK buffer to local socket both traverse the bounded transport");
-        Check(c.Stop(attempt) && !c.OnDialLost(attempt) && !c.OnClosed(binding, wire) && f.Ports[0].Closes == 1 &&
+        Check(c.Stop(attempt) && !c.TryGetLoopbackEndpoint(binding, out var retired) && retired == null &&
+            !c.OnDialLost(attempt) && !c.OnClosed(binding, wire) && f.Ports[0].Closes == 1 &&
             f.Released.Count == 1 && f.Released[0].Item2 == EmbeddedRelayClientEnd.Stop, "stop releases the exact attempt once");
     }
 
@@ -168,7 +171,8 @@ internal static class EmbeddedRelayClientTests
         var attempt = f.Begin();
         var old = f.Bind(attempt, wire);
         var oldPort = f.Ports[0];
-        Check(Borrow(c, old, wire, wire.Handle, 10), "old queued Steam datagram");
+        Check(c.TryGetLoopbackEndpoint(old, out var oldEndpoint) && Borrow(c, old, wire, wire.Handle, 10),
+            "capture the exact old endpoint before queuing a Steam datagram");
         oldPort.LocalPackets.Enqueue(11);
         Check(c.TryReconnect(attempt, f.Local, f.HoldsLocal, f.Retired, out var next) &&
             next.Generation > attempt.Generation && next.Target.Account == attempt.Target.Account &&
@@ -179,7 +183,8 @@ internal static class EmbeddedRelayClientTests
             !c.TryReconnect(attempt, f.Local, f.HoldsLocal, f.Retired, out _), "the old manager and old reconnect request are spent");
         var successor = new Wire(wire.Handle);
         var fresh = f.Bind(next, successor);
-        Check(fresh.LoopbackEndpoint.Port != old.LoopbackEndpoint.Port &&
+        Check(c.TryGetLoopbackEndpoint(fresh, out var newEndpoint) && newEndpoint.Port != oldEndpoint.Port &&
+            !c.TryGetLoopbackEndpoint(old, out var staleEndpoint) && staleEndpoint == null &&
             !Borrow(c, old, wire, wire.Handle, 12) && !c.OnClosed(old, wire) && !c.Stop(attempt) &&
             Borrow(c, fresh, successor, successor.Handle, 13), "same numeric Steam ID cannot retag old bytes or close new");
         c.Pump(old);
@@ -204,13 +209,14 @@ internal static class EmbeddedRelayClientTests
         for (int i = 0; i < 10; i++) port.LocalPackets.Enqueue(22);
         c.Pump(binding);
         Check(port.Received.Count == EmbeddedRelayAdapter.BatchPerRoute &&
-            wire.Sent.Count == EmbeddedRelayAdapter.BatchPerRoute - 1 && port.LocalPackets.Count == 3 && c.IsCurrent(binding),
+            wire.Sent.Count == EmbeddedRelayAdapter.BatchPerRoute - 1 && port.LocalPackets.Count == 3 &&
+            c.TryGetLoopbackEndpoint(binding, out _),
             "both directions obey the per-pump cap; invalid payload counts against it and sends are not retried");
         f.Now = EmbeddedRelayQueue.MaxAgeMs;
         wire.Outcome = EmbeddedRelaySendResult.ConnectionLost;
         c.Pump(binding);
         Check(port.Received.Count == EmbeddedRelayAdapter.BatchPerRoute && wire.Sent.Count == EmbeddedRelayAdapter.BatchPerRoute &&
-            !c.IsCurrent(binding) && !c.OnClosed(binding, wire) && port.Closes == 1 &&
+            !c.TryGetLoopbackEndpoint(binding, out _) && !c.OnClosed(binding, wire) && port.Closes == 1 &&
             f.Released.Count == 1 && f.Released[0].Item2 == EmbeddedRelayClientEnd.ConnectionLost,
             "expired backlog, terminal native send, and exact single cleanup");
     }
@@ -246,7 +252,8 @@ internal static class EmbeddedRelayClientTests
         var c = f.Client;
         var first = f.Begin();
         var existing = f.Bind(first, new Wire(205));
-        f.ForcePort = existing.LoopbackEndpoint.Port;
+        Check(c.TryGetLoopbackEndpoint(existing, out var oldEndpoint), "capture the old UDP port before retiring it");
+        f.ForcePort = oldEndpoint.Port;
         f.Releasing = () =>
         {
             Check(!c.TryBegin(f.Target, f.Local, null, f.HoldsLocal, f.Retired, out _) && !c.Stop(first),
@@ -261,7 +268,7 @@ internal static class EmbeddedRelayClientTests
         f.ForcePort = 0;
         var later = f.Begin();
         var ready = f.Bind(later, new Wire(205));
-        Check(ready.LoopbackEndpoint.Port != existing.LoopbackEndpoint.Port && c.Stop(later),
+        Check(c.TryGetLoopbackEndpoint(ready, out var newEndpoint) && newEndpoint.Port != oldEndpoint.Port && c.Stop(later),
             "a later explicit attempt can use a genuinely fresh local port");
     }
 
@@ -287,7 +294,7 @@ internal static class EmbeddedRelayClientTests
         f.Ports[0].LocalPackets.Enqueue(25);
         f.LocalHeld = false;
         c.Pump(binding);
-        Check(!c.IsCurrent(binding) && !c.OnClosed(binding, wire) && f.Ports[0].Closes == 1 &&
+        Check(!c.TryGetLoopbackEndpoint(binding, out _) && !c.OnClosed(binding, wire) && f.Ports[0].Closes == 1 &&
             f.Ports[0].Received.Count == 0 && wire.Sent.Count == 0 &&
             f.Released.Count == 2 && f.Released[1].Item2 == EmbeddedRelayClientEnd.LocalEndpointLost,
             "no delayed data is forwarded to a numeric local endpoint after its original lease ends");
@@ -304,7 +311,7 @@ internal static class EmbeddedRelayClientTests
         f.Ports[0].LocalPackets.Enqueue(27);
         wire.Account++;
         c.Pump(original);
-        Check(!c.IsCurrent(original) && f.Ports[0].Closes == 1 && f.Ports[0].Received.Count == 0 &&
+        Check(!c.TryGetLoopbackEndpoint(original, out _) && f.Ports[0].Closes == 1 && f.Ports[0].Received.Count == 0 &&
             wire.Sent.Count == 0 && f.Released.Single().Item2 == EmbeddedRelayClientEnd.ConnectionLost,
             "changed verified account on the same manager/handle drops both directions before draining");
 
@@ -317,7 +324,7 @@ internal static class EmbeddedRelayClientTests
         var freshManager = new Wire(wire.Handle);
         var fresh = f.Bind(second, freshManager);
         freshManager.Account++;
-        Check(!Borrow(c, fresh, freshManager, freshManager.Handle, 28) && !c.IsCurrent(fresh) &&
+        Check(!Borrow(c, fresh, freshManager, freshManager.Handle, 28) && !c.TryGetLoopbackEndpoint(fresh, out _) &&
             f.Ports[1].Closes == 1 && f.Released[1].Item2 == EmbeddedRelayClientEnd.ConnectionLost,
             "native proof is checked on ingress even without pumping");
 
@@ -333,7 +340,8 @@ internal static class EmbeddedRelayClientTests
             closedDuringProof = c.OnClosed(closed, closedManager);
             retriedDuringProof = c.TryReconnect(fourth, f.Local, f.HoldsLocal, f.Retired, out _);
         };
-        Check(!c.IsCurrent(closed) && closedDuringProof && !retriedDuringProof && !c.OnClosed(closed, closedManager),
+        Check(!c.TryGetLoopbackEndpoint(closed, out var interruptedEndpoint) && interruptedEndpoint == null &&
+            closedDuringProof && !retriedDuringProof && !c.OnClosed(closed, closedManager),
             "ordinary close can happen during a successful native sample, never letting that stale sample or reentry publish");
 
         f.LocalHeld = false;
@@ -358,7 +366,7 @@ internal static class EmbeddedRelayClientTests
         try { c.OnClosed(binding, wire); }
         catch (InvalidOperationException e) { observed = e; }
         Check(ReferenceEquals(observed, failure) && f.Ports[0].Closes == 1 && f.Released.Count == 1 &&
-            !c.IsCurrent(binding) && !c.OnClosed(binding, wire) &&
+            !c.TryGetLoopbackEndpoint(binding, out _) && !c.OnClosed(binding, wire) &&
             !c.TryReconnect(attempt, f.Local, f.HoldsLocal, f.Retired, out _),
             "an exact loss with an unconfirmed cleanup cannot start another dial or repeat release");
 

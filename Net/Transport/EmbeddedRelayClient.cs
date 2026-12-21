@@ -49,11 +49,8 @@ namespace SailwindCoop.Net
         {
             internal readonly Attempt Attempt;
             internal readonly uint Handle;
-            private readonly int _port;
-            internal IPEndPoint LoopbackEndpoint => new IPEndPoint(IPAddress.Loopback, _port);
-
-            internal Binding(Attempt attempt, uint handle, int port)
-            { Attempt = attempt; Handle = handle; _port = port; }
+            internal Binding(Attempt attempt, uint handle)
+            { Attempt = attempt; Handle = handle; }
         }
 
         private sealed class State
@@ -66,6 +63,7 @@ namespace SailwindCoop.Net
             internal Func<bool> NativeStillConnected;
             internal Func<byte[], int, EmbeddedRelaySendResult> Send;
             internal IEmbeddedWorldDatagrams Port;
+            internal int BoundPort;
             internal readonly EmbeddedRelayQueue ToLocal = new EmbeddedRelayQueue();
         }
 
@@ -180,12 +178,13 @@ namespace SailwindCoop.Net
                         if (!CheckNative(state, stillConnected)) return false;
                         // No socket receive can identify a delayed UDP datagram's old generation.
                         // Never reassign a previously published port during this client lifetime.
-                        var next = new Binding(attempt, handle, port);
+                        var next = new Binding(attempt, handle);
                         _usedPorts[port] = true;
                         state.NativeLifetime = nativeLifetime;
                         state.NativeStillConnected = stillConnected;
                         state.Send = send;
                         state.Port = candidate;
+                        state.BoundPort = port;
                         state.Binding = next;
                         candidate = null;
                         binding = next;
@@ -213,7 +212,16 @@ namespace SailwindCoop.Net
             }
         }
 
-        internal bool IsCurrent(Binding binding) => CheckBound(Current(binding));
+        // Read immediately before the ordinary loopback dial on the owner thread. A detached
+        // Binding is only an identity token and cannot return or resurrect its old UDP endpoint.
+        internal bool TryGetLoopbackEndpoint(Binding binding, out IPEndPoint endpoint)
+        {
+            endpoint = null;
+            var state = Current(binding);
+            if (!CheckBound(state)) return false;
+            endpoint = new IPEndPoint(IPAddress.Loopback, state.BoundPort);
+            return true;
+        }
 
         internal bool FromSteam(Binding binding, object nativeLifetime, uint handle, IntPtr borrowed, int length)
         {
