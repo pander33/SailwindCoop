@@ -15,6 +15,10 @@ namespace SailwindCoop.Runtime
         internal static bool FixtureBuild => false;
 #endif
 
+#if EMBEDDED_OWNER_UNITY_QA
+        private static string _verifiedOwnerConfig;
+        private static string _verifiedOwnerRunRoot;
+#endif
         private static string _lockRoot;
         internal static string VerifiedRunId { get; private set; }
         internal static bool AllowsEndpoint(string host) => !FixtureBuild ||
@@ -29,11 +33,21 @@ namespace SailwindCoop.Runtime
             string company, string product)
         {
             if (!FixtureBuild) return false;
+#if EMBEDDED_OWNER_UNITY_QA
+            _verifiedOwnerConfig = _verifiedOwnerRunRoot = null;
+#endif
             string run = Environment.GetEnvironmentVariable(RunEnvironment);
             if (!TryResolveLayout(Path.GetTempPath(), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 run, game, gameData, configDirectory, saves, company, product, out var validated)) return false;
             _lockRoot = validated;
             VerifiedRunId = run;
+#if EMBEDDED_OWNER_UNITY_QA
+            if (string.Equals(product, "SailwindCoopUnityQA_" + run + "_A", StringComparison.Ordinal))
+            {
+                _verifiedOwnerConfig = Path.GetFullPath(configDirectory);
+                _verifiedOwnerRunRoot = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "SailwindCoop.UnityQA", run));
+            }
+#endif
             return true;
         }
 
@@ -67,6 +81,60 @@ namespace SailwindCoop.Runtime
                 e is ArgumentException || e is NotSupportedException || e is System.Security.SecurityException)
             { return false; }
         }
+
+#if EMBEDDED_OWNER_UNITY_QA
+        internal static bool IsVerifiedOwnerConfig(string configDirectory) =>
+            _verifiedOwnerConfig != null && SamePath(configDirectory, _verifiedOwnerConfig) &&
+            HasNoPathAliases(_verifiedOwnerConfig);
+
+        internal static bool TryGetOwnerCandidateWorld(out string world)
+        {
+            world = null;
+            if (_verifiedOwnerRunRoot == null || !HasNoPathAliases(_verifiedOwnerRunRoot)) return false;
+            string candidate = Path.Combine(_verifiedOwnerRunRoot, "worlds", "embedded-owner");
+            if (!HasNoPathAliases(candidate)) return false;
+            world = candidate;
+            return true;
+        }
+
+        internal static bool TryGetVerifiedOwnerWitness(string configDirectory, string plugins, out string witness)
+        {
+            witness = null;
+            if (!IsVerifiedOwnerConfig(configDirectory) || string.IsNullOrWhiteSpace(plugins)) return false;
+            string expected = Path.Combine(_verifiedOwnerRunRoot, "clientA", "BepInEx", "plugins");
+            if (!SamePath(plugins, expected)) return false;
+            string file = Path.Combine(expected, EmbeddedUnityManifestQa.WitnessFolder, EmbeddedUnityManifestQa.WitnessDll);
+            if (!HasNoPathAliases(Path.GetDirectoryName(file)) || !TryVerifyExistingKeyFile(file, out bool present) || !present)
+                return false;
+            witness = file;
+            return true;
+        }
+
+        internal static bool IsVerifiedOwnerKeyPath(string configDirectory, string file)
+        {
+            if (!IsVerifiedOwnerConfig(configDirectory) || string.IsNullOrWhiteSpace(file)) return false;
+            string directory = Path.Combine(_verifiedOwnerConfig, "SailwindCoop");
+            if (!SamePath(Path.GetDirectoryName(file), directory) || !HasNoPathAliases(directory)) return false;
+            return TryVerifyExistingKeyFile(file, out bool primary) &&
+                TryVerifyExistingKeyFile(file + ".bak", out bool backup) && (primary || backup);
+        }
+
+        private static bool TryVerifyExistingKeyFile(string path, out bool present)
+        {
+            present = false;
+            try
+            {
+                var attrs = File.GetAttributes(path);
+                present = (attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0;
+                return present;
+            }
+            catch (FileNotFoundException) { return true; }
+            catch (DirectoryNotFoundException) { return true; }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                e is ArgumentException || e is NotSupportedException || e is System.Security.SecurityException)
+            { return false; }
+        }
+#endif
 
         private static bool SamePath(string actual, string expected) => !string.IsNullOrWhiteSpace(actual) &&
             string.Equals(Path.GetFullPath(actual).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),

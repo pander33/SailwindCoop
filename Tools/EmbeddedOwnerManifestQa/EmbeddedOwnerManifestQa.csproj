@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net46</TargetFramework>
+    <AssemblyName>SailwindCoop.EmbeddedOwnerManifestQa</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="BepInEx" HintPath="$(QaReferenceRoot)/BepInEx/core/BepInEx.dll" Private="false" />
+    <Reference Include="UnityEngine" HintPath="$(QaReferenceRoot)/Sailwind_Data/Managed/UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(QaReferenceRoot)/Sailwind_Data/Managed/UnityEngine.CoreModule.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="RequirePrivateQaBuild" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(EmbeddedOwnerManifestQa)' != 'true' Or '$(IsPackable)' != 'false' Or '$(IsPublishable)' != 'false'"
+           Text="This witness is a private QA-only build, not a package or publishable project." />
+    <Error Condition="'$(QaReferenceRoot)' == '' Or !Exists('$(QaReferenceRoot)/BepInEx/core/BepInEx.dll')"
+           Text="Supply the already-verified disposable game reference root explicitly." />
+  </Target>
+  <Target Name="NeverDistributeWitness" BeforeTargets="Pack;Publish;GenerateNuspec">
+    <Error Text="Do not pack or publish the private Embedded owner QA witness." />
+  </Target>
+</Project>

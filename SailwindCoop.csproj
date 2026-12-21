@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="_OwnerQaActualManaged;_OwnerQaExpectedManaged;_OwnerQaActualBepInEx;_OwnerQaExpectedBepInEx">
 
   <!--
     Sailwind LAN Co-op — BepInEx plugin.
@@ -81,6 +81,56 @@
     </PropertyGroup>
     <Error Condition="'$(QaEffectiveOut)' != '$(MSBuildProjectDirectory)\bin\UnityQa\PaidVessel\' Or '$(QaEffectiveObj)' != '$(MSBuildProjectDirectory)\obj\UnityQa\PaidVessel\$(Configuration)\'"
            Text="Keep the QA build in its separate bin/UnityQa and obj/UnityQa directories." />
+  </Target>
+
+  <!-- Embedded Unity owner QA is a separate, explicitly non-release artifact. -->
+  <PropertyGroup Condition="'$(EmbeddedOwnerFixture)'=='true'">
+    <OwnerQaExpectedOut>$(MSBuildProjectDirectory)\bin\UnityQa\EmbeddedOwner\</OwnerQaExpectedOut>
+    <OwnerQaExpectedBase>$(MSBuildProjectDirectory)\obj\UnityQa\EmbeddedOwner\</OwnerQaExpectedBase>
+    <OwnerQaExpectedObj>$(OwnerQaExpectedBase)$(Configuration)\</OwnerQaExpectedObj>
+    <OutputPath>$(OwnerQaExpectedOut)</OutputPath>
+    <IntermediateOutputPath>$(OwnerQaExpectedObj)</IntermediateOutputPath>
+    <DefineConstants>$(DefineConstants);ISOLATED_UNITY_QA;EMBEDDED_OWNER_UNITY_QA</DefineConstants>
+    <IsPackable>false</IsPackable>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+  </PropertyGroup>
+  <Target Name="VerifyEmbeddedOwnerUnityQaBuild" BeforeTargets="_GenerateRestoreGraphProjectEntry;CollectPackageReferences;PrepareForBuild;Pack">
+    <PropertyGroup>
+      <OwnerQaHasSymbol>$([System.String]::Copy('$(DefineConstants)').Contains('EMBEDDED_OWNER_UNITY_QA'))</OwnerQaHasSymbol>
+    </PropertyGroup>
+    <Error Condition="'$(OwnerQaHasSymbol)'=='true' And '$(EmbeddedOwnerFixture)'!='true'"
+           Text="Embedded owner Unity QA must be requested explicitly, not via a release build define." />
+    <Error Condition="'$(EmbeddedOwnerFixture)'=='true' And ('$(OwnerQaHasSymbol)'!='true' Or '$(Edition)'!='Full' Or '$(PaidVesselFixture)'=='true' Or '$(IsPackable)'!='false' Or '$(GeneratePackageOnBuild)'!='false')"
+           Text="Embedded owner Unity QA is Full, exclusive, private, and not packable." />
+    <Error Condition="'$(EmbeddedOwnerFixture)'=='true' And ('$(OwnerQaReferenceRoot)'=='' Or '$(GameDir)'=='')"
+           Text="Specify a disposable read-only game reference copy explicitly for this Embedded owner QA build." />
+    <PropertyGroup Condition="'$(EmbeddedOwnerFixture)'=='true'">
+      <OwnerQaEffectiveOut>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OutDir)'))</OwnerQaEffectiveOut>
+      <OwnerQaEffectiveObj>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))</OwnerQaEffectiveObj>
+      <OwnerQaEffectiveBase>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)'))</OwnerQaEffectiveBase>
+      <OwnerQaEffectiveExtensions>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(MSBuildProjectExtensionsPath)'))</OwnerQaEffectiveExtensions>
+      <OwnerQaEffectiveGame>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(GameDir)'))</OwnerQaEffectiveGame>
+      <OwnerQaEffectiveRefs>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OwnerQaReferenceRoot)'))</OwnerQaEffectiveRefs>
+    </PropertyGroup>
+    <Error Condition="'$(EmbeddedOwnerFixture)'=='true' And ('$(OwnerQaEffectiveOut)'!='$(OwnerQaExpectedOut)' Or '$(OwnerQaEffectiveObj)'!='$(OwnerQaExpectedObj)' Or '$(OwnerQaEffectiveBase)'!='$(OwnerQaExpectedBase)' Or '$(OwnerQaEffectiveExtensions)'!='$(OwnerQaExpectedBase)' Or '$(OwnerQaEffectiveGame)'!='$(OwnerQaEffectiveRefs)')"
+           Text="Keep Embedded owner QA outputs private and use the exact explicit reference root." />
+    <Error Condition="'$(EmbeddedOwnerFixture)'=='true' And
+        (!Exists('$(OwnerQaEffectiveGame)Sailwind_Data\Managed\Assembly-CSharp.dll') Or
+         Exists('$(OwnerQaEffectiveGame)Sailwind.exe') Or
+         $([System.Text.RegularExpressions.Regex]::IsMatch('$(OwnerQaEffectiveGame)', '(?i)[/\\]steamapps[/\\]common[/\\]sailwind[/\\]$')))"
+           Text="Use a read-only reference-only copy, not an installed or runnable Sailwind game." />
+    <!-- Evaluate before the Condition so MSBuild does not parse nested quotes
+         as condition operators. Comparison values are project-local. -->
+    <PropertyGroup Condition="'$(EmbeddedOwnerFixture)'=='true'">
+      <_OwnerQaActualManaged>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(ManagedDir)'))</_OwnerQaActualManaged>
+      <_OwnerQaExpectedManaged>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OwnerQaReferenceRoot)', 'Sailwind_Data\Managed'))</_OwnerQaExpectedManaged>
+      <_OwnerQaActualBepInEx>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BepInExCore)'))</_OwnerQaActualBepInEx>
+      <_OwnerQaExpectedBepInEx>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OwnerQaReferenceRoot)', 'BepInEx\core'))</_OwnerQaExpectedBepInEx>
+    </PropertyGroup>
+    <Error Condition="'$(EmbeddedOwnerFixture)'=='true' And
+        ('$(_OwnerQaActualManaged)' != '$(_OwnerQaExpectedManaged)' Or
+         '$(_OwnerQaActualBepInEx)' != '$(_OwnerQaExpectedBepInEx)')"
+           Text="Embedded owner QA ManagedDir and BepInExCore must be the exact reference subdirectories under OwnerQaReferenceRoot." />
   </Target>
 
   <ItemGroup>

@@ -15,8 +15,9 @@ namespace SailwindCoop.Runtime
     /// Lifecycle controller for an in-process <see cref="WorldServerHost"/> backed by
     /// <see cref="LiteNetLibWorldTransport"/>.
     /// </summary>
-    public sealed class EmbeddedHostController : IDisposable
+    public sealed partial class EmbeddedHostController : IDisposable
     {
+        private readonly EmbeddedStartCandidates _startCandidates = new EmbeddedStartCandidates();
         private LiteNetLibWorldTransport _transport;
         private WorldServerHost _host;
         private Guid _ownerPlayerId;
@@ -85,6 +86,64 @@ namespace SailwindCoop.Runtime
             return false;
         }
 
+        // Stage New/Continue through the common playable profile before any session
+        // change. Preparation does not bind, acquire the writer lock, open the
+        // world, or reserve the attempt; Open still revalidates the choice.
+        internal bool TryPrepareCanonicalStart(string worldDirectory, PlayableWorldSelection selection,
+            out PlayableWorldStartup startup)
+        {
+            if (_disposed)
+                throw new ObjectDisposedException(nameof(EmbeddedHostController));
+
+            startup = null;
+            try
+            {
+                startup = PlayableWorldStartup.PrepareEmbedded(worldDirectory, selection);
+                LastError = "";
+                return true;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                e is InvalidDataException || e is ArgumentException || e is NotSupportedException ||
+                e is AggregateException)
+            {
+                LastError = e.Message;
+                return false;
+            }
+        }
+
+        // Internal preparation only. A candidate cannot publish or stop a running host.
+        internal bool TryPrepareCanonicalCandidate(string worldDirectory, PlayableWorldSelection selection,
+            out EmbeddedStartCandidates.Ticket ticket)
+        {
+            ticket = null;
+            return !_disposed && !_running && _host == null && _transport == null &&
+                _startCandidates.TryPrepare(worldDirectory, selection, out ticket);
+        }
+
+        internal bool TryOpenCanonicalCandidate(EmbeddedStartCandidates.Ticket ticket)
+        {
+#if EMBEDDED_OWNER_UNITY_QA
+            if (ticket != null && _unityQaWholeAttempt != null &&
+                ReferenceEquals(_unityQaOwner?.Candidate, ticket)) return false;
+#endif
+            return TryOpenCanonicalCandidateCore(ticket);
+        }
+
+        private bool TryOpenCanonicalCandidateCore(EmbeddedStartCandidates.Ticket ticket)
+            => !_disposed && !_running && _host == null && _transport == null && _startCandidates.TryOpen(ticket);
+
+        internal bool TryCancelCanonicalCandidate(EmbeddedStartCandidates.Ticket ticket)
+        {
+#if EMBEDDED_OWNER_UNITY_QA
+            if (ticket != null && ReferenceEquals(_unityQaOwner?.Candidate, ticket))
+            {
+                DetachPrivateUnityWholeAttempt(_unityQaOwner);
+                _unityQaOwner = null;
+            }
+#endif
+            return _startCandidates.TryCancel(ticket);
+        }
+
         internal bool StartNewOrFromCurrentSaveCore(
             int port,
             bool enableSteam,
@@ -100,6 +159,12 @@ namespace SailwindCoop.Runtime
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
+            using var legacyStart = _startCandidates.TryAcquireLegacyStart();
+            if (legacyStart == null)
+            {
+                LastError = "An Embedded start attempt is already in progress.";
+                return false;
+            }
             if (IsolatedUnityQa.FixtureBuild)
             {
                 LastError = "Use the separate loopback fixture server from this private QA client.";
@@ -140,6 +205,7 @@ namespace SailwindCoop.Runtime
             }
 
             beforeStart?.Invoke();
+            if (_disposed) return false;
             Stop();
             LastError = "";
             SteamRelayNote = "";
@@ -532,6 +598,16 @@ namespace SailwindCoop.Runtime
 
         public void Stop()
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            DetachPrivateUnityWholeAttempt(_unityQaOwner);
+            _unityQaOwner = null;
+#endif
+            if (_startCandidates.HasCandidate)
+            {
+                try { _startCandidates.TryCancelCurrent(); }
+                catch (Exception e) { LastError = e.Message; Plugin.Logger?.LogWarning("[EmbeddedHost] Candidate close: " + e.Message); }
+                return;
+            }
             bool wasActive = _running || _host != null || _transport != null;
             _running = false;
             _realtimeCadence = default;
@@ -570,7 +646,13 @@ namespace SailwindCoop.Runtime
             if (_disposed)
                 return;
             _disposed = true;
-            Stop();
+#if EMBEDDED_OWNER_UNITY_QA
+            DetachPrivateUnityWholeAttempt(_unityQaOwner);
+            _unityQaOwner = null;
+#endif
+            try { _startCandidates.Dispose(); }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] Candidate close: " + e.Message); }
+            finally { Stop(); }
         }
 
         private void CleanupPartiallyStarted()

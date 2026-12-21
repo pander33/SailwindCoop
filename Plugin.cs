@@ -96,6 +96,13 @@ namespace SailwindCoop
             // Off unless the user opted in: a normal session writes nothing to LogOutput.log.
             // BepInEx still records that this plugin loaded, so its presence stays visible.
             Logger = new Runtime.CoopLog(base.Logger, Cfg.EnableLogging.Value);
+#if EMBEDDED_OWNER_UNITY_QA
+            if (Runtime.EmbeddedUnityManifestQa.TryRequestObserver(out string observerPin))
+            {
+                StartCoroutine(Runtime.EmbeddedUnityManifestQa.ObserveLoadedCatalog(observerPin));
+                return; // Isolated observer never starts Co-op gameplay, networking or slot identity.
+            }
+#endif
             Runtime.NativeSailwindBuild.Initialize();
             // Honour the setting when it is changed outside the menu — editing the .cfg while the game
             // runs (BepInEx re-reads it) or via ConfigurationManager. Without this a user could follow

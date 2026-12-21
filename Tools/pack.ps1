@@ -207,12 +207,8 @@ function Pack([string]$name) {
     if ($name -eq 'Thunderstore') {
         Copy-Item $manifestPath $stage
         # Check that the Thunderstore assembly excludes mod transfer and installation code.
-        $dll = [System.IO.File]::ReadAllBytes((Join-Path $stage 'SailwindCoop.dll'))
-        $text = [System.Text.Encoding]::ASCII.GetString($dll)
-        # Type and member names, case-sensitive: 'Download' and 'Upload' cover every name built on them.
-        foreach ($word in 'Download', 'Upload', 'ModFile', 'ModTransfer', 'ShareMods', 'RestartRequired', 'InstalledNames') {
-            if ($text.Contains($word)) { Fail "the Thunderstore SailwindCoop.dll contains '$word'" }
-        }
+        Add-Type -LiteralPath (Join-Path $PSScriptRoot 'ThunderstoreMetadataGuard.cs')
+        [ThunderstoreMetadataGuard]::Validate((Join-Path $stage 'SailwindCoop.dll'))
         # Check menu and log strings for the same feature.
         $psExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
         & $psExe -NoProfile -File (Join-Path $PSScriptRoot 'scan-strings.ps1') (Join-Path $stage 'SailwindCoop.dll')

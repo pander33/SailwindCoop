@@ -110,6 +110,13 @@ internal static partial class Program
     {
         Test("BetterPorts dock reopens only on the last server departure", TestBetterPortsDockDeparture);
         Test("Playable WST8 startup across Dedicated and embedded configurations", () => TestPlayableWorldStartup(tempRoot));
+        Test("Embedded owner start uses exact route, identity and join cuts", TestEmbeddedOwnerAdmission);
+        Test("Embedded owner attempt expires and retires only its exact route", TestEmbeddedOwnerAttemptLifetime);
+        Test("Embedded owner connect data correlates one exact loopback peer", TestEmbeddedOwnerConnectData);
+        Test("Embedded candidate lease releases only its own startup world", () => TestEmbeddedStartCandidate(tempRoot));
+        Test("Private Embedded loopback proves signed owner and manifest without publishing", () => TestEmbeddedSignedOwnerProbe(tempRoot));
+        Test("Private Embedded owner reaches canonical spawn commit without scene readiness", () => TestEmbeddedOwnerSpawnCut(tempRoot));
+        RunEmbeddedWorldOriginTests();
         Test("Fresh Dedicated profile admits verified native domains without a hard patch-version gate", () => TestNativeDomainAdmission(tempRoot));
         AtomicCatalogCases.Run(Test, tempRoot);
         RunAtomicCatalogClosureTests(tempRoot);
@@ -320,6 +327,12 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--embedded-origin-only")
+        {
+            RunEmbeddedWorldOriginTests();
+            Console.WriteLine("Embedded origin: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Length == 2 && args[0] == "--paid-body-local-fixture")
             return RunPaidBodyLocalFixture(args[1]);
         if (args.Length == 2 && args[0] == "--make-native-onsen-fixture")
@@ -369,6 +382,12 @@ internal static partial class Program
             if (args.Contains("--playable-startup-only"))
             {
                 Test("Playable WST8 startup across Dedicated and embedded configurations", () => TestPlayableWorldStartup(tempRoot));
+                Test("Embedded owner start uses exact route, identity and join cuts", TestEmbeddedOwnerAdmission);
+                Test("Embedded owner attempt expires and retires only its exact route", TestEmbeddedOwnerAttemptLifetime);
+                Test("Embedded owner connect data correlates one exact loopback peer", TestEmbeddedOwnerConnectData);
+                Test("Embedded candidate lease releases only its own startup world", () => TestEmbeddedStartCandidate(tempRoot));
+                Test("Private Embedded loopback proves signed owner and manifest without publishing", () => TestEmbeddedSignedOwnerProbe(tempRoot));
+                Test("Private Embedded owner reaches canonical spawn commit without scene readiness", () => TestEmbeddedOwnerSpawnCut(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
             if (atomicBoundMissionOnly)

@@ -458,6 +458,16 @@ namespace SailwindCoop.Sync
         /// Dedicated and embedded clients compare metadata before the final admission check.
         /// Required mismatches reported by the server never offer the optional join action.
         /// </summary>
+#if EMBEDDED_OWNER_UNITY_QA
+        private bool _cleanDedicatedQaManifest;
+        internal bool TakeCleanDedicatedQaCompare()
+        {
+            bool compared = _cleanDedicatedQaManifest;
+            _cleanDedicatedQaManifest = false;
+            return compared;
+        }
+#endif
+
         public void OnDedicatedManifest(
             ModManifestMsg msg,
             string fallbackHostLabel,
@@ -468,6 +478,9 @@ namespace SailwindCoop.Sync
 #endif
         )
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            _cleanDedicatedQaManifest = false;
+#endif
             if (msg == null) return;
             _dedicatedLocalMods.Clear();
             _dedicatedClientActive = true;
@@ -572,9 +585,17 @@ namespace SailwindCoop.Sync
                     var text = new StringBuilder();
                     AppendSettings(text);
                     _message = text.ToString();
+#if EMBEDDED_OWNER_UNITY_QA
+                    bool cleanQaManifest = mods.Count > 0 && _localOnly.Count == 0 && _settingDiffs.Count == 0;
+                    bool localCallbackCompleted = SendResult(ModSyncDecision.Proceed);
+#else
                     SendResult(ModSyncDecision.Proceed);
+#endif
                     _dedicatedLocalMods.Record(_localOnly);
                     ClearDedicatedContext();
+#if EMBEDDED_OWNER_UNITY_QA
+                    _cleanDedicatedQaManifest = cleanQaManifest && localCallbackCompleted;
+#endif
                     return;
                 }
 

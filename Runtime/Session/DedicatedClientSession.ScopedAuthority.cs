@@ -51,6 +51,9 @@ namespace SailwindCoop.Runtime
             _scopedAfter.Clear();
             _scopedBufferedBytes = 0;
             _projectingScopedJoin = _scopedLiveReceived = false;
+#if EMBEDDED_OWNER_UNITY_QA
+            ResetPrivateQaAdmissionObservation();
+#endif
             _scopedOffers.Clear();
             _paidVesselOffers.Clear();
         }
@@ -329,6 +332,9 @@ namespace SailwindCoop.Runtime
             var ready = _joinAttempt.End(ticket, DedicatedJoinOutcome.Ready, "");
             if (!ready.HasValue) return;
             _lastScopedRun = _scopedJoin.Run;
+#if EMBEDDED_OWNER_UNITY_QA
+            ObservePrivateQaPublishedJoin(ticket);
+#endif
             ClearInPlaceJoin();
             ReportJoinResult(ready);
             if (ticket != JoinTicket || State != DedicatedClientState.Playing) return;

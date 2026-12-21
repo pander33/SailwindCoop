@@ -207,6 +207,42 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--embedded-manifest-witness-only"))
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sw-manifest-witness-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            Test("Inert QA artifact and ordinary mod catalog comparisons", () => VerifyEmbeddedManifestWitness(root));
+            Console.WriteLine("Embedded manifest witness: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--embedded-unity-whole-attempt-only"))
+        {
+            Test("Private Unity whole-attempt expiry, exact ownership and single terminal teardown",
+                VerifyEmbeddedUnityWholeAttempt);
+            Console.WriteLine("Embedded Unity whole attempt: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--embedded-unity-quarantine-loopback-only"))
+        {
+            Test("Dormant Unity QA quarantine over private IPv4 loopback", VerifyEmbeddedUnityQuarantineLoopback);
+            Console.WriteLine("Embedded Unity quarantine: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--embedded-unity-owner-cut-only"))
+        {
+            Test("Dormant Unity owner ordinary offer restriction", VerifyEmbeddedUnityOwnerJoinCut);
+            Console.WriteLine("Embedded Unity owner offer: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--embedded-unity-owner-prep-only"))
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sw-owner-key-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try { Test("Private Unity owner key refusal and exact candidate retirement", () => VerifyEmbeddedUnityOwnerPreparation(root)); }
+            finally { Directory.Delete(root, true); }
+            Console.WriteLine("Embedded Unity owner preparation: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--native-owner-dto-only"))
         {
             string root = Path.Combine(Path.GetTempPath(), "sailwind-owner-dto-" + Guid.NewGuid().ToString("N"));

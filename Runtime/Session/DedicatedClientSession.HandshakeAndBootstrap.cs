@@ -243,7 +243,20 @@ namespace SailwindCoop.Runtime
                         break;
                     State = DedicatedClientState.CheckingMods;
                     if (OnModManifestReceived != null)
+                    {
+#if EMBEDDED_OWNER_UNITY_QA
+                        PrivateQaIncomingManifestPeer = peer;
+                        _privateQaProceedSendReturned = false;
+                        try { OnModManifestReceived(modManifest); }
+                        finally
+                        {
+                            PrivateQaIncomingManifestPeer = null;
+                            _privateQaProceedSendReturned = false;
+                        }
+#else
                         OnModManifestReceived(modManifest);
+#endif
+                    }
                     else
                         Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed }, DeliveryMethod.ReliableOrdered);
                     break;
@@ -472,7 +485,7 @@ namespace SailwindCoop.Runtime
                 byte[] sig = IdentityCrypto.Sign(_identity.PrivateKey, hash);
 
                 byte requestedMode = 1;
-                if (!InPlaceReconnectMode && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner)
+                if (!InPlaceReconnectMode && !SkipDiskStageForLocalHost)
                     requestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck);
                 if (Plugin.Cfg != null && Plugin.Cfg.RenderOnlyHorizon.Value &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.HorizonVisual) != 0u)
@@ -618,9 +631,10 @@ namespace SailwindCoop.Runtime
                         nativeMissionScene && !WorldContentCompat.HasBetterPorts)
                     {
                         coreFeatures |= HelloExtClientFeatures.CrewPreparedMissionDelivery;
-                        // The embedded owner retains a local native save; its
-                        // pre-existing history does not have a dedicated cursor.
-                        if (!IsLocalEmbeddedOwner) coreFeatures |= HelloExtClientFeatures.PreparedMissionHistory;
+                        // Keeping a legacy native scene is the exception, not
+                        // ownership of the process. A cold owner join uses the
+                        // same dedicated cursor and history as every other join.
+                        if (!SkipDiskStageForLocalHost) coreFeatures |= HelloExtClientFeatures.PreparedMissionHistory;
                         if ((ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0)
                             coreFeatures |= HelloExtClientFeatures.ReleasedMissionDelivery;
                     }
@@ -761,7 +775,7 @@ namespace SailwindCoop.Runtime
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0;
             _supportsPreparedMissionHistory = SupportsCrewPreparedMissionDelivery && ack.PreparedMissionHistory &&
-                !IsLocalEmbeddedOwner;
+                !SkipDiskStageForLocalHost;
             NoMissionDeadline = (ack.ServerFlags & (uint)HelloExtServerFlags.NoMissionDeadline) != 0;
             SupportsPreparedMissionReputationFence = verifiedMissionScene &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0;

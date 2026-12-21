@@ -257,7 +257,7 @@ namespace SailwindCoop.WorldServer
         }
     }
 
-    public sealed class LiteNetLibWorldTransport : IWorldServerTransport, IWorldFrameTransport, INetEventListener, IDisposable
+    public sealed partial class LiteNetLibWorldTransport : IWorldServerTransport, IWorldFrameTransport, INetEventListener, IDisposable
     {
         public const string ConnectionKey = "sailwind_coop";
 
@@ -279,6 +279,15 @@ namespace SailwindCoop.WorldServer
 
         public int BoundPort => _net.LocalPort;
         public int PeerCount => _peersById.Count;
+        private bool _everBound;
+        private bool RecordBind(bool started)
+        {
+            _everBound |= started;
+            return started;
+        }
+
+        internal bool IsIdleUnboundCandidate => !_everBound && !_disposed && !_net.IsRunning && _net.LocalPort == 0 &&
+            _nextSessionId == 1 && _peersById.Count == 0 && _pendingAcceptTicks.Count == 0;
         public Func<LanHost> LanHostProvider { get; set; }
 
         public LiteNetLibWorldTransport(int updateTimeMs = 15, int disconnectTimeoutMs = 45000, int mtuOverride = 0)
@@ -302,17 +311,23 @@ namespace SailwindCoop.WorldServer
 
         internal bool StartPaidFixtureLoopback(int port)
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            if (_unityOwnerQuarantineSelected || _unityOwnerOrdinarySelected) return false;
+#endif
             if (_disposed || _net.IsRunning || _paidFixtureLoopback) return false;
             _maxClients = 2;
             _net.IPv6Enabled = false;
             _net.UnconnectedMessagesEnabled = false;
             _net.BroadcastReceiveEnabled = false;
-            _paidFixtureLoopback = _net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, port);
+            _paidFixtureLoopback = RecordBind(_net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, port));
             return _paidFixtureLoopback;
         }
 
         public bool Start(string bindAddress, int port, int maxClients)
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            if (_unityOwnerQuarantineSelected || _unityOwnerOrdinarySelected) return false;
+#endif
             if (_paidFixtureLoopback) return false;
             _maxClients = Math.Max(1, maxClients);
             string trimmed = bindAddress != null ? bindAddress.Trim() : "";
@@ -321,13 +336,13 @@ namespace SailwindCoop.WorldServer
                 string.Equals(trimmed, "::", StringComparison.Ordinal))
             {
                 _net.IPv6Enabled = Socket.OSSupportsIPv6;
-                return _net.Start(IPAddress.Any, IPAddress.IPv6Any, port);
+                return RecordBind(_net.Start(IPAddress.Any, IPAddress.IPv6Any, port));
             }
 
             if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase))
             {
                 _net.IPv6Enabled = Socket.OSSupportsIPv6;
-                return _net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, port);
+                return RecordBind(_net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, port));
             }
 
             if (!IPAddress.TryParse(trimmed, out IPAddress parsed))
@@ -336,24 +351,24 @@ namespace SailwindCoop.WorldServer
             if (parsed.Equals(IPAddress.Any) || parsed.Equals(IPAddress.IPv6Any))
             {
                 _net.IPv6Enabled = Socket.OSSupportsIPv6;
-                return _net.Start(IPAddress.Any, IPAddress.IPv6Any, port);
+                return RecordBind(_net.Start(IPAddress.Any, IPAddress.IPv6Any, port));
             }
 
             if (IPAddress.IsLoopback(parsed))
             {
                 _net.IPv6Enabled = Socket.OSSupportsIPv6;
-                return _net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, port);
+                return RecordBind(_net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, port));
             }
 
             if (parsed.AddressFamily == AddressFamily.InterNetworkV6)
             {
                 if (!Socket.OSSupportsIPv6) return false;
                 _net.IPv6Enabled = true;
-                return _net.Start(IPAddress.Loopback, parsed, port);
+                return RecordBind(_net.Start(IPAddress.Loopback, parsed, port));
             }
 
             _net.IPv6Enabled = false;
-            return _net.Start(parsed, IPAddress.IPv6Loopback, port);
+            return RecordBind(_net.Start(parsed, IPAddress.IPv6Loopback, port));
         }
 
         private int _maxClients = 32;
@@ -361,7 +376,21 @@ namespace SailwindCoop.WorldServer
         public void PollEvents()
         {
             if (!_disposed && _net.IsRunning)
+            {
+#if HEADLESS_SERVER
+                OwnerAuthFixture?.PollExpiry();
+#endif
+#if EMBEDDED_OWNER_UNITY_QA
+                _unityOwnerQuarantine?.PollExpiry();
+#endif
                 _net.PollEvents();
+#if EMBEDDED_OWNER_UNITY_QA
+                _unityOwnerQuarantine?.PollExpiry();
+#endif
+#if HEADLESS_SERVER
+                OwnerAuthFixture?.PollExpiry();
+#endif
+            }
         }
 
         internal int GetReliableQueueCount(uint peerSessionId, byte channel)
@@ -387,7 +416,12 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
                 _traffic[(byte)msg.Type].FramesPrepared++;
-                SendChecked(peer, w, msg.Type, channel, method);
+                SendChecked(peer, w, msg.Type, channel, method
+#if EMBEDDED_OWNER_UNITY_QA
+                    , msg.Type == MsgType.ModManifest && method == DeliveryMethod.ReliableOrdered &&
+                        channel == PeerExt.InteractiveChannel ? _unityQaOffers?.FindArm(peer, peerSessionId, msg) : null
+#endif
+                    );
             }
             catch
             {
@@ -447,7 +481,11 @@ namespace SailwindCoop.WorldServer
                 SendChecked(peer, frame, type, channel, method);
         }
 
-        private void SendChecked(NetPeer peer, NetDataWriter writer, MsgType msgType, byte preferredChannel, DeliveryMethod method)
+        private void SendChecked(NetPeer peer, NetDataWriter writer, MsgType msgType, byte preferredChannel, DeliveryMethod method
+#if EMBEDDED_OWNER_UNITY_QA
+            , SailwindCoop.Runtime.EmbeddedUnityOfferRecorder.Arm qaOffer = null
+#endif
+            )
         {
             if (peer == null || peer.ConnectionState != ConnectionState.Connected || writer == null) return;
             int maxBytes = (msgType == MsgType.ModManifest && method == DeliveryMethod.ReliableOrdered)
@@ -466,6 +504,11 @@ namespace SailwindCoop.WorldServer
                 peer.Send(writer, channel, actualMethod);
                 _traffic[(byte)msgType].SentPackets++;
                 _traffic[(byte)msgType].SentBytes += writer.Length;
+#if EMBEDDED_OWNER_UNITY_QA
+                if (qaOffer != null && msgType == MsgType.ModManifest && actualMethod == DeliveryMethod.ReliableOrdered &&
+                    channel == PeerExt.InteractiveChannel)
+                    _unityQaOffers?.ObserveSendReturned(qaOffer, peer, writer.Data, writer.Length);
+#endif
             }
             catch
             {
@@ -522,6 +565,23 @@ namespace SailwindCoop.WorldServer
 
         void INetEventListener.OnConnectionRequest(ConnectionRequest request)
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            if (_unityOwnerQuarantineSelected)
+            {
+                if (_unityOwnerQuarantine == null) request.Reject();
+                else _unityOwnerQuarantine.HandleConnectionRequest(request);
+                return;
+            }
+#endif
+#if HEADLESS_SERVER
+            if (OwnerAuthFixture != null)
+            {
+                string privateData = "";
+                try { privateData = request.Data?.GetString(64); } catch { }
+                if (!OwnerAuthFixture.ConnectData.TryHandle(request, privateData)) request.Reject();
+                return;
+            }
+#endif
             PrunePendingAccepts();
             int inflight = Math.Max(_peersById.Count, _net.ConnectedPeersCount) + _pendingAcceptTicks.Count;
             if (_peersById.Count >= _maxClients || _net.ConnectedPeersCount >= _maxClients || inflight >= _maxClients + 8)
@@ -565,6 +625,21 @@ namespace SailwindCoop.WorldServer
             _pendingAcceptTicks.Remove(peer.Id);
             uint id = _nextSessionId++;
             if (_nextSessionId == 0) _nextSessionId = 1;
+#if EMBEDDED_OWNER_UNITY_QA
+            if (_unityOwnerQuarantineSelected)
+            {
+                if (_unityOwnerQuarantine == null) peer.Disconnect();
+                else _unityOwnerQuarantine.ObserveConnected(peer, id);
+                return;
+            }
+#endif
+#if HEADLESS_SERVER
+            if (OwnerAuthFixture != null && !OwnerAuthFixture.TryClaim(peer, id))
+            {
+                peer.Disconnect();
+                return;
+            }
+#endif
             _peersById[id] = peer;
             _peerIdsByLiteId[peer.Id] = id;
             PeerConnected?.Invoke(id, peer.Address + ":" + peer.Port);
@@ -576,8 +651,27 @@ namespace SailwindCoop.WorldServer
             bool hasPacket = data != null && !data.IsNull;
             try
             {
+#if EMBEDDED_OWNER_UNITY_QA
+                if (_unityOwnerQuarantineSelected)
+                {
+                    _unityOwnerQuarantine?.ObserveDisconnected(peer);
+                    return;
+                }
+#endif
                 _pendingAcceptTicks.Remove(peer.Id);
-                if (!_peerIdsByLiteId.TryGetValue(peer.Id, out uint id)) return;
+                if (!_peerIdsByLiteId.TryGetValue(peer.Id, out uint id))
+                {
+#if HEADLESS_SERVER
+                    OwnerAuthFixture?.Cleanup(peer, 0);
+#endif
+                    return;
+                }
+#if HEADLESS_SERVER
+                OwnerAuthFixture?.Cleanup(peer, id);
+#endif
+#if EMBEDDED_OWNER_UNITY_QA
+                _unityQaOffers?.ObserveDisconnected(peer);
+#endif
                 _peerIdsByLiteId.Remove(peer.Id);
                 _peersById.Remove(id);
                 try
@@ -603,10 +697,21 @@ namespace SailwindCoop.WorldServer
         {
             try
             {
+#if EMBEDDED_OWNER_UNITY_QA
+                if (_unityOwnerQuarantineSelected) return; // No application dispatch on this private listener.
+#endif
                 if (!_peerIdsByLiteId.TryGetValue(peer.Id, out uint sessionId) || reader.AvailableBytes < 1)
                     return;
 
+#if HEADLESS_SERVER
+                if (OwnerAuthFixture != null && !OwnerAuthFixture.ConnectData.CanReceiveFromAcceptedPeer(peer, sessionId))
+                    return; // stale queue after retirement, even before LiteNetLib emits disconnect
+#endif
                 MsgType type = (MsgType)reader.GetByte();
+#if HEADLESS_SERVER
+                if (OwnerAuthFixture != null && !EmbeddedOwnerAuthFixture.AllowsSetupMessage(type))
+                    return;
+#endif
                 int offset = reader.Position;
                 int count = reader.AvailableBytes;
                 if (count > BubbleWire.MaxEnvelopeBytes)
@@ -646,6 +751,9 @@ namespace SailwindCoop.WorldServer
         {
             try
             {
+#if EMBEDDED_OWNER_UNITY_QA
+                if (_unityOwnerQuarantineSelected) return;
+#endif
                 if (LanHostProvider == null || !LanBeacon.IsQuery(reader))
                     return;
 
@@ -678,10 +786,32 @@ namespace SailwindCoop.WorldServer
             if (_disposed) return;
             _disposed = true;
             LanHostProvider = null;
+#if EMBEDDED_OWNER_UNITY_QA
+            try
+            {
+                CloseUnityQaOfferRecorder();
+                _unityOwnerQuarantine?.Close();
+            }
+            finally
+            {
+                try { if (_net.IsRunning) _net.Stop(); }
+                finally
+                {
+                    _pendingAcceptTicks.Clear();
+                    _peersById.Clear();
+                    _peerIdsByLiteId.Clear();
+                }
+            }
+#else
+#if HEADLESS_SERVER
+            OwnerAuthFixture?.ConnectData.CloseGeneration();
+            OwnerAuthFixture = null;
+#endif
             if (_net.IsRunning) _net.Stop();
             _pendingAcceptTicks.Clear();
             _peersById.Clear();
             _peerIdsByLiteId.Clear();
+#endif
         }
     }
 }

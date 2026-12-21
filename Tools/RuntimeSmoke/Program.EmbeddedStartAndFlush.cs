@@ -25,6 +25,28 @@ internal static partial class Program
                 ((string)controller.GetProperty("LastError").GetValue(embedded)).Contains("single-player save"),
                 "missing forced source must leave session teardown and world creation untouched");
 
+            var preflight = controller.GetMethod("TryPrepareCanonicalStart", internalInstance);
+            var selection = preflight.GetParameters()[1].ParameterType;
+            var newWorld = selection.GetField("New", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+            string fresh = Path.Combine(temp, "canonical-embedded-preflight-new");
+            object[] prepareFresh = { fresh, newWorld, null };
+            Assert((bool)preflight.Invoke(embedded, prepareFresh) && prepareFresh[2] != null &&
+                !Directory.Exists(fresh) && !(bool)controller.GetProperty("IsRunning").GetValue(embedded) &&
+                (string)controller.GetProperty("WorldDirectory").GetValue(embedded) == "",
+                "canonical New prepares a playable plan without opening a world or publishing its directory");
+
+            string incomplete = Path.Combine(temp, "canonical-embedded-preflight-incomplete");
+            Directory.CreateDirectory(incomplete);
+            string marker = Path.Combine(incomplete, "current.manifest");
+            File.WriteAllText(marker, "{}");
+            object[] prepareIncomplete = { incomplete, newWorld, prepareFresh[2] };
+            Assert(!(bool)preflight.Invoke(embedded, prepareIncomplete) && prepareIncomplete[2] == null &&
+                !File.Exists(Path.Combine(incomplete, "world.lock")) &&
+                !File.Exists(Path.Combine(incomplete, "server.config.json")) &&
+                File.ReadAllText(marker) == "{}" &&
+                !string.IsNullOrEmpty((string)controller.GetProperty("LastError").GetValue(embedded)),
+                "canonical preflight refuses an incomplete world without repairing or replacing it");
+
             var parse = controller.GetMethod("TryParseForcedExportSnapshot", BindingFlags.Static | BindingFlags.NonPublic);
             var saveType = parse.GetParameters()[1].ParameterType.GetElementType();
             object save = FormatterServices.GetUninitializedObject(saveType);
@@ -66,6 +88,12 @@ internal static partial class Program
             MethodReference[] Calls(MethodDefinition m) => m.Body.Instructions
                 .Select(i => i.Operand as MethodReference).Where(i => i != null).ToArray();
             const string embeddedType = "SailwindCoop.Runtime.EmbeddedHostController";
+            var prepare = Calls(Find(embeddedType, "TryPrepareCanonicalStart"));
+            Assert(prepare.Count(c => c.Name == "PrepareEmbedded" &&
+                c.DeclaringType.FullName == "SailwindCoop.WorldServer.PlayableWorldStartup") == 1 &&
+                !prepare.Any(c => c.Name == "Stop" || c.Name == "Start" || c.Name == "Open" ||
+                    c.Name == "LoadOrCreateOwnerIdentity" || c.Name == "AcquireWorldLock"),
+                "controller canonical preparation delegates to the common no-write startup gate");
             var start = Calls(Find(embeddedType, "StartNewOrFromCurrentSaveCore"));
             int validate = Array.FindIndex(start, c => c.Name == "TryParseForcedExportSnapshot");
             Assert(validate > Array.FindIndex(start, c => c.Name == "ReadAllBytes") &&
@@ -96,11 +124,17 @@ internal static partial class Program
             Assert(endpoint >= 0 && Call("get_IsRunning") > endpoint && owner > Call("get_IsRunning") &&
                 loopback > owner && serverConfig > loopback && passcode > serverConfig && clientConnect > passcode,
                 "embedded host passcode must be sourced from the running host and sent only to its bound loopback endpoint");
+            var ownerBootstrap = Calls(Find("SailwindCoop.Runtime.DedicatedClientSession", "HandleHelloExtAck"));
+            Assert(!ownerBootstrap.Any(c => c.Name == "get_IsLocalEmbeddedOwner") &&
+                ownerBootstrap.Count(c => c.Name == "get_SkipDiskStageForLocalHost") == 3 &&
+                ownerBootstrap.Any(c => c.Name == "get_InPlaceReconnectMode"),
+                "cold owner and guest use common mod/history negotiation; existing in-place scene guards remain");
             const string behaviour = "SailwindCoop.Runtime.CoopBehaviour";
             Assert(!Calls(Find(behaviour, "StartEmbeddedBubbleHostSession")).Any(c => c.Name == "TeardownSession"),
                 "the public rehost command must not tear down the current session before typed preflight");
             // Embedded preflight remains a low-level fixture. The public controller and UI cannot invoke it.
-            Assert(!Calls(Find(embeddedType, "StartNewOrFromCurrentSave")).Any(c => c.Name == "StartNewOrFromCurrentSaveCore"),
+            Assert(!Calls(Find(embeddedType, "StartNewOrFromCurrentSave")).Any(c =>
+                    c.Name == "StartNewOrFromCurrentSaveCore" || c.Name == "TryPrepareCanonicalStart"),
                 "a retired embedded host must refuse before opening the world");
             Assert(!Calls(Find(behaviour, "StartDedicatedClientSessionCore")).Any(c => c.Name == "ConnectLocalOwner"),
                 "remote Dedicated join must never use the embedded owner credential");

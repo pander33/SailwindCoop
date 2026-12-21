@@ -670,6 +670,15 @@ namespace SailwindCoop.WorldServer
             return MatchesSet(_whitelist, playerId, pubKeyHex);
         }
 
+#if EMBEDDED_OWNER_UNITY_QA
+        // Checks the actual live ordinary ACL, never writes it. A public key
+        // alone is not a host identity or proof of world ownership.
+        internal bool HasExclusiveExistingQaAcl(string publicKey) =>
+            publicKey != null && publicKey.Length == 64 &&
+            _admins.Count == 0 && _adminToken.Length == 0 &&
+            _whitelist.Count == 1 && _whitelist.Contains(publicKey);
+#endif
+
         public bool IsExplicitlyWhitelisted(Guid playerId, string pubKeyHex = "")
         {
             return MatchesSet(_whitelist, playerId, pubKeyHex);

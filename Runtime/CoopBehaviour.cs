@@ -537,6 +537,13 @@ namespace SailwindCoop.Runtime
                     string hostLabel = !string.IsNullOrWhiteSpace(JoinDestination)
                         ? JoinDestination
                         : (Dedicated != null ? (Dedicated.Host + ":" + Dedicated.Port) : "dedicated server");
+#if EMBEDDED_OWNER_UNITY_QA
+                    var qaClient = Dedicated;
+                    long qaTicket = qaClient?.JoinTicket ?? 0L;
+                    var qaIncomingPeer = qaClient?.PrivateQaIncomingManifestPeer;
+                    var qaIncomingOffer = EmbeddedHost?.CapturePrivateUnityQaIncomingOffer(
+                        qaClient, qaTicket, qaIncomingPeer, manifest);
+#endif
                     Mods.OnDedicatedManifest(
                         manifest,
                         hostLabel,
@@ -546,6 +553,10 @@ namespace SailwindCoop.Runtime
                         , req => Dedicated?.Send(req, LiteNetLib.DeliveryMethod.ReliableOrdered)
 #endif
                     );
+#if EMBEDDED_OWNER_UNITY_QA
+                    if (Mods.TakeCleanDedicatedQaCompare() && ReferenceEquals(Dedicated, qaClient))
+                        qaClient?.ObservePrivateQaCleanManifest(qaTicket, qaIncomingPeer, qaIncomingOffer);
+#endif
                 },
 #if !THUNDERSTORE
                 OnModFileChunkReceived = chunk => Mods.OnFileChunk(chunk),

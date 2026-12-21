@@ -475,6 +475,16 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+#if HEADLESS_SERVER
+            var ownerProbe = (_transport as LiteNetLibWorldTransport)?.OwnerAuthFixture;
+            if (ownerProbe != null && !ownerProbe.TryVerify(session.SessionId, playerId, authPubKeyHex))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "The selected fixture owner identity did not match.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+#endif
+
             if ((hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0 && ModSharing != null)
             {
                 ServerModCatalogSnapshot catalog = ModSharing.GetSnapshot(logicNowMs);
@@ -547,24 +557,46 @@ namespace SailwindCoop.WorldServer
                         ? ModCompat.GetPinnedModApisSnapshot()
                         : Array.Empty<ModRegistrationRecord>();
 
-                    _transport.SendToPeer(
-                        session.SessionId,
-                        PeerExt.InteractiveChannel,
-                        DeliveryMethod.ReliableOrdered,
+#if EMBEDDED_OWNER_UNITY_QA
+                    var manifest = new ModManifestMsg
+#else
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                         new ModManifestMsg
-                        {
-#if !THUNDERSTORE
-                            FilesOffered = ModSharing.IsShareEnabled,
 #endif
-                            Mods = catalog.Entries,
-                            Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem),
-                            Features = manifestFeatures,
-                            HostModApis = manifestApis,
-                        });
+                    {
+#if !THUNDERSTORE
+                        FilesOffered = ModSharing.IsShareEnabled,
+#endif
+                        Mods = catalog.Entries,
+                        Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem),
+                        Features = manifestFeatures,
+                        HostModApis = manifestApis,
+                    }
+#if EMBEDDED_OWNER_UNITY_QA
+                    ;
+                    using (TryArmPrivateUnityQaSignedOffer(session, authPubKeyHex, catalog, manifest))
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, manifest);
+#else
+                    );
+#endif
+#if EMBEDDED_OWNER_UNITY_QA
+                    if (UnityQaOwnerEvidence != null &&
+                        _sessionsById.TryGetValue(session.SessionId, out var currentOfferedPeer) &&
+                        ReferenceEquals(currentOfferedPeer, session))
+                        UnityQaOwnerEvidence.ObserveActualOffer(currentOfferedPeer);
+#endif
                     return;
                 }
             }
 
+#if HEADLESS_SERVER
+            if (ownerProbe != null)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, "The fixture requires an actual mod manifest.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+#endif
             CompleteAuthenticatedJoin(session, hello, playerId, logicNowMs, wallNowMs);
         }
 
@@ -575,6 +607,9 @@ namespace SailwindCoop.WorldServer
 
             HelloExtMsg hello = session.PendingAuthHello;
             Guid playerId = session.PendingAuthPlayerId;
+#if EMBEDDED_OWNER_UNITY_QA
+            var unityQaOriginalOffer = UnityQaOwnerEvidence != null ? session.OfferedModCatalog : null;
+#endif
             session.PendingAuthHello = null;
             session.PendingAuthPlayerId = Guid.Empty;
             session.PendingAuthPubKeyHex = "";
@@ -620,7 +655,20 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            CompleteAuthenticatedJoin(session, hello, playerId, logicNowMs, wallNowMs);
+#if HEADLESS_SERVER
+            if ((_transport as LiteNetLibWorldTransport)?.OwnerAuthFixture is EmbeddedOwnerAuthFixture fixture &&
+                !fixture.TryCompleteMods(session.SessionId, playerId, pubHex))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "The fixture owner route is no longer current.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+#endif
+            CompleteAuthenticatedJoin(session, hello, playerId, logicNowMs, wallNowMs
+#if EMBEDDED_OWNER_UNITY_QA
+                , unityQaOriginalOffer, pubHex
+#endif
+            );
         }
 
         private bool EvaluateFirstClientOfferedSimulationMods(HelloExtMsg hello, ServerModCatalogSnapshot catalog, out string detail)
@@ -705,7 +753,27 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private void CompleteAuthenticatedJoin(WorldClientSession session, HelloExtMsg hello, Guid playerId, long logicNowMs, long wallNowMs)
+        private bool TryCompleteJoinCapabilities(WorldClientSession session, HelloExtMsg hello,
+            ServerModCatalogSnapshot currentCatalog, bool commitPins)
+        {
+            if (ModCompat == null || ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject,
+                out string modDetail, out _, commitPins: commitPins)) return true;
+
+            if (currentCatalog != null)
+                modDetail = currentCatalog.EnrichProblemText(modDetail);
+            EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
+                (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
+                ": " + SanitizeForLog(modDetail, 120));
+            _transport.DisconnectPeer(session.SessionId, modReject, modDetail);
+            _sessionsById.Remove(session.SessionId);
+            return false;
+        }
+
+        private void CompleteAuthenticatedJoin(WorldClientSession session, HelloExtMsg hello, Guid playerId, long logicNowMs, long wallNowMs
+#if EMBEDDED_OWNER_UNITY_QA
+            , ServerModCatalogSnapshot unityQaOriginalOffer = null, string unityQaVerifiedPublicKey = null
+#endif
+        )
         {
             if (_draining)
             {
@@ -846,17 +914,26 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (ModCompat != null && !ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject, out string modDetail, out _, commitPins: true))
+#if HEADLESS_SERVER
+            if ((_transport as LiteNetLibWorldTransport)?.OwnerAuthFixture is EmbeddedOwnerAuthFixture ownerFixture)
             {
-                if (currentCatalog != null)
-                    modDetail = currentCatalog.EnrichProblemText(modDetail);
-                EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
-                    (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
-                    ": " + SanitizeForLog(modDetail, 120));
-                _transport.DisconnectPeer(session.SessionId, modReject, modDetail);
-                _sessionsById.Remove(session.SessionId);
-                return;
+                if (!TryCompleteJoinCapabilities(session, hello, currentCatalog, commitPins: false)) return;
+
+                // The sole cancellation boundary is after read-only checks,
+                // immediately before the common committing phase. A timeout
+                // observed after it may end the connection, but cannot undo
+                // or relabel anything this serialized ordinary join commits.
+                bool passed = ownerFixture.MarkPreAllocationCut(session.SessionId);
+                if (!passed || !ownerFixture.AllowCanonicalSpawn)
+                {
+                    _transport.DisconnectPeer(session.SessionId, passed ? RejectReason.None : RejectReason.SessionLocked,
+                        passed ? "Owner admission fixture complete." : "Owner admission fixture route is no longer current.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
             }
+#endif
+            if (!TryCompleteJoinCapabilities(session, hello, currentCatalog, commitPins: true)) return;
 
             ModCapabilityEntry[] normalizedCaps = hello.Capabilities ?? Array.Empty<ModCapabilityEntry>();
             ModFeatures capsMask = ModFeatures.None;
@@ -941,6 +1018,15 @@ namespace SailwindCoop.WorldServer
             session.ModApis = SanitizeSessionModApis(hello.ClientModApis);
             session.EffectiveModApis = effectiveModApis ?? Array.Empty<NegotiatedModApiEntry>();
 
+#if EMBEDDED_OWNER_UNITY_QA
+            // Observation only: normal caps, Mod API and required checkpoint
+            // work all succeeded. This is not a profile/spawn/Playing result.
+            if (unityQaOriginalOffer != null && UnityQaOwnerEvidence != null &&
+                _sessionsById.TryGetValue(session.SessionId, out var currentAdjudicatedPeer) &&
+                ReferenceEquals(currentAdjudicatedPeer, session))
+                UnityQaOwnerEvidence.ObserveActualOrdinaryCapabilities(currentAdjudicatedPeer, hello, playerId,
+                    unityQaVerifiedPublicKey, unityQaOriginalOffer);
+#endif
             bool willDeferStarterGrant = Database.IsNewWorld || hello.SupportsInteractiveSpawn;
             PlayerRecord pr = Economy.EnsureAuthenticatedPlayerCreated(playerId, hello.PlayerName, hello.Avatar, wallNowMs, Config.IsSingleCrewMode, deferStarterGrant: willDeferStarterGrant);
             if (Config.IsSingleCrewMode)

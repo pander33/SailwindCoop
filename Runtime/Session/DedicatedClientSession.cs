@@ -605,6 +605,12 @@ namespace SailwindCoop.Runtime
                 !CanSendScopedMessage(msg) || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
             if (TrySendScopedItemStream(msg, method) || TrySendNativeRescueSample(msg, method) || TrySendScopedPose(msg, method)) return;
             PeerExt.Send(_serverPeer, msg, method);
+#if EMBEDDED_OWNER_UNITY_QA
+            if (method == DeliveryMethod.ReliableOrdered && State == DedicatedClientState.CheckingMods &&
+                IsServerPeer(PrivateQaIncomingManifestPeer) && msg is ModSyncResultMsg mods &&
+                mods.Decision == ModSyncDecision.Proceed)
+                _privateQaProceedSendReturned = true;
+#endif
             // The one-shot handshake uses a different message, so it remains
             // an RTT sample without entering the gameplay reply window.
             if (method == DeliveryMethod.Unreliable && _clock != null && ReferenceEquals(msg, _periodicTimeSync))
