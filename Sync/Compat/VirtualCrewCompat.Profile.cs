@@ -1,10 +1,12 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.ExceptionServices;
+using System.Text;
 using BepInEx;
 using HarmonyLib;
 using SailwindCoop.Runtime;
@@ -24,6 +26,8 @@ namespace SailwindCoop.Sync
         private static CrewProfile _previous;
         private static object _previousManager;
         private static Guid _world;
+        private static bool _dedicatedSession;
+        private static string _dedicatedProfilePath;
         private static int _paidDay = -1;
         private static int _hostDay = -1, _runningSalaryDay = -1;
 
@@ -89,7 +93,6 @@ namespace SailwindCoop.Sync
 
         private static bool ReadNative<T>(PluginInfo info, out T data)
         {
-            var net = CoopBehaviour.Instance?.Net;
             if (_profileReady && (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true || SessionGateway.IsGuestWorld()))
             {
                 data = default;
@@ -117,6 +120,46 @@ namespace SailwindCoop.Sync
         internal static void Tick()
         {
             if (!_profileReady || !GameState.playing || GameState.currentlyLoading) return;
+            if (SessionGateway.IsDedicatedActive)
+            {
+                var coop = CoopBehaviour.Instance;
+                var dedicated = coop?.Dedicated;
+                if (dedicated == null || !dedicated.HasPublishedWorldSession || dedicated.PlayerId == Guid.Empty) return;
+                if (coop.IsInOwnHostedBubbleWorld) return;
+                Guid world = TradeWorldIdentity.DeriveDedicated(dedicated.WorldId, dedicated.WorldEpoch);
+                if (world == Guid.Empty) return;
+
+                if (_world == world && _dedicatedSession)
+                {
+                    if (_hostDay > _paidDay)
+                        PatchGuard.Run(() =>
+                        {
+                            _runningSalaryDay = _paidDay + 1;
+                            try { _pay.Invoke(_previousManager, null); }
+                            finally { _runningSalaryDay = -1; }
+                        }, Report);
+                    return;
+                }
+                if (_world != Guid.Empty && _world != world)
+                    Reset();
+
+                PatchGuard.Run(() =>
+                {
+                    var manager = _manager.GetValue(null);
+                    if (manager == null) return;
+                    string path = DedicatedProfilePath(Application.persistentDataPath, LocalInstanceSlot.CurrentSlot, world, dedicated.PlayerId);
+                    var profile = LoadDedicatedProfile(path);
+                    _previous = Capture(manager);
+                    _previousManager = manager;
+                    Restore(manager, profile);
+                    _paidDay = Math.Max(profile.PaidDay, _hostDay >= 0 ? _hostDay : GameState.day);
+                    _world = world;
+                    _dedicatedSession = true;
+                    _dedicatedProfilePath = path;
+                }, Report);
+                return;
+            }
+
             var items = ItemSync.Instance;
             if (items?.CanQueueCargoTrade != true) return;
             if (_world != Guid.Empty)
@@ -145,6 +188,45 @@ namespace SailwindCoop.Sync
             }, Report);
         }
 
+        private static string DedicatedProfilePath(string rootDir, int slot, Guid world, Guid playerId)
+        {
+            string prefix = LocalInstanceSlot.FormatSlotFileName("coop-vcrew", slot);
+            return Path.Combine(rootDir, prefix + "." + world.ToString("N") + "." + playerId.ToString("N") + ".json");
+        }
+
+        private static CrewProfile LoadDedicatedProfile(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return new CrewProfile();
+            try
+            {
+                string json = File.ReadAllText(path, Encoding.UTF8);
+                return !string.IsNullOrEmpty(json) ? (JsonUtility.FromJson<CrewProfile>(json) ?? new CrewProfile()) : new CrewProfile();
+            }
+            catch (Exception e)
+            {
+                Report(e);
+                return new CrewProfile();
+            }
+        }
+
+        private static void SaveDedicatedProfile(string path, CrewProfile profile)
+        {
+            if (string.IsNullOrEmpty(path) || profile == null) return;
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            string tmp = path + ".tmp";
+            byte[] bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(profile));
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true);
+            }
+            if (File.Exists(path)) File.Replace(tmp, path, null);
+            else File.Move(tmp, path);
+        }
+
+        private static bool IsActiveProfileSession() => _dedicatedSession || ItemSync.Instance?.IsClientSession == true;
+
         private struct PayAttempt
         {
             public int[] OriginalWallet, PayingWallet, Before;
@@ -156,7 +238,7 @@ namespace SailwindCoop.Sync
             __state = default;
             try
             {
-                if (!_profileReady || ItemSync.Instance?.IsClientSession != true) return true;
+                if (!_profileReady || !IsActiveProfileSession()) return true;
                 if (_world == Guid.Empty || _runningSalaryDay <= _paidDay) return false;
                 var wallet = WalletSync.WalletForProfile;
                 if (wallet == null) return true;
@@ -181,11 +263,14 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!_profileReady || !__runOriginal || _world == Guid.Empty ||
-                    ItemSync.Instance?.IsClientSession != true || _runningSalaryDay <= _paidDay) return;
+                    !IsActiveProfileSession() || _runningSalaryDay <= _paidDay) return;
                 // Virtual Crew logs/shows the payment after debiting it. A UI failure cannot open the day again.
                 if (__exception != null && (__state.Before == null || __state.PayingWallet == null || __state.Before.SequenceEqual(__state.PayingWallet))) return;
                 _paidDay = _runningSalaryDay;
-                PatchGuard.Run(() => CoopProfile.SaveFromGame(), Report);
+                if (_dedicatedSession && _previousManager != null)
+                    PatchGuard.Run(() => SaveDedicatedProfile(_dedicatedProfilePath, Capture(_previousManager)), Report);
+                else
+                    PatchGuard.Run(() => CoopProfile.SaveFromGame(), Report);
             }
             catch (Exception error)
             {
@@ -245,6 +330,13 @@ namespace SailwindCoop.Sync
         {
             if (_profileReady && _world != Guid.Empty && _previousManager != null)
             {
+                if (_dedicatedSession)
+                {
+                    // Intra-session Bubble Leader promotion/demotion must persist Dedicated/Embedded
+                    // crew state WITHOUT resetting/wiping the active crew back to _previous.
+                    PatchGuard.Run(() => SaveDedicatedProfile(_dedicatedProfilePath, Capture(_previousManager)), Report);
+                    return;
+                }
                 PatchGuard.Run(() =>
                 {
                     Profiles[ProfilePrefix + _world.ToString("N")] = JsonUtility.ToJson(Capture(_previousManager));
@@ -258,11 +350,15 @@ namespace SailwindCoop.Sync
 
         internal static void Reset()
         {
+            if (_dedicatedSession && _profileReady && _world != Guid.Empty && _previousManager != null)
+                PatchGuard.Run(() => SaveDedicatedProfile(_dedicatedProfilePath, Capture(_previousManager)), Report);
             if (_previousManager != null && _previous != null)
                 PatchGuard.Run(() => Restore(_previousManager, _previous), Report);
             _previousManager = null;
             _previous = null;
             _world = Guid.Empty;
+            _dedicatedSession = false;
+            _dedicatedProfilePath = null;
             _paidDay = -1;
             _hostDay = _runningSalaryDay = -1;
         }

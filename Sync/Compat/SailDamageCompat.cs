@@ -164,7 +164,9 @@ namespace SailwindCoop.Sync
         // Damage accrual runs on the authoritative peer.
         private static bool AccrualPrefix()
         {
-            return !SyncEnabled || !Active || Host;
+            if (!SyncEnabled) return true;
+            if (SessionGateway.IsDedicatedActive) return Host;
+            return !Active || Host;
         }
 
         private static void Report(Exception error) => Plugin.Logger.LogWarning("[SailDmgCompat] " + error.Message);
@@ -177,6 +179,7 @@ namespace SailwindCoop.Sync
         private static void OnMend(Sail sail)
         {
             if (!SyncEnabled || !Active || _applying || sail == null) return;
+            if (SessionGateway.IsDedicatedActive && CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession != true) return;
             if (!Host && !_baselined) return;
             string key = Key(sail);
             if (key == null) return;
@@ -218,6 +221,33 @@ namespace SailwindCoop.Sync
                     var pb = _pendingBaseline;
                     _pendingBaseline = null;
                     OnRemote(pb, null);
+                }
+                if (SessionGateway.IsDedicatedActive && CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession != true) return;
+                if (!_baselined && SessionGateway.IsDedicatedPlaying)
+                {
+                    // Catch-up finished without a SailDamage sidecar (fresh world). Clear stale
+                    // local Solo DamageModel/pending so it can never leak onto WorldServer.
+                    _baselined = true;
+                    if (CoopBehaviour.Instance?.IsInOwnHostedBubbleWorld != true)
+                    {
+                        _applying = true;
+                        try { _deserialize.Invoke(Model, new object[] { "" }); }
+                        finally { _applying = false; }
+                        _repairs.Clear();
+                        _known.Clear();
+                        _lastScan.Clear();
+                        foreach (var pair in SailsByKey())
+                        {
+                            if (_synced.TryGetValue(pair.Key, out var syncedVal))
+                            {
+                                if (Differs(Snap(pair.Value), syncedVal, Same)) Apply(pair.Value, syncedVal);
+                            }
+                            else if (Differs(Snap(pair.Value), Whole, Same))
+                            {
+                                Apply(pair.Value, Whole);
+                            }
+                        }
+                    }
                 }
                 if (!Host && !_baselined) return;
                 float now = Time.unscaledTime;
@@ -348,6 +378,13 @@ namespace SailwindCoop.Sync
                     _known.Clear();
                     _lastScan.Clear();
                     _baselined = true;
+                    var entryKeys = new HashSet<string>(StringComparer.Ordinal);
+                    if (packet.Entries != null)
+                        foreach (var e in packet.Entries)
+                            if (e != null && !string.IsNullOrEmpty(e.Key)) entryKeys.Add(e.Key);
+                    foreach (var pair in SailsByKey())
+                        if (!entryKeys.Contains(pair.Key) && Differs(Snap(pair.Value), Whole, Same))
+                            Apply(pair.Value, Whole);
                 }
 
                 if (packet.Entries == null) return;
@@ -477,7 +514,13 @@ namespace SailwindCoop.Sync
 
         private static SailRepairQueue RepairFor(string key)
         {
-            if (!_repairs.TryGetValue(key, out var repair)) _repairs.Add(key, repair = new SailRepairQueue(Whole));
+            if (!_repairs.TryGetValue(key, out var repair))
+            {
+                repair = new SailRepairQueue(Whole);
+                if (_synced.TryGetValue(key, out var synced))
+                    repair.UpdateAuthority((float[])synced.Clone(), ack: false);
+                _repairs.Add(key, repair);
+            }
             return repair;
         }
 

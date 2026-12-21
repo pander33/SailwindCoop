@@ -44,7 +44,7 @@ namespace SailwindCoop.Sync
             SessionGateway.IsBubbleMember() &&
             SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings);
         private static bool CanReceive => Active ||
-            (Ready && SessionGateway.IsDedicatedCatchingUp && SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings));
+            (Ready && SessionGateway.CanReceiveModState() && SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings));
 
         private static Type _pictureType;
         private static Type _fitModeType;
@@ -218,6 +218,9 @@ namespace SailwindCoop.Sync
             try
             {
                 if (IsGuestWorld) return false;
+                if (Ready && SessionGateway.IsDedicatedActive && !SessionGateway.IsBubbleLeader() &&
+                    SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings))
+                    return false;
             }
             catch (Exception e) { Warn("suppress guest random painting", e); }
             return true;
@@ -604,7 +607,19 @@ namespace SailwindCoop.Sync
 
         private static void SeedEmbeddedHostPaintings()
         {
-            if (_dedicatedHostSeeded || Host || !IsEffectiveHost) return;
+            if (_dedicatedHostSeeded || Host) return;
+            var coop = CoopBehaviour.Instance;
+            if (coop?.Dedicated?.HasPublishedWorldSession != true) return;
+            // In Dedicated and standard Embedded co-op slots (IsInOwnHostedBubbleWorld == false),
+            // WorldServer owns the painting baseline for both leaders and members; strip stale
+            // local Solo PictureStore records and unbaselined local paintings on first tick.
+            if (!coop.IsInOwnHostedBubbleWorld)
+            {
+                _dedicatedHostSeeded = true;
+                ClearUnbaselinedLocalPaintings();
+                return;
+            }
+            if (!IsEffectiveHost) return;
             _dedicatedHostSeeded = true;
             try
             {
@@ -633,6 +648,44 @@ namespace SailwindCoop.Sync
                 }
             }
             catch (Exception e) { Warn("seed initial paintings", e); }
+        }
+
+        private static void ClearUnbaselinedLocalPaintings()
+        {
+            try
+            {
+                object store = _storeProp.GetValue(null, null);
+                if (store != null && _recordsField.GetValue(store) is IDictionary records)
+                {
+                    var staleIds = new List<object>();
+                    foreach (DictionaryEntry de in records)
+                    {
+                        int id = de.Key is int k ? k : 0;
+                        if (id <= 0 || !GuestPaintings.ContainsKey(id))
+                            staleIds.Add(de.Key);
+                    }
+                    for (int i = 0; i < staleIds.Count; i++)
+                        records.Remove(staleIds[i]);
+                }
+
+                ShipItemRegistry.Snapshot(AttachScanScratch);
+                for (int i = 0; i < AttachScanScratch.Count; i++)
+                {
+                    var item = AttachScanScratch[i];
+                    if (item == null || !item.sold) continue;
+                    var pic = item.GetComponent(_pictureType);
+                    if (pic == null) continue;
+                    var saveable = pic.GetComponent<SaveablePrefab>();
+                    int instanceId = saveable != null ? saveable.instanceId : (int)_picInstanceId.GetValue(pic, null);
+                    if (instanceId <= 0 || GuestPaintings.ContainsKey(instanceId)) continue;
+                    string path = _picPath.GetValue(pic, null) as string;
+                    if (string.IsNullOrEmpty(path)) continue;
+                    _applyingRemote = true;
+                    try { _chooseOriginal.Invoke(pic, null); }
+                    finally { _applyingRemote = false; }
+                }
+            }
+            catch (Exception e) { Warn("clear unbaselined local paintings", e); }
         }
 
         public static void Reset()

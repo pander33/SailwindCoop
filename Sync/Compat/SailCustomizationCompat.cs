@@ -63,7 +63,32 @@ namespace SailwindCoop.Sync
 
         public static void Tick()
         {
-            if (!Active || CoopBehaviour.Instance?.PlayingCoop != true || (!Host && !_baselined) || Time.unscaledTime < _scanAt) return;
+            if (!Active || CoopBehaviour.Instance?.PlayingCoop != true || Time.unscaledTime < _scanAt) return;
+            if (SessionGateway.IsDedicatedActive && CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession != true) return;
+            if (!Host && !_baselined)
+            {
+                if (!SessionGateway.IsDedicatedPlaying) return;
+                // Catch-up completed without a SailPaint sidecar on WorldServer (fresh world).
+                // Mirror Receive(BaselineEnd): strip any stale local Solo paint not present on server.
+                _baselined = true;
+                if (CoopBehaviour.Instance?.IsInOwnHostedBubbleWorld != true)
+                {
+                    try
+                    {
+                        if (_pending.GetValue(null) is IDictionary pending)
+                            pending.Clear();
+                        Scan();
+                        foreach (var key in Installed.Keys)
+                            if (!Paint.ContainsKey(key))
+                            {
+                                Paint[key] = "";
+                                ApplyPending.Add(key);
+                            }
+                        ApplyReceivedPaint();
+                    }
+                    catch (Exception e) { Warn("seed empty dedicated paint baseline", e); }
+                }
+            }
             _scanAt = Time.unscaledTime + 0.5f;
             try
             {

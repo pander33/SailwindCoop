@@ -623,6 +623,67 @@ public static class BridgeSmokeProgram
         if (!bridge.QueryTransactionStatus(Guid.NewGuid(), delegate(Guid r, ulong op, byte st, uint[] rv, string e) { soloSt = st; }) ||
             soloSt != CoopModBridge.ReceiptUnknownOrArchived)
             throw new Exception(""Standalone Solo QueryTransactionStatus miss failed (status="" + soloSt + "")"");
+
+        // Exercise zero-dep SavedKeyLedgerController sample in standalone Solo mode (including empty/CRLF AuditTag,
+        // restart InFlight->Uncertain normalization, ArchivedRequiresReconcile blocking, CAS conflict, and corrupt file fail-closed).
+        string soloIntentPath = Path.Combine(Path.GetTempPath(), ""sw-sample-solo-"" + Guid.NewGuid().ToString(""N"") + "".intent"");
+        try
+        {
+            var sampleCtrl = new SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController(bridge, soloIntentPath);
+            var samplePhase = SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase.Idle;
+            ulong sampleOp = 0UL;
+            // 1. Happy path with empty AuditTag
+            if (!sampleCtrl.TryBeginIncrement(1, """", delegate(SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase ph, ulong op, string err) { samplePhase = ph; sampleOp = op; }) ||
+                samplePhase != SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase.ConfirmedApplied ||
+                sampleOp == 0UL || sampleCtrl.ActiveIntent != null || File.Exists(soloIntentPath))
+                throw new Exception(""SavedKeyLedgerController standalone Solo apply (empty tag) failed (phase="" + samplePhase + "")"");
+
+            // 2. Round-trip CRLF AuditTag + simulated restart of persisted InFlight -> normalized Uncertain -> ArchivedRequiresReconcile -> blocked TryBeginIncrement -> Acknowledge
+            Guid syntheticKey = Guid.NewGuid();
+            string tagWithCrlf = ""line1\r\nline2|pipe"";
+            string rawPersisted = ""SKS1|"" + syntheticKey.ToString(""N"") + ""|1|2|1|0|"" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(tagWithCrlf));
+            File.WriteAllText(soloIntentPath, rawPersisted, System.Text.Encoding.UTF8);
+            var reloadedCtrl = new SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController(bridge, soloIntentPath);
+            if (reloadedCtrl.ActiveIntent == null ||
+                reloadedCtrl.ActiveIntent.ClientRequestKey != syntheticKey ||
+                reloadedCtrl.ActiveIntent.AuditTag != tagWithCrlf ||
+                reloadedCtrl.ActiveIntent.Phase != SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase.Uncertain)
+                throw new Exception(""SavedKeyLedgerController reload must preserve CRLF/pipe AuditTag and normalize InFlight to Uncertain"");
+
+            // Empty AuditTag persisted directly must NOT be silently dropped on reload (P0-1)
+            string emptyTagPath = soloIntentPath + "".empty"";
+            try
+            {
+                File.WriteAllText(emptyTagPath, ""SKS1|"" + syntheticKey.ToString(""N"") + ""|1|2|2|0|"", System.Text.Encoding.UTF8);
+                var emptyReload = new SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController(bridge, emptyTagPath);
+                if (emptyReload.ActiveIntent == null || emptyReload.ActiveIntent.AuditTag != """")
+                    throw new Exception(""SavedKeyLedgerController reload dropped empty AuditTag"");
+            }
+            finally { if (File.Exists(emptyTagPath)) File.Delete(emptyTagPath); }
+
+            // Query missing key -> ArchivedRequiresReconcile -> MUST block TryBeginIncrement until acknowledged (P0-2)
+            samplePhase = SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase.Idle;
+            if (!reloadedCtrl.TryRecoverUncertainIntent(delegate(SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase ph, ulong op, string err) { samplePhase = ph; }) ||
+                samplePhase != SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase.ArchivedRequiresReconcile)
+                throw new Exception(""Recovering missing key must enter ArchivedRequiresReconcile (got "" + samplePhase + "")"");
+
+            if (reloadedCtrl.TryBeginIncrement(3, ""blocked"", null))
+                throw new Exception(""TryBeginIncrement MUST fail closed while ArchivedRequiresReconcile is active"");
+            if (!reloadedCtrl.AcknowledgeAndRetireArchivedIntent() || reloadedCtrl.ActiveIntent != null || File.Exists(soloIntentPath))
+                throw new Exception(""AcknowledgeAndRetireArchivedIntent must clear archived intent and file"");
+
+            // Corrupt intent file must fail closed (throw InvalidDataException) instead of returning null
+            File.WriteAllText(soloIntentPath, ""CORRUPT_DATA"", System.Text.Encoding.UTF8);
+            bool threwOnCorrupt = false;
+            try { new SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController(bridge, soloIntentPath); }
+            catch (InvalidDataException) { threwOnCorrupt = true; }
+            if (!threwOnCorrupt)
+                throw new Exception(""SavedKeyLedgerController must fail closed on corrupt intent file"");
+        }
+        finally
+        {
+            if (File.Exists(soloIntentPath)) File.Delete(soloIntentPath);
+        }
         if (!bridge.IsBubbleLeader()) throw new Exception(""Expected IsBubbleLeader=true offline"");
         if (bridge.GetBubbleId() != 0u || bridge.GetBubbleEpoch() != 0u) throw new Exception(""Expected bubble 0 offline"");
         uint soloCfgFp = CoopModBridge.ComputeConfigFingerprint(""a=1"", ""b=2"");
@@ -1596,6 +1657,39 @@ public static class BridgeSmokeProgram
         if (m7Bridge.IsTransactionUncertain(activeKey))
             throw new Exception(""UncertainSavedKeys from world-A leaked into world-B"");
         teardownMi.Invoke(null, new object[] { ""smoke-m7-done"" });
+
+        // 5g. Exercise SavedKeyLedgerController in bound mode: Solo apply, restart recovery, and uncertain-while-disconnected guard!
+        string boundIntentPath = Path.Combine(Path.GetTempPath(), ""sw-sample-bound-"" + Guid.NewGuid().ToString(""N"") + "".intent"");
+        try
+        {
+            var boundCtrl = new SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController(m7Bridge, boundIntentPath);
+            var bPhase = SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase.Idle;
+            ulong bOp = 0UL;
+            if (!boundCtrl.TryBeginIncrement(10, ""bound-tag"", delegate(SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase ph, ulong op, string err) { bPhase = ph; bOp = op; }) ||
+                bPhase != SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase.ConfirmedApplied || bOp == 0UL)
+                throw new Exception(""Bound SavedKeyLedgerController Solo apply failed (phase="" + bPhase + "")"");
+
+            // Simulate an uncertain network key persisted across disconnect -> TryRecoverUncertainIntent must refuse while !IsInSession
+            Guid netUncertainKey = Guid.NewGuid();
+            markUncertainMi.Invoke(null, new object[] { m7HandleObj, netUncertainKey });
+            File.WriteAllText(boundIntentPath, ""SKS1|"" + netUncertainKey.ToString(""N"") + ""|1|11|2|0|"" +
+                Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(""net-tag"")), System.Text.Encoding.UTF8);
+            var netCtrl = new SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController(m7Bridge, boundIntentPath);
+            bPhase = SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase.Idle;
+            if (netCtrl.TryRecoverUncertainIntent(delegate(SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase ph, ulong op, string err) { bPhase = ph; }))
+                throw new Exception(""TryRecoverUncertainIntent must refuse while network key is uncertain and !IsInSession"");
+            if (bPhase != SailwindCoop.Samples.SavedKeyTransaction.SavedKeyLedgerController.PendingPhase.Uncertain)
+                throw new Exception(""Refused disconnected recovery must keep Uncertain phase (got "" + bPhase + "")"");
+
+            // Acknowledge clears uncertain key cleanly after manual archive reconciliation
+            m7Bridge.AcknowledgeUncertainTransaction(netUncertainKey);
+            if (m7Bridge.IsTransactionUncertain(netUncertainKey))
+                throw new Exception(""AcknowledgeUncertainTransaction failed in bound sample test"");
+        }
+        finally
+        {
+            if (File.Exists(boundIntentPath)) File.Delete(boundIntentPath);
+        }
     }
 
     private static byte _capturedTxStatus;
@@ -1632,7 +1726,10 @@ public static class BridgeSmokeProgram
             if (File.Exists(netstandardDll)) cp.ReferencedAssemblies.Add(netstandardDll);
 
             string bridgeSrc = File.ReadAllText(bridgePath);
-            CompilerResults res = provider.CompileAssemblyFromSource(cp, bridgeSrc, runnerSource);
+            string samplePath = Path.Combine(repoRoot, "Tools", "ModApiSamples", "SavedKeyTransactionSample", "SavedKeyTransactionSample.cs");
+            Assert(File.Exists(samplePath), "Missing SavedKeyTransactionSample.cs at " + samplePath);
+            string sampleSrc = File.ReadAllText(samplePath);
+            CompilerResults res = provider.CompileAssemblyFromSource(cp, bridgeSrc, sampleSrc, runnerSource);
             if (res.Errors.HasErrors)
             {
                 var errs = string.Join("\n", res.Errors.Cast<CompilerError>().Select(e => e.ToString()));

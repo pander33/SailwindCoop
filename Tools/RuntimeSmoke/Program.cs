@@ -5525,10 +5525,18 @@ internal static partial class Program
 
             var vcrew = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.VirtualCrewCompat");
             var vcrewAuth = vcrew.Methods.Single(m => m.Name == "OnAuthorityChanged");
+            var vcrewTick = vcrew.Methods.Single(m => m.Name == "Tick");
+            var vcrewReset = vcrew.Methods.Single(m => m.Name == "Reset");
             Assert(AllMethods(vcrew).Any(m => m.HasBody && m.Name.IndexOf("OnAuthorityChanged", StringComparison.Ordinal) >= 0 &&
                        m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SaveFromGame")) &&
-                   vcrewAuth.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "Reset"),
-                "VirtualCrewCompat.OnAuthorityChanged must flush guest profile via SaveFromGame and call Reset");
+                   vcrewAuth.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "Reset") &&
+                   AllMethods(vcrew).Any(m => m.HasBody && m.Name.IndexOf("OnAuthorityChanged", StringComparison.Ordinal) >= 0 &&
+                       m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SaveDedicatedProfile")) &&
+                   AllMethods(vcrew).Any(m => m.HasBody && m.Name.IndexOf("Tick", StringComparison.Ordinal) >= 0 &&
+                       m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "LoadDedicatedProfile")) &&
+                   AllMethods(vcrew).Any(m => m.HasBody && m.Name.IndexOf("Reset", StringComparison.Ordinal) >= 0 &&
+                       m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SaveDedicatedProfile")),
+                "VirtualCrewCompat must persist Dedicated/Embedded crew profiles without wiping on OnAuthorityChanged and flush on Reset");
             Assert(AllMethods(coop).Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                     mr.DeclaringType.FullName == "SailwindCoop.Sync.VirtualCrewCompat" && mr.Name == "OnAuthorityChanged")),
                 "CoopBehaviour must invoke VirtualCrewCompat.OnAuthorityChanged on authority transitions");
@@ -5536,6 +5544,9 @@ internal static partial class Program
             var paintings = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CustomPaintingsCompat");
             var afterPick = paintings.Methods.Single(m => m.Name == "AfterHostRandomPick");
             var paintingsTick = paintings.Methods.Single(m => m.Name == "Tick");
+            var seedPaintings = paintings.Methods.Single(m => m.Name == "SeedEmbeddedHostPaintings");
+            var canReceivePaintings = paintings.Methods.Single(m => m.Name == "get_CanReceive");
+            var preGuestRandom = paintings.Methods.Single(m => m.Name == "PreGuestRandom");
             var reqImg = paintings.Methods.Single(m => m.Name == "RequestImageFromPeer");
             var reqInstrs = reqImg.Body.Instructions.ToList();
             int gwConnectedIdx = reqInstrs.FindIndex(i => i.Operand is MethodReference mr &&
@@ -5543,8 +5554,33 @@ internal static partial class Program
             int sendModIdx = reqInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "SendMod");
             Assert(afterPick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsEffectiveHost") &&
                    paintingsTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SeedEmbeddedHostPaintings") &&
+                   canReceivePaintings.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CanReceiveModState") &&
+                   seedPaintings.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_HasPublishedWorldSession") &&
+                   seedPaintings.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsInOwnHostedBubbleWorld") &&
+                   seedPaintings.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ClearUnbaselinedLocalPaintings") &&
+                   preGuestRandom.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsDedicatedActive") &&
+                   preGuestRandom.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsBubbleLeader") &&
                    gwConnectedIdx >= 0 && sendModIdx > gwConnectedIdx,
-                "CustomPaintingsCompat must support Embedded Bubble-Host via IsEffectiveHost/SeedEmbeddedHostPaintings and gate RequestImageFromPeer on IsGameplayConnected");
+                "CustomPaintingsCompat must accept baselines via CanReceiveModState, clear unbaselined local paintings on Dedicated/Embedded co-op slots, and gate RequestImageFromPeer on IsGameplayConnected");
+
+            var sailCust = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SailCustomizationCompat");
+            var sailCustTick = sailCust.Methods.Single(m => m.Name == "Tick");
+            Assert(sailCustTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_HasPublishedWorldSession") &&
+                   sailCustTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsInOwnHostedBubbleWorld") &&
+                   sailCustTick.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "ApplyPending"),
+                "SailCustomizationCompat.Tick must gate on HasPublishedWorldSession and strip stale Solo paint via ApplyPending on empty Dedicated/Embedded baselines");
+
+            var sailDmg = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SailDamageCompat");
+            var sailDmgTick = sailDmg.Methods.Single(m => m.Name == "Tick");
+            var sailDmgMend = sailDmg.Methods.Single(m => m.Name == "OnMend");
+            var sailDmgRepairFor = sailDmg.Methods.Single(m => m.Name == "RepairFor");
+            var sailDmgAccrual = sailDmg.Methods.Single(m => m.Name == "AccrualPrefix");
+            Assert(sailDmgTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_HasPublishedWorldSession") &&
+                   sailDmgTick.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_deserialize") &&
+                   sailDmgMend.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_HasPublishedWorldSession") &&
+                   sailDmgRepairFor.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "UpdateAuthority") &&
+                   sailDmgAccrual.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsDedicatedActive"),
+                "SailDamageCompat must gate on HasPublishedWorldSession, clear DamageModel on empty Dedicated/Embedded baselines, seed RepairFor from _synced on demotion, and block accrual during WaitingLiveGrant");
 
             var nand = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.NandCommandCompat");
             var nandBefore = nand.Methods.Single(m => m.Name == "BeforeSharedCommand").Body.Instructions;

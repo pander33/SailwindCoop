@@ -60,6 +60,7 @@ Copy [`CoopModBridge.cs`](CoopModBridge.cs) directly into your C# mod project (c
 - **Single-player safe:** When `SailwindCoop.dll` is absent, your mod compiles and runs unchanged (`IsCoopLoaded == false`, `SimulatesBoat == true`, `CanControlItem == true`, packet sends are no-ops, state writes use an in-memory local cache).
 - **Zero per-frame reflection cost:** the source bridge binds on startup. See the [version table](../../docs/mod-api/VERSIONS.md) and check optional capabilities separately.
 - **Both editions supported:** Works identically against `Full` and `Thunderstore` builds of `SailwindCoop.dll`.
+- **Saved-key durable transactions:** Use `SubmitMultiCasWithKey`, `QueryTransactionStatus`, `IsTransactionUncertain`, and `AcknowledgeUncertainTransaction` (guard with `if (CoopModBridge.IsCoopLoaded && !CoopModBridge.HasSavedKeyTransactions)` for older v4 builds; standalone Solo works locally). See [`SavedKeyTransactionSample`](../ModApiSamples/SavedKeyTransactionSample/README.md).
 
 ```csharp
 using SailwindCoop.ModBridge;
@@ -105,7 +106,8 @@ Reference `SailwindCoop.dll` as `<Private>false</Private>` and mark `[BepInDepen
 - `IModCoordService.CreateInterpolator(ModTransformSpace, float)` wrapping `NetTransform` (`handle.Coords.ToReal` / `handle.Coords.ToLocal` / `handle.Coords.ToBoatLocal`)
 - `IModEntityService.RegisterCustomPrefabs(...)`, `TrySetItemPoseSafe(...)`, `GetLocalPlayerRenderBody()`, `GetLocalBoat()`, `PickRenderCamera()`, `GetSessionPeerNetIds()`, plus `ModPlayerInfo` real position (`HasRealPosition`, `RealPosition`, `IsAvatarPlaced`)
 - `IModInputService` (`handle.Input.SetInputCapture`, `GetExternalUiBlocks`, `ShowToast`) for conflict-free mod UI typing/input suppression without Harmony hooks on SailwindCoop
-- Multi-operation `ModStateTransactionBuilder` with `OperationReceiptStatus` and `ExpectedRevision` CAS
+- Multi-operation `ModStateTransactionBuilder` with `OperationReceiptStatus` (`Applied=0`, `DuplicateCached=1`, `Rejected=2`, `Conflict=3`, `UnknownOrArchived=4`, `Pending=5`) and `ExpectedRevision` CAS
+- Saved-key durable transactions (`SubmitTransactionWithKey` / `CoopModBridge.SubmitMultiCasWithKey`, `QueryTransactionStatus`, `IsTransactionUncertain`, `AcknowledgeUncertainTransaction`; check `CoopModBridge.IsCoopLoaded && !CoopModBridge.HasSavedKeyTransactions` in Tier 1) with `MTM1` canonical parameter binding and uncertainty fencing across reconnects — see [`SavedKeyTransactionSample`](../ModApiSamples/SavedKeyTransactionSample/README.md)
 
 ### Tier 3 - Authoritative .NET 10 Dedicated Server Plugins
 
