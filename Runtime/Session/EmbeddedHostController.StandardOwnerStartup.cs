@@ -42,9 +42,18 @@ namespace SailwindCoop.Runtime
                     return false;
                 if (_audience == StandardOwnerAudience.OwnerOnly)
                     return host._startCandidates.TryBindOwnerLoopback(Candidate, Profile.PlayerId, Profile.PublicKey, out port);
-                return _audience == StandardOwnerAudience.LocalGuests &&
-                    host._startCandidates.TryBindOwnerLoopbackWithLocalGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
-                        out port, out _guestAdmission);
+                if (_audience != StandardOwnerAudience.LocalGuests &&
+                    _audience != StandardOwnerAudience.SteamRelayOnly)
+                    return false;
+                if (!host._startCandidates.TryBindOwnerLoopbackWithLocalGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
+                    out port, out _guestAdmission))
+                    return false;
+                if (_audience == StandardOwnerAudience.SteamRelayOnly)
+                {
+                    if (!host.TryStageSteamRelay(Candidate, port, _guestAdmission, relayOnly: true))
+                        return false;
+                }
+                return true;
             }
 
             internal override OwnerLink StageLink(EmbeddedHostController host, EmbeddedOwnerAttempt attempt, int port, long ticket) =>
@@ -83,9 +92,15 @@ namespace SailwindCoop.Runtime
                 IsCurrent(host) && host._publishedOwnerTicket == Ticket &&
                 host.MatchesOwnerRoute(Owner, Ticket, out var scope) && scope.Equals(host._publishedOwnerScope);
 
-            protected override bool PollCore(EmbeddedHostController host) =>
-                IsCurrent(host) && host._startCandidates.TryPollOwner(Owner.Candidate,
+            protected override bool PollCore(EmbeddedHostController host)
+            {
+                if (!IsCurrent(host)) return false;
+                host.PumpSteamRelayToWorld(this);
+                bool ok = host._startCandidates.TryPollOwner(Owner.Candidate,
                     () => host.CanAdvanceOwnerAttempt(Owner, Attempt) && IsCurrent(host));
+                if (ok && IsCurrent(host)) host.FlushSteamRelayToGuests(this);
+                return ok;
+            }
         }
 
         internal bool TryPrepareStandardEmbeddedOwner(DedicatedClientSession client, PlayableWorldSelection selection,
@@ -93,7 +108,9 @@ namespace SailwindCoop.Runtime
         {
             preparation = null;
             if (IsolatedUnityQa.FixtureBuild || client?.State != DedicatedClientState.Idle ||
-                (audience != StandardOwnerAudience.OwnerOnly && audience != StandardOwnerAudience.LocalGuests) ||
+                (audience != StandardOwnerAudience.OwnerOnly &&
+                 audience != StandardOwnerAudience.LocalGuests &&
+                 audience != StandardOwnerAudience.SteamRelayOnly) ||
                 !EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out var profile) ||
                 !profile.VerifyStandardLocation(selection) || !profile.VerifySelection(selection, Paths.ConfigPath)) return false;
             try
@@ -105,7 +122,7 @@ namespace SailwindCoop.Runtime
                 {
                     var exact = new StandardOwnerPreparation(ticket, client, profile, audience);
                     if (!exact.CanConnectNext(client) || !_startCandidates.CanOpenCandidate(ticket) ||
-                        (audience == StandardOwnerAudience.LocalGuests && !_startCandidates.CanPrepareLocalGuests(ticket)))
+                        (audience != StandardOwnerAudience.OwnerOnly && !_startCandidates.CanPrepareLocalGuests(ticket)))
                         return false;
                     _ownerPreparation = preparation = exact;
                     LastError = "";

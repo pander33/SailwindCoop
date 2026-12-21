@@ -7,6 +7,10 @@ namespace SailwindCoop.WorldServer
         internal bool CanPrepareLocalGuests(Ticket ticket) =>
             CanOpenCandidate(ticket) && _prepared.Config.MaxClients > 1;
 
+        internal bool CanAcceptEmbeddedRelayGuests(Ticket ticket) =>
+            OwnsCandidate(ticket) && _host?.CanPumpEmbeddedWorld == true &&
+            !_host.PreparingStop && !_host.IsSessionLocked && !_host.RequiresStorageRecovery;
+
         // Opt-in from a separate closed shell command. Use the same physical
         // loopback listener. Install only within its initial bind, before
         // returning the port to the stock owner Connect or polling requests.

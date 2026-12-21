@@ -32,8 +32,8 @@ namespace SailwindCoop.Runtime
 
         public bool IsRunning => _running && _host != null && _transport != null;
         public int BoundPort => _transport != null ? _transport.BoundPort : 0;
-        public bool SteamRelayActive => false;
-        public bool SteamFriendsOnly => _steamFriendsOnly;
+        public bool SteamRelayActive => IsSteamRelayAdvertising;
+        public bool SteamFriendsOnly => _relayOnly || _steamFriendsOnly;
         public bool AcceptingClients => IsRunning && !_host.PreparingStop && !_host.IsDraining && !_host.IsSessionLocked;
         internal string RecoveryMessage { get; private set; }
         internal bool RecoveryRequired => RecoveryMessage != null;
@@ -204,9 +204,13 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
-                // A retire/observer callback cannot strand the actual
-                // transport or disk lease. Under _releasing no new candidate can replace it.
-                retired = ticket == null ? _startCandidates.TryCancelCurrent() : _startCandidates.TryCancel(ticket);
+                try { RetireSteamRelay(ticket ?? _relayTicket); }
+                finally
+                {
+                    // A retire/observer callback cannot strand the actual
+                    // transport or disk lease. Under _releasing no new candidate can replace it.
+                    retired = ticket == null ? _startCandidates.TryCancelCurrent() : _startCandidates.TryCancel(ticket);
+                }
             }
             return retired;
         }

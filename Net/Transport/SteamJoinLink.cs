@@ -10,6 +10,7 @@ namespace SailwindCoop.Net
         None = 0,
         SteamPeer = 1,
         DedicatedServer = 2,
+        EmbeddedRelay = 3,
     }
 
     public struct JoinLinkTarget
@@ -32,6 +33,7 @@ namespace SailwindCoop.Net
     {
         public const string Token = "+sailwind_coop_join";
         public const string ServerPrefix = "srv:";
+        public const string RelayPrefix = "relay:";
 
         internal static bool IsCompatiblePresence(string presence, string connect,
             int classicVersion, int dedicatedVersion, out bool hosting, out bool dedicated, out JoinLinkTarget server)
@@ -41,17 +43,34 @@ namespace SailwindCoop.Net
             int separator = token.IndexOf('|');
             string suffix = separator < 0 ? "" : token.Substring(separator + 1);
             if (separator >= 0) token = token.Substring(0, separator);
-            dedicated = suffix.StartsWith(ServerPrefix, StringComparison.OrdinalIgnoreCase);
-            if (dedicated && TryParseTarget(suffix.Substring(ServerPrefix.Length), out JoinLinkTarget tagged) &&
-                tagged.Kind == JoinLinkTargetKind.DedicatedServer)
-                server = tagged;
+            bool taggedServer = suffix.StartsWith(ServerPrefix, StringComparison.OrdinalIgnoreCase);
+            bool taggedRelay = suffix.StartsWith(RelayPrefix, StringComparison.OrdinalIgnoreCase);
+            dedicated = taggedServer || taggedRelay;
+            if (taggedServer)
+            {
+                if ((TryParseTarget(suffix.Substring(ServerPrefix.Length), out JoinLinkTarget tagged) ||
+                     TryParseTarget(Token + " " + suffix, out tagged)) &&
+                    tagged.Kind == JoinLinkTargetKind.DedicatedServer)
+                    server = tagged;
+            }
+            else if (taggedRelay)
+            {
+                if ((TryParseTarget(suffix.Substring(RelayPrefix.Length), out JoinLinkTarget taggedRel) ||
+                     TryParseTarget(Token + " " + suffix, out taggedRel)) &&
+                    taggedRel.Kind == JoinLinkTargetKind.EmbeddedRelay)
+                    server = taggedRel;
+            }
             if (!server.IsValid)
             {
-                // Both the Dedicated presence tag and the connect target identify the mode.
-                // A broken server address is still a Dedicated advertisement, not a P2P invite.
+                // Both the Dedicated/Relay presence tag and the connect target identify the mode.
+                // A broken server or relay address is still a WorldServer advertisement, not a P2P invite,
+                // and an explicit presence tag never cross-falls back to the opposite target kind.
                 bool parsed = TryParseTarget(connect, out JoinLinkTarget fallback, out bool advertisesDedicated);
                 dedicated |= advertisesDedicated;
-                if (parsed && fallback.Kind == JoinLinkTargetKind.DedicatedServer)
+                bool allowServer = !taggedRelay;
+                bool allowRelay = !taggedServer;
+                if (parsed && ((allowServer && fallback.Kind == JoinLinkTargetKind.DedicatedServer) ||
+                    (allowRelay && fallback.Kind == JoinLinkTargetKind.EmbeddedRelay)))
                     server = fallback;
             }
             hosting = token.Length != 0;
@@ -68,9 +87,39 @@ namespace SailwindCoop.Net
                    TryFormatServer(address, port, out _, out target);
         }
 
+        internal static bool TryResolveRelayFriend(bool hosting, bool compatible, bool dedicated,
+            ulong friendId, JoinLinkTarget advertised, out JoinLinkTarget target)
+        {
+            target = default;
+            if (!hosting || !compatible || !dedicated || friendId == 0UL ||
+                friendId.ToString(CultureInfo.InvariantCulture).Length != 17 ||
+                advertised.Kind != JoinLinkTargetKind.EmbeddedRelay || advertised.HostSteamId != friendId ||
+                (uint)advertised.Port > ushort.MaxValue)
+                return false;
+            target = new JoinLinkTarget
+            {
+                Kind = JoinLinkTargetKind.EmbeddedRelay,
+                HostSteamId = friendId,
+                Port = advertised.Port,
+            };
+            return true;
+        }
+
         public static string Format(ulong hostSteamId)
         {
             return Token + " " + hostSteamId.ToString(CultureInfo.InvariantCulture);
+        }
+
+        public static string FormatEmbeddedRelay(ulong hostSteamId, int virtualPort = 0)
+        {
+            string digits = hostSteamId.ToString(CultureInfo.InvariantCulture);
+            if (hostSteamId == 0UL || digits.Length != 17)
+                throw new ArgumentOutOfRangeException(nameof(hostSteamId), "Host SteamID64 must be a 17-digit non-zero identifier.");
+            if (virtualPort < 0 || virtualPort > ushort.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(virtualPort), "Virtual port must be between 0 and 65535.");
+            return virtualPort == 0
+                ? Token + " " + RelayPrefix + digits
+                : Token + " " + RelayPrefix + digits + ":" + virtualPort.ToString(CultureInfo.InvariantCulture);
         }
 
         public static string FormatServer(string host, int port)
@@ -169,6 +218,12 @@ namespace SailwindCoop.Net
                 {
                     advertisesDedicated = true;
                     return TryParseServerEndpoint(value.Substring(ServerPrefix.Length), out target);
+                }
+
+                if (value.StartsWith(RelayPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    advertisesDedicated = true;
+                    return TryParseRelayEndpoint(value.Substring(RelayPrefix.Length), out target);
                 }
 
                 // An individual account id is 17 digits; anything else is not a host we can reach.
@@ -275,6 +330,39 @@ namespace SailwindCoop.Net
                 return true;
             }
             return Uri.CheckHostName(host) == UriHostNameType.Dns;
+        }
+
+        private static bool TryParseRelayEndpoint(string raw, out JoinLinkTarget target)
+        {
+            target = default(JoinLinkTarget);
+            raw = TrimQuotes(raw);
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+
+            string accountText = raw;
+            int virtualPort = 0;
+            int colon = raw.IndexOf(':');
+            if (colon >= 0)
+            {
+                if (colon != raw.LastIndexOf(':') || colon == 0 || colon + 1 >= raw.Length) return false;
+                accountText = raw.Substring(0, colon);
+                string portText = raw.Substring(colon + 1);
+                if (!int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out virtualPort) ||
+                    virtualPort < 0 || virtualPort > ushort.MaxValue ||
+                    portText != virtualPort.ToString(CultureInfo.InvariantCulture))
+                    return false;
+            }
+            if (accountText.Length != 17 || accountText[0] == '0') return false;
+            if (!ulong.TryParse(accountText, NumberStyles.None, CultureInfo.InvariantCulture, out ulong host) ||
+                host == 0UL || accountText != host.ToString(CultureInfo.InvariantCulture))
+                return false;
+
+            target = new JoinLinkTarget
+            {
+                Kind = JoinLinkTargetKind.EmbeddedRelay,
+                HostSteamId = host,
+                Port = virtualPort,
+            };
+            return true;
         }
     }
 }

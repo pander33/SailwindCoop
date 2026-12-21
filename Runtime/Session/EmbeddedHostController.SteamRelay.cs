@@ -1,0 +1,233 @@
+using System;
+using System.Net;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+
+namespace SailwindCoop.Runtime
+{
+    public sealed partial class EmbeddedHostController
+    {
+        // Dormant Steam Relay lifecycle owned by EmbeddedHostController.
+        // Never allocates sockets, never references Steamworks in signatures, and never grants owner/operator rights.
+        private readonly EmbeddedRelayLifetime _relayLifetime = new EmbeddedRelayLifetime();
+        private EmbeddedStartCandidates.Ticket _relayTicket;
+        private EmbeddedRelayLifetime.Attempt _relayAttempt;
+        private EmbeddedRelayLifetime.OwnerPermit _relayPermit;
+        private bool _relayOnly;
+
+        internal bool HasStagedSteamRelay => _relayAttempt != null && _relayTicket != null;
+
+        private bool IsSteamRelayAdvertising =>
+            !_disposed && !RecoveryRequired && _relayPermit != null && _relayLifetime.MayAdvertise(_relayPermit);
+
+        internal bool TryStageSteamRelay(EmbeddedStartCandidates.Ticket ticket, int boundPort,
+            EmbeddedGuestAdmission admission, bool relayOnly,
+            Func<IPEndPoint, EmbeddedRelayAdapter> adapterFactory = null,
+            Func<EmbeddedRelayAdapter.Binding, bool> guestPolicy = null)
+        {
+            if (_disposed || RecoveryRequired || ticket == null || boundPort <= 0 || boundPort > ushort.MaxValue ||
+                admission == null || _relayAttempt != null || _relayTicket != null)
+                return false;
+            if (!_startCandidates.OwnsCandidate(ticket)) return false;
+
+            bool WorldAlive() => !_disposed && !RecoveryRequired && ReferenceEquals(_relayTicket, ticket) &&
+                _startCandidates.TryDescribeOwnerLoopback(ticket, out int currentPort) && currentPort == boundPort;
+            bool MayAcceptNew() => WorldAlive() && !_menuStopInProgress &&
+                _startCandidates.CanAcceptEmbeddedRelayGuests(ticket);
+
+            Func<EmbeddedRelayAdapter> create = () =>
+            {
+                var ep = new IPEndPoint(IPAddress.Loopback, boundPort);
+                return adapterFactory != null
+                    ? adapterFactory(ep)
+                    : EmbeddedRelayAdapter.ForLoopbackWorld(ep, worldMtuOverride: 0);
+            };
+
+            // Assign _relayTicket BEFORE TryStage because EmbeddedRelayLifetime.TryStage
+            // synchronously evaluates WorldAlive() before returning. Roll back atomically on any failure.
+            _relayTicket = ticket;
+            _relayOnly = relayOnly;
+            _steamFriendsOnly = relayOnly;
+            bool committed = false;
+            try
+            {
+                if (!_relayLifetime.TryStage(ticket, WorldAlive, MayAcceptNew, create, out var attempt))
+                    return false;
+                _relayAttempt = attempt;
+
+                Func<EmbeddedRelayAdapter.Binding, bool> effectivePolicy = guestPolicy ?? (_ => true);
+                bool ClassifyGuest(IPAddress address, int port, out EmbeddedGuestAdmission.GuestTransportLease lease)
+                {
+                    lease = default;
+                    if (address == null || port <= 0 || port > ushort.MaxValue || !ReferenceEquals(_relayAttempt, attempt))
+                        return false;
+
+                    var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+                    if (IPAddress.IsLoopback(normalized))
+                    {
+                        var origin = _relayLifetime.ClassifySource(attempt, new IPEndPoint(normalized, port), out var binding);
+                        if (origin != EmbeddedRelayOrigin.Current || binding == null)
+                            return false;
+                        var capturedBinding = binding;
+                        bool StillAllowed() => ReferenceEquals(_relayAttempt, attempt) &&
+                            _relayLifetime.IsGuestCurrent(attempt, capturedBinding) &&
+                            SafePolicyCheck(effectivePolicy, capturedBinding);
+                        if (!StillAllowed()) return false;
+                        lease = new EmbeddedGuestAdmission.GuestTransportLease(isRelay: true, StillAllowed);
+                        return true;
+                    }
+
+                    // Direct non-loopback LAN/WAN is closed when Friends-only / SteamRelayOnly is active.
+                    if (relayOnly) return false;
+                    bool LanStillAllowed() => ReferenceEquals(_relayAttempt, attempt) && !_relayOnly && !_steamFriendsOnly;
+                    if (!LanStillAllowed()) return false;
+                    lease = new EmbeddedGuestAdmission.GuestTransportLease(isRelay: false, LanStillAllowed);
+                    return true;
+                }
+
+                if (!admission.TryInstallGuestSourceClassifier(ticket, ClassifyGuest))
+                    return false;
+
+                committed = true;
+                return true;
+            }
+            finally
+            {
+                if (!committed)
+                {
+                    _relayPermit = null;
+                    _relayAttempt = null;
+                    _relayTicket = null;
+                    _relayOnly = false;
+                    _steamFriendsOnly = false;
+                    _relayLifetime.RetireTicket(ticket);
+                }
+            }
+        }
+
+        private static bool SafePolicyCheck(Func<EmbeddedRelayAdapter.Binding, bool> policy,
+            EmbeddedRelayAdapter.Binding binding)
+        {
+            try { return policy == null || policy(binding); }
+            catch (Exception) { return false; }
+        }
+
+        internal bool TryConfirmPublishedOwnerRelay(OwnerLink link, Func<bool> publishedRouteCurrent)
+        {
+            if (!HasStagedSteamRelay) return true; // Relay not enabled for this start.
+            if (link == null || !link.Published || publishedRouteCurrent == null ||
+                !ReferenceEquals(_activeOwnerLink, link) ||
+                !ReferenceEquals(_relayTicket, link.Owner.Candidate) ||
+                _relayAttempt == null)
+                return false;
+
+            var prior = _relayPermit;
+            if (prior != null && link.Ticket <= prior.JoinGeneration)
+                return false;
+
+            if (!_relayLifetime.TryConfirmPublishedOwner(_relayAttempt, link.Ticket, publishedRouteCurrent, out var permit))
+                return false;
+            _relayPermit = permit;
+            return true;
+        }
+
+        internal bool WithdrawSteamRelayOwner(OwnerLink link)
+        {
+            var permit = _relayPermit;
+            if (permit == null || link == null ||
+                !ReferenceEquals(_relayTicket, link.Owner?.Candidate) ||
+                permit.JoinGeneration != link.Ticket)
+                return false;
+            _relayPermit = null;
+            return _relayLifetime.WithdrawOwner(permit);
+        }
+
+        internal void RetireSteamRelay(EmbeddedStartCandidates.Ticket ticket)
+        {
+            if (ticket == null || !ReferenceEquals(_relayTicket, ticket)) return;
+            var permit = _relayPermit;
+            _relayPermit = null;
+            _relayAttempt = null;
+            _relayTicket = null;
+            _relayOnly = false;
+            _steamFriendsOnly = false;
+            try
+            {
+                if (permit != null) _relayLifetime.WithdrawOwner(permit);
+            }
+            finally
+            {
+                _relayLifetime.RetireTicket(ticket);
+            }
+        }
+
+        internal void PumpSteamRelayToWorld(OwnerLink link)
+        {
+            var attempt = _relayAttempt;
+            if (attempt == null || link == null || !ReferenceEquals(_relayTicket, link.Owner.Candidate)) return;
+            _relayLifetime.PumpToWorld(attempt);
+        }
+
+        internal void FlushSteamRelayToGuests(OwnerLink link)
+        {
+            var attempt = _relayAttempt;
+            if (attempt == null || link == null || !ReferenceEquals(_relayTicket, link.Owner.Candidate)) return;
+            _relayLifetime.FlushToGuests(attempt);
+        }
+
+        internal bool TryGetActiveRelayPermit(OwnerLink link, out EmbeddedRelayLifetime lifetime,
+            out EmbeddedRelayLifetime.OwnerPermit permit)
+        {
+            lifetime = null;
+            permit = null;
+            var current = _relayPermit;
+            if (link == null || current == null ||
+                !ReferenceEquals(_activeOwnerLink, link) ||
+                !ReferenceEquals(_relayTicket, link.Owner?.Candidate) ||
+                current.JoinGeneration != link.Ticket ||
+                !_relayLifetime.MayAdvertise(current))
+                return false;
+            lifetime = _relayLifetime;
+            permit = current;
+            return true;
+        }
+
+        internal bool TryRegisterSteamRelayGuest(OwnerLink link, IEmbeddedRelayPeer peer,
+            EmbeddedRelayAdapter.Binding previous, Func<bool> mayAdmitGuest, out EmbeddedRelayAdapter.Binding binding)
+        {
+            binding = null;
+            if (peer == null || mayAdmitGuest == null ||
+                !TryGetActiveRelayPermit(link, out var lifetime, out var permit))
+                return false;
+            return lifetime.TryRegisterGuest(permit, peer, previous, mayAdmitGuest, out binding);
+        }
+
+        internal bool ForwardSteamRelayGuestDatagram(OwnerLink link, EmbeddedRelayAdapter.Binding binding,
+            IEmbeddedRelayPeer sender, byte[] datagram, int length)
+        {
+            var attempt = _relayAttempt;
+            return attempt != null && link != null && ReferenceEquals(_relayTicket, link.Owner.Candidate) &&
+                _relayLifetime.FromGuest(attempt, binding, sender, datagram, length);
+        }
+
+        internal bool RetireSteamRelayGuest(OwnerLink link, EmbeddedRelayAdapter.Binding binding)
+        {
+            var attempt = _relayAttempt;
+            return attempt != null && link != null && ReferenceEquals(_relayTicket, link.Owner.Candidate) &&
+                _relayLifetime.RetireGuest(attempt, binding);
+        }
+
+        internal bool TryGetEmbeddedSteamRelayInvite(ulong ownerSteamId, int virtualPort, out string connectLink)
+        {
+            connectLink = "";
+            if (!IsSteamRelayAdvertising || ownerSteamId == 0UL || (uint)virtualPort > ushort.MaxValue)
+                return false;
+            try
+            {
+                connectLink = SteamJoinLink.FormatEmbeddedRelay(ownerSteamId, virtualPort);
+                return true;
+            }
+            catch (ArgumentOutOfRangeException) { return false; }
+        }
+    }
+}

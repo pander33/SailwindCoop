@@ -5,7 +5,7 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class EmbeddedHostController
     {
-        internal enum StandardOwnerAudience { OwnerOnly, LocalGuests }
+        internal enum StandardOwnerAudience { OwnerOnly, LocalGuests, SteamRelayOnly }
 
         internal abstract partial class OwnerLink
         {
@@ -42,9 +42,25 @@ namespace SailwindCoop.Runtime
                     ReferenceEquals(host._activeOwnerLink, this) && ReferenceEquals(Owner.GuestAdmission, gate) &&
                     host._publishedOwnerTicket == Ticket && scope.Equals(host._publishedOwnerScope) &&
                     netId == Owner.Client.AssignedNetId && HasPublishedRoute(host);
-                return Current() &&
-                    gate.TryPublishOwner(Owner.Candidate, this, Ticket, netId, scope, Current) &&
-                    Current();
+                bool retained = false;
+                try
+                {
+                    if (!Current() ||
+                        !gate.TryPublishOwner(Owner.Candidate, this, Ticket, netId, scope, Current) ||
+                        !Current() ||
+                        !host.TryConfirmPublishedOwnerRelay(this, Current) ||
+                        !Current())
+                        return false;
+                    return retained = true;
+                }
+                finally
+                {
+                    if (!retained)
+                    {
+                        host.WithdrawSteamRelayOwner(this);
+                        gate.RetireOwner(Owner.Candidate, this, Ticket);
+                    }
+                }
             }
 
             internal void RetireLocalGuestAdmission() =>

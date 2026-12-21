@@ -15,13 +15,15 @@ namespace SailwindCoop.Runtime
 
         private bool SteamInviteSessionActive =>
             !_stopping && !_disposed && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner &&
+            !OverSteam && !HasEmbeddedRelayAttempt &&
             ReferenceEquals(CoopBehaviour.Instance?.Dedicated, this) && IsConnected && State == DedicatedClientState.Playing && SessionId != 0UL && AssignedNetId != 0u &&
             WorldEpoch != 0UL && AllowSteamFriendJoin;
 
         private void ArmSteamInvite()
         {
             ReleaseSteamInvite();
-            _steamInvite.Arm(AllowSteamFriendJoin && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner,
+            _steamInvite.Arm(AllowSteamFriendJoin && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner &&
+                !OverSteam && !HasEmbeddedRelayAttempt,
                 ServerPublicEndpoint, Port, Protocol.Version);
         }
 

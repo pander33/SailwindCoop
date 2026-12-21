@@ -29,6 +29,15 @@ namespace SailwindCoop.Net
             return true;
         }
 
+        internal static bool TryBindForHost(Runtime.EmbeddedHostController host,
+            Runtime.EmbeddedHostController.OwnerLink link, Connection connection, NetIdentity remote,
+            FacepunchRelayDatagrams previous, Func<bool> mayAcceptTransport, out FacepunchRelayDatagrams bound)
+        {
+            bound = null;
+            return host != null && host.TryGetActiveRelayPermit(link, out var lifetime, out var permit) &&
+                TryBind(lifetime, permit, connection, remote, previous, mayAcceptTransport, out bound);
+        }
+
         // Capture this object in callbacks. Even the same numeric handle can name a successor.
         internal bool OnMessage(Connection connection, NetIdentity sender, IntPtr data, int length) =>
             connection.Id == _route.Handle && data != IntPtr.Zero && length > 0 &&

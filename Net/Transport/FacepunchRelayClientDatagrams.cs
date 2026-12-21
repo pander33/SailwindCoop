@@ -48,6 +48,19 @@ namespace SailwindCoop.Net
             return true;
         }
 
+        internal static bool TryBindForSession(Runtime.DedicatedClientSession session,
+            EmbeddedRelayClient.Attempt attempt, ConnectionManager connected, out FacepunchRelayClientDatagrams bound)
+        {
+            bound = null;
+            if (session == null || attempt == null || connected == null) return false;
+            FacepunchRelayClientDatagrams created = null;
+            if (!session.TryCompleteEmbeddedRelayBindVia(attempt, (client, att) =>
+                TryBind(client, att, connected, out created) ? created.Binding : null, out _))
+                return false;
+            bound = created;
+            return bound != null;
+        }
+
         // Let the exact retained probe retire this binding on a native state/identity change,
         // rather than merely dropping a callback while leaving stale queued bytes pumpable.
         internal bool OnMessage(ConnectionManager sender, IntPtr borrowed, int length) =>

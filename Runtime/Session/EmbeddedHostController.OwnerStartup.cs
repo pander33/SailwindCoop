@@ -205,9 +205,20 @@ namespace SailwindCoop.Runtime
             _ownerPort = 0;
             _publishedOwnerTicket = 0;
             _publishedOwnerScope = default;
-            if (ReferenceEquals(link?.Owner, preparation)) link.RetireLocalGuestAdmission();
-            exact?.DetachForOwnerRetirement(preparation);
-            OnOwnerDetached(preparation);
+            try
+            {
+                if (ReferenceEquals(link?.Owner, preparation))
+                {
+                    link.RetireLocalGuestAdmission();
+                    WithdrawSteamRelayOwner(link);
+                }
+                RetireSteamRelay(preparation.Candidate);
+            }
+            finally
+            {
+                exact?.DetachForOwnerRetirement(preparation);
+                OnOwnerDetached(preparation);
+            }
         }
 
         partial void OnOwnerDetached(OwnerPreparation preparation);

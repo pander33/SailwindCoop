@@ -51,6 +51,8 @@ internal static partial class Program
             () => TestM4EmbeddedArmFailure(parent, replaceDuringDisconnect: true));
         Test("M4 a delayed legitimate starter selection cannot commit after its owner cut is withdrawn",
             () => TestM4EmbeddedRetiredSpawn(parent));
+        Test("M6 Relay source classifier enforces origin isolation, Friends-only LAN refusal, and mid-join revocation",
+            () => TestM6EmbeddedRelayClassifierEnforcement(parent));
     }
 
     private static void TestM4EmbeddedGuestPreparation(string parent)
@@ -292,6 +294,104 @@ internal static partial class Program
         Assert(!f.Host.Sessions.ById.ContainsKey(b.SessionId) && f.Host.Sessions.ById[a.SessionId] == a &&
             !f.Host.Database.Players[f.B.PlayerId].HasCompletedInitialSpawn && f.Host.Database.Vessels.Count == vessels &&
             f.Host.Database.LastOperationId == cut, "retired provisional route cannot commit a starter or its durable grant");
+    }
+
+    private static void TestM6EmbeddedRelayClassifierEnforcement(string parent)
+    {
+        // Case 1: SteamRelayOnly (Friends-only) — direct LAN and unknown loopback are both refused;
+        // registered Relay port is accepted as a guest Relay seat (never owner) and revocable mid-join.
+        using (var f = new M4EmbeddedGuestHarness(parent, "m6-relay-only", maximum: 3))
+        {
+            int relayPortB = f.SourcePort(2);
+            int relayPortC = f.SourcePort(3);
+            int unknownLoopbackPort = f.SourcePort(4);
+            bool relayBAllowed = true;
+            bool relayCAllowed = true;
+
+            Assert(f.Gate.TryInstallGuestSourceClassifier(f.Lease, (IPAddress addr, int port, out EmbeddedGuestAdmission.GuestTransportLease lease) =>
+            {
+                lease = default;
+                if (!IPAddress.Loopback.Equals(addr)) return false; // Friends-only: direct LAN refused.
+                if (port == relayPortB)
+                {
+                    if (!relayBAllowed) return false;
+                    lease = new EmbeddedGuestAdmission.GuestTransportLease(isRelay: true, () => relayBAllowed);
+                    return true;
+                }
+                if (port == relayPortC)
+                {
+                    if (!relayCAllowed) return false;
+                    lease = new EmbeddedGuestAdmission.GuestTransportLease(isRelay: true, () => relayCAllowed);
+                    return true;
+                }
+                return false; // Unknown or retired loopback port refused.
+            }), "install relay-only guest source classifier before any seats exist");
+
+            // Owner A arms and publishes on its own exact loopback port (not a relay seat).
+            var a = f.PublishFirstOwner(out _);
+            Assert(!f.Gate.IsRelaySeat(a.SessionId), "local owner seat must never be tagged as a relay seat");
+
+            // Second classifier installation fails closed once seats exist.
+            Assert(!f.Gate.TryInstallGuestSourceClassifier(f.Lease, (IPAddress _, int _, out EmbeddedGuestAdmission.GuestTransportLease l) =>
+                { l = default; return true; }), "cannot replace classifier after seats exist");
+
+            // Direct LAN IP is refused under SteamRelayOnly.
+            Assert(f.Gate.TryReserve(IPAddress.Parse("192.168.1.42"), 41234, out _) == EmbeddedGuestAdmission.Admission.Closed,
+                "direct non-loopback LAN guest must be rejected when relayOnly is active");
+
+            // Unknown loopback port (attempting to bypass Relay over 127.0.0.1) is refused.
+            Assert(f.Gate.TryReserve(IPAddress.Loopback, unknownLoopbackPort, out _) == EmbeddedGuestAdmission.Admission.Closed,
+                "unknown loopback source must be rejected when Relay classifier is active");
+
+            // Registered Relay guest B connects, authenticates as B (never owner A), and reaches Playing.
+            var b = f.Hello(2, f.B);
+            Assert(f.Gate.IsRelaySeat(b.SessionId), "registered relay guest must carry a relay seat");
+            var fenceB = f.ReachFence(b);
+            f.Apply(b, fenceB);
+
+            // Registered Relay guest C starts join, then loses relay/friend authorization before JoinApplied.
+            var cId = IdentityCrypto.GenerateIdentity();
+            f.Host.Identity.AddWhitelist(IdentityCrypto.ToHex(cId.PublicKey));
+            var c = f.Hello(3, cId);
+            Assert(f.Gate.IsRelaySeat(c.SessionId), "guest C reserved via relay");
+            var fenceC = f.ReachFence(c);
+            relayCAllowed = false; // Revoke Relay route / Friends policy mid-join.
+            Assert(f.Gate.IsRetiredGuest(c), "revoked pre-Playing relay guest is immediately classified as retired");
+            f.Send(c, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fenceC));
+            Assert(c.Stage != PeerJoinStage.Playing && !f.Host.Sessions.ById.ContainsKey(c.SessionId),
+                "revoked relay guest must be rejected before Playing");
+
+            // Existing Playing relay guest B stays unaffected while revoked C cannot re-reserve.
+            Assert(b.Stage == PeerJoinStage.Playing &&
+                f.Gate.TryReserve(IPAddress.Loopback, relayPortC, out _) == EmbeddedGuestAdmission.Admission.Closed,
+                "revoked relay port cannot re-reserve while existing Playing guest stays alive");
+        }
+
+        // Case 2: LocalAndSteamRelay (LAN allowed alongside Relay) — non-loopback LAN passes when enabled,
+        // unknown loopback still fails closed so Relay isolation holds.
+        using (var f = new M4EmbeddedGuestHarness(parent, "m6-lan-and-relay", maximum: 3))
+        {
+            bool lanAllowed = true;
+            Assert(f.Gate.TryInstallGuestSourceClassifier(f.Lease, (IPAddress addr, int port, out EmbeddedGuestAdmission.GuestTransportLease lease) =>
+            {
+                lease = default;
+                if (IPAddress.Loopback.Equals(addr)) return false; // Unmapped loopback stays closed.
+                if (!lanAllowed) return false;
+                lease = new EmbeddedGuestAdmission.GuestTransportLease(isRelay: false, () => lanAllowed);
+                return true;
+            }), "install mixed LAN+Relay classifier");
+
+            f.PublishFirstOwner(out _);
+            Assert(f.Gate.TryReserve(IPAddress.Loopback, f.SourcePort(2), out _) == EmbeddedGuestAdmission.Admission.Closed,
+                "unmapped loopback stays closed even when LAN is open");
+            Assert(f.Gate.TryReserve(IPAddress.Parse("192.168.1.55"), 41555, out var lanSeat) == EmbeddedGuestAdmission.Admission.Reserved &&
+                lanSeat != null && !lanSeat.IsRelay,
+                "direct LAN guest is accepted as non-relay when LAN is allowed");
+            f.Gate.Release(lanSeat);
+            lanAllowed = false;
+            Assert(f.Gate.TryReserve(IPAddress.Parse("192.168.1.55"), 41555, out _) == EmbeddedGuestAdmission.Admission.Closed,
+                "direct LAN guest is rejected once LAN policy closes");
+        }
     }
 
     private sealed class M4EmbeddedGuestHarness : IDisposable

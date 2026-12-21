@@ -282,6 +282,7 @@ internal static partial class Program
         {
             EmbeddedRelayAdapterTests.Run(Test);
             EmbeddedRelayLifetimeTests.Run(Test);
+            EmbeddedRelayIntegrationTests.Run(Test, WithRuntimeAssembly);
             Console.WriteLine("M6 fake relay: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
@@ -888,6 +889,7 @@ internal static partial class Program
             ModSharingTests.Run(Test);
             EmbeddedRelayAdapterTests.Run(Test);
             EmbeddedRelayLifetimeTests.Run(Test);
+            EmbeddedRelayIntegrationTests.Run(Test, WithRuntimeAssembly);
             TunnelTests.Run(Test);
             LanSearchTests.Run(Test);
             Test("a later mod version in the crew is found, an unreadable one is ignored", () => {

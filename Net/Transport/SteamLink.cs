@@ -350,15 +350,16 @@ namespace SailwindCoop.Net
                     Protocol.ClassicP2PVersion, Protocol.Version, out bool hosting, out bool dedicated,
                     out JoinLinkTarget server);
 
+                bool isUdpServer = dedicated && server.Kind == JoinLinkTargetKind.DedicatedServer;
                 list.Add(new SteamFriendInfo
                 {
                     Id = friend.Id,
                     Name = friend.Name ?? "",
                     Hosting = hosting,
-                    SameVersion = compatible,
-                    IsDedicated = dedicated,
-                    DedicatedHost = server.Host ?? "",
-                    DedicatedPort = server.Port,
+                    SameVersion = compatible && isUdpServer,
+                    IsDedicated = isUdpServer,
+                    DedicatedHost = isUdpServer ? (server.Host ?? "") : "",
+                    DedicatedPort = isUdpServer ? server.Port : 0,
                 });
             }
             list.Sort((a, b) => a.Hosting != b.Hosting

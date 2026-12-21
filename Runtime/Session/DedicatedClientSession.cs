@@ -79,13 +79,13 @@ namespace SailwindCoop.Runtime
         // engine timeouts when the link is still alive. A failure after a
         // completed join is a distinct, established-session disconnect.
         private void EndLink(string stopReason, string detail, DedicatedJoinOutcome outcome = DedicatedJoinOutcome.Failed,
-            bool preserveHouseScene = false)
+            bool preserveHouseScene = false, bool preserveRelayLoss = false)
         {
             if (_stopping || _disposed || (!_joinAttempt.Pending && !IsActive)) return;
             bool failed = outcome != DedicatedJoinOutcome.ReloadRequired;
             if (failed) LastError = detail;
             var join = _joinAttempt.End(JoinTicket, outcome, detail);
-            try { StopCore(stopReason, failed, preserveHouseScene); }
+            try { StopCore(stopReason, failed, preserveHouseScene, preserveRelayLoss); }
             finally
             {
                 if (join.HasValue) ReportJoinResult(join);
@@ -202,9 +202,9 @@ namespace SailwindCoop.Runtime
         public ModFeatures EffectiveModFeatures { get; private set; }
         public string ServerPublicEndpoint { get; private set; } = "";
         public bool IsEconomyAuthority { get; private set; }
-        // Compatibility surface: Dedicated game traffic uses UDP for every session.
-        public bool OverSteam => false;
-        public ulong SteamHostId => 0UL;
+        // Active only while an Embedded Steam Relay tunnel is bound; ordinary UDP sessions report false / 0.
+        public bool OverSteam => HasBoundEmbeddedRelay;
+        public ulong SteamHostId => HasBoundEmbeddedRelay ? _embeddedRelayTarget.Account : 0UL;
         public bool SkipDiskStageForLocalHost
         {
             get => Bootstrap.SkipDiskStage;
@@ -288,6 +288,7 @@ namespace SailwindCoop.Runtime
         public bool Connect(string host, int port, string playerName, string avatar, int coopSlot, string passcode = "")
         {
             Stop("reconnect", failed: false, preserveHouseScene: !IsActive);
+            ClearEmbeddedRelayHistory();
             _joinAttempt.Begin();
             LastRejectReason = RejectReason.None;
             LastDisconnectReason = "";
@@ -335,51 +336,7 @@ namespace SailwindCoop.Runtime
                 : CoopSettingsLogic.DedicatedCoopSaveSlot;
             _passcode = passcode ?? "";
             _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
-            WorldId = "";
-            WorldEpoch = 0UL;
-            SessionId = 0UL;
-            AssignedNetId = 0u;
-            ResetScopedItemStreams();
-            ServerTick = 0L;
-            SupportsCrestAtomicFollowerClock = false;
-            SupportsTradeBookQuotes = false;
-            SupportsAuthoritativeCargoTrade = false;
-            _preparedMissionPortMask = null;
-            NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = SupportsCanonicalMissionAcceptV1 = false;
-            _appliedMissionReputationGeneration = 0;
-            ResetPreparedMissionBook();
-            SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
-            SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
-            SupportsAtomicStarterSet = false;
-            SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
-            SupportsExactMoneyOffers = SupportsHandTransfers = SupportsDedicatedCaulk = false;
-            ResetNativeConsumption();
-            _pendingExchange = null;
-            ResetNativeOnsen();
-            ResetNativeWater();
-            ResetShelfReservations();
-            _offeredNativeShelfCheckout = false;
-            SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
-            SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
-            AllowSteamFriendJoin = false;
-            PendingSpawnGrant = null;
-            PendingSpawnOptions = null;
-            LatestCrewRoster = null;
-            _nextVesselRosterRequestAt = 0f;
-            ItemOwnership.Clear();
-            ItemLedger.Clear();
-            _subscriptionId = 0u;
-            _maxBarrierSeq = 0u;
-            _timeSyncTimer = 0f;
-            _linkProbes.Reset();
-            _characterSyncTimer = 0f;
-            LastError = "";
-            LastAdminCommandResult = "";
-            IsEconomyAuthority = false;
-            _economyAuthorityReceived = false;
-
-            Bootstrap.Reset();
-            NetTrafficStats.Reset();
+            ResetPerConnectSessionFields();
 
             _net = new NetManager(this)
             {
@@ -428,8 +385,11 @@ namespace SailwindCoop.Runtime
             _linkProbes.BeginPoll(_clock?.LocalTick ?? 0L, JoinTicket, SessionId,
                 _clock != null && _joinCommitted && State == DedicatedClientState.Playing && IsConnected &&
                 GameState.playing && !GameState.currentlyLoading && CoopBehaviour.Instance?.LinkWarningsSuspended != true);
+            PumpEmbeddedRelay();
+            if (ticket != JoinTicket || !IsActive) return;
             if (_net != null && _net.IsRunning)
                 _net.PollEvents();
+            if (ticket == JoinTicket) PumpEmbeddedRelay();
 
             if (ticket != JoinTicket || !IsActive) return;
             string expired = _joinAttempt.DeadlineFailure();
@@ -668,7 +628,7 @@ namespace SailwindCoop.Runtime
             finally { ReportJoinResult(join); }
         }
 
-        private void StopCore(string reason, bool failed, bool preserveHouseScene)
+        private void StopCore(string reason, bool failed, bool preserveHouseScene, bool preserveRelayLoss = false)
         {
             if (_stopping) return;
 #if EMBEDDED_OWNER_UNITY_QA
@@ -748,6 +708,7 @@ namespace SailwindCoop.Runtime
                     if (_net.IsRunning) _net.Stop(sendDisconnectMessages: !terminalSent);
                     _net = null;
                 }
+                StopEmbeddedRelayOnSessionTeardown(preserveRelayLoss);
                 ResetNativeRescueClient();
                 ResetHandTransfer();
                 ResetScopedItemStreams();
@@ -814,7 +775,57 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_OWNER_UNITY_QA
             RetirePreparedPrivateQaGuestIdentity();
 #endif
-            Stop("dispose", failed: false);
+            try { Stop("dispose", failed: false); }
+            finally { ClearEmbeddedRelayHistory(); }
+        }
+
+        private void ResetPerConnectSessionFields()
+        {
+            WorldId = "";
+            WorldEpoch = 0UL;
+            SessionId = 0UL;
+            AssignedNetId = 0u;
+            ResetScopedItemStreams();
+            ServerTick = 0L;
+            SupportsCrestAtomicFollowerClock = false;
+            SupportsTradeBookQuotes = false;
+            SupportsAuthoritativeCargoTrade = false;
+            _preparedMissionPortMask = null;
+            NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = SupportsCanonicalMissionAcceptV1 = false;
+            _appliedMissionReputationGeneration = 0;
+            ResetPreparedMissionBook();
+            SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
+            SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
+            SupportsAtomicStarterSet = false;
+            SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
+            SupportsExactMoneyOffers = SupportsHandTransfers = SupportsDedicatedCaulk = false;
+            ResetNativeConsumption();
+            _pendingExchange = null;
+            ResetNativeOnsen();
+            ResetNativeWater();
+            ResetShelfReservations();
+            _offeredNativeShelfCheckout = false;
+            SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
+            SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
+            AllowSteamFriendJoin = false;
+            PendingSpawnGrant = null;
+            PendingSpawnOptions = null;
+            LatestCrewRoster = null;
+            _nextVesselRosterRequestAt = 0f;
+            ItemOwnership.Clear();
+            ItemLedger.Clear();
+            _subscriptionId = 0u;
+            _maxBarrierSeq = 0u;
+            _timeSyncTimer = 0f;
+            _linkProbes.Reset();
+            _characterSyncTimer = 0f;
+            LastError = "";
+            LastAdminCommandResult = "";
+            IsEconomyAuthority = false;
+            _economyAuthorityReceived = false;
+
+            Bootstrap.Reset();
+            NetTrafficStats.Reset();
         }
 
         public void InvalidateIdentity()

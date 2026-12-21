@@ -282,6 +282,8 @@ namespace SailwindCoop.Net
                 Retire(state, EmbeddedRelayClientEnd.ConnectionLost);
         }
 
+        internal bool IsActiveBinding(Binding binding) => Current(binding) != null;
+
         private State Current(Binding binding) => OnOwner && binding != null &&
             ReferenceEquals(_current?.Binding, binding) ? _current : null;
 

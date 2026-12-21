@@ -12,6 +12,22 @@ namespace SailwindCoop.WorldServer
     {
         internal enum Admission { Reserved, Closed, Full }
 
+        // Transport-origin proof for guest seats (e.g. Steam Relay binding or LAN rule).
+        // Pure WorldServer contract: never depends on Steamworks or grants owner/admin rights.
+        internal readonly struct GuestTransportLease
+        {
+            internal readonly bool IsRelay;
+            internal readonly Func<bool> StillAllowed;
+
+            internal GuestTransportLease(bool isRelay, Func<bool> stillAllowed)
+            {
+                IsRelay = isRelay;
+                StillAllowed = stillAllowed;
+            }
+        }
+
+        internal delegate bool TryClassifyGuestSource(IPAddress address, int port, out GuestTransportLease lease);
+
         internal sealed class Owner
         {
             internal readonly object Link;
@@ -40,16 +56,21 @@ namespace SailwindCoop.WorldServer
         {
             internal readonly Owner Owner;
             internal readonly Publication GuestsOf;
+            internal readonly bool IsRelay;
+            internal readonly Func<bool> TransportStillAllowed;
             private readonly IPAddress _address;
             private readonly int _port;
             internal uint SessionId;
             internal WorldClientSession Session;
             internal bool ServerRetired;
 
-            internal Seat(Owner owner, Publication guestsOf, IPAddress address, int port)
+            internal Seat(Owner owner, Publication guestsOf, IPAddress address, int port,
+                bool isRelay = false, Func<bool> transportStillAllowed = null)
             {
                 Owner = owner;
                 GuestsOf = guestsOf;
+                IsRelay = isRelay;
+                TransportStillAllowed = transportStillAllowed;
                 _port = port;
                 var bytes = address.GetAddressBytes();
                 _address = bytes.Length == 16 ? new IPAddress(bytes, address.ScopeId) : new IPAddress(bytes);
@@ -66,6 +87,7 @@ namespace SailwindCoop.WorldServer
         private readonly List<Seat> _seats = new List<Seat>();
         // Secondary index of those same seats after LiteNetLib assigns an ID.
         private readonly Dictionary<uint, Seat> _mapped = new Dictionary<uint, Seat>();
+        private TryClassifyGuestSource _guestClassifier;
         private Owner _owner;
         private Publication _published;
         private long _lastOwnerTicket;
@@ -73,6 +95,17 @@ namespace SailwindCoop.WorldServer
 
         internal EmbeddedGuestAdmission(WorldServerHost host, EmbeddedWorldOrigin origin, object worldLease, int maximum)
         { _host = host; _origin = origin; _worldLease = worldLease; _maximum = maximum; }
+
+        // Install once before any guest seat is reserved. A transport classifier
+        // can only restrict or distinguish guest sources; it never creates owner seats.
+        internal bool TryInstallGuestSourceClassifier(object worldLease, TryClassifyGuestSource classifier)
+        {
+            if (_reading || !Operational || !ReferenceEquals(worldLease, _worldLease) ||
+                classifier == null || _guestClassifier != null || _seats.Count != 0)
+                return false;
+            _guestClassifier = classifier;
+            return true;
+        }
 
         private bool Operational => !_closed && _host.CanPumpEmbeddedWorld && !_host.PreparingStop &&
             !_host.RequiresStorageRecovery && _origin.Matches(_host.Database.WorldId, _host.Database.WorldEpoch,
@@ -207,13 +240,31 @@ namespace SailwindCoop.WorldServer
             {
                 var published = _published;
                 if (!AllowsGuests(published)) return Admission.Closed;
+                GuestTransportLease lease = default;
+                if (_guestClassifier != null)
+                {
+                    if (!ObserveGuestClassifier(address, port, out lease) || !AllowsGuests(published))
+                        return Admission.Closed;
+                    if (lease.StillAllowed != null && (!ReadProof(lease.StillAllowed) || !AllowsGuests(published)))
+                        return Admission.Closed;
+                }
                 int guests = 0;
                 foreach (var existing in _seats) if (existing.Owner == null) ++guests;
                 if (guests >= _maximum - 1 || _seats.Count >= _maximum) return Admission.Full;
-                seat = new Seat(null, published, address, port);
+                seat = new Seat(null, published, address, port, lease.IsRelay, lease.StillAllowed);
             }
             _seats.Add(seat);
             return Admission.Reserved;
+        }
+
+        private bool ObserveGuestClassifier(IPAddress address, int port, out GuestTransportLease lease)
+        {
+            lease = default;
+            if (_reading || _guestClassifier == null) return false;
+            _reading = true;
+            try { return _guestClassifier(address, port, out lease); }
+            catch (Exception) { return false; }
+            finally { _reading = false; }
         }
 
         private bool HasSupersededPublishedOwner()
@@ -226,10 +277,22 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private bool CanAdvance(Seat seat) => seat != null && _seats.Contains(seat) && (seat.Owner != null
-            ? ReferenceEquals(seat.Owner.Seat, seat) && ObserveOwnerProof(seat.Owner) &&
-                ReferenceEquals(seat.Owner.Seat, seat) && _seats.Contains(seat)
-            : AllowsGuests(seat.GuestsOf) && _seats.Contains(seat));
+        private bool CanAdvance(Seat seat)
+        {
+            if (seat == null || !_seats.Contains(seat)) return false;
+            if (seat.Owner != null)
+            {
+                return ReferenceEquals(seat.Owner.Seat, seat) && ObserveOwnerProof(seat.Owner) &&
+                    ReferenceEquals(seat.Owner.Seat, seat) && _seats.Contains(seat);
+            }
+            if (!AllowsGuests(seat.GuestsOf)) return false;
+            if (seat.TransportStillAllowed != null)
+            {
+                if (!ReadProof(seat.TransportStillAllowed)) return false;
+                if (!AllowsGuests(seat.GuestsOf)) return false;
+            }
+            return _seats.Contains(seat);
+        }
 
         internal bool TryAssignOrdinarySession(Seat seat, uint sessionId)
         {
@@ -287,7 +350,8 @@ namespace SailwindCoop.WorldServer
         internal WorldClientSession[] RetiredGuests()
         {
             var retired = new List<WorldClientSession>();
-            foreach (var seat in _seats)
+            var snapshot = _seats.ToArray();
+            foreach (var seat in snapshot)
                 if (seat.Session != null && IsRetiredGuest(seat.Session)) retired.Add(seat.Session);
             return retired.ToArray();
         }
@@ -295,8 +359,17 @@ namespace SailwindCoop.WorldServer
         internal bool IsRetiredGuest(WorldClientSession session)
         {
             var seat = session == null ? null : Find(session.SessionId);
-            return seat?.GuestsOf != null && !ReferenceEquals(seat.GuestsOf, _published) &&
-                session.Stage != PeerJoinStage.Playing && IsExactSession(seat, session);
+            if (seat?.GuestsOf == null || session.Stage == PeerJoinStage.Playing || !IsExactSession(seat, session))
+                return false;
+            if (!ReferenceEquals(seat.GuestsOf, _published)) return true;
+            // Never treat a re-entrant ReadProof guard as transport revocation.
+            return !_reading && seat.TransportStillAllowed != null && !ReadProof(seat.TransportStillAllowed);
+        }
+
+        internal bool IsRelaySeat(uint sessionId)
+        {
+            var seat = Find(sessionId);
+            return seat != null && !seat.ServerRetired && seat.Owner == null && seat.IsRelay;
         }
 
         internal void ReleaseOrdinarySession(uint sessionId) => Release(Find(sessionId));
@@ -318,6 +391,7 @@ namespace SailwindCoop.WorldServer
             _closed = true;
             _published = null;
             _owner = null;
+            _guestClassifier = null;
             _seats.Clear();
             _mapped.Clear();
         }
