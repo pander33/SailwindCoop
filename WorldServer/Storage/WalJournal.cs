@@ -551,6 +551,25 @@ namespace SailwindCoop.WorldServer
             return replay;
         }
 
+        // Return only the files recognized by the strict replay scanner. Copy
+        // the complete retained journal, including covered segments previously
+        // checked by ScanReadOnlyForTransfer, never notes or runtime scratch.
+        internal static string[] ListClosedTransferSegments(string worldDir)
+        {
+            string operations = Path.Combine(worldDir, "operations");
+            if (!Directory.Exists(operations)) throw new InvalidDataException("A verified operation directory is required.");
+            var segments = DiscoverSegments(operations, requireRegularPaths: true);
+            var names = new string[segments.Count];
+            for (int i = 0; i < segments.Count; ++i)
+            {
+                string name = Path.GetFileName(segments[i].Value);
+                if (name != Path.GetFileName(SegmentPath(worldDir, segments[i].Key)))
+                    throw new InvalidDataException("World Pack requires exact canonical journal filenames on both platforms.");
+                names[i] = name;
+            }
+            return names;
+        }
+
         private List<KeyValuePair<int, string>> DiscoverSegments() => DiscoverSegments(_operationsDir);
 
         private static List<KeyValuePair<int, string>> DiscoverSegments(string operationsDir, bool requireRegularPaths = false)

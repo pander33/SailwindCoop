@@ -38,19 +38,34 @@ namespace SailwindCoop.WorldServer
         private readonly object _gate = new object();
         private CheckpointWriter _source, _stage;
         private readonly StoppedWorldCopyCut.PreparedStage _verified;
+        private readonly StoppedWorldPackCopy _createdCopy;
         internal Intent Preview { get; }
 
         private StoppedWorldPackPreparation(CheckpointWriter source, CheckpointWriter stage,
-            StoppedWorldCopyCut.PreparedStage verified, Intent preview)
+            StoppedWorldCopyCut.PreparedStage verified, Intent preview, StoppedWorldPackCopy createdCopy)
         {
             _source = source;
             _stage = stage;
             _verified = verified;
+            _createdCopy = createdCopy;
             Preview = preview;
         }
 
         internal static StoppedWorldPackPreparation Prepare(string sourceDirectory, string stagedDirectory,
             string proposedDestination, TargetShell shell, string selectedCurrentFingerprint, string selectedLocalIdentityPath)
+            => PrepareCore(sourceDirectory, stagedDirectory, proposedDestination, shell,
+                selectedCurrentFingerprint, selectedLocalIdentityPath, createCopy: false);
+
+        // Write only to an explicitly chosen empty scratch sibling. Keep the
+        // two ordinary leases so the owner can still decline confirmation.
+        internal static StoppedWorldPackPreparation CreateVerifiedStage(string sourceDirectory, string emptyStageDirectory,
+            string proposedDestination, TargetShell shell, string selectedCurrentFingerprint, string selectedLocalIdentityPath)
+            => PrepareCore(sourceDirectory, emptyStageDirectory, proposedDestination, shell,
+                selectedCurrentFingerprint, selectedLocalIdentityPath, createCopy: true);
+
+        private static StoppedWorldPackPreparation PrepareCore(string sourceDirectory, string stagedDirectory,
+            string proposedDestination, TargetShell shell, string selectedCurrentFingerprint, string selectedLocalIdentityPath,
+            bool createCopy)
         {
             string source = ResolveNamedDirectory(sourceDirectory);
             string stage = ResolveNamedDirectory(stagedDirectory);
@@ -60,6 +75,7 @@ namespace SailwindCoop.WorldServer
             RequirePrivateLayout(source, stage, destination);
 
             CheckpointWriter sourceLease = null, stageLease = null;
+            StoppedWorldPackCopy copy = null;
             try
             {
                 sourceLease = CheckpointWriter.OpenExistingStoppedWorld(source);
@@ -67,18 +83,35 @@ namespace SailwindCoop.WorldServer
                 if (shell == TargetShell.Embedded &&
                     !string.Equals(Path.GetFileName(destination), cut.WorldId, StringComparison.Ordinal))
                     throw new InvalidDataException("An Embedded destination must be named for the selected world UUID.");
-                stageLease = CheckpointWriter.OpenExistingStoppedWorld(stage);
+                if (createCopy)
+                {
+                    copy = new StoppedWorldPackCopy(source, stage);
+                    stageLease = copy.ClaimStage();
+                    copy.Write(sourceLease, stageLease, cut);
+                }
+                else stageLease = CheckpointWriter.OpenExistingStoppedWorld(stage);
+
+                copy?.RecheckFiles();
                 var verified = cut.VerifyStage(stageLease);
+                copy?.RequireExactStagedConfig(verified);
                 if (shell == TargetShell.Embedded && verified.RequiresStandalonePlugins)
                     throw new InvalidDataException("This staged configuration requires server plugins and a Dedicated destination.");
                 RequirePrivateLayout(source, stage, destination);
                 return new StoppedWorldPackPreparation(sourceLease, stageLease, verified,
-                    new Intent(source, stage, destination, shell, cut));
+                    new Intent(source, stage, destination, shell, cut), copy);
             }
             catch
             {
-                try { stageLease?.Dispose(); }
-                finally { sourceLease?.Dispose(); }
+                try { copy?.RemovePartialFiles(); }
+                finally
+                {
+                    try { stageLease?.Dispose(); }
+                    finally
+                    {
+                        try { copy?.RemoveEmptyLockAfterRelease(); }
+                        finally { sourceLease?.Dispose(); }
+                    }
+                }
                 throw;
             }
         }
@@ -97,6 +130,7 @@ namespace SailwindCoop.WorldServer
                     if (!ReferenceEquals(Preview, confirmed))
                         throw new InvalidDataException("The exact stopped transfer preview must be confirmed again.");
                     RequirePrivateLayout(Preview.Source, Preview.Stage, Preview.Destination);
+                    _createdCopy?.RecheckFiles();
                     _verified.Recheck();
                     RequirePrivateLayout(Preview.Source, Preview.Stage, Preview.Destination);
                 }
@@ -136,7 +170,7 @@ namespace SailwindCoop.WorldServer
             return full;
         }
 
-        private const string StagePrefix = ".world-pack-stage-";
+        private const string StagePrefix = CheckpointWriter.WorldPackStagePrefix;
         private static void RequirePrivateLayout(string source, string stage, string destination)
         {
             string stageName = Path.GetFileName(stage);
@@ -151,6 +185,7 @@ namespace SailwindCoop.WorldServer
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(parent, allowMissing: false);
             for (var dir = new DirectoryInfo(parent); dir != null; dir = dir.Parent)
             {
+                CheckpointWriter.RequireUnstagedForHosting(dir.FullName);
                 CheckpointWriter.RequireNoPendingReplacement(dir.FullName);
                 // Use canonical world markers rather than the startup heuristic for
                 // a selected world root: arbitrary ancestors can contain unrelated

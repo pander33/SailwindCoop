@@ -15,6 +15,7 @@ namespace SailwindCoop.WorldServer
         internal string WorldId => _sourceCut.WorldId;
         internal Guid OwnerPlayerId => _owner.PlayerId;
         internal string Fingerprint => _sourceCut.Fingerprint;
+        internal string PrimaryConfigDigest => _sourceCut.ConfigDigest;
         internal ulong WorldEpoch => _sourceCut.WorldEpoch;
         internal long Generation => _sourceCut.Generation;
         internal ulong OperationId => _sourceCut.OperationId;
@@ -143,7 +144,7 @@ namespace SailwindCoop.WorldServer
         {
             private readonly StoppedWorldCopyCut _selected;
             private readonly CheckpointWriter _stage;
-            private readonly string _configDigest;
+            internal string PrimaryConfigDigest { get; }
             internal bool RequiresStandalonePlugins { get; }
 
             internal static PreparedStage Read(StoppedWorldCopyCut selected, CheckpointWriter stage) =>
@@ -153,13 +154,13 @@ namespace SailwindCoop.WorldServer
             {
                 _selected = selected;
                 _stage = stage;
-                _configDigest = verifiedStage.ConfigDigest;
+                PrimaryConfigDigest = verifiedStage.ConfigDigest;
                 RequiresStandalonePlugins = verifiedStage.RequiresStandalonePlugins;
             }
 
             internal void Recheck()
             {
-                if (_selected.ReadPair(_stage).ConfigDigest != _configDigest)
+                if (_selected.ReadPair(_stage).ConfigDigest != PrimaryConfigDigest)
                     throw new InvalidDataException("The prepared stage's primary configuration changed. Verify the stage again.");
             }
         }

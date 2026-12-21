@@ -39,6 +39,7 @@ namespace SailwindCoop.WorldServer
         {
             string worldId = selectedWorldId.ToString("N");
             string directory = ResolveDirectory(privateRoot, selectedWorldId, allowMissing: false);
+            CheckpointWriter.RequireUnstagedForHosting(directory);
             var owner = EmbeddedLocalOwnerPin.ReadExisting(selectedLocalIdentityPath);
             using var stopped = CheckpointWriter.OpenExistingStoppedWorld(directory);
             stopped.ReadStoppedEmbeddedCurrent(out var db, out var current, verifyTemplate: true);

@@ -23,7 +23,7 @@ namespace SailwindCoop.WorldServer
         private static extern int CloseDirectoryFd(int fd);
 #endif
 
-        private static void SyncStorageDirectory(string directory)
+        internal static void SyncStorageDirectory(string directory)
         {
 #if NET8_0_OR_GREATER
             if (OperatingSystem.IsLinux())

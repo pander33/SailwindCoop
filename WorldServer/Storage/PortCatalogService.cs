@@ -24,6 +24,7 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class PortCatalogService
     {
+        internal const string OverrideFileName = "port-berths.override.json";
         private readonly Dictionary<int, CustomPortRegistration> _customPorts = new Dictionary<int, CustomPortRegistration>();
         private readonly Dictionary<int, List<VesselSpawnService.PierBerthSpec>> _extraBerthsByPort = new Dictionary<int, List<VesselSpawnService.PierBerthSpec>>();
         private readonly Dictionary<int, VesselSpawnService.AnchorageSpec> _customAnchoragesByPort = new Dictionary<int, VesselSpawnService.AnchorageSpec>();
@@ -203,7 +204,7 @@ namespace SailwindCoop.WorldServer
             try
             {
                 string root = Path.GetFullPath(worldDir);
-                string overridePath = Path.Combine(root, "port-berths.override.json");
+                string overridePath = Path.Combine(root, OverrideFileName);
                 if (!File.Exists(overridePath))
                     return;
                 if ((File.GetAttributes(overridePath) & FileAttributes.ReparsePoint) != 0)

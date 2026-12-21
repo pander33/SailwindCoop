@@ -7,6 +7,7 @@ internal static partial class Program
     private static void RunM5OwnedPackStageTests(string root)
     {
         RunM5StoppedPackPreparationTests(root);
+        RunM5StoppedPackCopyTests(root);
         Test("M5 owner-bound staged cut carries the same origin and unpaid import remainder in either direction",
             () => M5OwnedPackBothDirections(root));
         Test("M5 neither an operator nor an import recipient can adopt a world or redirect private remainder",
@@ -26,7 +27,8 @@ internal static partial class Program
         internal readonly ulong Epoch, LastOperation;
         internal readonly long Generation;
 
-        internal M5OwnedPackFixture(string root, bool pending = true, bool bound = true, bool hasOrigin = true)
+        internal M5OwnedPackFixture(string root, bool pending = true, bool bound = true, bool hasOrigin = true,
+            Action<WorldServerHost> beforeStop = null)
         {
             Root = Path.Combine(root, Guid.NewGuid().ToString("N"));
             OwnerKey = M4LocalOwner(Root, out Owner);
@@ -52,6 +54,7 @@ internal static partial class Program
                             r.Currencies[0] == int.MaxValue && VanillaOwnerImport.HasPending(seed.Database),
                             "The ordinary reducer durably grants 7, leaving a private remainder of 13.");
                 }
+                beforeStop?.Invoke(seed);
                 Assert(seed.TryFinalizeShutdown(out var error), "Could not stop the synthetic source: " + error);
             }
             RewriteConfig(Source, cfg =>

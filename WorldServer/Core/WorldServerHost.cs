@@ -206,6 +206,7 @@ namespace SailwindCoop.WorldServer
                 _onlineSessionByPlayerId = Sessions.OnlineByPlayerId;
                 _scheduledDisconnects = Sessions.ScheduledDisconnects;
 
+                CheckpointWriter.RequireUnstagedForHosting(_worldDir);
                 if (prelockedCheckpoints == null)
                     CheckpointWriter.RequireNoPendingReplacement(_worldDir);
                 // Reject a staged world for every live host, even if a caller

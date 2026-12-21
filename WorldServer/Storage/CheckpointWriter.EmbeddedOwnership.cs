@@ -11,6 +11,7 @@ namespace SailwindCoop.WorldServer
         internal static CheckpointWriter OpenForOwnedEmbeddedContinue(string worldDir)
         {
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(worldDir, allowMissing: false);
+            RequireUnstagedForHosting(worldDir);
             var writer = new CheckpointWriter(worldDir, createDirectories: false);
             try
             {
@@ -18,6 +19,7 @@ namespace SailwindCoop.WorldServer
                 if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                     throw new InvalidDataException("The existing Embedded world lock must be a regular file.");
                 writer._lockStream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+                RequireUnstagedForHosting(worldDir);
                 RequireNoPendingReplacement(worldDir);
                 return writer;
             }

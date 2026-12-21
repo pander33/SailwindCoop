@@ -120,6 +120,7 @@ namespace SailwindCoop.WorldServer
             _previousManifestPath = Path.Combine(_worldDir, "previous.manifest");
             if (createDirectories)
             {
+                RequireUnstagedForHosting(_worldDir);
                 Directory.CreateDirectory(_worldDir);
                 Directory.CreateDirectory(_generationsDir);
             }
@@ -137,6 +138,8 @@ namespace SailwindCoop.WorldServer
 
         internal const string PendingReplacementMarker = ".embedded-replacement.pending";
         internal const string DurableCommandArchiveMarker = "generations/requires-wst8";
+        internal const string WorldPackStagePrefix = ".world-pack-stage-";
+        internal const string WorldPackStageMarker = ".world-pack-staged";
         internal Action AfterDurableLayoutFenceForTest { get; set; }
         internal bool HasDurableCommandLayout => HasDurableCommandLayoutIn(_worldDir);
 
@@ -205,6 +208,22 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // A completed offline copy still has the source UUID and epoch. Never
+        // open a writer on it by changing the path or supplying an explicit
+        // config. Read-only stopped verification deliberately does not use this.
+        internal static void RequireUnstagedForHosting(string worldDir)
+        {
+            string leaf = Path.GetFileName(Path.GetFullPath(worldDir)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (!leaf.StartsWith(WorldPackStagePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.GetAttributes(Path.Combine(worldDir, WorldPackStageMarker)); }
+                catch (FileNotFoundException) { return; }
+                catch (DirectoryNotFoundException) { return; }
+            }
+            throw new InvalidDataException("This World Pack is staged offline. It cannot be opened for hosting.");
+        }
+
         internal static void RequireNoPendingReplacement(string worldDir)
         {
             if (File.Exists(Path.Combine(worldDir, PendingReplacementMarker)))
@@ -231,10 +250,16 @@ namespace SailwindCoop.WorldServer
 
         private void AcquireWorldLockCore()
         {
+            RequireUnstagedForHosting(_worldDir);
             if (_lockStream != null) return;
             string lockPath = Path.Combine(_worldDir, "world.lock");
             _lockStream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-            WriteWorldLockMarker();
+            try
+            {
+                RequireUnstagedForHosting(_worldDir);
+                WriteWorldLockMarker();
+            }
+            catch { Dispose(); throw; }
         }
 
         private void WriteWorldLockMarker()
@@ -252,6 +277,7 @@ namespace SailwindCoop.WorldServer
             string templatePath = TemplatePath(_worldDir);
             if (overwrite || !File.Exists(templatePath))
             {
+                RequireUnstagedForHosting(_worldDir);
                 byte[] seed = initialBytes ?? Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n");
                 WriteFileDurable(templatePath, seed);
             }
@@ -307,6 +333,9 @@ namespace SailwindCoop.WorldServer
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
+            // An earlier constructor cannot authorize writes after the
+            // directory acquires an offline World Pack fence.
+            RequireUnstagedForHosting(_worldDir);
             if (snapshot.IsDurableCommandWorld != HasDurableCommandLayout)
                 throw new InvalidDataException("Cannot publish a world checkpoint outside its storage layout.");
             if (snapshot.IsDurableCommandWorld &&

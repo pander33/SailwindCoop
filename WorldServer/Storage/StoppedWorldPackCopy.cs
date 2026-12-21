@@ -1,0 +1,401 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace SailwindCoop.WorldServer
+{
+    // Builds one private, current-cut image using the existing checkpoint and
+    // WAL files. It is not a historical backup or permission to run both worlds.
+    internal sealed class StoppedWorldPackCopy
+    {
+        private const long PayloadLimit = 128L * 1024 * 1024;
+        private const long JournalLimit = 512L * 1024 * 1024;
+        private const string ConfigName = "server.config.json";
+        private const string PointerName = "current.manifest";
+        private readonly string _source, _stage;
+        private readonly List<string> _directories = new List<string>();
+        private readonly List<Written> _written = new List<Written>();
+        private string[] _segments;
+        private string _sourceConfigDigest, _stagedConfigDigest;
+        private bool _madeLock;
+
+        private sealed class Written
+        {
+            internal string Relative, Digest;
+            internal bool CheckSource;
+            internal long Length;
+        }
+
+        internal StoppedWorldPackCopy(string source, string stage)
+        {
+            _source = source;
+            _stage = stage;
+        }
+
+        internal CheckpointWriter ClaimStage()
+        {
+            EmbeddedOwnedWorld.RequireUnlinkedDirectory(_stage, allowMissing: false);
+            if (Directory.EnumerateFileSystemEntries(_stage).Any())
+                throw new IOException("Select an empty private World Pack staging directory.");
+            // FileMode.CreateNew elects one cooperative staging writer. There
+            // are no payloads to adopt in the interval before the regular lease.
+            using (var file = new FileStream(Path.Combine(_stage, "world.lock"),
+                FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                _madeLock = true;
+                file.Flush(true);
+            }
+            return CheckpointWriter.OpenExistingStoppedWorld(_stage);
+        }
+
+        internal void Write(CheckpointWriter source, CheckpointWriter stage, StoppedWorldCopyCut cut)
+        {
+            if (source.RequireStoppedWorldLease() != _source || stage.RequireStoppedWorldLease() != _stage)
+                throw new InvalidOperationException("Keep both selected stopped-world leases while staging a copy.");
+
+            _sourceConfigDigest = cut.PrimaryConfigDigest;
+            var config = ReadPortablePrimaryConfig();
+
+            byte[] pointer = ReadSmall(Path.Combine(_source, PointerName), 64 * 1024);
+            var manifest = GenerationManifest.FromJson(Encoding.UTF8.GetString(pointer));
+            if (manifest == null || manifest.Generation != cut.Generation || manifest.DurableFingerprint() != cut.Fingerprint)
+                throw new InvalidDataException("The selected checkpoint changed before staging.");
+            string generation = Path.Combine("generations", manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
+            string generationManifest = Path.Combine(generation, "manifest.json");
+            if (!ReadSmall(Path.Combine(_source, generationManifest), 64 * 1024).SequenceEqual(pointer))
+                throw new InvalidDataException("The generation manifest differs from its published pointer.");
+
+            // This branch handles the ordinary current playable profile only.
+            // Reuse the repository's verified typed pins, not arbitrary catalogs
+            // found in the world or installation folders.
+            var sidecars = CheckpointWriter.ReadPinnedCheckpointSidecars(_source, manifest);
+            if (sidecars.ContainsKey(CatalogOverrideGuard.SidecarCatalogOverridesPin))
+                throw new InvalidDataException("This World Pack copy cannot transfer a saved catalog override pin. Its exact override dependencies need a separate transfer.");
+            if (AtomicCatalogCheckpoint.IsRequired(manifest.RequiredDurableFeatures))
+                throw new InvalidDataException("This World Pack copy does not yet support the atomic catalog history.");
+
+            // Persist a separate operational fence before the first payload.
+            // The common writer checks the file even if somebody renames the
+            // stage out of its reserved basename. Offline readers still work.
+            WriteGenerated(CheckpointWriter.WorldPackStageMarker, Encoding.UTF8.GetBytes("SailwindCoop offline World Pack stage v1\n"));
+            CheckpointWriter.SyncStorageDirectory(_stage);
+            config.WorldDirectory = ".";
+            _stagedConfigDigest = WriteGenerated(ConfigName, Encoding.UTF8.GetBytes(config.ToJson()));
+            CopyFile(CheckpointWriter.DurableCommandArchiveMarker, DurableWorldLayout.MaxMarkerBytes);
+            CopyFile(generationManifest, 64 * 1024, CheckpointWriter.ComputeSha256Hex(pointer));
+            CopyFile(Path.Combine(generation, "world-state.bin"), PayloadLimit, manifest.WorldStateSha256);
+            CopyFile(Path.Combine(generation, "profiles.bin"), PayloadLimit, manifest.ProfilesSha256);
+            CopyFile(Path.Combine(generation, "markets.bin"), PayloadLimit, manifest.MarketsSha256);
+            CopyFile(Path.Combine(generation, "sidecars", "sidecars.pack"), PayloadLimit, manifest.SidecarsSha256);
+            CopyFile(Path.GetFileName(CheckpointWriter.TemplatePath(_source)), PayloadLimit, manifest.TemplateSha256);
+
+            CopyCatalog(sidecars, WorldContentCatalog.PinKey, WorldContentCatalog.FileName, binary: true);
+            CopyCatalog(sidecars, CargoTradeCatalog.PinKey, CargoTradeCatalog.FileName, binary: false);
+            CopyCatalog(sidecars, CargoCarrierFeeCatalog.PinKey, CargoCarrierFeeCatalog.FileName, binary: false);
+
+            string operations = Path.Combine(_stage, "operations");
+            MakeSubdirectory(operations);
+            _segments = WalJournal.ListClosedTransferSegments(_source);
+            long remaining = JournalLimit;
+            foreach (string segment in _segments)
+                remaining -= CopyFile(Path.Combine("operations", segment), remaining);
+
+            // Never make an incomplete checkpoint recognizable as the current
+            // cut. This pointer is copied last; the read-only verifier still
+            // needs to accept the result before anything is returned.
+            for (int i = _directories.Count - 1; i >= 0; --i)
+                CheckpointWriter.SyncStorageDirectory(_directories[i]);
+            CopyFile(PointerName, 64 * 1024, CheckpointWriter.ComputeSha256Hex(pointer));
+            CheckpointWriter.SyncStorageDirectory(_stage);
+        }
+
+        internal void RequireExactStagedConfig(StoppedWorldCopyCut.PreparedStage verified)
+        {
+            if (!string.Equals(verified.PrimaryConfigDigest, _stagedConfigDigest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("The produced World Pack configuration changed before verification.");
+        }
+
+        internal void RecheckFiles()
+        {
+            if (!WalJournal.ListClosedTransferSegments(_source).SequenceEqual(_segments) ||
+                !WalJournal.ListClosedTransferSegments(_stage).SequenceEqual(_segments))
+                throw new InvalidDataException("The source or staged journal inventory changed.");
+            foreach (var file in _written)
+            {
+                Verify(Path.Combine(_stage, file.Relative), file);
+                if (file.CheckSource) Verify(Path.Combine(_source, file.Relative), file);
+            }
+            RequireExactStageInventory();
+            // The copied sidecar bytes remain pinned above. Recheck loose
+            // configuration and dependencies too: an operator need not take
+            // the world lock to add a catalog override.
+            ReadPortablePrimaryConfig();
+        }
+
+        private void RequireExactStageInventory()
+        {
+            string lockPath = Path.Combine(_stage, "world.lock");
+            RequireRegularFile(lockPath);
+            if (new FileInfo(lockPath).Length != 0)
+                throw new InvalidDataException("The private World Pack lock marker changed.");
+            var remaining = new HashSet<string>(_directories, StringComparer.Ordinal) { lockPath };
+            foreach (var file in _written) remaining.Add(Path.GetFullPath(Path.Combine(_stage, file.Relative)));
+
+            void Check(string directory)
+            {
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(directory, allowMissing: false);
+                foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+                    if (!remaining.Remove(entry))
+                        throw new InvalidDataException("The World Pack staging directory contains an unexpected entry.");
+            }
+
+            // Do not descend into any directory not created by this copy.
+            Check(_stage);
+            foreach (string directory in _directories) Check(directory);
+            if (remaining.Count != 0) throw new InvalidDataException("The World Pack staging inventory is incomplete.");
+        }
+
+        // Used only when creation fails. Do not remove the caller's directory,
+        // traverse a tree, or remove a name we did not create.
+        internal void RemovePartialFiles()
+        {
+            Written fence = null;
+            for (int i = _written.Count - 1; i >= 0; --i)
+            {
+                var file = _written[i];
+                if (file.Relative == CheckpointWriter.WorldPackStageMarker) fence = file;
+                else RemoveOwnedFile(file);
+            }
+            for (int i = _directories.Count - 1; i >= 0; --i)
+            {
+                string path = _directories[i];
+                UndoOwn(() =>
+                {
+                    EmbeddedOwnedWorld.RequireUnlinkedDirectory(path, allowMissing: false);
+                    Directory.Delete(path, recursive: false);
+                });
+            }
+
+            // Do not un-fence surviving scratch data if cleanup was partial
+            // or someone added an unrelated entry. Only an otherwise empty
+            // staging directory can return to its original state.
+            if (fence != null) UndoOwn(() =>
+            {
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(_stage, allowMissing: false);
+                if (Directory.EnumerateFileSystemEntries(_stage).All(entry =>
+                    Path.GetFileName(entry) == "world.lock" || Path.GetFileName(entry) == CheckpointWriter.WorldPackStageMarker))
+                    RemoveOwnedFile(fence);
+            });
+        }
+
+        private void RemoveOwnedFile(Written file)
+        {
+            if (file.Digest == null) return;
+            string path = Path.Combine(_stage, file.Relative);
+            UndoOwn(() =>
+            {
+                Verify(path, file);
+                File.Delete(path);
+            });
+        }
+
+        internal void RemoveEmptyLockAfterRelease()
+        {
+            if (!_madeLock) return;
+            UndoOwn(() =>
+            {
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(_stage, allowMissing: false);
+                string path = Path.Combine(_stage, "world.lock");
+                if (Directory.EnumerateFileSystemEntries(_stage).Any(e => !string.Equals(e, path, EmbeddedLocalOwnerPin.PathComparison)))
+                    return;
+                RequireRegularFile(path);
+                if (new FileInfo(path).Length != 0) return;
+                // Refuse to remove the reservation if another ordinary lease
+                // already opened it in the interval after release.
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None, 4096, FileOptions.DeleteOnClose)) { }
+            });
+        }
+
+        private ServerConfig ReadPortablePrimaryConfig()
+        {
+            var config = ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(_source, ConfigName), canonicalDedicated: true,
+                out string digest, out var fields);
+            if (digest != _sourceConfigDigest)
+                throw new InvalidDataException("The selected source primary configuration changed.");
+            // Keep the ordinary access lists; do not silently open a former
+            // private server or carry a reusable secret to another machine.
+            if (!string.IsNullOrEmpty(config.Passcode) || !string.IsNullOrEmpty(config.AdminToken))
+                throw new InvalidDataException("This private World Pack copy does not carry server passcodes or administrative tokens.");
+            if (config.EnableServerPlugins || !string.IsNullOrWhiteSpace(config.ClientConfigsDirectory) ||
+                config.EnforceSimulationConfigs || config.AutoRequireSharedClientMods ||
+                config.PinFirstClientMods || config.RequiredModGuids.Count != 0 ||
+                !string.IsNullOrWhiteSpace(SimpleJson.GetString(fields, "ClientModsDirectory", "")))
+                throw new InvalidDataException("This World Pack copy needs an explicit dependency transfer before copying a modded world.");
+            foreach (string name in new[] { "plugin_data", "client_configs", "client_mods", "server_plugins" })
+                if (Exists(Path.Combine(_source, name)))
+                    throw new InvalidDataException("World Pack copy cannot silently omit external plugin or client-mod data.");
+            foreach (string name in new[] { ItemCatalogService.OverrideFileName, VesselCatalogService.OverrideFileName,
+                SailCatalogService.OverrideFileName, PortCatalogService.OverrideFileName })
+                if (Exists(Path.Combine(_source, name)))
+                    throw new InvalidDataException("This World Pack copy cannot transfer a world with catalog overrides. These dependencies need a separate transfer.");
+            return config;
+        }
+
+        private void CopyCatalog(Dictionary<string, byte[]> pins, string key, string name, bool binary)
+        {
+            if (!pins.TryGetValue(key, out byte[] pin))
+            {
+                if (Exists(Path.Combine(_source, name)))
+                    throw new InvalidDataException("Cannot transfer an unpinned world catalog: " + name);
+                return;
+            }
+            if (pin == null || pin.Length != (binary ? 32 : 64))
+                throw new InvalidDataException("Invalid checkpoint catalog pin: " + name);
+            CopyFile(name, PayloadLimit, binary ? Hex(pin) : Encoding.ASCII.GetString(pin));
+        }
+
+        private long CopyFile(string relative, long limit, string expected = null)
+        {
+            using (var input = OpenRegularRead(Path.Combine(_source, relative)))
+            {
+                long length = input.Length;
+                if (length > limit) throw new InvalidDataException("A world file exceeds the stopped transfer limit: " + relative);
+                // The ordinary lease owns this namespace. A read handle pins
+                // the chosen file while it is hashed and copied.
+                string digest = Hash(input);
+                input.Position = 0;
+                var file = WriteNew(relative, input, checkSource: true, length);
+                if (file.Length != length || !string.Equals(file.Digest, digest, StringComparison.OrdinalIgnoreCase) ||
+                    (expected != null && !string.Equals(file.Digest, expected, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException("Stopped World Pack checksum mismatch: " + relative);
+                return length;
+            }
+        }
+
+        private string WriteGenerated(string relative, byte[] bytes)
+        {
+            using (var input = new MemoryStream(bytes, writable: false))
+                return WriteNew(relative, input, checkSource: false, bytes.Length).Digest;
+        }
+
+        private Written WriteNew(string relative, Stream input, bool checkSource, long expectedLength)
+        {
+            string target = Path.Combine(_stage, relative);
+            MakeSubdirectory(Path.GetDirectoryName(target));
+            using (var output = new FileStream(target, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                var file = new Written { Relative = relative, CheckSource = checkSource };
+                _written.Add(file);
+                try
+                {
+                    var bytes = new byte[65536];
+                    long remaining = expectedLength;
+                    while (remaining > 0)
+                    {
+                        int n = input.Read(bytes, 0, (int)Math.Min(remaining, bytes.Length));
+                        if (n == 0) throw new EndOfStreamException("Stopped World Pack input was truncated.");
+                        output.Write(bytes, 0, n);
+                        remaining -= n;
+                    }
+                    if (input.ReadByte() != -1) throw new InvalidDataException("Stopped World Pack input changed while copying.");
+                    output.Flush(true);
+                    FingerprintOutput(file, output);
+                    return file;
+                }
+                catch
+                {
+                    UndoOwn(() => FingerprintOutput(file, output));
+                    throw;
+                }
+            }
+        }
+
+        private static void FingerprintOutput(Written file, Stream output)
+        {
+            file.Length = output.Length;
+            output.Position = 0;
+            file.Digest = Hash(output);
+        }
+
+        private void MakeSubdirectory(string path)
+        {
+            if (string.Equals(path, _stage, EmbeddedLocalOwnerPin.PathComparison))
+            {
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(path, allowMissing: false);
+                return;
+            }
+            if (_directories.Contains(path))
+            {
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(path, allowMissing: false);
+                return;
+            }
+            MakeSubdirectory(Path.GetDirectoryName(path));
+            if (Exists(path)) throw new IOException("The World Pack staging directory is no longer empty.");
+            Directory.CreateDirectory(path);
+            _directories.Add(path);
+        }
+
+        private static void Verify(string path, Written file)
+        {
+            using (var input = OpenRegularRead(path))
+                if (input.Length != file.Length || Hash(input) != file.Digest)
+                    throw new InvalidDataException("A staged or source World Pack file changed: " + file.Relative);
+        }
+
+        private static byte[] ReadSmall(string path, int maximum)
+        {
+            using (var input = OpenRegularRead(path))
+            using (var reader = new BinaryReader(input))
+            {
+                if (input.Length <= 0 || input.Length > maximum)
+                    throw new InvalidDataException("A World Pack manifest is outside its expected size.");
+                int length = (int)input.Length;
+                byte[] bytes = reader.ReadBytes(length);
+                if (bytes.Length != length || input.ReadByte() != -1)
+                    throw new InvalidDataException("The World Pack manifest changed while reading it.");
+                return bytes;
+            }
+        }
+
+        private static FileStream OpenRegularRead(string path)
+        {
+            RequireRegularFile(path);
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        }
+
+        private static void RequireRegularFile(string path)
+        {
+            EmbeddedOwnedWorld.RequireUnlinkedDirectory(Path.GetDirectoryName(path), allowMissing: false);
+            if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                throw new InvalidDataException("World Pack files must be regular files.");
+        }
+
+        private static bool Exists(string path)
+        {
+            try { File.GetAttributes(path); return true; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+
+        private static string Hash(Stream input)
+        {
+            using (var hash = SHA256.Create()) return Hex(hash.ComputeHash(input));
+        }
+
+        private static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
+
+        private static void UndoOwn(Action undo)
+        {
+            try { undo(); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
+            {
+                // Leave an uncertain entry in the disposable stage for explicit
+                // inspection instead of hiding the original copy failure.
+            }
+        }
+    }
+}

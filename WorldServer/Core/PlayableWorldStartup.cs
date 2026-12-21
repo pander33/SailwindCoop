@@ -92,8 +92,8 @@ namespace SailwindCoop.WorldServer
             string explicitWorld, bool worldOnly, PlayableWorldSelection selection)
         {
             if (!string.IsNullOrWhiteSpace(explicitWorld))
-                CheckpointWriter.RequireNoPendingReplacement(explicitWorld);
-            CheckpointWriter.RequireNoPendingReplacement(configDirectory);
+                RequireOrdinaryStartupDirectory(explicitWorld);
+            RequireOrdinaryStartupDirectory(configDirectory);
             string directory = explicitWorld;
             bool unrelated = false;
             ServerConfig config = ServerConfig.PrepareLoadOrCreate(configPath, out bool created,
@@ -121,7 +121,7 @@ namespace SailwindCoop.WorldServer
                         }
                         if (unrelated) candidate.WorldId = Guid.NewGuid().ToString("N");
                     }
-                    CheckpointWriter.RequireNoPendingReplacement(directory);
+                    RequireOrdinaryStartupDirectory(directory);
                     if (selection?.OwnedWorld?.IsNew == false)
                     {
                         DedicatedWorldProfile.RejectRawImport(candidate);
@@ -141,6 +141,12 @@ namespace SailwindCoop.WorldServer
                 created = false;
             }
             return new PlayableWorldStartup(directory, config, created, publish, selection);
+        }
+
+        private static void RequireOrdinaryStartupDirectory(string directory)
+        {
+            CheckpointWriter.RequireUnstagedForHosting(directory);
+            CheckpointWriter.RequireNoPendingReplacement(directory);
         }
 
         private static void ValidateEmbeddedConfig(string directory, ServerConfig candidate)

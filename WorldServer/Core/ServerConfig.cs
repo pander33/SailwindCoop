@@ -1131,6 +1131,10 @@ namespace SailwindCoop.WorldServer
         }
 
         internal static ServerConfig ReadRequiredPrimaryConfig(string path, bool canonicalDedicated, out string digest)
+            => ReadRequiredPrimaryConfig(path, canonicalDedicated, out digest, out _);
+
+        internal static ServerConfig ReadRequiredPrimaryConfig(string path, bool canonicalDedicated, out string digest,
+            out Dictionary<string, object> originalFields)
         {
             try
             {
@@ -1147,10 +1151,10 @@ namespace SailwindCoop.WorldServer
                 // Use the ordinary config grammar, but compare the exact bytes
                 // consumed from this handle and never reopen the name or .bak.
                 using var text = new StreamReader(new MemoryStream(bytes, writable: false), new UTF8Encoding(false, true));
-                var fields = SimpleJson.ParseObject(text.ReadToEnd());
-                if (IsPlaceholderOrEmptyWorldId(SimpleJson.GetString(fields, "WorldId", "")))
+                originalFields = SimpleJson.ParseObject(text.ReadToEnd());
+                if (IsPlaceholderOrEmptyWorldId(SimpleJson.GetString(originalFields, "WorldId", "")))
                     throw new InvalidDataException("An explicit WorldId in the primary configuration is required.");
-                ServerConfig config = FromFields(fields, canonicalDedicated);
+                ServerConfig config = FromFields(originalFields, canonicalDedicated);
                 config.ConfigFilePath = path;
                 config.UseRealStarterWorld = true;
                 digest = CheckpointWriter.ComputeSha256Hex(bytes);
