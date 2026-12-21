@@ -633,6 +633,14 @@ internal static class ItemReliabilityTests
                 }
             }
 
+            Func<MethodDefinition, int, bool> hasHarmonyPriority = (method, expectedPrio) =>
+                method.CustomAttributes.Any(a => a.AttributeType.Name == "HarmonyPriority" &&
+                    a.ConstructorArguments.Count > 0 && a.ConstructorArguments[0].Value is int v && v == expectedPrio);
+            Assert(hasHarmonyPriority(Method(patches, "PreRodItemClick"), HarmonyLib.Priority.First) &&
+                   hasHarmonyPriority(Method(patches, "PostRodItemClick"), HarmonyLib.Priority.Last) &&
+                   hasHarmonyPriority(Method(patches, "PostDetachHook"), HarmonyLib.Priority.Last),
+                "ItemPatches rod hook callbacks must bracket with Priority.First / Priority.Last so BetterFishing.AttachHookType cannot mask health 0->1");
+
             var instPatches = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.InstrumentPosePatches");
             var preFishPatch = Methods(instPatches).Single(m => m.Body != null &&
                 m.Body.Instructions.Any(i => i.Operand is string s && s == "PreFish"));

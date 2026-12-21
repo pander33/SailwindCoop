@@ -107,6 +107,7 @@ namespace SailwindCoop.Sync
         internal static void Init(Harmony harmony)
         {
             Ready = false;
+            _goPointer = null;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) || plugin.Instance == null) return;
             try
             {
@@ -128,8 +129,12 @@ namespace SailwindCoop.Sync
                     _fishCrateIndex?.PropertyType != typeof(int) || _movementFish?.PropertyType != typeof(FishingRodFish))
                     throw new MissingMemberException("Better Fishing crate sealing or fish movement");
 
-                harmony.Patch(sealCrate, prefix: new HarmonyMethod(typeof(BetterFishingCompat), nameof(PreSealCrate)));
-                harmony.Patch(movementUpdate, prefix: new HarmonyMethod(typeof(BetterFishingCompat), nameof(PreFishMovement)));
+                var preSeal = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreSealCrate));
+                var preMove = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreFishMovement));
+                if (preSeal != null && Harmony.GetPatchInfo(sealCrate)?.Prefixes.Any(p => p.PatchMethod == preSeal) != true)
+                    harmony.Patch(sealCrate, prefix: new HarmonyMethod(preSeal));
+                if (preMove != null && Harmony.GetPatchInfo(movementUpdate)?.Prefixes.Any(p => p.PatchMethod == preMove) != true)
+                    harmony.Patch(movementUpdate, prefix: new HarmonyMethod(preMove));
                 BetterFishingShopMeshPatch.TryInstall(harmony, plugin);
                 TryInstallLureSwapPatch(harmony, assembly);
                 TryInstallLineTensionGuard(harmony, assembly);
