@@ -382,6 +382,10 @@ namespace SailwindCoop.WorldServer
         internal bool TryGetExternalCachedReceipt(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg cached)
             => TryGetCachedReceipt(playerId, requestGuid, nowUtcMs, out cached);
 
+        internal bool TryGetExternalCachedReceipt(Guid playerId, Guid requestGuid, long nowUtcMs,
+            out OperationReceiptMsg cached, out ushort opKind)
+            => WalTx.TryGetCachedReceiptLocked(playerId, requestGuid, nowUtcMs, out cached, out opKind);
+
         internal OperationReceiptMsg CommitExternalWalTransaction(
             WalOpKind kind,
             Guid playerId,

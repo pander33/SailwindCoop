@@ -1946,6 +1946,8 @@ namespace SailwindCoop.Net
         DuplicateCached = 1,
         Rejected = 2,
         Conflict = 3,
+        UnknownOrArchived = 4,
+        Pending = 5,
     }
 
     public sealed class OperationReceiptMsg : INetMessage

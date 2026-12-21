@@ -678,7 +678,7 @@ namespace SailwindCoop.WorldServer
                 receipt = MakeReceipt(msg?.ClientRequestGuid ?? Guid.Empty, OperationReceiptStatus.Rejected, "Invalid ModId.");
                 return false;
             }
-            if (msg.Ops == null || msg.Ops.Length == 0 || msg.Ops.Length > ModStateWriteMsg.MaxOpsPerWrite)
+            if (msg.Ops == null || msg.Ops.Length > ModStateWriteMsg.MaxOpsPerWrite)
             {
                 receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Invalid ModStateWrite operation count.");
                 return false;
@@ -692,6 +692,36 @@ namespace SailwindCoop.WorldServer
             }
 
             bool durableWal = msg.WriteMode == ModStateWriteMode.DurableWalTransaction;
+            // Read-only receipt status query: DurableWalTransaction with 0 ops and a non-empty ClientRequestGuid.
+            // Never mutates state, never writes WAL, and never leaks receipts belonging to another mod or domain.
+            if (msg.Ops.Length == 0)
+            {
+                if (!durableWal || playerId == Guid.Empty || msg.ClientRequestGuid == Guid.Empty)
+                {
+                    receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Invalid ModStateWrite operation count.");
+                    return false;
+                }
+                lock (SyncRoot)
+                {
+                    _walTx?.EnsureCommittedCutLocked();
+                    _wal?.EnsureNonMutatingReadIsClosed();
+                    if (TryGetCachedExternalReceiptLocked(playerId, msg.ClientRequestGuid, nowUtcMs,
+                        out OperationReceiptMsg found, out ushort foundOpKind) &&
+                        foundOpKind == (ushort)WalOpKind.ModStateTransaction)
+                    {
+                        if (!TryDecodeTransactionReceiptMetadata(found.ResultPayload, out uint cachedModId, out _) ||
+                            cachedModId == msg.ModId)
+                        {
+                            receipt = found;
+                            return false;
+                        }
+                    }
+                }
+                receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.UnknownOrArchived,
+                    "Transaction receipt not found or archived.");
+                return false;
+            }
+
             for (int i = 0; i < msg.Ops.Length; i++)
             {
                 ModStateWriteOp checkOp = msg.Ops[i];
@@ -712,8 +742,11 @@ namespace SailwindCoop.WorldServer
                 {
                     _walTx?.EnsureCommittedCutLocked();
                     _wal?.EnsureNonMutatingReadIsClosed();
+                    byte[] preHookHash = durableWal && msg.ClientRequestGuid != Guid.Empty
+                        ? ComputeCanonicalRequestHashLocked(msg.ModId, msg.Ops)
+                        : null;
                     if (durableWal && msg.ClientRequestGuid != Guid.Empty &&
-                        TryGetCachedExternalReceiptLocked(playerId, msg.ClientRequestGuid, nowUtcMs, out OperationReceiptMsg cached))
+                        TryResolveCachedWriteReceiptLocked(playerId, msg.ModId, msg.ClientRequestGuid, preHookHash, nowUtcMs, out OperationReceiptMsg cached))
                     {
                         receipt = cached;
                         return false;
@@ -767,8 +800,11 @@ namespace SailwindCoop.WorldServer
             {
                 _walTx?.EnsureCommittedCutLocked();
                 _wal?.EnsureNonMutatingReadIsClosed();
+                byte[] requestHash = durableWal && msg.ClientRequestGuid != Guid.Empty
+                    ? ComputeCanonicalRequestHashLocked(msg.ModId, msg.Ops)
+                    : null;
                 if (durableWal && msg.ClientRequestGuid != Guid.Empty &&
-                    TryGetCachedExternalReceiptLocked(playerId, msg.ClientRequestGuid, nowUtcMs, out OperationReceiptMsg cached))
+                    TryResolveCachedWriteReceiptLocked(playerId, msg.ModId, msg.ClientRequestGuid, requestHash, nowUtcMs, out OperationReceiptMsg cached))
                 {
                     receipt = cached;
                     return false;
@@ -881,7 +917,7 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < prepared.Count; i++)
                     newRevs[i] = prepared[i].NewRevision;
 
-                byte[] resultPayload = EncodeTransactionResultPayload(newRevs);
+                byte[] resultPayload = EncodeTransactionResultPayload(newRevs, msg.ModId, requestHash);
 
                 if (durableWal && _wal != null)
                 {
@@ -1476,14 +1512,23 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        public static byte[] EncodeTransactionResultPayload(uint[] revisions)
+        private const uint ReceiptMetadataMagic = 0x314D544Du; // "MTM1"
+
+        public static byte[] EncodeTransactionResultPayload(uint[] revisions, uint modId = 0u, byte[] requestHash = null)
         {
             uint[] arr = revisions ?? Array.Empty<uint>();
-            using (var ms = new MemoryStream(4 + arr.Length * 4))
+            bool hasMeta = modId != 0u && requestHash != null && requestHash.Length == 32;
+            using (var ms = new MemoryStream(2 + arr.Length * 4 + (hasMeta ? 40 : 0)))
             using (var bw = new BinaryWriter(ms))
             {
                 bw.Write((ushort)arr.Length);
                 for (int i = 0; i < arr.Length; i++) bw.Write(arr[i]);
+                if (hasMeta)
+                {
+                    bw.Write(ReceiptMetadataMagic);
+                    bw.Write(modId);
+                    bw.Write(requestHash, 0, 32);
+                }
                 return ms.ToArray();
             }
         }
@@ -1497,7 +1542,8 @@ namespace SailwindCoop.WorldServer
                 using (var br = new BinaryReader(ms))
                 {
                     ushort count = br.ReadUInt16();
-                    if (count * 4L > ms.Length - ms.Position) return Array.Empty<uint>();
+                    if (count > ModStateWriteMsg.MaxOpsPerWrite || count * 4L > ms.Length - ms.Position)
+                        return Array.Empty<uint>();
                     var arr = new uint[count];
                     for (int i = 0; i < count; i++) arr[i] = br.ReadUInt32();
                     return arr;
@@ -1507,6 +1553,171 @@ namespace SailwindCoop.WorldServer
             {
                 return Array.Empty<uint>();
             }
+        }
+
+        public static bool TryDecodeTransactionResultPayload(byte[] payload, out uint[] revisions)
+        {
+            revisions = Array.Empty<uint>();
+            if (payload == null || payload.Length < 2) return false;
+            try
+            {
+                using (var ms = new MemoryStream(payload, false))
+                using (var br = new BinaryReader(ms))
+                {
+                    ushort count = br.ReadUInt16();
+                    long remaining = ms.Length - ms.Position;
+                    long revsBytes = count * 4L;
+                    if (count > ModStateWriteMsg.MaxOpsPerWrite || (remaining != revsBytes && remaining != revsBytes + 40L))
+                        return false;
+                    var arr = new uint[count];
+                    for (int i = 0; i < count; i++) arr[i] = br.ReadUInt32();
+                    if (remaining == revsBytes + 40L)
+                    {
+                        if (br.ReadUInt32() != ReceiptMetadataMagic || br.ReadUInt32() == 0u)
+                            return false;
+                    }
+                    revisions = arr;
+                    return true;
+                }
+            }
+            catch
+            {
+                revisions = Array.Empty<uint>();
+                return false;
+            }
+        }
+
+        internal static bool TryDecodeTransactionReceiptMetadata(byte[] payload, out uint modId, out byte[] requestHash)
+        {
+            modId = 0u;
+            requestHash = null;
+            if (payload == null || payload.Length < 42) return false;
+            try
+            {
+                using (var ms = new MemoryStream(payload, false))
+                using (var br = new BinaryReader(ms))
+                {
+                    ushort count = br.ReadUInt16();
+                    long revsBytes = count * 4L;
+                    if (count > ModStateWriteMsg.MaxOpsPerWrite || ms.Length - ms.Position != revsBytes + 40L)
+                        return false;
+                    ms.Position += revsBytes;
+                    if (br.ReadUInt32() != ReceiptMetadataMagic) return false;
+                    modId = br.ReadUInt32();
+                    requestHash = br.ReadBytes(32);
+                    return modId != 0u && requestHash.Length == 32;
+                }
+            }
+            catch
+            {
+                modId = 0u;
+                requestHash = null;
+                return false;
+            }
+        }
+
+        private byte[] ComputeCanonicalRequestHashLocked(uint modId, ModStateWriteOp[] ops)
+        {
+            return ComputeCanonicalRequestHash(modId, ops, boatIndex =>
+                _db != null && _db.TryGetVesselByBoatIndex(boatIndex, out VesselRecord vr)
+                    ? vr.VesselId
+                    : Guid.Empty);
+        }
+
+        private const ModStateOpFlags DefinedOpFlagsMask =
+            ModStateOpFlags.Delete | ModStateOpFlags.CheckExpectedRevision | ModStateOpFlags.Persistent;
+
+        internal static byte[] ComputeCanonicalRequestHash(uint modId, ModStateWriteOp[] ops, Func<ushort, Guid> resolveVesselId = null)
+        {
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                bw.Write(ReceiptMetadataMagic);
+                bw.Write(modId);
+                int count = ops?.Length ?? 0;
+                bw.Write(count);
+                for (int i = 0; i < count; i++)
+                {
+                    var op = ops[i];
+                    if (op == null)
+                    {
+                        bw.Write((byte)0xFF);
+                        continue;
+                    }
+                    ModStateOpFlags flags = op.OpFlags & DefinedOpFlagsMask;
+                    bool checkCas = (flags & ModStateOpFlags.CheckExpectedRevision) != 0;
+                    bool del = (flags & ModStateOpFlags.Delete) != 0;
+                    Guid canonGuid = Guid.Empty;
+                    uint canonUInt = 0u;
+                    string canonScene = "";
+                    switch (op.Scope)
+                    {
+                        case ModStateScope.Vessel:
+                            canonGuid = op.EntityGuid;
+                            if (canonGuid == Guid.Empty && op.EntityUInt > 0u && op.EntityUInt <= ushort.MaxValue && resolveVesselId != null)
+                                canonGuid = resolveVesselId((ushort)op.EntityUInt);
+                            canonUInt = canonGuid != Guid.Empty ? 0u : op.EntityUInt;
+                            break;
+                        case ModStateScope.Item:
+                            canonUInt = op.EntityUInt;
+                            break;
+                        case ModStateScope.Player:
+                            canonGuid = op.EntityGuid;
+                            break;
+                        case ModStateScope.Scene:
+                            canonScene = ModIdHasher.SanitizeSceneKey(op.EntitySceneKey);
+                            break;
+                    }
+                    bw.Write((byte)op.Scope);
+                    bw.Write((byte)flags);
+                    bw.Write((byte)op.Visibility);
+                    bw.Write((byte)op.WritePolicy);
+                    bw.Write(op.KeyId);
+                    bw.Write(canonGuid.ToByteArray());
+                    bw.Write(canonUInt);
+                    bw.Write(canonScene);
+                    bw.Write(checkCas ? op.ExpectedRevision : 0u);
+                    byte[] val = del ? Array.Empty<byte>() : (op.Value ?? Array.Empty<byte>());
+                    bw.Write(val.Length);
+                    if (val.Length > 0) bw.Write(val, 0, val.Length);
+                }
+                bw.Flush();
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                    return sha.ComputeHash(ms.GetBuffer(), 0, (int)ms.Length);
+            }
+        }
+
+        private static bool BytesEqual(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+
+        private bool TryResolveCachedWriteReceiptLocked(Guid playerId, uint modId, Guid requestGuid,
+            byte[] requestHash, long nowUtcMs, out OperationReceiptMsg resolved)
+        {
+            resolved = null;
+            if (!TryGetCachedExternalReceiptLocked(playerId, requestGuid, nowUtcMs, out OperationReceiptMsg cached, out ushort opKind))
+                return false;
+            if (opKind != (ushort)WalOpKind.ModStateTransaction)
+            {
+                resolved = MakeReceipt(requestGuid, OperationReceiptStatus.Conflict,
+                    "Idempotency key already used by another operation domain.");
+                return true;
+            }
+            if (TryDecodeTransactionReceiptMetadata(cached.ResultPayload, out uint cachedModId, out byte[] cachedHash))
+            {
+                if (cachedModId != modId || (requestHash != null && !BytesEqual(cachedHash, requestHash)))
+                {
+                    resolved = MakeReceipt(requestGuid, OperationReceiptStatus.Conflict,
+                        "Idempotency key reused with different transaction parameters.");
+                    return true;
+                }
+            }
+            resolved = cached;
+            return true;
         }
 
         private List<ModStateBaselineMsg> PackBaselines(
@@ -1891,13 +2102,16 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private bool TryGetCachedExternalReceiptLocked(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg cached)
+        private bool TryGetCachedExternalReceiptLocked(Guid playerId, Guid requestGuid, long nowUtcMs,
+            out OperationReceiptMsg cached, out ushort opKind)
         {
             cached = null;
-            if (_economy != null)
-                return _economy.TryGetExternalCachedReceipt(playerId, requestGuid, nowUtcMs, out cached);
-            if (_receipts != null && _receipts.TryGet(playerId, requestGuid, nowUtcMs, out OperationReceiptRecord rec))
+            opKind = 0;
+            if (_receipts != null)
             {
+                if (!_receipts.TryGet(playerId, requestGuid, nowUtcMs, out OperationReceiptRecord rec))
+                    return false;
+                opKind = rec.OpKind;
                 cached = new OperationReceiptMsg
                 {
                     OperationId = rec.OperationId,
@@ -1908,6 +2122,8 @@ namespace SailwindCoop.WorldServer
                 };
                 return true;
             }
+            if (_economy != null)
+                return _economy.TryGetExternalCachedReceipt(playerId, requestGuid, nowUtcMs, out cached, out opKind);
             return false;
         }
 

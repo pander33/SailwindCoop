@@ -245,6 +245,10 @@ namespace SailwindCoop.ModApi
             Status == OperationReceiptStatus.Applied ||
             Status == OperationReceiptStatus.DuplicateCached;
 
+        public bool IsUncertain =>
+            Status == OperationReceiptStatus.UnknownOrArchived ||
+            Status == OperationReceiptStatus.Pending;
+
         public ModTransactionResult(
             Guid clientRequestGuid,
             ulong operationId,
@@ -730,6 +734,29 @@ namespace SailwindCoop.ModApi
         Guid SubmitTransaction(
             Action<ModStateTransactionBuilder> build,
             Action<ModTransactionResult> onReceipt = null);
+
+        /// <summary>
+        /// Submits a durable CAS/WAL transaction bound to a caller-saved idempotency key.
+        /// While the key is in-flight (<see cref="OperationReceiptStatus.Pending"/>) or marked
+        /// uncertain after timeout/disconnect (<see cref="OperationReceiptStatus.UnknownOrArchived"/>),
+        /// re-submission is blocked until resolved via <see cref="QueryTransactionStatus"/> or
+        /// <see cref="AcknowledgeUncertainTransaction"/>.
+        /// </summary>
+        Guid SubmitTransactionWithKey(
+            Guid clientRequestGuid,
+            Action<ModStateTransactionBuilder> build,
+            Action<ModTransactionResult> onReceipt = null);
+
+        /// <summary>
+        /// Read-only status query for a saved transaction key without executing or mutating state.
+        /// Distinguishes Applied/DuplicateCached, Pending, and UnknownOrArchived (including cache eviction).
+        /// </summary>
+        bool QueryTransactionStatus(
+            Guid clientRequestGuid,
+            Action<ModTransactionResult> onStatus);
+
+        bool IsTransactionUncertain(Guid clientRequestGuid);
+        bool AcknowledgeUncertainTransaction(Guid clientRequestGuid);
 
         event Action<ModStateChangeEvent> StateChanged;
     }

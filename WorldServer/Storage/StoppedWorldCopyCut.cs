@@ -73,10 +73,11 @@ namespace SailwindCoop.WorldServer
         {
             string path = stopped.RequireStoppedWorldLease();
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(path, allowMissing: false);
-            if (!isStage && (StoppedWorldPackProof.MarkerExists(path, CheckpointWriter.WorldPackStageMarker) ||
-                StoppedWorldPackProof.MarkerExists(path, StoppedWorldPackProof.SoloImportReceipt) ||
+            if (!isStage && (StoppedWorldPackProof.MarkerExists(path, StoppedWorldPackProof.SoloImportReceipt) ||
                 SoloActiveProof.ReadIfCompleted(path) != null))
-                throw new InvalidDataException("This world is staged offline and cannot be captured as a World Pack source.");
+                throw new InvalidDataException("This Solo world is staged offline and cannot be captured as a World Pack source.");
+            if (!isStage && StoppedWorldPackProof.HasActivationEvidence(path))
+                StoppedWorldPackProof.ReadCompletedActivationIfPresent(path);
             if (!DedicatedWorldProfile.HasCurrentMarker(path))
                 throw new InvalidDataException("The selected copy does not have the current playable world profile.");
             // Only a self-contained config supplies these explicit staging rules.

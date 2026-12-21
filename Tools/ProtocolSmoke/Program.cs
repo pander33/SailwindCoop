@@ -1245,6 +1245,8 @@ namespace ProtocolSmoke
                     Events = new[] { new ActiveEventsDto { EventId = 3, PortId = 5, GoodId = 101, StartDay = 14, EndDay = 18, Amount = 25f } },
                 },
                 new OperationReceiptMsg { OperationId = 9001UL, ClientRequestGuid = Guid.NewGuid(), Status = (byte)OperationReceiptStatus.Applied, DomainRevision = 42, ResultPayload = new byte[] { 1, 2, 3 } },
+                new OperationReceiptMsg { OperationId = 0UL, ClientRequestGuid = Guid.NewGuid(), Status = (byte)OperationReceiptStatus.UnknownOrArchived, DomainRevision = 42, ResultPayload = Array.Empty<byte>() },
+                new OperationReceiptMsg { OperationId = 0UL, ClientRequestGuid = Guid.NewGuid(), Status = (byte)OperationReceiptStatus.Pending, DomainRevision = 42, ResultPayload = Array.Empty<byte>() },
                 new RelayStampedEnvelopeMsg { BubbleId = 11, BubbleEpoch = 5, TrueSenderNetId = 4, InnerMsgType = MsgType.SteerRequest, InnerPayload = new byte[] { 7, 8, 9, 10 } },
                 new BubbleControlEnvelopeMsg { SubType = 42, Payload = new byte[] { 11, 12, 13 } },
                 new WorldAdminEnvelopeMsg { SubType = (ushort)WorldAdminSubType.StatusQuery, Payload = new byte[] { 1, 0, 2 } },
@@ -1270,6 +1272,14 @@ namespace ProtocolSmoke
                     BoatOrRangeRef = 15,
                     ProximityMeters = 350,
                     Payload = new byte[] { 1, 2, 3, 4 },
+                },
+                new ModStateWriteMsg
+                {
+                    ClientRequestGuid = Guid.NewGuid(),
+                    WriteMode = ModStateWriteMode.DurableWalTransaction,
+                    ModId = ModIdHasher.ComputeModId("com.example.alpha"),
+                    BubbleEpoch = 5,
+                    Ops = Array.Empty<ModStateWriteOp>(),
                 },
                 new ModStateWriteMsg
                 {

@@ -746,6 +746,100 @@ namespace SailwindCoop.ModApi
             return true;
         }
 
+        private static bool ValidateMultiCasBridgeArgs(
+            byte[] scopes,
+            ushort[] keyIds,
+            byte[][] values,
+            out string error)
+        {
+            error = "";
+            if (scopes == null || keyIds == null || scopes.Length == 0 || scopes.Length != keyIds.Length)
+            {
+                error = "Invalid transaction scopes or keyIds.";
+                return false;
+            }
+            if (scopes.Length > ModStateWriteMsg.MaxOpsPerWrite)
+            {
+                error = "Transaction exceeds maximum of " + ModStateWriteMsg.MaxOpsPerWrite + " operations.";
+                return false;
+            }
+            for (int i = 0; i < scopes.Length; i++)
+            {
+                if (!Enum.IsDefined(typeof(ModStateScope), scopes[i]))
+                {
+                    error = "Invalid ModStateScope byte at index " + i + ".";
+                    return false;
+                }
+                byte[] val = values != null && i < values.Length ? values[i] : null;
+                if (val != null && val.Length > ModStateWriteOp.MaxValueBytes)
+                {
+                    error = "Value exceeds " + ModStateWriteOp.MaxValueBytes + " bytes at index " + i + ".";
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static void PopulateMultiCasBuilder(
+            ModStateTransactionBuilder tx,
+            byte[] scopes,
+            ushort[] keyIds,
+            ushort[] boatIndices,
+            uint[] itemIds,
+            Guid[] playerIds,
+            string[] sceneKeys,
+            byte[][] values,
+            uint[] expectedRevisions,
+            bool[] checkCas)
+        {
+            int n = scopes.Length;
+            for (int i = 0; i < n; i++)
+            {
+                var scope = (ModStateScope)scopes[i];
+                ushort keyId = keyIds[i];
+                ushort boat = boatIndices != null && i < boatIndices.Length ? boatIndices[i] : (ushort)0;
+                uint item = itemIds != null && i < itemIds.Length ? itemIds[i] : 0u;
+                Guid pid = playerIds != null && i < playerIds.Length ? playerIds[i] : Guid.Empty;
+                string scene = sceneKeys != null && i < sceneKeys.Length ? (sceneKeys[i] ?? "") : "";
+                byte[] val = values != null && i < values.Length ? values[i] : null;
+                bool doCas = checkCas != null && i < checkCas.Length && checkCas[i];
+                uint expRev = expectedRevisions != null && i < expectedRevisions.Length ? expectedRevisions[i] : 0u;
+
+                if (val == null)
+                {
+                    tx.Delete(scope, keyId, boat, item, pid, scene, doCas ? (uint?)expRev : null);
+                }
+                else if (doCas)
+                {
+                    tx.PutCas(scope, keyId, val, expRev, boat, item, pid, scene);
+                }
+                else
+                {
+                    switch (scope)
+                    {
+                        case ModStateScope.Global: tx.PutGlobal(keyId, val); break;
+                        case ModStateScope.Vessel: tx.PutVessel(boat, keyId, val); break;
+                        case ModStateScope.Item: tx.PutItem(item, keyId, val); break;
+                        case ModStateScope.Player: tx.PutPlayer(pid, keyId, val); break;
+                        case ModStateScope.Scene: tx.PutScene(scene, keyId, val); break;
+                        default:
+                            throw new ArgumentException("Unknown ModStateScope byte: " + scopes[i]);
+                    }
+                }
+            }
+        }
+
+        private static void SafeInvokeBridgeReceipt(
+            Action<Guid, ulong, byte, uint[], string> onReceipt,
+            Guid reqGuid,
+            byte status,
+            string error)
+        {
+            if (onReceipt == null) return;
+            try { onReceipt(reqGuid, 0UL, status, Array.Empty<uint>(), error ?? ""); }
+            catch { }
+        }
+
         public static Guid SubmitMultiCas(
             string modGuid,
             byte[] scopes,
@@ -759,49 +853,80 @@ namespace SailwindCoop.ModApi
             bool[] checkCas,
             Action<Guid, ulong, byte, uint[], string> onReceipt)
         {
-            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle) ||
-                scopes == null || keyIds == null || scopes.Length == 0 || scopes.Length != keyIds.Length)
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+            {
+                SafeInvokeBridgeReceipt(onReceipt, Guid.Empty, (byte)OperationReceiptStatus.Rejected, "Mod is not registered.");
                 return Guid.Empty;
+            }
+            if (!ValidateMultiCasBridgeArgs(scopes, keyIds, values, out string argErr))
+            {
+                SafeInvokeBridgeReceipt(onReceipt, Guid.Empty, (byte)OperationReceiptStatus.Rejected, argErr);
+                return Guid.Empty;
+            }
 
-            int n = scopes.Length;
             return handle.State.SubmitTransaction(
-                tx =>
-                {
-                    for (int i = 0; i < n; i++)
-                    {
-                        var scope = (ModStateScope)scopes[i];
-                        ushort keyId = keyIds[i];
-                        ushort boat = boatIndices != null && i < boatIndices.Length ? boatIndices[i] : (ushort)0;
-                        uint item = itemIds != null && i < itemIds.Length ? itemIds[i] : 0u;
-                        Guid pid = playerIds != null && i < playerIds.Length ? playerIds[i] : Guid.Empty;
-                        string scene = sceneKeys != null && i < sceneKeys.Length ? (sceneKeys[i] ?? "") : "";
-                        byte[] val = values != null && i < values.Length ? values[i] : null;
-                        bool doCas = checkCas != null && i < checkCas.Length && checkCas[i];
-                        uint expRev = expectedRevisions != null && i < expectedRevisions.Length ? expectedRevisions[i] : 0u;
-
-                        if (val == null)
-                        {
-                            tx.Delete(scope, keyId, boat, item, pid, scene, doCas ? (uint?)expRev : null);
-                        }
-                        else if (doCas)
-                        {
-                            tx.PutCas(scope, keyId, val, expRev, boat, item, pid, scene);
-                        }
-                        else
-                        {
-                            switch (scope)
-                            {
-                                case ModStateScope.Global: tx.PutGlobal(keyId, val); break;
-                                case ModStateScope.Vessel: tx.PutVessel(boat, keyId, val); break;
-                                case ModStateScope.Item: tx.PutItem(item, keyId, val); break;
-                                case ModStateScope.Player: tx.PutPlayer(pid, keyId, val); break;
-                                case ModStateScope.Scene: tx.PutScene(scene, keyId, val); break;
-                            }
-                        }
-                    }
-                },
+                tx => PopulateMultiCasBuilder(tx, scopes, keyIds, boatIndices, itemIds, playerIds, sceneKeys, values, expectedRevisions, checkCas),
                 res => onReceipt?.Invoke(res.ClientRequestGuid, res.OperationId, (byte)res.Status, res.Revisions, res.ErrorMessage));
         }
+
+        public static Guid SubmitMultiCasWithKey(
+            string modGuid,
+            Guid clientRequestGuid,
+            byte[] scopes,
+            ushort[] keyIds,
+            ushort[] boatIndices,
+            uint[] itemIds,
+            Guid[] playerIds,
+            string[] sceneKeys,
+            byte[][] values,
+            uint[] expectedRevisions,
+            bool[] checkCas,
+            Action<Guid, ulong, byte, uint[], string> onReceipt)
+        {
+            if (clientRequestGuid == Guid.Empty)
+            {
+                SafeInvokeBridgeReceipt(onReceipt, Guid.Empty, (byte)OperationReceiptStatus.Rejected, "EmptyClientRequestGuid");
+                return Guid.Empty;
+            }
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+            {
+                SafeInvokeBridgeReceipt(onReceipt, clientRequestGuid, (byte)OperationReceiptStatus.Rejected, "Mod is not registered.");
+                return Guid.Empty;
+            }
+            if (!ValidateMultiCasBridgeArgs(scopes, keyIds, values, out string argErr))
+            {
+                SafeInvokeBridgeReceipt(onReceipt, clientRequestGuid, (byte)OperationReceiptStatus.Rejected, argErr);
+                return Guid.Empty;
+            }
+
+            return handle.State.SubmitTransactionWithKey(
+                clientRequestGuid,
+                tx => PopulateMultiCasBuilder(tx, scopes, keyIds, boatIndices, itemIds, playerIds, sceneKeys, values, expectedRevisions, checkCas),
+                res => onReceipt?.Invoke(res.ClientRequestGuid, res.OperationId, (byte)res.Status, res.Revisions, res.ErrorMessage));
+        }
+
+        public static bool QueryTransactionStatus(
+            string modGuid,
+            Guid clientRequestGuid,
+            Action<Guid, ulong, byte, uint[], string> onStatus)
+        {
+            if (clientRequestGuid == Guid.Empty || onStatus == null ||
+                !CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return false;
+            return handle.State.QueryTransactionStatus(
+                clientRequestGuid,
+                res => onStatus(res.ClientRequestGuid, res.OperationId, (byte)res.Status, res.Revisions, res.ErrorMessage));
+        }
+
+        public static bool IsTransactionUncertain(string modGuid, Guid clientRequestGuid)
+            => clientRequestGuid != Guid.Empty &&
+               CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle) &&
+               handle.State.IsTransactionUncertain(clientRequestGuid);
+
+        public static bool AcknowledgeUncertainTransaction(string modGuid, Guid clientRequestGuid)
+            => clientRequestGuid != Guid.Empty &&
+               CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle) &&
+               handle.State.AcknowledgeUncertainTransaction(clientRequestGuid);
 
         public static bool SetExtendedLifecycleCallbacks(
             string modGuid,

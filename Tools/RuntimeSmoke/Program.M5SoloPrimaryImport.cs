@@ -547,6 +547,24 @@ internal static partial class Program
                 .Invoke(null, new object[] { stopped, fingerprint, f.Key }), "staged offline");
         }
 
+        // 1b. Damaged Solo directory (.world-pack-staged deleted while .world-pack-activated SWSO2 remains) is also refused.
+        string stageFencePath = Path.Combine(cut.Destination, ".world-pack-staged");
+        byte[] savedStageFence = File.ReadAllBytes(stageFencePath);
+        File.Delete(stageFencePath);
+        try
+        {
+            using (var stopped = (IDisposable)f.Core("CheckpointWriter").GetMethod("OpenExistingStoppedWorld", M5SoloStatic)
+                .Invoke(null, new object[] { cut.Destination }))
+            {
+                M5SoloRefuses(() => f.Core("StoppedWorldCopyCut").GetMethod("Capture", M5SoloStatic)
+                    .Invoke(null, new object[] { stopped, fingerprint, f.Key }), "staged offline");
+            }
+        }
+        finally
+        {
+            File.WriteAllBytes(stageFencePath, savedStageFence);
+        }
+
         // 2. Ambiguous marker combinations (leftover receipt alongside activated marker) are rejected.
         string strayReceipt = Path.Combine(cut.Destination, ".world-pack-solo-import");
         File.Copy(activePath, strayReceipt);

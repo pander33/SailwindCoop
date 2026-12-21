@@ -80,6 +80,14 @@ namespace SailwindCoop.ModApi
         {
             public ModHandle Mod;
             public Action<ModTransactionResult> Callback;
+            public bool IsSavedKey;
+            public bool IsStatusQuery;
+        }
+
+        internal sealed class SoloSavedReceipt
+        {
+            public byte[] RequestHash;
+            public ModTransactionResult Result;
         }
 
         private sealed class PendingRpcEntry
@@ -152,6 +160,11 @@ namespace SailwindCoop.ModApi
             public readonly Dictionary<ushort, Func<ModPacketContext, ModPayloadReader, byte[]>> RpcHandlers = new Dictionary<ushort, Func<ModPacketContext, ModPayloadReader, byte[]>>();
             public readonly Dictionary<ModMediaKind, Action<ModStreamReceivedContext>> StreamHandlers = new Dictionary<ModMediaKind, Action<ModStreamReceivedContext>>();
             public readonly Dictionary<ModStateCacheKey, CachedStateValue> StateCache = new Dictionary<ModStateCacheKey, CachedStateValue>();
+            public readonly Dictionary<Guid, LinkedListNode<Guid>> UncertainSavedKeys = new Dictionary<Guid, LinkedListNode<Guid>>();
+            public readonly LinkedList<Guid> UncertainSavedKeyOrder = new LinkedList<Guid>();
+            public string UncertainSavedKeysWorldId = "";
+            public readonly Dictionary<Guid, SoloSavedReceipt> SoloSavedReceipts = new Dictionary<Guid, SoloSavedReceipt>();
+            public readonly LinkedList<Guid> SoloSavedReceiptOrder = new LinkedList<Guid>();
             public uint SoloRevisionSeq;
             public ModInputCaptureFlags InputCaptureFlags;
             public int ConsumedEscapeFrame = -1;
@@ -538,7 +551,19 @@ namespace SailwindCoop.ModApi
             }
 
             public Guid SubmitTransaction(Action<ModStateTransactionBuilder> build, Action<ModTransactionResult> onReceipt = null)
-                => SubmitTransactionInternal(_owner, build, onReceipt);
+                => SubmitTransactionInternal(_owner, Guid.Empty, isSavedKey: false, build, onReceipt);
+
+            public Guid SubmitTransactionWithKey(Guid clientRequestGuid, Action<ModStateTransactionBuilder> build, Action<ModTransactionResult> onReceipt = null)
+                => SubmitTransactionInternal(_owner, clientRequestGuid, isSavedKey: true, build, onReceipt);
+
+            public bool QueryTransactionStatus(Guid clientRequestGuid, Action<ModTransactionResult> onStatus)
+                => QueryTransactionStatusInternal(_owner, clientRequestGuid, onStatus);
+
+            public bool IsTransactionUncertain(Guid clientRequestGuid)
+                => IsTransactionUncertainInternal(_owner, clientRequestGuid);
+
+            public bool AcknowledgeUncertainTransaction(Guid clientRequestGuid)
+                => AcknowledgeUncertainTransactionInternal(_owner, clientRequestGuid);
         }
 
         private sealed class ModStreamServiceImpl : IModStreamService
@@ -652,6 +677,8 @@ namespace SailwindCoop.ModApi
 
         private static bool _sessionActiveFlag;
         private static bool _sessionStartedEmitted;
+        private static bool _teardownInProgress;
+        private static string _activeDedicatedWorldId = "";
         private static bool _p2pClientAwaitingInitialBaseline;
         private static float _p2pClientJoinBaselineDeadline;
         private static uint _nextStreamId = 1u;
@@ -662,7 +689,7 @@ namespace SailwindCoop.ModApi
         {
             get
             {
-                if (_sessionActiveFlag) return false;
+                if (_sessionActiveFlag || _teardownInProgress) return false;
                 var coop = CoopBehaviour.Instance;
                 return coop == null || !coop.HasModMultiplayerWorldContext;
             }

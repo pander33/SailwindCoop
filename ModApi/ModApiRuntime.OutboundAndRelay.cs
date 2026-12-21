@@ -295,12 +295,68 @@ namespace SailwindCoop.ModApi
             ExecuteWriteMessage(owner, writeMsg, null);
         }
 
+        private const int MaxUncertainSavedKeysPerMod = 256;
+        private const int MaxSoloSavedReceiptsPerMod = 256;
+
+        private static void MarkUncertainSavedKeyLocked(ModHandle owner, Guid key)
+        {
+            if (owner == null || key == Guid.Empty) return;
+            if (!string.IsNullOrEmpty(_activeDedicatedWorldId))
+                owner.UncertainSavedKeysWorldId = _activeDedicatedWorldId;
+            if (owner.UncertainSavedKeys.TryGetValue(key, out LinkedListNode<Guid> existing))
+            {
+                owner.UncertainSavedKeyOrder.Remove(existing);
+                owner.UncertainSavedKeyOrder.AddLast(existing);
+                return;
+            }
+            var node = owner.UncertainSavedKeyOrder.AddLast(key);
+            owner.UncertainSavedKeys[key] = node;
+            while (owner.UncertainSavedKeys.Count > MaxUncertainSavedKeysPerMod && owner.UncertainSavedKeyOrder.First != null)
+            {
+                LinkedListNode<Guid> oldest = owner.UncertainSavedKeyOrder.First;
+                owner.UncertainSavedKeyOrder.RemoveFirst();
+                owner.UncertainSavedKeys.Remove(oldest.Value);
+            }
+        }
+
+        private static bool ClearUncertainSavedKeyLocked(ModHandle owner, Guid key)
+        {
+            if (owner == null || key == Guid.Empty) return false;
+            if (!owner.UncertainSavedKeys.TryGetValue(key, out LinkedListNode<Guid> node)) return false;
+            owner.UncertainSavedKeys.Remove(key);
+            owner.UncertainSavedKeyOrder.Remove(node);
+            return true;
+        }
+
+        private static uint[] CloneRevs(uint[] revs)
+        {
+            if (revs == null || revs.Length == 0) return Array.Empty<uint>();
+            return (uint[])revs.Clone();
+        }
+
+        private static bool IsTransactionUncertainInternal(ModHandle owner, Guid clientRequestGuid)
+        {
+            if (owner == null || clientRequestGuid == Guid.Empty) return false;
+            lock (Sync) return owner.UncertainSavedKeys.ContainsKey(clientRequestGuid);
+        }
+
+        private static bool AcknowledgeUncertainTransactionInternal(ModHandle owner, Guid clientRequestGuid)
+        {
+            if (owner == null || clientRequestGuid == Guid.Empty) return false;
+            lock (Sync) return ClearUncertainSavedKeyLocked(owner, clientRequestGuid);
+        }
+
         private static Guid SubmitTransactionInternal(
             ModHandle owner,
+            Guid explicitRequestGuid,
+            bool isSavedKey,
             Action<ModStateTransactionBuilder> build,
             Action<ModTransactionResult> onReceipt)
         {
             if (build == null) throw new ArgumentNullException(nameof(build));
+            if (isSavedKey && explicitRequestGuid == Guid.Empty)
+                throw new ArgumentException("Saved-key transactions require a non-empty ClientRequestGuid.", nameof(explicitRequestGuid));
+
             var builder = new ModStateTransactionBuilder();
             build(builder);
             if (builder.Ops.Count == 0)
@@ -316,7 +372,32 @@ namespace SailwindCoop.ModApi
                 }
             }
 
-            Guid reqGuid = Guid.NewGuid();
+            Guid reqGuid = isSavedKey ? explicitRequestGuid : Guid.NewGuid();
+            SessionTopology topo = CurrentTopology;
+            if (isSavedKey && topo != SessionTopology.Offline)
+            {
+                ModTransactionResult? blocked = null;
+                lock (Sync)
+                {
+                    if (PendingTransactions.Contains(owner.ModId, reqGuid))
+                    {
+                        blocked = new ModTransactionResult(reqGuid, 0UL, OperationReceiptStatus.Pending,
+                            Array.Empty<uint>(), "Transaction is already in flight.");
+                    }
+                    else if (owner.UncertainSavedKeys.ContainsKey(reqGuid))
+                    {
+                        blocked = new ModTransactionResult(reqGuid, 0UL, OperationReceiptStatus.UnknownOrArchived,
+                            Array.Empty<uint>(), "Transaction outcome is uncertain; call QueryTransactionStatus or AcknowledgeUncertainTransaction first.");
+                    }
+                }
+                if (blocked.HasValue)
+                {
+                    if (onReceipt != null)
+                        owner.Faults.ExecuteGuarded("TransactionReceipt", NowMs(), () => onReceipt(blocked.Value));
+                    return reqGuid;
+                }
+            }
+
             var msg = new ModStateWriteMsg
             {
                 ClientRequestGuid = reqGuid,
@@ -326,11 +407,200 @@ namespace SailwindCoop.ModApi
                 Ops = builder.Ops.ToArray(),
             };
 
-            ExecuteWriteMessage(owner, msg, onReceipt);
+            ExecuteWriteMessage(owner, msg, onReceipt, isSavedKey);
             return reqGuid;
         }
 
-        private static void ExecuteWriteMessage(ModHandle owner, ModStateWriteMsg msg, Action<ModTransactionResult> onReceipt)
+        private static bool QueryTransactionStatusInternal(
+            ModHandle owner,
+            Guid clientRequestGuid,
+            Action<ModTransactionResult> onStatus)
+        {
+            if (owner == null || clientRequestGuid == Guid.Empty || onStatus == null)
+                return false;
+
+            lock (Sync)
+            {
+                if (PendingTransactions.Contains(owner.ModId, clientRequestGuid))
+                {
+                    var inFlight = new ModTransactionResult(clientRequestGuid, 0UL, OperationReceiptStatus.Pending,
+                        Array.Empty<uint>(), "Transaction is currently in flight.");
+                    QueuedCallbacks.Enqueue(new QueuedCallback
+                    {
+                        TargetMod = owner,
+                        Site = "TransactionStatus",
+                        IsTransactionCompletion = true,
+                        Invoke = () => onStatus(inFlight),
+                    });
+                    return true;
+                }
+            }
+
+            SessionTopology topo = CurrentTopology;
+            if (topo == SessionTopology.Offline)
+            {
+                ModTransactionResult res;
+                if (!IsSoloWorld)
+                {
+                    res = new ModTransactionResult(clientRequestGuid, 0UL, OperationReceiptStatus.UnknownOrArchived,
+                        Array.Empty<uint>(), "Network session is not ready.");
+                }
+                else
+                {
+                    lock (Sync)
+                    {
+                        if (owner.SoloSavedReceipts.TryGetValue(clientRequestGuid, out SoloSavedReceipt saved))
+                        {
+                            res = new ModTransactionResult(clientRequestGuid, saved.Result.OperationId,
+                                OperationReceiptStatus.DuplicateCached, CloneRevs(saved.Result.Revisions), "");
+                        }
+                        else
+                        {
+                            res = new ModTransactionResult(clientRequestGuid, 0UL, OperationReceiptStatus.UnknownOrArchived,
+                                Array.Empty<uint>(), "Transaction receipt not found or archived.");
+                        }
+                    }
+                }
+                owner.Faults.ExecuteGuarded("TransactionStatus", NowMs(), () => onStatus(res));
+                return true;
+            }
+
+            if (topo != SessionTopology.Dedicated && topo != SessionTopology.EmbeddedBubble)
+            {
+                var unsupported = new ModTransactionResult(clientRequestGuid, 0UL, OperationReceiptStatus.UnknownOrArchived,
+                    Array.Empty<uint>(), "Transaction status query requires a WorldServer session.");
+                owner.Faults.ExecuteGuarded("TransactionStatus", NowMs(), () => onStatus(unsupported));
+                return true;
+            }
+
+            var queryMsg = new ModStateWriteMsg
+            {
+                ClientRequestGuid = clientRequestGuid,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = owner.ModId,
+                BubbleEpoch = GetAuthority()?.ActiveBubbleEpoch ?? 0u,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            };
+
+            lock (Sync)
+            {
+                if (PendingTransactions.Contains(owner.ModId, clientRequestGuid))
+                {
+                    var inFlight = new ModTransactionResult(clientRequestGuid, 0UL, OperationReceiptStatus.Pending,
+                        Array.Empty<uint>(), "Transaction is currently in flight.");
+                    QueuedCallbacks.Enqueue(new QueuedCallback
+                    {
+                        TargetMod = owner,
+                        Site = "TransactionStatus",
+                        IsTransactionCompletion = true,
+                        Invoke = () => onStatus(inFlight),
+                    });
+                    return true;
+                }
+                PendingTransactions.Register(owner.ModId, clientRequestGuid, new PendingTxEntry
+                {
+                    Mod = owner,
+                    Callback = onStatus,
+                    IsSavedKey = true,
+                    IsStatusQuery = true,
+                }, SafeRealtime() + 30f);
+            }
+
+            CoopBehaviour coopDed = CoopBehaviour.Instance;
+            if (coopDed != null && coopDed.Dedicated != null && coopDed.Dedicated.IsConnected)
+            {
+                coopDed.Dedicated.Send(queryMsg, DeliveryMethod.ReliableOrdered);
+                return true;
+            }
+
+            // Transport dropped between topology check and send — consume pending entry, preserve/mark uncertain, report UnknownOrArchived.
+            lock (Sync)
+            {
+                if (PendingTransactions.TryTake(owner.ModId, clientRequestGuid, out PendingTxEntry dropped))
+                {
+                    MarkUncertainSavedKeyLocked(owner, clientRequestGuid);
+                    var lost = new ModTransactionResult(clientRequestGuid, 0UL, OperationReceiptStatus.UnknownOrArchived,
+                        Array.Empty<uint>(), "Network transport unavailable for status query.");
+                    QueuedCallbacks.Enqueue(MakeTransactionCompletion(dropped, lost));
+                }
+            }
+            return true;
+        }
+
+        private static bool ValidateSoloOp(ModStateWriteOp op, out string error)
+        {
+            error = "";
+            if (op == null) { error = "Null op in ModStateWrite."; return false; }
+            if (!Enum.IsDefined(typeof(ModStateScope), op.Scope) ||
+                !Enum.IsDefined(typeof(ModVisibility), op.Visibility) ||
+                !Enum.IsDefined(typeof(ModWritePolicy), op.WritePolicy))
+            {
+                error = "Invalid ModStateWrite op metadata.";
+                return false;
+            }
+            bool del = (op.OpFlags & ModStateOpFlags.Delete) != 0;
+            if (!del && op.Value != null && op.Value.Length > ModStateWriteOp.MaxValueBytes)
+            {
+                error = "Value exceeds 8192 bytes.";
+                return false;
+            }
+            switch (op.Scope)
+            {
+                case ModStateScope.Global:
+                    return true;
+                case ModStateScope.Vessel:
+                    if (op.EntityGuid == Guid.Empty && (op.EntityUInt == 0u || op.EntityUInt > ushort.MaxValue))
+                    {
+                        error = "Vessel key requires non-empty VesselId or valid BoatIndex.";
+                        return false;
+                    }
+                    return true;
+                case ModStateScope.Item:
+                    if (op.EntityUInt == 0u)
+                    {
+                        error = "Item key requires non-zero ItemId.";
+                        return false;
+                    }
+                    return true;
+                case ModStateScope.Player:
+                    if (op.EntityGuid == Guid.Empty)
+                    {
+                        error = "Player key requires non-empty PlayerId.";
+                        return false;
+                    }
+                    return true;
+                case ModStateScope.Scene:
+                    if (ModIdHasher.SanitizeSceneKey(op.EntitySceneKey).Length == 0)
+                    {
+                        error = "Scene key requires non-empty SceneKey.";
+                        return false;
+                    }
+                    return true;
+                default:
+                    error = "Unknown ModStateScope.";
+                    return false;
+            }
+        }
+
+        private static ModStateCacheKey BuildSoloCacheKey(ModStateWriteOp op)
+        {
+            ushort boatIdx = op.Scope == ModStateScope.Vessel
+                ? ResolveBoatIndex(op.EntityGuid, (ushort)Math.Min(ushort.MaxValue, op.EntityUInt))
+                : (ushort)0;
+            return new ModStateCacheKey
+            {
+                Scope = op.Scope,
+                KeyId = op.KeyId,
+                BoatIndex = boatIdx,
+                VesselId = op.Scope == ModStateScope.Vessel ? op.EntityGuid : Guid.Empty,
+                ItemId = op.Scope == ModStateScope.Item ? op.EntityUInt : 0u,
+                PlayerId = op.Scope == ModStateScope.Player ? op.EntityGuid : Guid.Empty,
+                SceneKey = op.Scope == ModStateScope.Scene ? ModIdHasher.SanitizeSceneKey(op.EntitySceneKey) : "",
+            };
+        }
+
+        private static void ExecuteWriteMessage(ModHandle owner, ModStateWriteMsg msg, Action<ModTransactionResult> onReceipt,
+            bool isSavedKey = false)
         {
             SessionTopology topo = CurrentTopology;
             if (topo == SessionTopology.Offline)
@@ -347,70 +617,123 @@ namespace SailwindCoop.ModApi
                     }
                     return;
                 }
+
+                for (int i = 0; i < msg.Ops.Length; i++)
+                {
+                    if (!ValidateSoloOp(msg.Ops[i], out string soloValErr))
+                    {
+                        if (onReceipt != null)
+                        {
+                            var rejected = new ModTransactionResult(msg.ClientRequestGuid, 0UL,
+                                OperationReceiptStatus.Rejected, Array.Empty<uint>(), soloValErr);
+                            owner.Faults.ExecuteGuarded("TransactionReceipt", NowMs(), () => onReceipt(rejected));
+                        }
+                        return;
+                    }
+                }
+
+                byte[] soloReqHash = isSavedKey ? ModStateStore.ComputeCanonicalRequestHash(owner.ModId, msg.Ops) : null;
                 uint[] revs = new uint[msg.Ops.Length];
+                uint[] conflictRevs = null;
                 var offlineChanges = new List<ModStateChangeEvent>(msg.Ops.Length);
                 bool casConflict = false;
+                ModTransactionResult? cachedSoloResult = null;
                 lock (Sync)
                 {
-                    var stagedRevs = new Dictionary<ModStateCacheKey, uint>();
-                    for (int i = 0; i < msg.Ops.Length; i++)
+                    if (isSavedKey && owner.SoloSavedReceipts.TryGetValue(msg.ClientRequestGuid, out SoloSavedReceipt existingSolo))
                     {
-                        ModStateWriteOp op = msg.Ops[i];
-                        bool checkCas = (op.OpFlags & ModStateOpFlags.CheckExpectedRevision) != 0 ||
-                                        op.WritePolicy == ModWritePolicy.TransactionalCasOnly;
-                        if (checkCas)
+                        if (ConstantTimeEqual(existingSolo.RequestHash, soloReqHash))
                         {
-                            ushort boatIdx = op.Scope == ModStateScope.Vessel
-                                ? ResolveBoatIndex(op.EntityGuid, (ushort)Math.Min(ushort.MaxValue, op.EntityUInt))
-                                : (ushort)0;
-                            var k = new ModStateCacheKey
-                            {
-                                Scope = op.Scope,
-                                KeyId = op.KeyId,
-                                BoatIndex = boatIdx,
-                                VesselId = op.Scope == ModStateScope.Vessel ? op.EntityGuid : Guid.Empty,
-                                ItemId = op.Scope == ModStateScope.Item ? op.EntityUInt : 0u,
-                                PlayerId = op.Scope == ModStateScope.Player ? op.EntityGuid : Guid.Empty,
-                                SceneKey = op.Scope == ModStateScope.Scene ? ModIdHasher.SanitizeSceneKey(op.EntitySceneKey) : "",
-                            };
-                            uint currentRev = stagedRevs.TryGetValue(k, out uint sRev)
-                                ? sRev
-                                : (owner.StateCache.TryGetValue(k, out CachedStateValue cur) && !cur.Deleted ? cur.Revision : 0u);
-                            if (currentRev != op.ExpectedRevision)
-                            {
-                                casConflict = true;
-                                break;
-                            }
-                            uint stagedNext = Math.Max(owner.SoloRevisionSeq, currentRev) + 1u;
-                            stagedRevs[k] = stagedNext;
+                            cachedSoloResult = new ModTransactionResult(msg.ClientRequestGuid, existingSolo.Result.OperationId,
+                                OperationReceiptStatus.DuplicateCached, CloneRevs(existingSolo.Result.Revisions), "");
+                        }
+                        else
+                        {
+                            cachedSoloResult = new ModTransactionResult(msg.ClientRequestGuid, 0UL,
+                                OperationReceiptStatus.Conflict, Array.Empty<uint>(),
+                                "Idempotency key reused with different transaction parameters.");
                         }
                     }
 
-                    if (!casConflict)
+                    if (!cachedSoloResult.HasValue)
                     {
+                        var stagedRevs = new Dictionary<ModStateCacheKey, uint>();
+                        uint stagedHighWater = owner.SoloRevisionSeq;
                         for (int i = 0; i < msg.Ops.Length; i++)
                         {
                             ModStateWriteOp op = msg.Ops[i];
-                            bool del = (op.OpFlags & ModStateOpFlags.Delete) != 0;
-                            uint nextRev = ++owner.SoloRevisionSeq;
-                            if (nextRev == 0u) nextRev = ++owner.SoloRevisionSeq;
-                            revs[i] = nextRev;
-                            ModStateChangeEvent? ev = ApplyDeltaEntryLocked(new ModStateDeltaEntry
+                            ModStateCacheKey k = BuildSoloCacheKey(op);
+                            uint currentRev = stagedRevs.TryGetValue(k, out uint sRev)
+                                ? sRev
+                                : (owner.StateCache.TryGetValue(k, out CachedStateValue cur) && !cur.Deleted ? cur.Revision : 0u);
+                            bool checkCas = (op.OpFlags & ModStateOpFlags.CheckExpectedRevision) != 0 ||
+                                            op.WritePolicy == ModWritePolicy.TransactionalCasOnly;
+                            if (checkCas && currentRev != op.ExpectedRevision)
                             {
-                                ModId = owner.ModId,
-                                Scope = op.Scope,
-                                DeltaFlags = (del ? ModStateDeltaFlags.Deleted : ModStateDeltaFlags.None) | ModStateDeltaFlags.Persistent,
-                                Visibility = op.Visibility,
-                                WritePolicy = op.WritePolicy,
-                                KeyId = op.KeyId,
-                                EntityGuid = op.EntityGuid,
-                                EntityUInt = op.EntityUInt,
-                                EntitySceneKey = op.EntitySceneKey,
-                                Revision = nextRev,
-                                Value = op.Value,
-                            }, isBaseline: false, enqueueCallback: false);
-                            if (ev.HasValue)
-                                offlineChanges.Add(ev.Value);
+                                casConflict = true;
+                                conflictRevs = new uint[msg.Ops.Length];
+                                for (int r = 0; r < msg.Ops.Length; r++)
+                                {
+                                    ModStateCacheKey rk = BuildSoloCacheKey(msg.Ops[r]);
+                                    conflictRevs[r] = owner.StateCache.TryGetValue(rk, out CachedStateValue rCur) && !rCur.Deleted
+                                        ? rCur.Revision : 0u;
+                                }
+                                break;
+                            }
+                            uint stagedNext = Math.Max(stagedHighWater, currentRev) + 1u;
+                            if (stagedNext == 0u) stagedNext = 1u;
+                            stagedHighWater = stagedNext;
+                            stagedRevs[k] = stagedNext;
+                        }
+
+                        if (!casConflict)
+                        {
+                            for (int i = 0; i < msg.Ops.Length; i++)
+                            {
+                                ModStateWriteOp op = msg.Ops[i];
+                                bool del = (op.OpFlags & ModStateOpFlags.Delete) != 0;
+                                ModStateCacheKey k = BuildSoloCacheKey(op);
+                                uint existingRev = owner.StateCache.TryGetValue(k, out CachedStateValue cur) && !cur.Deleted
+                                    ? cur.Revision : 0u;
+                                uint nextRev = Math.Max(owner.SoloRevisionSeq, existingRev) + 1u;
+                                if (nextRev == 0u) nextRev = 1u;
+                                owner.SoloRevisionSeq = nextRev;
+                                revs[i] = nextRev;
+                                ModStateChangeEvent? ev = ApplyDeltaEntryLocked(new ModStateDeltaEntry
+                                {
+                                    ModId = owner.ModId,
+                                    Scope = op.Scope,
+                                    DeltaFlags = (del ? ModStateDeltaFlags.Deleted : ModStateDeltaFlags.None) | ModStateDeltaFlags.Persistent,
+                                    Visibility = op.Visibility,
+                                    WritePolicy = op.WritePolicy,
+                                    KeyId = op.KeyId,
+                                    EntityGuid = op.EntityGuid,
+                                    EntityUInt = op.EntityUInt,
+                                    EntitySceneKey = op.EntitySceneKey,
+                                    Revision = nextRev,
+                                    Value = op.Value,
+                                }, isBaseline: false, enqueueCallback: false);
+                                if (ev.HasValue)
+                                    offlineChanges.Add(ev.Value);
+                            }
+
+                            if (isSavedKey)
+                            {
+                                var storedRes = new ModTransactionResult(msg.ClientRequestGuid,
+                                    revs.Length > 0 ? revs[revs.Length - 1] : 0UL, OperationReceiptStatus.Applied, CloneRevs(revs), "");
+                                owner.SoloSavedReceipts[msg.ClientRequestGuid] = new SoloSavedReceipt
+                                {
+                                    RequestHash = soloReqHash,
+                                    Result = storedRes,
+                                };
+                                owner.SoloSavedReceiptOrder.AddLast(msg.ClientRequestGuid);
+                                while (owner.SoloSavedReceipts.Count > MaxSoloSavedReceiptsPerMod && owner.SoloSavedReceiptOrder.First != null)
+                                {
+                                    Guid oldest = owner.SoloSavedReceiptOrder.First.Value;
+                                    owner.SoloSavedReceiptOrder.RemoveFirst();
+                                    owner.SoloSavedReceipts.Remove(oldest);
+                                }
+                            }
                         }
                     }
                 }
@@ -420,32 +743,77 @@ namespace SailwindCoop.ModApi
 
                 if (onReceipt != null)
                 {
-                    var txRes = casConflict
-                        ? new ModTransactionResult(msg.ClientRequestGuid, 0UL, OperationReceiptStatus.Conflict, Array.Empty<uint>(), "Solo CAS revision mismatch.")
-                        : new ModTransactionResult(msg.ClientRequestGuid, revs.Length > 0 ? revs[revs.Length - 1] : 0UL, OperationReceiptStatus.Applied, revs, "");
+                    ModTransactionResult txRes = cachedSoloResult.HasValue
+                        ? cachedSoloResult.Value
+                        : (casConflict
+                            ? new ModTransactionResult(msg.ClientRequestGuid, 0UL, OperationReceiptStatus.Conflict, conflictRevs ?? Array.Empty<uint>(), "Solo CAS revision mismatch.")
+                            : new ModTransactionResult(msg.ClientRequestGuid, revs.Length > 0 ? revs[revs.Length - 1] : 0UL, OperationReceiptStatus.Applied, CloneRevs(revs), ""));
                     owner.Faults.ExecuteGuarded("TransactionReceipt", NowMs(), () => onReceipt(txRes));
                 }
                 return;
             }
 
-            if (msg.WriteMode == ModStateWriteMode.DurableWalTransaction && msg.ClientRequestGuid != Guid.Empty && onReceipt != null)
-            {
-                lock (Sync)
-                {
-                    PendingTransactions.Register(msg.ClientRequestGuid, new PendingTxEntry
-                    {
-                        Mod = owner,
-                        Callback = onReceipt,
-                    }, SafeRealtime() + 30f);
-                }
-            }
-
             if (topo == SessionTopology.Dedicated || topo == SessionTopology.EmbeddedBubble)
             {
                 CoopBehaviour coopDed = CoopBehaviour.Instance;
-                if (coopDed != null && coopDed.Dedicated != null)
-                    coopDed.Dedicated.Send(msg, DeliveryMethod.ReliableOrdered);
+                bool canSend = coopDed != null && coopDed.Dedicated != null && coopDed.Dedicated.IsConnected;
+                if (!canSend)
+                {
+                    if (onReceipt != null)
+                    {
+                        var disconnected = new ModTransactionResult(msg.ClientRequestGuid, 0UL,
+                            OperationReceiptStatus.Rejected, Array.Empty<uint>(), "Network transport is disconnected.");
+                        owner.Faults.ExecuteGuarded("TransactionReceipt", NowMs(), () => onReceipt(disconnected));
+                    }
+                    return;
+                }
+
+                if (msg.WriteMode == ModStateWriteMode.DurableWalTransaction && msg.ClientRequestGuid != Guid.Empty && (onReceipt != null || isSavedKey))
+                {
+                    lock (Sync)
+                    {
+                        if (isSavedKey && (PendingTransactions.Contains(owner.ModId, msg.ClientRequestGuid) || owner.UncertainSavedKeys.ContainsKey(msg.ClientRequestGuid)))
+                        {
+                            var blocked = PendingTransactions.Contains(owner.ModId, msg.ClientRequestGuid)
+                                ? new ModTransactionResult(msg.ClientRequestGuid, 0UL, OperationReceiptStatus.Pending, Array.Empty<uint>(), "Transaction is already in flight.")
+                                : new ModTransactionResult(msg.ClientRequestGuid, 0UL, OperationReceiptStatus.UnknownOrArchived, Array.Empty<uint>(), "Transaction outcome is uncertain.");
+                            if (onReceipt != null)
+                                QueuedCallbacks.Enqueue(MakeTransactionCompletion(new PendingTxEntry { Mod = owner, Callback = onReceipt, IsSavedKey = true }, blocked));
+                            return;
+                        }
+                        PendingTransactions.Register(owner.ModId, msg.ClientRequestGuid, new PendingTxEntry
+                        {
+                            Mod = owner,
+                            Callback = onReceipt ?? (_ => { }),
+                            IsSavedKey = isSavedKey,
+                        }, SafeRealtime() + 30f);
+                    }
+                }
+
+                coopDed.Dedicated.Send(msg, DeliveryMethod.ReliableOrdered);
                 return;
+            }
+
+            if (msg.WriteMode == ModStateWriteMode.DurableWalTransaction && msg.ClientRequestGuid != Guid.Empty && (onReceipt != null || isSavedKey))
+            {
+                lock (Sync)
+                {
+                    if (isSavedKey && (PendingTransactions.Contains(owner.ModId, msg.ClientRequestGuid) || owner.UncertainSavedKeys.ContainsKey(msg.ClientRequestGuid)))
+                    {
+                        var blocked = PendingTransactions.Contains(owner.ModId, msg.ClientRequestGuid)
+                            ? new ModTransactionResult(msg.ClientRequestGuid, 0UL, OperationReceiptStatus.Pending, Array.Empty<uint>(), "Transaction is already in flight.")
+                            : new ModTransactionResult(msg.ClientRequestGuid, 0UL, OperationReceiptStatus.UnknownOrArchived, Array.Empty<uint>(), "Transaction outcome is uncertain.");
+                        if (onReceipt != null)
+                            QueuedCallbacks.Enqueue(MakeTransactionCompletion(new PendingTxEntry { Mod = owner, Callback = onReceipt, IsSavedKey = true }, blocked));
+                        return;
+                    }
+                    PendingTransactions.Register(owner.ModId, msg.ClientRequestGuid, new PendingTxEntry
+                    {
+                        Mod = owner,
+                        Callback = onReceipt ?? (_ => { }),
+                        IsSavedKey = isSavedKey,
+                    }, SafeRealtime() + 30f);
+                }
             }
 
             // LegacyP2P

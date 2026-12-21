@@ -56,6 +56,8 @@ namespace SailwindCoop.ModBridge
         public const byte ReceiptDuplicateCached = 1;
         public const byte ReceiptRejected = 2;
         public const byte ReceiptConflict = 3;
+        public const byte ReceiptUnknownOrArchived = 4;
+        public const byte ReceiptPending = 5;
 
         public const byte CaptureNone = 0;
         public const byte CaptureTypingText = 1;
@@ -138,6 +140,24 @@ namespace SailwindCoop.ModBridge
             uint[] expectedRevisions,
             bool[] checkCas,
             Action<Guid, ulong, byte, uint[], string> onReceipt);
+        private delegate Guid SubmitMultiCasWithKeyDel(
+            string modGuid,
+            Guid clientRequestGuid,
+            byte[] scopes,
+            ushort[] keyIds,
+            ushort[] boatIndices,
+            uint[] itemIds,
+            Guid[] playerIds,
+            string[] sceneKeys,
+            byte[][] values,
+            uint[] expectedRevisions,
+            bool[] checkCas,
+            Action<Guid, ulong, byte, uint[], string> onReceipt);
+        private delegate bool QueryTransactionStatusDel(
+            string modGuid,
+            Guid clientRequestGuid,
+            Action<Guid, ulong, byte, uint[], string> onStatus);
+        private delegate bool TransactionUncertainDel(string modGuid, Guid clientRequestGuid);
         private delegate bool SetExtendedLifecycleCallbacksDel(
             string modGuid,
             Action<uint, uint, uint, bool, bool, string> onBubbleAuthorityChanged,
@@ -241,6 +261,10 @@ namespace SailwindCoop.ModBridge
         private static SendRpcDel _sendRpc;
         private static RegisterRpcHandlerDel _registerRpcHandler;
         private static SubmitMultiCasDel _submitMultiCas;
+        private static SubmitMultiCasWithKeyDel _submitMultiCasWithKey;
+        private static QueryTransactionStatusDel _queryTransactionStatus;
+        private static TransactionUncertainDel _isTransactionUncertain;
+        private static TransactionUncertainDel _acknowledgeUncertainTransaction;
         private static SetExtendedLifecycleCallbacksDel _setExtendedLifecycleCallbacks;
         private static CreateInterpolatorDel _createInterpolator;
         private static PushInterpolatorSnapshotDel _pushInterpolatorSnapshot;
@@ -296,8 +320,18 @@ namespace SailwindCoop.ModBridge
             public uint Revision;
         }
 
+        private sealed class SoloSavedTxEntry
+        {
+            public byte[] ParamHash;
+            public ulong OperationId;
+            public uint[] Revisions;
+        }
+
+        private const int MaxSoloSavedReceipts = 256;
         private readonly object _soloLock = new object();
         private readonly Dictionary<SoloStateKey, SoloStateEntry> _soloState = new Dictionary<SoloStateKey, SoloStateEntry>();
+        private readonly Dictionary<Guid, SoloSavedTxEntry> _soloSavedReceipts = new Dictionary<Guid, SoloSavedTxEntry>();
+        private readonly LinkedList<Guid> _soloSavedReceiptOrder = new LinkedList<Guid>();
         private uint _soloRevSeq = 1u;
 
         public string ModGuid { get; private set; }
@@ -534,6 +568,18 @@ namespace SailwindCoop.ModBridge
             {
                 EnsureBound();
                 return _hasBridgeV4;
+            }
+        }
+
+        public static bool HasSavedKeyTransactions
+        {
+            get
+            {
+                EnsureBound();
+                return _submitMultiCasWithKey != null &&
+                       _queryTransactionStatus != null &&
+                       _isTransactionUncertain != null &&
+                       _acknowledgeUncertainTransaction != null;
             }
         }
 
@@ -1012,15 +1058,349 @@ namespace SailwindCoop.ModBridge
             Guid[] playerIds = null,
             string[] sceneKeys = null)
         {
-            if (EnsureBound() && _submitMultiCas != null)
+            if (EnsureBound())
             {
-                return _submitMultiCas(
-                    ModGuid, scopes, keyIds, boatIndices, itemIds, playerIds, sceneKeys,
-                    values, expectedRevisions, checkCas, onReceipt);
+                if (_submitMultiCas != null)
+                {
+                    return _submitMultiCas(
+                        ModGuid, scopes, keyIds, boatIndices, itemIds, playerIds, sceneKeys,
+                        values, expectedRevisions, checkCas, onReceipt);
+                }
+                if (onReceipt != null)
+                    onReceipt(Guid.Empty, 0UL, ReceiptRejected, new uint[0], "MissingCapability");
+                return Guid.Empty;
             }
+            if (_bindFailure != "MissingCoop")
+            {
+                if (onReceipt != null)
+                    onReceipt(Guid.Empty, 0UL, ReceiptRejected, new uint[0], _bindFailure);
+                return Guid.Empty;
+            }
+            return ExecuteStandaloneSoloMultiCas(
+                Guid.NewGuid(), false, scopes, keyIds, boatIndices, itemIds, playerIds, sceneKeys,
+                values, expectedRevisions, checkCas, onReceipt);
+        }
+
+        public Guid SubmitMultiCasWithKey(
+            Guid clientRequestGuid,
+            byte[] scopes,
+            ushort[] keyIds,
+            byte[][] values,
+            uint[] expectedRevisions,
+            bool[] checkCas,
+            Action<Guid, ulong, byte, uint[], string> onReceipt = null,
+            ushort[] boatIndices = null,
+            uint[] itemIds = null,
+            Guid[] playerIds = null,
+            string[] sceneKeys = null)
+        {
+            if (clientRequestGuid == Guid.Empty)
+            {
+                if (onReceipt != null)
+                    onReceipt(Guid.Empty, 0UL, ReceiptRejected, new uint[0], "EmptyClientRequestGuid");
+                return Guid.Empty;
+            }
+            if (EnsureBound())
+            {
+                if (_submitMultiCasWithKey != null)
+                {
+                    return _submitMultiCasWithKey(
+                        ModGuid, clientRequestGuid, scopes, keyIds, boatIndices, itemIds, playerIds, sceneKeys,
+                        values, expectedRevisions, checkCas, onReceipt);
+                }
+                if (onReceipt != null)
+                    onReceipt(clientRequestGuid, 0UL, ReceiptRejected, new uint[0], "MissingCapability");
+                return Guid.Empty;
+            }
+            if (_bindFailure != "MissingCoop")
+            {
+                if (onReceipt != null)
+                    onReceipt(clientRequestGuid, 0UL, ReceiptRejected, new uint[0], _bindFailure);
+                return Guid.Empty;
+            }
+            return ExecuteStandaloneSoloMultiCas(
+                clientRequestGuid, true, scopes, keyIds, boatIndices, itemIds, playerIds, sceneKeys,
+                values, expectedRevisions, checkCas, onReceipt);
+        }
+
+        public bool QueryTransactionStatus(
+            Guid clientRequestGuid,
+            Action<Guid, ulong, byte, uint[], string> onStatus)
+        {
+            if (clientRequestGuid == Guid.Empty || onStatus == null)
+                return false;
+            if (EnsureBound())
+            {
+                if (_queryTransactionStatus != null)
+                    return _queryTransactionStatus(ModGuid, clientRequestGuid, onStatus);
+                onStatus(clientRequestGuid, 0UL, ReceiptUnknownOrArchived, new uint[0], "MissingCapability");
+                return true;
+            }
+            if (_bindFailure != "MissingCoop")
+            {
+                onStatus(clientRequestGuid, 0UL, ReceiptUnknownOrArchived, new uint[0], _bindFailure);
+                return true;
+            }
+            ulong foundOp = 0UL;
+            uint[] foundRevs = null;
+            lock (_soloLock)
+            {
+                SoloSavedTxEntry saved;
+                if (_soloSavedReceipts.TryGetValue(clientRequestGuid, out saved))
+                {
+                    foundOp = saved.OperationId;
+                    foundRevs = CloneUints(saved.Revisions);
+                }
+            }
+            if (foundRevs != null)
+                onStatus(clientRequestGuid, foundOp, ReceiptDuplicateCached, foundRevs, "");
+            else
+                onStatus(clientRequestGuid, 0UL, ReceiptUnknownOrArchived, new uint[0], "Transaction receipt not found or archived.");
+            return true;
+        }
+
+        private static uint[] CloneUints(uint[] src)
+        {
+            if (src == null || src.Length == 0) return new uint[0];
+            uint[] copy = new uint[src.Length];
+            Buffer.BlockCopy(src, 0, copy, 0, src.Length * 4);
+            return copy;
+        }
+
+        private static bool HashEquals(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
+        }
+
+        private static byte[] ComputeStandaloneMultiCasHash(
+            byte[] scopes,
+            ushort[] keyIds,
+            ushort[] boatIndices,
+            uint[] itemIds,
+            Guid[] playerIds,
+            string[] sceneKeys,
+            byte[][] values,
+            uint[] expectedRevisions,
+            bool[] checkCas)
+        {
+            using (System.IO.MemoryStream ms = new System.IO.MemoryStream())
+            using (System.IO.BinaryWriter bw = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8))
+            {
+                bw.Write(scopes.Length);
+                for (int i = 0; i < scopes.Length; i++)
+                {
+                    byte sc = scopes[i];
+                    ushort boat = boatIndices != null && i < boatIndices.Length ? boatIndices[i] : (ushort)0;
+                    uint item = itemIds != null && i < itemIds.Length ? itemIds[i] : 0u;
+                    Guid pid = playerIds != null && i < playerIds.Length ? playerIds[i] : Guid.Empty;
+                    string scene = sceneKeys != null && i < sceneKeys.Length ? (sceneKeys[i] ?? "") : "";
+                    byte[] val = values != null && i < values.Length ? values[i] : null;
+                    bool doCas = checkCas != null && i < checkCas.Length && checkCas[i];
+                    uint expRev = doCas && expectedRevisions != null && i < expectedRevisions.Length ? expectedRevisions[i] : 0u;
+                    bw.Write(sc);
+                    bw.Write(keyIds[i]);
+                    bw.Write(sc == ScopeVessel ? boat : (ushort)0);
+                    bw.Write(sc == ScopeItem ? item : 0u);
+                    bw.Write((sc == ScopePlayer ? pid : Guid.Empty).ToByteArray());
+                    bw.Write(sc == ScopeScene ? scene : "");
+                    bw.Write(doCas);
+                    bw.Write(expRev);
+                    bw.Write(val == null);
+                    if (val != null)
+                    {
+                        bw.Write(val.Length);
+                        if (val.Length > 0) bw.Write(val, 0, val.Length);
+                    }
+                }
+                bw.Flush();
+                using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create())
+                    return sha.ComputeHash(ms.GetBuffer(), 0, (int)ms.Length);
+            }
+        }
+
+        private Guid ExecuteStandaloneSoloMultiCas(
+            Guid reqGuid,
+            bool isSavedKey,
+            byte[] scopes,
+            ushort[] keyIds,
+            ushort[] boatIndices,
+            uint[] itemIds,
+            Guid[] playerIds,
+            string[] sceneKeys,
+            byte[][] values,
+            uint[] expectedRevisions,
+            bool[] checkCas,
+            Action<Guid, ulong, byte, uint[], string> onReceipt)
+        {
+            if (scopes == null || keyIds == null || scopes.Length == 0 || scopes.Length != keyIds.Length || scopes.Length > 16)
+            {
+                if (onReceipt != null)
+                    onReceipt(reqGuid, 0UL, ReceiptRejected, new uint[0], "Invalid transaction arguments.");
+                return Guid.Empty;
+            }
+            int n = scopes.Length;
+            for (int i = 0; i < n; i++)
+            {
+                byte sc = scopes[i];
+                if (sc > ScopeScene)
+                {
+                    if (onReceipt != null)
+                        onReceipt(reqGuid, 0UL, ReceiptRejected, new uint[0], "Invalid ModStateScope.");
+                    return Guid.Empty;
+                }
+                byte[] val = values != null && i < values.Length ? values[i] : null;
+                if (val != null && val.Length > 8192)
+                {
+                    if (onReceipt != null)
+                        onReceipt(reqGuid, 0UL, ReceiptRejected, new uint[0], "Value exceeds 8192 bytes.");
+                    return Guid.Empty;
+                }
+            }
+
+            byte[] reqHash = isSavedKey
+                ? ComputeStandaloneMultiCasHash(scopes, keyIds, boatIndices, itemIds, playerIds, sceneKeys, values, expectedRevisions, checkCas)
+                : null;
+            byte status = ReceiptApplied;
+            ulong opId = 0UL;
+            uint[] resultRevs = new uint[n];
+            string errMsg = "";
+            List<Action> stateEvents = new List<Action>();
+
+            lock (_soloLock)
+            {
+                SoloSavedTxEntry existingSaved;
+                if (isSavedKey && _soloSavedReceipts.TryGetValue(reqGuid, out existingSaved))
+                {
+                    if (HashEquals(existingSaved.ParamHash, reqHash))
+                    {
+                        status = ReceiptDuplicateCached;
+                        opId = existingSaved.OperationId;
+                        resultRevs = CloneUints(existingSaved.Revisions);
+                    }
+                    else
+                    {
+                        status = ReceiptConflict;
+                        resultRevs = new uint[0];
+                        errMsg = "Idempotency key reused with different transaction parameters.";
+                    }
+                }
+                else
+                {
+                    Dictionary<SoloStateKey, uint> stagedRevs = new Dictionary<SoloStateKey, uint>();
+                    uint stagedHw = _soloRevSeq;
+                    bool conflict = false;
+                    for (int i = 0; i < n; i++)
+                    {
+                        ushort boat = boatIndices != null && i < boatIndices.Length ? boatIndices[i] : (ushort)0;
+                        uint item = itemIds != null && i < itemIds.Length ? itemIds[i] : 0u;
+                        Guid pid = playerIds != null && i < playerIds.Length ? playerIds[i] : Guid.Empty;
+                        string scene = sceneKeys != null && i < sceneKeys.Length ? (sceneKeys[i] ?? "") : "";
+                        SoloStateKey key = MakeKey(scopes[i], keyIds[i], boat, item, pid, scene);
+                        uint curRev;
+                        if (!stagedRevs.TryGetValue(key, out curRev))
+                        {
+                            SoloStateEntry cur;
+                            curRev = (_soloState.TryGetValue(key, out cur) && cur.Value != null) ? cur.Revision : 0u;
+                        }
+                        bool doCas = checkCas != null && i < checkCas.Length && checkCas[i];
+                        uint expRev = expectedRevisions != null && i < expectedRevisions.Length ? expectedRevisions[i] : 0u;
+                        if (doCas && curRev != expRev)
+                        {
+                            conflict = true;
+                            break;
+                        }
+                        uint nextStaged = (stagedHw > curRev ? stagedHw : curRev) + 1u;
+                        if (nextStaged == 0u) nextStaged = 1u;
+                        stagedHw = nextStaged;
+                        stagedRevs[key] = nextStaged;
+                    }
+
+                    if (conflict)
+                    {
+                        status = ReceiptConflict;
+                        errMsg = "Solo CAS revision mismatch.";
+                        for (int r = 0; r < n; r++)
+                        {
+                            ushort boat = boatIndices != null && r < boatIndices.Length ? boatIndices[r] : (ushort)0;
+                            uint item = itemIds != null && r < itemIds.Length ? itemIds[r] : 0u;
+                            Guid pid = playerIds != null && r < playerIds.Length ? playerIds[r] : Guid.Empty;
+                            string scene = sceneKeys != null && r < sceneKeys.Length ? (sceneKeys[r] ?? "") : "";
+                            SoloStateKey rk = MakeKey(scopes[r], keyIds[r], boat, item, pid, scene);
+                            SoloStateEntry cur;
+                            resultRevs[r] = (_soloState.TryGetValue(rk, out cur) && cur.Value != null) ? cur.Revision : 0u;
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            byte sc = scopes[i];
+                            ushort kid = keyIds[i];
+                            ushort boat = boatIndices != null && i < boatIndices.Length ? boatIndices[i] : (ushort)0;
+                            uint item = itemIds != null && i < itemIds.Length ? itemIds[i] : 0u;
+                            Guid pid = playerIds != null && i < playerIds.Length ? playerIds[i] : Guid.Empty;
+                            string scene = sceneKeys != null && i < sceneKeys.Length ? (sceneKeys[i] ?? "") : "";
+                            byte[] val = values != null && i < values.Length ? values[i] : null;
+                            bool deleted = val == null;
+                            byte[] copy = deleted ? null : CloneBytes(val);
+                            SoloStateKey key = MakeKey(sc, kid, boat, item, pid, scene);
+                            SoloStateEntry cur;
+                            uint curRev = (_soloState.TryGetValue(key, out cur) && cur.Value != null) ? cur.Revision : 0u;
+                            uint nextRev = (_soloRevSeq > curRev ? _soloRevSeq : curRev) + 1u;
+                            if (nextRev == 0u) nextRev = 1u;
+                            _soloRevSeq = nextRev;
+                            _soloState[key] = new SoloStateEntry { Value = copy, Revision = nextRev };
+                            resultRevs[i] = nextRev;
+                            byte[] evVal = deleted ? new byte[0] : CloneBytes(copy);
+                            stateEvents.Add(delegate
+                            {
+                                Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> ev = StateChanged;
+                                if (ev != null)
+                                    ev(sc, kid, boat, Guid.Empty, item, pid, scene, nextRev, deleted, false, false, evVal);
+                            });
+                        }
+                        opId = resultRevs.Length > 0 ? (ulong)resultRevs[resultRevs.Length - 1] : 0UL;
+                        if (isSavedKey)
+                        {
+                            _soloSavedReceipts[reqGuid] = new SoloSavedTxEntry
+                            {
+                                ParamHash = reqHash,
+                                OperationId = opId,
+                                Revisions = CloneUints(resultRevs),
+                            };
+                            _soloSavedReceiptOrder.AddLast(reqGuid);
+                            while (_soloSavedReceipts.Count > MaxSoloSavedReceipts && _soloSavedReceiptOrder.First != null)
+                            {
+                                Guid oldest = _soloSavedReceiptOrder.First.Value;
+                                _soloSavedReceiptOrder.RemoveFirst();
+                                _soloSavedReceipts.Remove(oldest);
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (int i = 0; i < stateEvents.Count; i++)
+                stateEvents[i]();
+
             if (onReceipt != null)
-                onReceipt(Guid.Empty, 0UL, ReceiptRejected, new uint[0], EnsureBound() ? "MissingCapability" : _bindFailure);
-            return Guid.Empty;
+                onReceipt(reqGuid, opId, status, CloneUints(resultRevs), errMsg);
+            return reqGuid;
+        }
+
+        public bool IsTransactionUncertain(Guid clientRequestGuid)
+        {
+            if (clientRequestGuid == Guid.Empty) return false;
+            return EnsureBound() && _isTransactionUncertain != null && _isTransactionUncertain(ModGuid, clientRequestGuid);
+        }
+
+        public bool AcknowledgeUncertainTransaction(Guid clientRequestGuid)
+        {
+            if (clientRequestGuid == Guid.Empty) return false;
+            return EnsureBound() && _acknowledgeUncertainTransaction != null && _acknowledgeUncertainTransaction(ModGuid, clientRequestGuid);
         }
 
         public static uint CreateInterpolator(byte space, float bufferSeconds = 0.10f)
@@ -1325,6 +1705,10 @@ namespace SailwindCoop.ModBridge
                         _sendRpc = TryBindOptional<SendRpcDel>(entryType, "SendRpc");
                         _registerRpcHandler = TryBindOptional<RegisterRpcHandlerDel>(entryType, "RegisterRpcHandler");
                         _submitMultiCas = TryBindOptional<SubmitMultiCasDel>(entryType, "SubmitMultiCas");
+                        _submitMultiCasWithKey = TryBindOptional<SubmitMultiCasWithKeyDel>(entryType, "SubmitMultiCasWithKey");
+                        _queryTransactionStatus = TryBindOptional<QueryTransactionStatusDel>(entryType, "QueryTransactionStatus");
+                        _isTransactionUncertain = TryBindOptional<TransactionUncertainDel>(entryType, "IsTransactionUncertain");
+                        _acknowledgeUncertainTransaction = TryBindOptional<TransactionUncertainDel>(entryType, "AcknowledgeUncertainTransaction");
                         _setExtendedLifecycleCallbacks = TryBindOptional<SetExtendedLifecycleCallbacksDel>(entryType, "SetExtendedLifecycleCallbacks");
                         _createInterpolator = TryBindOptional<CreateInterpolatorDel>(entryType, "CreateInterpolator");
                         _pushInterpolatorSnapshot = TryBindOptional<PushInterpolatorSnapshotDel>(entryType, "PushInterpolatorSnapshot");

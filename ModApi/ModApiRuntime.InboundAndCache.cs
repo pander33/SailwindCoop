@@ -50,25 +50,61 @@ namespace SailwindCoop.ModApi
 
             lock (Sync)
             {
-                if (!PendingTransactions.TryTake(receipt.ClientRequestGuid, out PendingTxEntry pending))
+                PendingTxEntry pending;
+                bool matched = ModStateStore.TryDecodeTransactionReceiptMetadata(receipt.ResultPayload, out uint receiptModId, out _)
+                    ? PendingTransactions.TryTake(receiptModId, receipt.ClientRequestGuid, out pending)
+                    : PendingTransactions.TryTakeByGuid(receipt.ClientRequestGuid, out pending);
+                if (!matched)
                     return false;
 
                 var status = Enum.IsDefined(typeof(OperationReceiptStatus), receipt.Status)
                     ? (OperationReceiptStatus)receipt.Status
-                    : OperationReceiptStatus.Rejected;
+                    : (pending.IsSavedKey ? OperationReceiptStatus.UnknownOrArchived : OperationReceiptStatus.Rejected);
                 uint[] revs = Array.Empty<uint>();
                 string err = "";
                 if (status == OperationReceiptStatus.Applied ||
-                    status == OperationReceiptStatus.DuplicateCached ||
-                    status == OperationReceiptStatus.Conflict)
+                    status == OperationReceiptStatus.DuplicateCached)
                 {
                     revs = ModStateStore.DecodeTransactionResultPayload(receipt.ResultPayload);
-                    if (status == OperationReceiptStatus.Conflict)
+                }
+                else if (status == OperationReceiptStatus.Conflict)
+                {
+                    if (ModStateStore.TryDecodeTransactionResultPayload(receipt.ResultPayload, out uint[] conflictRevs))
+                    {
+                        revs = conflictRevs;
                         err = "CAS revision conflict.";
+                    }
+                    else
+                    {
+                        err = receipt.ResultPayload != null && receipt.ResultPayload.Length > 0
+                            ? Encoding.UTF8.GetString(receipt.ResultPayload)
+                            : "Transaction conflict.";
+                    }
                 }
                 else if (receipt.ResultPayload != null && receipt.ResultPayload.Length > 0)
                 {
                     err = Encoding.UTF8.GetString(receipt.ResultPayload);
+                }
+
+                if (pending.IsSavedKey)
+                {
+                    if (pending.IsStatusQuery)
+                    {
+                        // A read-only status query only proves outcome on definitive Applied/DuplicateCached.
+                        // Rejected (e.g. rate limit / transient error), Conflict, or UnknownOrArchived must NEVER
+                        // clear an active uncertain fence.
+                        if (status == OperationReceiptStatus.Applied || status == OperationReceiptStatus.DuplicateCached)
+                            ClearUncertainSavedKeyLocked(pending.Mod, receipt.ClientRequestGuid);
+                        else if (status == OperationReceiptStatus.UnknownOrArchived)
+                            MarkUncertainSavedKeyLocked(pending.Mod, receipt.ClientRequestGuid);
+                    }
+                    else
+                    {
+                        if (status == OperationReceiptStatus.UnknownOrArchived)
+                            MarkUncertainSavedKeyLocked(pending.Mod, receipt.ClientRequestGuid);
+                        else if (status != OperationReceiptStatus.Pending)
+                            ClearUncertainSavedKeyLocked(pending.Mod, receipt.ClientRequestGuid);
+                    }
                 }
 
                 QueuedCallbacks.Enqueue(MakeTransactionCompletion(pending,
@@ -81,14 +117,22 @@ namespace SailwindCoop.ModApi
             => new QueuedCallback
             {
                 TargetMod = pending.Mod,
-                Site = "TransactionReceipt",
+                Site = pending.IsStatusQuery ? "TransactionStatus" : "TransactionReceipt",
                 IsTransactionCompletion = true,
                 Invoke = () => pending.Callback(result),
             };
 
         private static QueuedCallback MakeMissingReceiptCompletion(KeyValuePair<Guid, PendingTxEntry> entry, string error)
-            => MakeTransactionCompletion(entry.Value,
+        {
+            if (entry.Value.IsSavedKey)
+            {
+                MarkUncertainSavedKeyLocked(entry.Value.Mod, entry.Key);
+                return MakeTransactionCompletion(entry.Value,
+                    new ModTransactionResult(entry.Key, 0UL, OperationReceiptStatus.UnknownOrArchived, Array.Empty<uint>(), error));
+            }
+            return MakeTransactionCompletion(entry.Value,
                 new ModTransactionResult(entry.Key, 0UL, OperationReceiptStatus.Rejected, Array.Empty<uint>(), error));
+        }
 
         private static void OnReliablePacket(ModPacketReliableMsg msg, NetPeer fromPeer)
         {
@@ -228,10 +272,12 @@ namespace SailwindCoop.ModApi
             {
                 if (sendRejection && fromPeer != null)
                 {
+                    bool isStatusQuery = msg.WriteMode == ModStateWriteMode.DurableWalTransaction &&
+                        (msg.Ops == null || msg.Ops.Length == 0);
                     fromPeer.Send(new OperationReceiptMsg
                     {
                         ClientRequestGuid = msg.ClientRequestGuid,
-                        Status = (byte)OperationReceiptStatus.Rejected,
+                        Status = (byte)(isStatusQuery ? OperationReceiptStatus.UnknownOrArchived : OperationReceiptStatus.Rejected),
                         ResultPayload = Encoding.UTF8.GetBytes("ModStateWrite rate limit exceeded."),
                     }, DeliveryMethod.ReliableOrdered);
                 }

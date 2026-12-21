@@ -24,11 +24,13 @@ namespace SailwindCoop.WorldServer
             {
                 if (msg.ClientRequestGuid != Guid.Empty)
                 {
+                    bool isStatusQuery = msg.WriteMode == ModStateWriteMode.DurableWalTransaction &&
+                        (msg.Ops == null || msg.Ops.Length == 0);
                     _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, new OperationReceiptMsg
                     {
                         OperationId = 0UL,
                         ClientRequestGuid = msg.ClientRequestGuid,
-                        Status = (byte)OperationReceiptStatus.Rejected,
+                        Status = (byte)(isStatusQuery ? OperationReceiptStatus.UnknownOrArchived : OperationReceiptStatus.Rejected),
                         DomainRevision = Database.DomainRevision,
                         ResultPayload = Encoding.UTF8.GetBytes("ModStateWrite rate limit exceeded."),
                     });

@@ -580,6 +580,49 @@ public static class BridgeSmokeProgram
         if (CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=false offline"");
         if (CoopModBridge.HasBridgeV3) throw new Exception(""Expected HasBridgeV3=false offline"");
         if (CoopModBridge.HasBridgeV4) throw new Exception(""Expected HasBridgeV4=false offline"");
+        if (CoopModBridge.HasSavedKeyTransactions) throw new Exception(""Expected HasSavedKeyTransactions=false offline"");
+
+        // Standalone Solo (MissingCoop): SubmitMultiCasWithKey idempotency, conflict, and QueryTransactionStatus parity.
+        Guid soloSavedKey = Guid.NewGuid();
+        byte soloSt = 255; ulong soloOp = 0UL; uint[] soloRevs = null;
+        if (bridge.SubmitMultiCasWithKey(soloSavedKey,
+            new byte[] { CoopModBridge.ScopeGlobal, CoopModBridge.ScopeGlobal },
+            new ushort[] { 771, 771 },
+            new byte[][] { new byte[] { 1 }, new byte[] { 2 } },
+            new uint[] { 0u, 0u },
+            new bool[] { false, false },
+            delegate(Guid r, ulong op, byte st, uint[] rv, string e) { soloSt = st; soloOp = op; soloRevs = rv; }) != soloSavedKey ||
+            soloSt != CoopModBridge.ReceiptApplied || soloOp == 0UL || soloRevs == null || soloRevs.Length != 2)
+            throw new Exception(""Standalone Solo SubmitMultiCasWithKey failed (status="" + soloSt + "")"");
+        soloRevs[0] = 99999u; // Mutating caller array must not corrupt stored receipt
+        soloSt = 255; ulong soloDupOp = 0UL; uint[] soloDupRevs = null;
+        bridge.SubmitMultiCasWithKey(soloSavedKey,
+            new byte[] { CoopModBridge.ScopeGlobal, CoopModBridge.ScopeGlobal },
+            new ushort[] { 771, 771 },
+            new byte[][] { new byte[] { 1 }, new byte[] { 2 } },
+            new uint[] { 0u, 0u },
+            new bool[] { false, false },
+            delegate(Guid r, ulong op, byte st, uint[] rv, string e) { soloSt = st; soloDupOp = op; soloDupRevs = rv; });
+        if (soloSt != CoopModBridge.ReceiptDuplicateCached || soloDupOp != soloOp || soloDupRevs == null || soloDupRevs[0] == 99999u)
+            throw new Exception(""Standalone Solo replay must return cloned DuplicateCached (status="" + soloSt + "")"");
+        soloSt = 255;
+        bridge.SubmitMultiCasWithKey(soloSavedKey,
+            new byte[] { CoopModBridge.ScopeGlobal, CoopModBridge.ScopeGlobal },
+            new ushort[] { 771, 771 },
+            new byte[][] { new byte[] { 9 }, new byte[] { 2 } },
+            new uint[] { 0u, 0u },
+            new bool[] { false, false },
+            delegate(Guid r, ulong op, byte st, uint[] rv, string e) { soloSt = st; });
+        if (soloSt != CoopModBridge.ReceiptConflict)
+            throw new Exception(""Standalone Solo parameter mismatch must return Conflict (status="" + soloSt + "")"");
+        soloSt = 255; soloDupOp = 0UL;
+        if (!bridge.QueryTransactionStatus(soloSavedKey, delegate(Guid r, ulong op, byte st, uint[] rv, string e) { soloSt = st; soloDupOp = op; }) ||
+            soloSt != CoopModBridge.ReceiptDuplicateCached || soloDupOp != soloOp)
+            throw new Exception(""Standalone Solo QueryTransactionStatus hit failed (status="" + soloSt + "")"");
+        soloSt = 255;
+        if (!bridge.QueryTransactionStatus(Guid.NewGuid(), delegate(Guid r, ulong op, byte st, uint[] rv, string e) { soloSt = st; }) ||
+            soloSt != CoopModBridge.ReceiptUnknownOrArchived)
+            throw new Exception(""Standalone Solo QueryTransactionStatus miss failed (status="" + soloSt + "")"");
         if (!bridge.IsBubbleLeader()) throw new Exception(""Expected IsBubbleLeader=true offline"");
         if (bridge.GetBubbleId() != 0u || bridge.GetBubbleEpoch() != 0u) throw new Exception(""Expected bubble 0 offline"");
         uint soloCfgFp = CoopModBridge.ComputeConfigFingerprint(""a=1"", ""b=2"");
@@ -1350,6 +1393,219 @@ public static class BridgeSmokeProgram
         uint wc2Fp;
         if (!wc2Bridge.DeclareWorldContentAuto(new[] { ""brass-sextant"" }, new[] { 25201 }, new[] { 25201 }, new[] { 1 }, out wc2Fp) || wc2Fp == 0u)
             throw new Exception(""DeclareWorldContentAuto must support WorldContent v2 single items (boxPrefab == unitPrefab)"");
+
+        // M7 §7.2.1: Verify saved-key SubmitMultiCasWithKey, QueryTransactionStatus, uncertain blocking, and Solo idempotency/conflict.
+        if (!CoopModBridge.HasSavedKeyTransactions)
+            throw new Exception(""Expected HasSavedKeyTransactions=true with SailwindCoop loaded"");
+        CoopModBridge m7Bridge = new CoopModBridge(""com.smoke.m7savedkey"", ""M7 SavedKey"", ""1.0.0"", 1, CoopModBridge.PolicySessionSymmetric, 0u);
+        CoopModBridge m7PeerMod = new CoopModBridge(""com.smoke.m7othermod"", ""M7 OtherMod"", ""1.0.0"", 1, CoopModBridge.PolicySessionSymmetric, 0u);
+        Guid savedKey = Guid.NewGuid();
+        byte m7Status = 255;
+        ulong m7OpId = 0UL;
+        uint[] m7Revs = null;
+        // 1. Solo mode: first SubmitMultiCasWithKey applies (including multi-op same-key CAS staging!).
+        Guid returnedId = m7Bridge.SubmitMultiCasWithKey(
+            savedKey,
+            new byte[] { CoopModBridge.ScopeGlobal, CoopModBridge.ScopeGlobal },
+            new ushort[] { 701, 701 },
+            new byte[][] { new byte[] { 0x41 }, new byte[] { 0x42 } },
+            new uint[] { 0u, 1u },
+            new bool[] { false, true },
+            delegate(Guid req, ulong op, byte st, uint[] revs, string err) { m7Status = st; m7OpId = op; m7Revs = revs; });
+        if (returnedId != savedKey || m7Status != CoopModBridge.ReceiptApplied || m7OpId == 0UL || m7Revs == null || m7Revs.Length != 2)
+            throw new Exception(""Solo SubmitMultiCasWithKey multi-op same-key CAS apply failed (status="" + m7Status + "")"");
+        uint origRev0 = m7Revs[0];
+        m7Revs[0] = 77777u; // Must not mutate cached SoloSavedReceipts
+
+        // 2. Solo mode: same key + same params -> DuplicateCached with exact OperationId and unmutated Revisions.
+        m7Status = 255; ulong m7DupOp = 0UL; uint[] m7DupRevs = null;
+        m7Bridge.SubmitMultiCasWithKey(
+            savedKey,
+            new byte[] { CoopModBridge.ScopeGlobal, CoopModBridge.ScopeGlobal },
+            new ushort[] { 701, 701 },
+            new byte[][] { new byte[] { 0x41 }, new byte[] { 0x42 } },
+            new uint[] { 0u, 1u },
+            new bool[] { false, true },
+            delegate(Guid req, ulong op, byte st, uint[] revs, string err) { m7Status = st; m7DupOp = op; m7DupRevs = revs; });
+        if (m7Status != CoopModBridge.ReceiptDuplicateCached || m7DupOp != m7OpId || m7DupRevs == null || m7DupRevs[0] != origRev0)
+            throw new Exception(""Solo SubmitMultiCasWithKey replay must return cloned DuplicateCached (status="" + m7Status + "")"");
+
+        // 3. Solo mode: same key + different params -> Conflict.
+        m7Status = 255;
+        m7Bridge.SubmitMultiCasWithKey(
+            savedKey,
+            new byte[] { CoopModBridge.ScopeGlobal, CoopModBridge.ScopeGlobal },
+            new ushort[] { 701, 701 },
+            new byte[][] { new byte[] { 0x99 }, new byte[] { 0x42 } },
+            new uint[] { 0u, 1u },
+            new bool[] { false, true },
+            delegate(Guid req, ulong op, byte st, uint[] revs, string err) { m7Status = st; });
+        if (m7Status != CoopModBridge.ReceiptConflict)
+            throw new Exception(""Solo SubmitMultiCasWithKey parameter mismatch must return Conflict (status="" + m7Status + "")"");
+
+        // 3b. Solo mode: CAS conflict returns current revisions (non-empty) and invalid scope byte fails closed with Rejected.
+        m7Status = 255; uint[] m7ConflictRevs = null;
+        m7Bridge.SubmitMultiCasWithKey(
+            Guid.NewGuid(),
+            new byte[] { CoopModBridge.ScopeGlobal },
+            new ushort[] { 701 },
+            new byte[][] { new byte[] { 0x55 } },
+            new uint[] { 999u },
+            new bool[] { true },
+            delegate(Guid req, ulong op, byte st, uint[] revs, string err) { m7Status = st; m7ConflictRevs = revs; });
+        if (m7Status != CoopModBridge.ReceiptConflict || m7ConflictRevs == null || m7ConflictRevs.Length != 1 || m7ConflictRevs[0] != m7Revs[1])
+            throw new Exception(""Solo CAS conflict must return current revisions (status="" + m7Status + "")"");
+
+        m7Status = 255;
+        Guid badScopeRes = m7Bridge.SubmitMultiCasWithKey(
+            Guid.NewGuid(),
+            new byte[] { 99 },
+            new ushort[] { 701 },
+            new byte[][] { new byte[] { 0x11 } },
+            new uint[] { 0u },
+            new bool[] { false },
+            delegate(Guid req, ulong op, byte st, uint[] revs, string err) { m7Status = st; });
+        if (badScopeRes != Guid.Empty || m7Status != CoopModBridge.ReceiptRejected)
+            throw new Exception(""Invalid scope byte must fail closed with Rejected (status="" + m7Status + "")"");
+
+        // 4. Solo mode: QueryTransactionStatus recovers saved key and returns UnknownOrArchived for missing key.
+        m7Status = 255; m7DupOp = 0UL;
+        if (!m7Bridge.QueryTransactionStatus(savedKey, delegate(Guid req, ulong op, byte st, uint[] revs, string err) { m7Status = st; m7DupOp = op; }) ||
+            m7Status != CoopModBridge.ReceiptDuplicateCached || m7DupOp != m7OpId)
+            throw new Exception(""Solo QueryTransactionStatus did not recover applied saved key (status="" + m7Status + "")"");
+        m7Status = 255;
+        if (!m7Bridge.QueryTransactionStatus(Guid.NewGuid(), delegate(Guid req, ulong op, byte st, uint[] revs, string err) { m7Status = st; }) ||
+            m7Status != CoopModBridge.ReceiptUnknownOrArchived)
+            throw new Exception(""Solo QueryTransactionStatus missing key must return UnknownOrArchived (status="" + m7Status + "")"");
+
+        // 4b. OnSessionTeardown clears SoloSavedReceipts so stale ghost receipts cannot survive across StateCache clear (P0-4).
+        teardownMi.Invoke(null, new object[] { ""smoke-solo-clear"" });
+        m7Status = 255;
+        if (!m7Bridge.QueryTransactionStatus(savedKey, delegate(Guid req, ulong op, byte st, uint[] revs, string err) { m7Status = st; }) ||
+            m7Status != CoopModBridge.ReceiptUnknownOrArchived)
+            throw new Exception(""OnSessionTeardown must clear SoloSavedReceipts (status="" + m7Status + "")"");
+
+        // 5. Network uncertain fencing, per-mod PendingTransactions isolation, OnOperationReceipt handling, WorldId scoping, and LRU eviction.
+        // Assert every reflected runtime member is non-null so this test can NEVER silently skip!
+        FieldInfo pendingTxField = rtType.GetField(""PendingTransactions"", BindingFlags.NonPublic | BindingFlags.Static);
+        FieldInfo handlesByIdField = rtType.GetField(""HandlesById"", BindingFlags.NonPublic | BindingFlags.Static);
+        Type pendingEntryType = rtType.GetNestedType(""PendingTxEntry"", BindingFlags.NonPublic);
+        MethodInfo onOpReceiptMi = rtType.GetMethod(""OnOperationReceipt"", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo markUncertainMi = rtType.GetMethod(""MarkUncertainSavedKeyLocked"", BindingFlags.NonPublic | BindingFlags.Static);
+        Type opReceiptType = pluginAsm.GetType(""SailwindCoop.Net.OperationReceiptMsg"");
+        if (pendingTxField == null || handlesByIdField == null || pendingEntryType == null ||
+            onOpReceiptMi == null || markUncertainMi == null || opReceiptType == null)
+            throw new Exception(""Missing ModApiRuntime reflection seams for Wave 3 network fencing test"");
+
+        object pendingTxObj = pendingTxField.GetValue(null);
+        IDictionary handlesDict = (IDictionary)handlesByIdField.GetValue(null);
+        object m7HandleObj = handlesDict[m7Bridge.ModId];
+        object m7PeerHandleObj = handlesDict[m7PeerMod.ModId];
+        if (m7HandleObj == null || m7PeerHandleObj == null)
+            throw new Exception(""Failed to resolve ModHandle instances for Wave 3 test"");
+
+        MethodInfo pendingContainsMi = pendingTxObj.GetType().GetMethod(""Contains"", new Type[] { typeof(uint), typeof(Guid) });
+        MethodInfo pendingRegisterMi = pendingTxObj.GetType().GetMethod(""Register"", new Type[] { typeof(uint), typeof(Guid), pendingEntryType, typeof(float) });
+        if (pendingContainsMi == null || pendingRegisterMi == null)
+            throw new Exception(""Missing per-mod PendingModTransactions<T> overloads"");
+
+        Type txResType = pluginAsm.GetType(""SailwindCoop.ModApi.ModTransactionResult"");
+        Type txCbType = typeof(Action<>).MakeGenericType(txResType);
+
+        // Start dedicated session on world-A
+        ackMi.Invoke(null, new object[] { null, 5u, smokePid });
+        catchUpMi.Invoke(null, new object[] { ""world-A"", 5u, smokePid, null });
+        tickMi.Invoke(null, new object[] { 0.016f });
+
+        // 5a. Per-mod PendingTransactions isolation: Mod A and Mod B sharing a Guid do not collide.
+        Guid sharedNetKey = Guid.NewGuid();
+        byte m7TeardownStatus = 255;
+        MethodInfo captureStatusHelper = typeof(BridgeSmokeProgram).GetMethod(""CaptureTxStatusHelper"", BindingFlags.NonPublic | BindingFlags.Static);
+        _capturedTxStatus = 255;
+        object statusCb = Delegate.CreateDelegate(txCbType, captureStatusHelper.MakeGenericMethod(txResType));
+        object pendingEntryA = Activator.CreateInstance(pendingEntryType);
+        pendingEntryType.GetField(""Mod"").SetValue(pendingEntryA, m7HandleObj);
+        pendingEntryType.GetField(""Callback"").SetValue(pendingEntryA, statusCb);
+        pendingEntryType.GetField(""IsSavedKey"").SetValue(pendingEntryA, true);
+        pendingEntryType.GetField(""IsStatusQuery"").SetValue(pendingEntryA, false);
+        pendingRegisterMi.Invoke(pendingTxObj, new object[] { m7Bridge.ModId, sharedNetKey, pendingEntryA, 999999f });
+
+        if (!(bool)pendingContainsMi.Invoke(pendingTxObj, new object[] { m7Bridge.ModId, sharedNetKey }) ||
+            (bool)pendingContainsMi.Invoke(pendingTxObj, new object[] { m7PeerMod.ModId, sharedNetKey }))
+            throw new Exception(""PendingTransactions must isolate entries by (ModId, ClientRequestGuid)"");
+
+        // 5b. Disconnect without receipt -> reports UnknownOrArchived and marks sharedNetKey uncertain on world-A.
+        teardownMi.Invoke(null, new object[] { ""smoke-disconnect-lost-reply"" });
+        m7TeardownStatus = _capturedTxStatus;
+        if (m7TeardownStatus != CoopModBridge.ReceiptUnknownOrArchived || !m7Bridge.IsTransactionUncertain(sharedNetKey))
+            throw new Exception(""Teardown with in-flight saved key must report UnknownOrArchived and mark uncertain (status="" + m7TeardownStatus + "")"");
+        if (m7PeerMod.IsTransactionUncertain(sharedNetKey))
+            throw new Exception(""Uncertain fence must stay scoped to the owning mod"");
+
+        // 5c. Reconnect to SAME world-A preserves uncertain fence; status query getting Rejected (rate limit) MUST NOT clear fence (P0-1)!
+        ackMi.Invoke(null, new object[] { null, 6u, smokePid });
+        catchUpMi.Invoke(null, new object[] { ""world-A"", 6u, smokePid, null });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (!m7Bridge.IsTransactionUncertain(sharedNetKey))
+            throw new Exception(""Reconnect to the same world must preserve UncertainSavedKeys"");
+
+        object queryEntry = Activator.CreateInstance(pendingEntryType);
+        pendingEntryType.GetField(""Mod"").SetValue(queryEntry, m7HandleObj);
+        pendingEntryType.GetField(""Callback"").SetValue(queryEntry, statusCb);
+        pendingEntryType.GetField(""IsSavedKey"").SetValue(queryEntry, true);
+        pendingEntryType.GetField(""IsStatusQuery"").SetValue(queryEntry, true);
+        pendingRegisterMi.Invoke(pendingTxObj, new object[] { m7Bridge.ModId, sharedNetKey, queryEntry, 999999f });
+
+        object rateLimitedReceipt = Activator.CreateInstance(opReceiptType);
+        opReceiptType.GetField(""ClientRequestGuid"").SetValue(rateLimitedReceipt, sharedNetKey);
+        opReceiptType.GetField(""Status"").SetValue(rateLimitedReceipt, CoopModBridge.ReceiptRejected);
+        opReceiptType.GetField(""ResultPayload"").SetValue(rateLimitedReceipt, System.Text.Encoding.UTF8.GetBytes(""rate limit""));
+        onOpReceiptMi.Invoke(null, new object[] { rateLimitedReceipt });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (!m7Bridge.IsTransactionUncertain(sharedNetKey))
+            throw new Exception(""Status query receiving Rejected (rate limit) must NOT clear UncertainSavedKeys"");
+
+        // 5d. Status query receiving DuplicateCached DOES clear uncertain fence!
+        pendingRegisterMi.Invoke(pendingTxObj, new object[] { m7Bridge.ModId, sharedNetKey, queryEntry, 999999f });
+        object resolvedReceipt = Activator.CreateInstance(opReceiptType);
+        opReceiptType.GetField(""ClientRequestGuid"").SetValue(resolvedReceipt, sharedNetKey);
+        opReceiptType.GetField(""OperationId"").SetValue(resolvedReceipt, 42UL);
+        opReceiptType.GetField(""Status"").SetValue(resolvedReceipt, CoopModBridge.ReceiptDuplicateCached);
+        opReceiptType.GetField(""ResultPayload"").SetValue(resolvedReceipt, new byte[0]);
+        onOpReceiptMi.Invoke(null, new object[] { resolvedReceipt });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (m7Bridge.IsTransactionUncertain(sharedNetKey))
+            throw new Exception(""Status query receiving DuplicateCached must clear UncertainSavedKeys"");
+
+        // 5e. LRU eviction at > 256 must NOT leak or prematurely evict a re-marked active key (P0-2).
+        Guid activeKey = Guid.NewGuid();
+        markUncertainMi.Invoke(null, new object[] { m7HandleObj, activeKey });
+        if (!m7Bridge.AcknowledgeUncertainTransaction(activeKey) || m7Bridge.IsTransactionUncertain(activeKey))
+            throw new Exception(""AcknowledgeUncertainTransaction must clear uncertain key"");
+        markUncertainMi.Invoke(null, new object[] { m7HandleObj, activeKey });
+        for (int ui = 0; ui < 255; ui++)
+            markUncertainMi.Invoke(null, new object[] { m7HandleObj, Guid.NewGuid() });
+        if (!m7Bridge.IsTransactionUncertain(activeKey))
+            throw new Exception(""Re-added active uncertain key was prematurely evicted by stale queue entry"");
+
+        // 5f. Connecting to a DIFFERENT world-B clears world-A's uncertain keys (P0-4).
+        teardownMi.Invoke(null, new object[] { ""smoke-switch-world"" });
+        ackMi.Invoke(null, new object[] { null, 7u, smokePid });
+        catchUpMi.Invoke(null, new object[] { ""world-B"", 7u, smokePid, null });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (m7Bridge.IsTransactionUncertain(activeKey))
+            throw new Exception(""UncertainSavedKeys from world-A leaked into world-B"");
+        teardownMi.Invoke(null, new object[] { ""smoke-m7-done"" });
+    }
+
+    private static byte _capturedTxStatus;
+    private static void CaptureTxStatusHelper<TRes>(TRes res)
+    {
+        FieldInfo stField = typeof(TRes).GetField(""Status"");
+        if (stField != null)
+            _capturedTxStatus = Convert.ToByte(stField.GetValue(res));
+        else
+            _capturedTxStatus = Convert.ToByte(typeof(TRes).GetProperty(""Status"").GetValue(res, null));
     }
 }";
 

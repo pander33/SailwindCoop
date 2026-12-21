@@ -280,11 +280,17 @@ namespace SailwindCoop.WorldServer
         }
 
         internal bool TryGetCachedReceiptLocked(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg msg)
+            => TryGetCachedReceiptLocked(playerId, requestGuid, nowUtcMs, out msg, out _);
+
+        internal bool TryGetCachedReceiptLocked(Guid playerId, Guid requestGuid, long nowUtcMs,
+            out OperationReceiptMsg msg, out ushort opKind)
         {
             EnsureCommittedCutLocked();
             msg = null;
+            opKind = 0;
             if (!_receipts.TryGet(playerId, requestGuid, nowUtcMs, out OperationReceiptRecord rec))
                 return false;
+            opKind = rec.OpKind;
             msg = new OperationReceiptMsg
             {
                 OperationId = rec.OperationId,

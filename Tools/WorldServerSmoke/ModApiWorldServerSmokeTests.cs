@@ -437,10 +437,152 @@ internal static partial class Program
             Assert(casDup.Status == (byte)OperationReceiptStatus.DuplicateCached && casDup.OperationId == casApplied.OperationId,
                 "Expected DuplicateCached on idempotent ClientRequestGuid retry");
 
-            // Vessel write with EntityGuid=Guid.Empty and EntityUInt=boat1Idx canonicalizes to real vessel1Id (Cycle 2A #6)
+            // M7 §7.2.1: Read-only QueryTransactionStatus (Ops.Length == 0) recovers exact receipt without mutation.
+            ulong opBeforeQuery = host.Database.LastOperationId;
+            t.Sent.Clear();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCasOk,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            });
+            var statusHit = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(statusHit != null && statusHit.Status == (byte)OperationReceiptStatus.DuplicateCached &&
+                statusHit.OperationId == casApplied.OperationId &&
+                host.Database.LastOperationId == opBeforeQuery,
+                "Read-only status query must return exact cached receipt without mutating WAL");
+
+            // M7 §7.2.1: Unknown or evicted receipt returns UnknownOrArchived and never mutates state.
+            t.Sent.Clear();
             SendModWireMsg(host, 40u, new ModStateWriteMsg
             {
                 ClientRequestGuid = Guid.NewGuid(),
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            });
+            var statusMiss = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(statusMiss != null && statusMiss.Status == (byte)OperationReceiptStatus.UnknownOrArchived &&
+                statusMiss.OperationId == 0UL && host.Database.LastOperationId == opBeforeQuery,
+                "Missing/evicted receipt status query must return UnknownOrArchived with zero mutation");
+
+            // M7 §7.2.1: Reusing the same ClientRequestGuid with different parameters returns Conflict (no mutation).
+            t.Sent.Clear();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCasOk,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = new[]
+                {
+                    new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 1, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.TransactionalCasOnly, OpFlags = ModStateOpFlags.CheckExpectedRevision | ModStateOpFlags.Persistent, ExpectedRevision = 1u, Value = new byte[] { 88 } },
+                },
+            });
+            var paramConflict = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(paramConflict != null && paramConflict.Status == (byte)OperationReceiptStatus.Conflict &&
+                host.Database.LastOperationId == opBeforeQuery &&
+                host.ModApi.TryGetGlobal(modA.ModId, 1, out byte[] still77, out _) && still77.Length == 1 && still77[0] == 77,
+                "Reusing saved ClientRequestGuid with different parameters must return Conflict without mutating state");
+
+            // M7 §7.2.1: Cross-mod status query with another mod's ClientRequestGuid returns UnknownOrArchived (no leak)
+            // and cross-mod write reuse returns Conflict.
+            t.Sent.Clear();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCasOk,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modB.ModId,
+                BubbleEpoch = epoch1,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            });
+            var crossModQuery = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(crossModQuery != null && crossModQuery.Status == (byte)OperationReceiptStatus.UnknownOrArchived,
+                "Cross-mod status query must not leak another mod's receipt");
+
+            t.Sent.Clear();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCasOk,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modB.ModId,
+                BubbleEpoch = epoch1,
+                Ops = new[]
+                {
+                    new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 2, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, OpFlags = ModStateOpFlags.Persistent, Value = new byte[] { 9 } },
+                },
+            });
+            var crossModWrite = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(crossModWrite != null && crossModWrite.Status == (byte)OperationReceiptStatus.Conflict &&
+                host.Database.LastOperationId == opBeforeQuery,
+                "Cross-mod write reusing another mod's ClientRequestGuid must return Conflict");
+
+            // M7 §7.2.1: Cross-player status query isolation (session 41u querying session 40u's ClientRequestGuid -> UnknownOrArchived).
+            t.Sent.Clear();
+            SendModWireMsg(host, 41u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCasOk,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            });
+            var crossPlayerQuery = t.Sent.Last(p => p.SessionId == 41u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(crossPlayerQuery != null && crossPlayerQuery.Status == (byte)OperationReceiptStatus.UnknownOrArchived &&
+                host.Database.LastOperationId == opBeforeQuery,
+                "Cross-player status query must not leak another player's receipt");
+
+            // M7 §7.2.1: Unnegotiated / reserved ModIds and invalid 0-op combinations return Rejected.
+            foreach (uint badModId in new[] { 0u, ModStateStore.SystemPeerDirectoryModId, WorldServerHost.SystemServerEndpointsModId, 0xDEAD1234u })
+            {
+                t.Sent.Clear();
+                SendModWireMsg(host, 40u, new ModStateWriteMsg
+                {
+                    ClientRequestGuid = reqCasOk,
+                    WriteMode = ModStateWriteMode.DurableWalTransaction,
+                    ModId = badModId,
+                    BubbleEpoch = epoch1,
+                    Ops = Array.Empty<ModStateWriteOp>(),
+                });
+                var badModResp = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+                Assert(badModResp != null && badModResp.Status == (byte)OperationReceiptStatus.Rejected,
+                    "Reserved or unnegotiated ModId 0-op query must return Rejected");
+            }
+            t.Sent.Clear();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCasOk,
+                WriteMode = ModStateWriteMode.UpsertImmediate,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            });
+            var badModeResp = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(badModeResp != null && badModeResp.Status == (byte)OperationReceiptStatus.Rejected,
+                "UpsertImmediate with 0 ops must return Rejected");
+
+            t.Sent.Clear();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = Guid.Empty,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            });
+            var emptyGuidResp = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(emptyGuidResp != null && emptyGuidResp.Status == (byte)OperationReceiptStatus.Rejected,
+                "0-op status query with Guid.Empty must return Rejected");
+
+            // Vessel write with EntityGuid=Guid.Empty and EntityUInt=boat1Idx canonicalizes to real vessel1Id (Cycle 2A #6)
+            // AND retrying with resolved EntityGuid=vessel1Id returns DuplicateCached (not spurious Conflict, P1-1)!
+            Guid reqVesselRetry = Guid.NewGuid();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqVesselRetry,
                 WriteMode = ModStateWriteMode.DurableWalTransaction,
                 ModId = modA.ModId,
                 BubbleEpoch = epoch1,
@@ -450,14 +592,45 @@ internal static partial class Program
                     {
                         Scope = ModStateScope.Vessel,
                         KeyId = 202,
-                        EntityGuid = Guid.Empty,
-                        EntityUInt = boat1Idx,
                         Visibility = ModVisibility.Public,
                         WritePolicy = ModWritePolicy.BubbleLeaderOnly,
+                        OpFlags = ModStateOpFlags.Persistent,
+                        EntityGuid = Guid.Empty,
+                        EntityUInt = boat1Idx,
                         Value = new byte[] { 0x77 },
                     },
                 },
             });
+            var vesselApplied = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(vesselApplied != null && vesselApplied.Status == (byte)OperationReceiptStatus.Applied,
+                "Initial vessel write with unresolved EntityGuid must apply");
+
+            t.Sent.Clear();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqVesselRetry,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = new[]
+                {
+                    new ModStateWriteOp
+                    {
+                        Scope = ModStateScope.Vessel,
+                        KeyId = 202,
+                        Visibility = ModVisibility.Public,
+                        WritePolicy = ModWritePolicy.BubbleLeaderOnly,
+                        OpFlags = ModStateOpFlags.Persistent,
+                        EntityGuid = vessel1Id,
+                        EntityUInt = boat1Idx,
+                        Value = new byte[] { 0x77 },
+                    },
+                },
+            });
+            var vesselRetryDup = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(vesselRetryDup != null && vesselRetryDup.Status == (byte)OperationReceiptStatus.DuplicateCached &&
+                vesselRetryDup.OperationId == vesselApplied.OperationId,
+                "Vessel saved-key retry after resolving VesselId must return DuplicateCached, not Conflict");
             Assert(host.ModApi.TryGetVessel(vessel1Id, modA.ModId, 202, out byte[] v202, out _) && v202.Length == 1 && v202[0] == 0x77,
                 "Expected Guid.Empty + EntityUInt boatIndex vessel write to canonicalize onto real vessel1Id");
 
@@ -595,6 +768,7 @@ internal static partial class Program
         }
 
         // Crash WAL replay check: write another durable WAL ModStateTransaction record (Scene KeyId=777) AFTER checkpoint and crash-dispose!
+        Guid reqCrash = Guid.NewGuid();
         using (var hostMid = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfg))
         {
             var tMid = (ModApiSmokeTransport)typeof(WorldServerHost)
@@ -602,7 +776,6 @@ internal static partial class Program
                 .GetValue(hostMid);
             uint nCrash = AuthenticateModClient(hostMid, tMid, 50u, id1, "CrashTester", new[] { modA }, out _);
             Assert(nCrash != 0u, "CrashTester join failed");
-            Guid reqCrash = Guid.NewGuid();
             SendModWireMsg(hostMid, 50u, new ModStateWriteMsg
             {
                 ClientRequestGuid = reqCrash,
@@ -634,7 +807,7 @@ internal static partial class Program
 
             hostWake.Database.GameDay = 3;
             hostWake.Database.TimeOfDay = 0f;
-            uint nWake = AuthenticateModClient(hostWake, tWake, 60u, id1, "Leader", new[] { modA }, out bool rejWake);
+            uint nWake = AuthenticateModClient(hostWake, tWake, 60u, id1, "Leader", new[] { modA, modB }, out bool rejWake);
             Assert(!rejWake && nWake != 0u, "Leader wake rejoin failed");
 
             var assignIdx = tWake.Sent.FindIndex(p => p.SessionId == 60u && p.Msg is BubbleAssignMsg ba && ba.SimulatedBoatIndices.Contains((ushort)boat1Idx));
@@ -645,6 +818,46 @@ internal static partial class Program
 
             var wakeBaseline = (ModStateBaselineMsg)tWake.Sent[wakeBaselineIdx].Msg;
             Assert(wakeBaseline.ElapsedGameHours >= 13.5, "Expected >= 13.5 ElapsedGameHours on wake, got " + wakeBaseline.ElapsedGameHours);
+
+            // M7 §7.2.1: Verify MTM1 receipt metadata survived crash + WAL replay (reqCrash) for status query, cross-mod isolation, and param conflict!
+            tWake.Sent.Clear();
+            SendModWireMsg(hostWake, 60u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCrash,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            });
+            var wakeHit = tWake.Sent.Last(p => p.SessionId == 60u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(wakeHit != null && wakeHit.Status == (byte)OperationReceiptStatus.DuplicateCached && wakeHit.OperationId > 0UL,
+                "Post-crash WAL replay must preserve MTM1 receipt for status query hit");
+
+            tWake.Sent.Clear();
+            SendModWireMsg(hostWake, 60u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCrash,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modB.ModId,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            });
+            var wakeCrossMod = tWake.Sent.Last(p => p.SessionId == 60u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(wakeCrossMod != null && wakeCrossMod.Status == (byte)OperationReceiptStatus.UnknownOrArchived,
+                "Post-crash WAL replay must preserve MTM1 cross-mod isolation");
+
+            tWake.Sent.Clear();
+            SendModWireMsg(hostWake, 60u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCrash,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                Ops = new[]
+                {
+                    new ModStateWriteOp { Scope = ModStateScope.Scene, KeyId = 777, EntitySceneKey = "crash_scene", WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 0x11, 0x22 } },
+                },
+            });
+            var wakeParamConflict = tWake.Sent.Last(p => p.SessionId == 60u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(wakeParamConflict != null && wakeParamConflict.Status == (byte)OperationReceiptStatus.Conflict,
+                "Post-crash WAL replay must reject saved-key reuse with different parameters as Conflict");
 
             Assert(hostWake.ModApi.TryGetPlayer(id1.PlayerId, modB.ModId, 81, out _, out _) &&
                    hostWake.ModApi.TryGetScene("bub_priv", modB.ModId, 82, out _, out _),

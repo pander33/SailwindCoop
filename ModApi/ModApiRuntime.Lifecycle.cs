@@ -303,9 +303,26 @@ namespace SailwindCoop.ModApi
             lock (Sync)
             {
                 _sessionActiveFlag = true;
+                string normalizedWorldId = worldId ?? "";
+                _activeDedicatedWorldId = normalizedWorldId;
                 Endpoints.SetPeerPlayerId(localNetId, localPlayerId);
 
                 snapshot = OrderedHandles.ToArray();
+                for (int i = 0; i < snapshot.Length; i++)
+                {
+                    ModHandle h = snapshot[i];
+                    h.SoloSavedReceipts.Clear();
+                    h.SoloSavedReceiptOrder.Clear();
+                    if (!string.IsNullOrEmpty(normalizedWorldId) &&
+                        !string.IsNullOrEmpty(h.UncertainSavedKeysWorldId) &&
+                        !string.Equals(h.UncertainSavedKeysWorldId, normalizedWorldId, StringComparison.Ordinal))
+                    {
+                        h.UncertainSavedKeys.Clear();
+                        h.UncertainSavedKeyOrder.Clear();
+                    }
+                    if (!string.IsNullOrEmpty(normalizedWorldId))
+                        h.UncertainSavedKeysWorldId = normalizedWorldId;
+                }
                 if (!_sessionStartedEmitted)
                 {
                     _sessionStartedEmitted = true;
@@ -536,6 +553,7 @@ namespace SailwindCoop.ModApi
             {
                 snapshot = OrderedHandles.ToArray();
                 wasStarted = _sessionStartedEmitted;
+                _teardownInProgress = true;
                 _sessionActiveFlag = false;
                 _sessionStartedEmitted = false;
                 _p2pClientAwaitingInitialBaseline = false;
@@ -593,6 +611,8 @@ namespace SailwindCoop.ModApi
                 {
                     ModHandle h = snapshot[i];
                     h.StateCache.Clear();
+                    h.SoloSavedReceipts.Clear();
+                    h.SoloSavedReceiptOrder.Clear();
                     h.BubbleService.ClearSession();
                     h.Faults.ResetForNewSession();
                     h.SoloRevisionSeq = 0u;
@@ -601,22 +621,29 @@ namespace SailwindCoop.ModApi
                 }
             }
 
-            for (int i = 0; i < abortedStreams.Count; i++)
-                try { abortedStreams[i].Dispose(); } catch { }
-
-            ResetClassicItemFixtures();
-            ClearConsumableSession();
-            CoopModApiBridgeEntry.ClearBridgeLeases();
-            CoopModApiBridgeEntry.ClearBridgeInterpolators();
-
-            foreach (QueuedCallback callback in transactionCompletions)
-                callback.TargetMod.Faults.ExecuteGuarded(callback.Site, NowMs(), callback.Invoke);
-
-            if (wasStarted)
+            try
             {
-                var endedCtx = new ModSessionEndedContext(reason);
-                for (int i = 0; i < snapshot.Length; i++)
-                    snapshot[i].EmitSessionEnded(endedCtx);
+                for (int i = 0; i < abortedStreams.Count; i++)
+                    try { abortedStreams[i].Dispose(); } catch { }
+
+                ResetClassicItemFixtures();
+                ClearConsumableSession();
+                CoopModApiBridgeEntry.ClearBridgeLeases();
+                CoopModApiBridgeEntry.ClearBridgeInterpolators();
+
+                foreach (QueuedCallback callback in transactionCompletions)
+                    callback.TargetMod.Faults.ExecuteGuarded(callback.Site, NowMs(), callback.Invoke);
+
+                if (wasStarted)
+                {
+                    var endedCtx = new ModSessionEndedContext(reason);
+                    for (int i = 0; i < snapshot.Length; i++)
+                        snapshot[i].EmitSessionEnded(endedCtx);
+                }
+            }
+            finally
+            {
+                lock (Sync) _teardownInProgress = false;
             }
         }
 
