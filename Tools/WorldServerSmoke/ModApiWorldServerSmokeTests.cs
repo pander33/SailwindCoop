@@ -1949,4 +1949,153 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Assert(itemDetMsg.Details.Hammock == "hammock:v1:mast" && itemDetMsg.Details.OvenDoor == 2,
             "Persisted ItemDetails (Hammock + OvenDoor) must survive reload and emit baseline ItemStateMsg");
     }
+
+    private sealed class Sprint3BProbePlugin : SailwindCoop.Server.Contracts.ServerPluginBase
+    {
+        public SailwindCoop.Server.Contracts.IPluginContext Ctx { get; private set; }
+        public readonly List<SailwindCoop.Server.Contracts.ItemSpawnedEvent> Spawned = new List<SailwindCoop.Server.Contracts.ItemSpawnedEvent>();
+        public readonly List<SailwindCoop.Server.Contracts.ItemDespawnedEvent> Despawned = new List<SailwindCoop.Server.Contracts.ItemDespawnedEvent>();
+        public readonly List<SailwindCoop.Server.Contracts.ItemTransferredEvent> Transferred = new List<SailwindCoop.Server.Contracts.ItemTransferredEvent>();
+        public readonly List<SailwindCoop.Server.Contracts.SleepWarpCompletedEvent> SleepWarps = new List<SailwindCoop.Server.Contracts.SleepWarpCompletedEvent>();
+
+        public override SailwindCoop.Server.Contracts.PluginMetadata Metadata => new SailwindCoop.Server.Contracts.PluginMetadata
+        {
+            Guid = "com.smoke.sprint3b.probe",
+            DisplayName = "Sprint3B Probe",
+            Version = "1.0.0",
+            ApiVersion = 4,
+            RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
+        };
+
+        public override void OnLoad(SailwindCoop.Server.Contracts.IPluginContext context)
+        {
+            Ctx = context;
+            context.Events.Subscribe<SailwindCoop.Server.Contracts.ItemSpawnedEvent>(e => Spawned.Add(e));
+            context.Events.Subscribe<SailwindCoop.Server.Contracts.ItemDespawnedEvent>(e => Despawned.Add(e));
+            context.Events.Subscribe<SailwindCoop.Server.Contracts.ItemTransferredEvent>(e => Transferred.Add(e));
+            context.Events.Subscribe<SailwindCoop.Server.Contracts.SleepWarpCompletedEvent>(e => SleepWarps.Add(e));
+        }
+    }
+
+    private static void TestSprint3BServerContractsV41(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "sprint3b_v41_" + Guid.NewGuid().ToString("N"));
+        var cfg = new ServerConfig { WorldId = "sprint3b-v41", EnableServerPlugins = true };
+        var transport = new ModApiSmokeTransport();
+        var idA = IdentityCrypto.GenerateIdentity();
+        uint probeModId = ModIdHasher.ComputeModId("com.smoke.sprint3b.client");
+
+        using (var host = new WorldServerHost(worldDir, transport, cfg))
+        {
+            var plugin = new Sprint3BProbePlugin();
+            host.RegisterServerPluginV4(plugin);
+            var ctx = plugin.Ctx;
+            Assert(ctx != null, "V4 plugin must initialize");
+
+            // 1. HasCompatibleClient
+            var clientMods = new[]
+            {
+                new ModRegistrationRecord
+                {
+                    ModGuid = "com.smoke.sprint3b.client",
+                    DisplayName = "Sprint3B Client",
+                    ModVersion = "1.0.0",
+                    ModId = probeModId,
+                    SchemaVersion = 2,
+                    Requirement = ModRequirementPolicy.ClientOptional,
+                }
+            };
+            uint netA = AuthenticateModClient(host, transport, 701u, idA, "Sailor3B", clientMods, out bool rej);
+            Assert(!rej && netA != 0u, "Client should authenticate");
+            Assert(ctx.ModNet.HasCompatibleClient(netA, probeModId, 1), "Schema 2 must satisfy minSchema 1");
+            Assert(ctx.ModNet.HasCompatibleClient(netA, probeModId, 2), "Schema 2 must satisfy minSchema 2");
+            Assert(!ctx.ModNet.HasCompatibleClient(netA, probeModId, 3), "Schema 2 must NOT satisfy minSchema 3");
+            Assert(!ctx.ModNet.HasCompatibleClient(netA, ModIdHasher.ComputeModId("com.smoke.missing"), 1), "Missing mod must return false");
+
+            // 2. SubmitTransaction (multi-op atomic CAS + WAL) & EnumerateKeys
+            var tx1 = new[]
+            {
+                new SailwindCoop.Server.Contracts.ModStateWriteOpSpec
+                {
+                    Scope = SailwindCoop.Server.Contracts.ContractModStateScope.Global,
+                    KeyId = 10,
+                    Value = new byte[] { 1, 2, 3 },
+                    ExpectedRevision = 0u,
+                    Persistent = true,
+                },
+                new SailwindCoop.Server.Contracts.ModStateWriteOpSpec
+                {
+                    Scope = SailwindCoop.Server.Contracts.ContractModStateScope.Scene,
+                    KeyId = 11,
+                    SceneKey = "port_alankh",
+                    Value = new byte[] { 9, 8 },
+                    ExpectedRevision = 0u,
+                    Persistent = true,
+                },
+            };
+            Assert(ctx.State.SubmitTransaction(probeModId, tx1, out uint[] revs1, out string txErr1) && revs1.Length == 2,
+                "SubmitTransaction must commit 2 ops: " + txErr1);
+            var allKeys = ctx.State.EnumerateKeys(probeModId);
+            Assert(allKeys.Count == 2, "EnumerateKeys must return 2 keys, got " + allKeys.Count);
+            var sceneKeys = ctx.State.EnumerateKeys(probeModId, SailwindCoop.Server.Contracts.ContractModStateScope.Scene);
+            Assert(sceneKeys.Count == 1 && sceneKeys[0].SceneKey == "port_alankh" && sceneKeys[0].KeyId == 11,
+                "EnumerateKeys(Scene) must filter cleanly");
+
+            // CAS conflict must roll back entire batch (op0 valid, op1 stale)
+            var txConflict = new[]
+            {
+                new SailwindCoop.Server.Contracts.ModStateWriteOpSpec
+                {
+                    Scope = SailwindCoop.Server.Contracts.ContractModStateScope.Global,
+                    KeyId = 10,
+                    Value = new byte[] { 7 },
+                    ExpectedRevision = revs1[0],
+                    Persistent = true,
+                },
+                new SailwindCoop.Server.Contracts.ModStateWriteOpSpec
+                {
+                    Scope = SailwindCoop.Server.Contracts.ContractModStateScope.Scene,
+                    KeyId = 11,
+                    SceneKey = "port_alankh",
+                    Value = new byte[] { 7 },
+                    ExpectedRevision = 999u,
+                    Persistent = true,
+                },
+            };
+            Assert(!ctx.State.SubmitTransaction(probeModId, txConflict, out _, out string conflictErr) && conflictErr.Contains("CAS conflict"),
+                "Stale CAS op must fail transaction");
+            Assert(ctx.State.TryGetGlobal(probeModId, 10, out byte[] afterConflict, out uint revAfterConflict) &&
+                   revAfterConflict == revs1[0] && afterConflict.Length == 3,
+                "Failed CAS transaction must not partially mutate op 0");
+
+            // Reserved system ModId must be rejected
+            Assert(!ctx.State.SubmitTransaction(WorldServerHost.SystemServerEndpointsModId, tx1, out _, out _),
+                "SubmitTransaction must reject SystemServerEndpointsModId");
+
+            // 3. ItemSpawnedEvent, ItemTransferredEvent, ItemDespawnedEvent via IItemMutationService
+            Guid ownerB = Guid.NewGuid();
+            Assert(ctx.Items.SpawnItem(100, SailwindCoop.Server.Contracts.ContractItemPlacementKind.WorldShore,
+                Guid.Empty, new SailwindCoop.Server.Contracts.WorldVec3(1f, 2f, 3f), SailwindCoop.Server.Contracts.WorldQuat.Identity,
+                idA.PlayerId, Guid.Empty, out uint spawnedId, out string spErr), "SpawnItem failed: " + spErr);
+            Assert(plugin.Spawned.Count == 1 && plugin.Spawned[0].ItemId == spawnedId &&
+                   plugin.Spawned[0].SourcePluginGuid == "com.smoke.sprint3b.probe", "ItemSpawnedEvent must fire");
+
+            Assert(ctx.Items.SetItemOwner(spawnedId, ownerB, Guid.Empty, (byte)ItemAccessMode.Personal, out string owErr), "SetItemOwner failed: " + owErr);
+            Assert(plugin.Transferred.Count == 1 && plugin.Transferred[0].ItemId == spawnedId &&
+                   plugin.Transferred[0].OldOwnerPlayerId == idA.PlayerId && plugin.Transferred[0].NewOwnerPlayerId == ownerB,
+                "ItemTransferredEvent must fire with old/new owners");
+
+            Assert(ctx.Items.DespawnItem(spawnedId, out string dsErr), "DespawnItem failed: " + dsErr);
+            Assert(plugin.Despawned.Count == 1 && plugin.Despawned[0].ItemId == spawnedId && plugin.Despawned[0].Reason == "PluginDespawn",
+                "ItemDespawnedEvent must fire on despawn");
+        }
+
+        // Reload world and verify WAL durability of SubmitTransaction
+        using (var host2 = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfg))
+        {
+            Assert(host2.ModApi.TryGetGlobal(probeModId, 10, out byte[] reloadedVal, out uint reloadedRev) &&
+                   reloadedVal.Length == 3 && reloadedVal[0] == 1 && reloadedRev > 0u,
+                "SubmitTransaction WAL write must survive server restart");
+        }
+    }
 }

@@ -526,10 +526,12 @@ public static class BridgeSmokeProgram
         Guid classicTicket;
         uint classicRevision;
         bool classicNailed;
+#pragma warning disable 618
         if (bridge.DeclareClassicItemFixtures(0x4445434bu, new[] { 811 }) ||
             bridge.TryOpenClassicItemFixture(1, 12, out classicTicket, out classicRevision, out classicNailed) ||
             classicTicket != Guid.Empty || classicRevision != 0 || classicNailed)
             throw new Exception(""Solo must not enable Classic fixture mechanics"");
+#pragma warning restore 618
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Solo SimulatesBoat(1) must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Solo CanControlItem(55) must return true"");
 
@@ -577,6 +579,16 @@ public static class BridgeSmokeProgram
 
         if (CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=false offline"");
         if (CoopModBridge.HasBridgeV3) throw new Exception(""Expected HasBridgeV3=false offline"");
+        if (CoopModBridge.HasBridgeV4) throw new Exception(""Expected HasBridgeV4=false offline"");
+        if (!bridge.IsBubbleLeader()) throw new Exception(""Expected IsBubbleLeader=true offline"");
+        if (bridge.GetBubbleId() != 0u || bridge.GetBubbleEpoch() != 0u) throw new Exception(""Expected bubble 0 offline"");
+        uint soloCfgFp = CoopModBridge.ComputeConfigFingerprint(""a=1"", ""b=2"");
+        if (soloCfgFp == 0u || soloCfgFp != CoopModBridge.ComputeConfigFingerprint(""a=1"", ""b=2""))
+            throw new Exception(""Offline ComputeConfigFingerprint must be non-zero and deterministic"");
+        bool offlineRpcDone = false;
+        byte[] offlineRpcResp = new byte[] { 1 };
+        bridge.SendRpcToServer(10, new byte[] { 1 }, resp => { offlineRpcDone = true; offlineRpcResp = resp; });
+        if (!offlineRpcDone || offlineRpcResp != null) throw new Exception(""Offline RPC must complete with null"");
         if (bridge.RegisterKeybind(""test_key"", ""Test Key"", UnityEngine.KeyCode.U, true, () => UnityEngine.KeyCode.U, k => { }))
             throw new Exception(""Expected RegisterKeybind=false offline"");
         if (bridge.UnregisterKeybind(""test_key""))
@@ -637,9 +649,10 @@ public static class BridgeSmokeProgram
         VerifyNetworkTimeBridge();
 
         if (!CoopModBridge.IsCoopLoaded) throw new Exception(""Expected IsCoopLoaded=true with SailwindCoop loaded"");
-        if (CoopModBridge.BridgeApiVersion != 3) throw new Exception(""Expected BridgeApiVersion=3, got "" + CoopModBridge.BridgeApiVersion);
-        if (!CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=true with SailwindCoop v3 loaded"");
-        if (!CoopModBridge.HasBridgeV3) throw new Exception(""Expected HasBridgeV3=true with SailwindCoop v3 loaded"");
+        if (CoopModBridge.BridgeApiVersion != 4) throw new Exception(""Expected BridgeApiVersion=4, got "" + CoopModBridge.BridgeApiVersion);
+        if (!CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=true with SailwindCoop v4 loaded"");
+        if (!CoopModBridge.HasBridgeV3) throw new Exception(""Expected HasBridgeV3=true with SailwindCoop v4 loaded"");
+        if (!CoopModBridge.HasBridgeV4) throw new Exception(""Expected HasBridgeV4=true with SailwindCoop v4 loaded"");
         if (CoopModBridge.IsInSession) throw new Exception(""Expected IsInSession=false before session"");
 
         if (CoopModBridge.GetSessionCapabilities(""com.smoke.boundbridge"").Status != ""NotRegistered"")
@@ -651,11 +664,32 @@ public static class BridgeSmokeProgram
             throw new Exception(""Invalid registration must fail closed"");
         var bridge = new CoopModBridge(""com.smoke.boundbridge"", ""BoundBridge"", ""1.0.0"");
         var beforeStartup = bridge.GetSessionCapabilities();
-        if (beforeStartup.Status != ""Pending"" || beforeStartup.CanRunSolo || beforeStartup.BridgeVersion != 3 ||
+        if (beforeStartup.Status != ""Pending"" || beforeStartup.CanRunSolo || beforeStartup.BridgeVersion != 4 ||
             beforeStartup.SchemaVersion != 1 || string.IsNullOrEmpty(beforeStartup.CoopVersion) ||
             beforeStartup.ProtocolVersion != 0 || beforeStartup.WorldContentReady)
             throw new Exception(""Unexpected pre-start bridge capabilities: "" + beforeStartup.Status);
         if (bridge.ModId == 0u) throw new Exception(""Bound bridge RegisterMod returned ModId=0"");
+
+        // Bridge v4 parity checks: config fingerprint, interpolator lifecycle, auto world content, RPC handler registration
+        uint boundCfgFp = CoopModBridge.ComputeConfigFingerprint(""a=1"", ""b=2"");
+        if (boundCfgFp == 0u) throw new Exception(""Bound ComputeConfigFingerprint must be non-zero"");
+        uint interpId = CoopModBridge.CreateInterpolator(0, 0.10f);
+        if (interpId == 0u) throw new Exception(""CreateInterpolator returned 0"");
+        CoopModBridge.BindInterpolatorBoat(interpId, 0);
+        CoopModBridge.PushInterpolatorSnapshot(interpId, 1000L, Vector3.zero, Quaternion.identity, Vector3.zero);
+        CoopModBridge.DisposeInterpolator(interpId);
+        if (!bridge.RegisterRpcHandler(500, (sender, mid, req) => new byte[] { 0x42 }))
+            throw new Exception(""RegisterRpcHandler failed on bound bridge"");
+        var autoMod = new CoopModBridge(""examples.sailwind.autocontent"", ""Auto Content"", ""1.0.0"",
+            1, CoopModBridge.PolicyWorldCritical, boundCfgFp);
+        uint autoFp;
+        if (!autoMod.DeclareWorldContentAuto(new[] { ""auto-crate"" }, new[] { 24572 }, new[] { 24573 }, new[] { 4 }, out autoFp) || autoFp == 0u)
+            throw new Exception(""DeclareWorldContentAuto must compute and register valid world content"");
+        string diagText = (string)pluginAsm.GetType(""SailwindCoop.ModApi.ModApiRuntime"")
+            .GetMethod(""DescribeSession"", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, null);
+        if (string.IsNullOrEmpty(diagText) || diagText.IndexOf(""keys="", StringComparison.Ordinal) < 0)
+            throw new Exception(""DescribeSession must include state key count diagnostics"");
 
         // No scene and no server: allow declaration, but never a transaction or synthetic grant.
         var keys = new[] { ""lantern-crate"" };
@@ -687,10 +721,12 @@ public static class BridgeSmokeProgram
         Guid classicTicket;
         uint classicRevision;
         bool classicNailed;
+#pragma warning disable 618
         if (bridge.DeclareClassicItemFixtures(0x4445434bu, new[] { 811 }) ||
             classicFixture.DeclareClassicItemFixtures(0x4445434bu, new[] { 24560 }) ||
             !classicFixture.DeclareClassicItemFixtures(0x4445434bu, new[] { 811 }))
             throw new Exception(""Only an explicit WorldCritical provider declares Classic fixtures"");
+#pragma warning restore 618
         Type fixtureRuntime = pluginAsm.GetType(""SailwindCoop.ModApi.ModApiRuntime"");
         var fixtureRecords = (Array)fixtureRuntime.GetMethod(""BuildHandshakeRecords"", BindingFlags.Public | BindingFlags.Static)
             .Invoke(null, null);
@@ -710,9 +746,11 @@ public static class BridgeSmokeProgram
         if (!(bool)matchFixtures.Invoke(null, new object[] { declaredFixture, declaredFixture }) ||
             (bool)matchFixtures.Invoke(null, new object[] { declaredFixture, oldFixture }))
             throw new Exception(""Classic handshake must agree on fixture support"");
+#pragma warning disable 618
         if (classicFixture.TryOpenClassicItemFixture(1, 12, out classicTicket, out classicRevision, out classicNailed) ||
             classicFixture.TryApplyClassicItemFixture(1, Guid.NewGuid(), true, out classicRevision))
             throw new Exception(""Classic fixture API must not operate before host baseline"");
+#pragma warning restore 618
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Idle SimulatesBoat must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Idle CanControlItem must return true"");
         if (!bridge.IsWorldAuthority()) throw new Exception(""Idle IsWorldAuthority must return true"");
@@ -744,10 +782,10 @@ public static class BridgeSmokeProgram
             uint flags = (uint)declaration.GetType().GetField(""Flags"").GetValue(declaration);
             if ((flags & 0x80u) == 0) continue;
             uint id = (uint)declaration.GetType().GetField(""ModId"").GetValue(declaration);
-            if (id != lanterns.ModId) throw new Exception(""Only declared packages may advertise world content"");
+            if (id != lanterns.ModId && id != autoMod.ModId) throw new Exception(""Only declared packages may advertise world content"");
             markedPackages++;
         }
-        if (markedPackages != 1) throw new Exception(""World content package marker missing"");
+        if (markedPackages != 2) throw new Exception(""World content package marker missing"");
         PropertyInfo anyTypingProp = rtCheck.GetProperty(""AnyModTypingText"", BindingFlags.NonPublic | BindingFlags.Static);
         MethodInfo anySuppressMi = rtCheck.GetMethod(""AnyModSuppressingGameplayInput"", BindingFlags.NonPublic | BindingFlags.Static);
         MethodInfo safeFrameMi = rtCheck.GetMethod(""SafeFrameCount"", BindingFlags.NonPublic | BindingFlags.Static);

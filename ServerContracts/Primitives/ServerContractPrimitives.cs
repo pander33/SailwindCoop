@@ -51,6 +51,7 @@ namespace SailwindCoop.Server.Contracts
         FileStorage = 1u << 10,
         CustomPorts = 1u << 11,
         ServiceExchange = 1u << 12,
+        CatalogAuthoring = 1u << 13,
         All = 0xFFFFFFFFu,
     }
 
@@ -242,6 +243,35 @@ namespace SailwindCoop.Server.Contracts
         public bool HasWind;
         public float WindX;
         public float WindZ;
+    }
+
+    public sealed class ModStateKeySnapshot
+    {
+        public ContractModStateScope Scope;
+        public ushort KeyId;
+        public Guid EntityGuid;
+        public uint EntityUInt;
+        public string SceneKey = "";
+        public uint Revision;
+        public int ValueBytes;
+        public ContractModVisibility Visibility;
+        public ContractModWritePolicy WritePolicy;
+        public bool Persistent;
+    }
+
+    public sealed class ModStateWriteOpSpec
+    {
+        public ContractModStateScope Scope;
+        public ushort KeyId;
+        public Guid EntityGuid;
+        public uint EntityUInt;
+        public string SceneKey = "";
+        public byte[] Value = Array.Empty<byte>();
+        public ContractModVisibility Visibility = ContractModVisibility.Public;
+        public ContractModWritePolicy WritePolicy = ContractModWritePolicy.ServerPluginOnly;
+        public bool Persistent = true;
+        public bool Delete;
+        public uint? ExpectedRevision;
     }
 
     public sealed class MarketGoodSnapshot

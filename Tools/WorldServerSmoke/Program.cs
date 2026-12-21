@@ -676,6 +676,7 @@ internal static partial class Program
             Test("ModApi v2 + WorldMapPlugin: ISailwindServerWorldView, OnAfterEconomyOpCommitted, viewer.lease idle gate, and Economy Overhaul export", () => TestServerPluginApiV2AndWorldMapPlugin(tempRoot));
             Test("Dedicated Mod Platform Sprint 1: fail-closed manifests, WAL TryWriteState/PruneMod, SMA1 log, reserved packet guard, unsupported mod block, optional inventory, standalone SimulationSettings", () => TestSprint1ModPlatformHardening(tempRoot));
             Test("Dedicated Mod Compat Sprint 2A/2B: non-wiping sail baselines, Climate economy gate, Leopard ReadyMask, Radio 0u prune, multi-bubble Pet/Tarp/Clothesline/FishingBoats, ItemDetails Hammock/OvenDoor", () => TestSprint2CompatMultiBubbleAndBaselines(tempRoot));
+            Test("Dedicated Mod API Sprint 3B: HasCompatibleClient, EnumerateKeys, SubmitTransaction atomic CAS+WAL, ItemSpawned/Transferred/Despawned events", () => TestSprint3BServerContractsV41(tempRoot));
             Test("Dedicated hardening: world.lock FileShare.Read PID readability and CheckpointWriter exclusive write lock", () => TestDedicatedWorldLockShareRead(tempRoot));
             Test("Interactive first-join spawn selection and returning player skip", () => TestInteractiveSpawnAndReconnectSkip(tempRoot));
             Test("Starter world pier-first berths, live clone announcements to earlier clients, and harbour anchorage fallback", () => TestFourSoloPlayersCloneStarterBoats(tempRoot));

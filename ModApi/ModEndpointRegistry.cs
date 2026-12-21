@@ -42,12 +42,14 @@ namespace SailwindCoop.ModApi
                 _peerPlayerIdByNetId[localNetId] = localPlayerId;
         }
 
-        public bool TryApplySystemStateEntry(ModStateDeltaEntry e)
+        public bool TryApplySystemStateEntry(ModStateDeltaEntry e, out uint peerDirectoryNetId, out int peerDirectoryChange)
         {
+            peerDirectoryNetId = 0u;
+            peerDirectoryChange = 0;
             if (e == null) return false;
             if (e.ModId == ModStateStore.SystemPeerDirectoryModId)
             {
-                ApplySystemPeerDirectoryEntry(e);
+                ApplySystemPeerDirectoryEntry(e, out peerDirectoryNetId, out peerDirectoryChange);
                 return true;
             }
             if (e.ModId == WorldServerHost.SystemServerEndpointsModId && e.KeyId == WorldServerHost.SystemBerthKeyId)
@@ -216,15 +218,19 @@ namespace SailwindCoop.ModApi
             _peerNameByNetId.Clear();
         }
 
-        private void ApplySystemPeerDirectoryEntry(ModStateDeltaEntry e)
+        private void ApplySystemPeerDirectoryEntry(ModStateDeltaEntry e, out uint peerNetId, out int change)
         {
             uint peerNet = e.EntityUInt;
+            peerNetId = peerNet;
+            change = 0;
             if (peerNet == 0u) return;
 
+            bool existed = _peerModSchemasByNetId.ContainsKey(peerNet);
             bool deleted = (e.DeltaFlags & ModStateDeltaFlags.Deleted) != 0;
             if (deleted)
             {
                 RemovePeer(peerNet);
+                if (existed) change = -1;
                 return;
             }
 
@@ -257,6 +263,7 @@ namespace SailwindCoop.ModApi
                 catch { }
             }
             _peerModSchemasByNetId[peerNet] = schemas;
+            if (!existed) change = 1;
         }
 
         private void ApplySystemServerEndpointsEntry(ModStateDeltaEntry e)

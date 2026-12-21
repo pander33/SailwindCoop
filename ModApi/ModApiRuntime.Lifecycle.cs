@@ -43,6 +43,126 @@ namespace SailwindCoop.ModApi
             lock (Sync) ApplyDedicatedSimulationRosterLocked(active, assign.Reason.ToString());
         }
 
+        internal static void OnDedicatedBubbleStateChanged(
+            uint bubbleId,
+            uint bubbleEpoch,
+            uint leaderNetId,
+            bool isBubbleLeader,
+            uint[] memberNetIds,
+            uint localNetId,
+            string reason)
+        {
+            lock (Sync)
+            {
+                bool wasLeader = _hasNotifiedBubbleState && _lastNotifiedIsLeader;
+                bool authorityChanged = !_hasNotifiedBubbleState ||
+                    _lastNotifiedBubbleId != bubbleId ||
+                    _lastNotifiedBubbleEpoch != bubbleEpoch ||
+                    _lastNotifiedLeaderNetId != leaderNetId ||
+                    _lastNotifiedIsLeader != isBubbleLeader;
+
+                _lastNotifiedBubbleId = bubbleId;
+                _lastNotifiedBubbleEpoch = bubbleEpoch;
+                _lastNotifiedLeaderNetId = leaderNetId;
+                _lastNotifiedIsLeader = isBubbleLeader;
+                _hasNotifiedBubbleState = true;
+
+                var nextPeers = new HashSet<uint>();
+                if (memberNetIds != null)
+                {
+                    for (int i = 0; i < memberNetIds.Length; i++)
+                    {
+                        uint m = memberNetIds[i];
+                        if (m != 0u && m != localNetId) nextPeers.Add(m);
+                    }
+                }
+
+                List<uint> joinedPeers = null;
+                List<uint> leftPeers = null;
+                if (_sessionStartedEmitted)
+                {
+                    foreach (uint p in nextPeers)
+                        if (!ActiveBubblePeers.Contains(p)) (joinedPeers ?? (joinedPeers = new List<uint>())).Add(p);
+                    foreach (uint p in ActiveBubblePeers)
+                        if (!nextPeers.Contains(p)) (leftPeers ?? (leftPeers = new List<uint>())).Add(p);
+                }
+
+                ActiveBubblePeers.Clear();
+                foreach (uint p in nextPeers) ActiveBubblePeers.Add(p);
+
+                if (!_sessionStartedEmitted || OrderedHandles.Count == 0)
+                    return;
+
+                ModHandle[] snapshot = OrderedHandles.ToArray();
+                if (authorityChanged)
+                {
+                    var ctx = new ModBubbleAuthorityChangedContext(
+                        bubbleId, bubbleEpoch, leaderNetId, isBubbleLeader, wasLeader, reason ?? "");
+                    EnqueueCallbackForAll(snapshot, "BubbleAuthorityChanged", h => h.EmitBubbleAuthorityChanged(ctx));
+                }
+                if (leftPeers != null)
+                {
+                    for (int i = 0; i < leftPeers.Count; i++)
+                    {
+                        uint pid = leftPeers[i];
+                        EnqueueCallbackForAll(snapshot, "PeerLeftBubble", h => h.EmitPeerLeftBubble(pid));
+                    }
+                }
+                if (joinedPeers != null)
+                {
+                    for (int i = 0; i < joinedPeers.Count; i++)
+                    {
+                        uint pid = joinedPeers[i];
+                        EnqueueCallbackForAll(snapshot, "PeerJoinedBubble", h => h.EmitPeerJoinedBubble(pid));
+                    }
+                }
+            }
+        }
+
+        internal static void NotifyItemRegistered(uint itemId, int prefabIndex, GameObject go)
+        {
+            if (itemId == 0u || go == null) return;
+            lock (Sync)
+            {
+                if (OrderedHandles.Count == 0) return;
+                for (int i = 0; i < OrderedHandles.Count; i++)
+                {
+                    ModHandle h = OrderedHandles[i];
+                    if (h.HasItemRegisteredSubscribers)
+                    {
+                        QueuedCallbacks.Enqueue(new QueuedCallback
+                        {
+                            TargetMod = h,
+                            Site = "ItemRegistered",
+                            Invoke = () => h.EmitItemRegistered(itemId, prefabIndex, go),
+                        });
+                    }
+                }
+            }
+        }
+
+        internal static void NotifyItemDespawned(uint itemId)
+        {
+            if (itemId == 0u) return;
+            lock (Sync)
+            {
+                if (OrderedHandles.Count == 0) return;
+                for (int i = 0; i < OrderedHandles.Count; i++)
+                {
+                    ModHandle h = OrderedHandles[i];
+                    if (h.HasItemDespawnedSubscribers)
+                    {
+                        QueuedCallbacks.Enqueue(new QueuedCallback
+                        {
+                            TargetMod = h,
+                            Site = "ItemDespawned",
+                            Invoke = () => h.EmitItemDespawned(itemId),
+                        });
+                    }
+                }
+            }
+        }
+
         private sealed class ScopedVesselEventWitness
         {
             internal CoopSessionContext Authority;
@@ -426,6 +546,26 @@ namespace SailwindCoop.ModApi
                     if (callback.IsTransactionCompletion) transactionCompletions.Add(callback);
                 foreach (var tx in PendingTransactions.TakeDue(0f, drain: true))
                     transactionCompletions.Add(MakeMissingReceiptCompletion(tx, "Session closed without a transaction receipt; outcome unknown."));
+                if (PendingRpcs.Count > 0)
+                {
+                    foreach (PendingRpcEntry rpc in PendingRpcs.Values)
+                    {
+                        PendingRpcEntry captured = rpc;
+                        transactionCompletions.Add(new QueuedCallback
+                        {
+                            TargetMod = captured.Mod,
+                            Site = "RpcSessionClosed#" + captured.MessageId,
+                            Invoke = () => captured.Callback?.Invoke(null),
+                        });
+                    }
+                    PendingRpcs.Clear();
+                }
+                ActiveBubblePeers.Clear();
+                _hasNotifiedBubbleState = false;
+                _lastNotifiedBubbleId = 0u;
+                _lastNotifiedBubbleEpoch = 0u;
+                _lastNotifiedLeaderNetId = 0u;
+                _lastNotifiedIsLeader = false;
                 PendingBaselines.Clear();
                 ActiveSimulatedBoats.Clear();
                 ScopedVesselEvents.Clear();
@@ -467,6 +607,7 @@ namespace SailwindCoop.ModApi
             ResetClassicItemFixtures();
             ClearConsumableSession();
             CoopModApiBridgeEntry.ClearBridgeLeases();
+            CoopModApiBridgeEntry.ClearBridgeInterpolators();
 
             foreach (QueuedCallback callback in transactionCompletions)
                 callback.TargetMod.Faults.ExecuteGuarded(callback.Site, NowMs(), callback.Invoke);
@@ -500,6 +641,31 @@ namespace SailwindCoop.ModApi
 
                 foreach (var tx in PendingTransactions.TakeDue(nowRt))
                     QueuedCallbacks.Enqueue(MakeMissingReceiptCompletion(tx, "No transaction receipt before the deadline; outcome unknown."));
+
+                if (PendingRpcs.Count > 0)
+                {
+                    List<uint> expiredRpcs = null;
+                    foreach (KeyValuePair<uint, PendingRpcEntry> kv in PendingRpcs)
+                    {
+                        if (nowRt >= kv.Value.DeadlineRealtime)
+                            (expiredRpcs ?? (expiredRpcs = new List<uint>())).Add(kv.Key);
+                    }
+                    if (expiredRpcs != null)
+                    {
+                        for (int i = 0; i < expiredRpcs.Count; i++)
+                        {
+                            uint id = expiredRpcs[i];
+                            PendingRpcEntry rpc = PendingRpcs[id];
+                            PendingRpcs.Remove(id);
+                            QueuedCallbacks.Enqueue(new QueuedCallback
+                            {
+                                TargetMod = rpc.Mod,
+                                Site = "RpcTimeout#" + rpc.MessageId,
+                                Invoke = () => rpc.Callback?.Invoke(null),
+                            });
+                        }
+                    }
+                }
 
                 bool deferBootstrapCallbacks = deferDedicatedBootstrapCallbacks || (_p2pClientAwaitingInitialBaseline && !_sessionStartedEmitted);
                 snapshot = OrderedHandles.ToArray();

@@ -14,6 +14,11 @@ namespace SailwindCoop.ModApi
         public static bool DeclareWorldContent(string modGuid, uint prefabFingerprint, string[] productKeys,
             int[] boxPrefabs, int[] unitPrefabs, int[] capacities) =>
             ModApiRuntime.DeclareWorldContent(modGuid, prefabFingerprint, productKeys, boxPrefabs, unitPrefabs, capacities);
+
+        // Optional ABI 4 convenience overload that computes the layout fingerprint automatically.
+        public static bool DeclareWorldContentAuto(string modGuid, string[] productKeys,
+            int[] boxPrefabs, int[] unitPrefabs, int[] capacities, out uint computedFingerprint) =>
+            ModApiRuntime.DeclareWorldContentAuto(modGuid, productKeys, boxPrefabs, unitPrefabs, capacities, out computedFingerprint);
     }
 
     internal static partial class ModApiRuntime
@@ -38,6 +43,27 @@ namespace SailwindCoop.ModApi
 
         private static readonly Dictionary<uint, ContentPackage> ContentMods = new Dictionary<uint, ContentPackage>();
         private static readonly Dictionary<int, ContentSlot> ContentSlots = new Dictionary<int, ContentSlot>();
+
+        internal static bool DeclareWorldContentAuto(string guid, string[] keys,
+            int[] boxes, int[] units, int[] capacities, out uint computedFingerprint)
+        {
+            computedFingerprint = 0u;
+            if (keys == null || keys.Length == 0 || boxes?.Length != keys.Length ||
+                units?.Length != keys.Length || capacities?.Length != keys.Length)
+                return false;
+            var rows = new List<string>(keys.Length);
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (!ModConsumable.IsWorldContentKey(keys[i])) return false;
+                rows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}",
+                    keys[i], boxes[i], units[i], capacities[i]));
+            }
+            uint fp = ModConsumable.WorldContentPrefabFingerprint(rows);
+            if (!DeclareWorldContent(guid, fp, keys, boxes, units, capacities))
+                return false;
+            computedFingerprint = fp;
+            return true;
+        }
 
         internal static bool DeclareWorldContent(string guid, uint fingerprint, string[] keys,
             int[] boxes, int[] units, int[] capacities)

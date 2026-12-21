@@ -109,6 +109,35 @@ namespace SailwindCoop.WorldServer
         }
     }
 
+    public sealed class StoredModKeyInfo
+    {
+        public ModStateScope Scope;
+        public ushort KeyId;
+        public Guid EntityGuid;
+        public uint EntityUInt;
+        public string SceneKey = "";
+        public uint Revision;
+        public int ValueBytes;
+        public ModVisibility Visibility;
+        public ModWritePolicy WritePolicy;
+        public bool Persistent;
+    }
+
+    public sealed class ServerStateWriteOp
+    {
+        public ModStateScope Scope;
+        public ushort KeyId;
+        public Guid EntityGuid;
+        public uint EntityUInt;
+        public string SceneKey = "";
+        public byte[] Value = Array.Empty<byte>();
+        public ModVisibility Visibility = ModVisibility.Public;
+        public ModWritePolicy WritePolicy = ModWritePolicy.ServerPluginOnly;
+        public bool Persistent = true;
+        public bool Delete;
+        public uint? ExpectedRevision;
+    }
+
     public sealed class ModStateStore : IServerModStateAccessor, IWalRecordHandler
     {
         public const string SidecarKey = "modapi:v1";
@@ -283,6 +312,146 @@ namespace SailwindCoop.WorldServer
         }
 
         internal event Action<ModStateDeltaEntry> ServerPluginDeltaEmitted;
+
+        public List<StoredModKeyInfo> EnumerateKeys(uint modId, ModStateScope? scope = null)
+        {
+            var result = new List<StoredModKeyInfo>();
+            if (modId == 0u || modId == SystemPeerDirectoryModId || modId == WorldServerHost.SystemServerEndpointsModId)
+                return result;
+
+            lock (SyncRoot)
+            {
+                _walTx?.EnsureCommittedCutLocked();
+                foreach (StoredModEntry entry in _entries.Values)
+                {
+                    if (entry.Deleted || entry.Key.ModId != modId) continue;
+                    if (scope.HasValue && entry.Key.Scope != scope.Value) continue;
+                    result.Add(new StoredModKeyInfo
+                    {
+                        Scope = entry.Key.Scope,
+                        KeyId = entry.Key.KeyId,
+                        EntityGuid = entry.Key.EntityGuid,
+                        EntityUInt = entry.Key.EntityUInt,
+                        SceneKey = entry.Key.EntitySceneKey ?? "",
+                        Revision = entry.Revision,
+                        ValueBytes = entry.Value != null ? entry.Value.Length : 0,
+                        Visibility = entry.Visibility,
+                        WritePolicy = entry.WritePolicy,
+                        Persistent = entry.Persistent,
+                    });
+                }
+            }
+            return result;
+        }
+
+        public bool TrySubmitServerTransaction(
+            uint modId,
+            IReadOnlyList<ServerStateWriteOp> ops,
+            out uint[] newRevisions,
+            out string error)
+        {
+            newRevisions = Array.Empty<uint>();
+            error = "";
+            if (modId == 0u || modId == SystemPeerDirectoryModId || modId == WorldServerHost.SystemServerEndpointsModId)
+            {
+                error = "Invalid or reserved ModId.";
+                return false;
+            }
+            if (ops == null || ops.Count == 0 || ops.Count > ModStateWriteMsg.MaxOpsPerWrite)
+            {
+                error = "Transaction must contain 1.." + ModStateWriteMsg.MaxOpsPerWrite + " ops.";
+                return false;
+            }
+
+            long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var emittedDeltas = new List<ModStateDeltaEntry>(ops.Count);
+            lock (SyncRoot)
+            {
+                _walTx?.EnsureCommittedCutLocked();
+                _wal?.EnsureNonMutatingReadIsClosed();
+
+                var stagedRevisions = new Dictionary<ModStateKey, uint>();
+                var stagedKeys = new Dictionary<ModStateKey, StagedKeyQuotaState>(ops.Count);
+                var stagedEntityDeltas = new Dictionary<ModEntityQuotaKey, int>(ops.Count);
+                var prepared = new List<PreparedOp>(ops.Count);
+                long batchByteDelta = 0L;
+                int stagedNewDictEntries = 0;
+                uint stagedHw = _highWaterRevisionByMod.TryGetValue(modId, out uint prevHw) ? prevHw : 0u;
+                bool anyPersistent = false;
+
+                for (int i = 0; i < ops.Count; i++)
+                {
+                    ServerStateWriteOp op = ops[i];
+                    if (op == null || !Enum.IsDefined(typeof(ModVisibility), op.Visibility) ||
+                        !Enum.IsDefined(typeof(ModWritePolicy), op.WritePolicy))
+                    {
+                        error = "Invalid op metadata at index " + i + ".";
+                        return false;
+                    }
+                    byte[] val = op.Delete ? Array.Empty<byte>() : (op.Value ?? Array.Empty<byte>());
+                    if (val.Length > ModStateWriteOp.MaxValueBytes)
+                    {
+                        error = "Value exceeds " + ModStateWriteOp.MaxValueBytes + " bytes at index " + i + ".";
+                        return false;
+                    }
+                    ModStateKey key = CanonicalizeKey(modId, op.Scope, op.KeyId, op.EntityGuid, op.EntityUInt, op.SceneKey, out string canonErr);
+                    if (!string.IsNullOrEmpty(canonErr))
+                    {
+                        error = canonErr;
+                        return false;
+                    }
+
+                    _entries.TryGetValue(key, out StoredModEntry existing);
+                    uint currentRev = stagedRevisions.TryGetValue(key, out uint sRev)
+                        ? sRev
+                        : ((existing != null && !existing.Deleted) ? existing.Revision : 0u);
+                    if (op.ExpectedRevision.HasValue && op.ExpectedRevision.Value != currentRev)
+                    {
+                        error = "CAS conflict at op " + i + ": expected revision " + op.ExpectedRevision.Value + ", actual " + currentRev + ".";
+                        return false;
+                    }
+
+                    if (!CheckKeyQuotasLocked(key, op.Delete, val.Length, out string quotaErr, stagedKeys, stagedEntityDeltas, ref batchByteDelta, ref stagedNewDictEntries))
+                    {
+                        error = quotaErr;
+                        return false;
+                    }
+
+                    uint nextRev = Math.Max(stagedHw, currentRev) + 1u;
+                    if (nextRev == 0u) nextRev = 1u;
+                    stagedHw = nextRev;
+                    stagedRevisions[key] = nextRev;
+                    if (op.Persistent) anyPersistent = true;
+
+                    prepared.Add(new PreparedOp
+                    {
+                        Key = key,
+                        SchemaVersion = 1,
+                        Visibility = op.Visibility,
+                        WritePolicy = op.WritePolicy,
+                        Persistent = op.Persistent,
+                        Delete = op.Delete,
+                        Value = val,
+                        NewRevision = nextRev,
+                    });
+                }
+
+                if (anyPersistent && _wal != null)
+                    CommitServerWalOpsLocked(modId, prepared, nowUtcMs, emittedDeltas);
+                else
+                    ApplyPreparedOpsLocked(prepared, nowUtcMs, fromPlugin: true, emittedDeltas);
+
+                newRevisions = new uint[prepared.Count];
+                for (int i = 0; i < prepared.Count; i++)
+                    newRevisions[i] = prepared[i].NewRevision;
+            }
+
+            for (int i = 0; i < emittedDeltas.Count; i++)
+            {
+                try { ServerPluginDeltaEmitted?.Invoke(emittedDeltas[i]); } catch { }
+            }
+            return true;
+        }
 
         public bool TryWriteState(
             uint modId,

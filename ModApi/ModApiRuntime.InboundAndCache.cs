@@ -114,13 +114,6 @@ namespace SailwindCoop.ModApi
             }
 
             if (!TryGetHandleById(msg.ModId, out ModHandle handle)) return;
-            Action<ModPacketContext, ModPayloadReader> handler;
-            lock (Sync)
-            {
-                if (!handle.ReliableHandlers.TryGetValue(msg.MessageId, out handler))
-                    return;
-            }
-
             IAuthorityContext auth = GetAuthority();
             var ctx = new ModPacketContext(
                 msg.PeerNetId,
@@ -129,6 +122,15 @@ namespace SailwindCoop.ModApi
                 reliable: true,
                 auth != null && auth.HasBubbleAssignment ? auth.ActiveBubbleId : 0u,
                 msg.BubbleEpoch);
+            if (TryHandleRpcReliablePacket(handle, msg, ctx))
+                return;
+
+            Action<ModPacketContext, ModPayloadReader> handler;
+            lock (Sync)
+            {
+                if (!handle.ReliableHandlers.TryGetValue(msg.MessageId, out handler))
+                    return;
+            }
             lock (Sync)
             {
                 if (!DataCallbackBudget.TryReserve(msg.Payload?.Length ?? 0)) return;
@@ -514,8 +516,18 @@ namespace SailwindCoop.ModApi
 
         private static ModStateChangeEvent? ApplyDeltaEntryLocked(ModStateDeltaEntry e, bool isBaseline, bool enqueueCallback = true)
         {
-            if (Endpoints.TryApplySystemStateEntry(e))
+            if (Endpoints.TryApplySystemStateEntry(e, out uint dirPeerNetId, out int dirChange))
+            {
+                if (!isBaseline && _sessionStartedEmitted && dirChange != 0 && dirPeerNetId != 0u && dirPeerNetId != CurrentLocalNetId())
+                {
+                    ModHandle[] snapshot = OrderedHandles.ToArray();
+                    if (dirChange > 0)
+                        EnqueueCallbackForAll(snapshot, "PeerJoinedSession", h => h.EmitPeerJoinedSession(dirPeerNetId));
+                    else
+                        EnqueueCallbackForAll(snapshot, "PeerLeftSession", h => h.EmitPeerLeftSession(dirPeerNetId));
+                }
                 return null;
+            }
 
             if (!HandlesById.TryGetValue(e.ModId, out ModHandle handle))
                 return null;

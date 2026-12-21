@@ -124,6 +124,9 @@ namespace SailwindCoop.ModApi
                 foreach (ModHandle handle in OrderedHandles)
                 {
                     ModSessionCapabilities view = GetSessionCapabilities(handle.ModGuid);
+                    int modStreams = 0;
+                    foreach (OutboundStreamRecord s in OutboundStreams.Values)
+                        if (s != null && s.ModId == handle.ModId && !s.Aborted) modStreams++;
                     text.Append('\n').Append(handle.ModGuid).Append(" schema ").Append(view.SchemaVersion)
                         .Append(" (").Append(handle.Spec.Requirement).Append("): ").Append(view.Status)
                         .Append(" / ").Append(view.Reason);
@@ -131,6 +134,13 @@ namespace SailwindCoop.ModApi
                     if (view.HasServerEndpoint) text.Append(" | server");
                     if (view.ConsumablesReady) text.Append(" | consumables");
                     if (view.WorldContentReady) text.Append(" | world content");
+                    text.Append(" | keys=").Append(handle.StateCache.Count);
+                    if (modStreams > 0) text.Append(" | streams=").Append(modStreams);
+                    if (handle.Faults.TotalErrors > 0 || handle.Faults.IsTripped)
+                    {
+                        text.Append(" | faults=").Append(handle.Faults.TotalErrors);
+                        if (handle.Faults.IsTripped) text.Append(" (TRIPPED)");
+                    }
                 }
                 return text.ToString();
             }

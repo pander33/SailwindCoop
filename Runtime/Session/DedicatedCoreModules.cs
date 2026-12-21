@@ -169,6 +169,14 @@ namespace SailwindCoop.Runtime
                     SailwindCoop.ModApi.ModApiRuntime.PruneDedicatedScopedVesselEvents(assign.Reason);
                 else
                     SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleAssign(assign, _session.AssignedNetId);
+                SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleStateChanged(
+                    assign.BubbleId,
+                    assign.BubbleEpoch,
+                    assign.LeaderNetId,
+                    promoted,
+                    assign.MemberNetIds,
+                    _session.AssignedNetId,
+                    assign.Reason.ToString());
                 _session.Modules.NotifyBubbleRoleChanged(assign.BubbleId, promoted);
             });
             router.Register(MsgType.BubblePrewarm, (msg, _) =>

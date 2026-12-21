@@ -188,4 +188,41 @@ namespace SailwindCoop.Server.Contracts
         public int ActiveBubbleCount;
         public BubbleSnapshot[] Bubbles = Array.Empty<BubbleSnapshot>();
     }
+
+    public sealed class ItemSpawnedEvent
+    {
+        public uint ItemId;
+        public int PrefabIndex;
+        public ContractItemPlacementKind Placement;
+        public Guid VesselId;
+        public Guid OwnerPlayerId;
+        public Guid OwnerCrewId;
+        public string SourcePluginGuid = "";
+    }
+
+    public sealed class ItemDespawnedEvent
+    {
+        public uint ItemId;
+        public int PrefabIndex;
+        public string Reason = "";
+        public string SourcePluginGuid = "";
+    }
+
+    public sealed class ItemTransferredEvent
+    {
+        public uint ItemId;
+        public Guid OldOwnerPlayerId;
+        public Guid NewOwnerPlayerId;
+        public Guid OldOwnerCrewId;
+        public Guid NewOwnerCrewId;
+        public string SourcePluginGuid = "";
+    }
+
+    public sealed class SleepWarpCompletedEvent
+    {
+        public int GameDay;
+        public float TimeOfDay;
+        public double ElapsedGameHours;
+        public int SleepingPlayers;
+    }
 }

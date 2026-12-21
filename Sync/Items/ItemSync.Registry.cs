@@ -523,6 +523,7 @@ namespace SailwindCoop.Sync
                     _byInstanceId.Remove(msg.InstanceId);
                     InvalidateLooseCache();
                     _registry.Remove(claimed.NetId);
+                    if (msg.InstanceId > 0) ModApi.ModApiRuntime.NotifyItemDespawned((uint)msg.InstanceId);
                     if (claimed.Item != null)
                     {
                         _byItem.Remove(claimed.Item);
@@ -637,6 +638,7 @@ namespace SailwindCoop.Sync
             if (e.InInstrumentEntries) { e.InInstrumentEntries = false; RemoveInstrumentEntrySwapBack(e); }
             _byInstanceId.Remove(instanceId);
             InvalidateLooseCache();
+            if (instanceId > 0) ModApi.ModApiRuntime.NotifyItemDespawned((uint)instanceId);
             if (item != null)
             {
                 if (item.held != null && item.held.GetHeldItem() == item)
@@ -1106,6 +1108,8 @@ namespace SailwindCoop.Sync
                 _registry.RegisterFixed(e.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
                 if (isNew)
                 {
+                    if (instanceId > 0 && item != null)
+                        ModApi.ModApiRuntime.NotifyItemRegistered((uint)instanceId, e.PrefabIndex, item.gameObject);
                     if (isLeader && _baselineReady && !InPersonalInventory(item)) newlyAdded.Add(e);
                     else if (isMember && _baselineReady && _debugSpawnItems.Contains(item) && !InPersonalInventory(item))
                     {

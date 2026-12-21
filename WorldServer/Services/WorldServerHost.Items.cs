@@ -719,6 +719,16 @@ namespace SailwindCoop.WorldServer
                 _liveMissionCargoItemIds.Add(iid);
             else
                 _liveMissionCargoItemIds.Remove(iid);
+            Events?.Publish(new SailwindCoop.Server.Contracts.ItemSpawnedEvent
+            {
+                ItemId = rec.ItemId,
+                PrefabIndex = rec.PrefabIndex,
+                Placement = (SailwindCoop.Server.Contracts.ContractItemPlacementKind)(byte)rec.Placement,
+                VesselId = rec.VesselId,
+                OwnerPlayerId = rec.OwnerPlayerId,
+                OwnerCrewId = rec.OwnerCrewId,
+                SourcePluginGuid = "",
+            });
             return true;
         }
 
@@ -782,6 +792,14 @@ namespace SailwindCoop.WorldServer
                 rec.Placement = ItemPlacementKind.Tombstone;
                 rec.TombstoneReason = "BubbleDespawn";
                 rec.LifecycleRevision++;
+                ModCompat?.RemoveCompatItemDetails(iid);
+                Events?.Publish(new SailwindCoop.Server.Contracts.ItemDespawnedEvent
+                {
+                    ItemId = iid,
+                    PrefabIndex = rec.PrefabIndex,
+                    Reason = "BubbleDespawn",
+                    SourcePluginGuid = "",
+                });
             }
             _liveMissionCargoItemIds.Remove(iid);
             return true;

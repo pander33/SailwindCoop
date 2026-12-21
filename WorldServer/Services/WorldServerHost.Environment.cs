@@ -226,6 +226,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (_serverSleepWarpActive)
                 {
+                    double sleptHours = _warpSleptGameHours;
                     _serverSleepWarpActive = false;
                     _warpAllTimeskip = false;
                     _warpTavern = false;
@@ -233,6 +234,13 @@ namespace SailwindCoop.WorldServer
                     _warpSleptGameHours = 0.0;
                     _warpTavernMorningReachedPeers.Clear();
                     stateChanged = true;
+                    Events?.Publish(new SailwindCoop.Server.Contracts.SleepWarpCompletedEvent
+                    {
+                        GameDay = Database.GameDay,
+                        TimeOfDay = Database.TimeOfDay,
+                        ElapsedGameHours = sleptHours,
+                        SleepingPlayers = sleepingCount,
+                    });
                 }
             }
             else

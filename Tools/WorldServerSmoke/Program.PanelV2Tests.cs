@@ -290,6 +290,7 @@ internal static partial class Program
         public void SaveJsonConfig(string fileName, Dictionary<string, object> data) { }
         public void RegisterRpcHandler(string modGuid, ushort schemaVersion, ushort requestMessageId, Func<SailwindCoop.Server.Contracts.PeerSnapshot, byte[], byte[]> handler) { }
         public void SendRpcRequest(uint targetNetId, uint modId, ushort messageId, byte[] requestPayload, Action<byte[]> onResponse, long timeoutMs = 5000L) { }
+        public bool HasCompatibleClient(uint peerNetId, uint modId, ushort minSchemaVersion = 1) => false;
         public IReadOnlyList<SailwindCoop.Server.Contracts.VesselSnapshot> GetVessels() => Vessels;
         public IReadOnlyList<SailwindCoop.Server.Contracts.PlayerSnapshot> GetPlayers(bool includeOffline = true) => Players;
         public IReadOnlyList<SailwindCoop.Server.Contracts.BubbleSnapshot> GetActiveBubbles() => Bubbles;
@@ -318,6 +319,8 @@ internal static partial class Program
         public bool TryGetItem(uint itemId, uint modId, ushort keyId, out byte[] value, out uint revision) { value = null; revision = 0; return false; }
         public bool TryGetPlayer(Guid playerId, uint modId, ushort keyId, out byte[] value, out uint revision) { value = null; revision = 0; return false; }
         public bool TryGetScene(string sceneKey, uint modId, ushort keyId, out byte[] value, out uint revision) { value = null; revision = 0; return false; }
+        public IReadOnlyList<SailwindCoop.Server.Contracts.ModStateKeySnapshot> EnumerateKeys(uint modId, SailwindCoop.Server.Contracts.ContractModStateScope? scope = null) => Array.Empty<SailwindCoop.Server.Contracts.ModStateKeySnapshot>();
+        public bool SubmitTransaction(uint modId, IReadOnlyList<SailwindCoop.Server.Contracts.ModStateWriteOpSpec> ops, out uint[] newRevisions, out string error) { newRevisions = Array.Empty<uint>(); error = "Not supported in mock"; return false; }
         public bool TryWriteState(uint modId, SailwindCoop.Server.Contracts.ContractModStateScope scope, ushort keyId, Guid entityGuid, uint entityUInt, string sceneKey, byte[] value, SailwindCoop.Server.Contracts.ContractModVisibility visibility, SailwindCoop.Server.Contracts.ContractModWritePolicy writePolicy, bool persistent, bool delete, out uint newRevision) { newRevision = 0; return false; }
         public void RegisterCommand(string name, Func<string, string, string> execute, string usage = "", string description = "", params string[] aliases) { if (name == "worldmap") WorldMapCommand = execute; }
         public void RegisterStatusContributor(string sectionKey, Func<Dictionary<string, object>> buildSection) { }

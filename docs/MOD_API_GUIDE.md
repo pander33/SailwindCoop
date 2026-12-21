@@ -43,13 +43,15 @@ public sealed class MyBoatModPlugin : BaseUnityPlugin
             ModVersion = "1.2.0",
             SchemaVersion = 1,                    // >= 1; bump when wire payload or state schema breaks compatibility
             Requirement = ModRequirementPolicy.SessionSymmetric,
-            ConfigFingerprint = 0u,
+            ConfigFingerprint = CoopModApi.ComputeConfigFingerprint("difficulty=hard", "enableFeature=true"),
             PrefabFingerprint = 0u,               // auto-updated by RegisterCustomPrefabs, or set manually
             Flags = 0u,                           // reserved mod metadata/capability flags
         });
     }
 }
 ```
+
+> **Server-side config pinning & unsupported mod policy:** Standalone Dedicated servers can validate gameplay configs for built-in mods via `EnforceSimulationConfigs` + `ClientConfigsDirectory` (`client_configs/*.cfg`), auto-require `shared_mods/` via `AutoRequireSharedClientMods`, and block known Dedicated-incompatible mods (`Terra Incognita`, `Scrambled Seas`, `Ship Shuffle`, `Vittles`, `Player Home`) unless explicitly opted in via `AllowUnsupportedDedicatedMods` or `RequiredModGuids`. For third-party `ModApi` mods, compute a deterministic `ConfigFingerprint` with `CoopModApi.ComputeConfigFingerprint(...)` (or `CoopModBridge.ComputeConfigFingerprint(...)`).
 
 > **Registration Limits (`ModIdHasher.IsValidModGuid` & `ModApiRuntime`):** `ModGuid` must be `3..96` trimmed characters from `[a-zA-Z0-9._-]`, cannot start or end with `.`, and cannot equal `"com.sailwind.coop"` or start with `"com.sailwind.coop."` (case-insensitive). Each client can register at most `64` mods (`HelloExtMsg.MaxClientModApis`), and `SchemaVersion` must be `>= 1`. `PrefabFingerprint` tracks custom item tables (automatically updated by `RegisterCustomPrefabs`), and `Flags` carries optional `uint` mod metadata flags.
 
@@ -75,8 +77,16 @@ Use `handle.Authority` to decide whether your mod can simulate a boat or update 
 - `LocalNetId` is the network session ID, or zero without an assignment. `LocalPlayerId` identifies the network character during an active connection and the local profile in Solo. Returning to Solo restores the profile ID even if the network key remains cached.
 - `IsWorldAuthority` is true in Solo. WorldServer owns persistent state for every network client, including the player running a local server. A missing assignment during join or reconnect grants no Solo permissions.
 - `IsBubbleLeader` is true in Solo or for the elected simulation leader of the local spatial bubble after catch-up.
+- `GameDay`, `TimeOfDay`, `IsWorldPaused`: read-only world clock and pause state exposed on `IModAuthorityView` (and `CoopModBridge.GetGameCalendar`).
 - `SimulatesBoat(ushort boatIndex)`: **the canonical physics gate**. Returns `true` in Solo or on the bubble leader currently assigned to `boatIndex`. Always `false` for slaved/puppet hulls.
 - `CanControlItem(uint itemId)`: returns `true` when the local client holds authority/ownership over the item.
+
+### Additional Lifecycle Events (`ApiVersion 4` / `BridgeApiVersion 4`)
+- `BubbleAuthorityChanged(ModBubbleAuthorityChangedContext)`: fires on Dedicated bubble re-assignment, epoch advance, or leader failover/demotion (`BubbleId`, `BubbleEpoch`, `LeaderNetId`, `IsBubbleLeader`, `WasBubbleLeader`, `Reason`).
+- `PeerJoinedSession(uint netId)` / `PeerLeftSession(uint netId)`: fires when remote peers enter or leave the session directory (`SystemPeerDirectory`).
+- `PeerJoinedBubble(uint netId)` / `PeerLeftBubble(uint netId)`: fires when remote peers enter or leave your active spatial bubble.
+- `ItemRegistered(uint itemId, int prefabIndex, GameObject go)` / `ItemDespawned(uint itemId)`: fires when `ItemSync` tracks or removes a networked item.
+- `Scope.Player` (`ModVisibility.OwnerOnly`) baseline keys are delivered before `SessionStarted` is emitted, so reading own player state inside `SessionStarted` is always hydrated.
 
 ### Session Lifecycle & Tick Order
 In `CoopBehaviour`:
@@ -111,6 +121,7 @@ Outside a started session, `AcquireVesselLink` returns `null` (bridge token `0`)
 | `BroadcastToBoatSimulators` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Targeted to `boatIndex` (`ScopeRef = boatIndex`): fans out to bubble members when sent by the bubble leader, and delivers **only to the bubble leader** when sent by a non-leader member. |
 | `SendToPlayer` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Direct unicast (`targetNetId`). |
 | `BroadcastNearbyUnreliable` (`224`) | **`Unreliable` ONLY** | `900 B` | `ModPacketUnreliable` (`224`) never upgrades to `ReliableOrdered`. Clamps `maxRangeMeters` to `1..4000 m`. Reliable `ToNearbyPeers` is rejected at the wire/router level. |
+| `SendRpcToServer` / `SendRpcToBubbleLeader` / `RegisterRpcHandler` (`223`) | `ReliableOrdered` | `16 379 B` | Built-in correlated request/response RPC (`[0x01/0x02][uint32 corrId LE][payload]`), wire-compatible with server plugin `IModNetworkService.RegisterRpcHandler` and `SendRpcRequest`. Timeouts (`100..60000 ms`) and session teardown invoke `onResponse(null)`. |
 
 > **Security & Rate Limits:** `WorldServer` always overwrites `PeerNetId` with the authenticated sender's real `NetId`, validates `BubbleEpoch` when set, and enforces both **per-`(Peer, ModId)`** token buckets (`30 pkt/s`, `128 KB/s` reliable; `60 pkt/s`, `36 KB/s` unreliable) and **per-peer** aggregate token buckets (`180 pkt/s` total unreliable across all mods, `20 write/s` state writes, `140 frames/s` & `540 KB/s` media streams).
 
@@ -165,25 +176,27 @@ For custom paintings, chart overlays, or audio clips (`<= 1 MB`, `8 KB` chunks):
 
 ---
 
-## 8. Dedicated `.NET 10` Server Plugins (`ISailwindServerPlugin`)
+## 8. Dedicated `.NET 10` Server Plugins (`SailwindCoop.Server.Contracts`, API v4)
 
-Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) in `namespace SailwindCoop.WorldServer` implementing `ISailwindServerPlugin` (`int TargetServerPluginApiVersion => 3;`, host accepts `1..3`) and referencing `SailwindCoop.Server.dll` (and `LiteNetLib.dll` if needed) with `<Private>false</Private>`:
-- Compiled plugins live inside `server_plugins/` (configured by `ServerPluginsDirectory`, default `"server_plugins"`, confined strictly inside server root without symlinks/UNC paths, and enabled via `"EnableServerPlugins": true`).
-- `ServerPluginLoader` isolates each `.dll` inside a collectible `AssemblyLoadContext` (`PluginLoadContext`), sharing host contract assemblies (`SailwindCoop.Server`, `LiteNetLib`).
-- `ISailwindServerContext` exposes:
-  - Server & world metadata: `CurrentServerTick`, `GameDay`, `TimeOfDay`, `WorldId`
-  - `RegisterModEndpoint(modGuid, schemaVersion, handler)` (`ModRoutingTarget.ToWorldServer`)
-  - `State` (`IServerModStateAccessor` with `ServerPluginOnly` write privilege, triggering `FromServerPlugin` deltas to eligible clients)
-  - `World` (`ISailwindServerWorldView` API v3: `GetPluginDataDirectory()` confined to `<worldDir>/plugin_data/<guid>/`, `GetVessels()`, `GetPlayers(includeOffline)`, `GetActiveBubbles()`, `GetEconomySnapshot()` with `CrewWorldSnapshot.IsGlobalSingleCrew`/`IsExplicitTeam`, `GetItems(includeTombstones)`, `TryGetItem(itemId, out item)`, `GetNearbyItems(playerId, radiusMeters)`, `IsSingleCrewMode`, `EconomyRevision`, `IsPaused`, `StartRegion`)
-  - `SendModPacketToPeer`, `BroadcastModPacket`, `GetOnlinePeers` (with `RealX`/`RealY`/`RealZ`), `TryGetPeerByNetId`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`, `KickPeer`, `BanPlayer`, `LogInfo`, `LogWarning`
-- Lifecycle & server-authoritative guard hooks:
-  - `OnPeerAuthenticating`, `OnPeerJoined`, `OnPeerLeft`, `OnServerTick`, `OnConsoleOrAdminCommand`
-  - `OnBeforeEconomyOp`, `OnBeforeItemOp`, `OnBeforeModStateWrite`, `OnBeforeModPacketRelay` -> return `ModHookVerdict.Deny("...", notifyPlayer: true)` to block griefing or enforce custom server rules.
-  - Optional `ISailwindServerEconomyObserver.OnAfterEconomyOpCommitted(EconomyOpCommittedContext)` receives post-commit WAL economy operations (`TradeSale`, `ShopBuy`, `BoatPurchase`, `ShipyardRefit`, `MissionAccept`, `MissionDeliver`, `WalletTransfer`, `DiceSettle`).
-  - Optional `ISailwindServerCrewObserver.OnPlayerCrewChanged(PlayerCrewChangedContext)` receives live (non-replay) crew membership transitions (`player_created`, `initial_spawn`, `reconcile_single_crew`, `join_crew`, `leave_crew`, `kick_crew`, `admin_leave`) immediately after commit outside `EconomyEngine._txLock`.
-- **Bundled Server Plugin (`server_plugins/SailwindWorldMap.ServerPlugin.dll`):** ships out of the box (`TargetServerPluginApiVersion = 2`) and exports on-demand `atlas.json`, `positions.json`, and `economy.json` snapshots for the companion web management panel while sleeping at zero idle I/O when `viewer.lease` is inactive.
-- Repeated exceptions (`> 50` within `5 s` in `ServerPluginHost`) automatically suspend the offending plugin and unregister its endpoints without taking down the server.
+Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) referencing **`SailwindCoop.Server.Contracts.dll`** (`<Private>false</Private>`) — zero compile-time dependency on `SailwindCoop.Server.dll` — and inherit from `ServerPluginBase` (or implement `IServerPlugin`, `PluginMetadata.CurrentApiVersion == 4`). See the ready-to-build starter template in [`Tools/ServerPluginTemplate/`](../Tools/ServerPluginTemplate/README.md).
+
+### Deployment & Fail-Closed Permissions (`<Plugin>.plugin.json`)
+- Place the compiled `<Plugin>.dll` alongside a companion **`<Plugin>.plugin.json`** manifest inside `server_plugins/` (configured by `ServerPluginsDirectory`, default `"server_plugins"`, confined strictly inside the server root without symlinks/UNC paths, enabled via `"EnableServerPlugins": true`).
+- **Fail-closed permission loading:** `<Plugin>.plugin.json` is required to declare an explicit `"permissions"` array (e.g. `["WorldRead", "ModNetwork", "ModStateWrite", "FileStorage"]`). Missing, unreadable, symlinked, or malformed manifests, or unknown permission names, cause `ServerPluginLoader` to reject the DLL instead of granting `PluginPermission.All`. Operators can further cap permissions per GUID in `server.json`.
+- `ServerPluginLoader` isolates each plugin inside a collectible `AssemblyLoadContext` (`PluginLoadContext`), sharing only `SailwindCoop.Server.Contracts`.
+
+### `IPluginContext` Services (API v4)
+- `World` (`IWorldQueryService`): `CurrentServerTick`, `GameDay`, `TimeOfDay`, `WorldId`, `IsPaused`, `StartRegion`, `EconomyRevision`, `IsSingleCrewMode`, `GetOnlinePeers()`, `TryGetPeerByNetId`, `GetVessels()`, `GetPlayers(includeOffline)`, `GetActiveBubbles()`, `GetEconomySnapshot()`, `GetItems(includeTombstones)`, `TryGetItem`, `GetNearbyItems`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`.
+- `Events` (`IServerEventBus`): subscribe to lifecycle, validation, and post-commit events (`PeerAuthenticatingEvent`, `PeerJoinedEvent`, `PeerLeftEvent`, `EconomyOpValidatingEvent`, `EconomyOpCommittedEvent`, `ItemOpValidatingEvent`, `ItemSpawnedEvent`, `ItemDespawnedEvent`, `ItemTransferredEvent`, `ModStateWriteValidatingEvent`, `ModPacketRelayValidatingEvent`, `PlayerCrewChangedEvent`, `VesselSpawnPlanningEvent`, `VesselActionValidatingEvent`, `VesselLifecycleEvent`, `CrewActionValidatingEvent`, `SleepWarpValidatingEvent`, `SleepWarpCompletedEvent`, `WorldDayChangedEvent`, `WorldPausedChangedEvent`, `BubbleTopologyChangedEvent`, `CheckpointWrittenEvent`). Validation events carry `PluginHookVerdict` (`Allow()` / `Deny(reason, notifyPlayer)`).
+- `ModNet` (`IModNetworkService`): `ComputeModId`, `RegisterEndpoint`, `SendToPeer`, `Broadcast`, `RegisterRpcHandler`, `SendRpcRequest` (5-byte `[0x01/0x02][corrId][body]` envelope interoperable with client `SendRpcToServer`), and `HasCompatibleClient(peerNetId, modId, minSchemaVersion)`. Reserved system/consumable message IDs (`0xFB10`, `0xFB11`) and system `ModId`s are blocked.
+- `State` (`IModStateService`): `TryGetGlobal`/`Vessel`/`Item`/`Player`/`Scene`, `EnumerateKeys(modId, scope?)`, `TryWriteState(...)` (WAL-durable when `persistent: true`, blocks `0x53574550`), and `SubmitTransaction(modId, ops, out newRevisions, out error)` for atomic multi-key CAS + WAL mutations with delta broadcast.
+- `Ports` (`IPortCatalogContract`), `Economy` (`IEconomyMutationService`), `Items` (`IItemMutationService`), `Vessels` (`IVesselMutationService`), `Control` (`IWorldControlService`), `Moderation` (`IModerationService`), `Commands` (`ICommandRegistry`), `Panel` (`IPanelExtensionContract`), `Scheduler` (`ISchedulerContract`), `Storage` (`IPluginStorageService` confined to `<worldDir>/plugin_data/<guid>/`), and `Services` (`IPluginServiceRegistry` for cross-plugin DI).
+- **World Content & Catalog Overrides:** Custom items/ships/berths on Dedicated servers can be declared via `WorldContent` (`DeclareWorldContentAuto` + `world-content.json`) or operator `*.override.json` files (`items-catalog.override.json`, `vessels-catalog.override.json`, `port-berths.override.json`).
+- **Bundled Server Plugin (`server_plugins/SailwindWorldMap.ServerPlugin.dll`):** ships out of the box on API v4 (`SailwindCoop.Server.Contracts`) and exports on-demand `atlas.json`, `positions.json`, `economy.json`, and `tracks.json` for the companion web management panel while sleeping at zero idle I/O when `viewer.lease` is inactive.
+- Repeated exceptions (`> 50` within `5 s` in `PluginFaultGuard`) automatically suspend the offending plugin and unregister its endpoints without taking down the server.
 - Built-in server console / admin commands:
   - `plugins` / `plugins list`
   - `modapi` / `modapi status`
-  - `modapi prune <ModGuid|0xModId>` (requires `WorldServerHost` admin auth)
+  - `modapi prune <ModGuid|0xModId>` (WAL-durable prune + delete delta broadcast; requires admin auth)
+
+*(Legacy `ISailwindServerPlugin` v1–v3 remains supported for existing assemblies via compatibility bridge, but all new server plugins should target `SailwindCoop.Server.Contracts` API v4.)*

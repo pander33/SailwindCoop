@@ -82,6 +82,14 @@ namespace SailwindCoop.ModApi
             public Action<ModTransactionResult> Callback;
         }
 
+        private sealed class PendingRpcEntry
+        {
+            public ModHandle Mod;
+            public ushort MessageId;
+            public Action<ModPayloadReader> Callback;
+            public float DeadlineRealtime;
+        }
+
         private sealed class BaselineAssembly
         {
             public uint BaselineId;
@@ -140,6 +148,7 @@ namespace SailwindCoop.ModApi
             public readonly ModBubbleAdapter BubbleService;
             public readonly Dictionary<ushort, Action<ModPacketContext, ModPayloadReader>> ReliableHandlers = new Dictionary<ushort, Action<ModPacketContext, ModPayloadReader>>();
             public readonly Dictionary<ushort, Action<ModPacketContext, ModPayloadReader>> UnreliableHandlers = new Dictionary<ushort, Action<ModPacketContext, ModPayloadReader>>();
+            public readonly Dictionary<ushort, Func<ModPacketContext, ModPayloadReader, byte[]>> RpcHandlers = new Dictionary<ushort, Func<ModPacketContext, ModPayloadReader, byte[]>>();
             public readonly Dictionary<ModMediaKind, Action<ModStreamReceivedContext>> StreamHandlers = new Dictionary<ModMediaKind, Action<ModStreamReceivedContext>>();
             public readonly Dictionary<ModStateCacheKey, CachedStateValue> StateCache = new Dictionary<ModStateCacheKey, CachedStateValue>();
             public uint SoloRevisionSeq;
@@ -191,8 +200,18 @@ namespace SailwindCoop.ModApi
             public event Action<VesselSimAcquiredContext> VesselSimulationAcquired;
             public event Action<VesselSimReleasedContext> VesselSimulationReleased;
             public event Action<VesselPrewarmContext> VesselPrewarmed;
+            public event Action<ModBubbleAuthorityChangedContext> BubbleAuthorityChanged;
+            public event Action<uint> PeerJoinedSession;
+            public event Action<uint> PeerLeftSession;
+            public event Action<uint> PeerJoinedBubble;
+            public event Action<uint> PeerLeftBubble;
+            public event Action<uint, int, GameObject> ItemRegistered;
+            public event Action<uint> ItemDespawned;
             public event Action<float> NetworkTick;
             public event Action<float> NetworkLateTick;
+
+            internal bool HasItemRegisteredSubscribers => ItemRegistered != null;
+            internal bool HasItemDespawnedSubscribers => ItemDespawned != null;
 
             public bool HasActiveRemotePeer
             {
@@ -273,6 +292,48 @@ namespace SailwindCoop.ModApi
                 }
             }
 
+            internal void EmitBubbleAuthorityChanged(ModBubbleAuthorityChangedContext ctx)
+            {
+                var cb = BubbleAuthorityChanged;
+                if (cb != null) Faults.ExecuteGuarded("BubbleAuthorityChanged", NowMs(), () => cb(ctx));
+            }
+
+            internal void EmitPeerJoinedSession(uint netId)
+            {
+                var cb = PeerJoinedSession;
+                if (cb != null) Faults.ExecuteGuarded("PeerJoinedSession", NowMs(), () => cb(netId));
+            }
+
+            internal void EmitPeerLeftSession(uint netId)
+            {
+                var cb = PeerLeftSession;
+                if (cb != null) Faults.ExecuteGuarded("PeerLeftSession", NowMs(), () => cb(netId));
+            }
+
+            internal void EmitPeerJoinedBubble(uint netId)
+            {
+                var cb = PeerJoinedBubble;
+                if (cb != null) Faults.ExecuteGuarded("PeerJoinedBubble", NowMs(), () => cb(netId));
+            }
+
+            internal void EmitPeerLeftBubble(uint netId)
+            {
+                var cb = PeerLeftBubble;
+                if (cb != null) Faults.ExecuteGuarded("PeerLeftBubble", NowMs(), () => cb(netId));
+            }
+
+            internal void EmitItemRegistered(uint itemId, int prefabIndex, GameObject go)
+            {
+                var cb = ItemRegistered;
+                if (cb != null) Faults.ExecuteGuarded("ItemRegistered", NowMs(), () => cb(itemId, prefabIndex, go));
+            }
+
+            internal void EmitItemDespawned(uint itemId)
+            {
+                var cb = ItemDespawned;
+                if (cb != null) Faults.ExecuteGuarded("ItemDespawned", NowMs(), () => cb(itemId));
+            }
+
             internal void EmitStateChanged(ModStateChangeEvent ev) => _stateClient.Emit(ev);
             internal void EmitNetworkTick(float dt)
             {
@@ -310,6 +371,30 @@ namespace SailwindCoop.ModApi
             }
             public bool IsBubbleLeader => IsSoloWorld || (IsInSession && GetAuthority()?.IsBubbleLeader == true);
             public bool IsWorldAuthority => IsSoloWorld;
+            public int GameDay
+            {
+                get
+                {
+                    try { return GameState.day; }
+                    catch { return 0; }
+                }
+            }
+            public float TimeOfDay
+            {
+                get
+                {
+                    try { return Sun.sun != null ? Sun.sun.localTime : 0f; }
+                    catch { return 0f; }
+                }
+            }
+            public bool IsWorldPaused
+            {
+                get
+                {
+                    CoopBehaviour coop = CoopBehaviour.Instance;
+                    return coop != null && coop.WorldGameplayPaused;
+                }
+            }
             public bool SimulatesBoat(ushort boatIndex) =>
                 IsSoloWorld || (IsInSession && GetAuthority()?.SimulatesBoat(boatIndex) == true);
 
@@ -390,6 +475,21 @@ namespace SailwindCoop.ModApi
 
             public void BroadcastNearbyUnreliable(ushort messageId, float maxRangeMeters, Action<ModPayloadWriter> write)
                 => SendUnreliableInternal(_owner, ModRoutingTarget.ToNearbyPeers, messageId, 0u, 0, maxRangeMeters, includeSelf: false, write);
+
+            public void SendRpcToServer(ushort messageId, Action<ModPayloadWriter> write, Action<ModPayloadReader> onResponse, long timeoutMs = 5000L)
+                => SendRpcInternal(_owner, ModRoutingTarget.ToWorldServer, messageId, write, onResponse, timeoutMs);
+
+            public void SendRpcToBubbleLeader(ushort messageId, Action<ModPayloadWriter> write, Action<ModPayloadReader> onResponse, long timeoutMs = 5000L)
+                => SendRpcInternal(_owner, ModRoutingTarget.ToBubbleLeader, messageId, write, onResponse, timeoutMs);
+
+            public void RegisterRpcHandler(ushort messageId, Func<ModPacketContext, ModPayloadReader, byte[]> handler)
+            {
+                lock (Sync)
+                {
+                    if (handler == null) _owner.RpcHandlers.Remove(messageId);
+                    else _owner.RpcHandlers[messageId] = handler;
+                }
+            }
         }
 
         private sealed class ModStateClientImpl : IModStateClient
@@ -524,6 +624,14 @@ namespace SailwindCoop.ModApi
         }
         private static readonly PendingModTransactions<PendingTxEntry> PendingTransactions =
             new PendingModTransactions<PendingTxEntry>();
+        private static readonly Dictionary<uint, PendingRpcEntry> PendingRpcs = new Dictionary<uint, PendingRpcEntry>();
+        private static uint _nextRpcCorrId = 1u;
+        private static readonly HashSet<uint> ActiveBubblePeers = new HashSet<uint>();
+        private static uint _lastNotifiedBubbleId;
+        private static uint _lastNotifiedBubbleEpoch;
+        private static uint _lastNotifiedLeaderNetId;
+        private static bool _lastNotifiedIsLeader;
+        private static bool _hasNotifiedBubbleState;
         private static readonly Dictionary<uint, BaselineAssembly> PendingBaselines = new Dictionary<uint, BaselineAssembly>();
         private static readonly Dictionary<ulong, InboundStreamBuffer> InboundStreams = new Dictionary<ulong, InboundStreamBuffer>();
         private static readonly Dictionary<uint, OutboundStreamRecord> OutboundStreams = new Dictionary<uint, OutboundStreamRecord>();

@@ -137,6 +137,32 @@ namespace SailwindCoop.ModApi
         }
     }
 
+    public readonly struct ModBubbleAuthorityChangedContext
+    {
+        public readonly uint BubbleId;
+        public readonly uint BubbleEpoch;
+        public readonly uint LeaderNetId;
+        public readonly bool IsBubbleLeader;
+        public readonly bool WasBubbleLeader;
+        public readonly string Reason;
+
+        public ModBubbleAuthorityChangedContext(
+            uint bubbleId,
+            uint bubbleEpoch,
+            uint leaderNetId,
+            bool isBubbleLeader,
+            bool wasBubbleLeader,
+            string reason)
+        {
+            BubbleId = bubbleId;
+            BubbleEpoch = bubbleEpoch;
+            LeaderNetId = leaderNetId;
+            IsBubbleLeader = isBubbleLeader;
+            WasBubbleLeader = wasBubbleLeader;
+            Reason = reason ?? "";
+        }
+    }
+
     public readonly struct ModPacketContext
     {
         public readonly uint SenderNetId;
@@ -664,6 +690,9 @@ namespace SailwindCoop.ModApi
         uint BubbleEpoch { get; }
         bool IsBubbleLeader { get; }
         bool IsWorldAuthority { get; }
+        int GameDay { get; }
+        float TimeOfDay { get; }
+        bool IsWorldPaused { get; }
         bool SimulatesBoat(ushort boatIndex);
         bool CanControlItem(uint itemId);
     }
@@ -680,6 +709,10 @@ namespace SailwindCoop.ModApi
         void BroadcastToBoatSimulators(ushort boatIndex, ushort messageId, Action<ModPayloadWriter> write, bool reliable = true);
         void SendToPlayer(uint targetNetId, ushort messageId, Action<ModPayloadWriter> write, bool reliable = true);
         void BroadcastNearbyUnreliable(ushort messageId, float maxRangeMeters, Action<ModPayloadWriter> write);
+
+        void SendRpcToServer(ushort messageId, Action<ModPayloadWriter> write, Action<ModPayloadReader> onResponse, long timeoutMs = 5000L);
+        void SendRpcToBubbleLeader(ushort messageId, Action<ModPayloadWriter> write, Action<ModPayloadReader> onResponse, long timeoutMs = 5000L);
+        void RegisterRpcHandler(ushort messageId, Func<ModPacketContext, ModPayloadReader, byte[]> handler);
     }
 
     public interface IModStateClient
@@ -782,6 +815,13 @@ namespace SailwindCoop.ModApi
         event Action<VesselSimAcquiredContext> VesselSimulationAcquired;
         event Action<VesselSimReleasedContext> VesselSimulationReleased;
         event Action<VesselPrewarmContext> VesselPrewarmed;
+        event Action<ModBubbleAuthorityChangedContext> BubbleAuthorityChanged;
+        event Action<uint> PeerJoinedSession;
+        event Action<uint> PeerLeftSession;
+        event Action<uint> PeerJoinedBubble;
+        event Action<uint> PeerLeftBubble;
+        event Action<uint, int, GameObject> ItemRegistered;
+        event Action<uint> ItemDespawned;
         event Action<float> NetworkTick;
         event Action<float> NetworkLateTick;
 
@@ -793,11 +833,38 @@ namespace SailwindCoop.ModApi
 
     public static class CoopModApi
     {
-        public const int ApiVersion = 3;
+        public const int ApiVersion = 4;
 
         public static bool IsAvailable => true;
         public static bool IsInSession => ModApiRuntime.IsInSession;
         public static SessionTopology Topology => ModApiRuntime.CurrentTopology;
+
+        /// <summary>
+        /// Deterministic 32-bit FNV-1a fingerprint over gameplay-affecting key/value config strings.
+        /// Matches <c>CoopModBridge.ComputeConfigFingerprint</c>. Always returns a non-zero value.
+        /// </summary>
+        public static uint ComputeConfigFingerprint(params string[] keyValues)
+        {
+            unchecked
+            {
+                uint hash = 2166136261u;
+                if (keyValues != null)
+                {
+                    for (int i = 0; i < keyValues.Length; i++)
+                    {
+                        string s = keyValues[i] ?? "";
+                        for (int c = 0; c < s.Length; c++)
+                        {
+                            hash ^= s[c];
+                            hash *= 16777619u;
+                        }
+                        hash ^= 0x1Fu;
+                        hash *= 16777619u;
+                    }
+                }
+                return hash == 0u ? 1u : hash;
+            }
+        }
 
         /// <summary>
         /// Gets the current WorldServer time in milliseconds on the ModNetInterpolator timeline.

@@ -139,6 +139,7 @@ namespace SailwindCoop.Server.Contracts
         void Broadcast(uint modId, ushort messageId, byte[] payload, bool reliable = true, uint bubbleId = 0u);
         void RegisterRpcHandler(string modGuid, ushort schemaVersion, ushort requestMessageId, Func<PeerSnapshot, byte[], byte[]> handler);
         void SendRpcRequest(uint targetNetId, uint modId, ushort messageId, byte[] requestPayload, Action<byte[]> onResponse, long timeoutMs = 5000L);
+        bool HasCompatibleClient(uint peerNetId, uint modId, ushort minSchemaVersion = 1);
     }
 
     public interface IModStateService
@@ -148,6 +149,8 @@ namespace SailwindCoop.Server.Contracts
         bool TryGetItem(uint itemId, uint modId, ushort keyId, out byte[] value, out uint revision);
         bool TryGetPlayer(Guid playerId, uint modId, ushort keyId, out byte[] value, out uint revision);
         bool TryGetScene(string sceneKey, uint modId, ushort keyId, out byte[] value, out uint revision);
+        IReadOnlyList<ModStateKeySnapshot> EnumerateKeys(uint modId, ContractModStateScope? scope = null);
+        bool SubmitTransaction(uint modId, IReadOnlyList<ModStateWriteOpSpec> ops, out uint[] newRevisions, out string error);
 
         bool TryWriteState(
             uint modId,

@@ -16,7 +16,11 @@ namespace SailwindCoop.ModApi
         private static readonly Dictionary<uint, ModBubbleLinkLease> BridgeLeases = new Dictionary<uint, ModBubbleLinkLease>();
         private static uint _nextBridgeLeaseId = 1u;
 
-        public const int BridgeApiVersion = 3;
+        private static readonly object BridgeInterpSync = new object();
+        private static readonly Dictionary<uint, IModNetInterpolator> BridgeInterps = new Dictionary<uint, IModNetInterpolator>();
+        private static uint _nextBridgeInterpId = 1u;
+
+        public const int BridgeApiVersion = 4;
 
         public static int GetApiVersion() => BridgeApiVersion;
 
@@ -610,5 +614,291 @@ namespace SailwindCoop.ModApi
             if (CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
                 handle.Input.NotifyKeybindChanged();
         }
+
+        // ---- BridgeApiVersion 4 entry points --------------------------------
+
+        public static bool RegisterCustomPrefabs(string modGuid, GameObject[] prefabs)
+        {
+            if (prefabs == null || !CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return false;
+            handle.Entities.RegisterCustomPrefabs(handle, prefabs);
+            return true;
+        }
+
+        public static bool IsBubbleLeader(string modGuid)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return ModApiRuntime.IsSoloWorld;
+            return handle.Authority.IsBubbleLeader;
+        }
+
+        public static uint GetBubbleId(string modGuid)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return 0u;
+            return handle.Authority.BubbleId;
+        }
+
+        public static uint GetBubbleEpoch(string modGuid)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return 0u;
+            return handle.Authority.BubbleEpoch;
+        }
+
+        public static Guid GetLocalPlayerId(string modGuid)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return Guid.Empty;
+            return handle.Authority.LocalPlayerId;
+        }
+
+        public static bool GetGameCalendar(out int gameDay, out float timeOfDay, out bool isWorldPaused)
+        {
+            gameDay = 0;
+            timeOfDay = 0f;
+            isWorldPaused = false;
+            try
+            {
+                gameDay = GameState.day;
+                timeOfDay = Sun.sun != null ? Sun.sun.localTime : 0f;
+                var coop = Runtime.CoopBehaviour.Instance;
+                isWorldPaused = coop != null && coop.WorldGameplayPaused;
+                return true;
+            }
+            catch
+            {
+                var coop = Runtime.CoopBehaviour.Instance;
+                isWorldPaused = coop != null && coop.WorldGameplayPaused;
+                return false;
+            }
+        }
+
+        public static void AbortStream(string modGuid, uint streamId)
+        {
+            if (streamId != 0u && CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                handle.Streams.AbortStream(streamId);
+        }
+
+        public static bool TryGetVesselId(string modGuid, ushort boatIndex, out Guid vesselId)
+        {
+            vesselId = Guid.Empty;
+            return CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle) &&
+                   handle.Entities.TryGetVesselId(boatIndex, out vesselId);
+        }
+
+        public static ushort GetItemSupportBoat(string modGuid, uint itemId)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return ushort.MaxValue;
+            return handle.Entities.GetItemSupportBoat(itemId);
+        }
+
+        public static Vector3 GetAuthoritativeBoatVelocity(string modGuid, ushort boatIndex)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return Vector3.zero;
+            return handle.Entities.GetAuthoritativeBoatVelocity(boatIndex);
+        }
+
+        public static void SendRpc(
+            string modGuid,
+            byte routingTarget,
+            ushort messageId,
+            byte[] requestPayload,
+            Action<byte[]> onResponse,
+            long timeoutMs)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+            {
+                onResponse?.Invoke(null);
+                return;
+            }
+            byte[] data = requestPayload ?? Array.Empty<byte>();
+            Action<ModPayloadWriter> write = w => w.WriteRawBytes(data, 0, data.Length);
+            Action<ModPayloadReader> wrapped = onResponse == null
+                ? (Action<ModPayloadReader>)null
+                : reader => onResponse(reader != null ? reader.ReadRemainingBytes() : null);
+
+            if ((ModRoutingTarget)routingTarget == ModRoutingTarget.ToBubbleLeader)
+                handle.Net.SendRpcToBubbleLeader(messageId, write, wrapped, timeoutMs);
+            else
+                handle.Net.SendRpcToServer(messageId, write, wrapped, timeoutMs);
+        }
+
+        public static bool RegisterRpcHandler(
+            string modGuid,
+            ushort messageId,
+            Func<uint, ushort, byte[], byte[]> handler)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return false;
+            if (handler == null)
+            {
+                handle.Net.RegisterRpcHandler(messageId, null);
+                return true;
+            }
+            handle.Net.RegisterRpcHandler(messageId, (ctx, reader) =>
+            {
+                byte[] req = reader.ReadRemainingBytes();
+                return handler(ctx.SenderNetId, ctx.MessageId, req) ?? Array.Empty<byte>();
+            });
+            return true;
+        }
+
+        public static Guid SubmitMultiCas(
+            string modGuid,
+            byte[] scopes,
+            ushort[] keyIds,
+            ushort[] boatIndices,
+            uint[] itemIds,
+            Guid[] playerIds,
+            string[] sceneKeys,
+            byte[][] values,
+            uint[] expectedRevisions,
+            bool[] checkCas,
+            Action<Guid, ulong, byte, uint[], string> onReceipt)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle) ||
+                scopes == null || keyIds == null || scopes.Length == 0 || scopes.Length != keyIds.Length)
+                return Guid.Empty;
+
+            int n = scopes.Length;
+            return handle.State.SubmitTransaction(
+                tx =>
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        var scope = (ModStateScope)scopes[i];
+                        ushort keyId = keyIds[i];
+                        ushort boat = boatIndices != null && i < boatIndices.Length ? boatIndices[i] : (ushort)0;
+                        uint item = itemIds != null && i < itemIds.Length ? itemIds[i] : 0u;
+                        Guid pid = playerIds != null && i < playerIds.Length ? playerIds[i] : Guid.Empty;
+                        string scene = sceneKeys != null && i < sceneKeys.Length ? (sceneKeys[i] ?? "") : "";
+                        byte[] val = values != null && i < values.Length ? values[i] : null;
+                        bool doCas = checkCas != null && i < checkCas.Length && checkCas[i];
+                        uint expRev = expectedRevisions != null && i < expectedRevisions.Length ? expectedRevisions[i] : 0u;
+
+                        if (val == null)
+                        {
+                            tx.Delete(scope, keyId, boat, item, pid, scene, doCas ? (uint?)expRev : null);
+                        }
+                        else if (doCas)
+                        {
+                            tx.PutCas(scope, keyId, val, expRev, boat, item, pid, scene);
+                        }
+                        else
+                        {
+                            switch (scope)
+                            {
+                                case ModStateScope.Global: tx.PutGlobal(keyId, val); break;
+                                case ModStateScope.Vessel: tx.PutVessel(boat, keyId, val); break;
+                                case ModStateScope.Item: tx.PutItem(item, keyId, val); break;
+                                case ModStateScope.Player: tx.PutPlayer(pid, keyId, val); break;
+                                case ModStateScope.Scene: tx.PutScene(scene, keyId, val); break;
+                            }
+                        }
+                    }
+                },
+                res => onReceipt?.Invoke(res.ClientRequestGuid, res.OperationId, (byte)res.Status, res.Revisions, res.ErrorMessage));
+        }
+
+        public static bool SetExtendedLifecycleCallbacks(
+            string modGuid,
+            Action<uint, uint, uint, bool, bool, string> onBubbleAuthorityChanged,
+            Action<uint> onPeerJoinedSession,
+            Action<uint> onPeerLeftSession,
+            Action<uint> onPeerJoinedBubble,
+            Action<uint> onPeerLeftBubble,
+            Action<uint, int, GameObject> onItemRegistered,
+            Action<uint> onItemDespawned)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return false;
+
+            if (onBubbleAuthorityChanged != null)
+                handle.BubbleAuthorityChanged += ctx => onBubbleAuthorityChanged(
+                    ctx.BubbleId, ctx.BubbleEpoch, ctx.LeaderNetId, ctx.IsBubbleLeader, ctx.WasBubbleLeader, ctx.Reason);
+            if (onPeerJoinedSession != null)
+                handle.PeerJoinedSession += onPeerJoinedSession;
+            if (onPeerLeftSession != null)
+                handle.PeerLeftSession += onPeerLeftSession;
+            if (onPeerJoinedBubble != null)
+                handle.PeerJoinedBubble += onPeerJoinedBubble;
+            if (onPeerLeftBubble != null)
+                handle.PeerLeftBubble += onPeerLeftBubble;
+            if (onItemRegistered != null)
+                handle.ItemRegistered += onItemRegistered;
+            if (onItemDespawned != null)
+                handle.ItemDespawned += onItemDespawned;
+            return true;
+        }
+
+        public static uint CreateInterpolator(byte space, float bufferSeconds)
+        {
+            var interpSpace = space <= (byte)ModTransformSpace.BoatLocal
+                ? (ModTransformSpace)space
+                : ModTransformSpace.RealWorld;
+            var interp = new ModNetInterpolator(interpSpace, bufferSeconds);
+            lock (BridgeInterpSync)
+            {
+                if (BridgeInterps.Count >= 4096) return 0u;
+                uint id = _nextBridgeInterpId++;
+                if (id == 0u) id = _nextBridgeInterpId++;
+                BridgeInterps[id] = interp;
+                return id;
+            }
+        }
+
+        public static void PushInterpolatorSnapshot(uint handleId, long remoteTickMs, Vector3 pos, Quaternion rot, Vector3 velocity)
+        {
+            if (handleId == 0u) return;
+            IModNetInterpolator interp;
+            lock (BridgeInterpSync)
+            {
+                if (!BridgeInterps.TryGetValue(handleId, out interp)) return;
+            }
+            interp.PushSnapshot(remoteTickMs, pos, rot, velocity);
+        }
+
+        public static bool SampleInterpolator(uint handleId, out Vector3 worldPos, out Quaternion worldRot)
+        {
+            worldPos = Vector3.zero;
+            worldRot = Quaternion.identity;
+            if (handleId == 0u) return false;
+            IModNetInterpolator interp;
+            lock (BridgeInterpSync)
+            {
+                if (!BridgeInterps.TryGetValue(handleId, out interp)) return false;
+            }
+            return interp.Sample(out worldPos, out worldRot);
+        }
+
+        public static void BindInterpolatorBoat(uint handleId, ushort boatIndex)
+        {
+            if (handleId == 0u) return;
+            IModNetInterpolator interp;
+            lock (BridgeInterpSync)
+            {
+                if (!BridgeInterps.TryGetValue(handleId, out interp)) return;
+            }
+            interp.BindBoat(boatIndex);
+        }
+
+        public static void DisposeInterpolator(uint handleId)
+        {
+            if (handleId == 0u) return;
+            lock (BridgeInterpSync)
+                BridgeInterps.Remove(handleId);
+        }
+
+        internal static void ClearBridgeInterpolators()
+        {
+            lock (BridgeInterpSync)
+                BridgeInterps.Clear();
+        }
+
+        public static uint ComputeConfigFingerprint(string[] keyValues)
+            => CoopModApi.ComputeConfigFingerprint(keyValues);
     }
 }

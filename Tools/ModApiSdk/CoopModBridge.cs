@@ -114,6 +114,46 @@ namespace SailwindCoop.ModBridge
         private delegate bool RegisterKeybindDel(string modGuid, string keybindId, string label, KeyCode defaultKey, bool allowNone, Func<KeyCode> getKey, Action<KeyCode> setKey);
         private delegate bool UnregisterKeybindDel(string modGuid, string keybindId);
         private delegate void NotifyKeybindChangedDel(string modGuid);
+        private delegate bool RegisterCustomPrefabsDel(string modGuid, GameObject[] prefabs);
+        private delegate bool IsBubbleLeaderDel(string modGuid);
+        private delegate uint GetBubbleIdDel(string modGuid);
+        private delegate uint GetBubbleEpochDel(string modGuid);
+        private delegate Guid GetLocalPlayerIdDel(string modGuid);
+        private delegate bool GetGameCalendarDel(out int gameDay, out float timeOfDay, out bool isWorldPaused);
+        private delegate void AbortStreamDel(string modGuid, uint streamId);
+        private delegate bool TryGetVesselIdDel(string modGuid, ushort boatIndex, out Guid vesselId);
+        private delegate ushort GetItemSupportBoatDel(string modGuid, uint itemId);
+        private delegate Vector3 GetAuthoritativeBoatVelocityDel(string modGuid, ushort boatIndex);
+        private delegate void SendRpcDel(string modGuid, byte routingTarget, ushort messageId, byte[] requestPayload, Action<byte[]> onResponse, long timeoutMs);
+        private delegate bool RegisterRpcHandlerDel(string modGuid, ushort messageId, Func<uint, ushort, byte[], byte[]> handler);
+        private delegate Guid SubmitMultiCasDel(
+            string modGuid,
+            byte[] scopes,
+            ushort[] keyIds,
+            ushort[] boatIndices,
+            uint[] itemIds,
+            Guid[] playerIds,
+            string[] sceneKeys,
+            byte[][] values,
+            uint[] expectedRevisions,
+            bool[] checkCas,
+            Action<Guid, ulong, byte, uint[], string> onReceipt);
+        private delegate bool SetExtendedLifecycleCallbacksDel(
+            string modGuid,
+            Action<uint, uint, uint, bool, bool, string> onBubbleAuthorityChanged,
+            Action<uint> onPeerJoinedSession,
+            Action<uint> onPeerLeftSession,
+            Action<uint> onPeerJoinedBubble,
+            Action<uint> onPeerLeftBubble,
+            Action<uint, int, GameObject> onItemRegistered,
+            Action<uint> onItemDespawned);
+        private delegate uint CreateInterpolatorDel(byte space, float bufferSeconds);
+        private delegate void PushInterpolatorSnapshotDel(uint handleId, long remoteTickMs, Vector3 pos, Quaternion rot, Vector3 velocity);
+        private delegate bool SampleInterpolatorDel(uint handleId, out Vector3 worldPos, out Quaternion worldRot);
+        private delegate void BindInterpolatorBoatDel(uint handleId, ushort boatIndex);
+        private delegate void DisposeInterpolatorDel(uint handleId);
+        private delegate uint ComputeConfigFingerprintDel(string[] keyValues);
+        private delegate bool DeclareWorldContentAutoDel(string modGuid, string[] productKeys, int[] boxPrefabs, int[] unitPrefabs, int[] capacities, out uint computedFingerprint);
 
         private static readonly object BindLock = new object();
         private static volatile bool _bindAttempted;
@@ -136,6 +176,7 @@ namespace SailwindCoop.ModBridge
         private static int _bridgeVersion;
         private static bool _hasBridgeV2;
         private static bool _hasBridgeV3;
+        private static bool _hasBridgeV4;
         private delegate bool RequestConsumableDel(string modGuid, string requestId, byte op, uint sourceId,
             int prefabIndex, int expectedAmount, string offerKey, Action<bool, uint, int, string> completed);
         private static RequestConsumableDel _requestConsumable;
@@ -186,6 +227,27 @@ namespace SailwindCoop.ModBridge
         private static RegisterKeybindDel _registerKeybind;
         private static UnregisterKeybindDel _unregisterKeybind;
         private static NotifyKeybindChangedDel _notifyKeybindChanged;
+        private static RegisterCustomPrefabsDel _registerCustomPrefabs;
+        private static IsBubbleLeaderDel _isBubbleLeader;
+        private static GetBubbleIdDel _getBubbleId;
+        private static GetBubbleEpochDel _getBubbleEpoch;
+        private static GetLocalPlayerIdDel _getLocalPlayerId;
+        private static GetGameCalendarDel _getGameCalendar;
+        private static AbortStreamDel _abortStream;
+        private static TryGetVesselIdDel _tryGetVesselId;
+        private static GetItemSupportBoatDel _getItemSupportBoat;
+        private static GetAuthoritativeBoatVelocityDel _getAuthoritativeBoatVelocity;
+        private static SendRpcDel _sendRpc;
+        private static RegisterRpcHandlerDel _registerRpcHandler;
+        private static SubmitMultiCasDel _submitMultiCas;
+        private static SetExtendedLifecycleCallbacksDel _setExtendedLifecycleCallbacks;
+        private static CreateInterpolatorDel _createInterpolator;
+        private static PushInterpolatorSnapshotDel _pushInterpolatorSnapshot;
+        private static SampleInterpolatorDel _sampleInterpolator;
+        private static BindInterpolatorBoatDel _bindInterpolatorBoat;
+        private static DisposeInterpolatorDel _disposeInterpolator;
+        private static ComputeConfigFingerprintDel _computeConfigFingerprint;
+        private static DeclareWorldContentAutoDel _declareWorldContentAuto;
 
         private struct SoloStateKey : IEquatable<SoloStateKey>
         {
@@ -244,6 +306,13 @@ namespace SailwindCoop.ModBridge
         public event Action<ushort, Guid, byte, double, double> VesselSimulationAcquired;
         public event Action<ushort, Guid, string> VesselSimulationReleased;
         public event Action<ushort, Guid> VesselPrewarmed;
+        public event Action<uint, uint, uint, bool, bool, string> BubbleAuthorityChanged;
+        public event Action<uint> PeerJoinedSession;
+        public event Action<uint> PeerLeftSession;
+        public event Action<uint> PeerJoinedBubble;
+        public event Action<uint> PeerLeftBubble;
+        public event Action<uint, int, GameObject> ItemRegistered;
+        public event Action<uint> ItemDespawned;
         public event Action<float> NetworkTick;
         public event Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> StateChanged;
 
@@ -271,6 +340,18 @@ namespace SailwindCoop.ModBridge
                     RaiseVesselPrewarmed,
                     RaiseNetworkTick);
                 _registerStateChanged(ModGuid, RaiseStateChanged);
+                if (_setExtendedLifecycleCallbacks != null)
+                {
+                    _setExtendedLifecycleCallbacks(
+                        ModGuid,
+                        RaiseBubbleAuthorityChanged,
+                        RaisePeerJoinedSession,
+                        RaisePeerLeftSession,
+                        RaisePeerJoinedBubble,
+                        RaisePeerLeftBubble,
+                        RaiseItemRegistered,
+                        RaiseItemDespawned);
+                }
             }
         }
 
@@ -367,6 +448,7 @@ namespace SailwindCoop.ModBridge
         }
 
         /// <summary>Declare supported prefab slots before starting or joining Classic.</summary>
+        [Obsolete("Classic P2P is retired in Dedicated builds; use TryGetVesselItemIntentScope with a server plugin instead.")]
         public bool DeclareClassicItemFixtures(uint prefabFingerprint, int[] prefabIndices)
         {
             return EnsureBound() && _declareClassicItemFixtures != null && _openClassicFixture != null &&
@@ -374,6 +456,7 @@ namespace SailwindCoop.ModBridge
         }
 
         /// <summary>Classic host only. Use sender from the authenticated packet callback, not the payload.</summary>
+        [Obsolete("Classic P2P is retired in Dedicated builds; use TryGetVesselItemIntentScope with a server plugin instead.")]
         public bool TryOpenClassicItemFixture(uint senderNetId, uint itemId, out Guid ticket,
             out uint revision, out bool nailed)
         {
@@ -385,6 +468,7 @@ namespace SailwindCoop.ModBridge
         }
 
         /// <summary>Classic host only. Revalidates one unexpired read ticket before a native write.</summary>
+        [Obsolete("Classic P2P is retired in Dedicated builds; use TryGetVesselItemIntentScope with a server plugin instead.")]
         public bool TryApplyClassicItemFixture(uint senderNetId, Guid ticket, bool nailed, out uint revision)
         {
             revision = 0;
@@ -397,6 +481,14 @@ namespace SailwindCoop.ModBridge
         {
             return EnsureBound() && _declareWorldContent != null &&
                 _declareWorldContent(ModGuid, prefabFingerprint, productKeys, boxPrefabs, unitPrefabs, capacities);
+        }
+
+        public bool DeclareWorldContentAuto(string[] productKeys, int[] boxPrefabs,
+            int[] unitPrefabs, int[] capacities, out uint computedFingerprint)
+        {
+            computedFingerprint = 0u;
+            return EnsureBound() && _declareWorldContentAuto != null &&
+                _declareWorldContentAuto(ModGuid, productKeys, boxPrefabs, unitPrefabs, capacities, out computedFingerprint);
         }
 
         public static bool IsCoopLoaded
@@ -428,6 +520,15 @@ namespace SailwindCoop.ModBridge
             {
                 EnsureBound();
                 return _hasBridgeV3;
+            }
+        }
+
+        public static bool HasBridgeV4
+        {
+            get
+            {
+                EnsureBound();
+                return _hasBridgeV4;
             }
         }
 
@@ -802,6 +903,178 @@ namespace SailwindCoop.ModBridge
                 _notifyKeybindChanged(ModGuid);
         }
 
+        // ---- BridgeApiVersion 4 helpers -------------------------------------
+
+        public bool RegisterCustomPrefabs(GameObject[] prefabs)
+        {
+            return prefabs != null && EnsureBound() && _registerCustomPrefabs != null &&
+                   _registerCustomPrefabs(ModGuid, prefabs);
+        }
+
+        public bool IsBubbleLeader()
+        {
+            if (!EnsureBound()) return _bindFailure == "MissingCoop";
+            if (_isBubbleLeader != null) return _isBubbleLeader(ModGuid);
+            return IsWorldAuthority();
+        }
+
+        public uint GetBubbleId()
+        {
+            return EnsureBound() && _getBubbleId != null ? _getBubbleId(ModGuid) : 0u;
+        }
+
+        public uint GetBubbleEpoch()
+        {
+            return EnsureBound() && _getBubbleEpoch != null ? _getBubbleEpoch(ModGuid) : 0u;
+        }
+
+        public Guid GetLocalPlayerId()
+        {
+            return EnsureBound() && _getLocalPlayerId != null ? _getLocalPlayerId(ModGuid) : Guid.Empty;
+        }
+
+        public static bool GetGameCalendar(out int gameDay, out float timeOfDay, out bool isWorldPaused)
+        {
+            if (EnsureBound() && _getGameCalendar != null)
+                return _getGameCalendar(out gameDay, out timeOfDay, out isWorldPaused);
+            gameDay = 0;
+            timeOfDay = 0f;
+            isWorldPaused = false;
+            return false;
+        }
+
+        public void AbortStream(uint streamId)
+        {
+            if (streamId != 0u && EnsureBound() && _abortStream != null)
+                _abortStream(ModGuid, streamId);
+        }
+
+        public bool TryGetVesselId(ushort boatIndex, out Guid vesselId)
+        {
+            if (EnsureBound() && _tryGetVesselId != null)
+                return _tryGetVesselId(ModGuid, boatIndex, out vesselId);
+            vesselId = Guid.Empty;
+            return false;
+        }
+
+        public ushort GetItemSupportBoat(uint itemId)
+        {
+            return EnsureBound() && _getItemSupportBoat != null ? _getItemSupportBoat(ModGuid, itemId) : ushort.MaxValue;
+        }
+
+        public Vector3 GetAuthoritativeBoatVelocity(ushort boatIndex)
+        {
+            return EnsureBound() && _getAuthoritativeBoatVelocity != null
+                ? _getAuthoritativeBoatVelocity(ModGuid, boatIndex)
+                : Vector3.zero;
+        }
+
+        public void SendRpcToServer(ushort messageId, byte[] requestPayload, Action<byte[]> onResponse, long timeoutMs = 5000L)
+        {
+            if (EnsureBound() && _sendRpc != null)
+            {
+                _sendRpc(ModGuid, RouteToWorldServer, messageId, requestPayload, onResponse, timeoutMs);
+                return;
+            }
+            if (onResponse != null) onResponse(null);
+        }
+
+        public void SendRpcToBubbleLeader(ushort messageId, byte[] requestPayload, Action<byte[]> onResponse, long timeoutMs = 5000L)
+        {
+            if (EnsureBound() && _sendRpc != null)
+            {
+                _sendRpc(ModGuid, RouteToBubbleLeader, messageId, requestPayload, onResponse, timeoutMs);
+                return;
+            }
+            if (onResponse != null) onResponse(null);
+        }
+
+        public bool RegisterRpcHandler(ushort messageId, Func<uint, ushort, byte[], byte[]> handler)
+        {
+            return EnsureBound() && _registerRpcHandler != null &&
+                   _registerRpcHandler(ModGuid, messageId, handler);
+        }
+
+        public Guid SubmitMultiCas(
+            byte[] scopes,
+            ushort[] keyIds,
+            byte[][] values,
+            uint[] expectedRevisions,
+            bool[] checkCas,
+            Action<Guid, ulong, byte, uint[], string> onReceipt = null,
+            ushort[] boatIndices = null,
+            uint[] itemIds = null,
+            Guid[] playerIds = null,
+            string[] sceneKeys = null)
+        {
+            if (EnsureBound() && _submitMultiCas != null)
+            {
+                return _submitMultiCas(
+                    ModGuid, scopes, keyIds, boatIndices, itemIds, playerIds, sceneKeys,
+                    values, expectedRevisions, checkCas, onReceipt);
+            }
+            if (onReceipt != null)
+                onReceipt(Guid.Empty, 0UL, ReceiptRejected, new uint[0], EnsureBound() ? "MissingCapability" : _bindFailure);
+            return Guid.Empty;
+        }
+
+        public static uint CreateInterpolator(byte space, float bufferSeconds = 0.10f)
+        {
+            return EnsureBound() && _createInterpolator != null ? _createInterpolator(space, bufferSeconds) : 0u;
+        }
+
+        public static void PushInterpolatorSnapshot(uint handleId, long remoteTickMs, Vector3 pos, Quaternion rot, Vector3 velocity = default(Vector3))
+        {
+            if (handleId != 0u && EnsureBound() && _pushInterpolatorSnapshot != null)
+                _pushInterpolatorSnapshot(handleId, remoteTickMs, pos, rot, velocity);
+        }
+
+        public static bool SampleInterpolator(uint handleId, out Vector3 worldPos, out Quaternion worldRot)
+        {
+            if (handleId != 0u && EnsureBound() && _sampleInterpolator != null)
+                return _sampleInterpolator(handleId, out worldPos, out worldRot);
+            worldPos = Vector3.zero;
+            worldRot = Quaternion.identity;
+            return false;
+        }
+
+        public static void BindInterpolatorBoat(uint handleId, ushort boatIndex)
+        {
+            if (handleId != 0u && EnsureBound() && _bindInterpolatorBoat != null)
+                _bindInterpolatorBoat(handleId, boatIndex);
+        }
+
+        public static void DisposeInterpolator(uint handleId)
+        {
+            if (handleId != 0u && EnsureBound() && _disposeInterpolator != null)
+                _disposeInterpolator(handleId);
+        }
+
+        public static uint ComputeConfigFingerprint(params string[] keyValues)
+        {
+            if (EnsureBound() && _computeConfigFingerprint != null)
+                return _computeConfigFingerprint(keyValues);
+            unchecked
+            {
+                uint hash = 2166136261u;
+                if (keyValues != null)
+                {
+                    for (int i = 0; i < keyValues.Length; i++)
+                    {
+                        string s = keyValues[i] ?? "";
+                        for (int c = 0; c < s.Length; c++)
+                        {
+                            hash ^= s[c];
+                            hash *= 16777619u;
+                        }
+                        hash ^= 0x1Fu;
+                        hash *= 16777619u;
+                    }
+                }
+                return hash == 0u ? 1u : hash;
+            }
+        }
+
         private void RaiseSessionStarted(byte topology, uint localNetId, Guid localPlayerId, bool isBubbleLeader, bool isWorldAuthority)
         {
             Action<byte, uint, Guid, bool, bool> cb = SessionStarted;
@@ -830,6 +1103,48 @@ namespace SailwindCoop.ModBridge
         {
             Action<ushort, Guid> cb = VesselPrewarmed;
             if (cb != null) cb(boatIndex, vesselId);
+        }
+
+        private void RaiseBubbleAuthorityChanged(uint bubbleId, uint bubbleEpoch, uint leaderNetId, bool isBubbleLeader, bool wasBubbleLeader, string reason)
+        {
+            Action<uint, uint, uint, bool, bool, string> cb = BubbleAuthorityChanged;
+            if (cb != null) cb(bubbleId, bubbleEpoch, leaderNetId, isBubbleLeader, wasBubbleLeader, reason);
+        }
+
+        private void RaisePeerJoinedSession(uint netId)
+        {
+            Action<uint> cb = PeerJoinedSession;
+            if (cb != null) cb(netId);
+        }
+
+        private void RaisePeerLeftSession(uint netId)
+        {
+            Action<uint> cb = PeerLeftSession;
+            if (cb != null) cb(netId);
+        }
+
+        private void RaisePeerJoinedBubble(uint netId)
+        {
+            Action<uint> cb = PeerJoinedBubble;
+            if (cb != null) cb(netId);
+        }
+
+        private void RaisePeerLeftBubble(uint netId)
+        {
+            Action<uint> cb = PeerLeftBubble;
+            if (cb != null) cb(netId);
+        }
+
+        private void RaiseItemRegistered(uint itemId, int prefabIndex, GameObject itemObj)
+        {
+            Action<uint, int, GameObject> cb = ItemRegistered;
+            if (cb != null) cb(itemId, prefabIndex, itemObj);
+        }
+
+        private void RaiseItemDespawned(uint itemId)
+        {
+            Action<uint> cb = ItemDespawned;
+            if (cb != null) cb(itemId);
         }
 
         private void RaiseNetworkTick(float dt)
@@ -983,6 +1298,52 @@ namespace SailwindCoop.ModBridge
                                        _registerKeybind != null &&
                                        _unregisterKeybind != null &&
                                        _notifyKeybindChanged != null;
+                    }
+                    if (ver >= 4)
+                    {
+                        _registerCustomPrefabs = TryBindOptional<RegisterCustomPrefabsDel>(entryType, "RegisterCustomPrefabs");
+                        _isBubbleLeader = TryBindOptional<IsBubbleLeaderDel>(entryType, "IsBubbleLeader");
+                        _getBubbleId = TryBindOptional<GetBubbleIdDel>(entryType, "GetBubbleId");
+                        _getBubbleEpoch = TryBindOptional<GetBubbleEpochDel>(entryType, "GetBubbleEpoch");
+                        _getLocalPlayerId = TryBindOptional<GetLocalPlayerIdDel>(entryType, "GetLocalPlayerId");
+                        _getGameCalendar = TryBindOptional<GetGameCalendarDel>(entryType, "GetGameCalendar");
+                        _abortStream = TryBindOptional<AbortStreamDel>(entryType, "AbortStream");
+                        _tryGetVesselId = TryBindOptional<TryGetVesselIdDel>(entryType, "TryGetVesselId");
+                        _getItemSupportBoat = TryBindOptional<GetItemSupportBoatDel>(entryType, "GetItemSupportBoat");
+                        _getAuthoritativeBoatVelocity = TryBindOptional<GetAuthoritativeBoatVelocityDel>(entryType, "GetAuthoritativeBoatVelocity");
+                        _sendRpc = TryBindOptional<SendRpcDel>(entryType, "SendRpc");
+                        _registerRpcHandler = TryBindOptional<RegisterRpcHandlerDel>(entryType, "RegisterRpcHandler");
+                        _submitMultiCas = TryBindOptional<SubmitMultiCasDel>(entryType, "SubmitMultiCas");
+                        _setExtendedLifecycleCallbacks = TryBindOptional<SetExtendedLifecycleCallbacksDel>(entryType, "SetExtendedLifecycleCallbacks");
+                        _createInterpolator = TryBindOptional<CreateInterpolatorDel>(entryType, "CreateInterpolator");
+                        _pushInterpolatorSnapshot = TryBindOptional<PushInterpolatorSnapshotDel>(entryType, "PushInterpolatorSnapshot");
+                        _sampleInterpolator = TryBindOptional<SampleInterpolatorDel>(entryType, "SampleInterpolator");
+                        _bindInterpolatorBoat = TryBindOptional<BindInterpolatorBoatDel>(entryType, "BindInterpolatorBoat");
+                        _disposeInterpolator = TryBindOptional<DisposeInterpolatorDel>(entryType, "DisposeInterpolator");
+                        _computeConfigFingerprint = TryBindOptional<ComputeConfigFingerprintDel>(entryType, "ComputeConfigFingerprint");
+                        _declareWorldContentAuto = TryBindOptional<DeclareWorldContentAutoDel>(entryType, "DeclareWorldContentAuto");
+                        _hasBridgeV4 = _hasBridgeV3 &&
+                                       _registerCustomPrefabs != null &&
+                                       _isBubbleLeader != null &&
+                                       _getBubbleId != null &&
+                                       _getBubbleEpoch != null &&
+                                       _getLocalPlayerId != null &&
+                                       _getGameCalendar != null &&
+                                       _abortStream != null &&
+                                       _tryGetVesselId != null &&
+                                       _getItemSupportBoat != null &&
+                                       _getAuthoritativeBoatVelocity != null &&
+                                       _sendRpc != null &&
+                                       _registerRpcHandler != null &&
+                                       _submitMultiCas != null &&
+                                       _setExtendedLifecycleCallbacks != null &&
+                                       _createInterpolator != null &&
+                                       _pushInterpolatorSnapshot != null &&
+                                       _sampleInterpolator != null &&
+                                       _bindInterpolatorBoat != null &&
+                                       _disposeInterpolator != null &&
+                                       _computeConfigFingerprint != null &&
+                                       _declareWorldContentAuto != null;
                     }
                     _bound = true;
                 }

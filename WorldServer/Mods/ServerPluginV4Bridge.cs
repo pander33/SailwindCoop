@@ -904,7 +904,7 @@ namespace SailwindCoop.WorldServer
                 out string error)
             {
                 _ctx.Require(PluginPermission.ItemMutate, nameof(SpawnItem));
-                return _host.ItemService.SpawnItem(
+                bool ok = _host.ItemService.SpawnItem(
                     prefabIndex,
                     (ItemPlacementKind)(byte)placement,
                     vesselId,
@@ -914,6 +914,20 @@ namespace SailwindCoop.WorldServer
                     ownerCrewId,
                     out itemId,
                     out error);
+                if (ok && _host.PluginHost.EventBus.HasSubscribers<ItemSpawnedEvent>())
+                {
+                    _host.PluginHost.EventBus.Publish(new ItemSpawnedEvent
+                    {
+                        ItemId = itemId,
+                        PrefabIndex = prefabIndex,
+                        Placement = placement,
+                        VesselId = vesselId,
+                        OwnerPlayerId = ownerPlayerId,
+                        OwnerCrewId = ownerCrewId,
+                        SourcePluginGuid = _entry.Metadata.Guid,
+                    });
+                }
+                return ok;
             }
 
             public bool TryCaptureScope(uint senderNetId, ulong worldEpoch, uint bubbleId, uint bubbleEpoch, Guid vesselId,
@@ -941,7 +955,25 @@ namespace SailwindCoop.WorldServer
             public bool DespawnItem(uint itemId, out string error)
             {
                 _ctx.Require(PluginPermission.ItemMutate, nameof(DespawnItem));
-                return _host.ItemService.DespawnItem(itemId, out error);
+                int prefabIndex = _host.Database.Items.TryGetValue(itemId, out ItemRecord before) && before != null
+                    ? before.PrefabIndex
+                    : 0;
+                bool ok = _host.ItemService.DespawnItem(itemId, out error);
+                if (ok)
+                {
+                    _host.ModCompat?.RemoveCompatItemDetails(itemId);
+                    if (_host.PluginHost.EventBus.HasSubscribers<ItemDespawnedEvent>())
+                    {
+                        _host.PluginHost.EventBus.Publish(new ItemDespawnedEvent
+                        {
+                            ItemId = itemId,
+                            PrefabIndex = prefabIndex,
+                            Reason = "PluginDespawn",
+                            SourcePluginGuid = _entry.Metadata.Guid,
+                        });
+                    }
+                }
+                return ok;
             }
 
             public bool SetItemOwner(uint itemId, Guid ownerPlayerId, Guid ownerCrewId, byte accessMode, out string error)
@@ -952,7 +984,27 @@ namespace SailwindCoop.WorldServer
                     error = "Invalid item access mode.";
                     return false;
                 }
-                return _host.ItemService.SetItemOwner(itemId, ownerPlayerId, ownerCrewId, (ItemAccessMode)accessMode, out error);
+                Guid oldPlayerId = Guid.Empty;
+                Guid oldCrewId = Guid.Empty;
+                if (_host.Database.Items.TryGetValue(itemId, out ItemRecord before) && before != null)
+                {
+                    oldPlayerId = before.OwnerPlayerId;
+                    oldCrewId = before.OwnerCrewId;
+                }
+                bool ok = _host.ItemService.SetItemOwner(itemId, ownerPlayerId, ownerCrewId, (ItemAccessMode)accessMode, out error);
+                if (ok && _host.PluginHost.EventBus.HasSubscribers<ItemTransferredEvent>())
+                {
+                    _host.PluginHost.EventBus.Publish(new ItemTransferredEvent
+                    {
+                        ItemId = itemId,
+                        OldOwnerPlayerId = oldPlayerId,
+                        NewOwnerPlayerId = ownerPlayerId,
+                        OldOwnerCrewId = oldCrewId,
+                        NewOwnerCrewId = ownerCrewId,
+                        SourcePluginGuid = _entry.Metadata.Guid,
+                    });
+                }
+                return ok;
             }
         }
 
@@ -1337,6 +1389,25 @@ namespace SailwindCoop.WorldServer
                 _legacy.SendModPacketToPeer(targetNetId, modId, messageId, envelope, reliable: true);
             }
 
+            public bool HasCompatibleClient(uint peerNetId, uint modId, ushort minSchemaVersion = 1)
+            {
+                _ctx.Require(PluginPermission.ModNetwork, nameof(HasCompatibleClient));
+                if (peerNetId == 0u || modId == 0u) return false;
+                if (!_host._sessionsByNetId.TryGetValue(peerNetId, out WorldClientSession sess) || sess == null || sess.ModApis == null)
+                    return false;
+                ushort required = minSchemaVersion == 0 ? (ushort)1 : minSchemaVersion;
+                for (int i = 0; i < sess.ModApis.Length; i++)
+                {
+                    ModRegistrationRecord rec = sess.ModApis[i];
+                    if (rec != null && rec.ModId == modId)
+                    {
+                        ushort ver = rec.SchemaVersion == 0 ? (ushort)1 : rec.SchemaVersion;
+                        return ver >= required;
+                    }
+                }
+                return false;
+            }
+
             internal bool TryCompletePendingRpc(uint senderNetId, uint modId, ushort messageId, uint corrId, byte[] envelope)
             {
                 if (!_pendingRpcs.TryGetValue(corrId, out PendingRpcCall pending))
@@ -1355,10 +1426,10 @@ namespace SailwindCoop.WorldServer
 
         private sealed class ModStateAdapter : IModStateService
         {
-            private readonly IServerModStateAccessor _inner;
+            private readonly ModStateStore _inner;
             private readonly V4PluginContext _ctx;
 
-            public ModStateAdapter(IServerModStateAccessor inner, V4PluginContext ctx)
+            public ModStateAdapter(ModStateStore inner, V4PluginContext ctx)
             {
                 _inner = inner;
                 _ctx = ctx;
@@ -1392,6 +1463,75 @@ namespace SailwindCoop.WorldServer
             {
                 _ctx.Require(PluginPermission.WorldRead, nameof(TryGetScene));
                 return _inner.TryGetScene(sceneKey, modId, keyId, out value, out revision);
+            }
+
+            public IReadOnlyList<ModStateKeySnapshot> EnumerateKeys(uint modId, ContractModStateScope? scope = null)
+            {
+                _ctx.Require(PluginPermission.WorldRead, nameof(EnumerateKeys));
+                ModStateScope? mapped = scope.HasValue ? (ModStateScope?)(ModStateScope)(byte)scope.Value : null;
+                List<StoredModKeyInfo> raw = _inner.EnumerateKeys(modId, mapped);
+                var result = new List<ModStateKeySnapshot>(raw.Count);
+                for (int i = 0; i < raw.Count; i++)
+                {
+                    StoredModKeyInfo info = raw[i];
+                    result.Add(new ModStateKeySnapshot
+                    {
+                        Scope = (ContractModStateScope)(byte)info.Scope,
+                        KeyId = info.KeyId,
+                        EntityGuid = info.EntityGuid,
+                        EntityUInt = info.EntityUInt,
+                        SceneKey = info.SceneKey ?? "",
+                        Revision = info.Revision,
+                        ValueBytes = info.ValueBytes,
+                        Visibility = (ContractModVisibility)(byte)info.Visibility,
+                        WritePolicy = (ContractModWritePolicy)(byte)info.WritePolicy,
+                        Persistent = info.Persistent,
+                    });
+                }
+                return result;
+            }
+
+            public bool SubmitTransaction(uint modId, IReadOnlyList<ModStateWriteOpSpec> ops, out uint[] newRevisions, out string error)
+            {
+                _ctx.Require(PluginPermission.ModStateWrite, nameof(SubmitTransaction));
+                if (modId == SystemServerEndpointsModId)
+                {
+                    newRevisions = Array.Empty<uint>();
+                    error = "System endpoints ModId is reserved.";
+                    return false;
+                }
+                if (ops == null || ops.Count == 0)
+                {
+                    newRevisions = Array.Empty<uint>();
+                    error = "Transaction requires at least one op.";
+                    return false;
+                }
+                var mapped = new List<ServerStateWriteOp>(ops.Count);
+                for (int i = 0; i < ops.Count; i++)
+                {
+                    ModStateWriteOpSpec spec = ops[i];
+                    if (spec == null)
+                    {
+                        newRevisions = Array.Empty<uint>();
+                        error = "Null op at index " + i + ".";
+                        return false;
+                    }
+                    mapped.Add(new ServerStateWriteOp
+                    {
+                        Scope = (ModStateScope)(byte)spec.Scope,
+                        KeyId = spec.KeyId,
+                        EntityGuid = spec.EntityGuid,
+                        EntityUInt = spec.EntityUInt,
+                        SceneKey = spec.SceneKey ?? "",
+                        Value = spec.Value,
+                        Visibility = (ModVisibility)(byte)spec.Visibility,
+                        WritePolicy = (ModWritePolicy)(byte)spec.WritePolicy,
+                        Persistent = spec.Persistent,
+                        Delete = spec.Delete,
+                        ExpectedRevision = spec.ExpectedRevision,
+                    });
+                }
+                return _inner.TrySubmitServerTransaction(modId, mapped, out newRevisions, out error);
             }
 
             public bool TryWriteState(

@@ -712,17 +712,220 @@ namespace SailwindCoop.ModApi
             }
         }
 
+        private const byte RpcEnvelopeRequest = 0x01;
+        private const byte RpcEnvelopeResponse = 0x02;
+        private const int MaxPendingRpcs = 512;
+
+        private static void SendRpcInternal(
+            ModHandle owner,
+            ModRoutingTarget target,
+            ushort messageId,
+            Action<ModPayloadWriter> write,
+            Action<ModPayloadReader> onResponse,
+            long timeoutMs)
+        {
+            if (owner == null || ReservedConsumableMessage(owner.ModId, messageId))
+            {
+                if (onResponse != null && owner != null)
+                {
+                    lock (Sync)
+                        QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcError#" + messageId, Invoke = () => onResponse(null) });
+                }
+                return;
+            }
+
+            byte[] reqBody = SerializeModPayload(owner, write);
+            if (reqBody.Length + 5 > ModPacketReliableMsg.MaxPayloadBytes)
+            {
+                Plugin.Logger?.LogWarning("[ModApi][" + owner.ModGuid + "] RPC payload too large (" + reqBody.Length + "); dropped.");
+                if (onResponse != null)
+                {
+                    lock (Sync)
+                        QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcTooLarge#" + messageId, Invoke = () => onResponse(null) });
+                }
+                return;
+            }
+
+            uint corrId;
+            lock (Sync)
+            {
+                if (onResponse != null && PendingRpcs.Count >= MaxPendingRpcs)
+                {
+                    Plugin.Logger?.LogWarning("[ModApi][" + owner.ModGuid + "] Too many pending RPC calls (max " + MaxPendingRpcs + ").");
+                    QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcQuota#" + messageId, Invoke = () => onResponse(null) });
+                    return;
+                }
+                corrId = _nextRpcCorrId++;
+                if (_nextRpcCorrId == 0u) _nextRpcCorrId = 1u;
+            }
+
+            SessionTopology topo = CurrentTopology;
+            if (topo == SessionTopology.Offline)
+            {
+                if (IsSoloWorld && target == ModRoutingTarget.ToBubbleLeader)
+                {
+                    Func<ModPacketContext, ModPayloadReader, byte[]> soloHandler;
+                    lock (Sync) owner.RpcHandlers.TryGetValue(messageId, out soloHandler);
+                    if (soloHandler != null)
+                    {
+                        var soloCtx = new ModPacketContext(CurrentLocalNetId(), owner.ModId, messageId, reliable: true, 0u, 0u);
+                        byte[] copyReq = (byte[])reqBody.Clone();
+                        lock (Sync)
+                        {
+                            QueuedCallbacks.Enqueue(new QueuedCallback
+                            {
+                                TargetMod = owner,
+                                Site = "SoloRpc#" + messageId,
+                                Invoke = () =>
+                                {
+                                    byte[] resp = soloHandler(soloCtx, new ModPayloadReader(copyReq)) ?? Array.Empty<byte>();
+                                    onResponse?.Invoke(new ModPayloadReader(resp));
+                                },
+                            });
+                        }
+                        return;
+                    }
+                }
+                if (onResponse != null)
+                {
+                    lock (Sync)
+                        QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcOffline#" + messageId, Invoke = () => onResponse(null) });
+                }
+                return;
+            }
+
+            byte[] envelope = new byte[5 + reqBody.Length];
+            envelope[0] = RpcEnvelopeRequest;
+            Buffer.BlockCopy(BitConverter.GetBytes(corrId), 0, envelope, 1, 4);
+            if (reqBody.Length > 0) Buffer.BlockCopy(reqBody, 0, envelope, 5, reqBody.Length);
+
+            if (onResponse != null)
+            {
+                float safeTimeoutSec = Mathf.Clamp(timeoutMs, 100L, 60000L) / 1000f;
+                lock (Sync)
+                {
+                    PendingRpcs[corrId] = new PendingRpcEntry
+                    {
+                        Mod = owner,
+                        MessageId = messageId,
+                        Callback = onResponse,
+                        DeadlineRealtime = SafeRealtime() + safeTimeoutSec,
+                    };
+                }
+            }
+
+            SendReliableInternal(owner, target, messageId, 0u, 0, includeSelf: target == ModRoutingTarget.ToBubbleLeader,
+                w => w.WriteRawBytes(envelope, 0, envelope.Length));
+        }
+
+        private static bool TryHandleRpcReliablePacket(ModHandle handle, ModPacketReliableMsg msg, ModPacketContext ctx)
+        {
+            byte[] payload = msg.Payload;
+            if (payload == null || payload.Length < 5)
+                return false;
+
+            byte kind = payload[0];
+            if (kind != RpcEnvelopeRequest && kind != RpcEnvelopeResponse)
+                return false;
+
+            uint corrId = BitConverter.ToUInt32(payload, 1);
+            if (kind == RpcEnvelopeResponse)
+            {
+                PendingRpcEntry pending = null;
+                lock (Sync)
+                {
+                    if (PendingRpcs.TryGetValue(corrId, out PendingRpcEntry found) &&
+                        found.Mod.ModId == handle.ModId &&
+                        found.MessageId == msg.MessageId)
+                    {
+                        PendingRpcs.Remove(corrId);
+                        pending = found;
+                    }
+                }
+                if (pending == null) return false;
+                byte[] respBody = new byte[payload.Length - 5];
+                if (respBody.Length > 0) Buffer.BlockCopy(payload, 5, respBody, 0, respBody.Length);
+                lock (Sync)
+                {
+                    QueuedCallbacks.Enqueue(new QueuedCallback
+                    {
+                        TargetMod = pending.Mod,
+                        Site = "RpcResponse#" + msg.MessageId,
+                        Invoke = () => pending.Callback?.Invoke(new ModPayloadReader(respBody)),
+                    });
+                }
+                return true;
+            }
+
+            Func<ModPacketContext, ModPayloadReader, byte[]> rpcHandler;
+            lock (Sync)
+            {
+                if (!handle.RpcHandlers.TryGetValue(msg.MessageId, out rpcHandler))
+                    return false;
+            }
+
+            byte[] reqBody = new byte[payload.Length - 5];
+            if (reqBody.Length > 0) Buffer.BlockCopy(payload, 5, reqBody, 0, reqBody.Length);
+            lock (Sync)
+            {
+                if (!DataCallbackBudget.TryReserve(reqBody.Length)) return true;
+                QueuedCallbacks.Enqueue(new QueuedCallback
+                {
+                    TargetMod = handle,
+                    Site = "RpcRequest#" + msg.MessageId,
+                    Invoke = () =>
+                    {
+                        byte[] respBody = rpcHandler(ctx, new ModPayloadReader(reqBody)) ?? Array.Empty<byte>();
+                        if (respBody.Length + 5 > ModPacketReliableMsg.MaxPayloadBytes)
+                        {
+                            Plugin.Logger?.LogWarning("[ModApi][" + handle.ModGuid + "] RPC response too large (" + respBody.Length + "); dropped.");
+                            return;
+                        }
+                        byte[] env = new byte[5 + respBody.Length];
+                        env[0] = RpcEnvelopeResponse;
+                        Buffer.BlockCopy(BitConverter.GetBytes(corrId), 0, env, 1, 4);
+                        if (respBody.Length > 0) Buffer.BlockCopy(respBody, 0, env, 5, respBody.Length);
+
+                        uint localNet = CurrentLocalNetId();
+                        if (ctx.SenderNetId != 0u && ctx.SenderNetId == localNet)
+                        {
+                            TryHandleRpcReliablePacket(handle, new ModPacketReliableMsg
+                            {
+                                ModId = handle.ModId,
+                                MessageId = msg.MessageId,
+                                PeerNetId = localNet,
+                                Payload = env,
+                            }, ctx);
+                        }
+                        else if (ctx.SenderNetId == 1u && CurrentTopology != SessionTopology.LegacyP2P)
+                        {
+                            SendReliableInternal(handle, ModRoutingTarget.ToWorldServer, msg.MessageId, 0u, 0, includeSelf: false,
+                                w => w.WriteRawBytes(env, 0, env.Length));
+                        }
+                        else if (ctx.SenderNetId != 0u)
+                        {
+                            SendReliableInternal(handle, ModRoutingTarget.ToSpecificPlayer, msg.MessageId, ctx.SenderNetId, 0, includeSelf: false,
+                                w => w.WriteRawBytes(env, 0, env.Length));
+                        }
+                    },
+                });
+            }
+            return true;
+        }
+
         // ---- P2P Relay Helpers ---------------------------------------------
 
         private static void DeliverLoopbackReliable(ModHandle owner, ModPacketReliableMsg msg)
         {
+            var ctx = new ModPacketContext(msg.PeerNetId, msg.ModId, msg.MessageId, reliable: true, 0u, 0u);
+            if (TryHandleRpcReliablePacket(owner, msg, ctx))
+                return;
             Action<ModPacketContext, ModPayloadReader> handler;
             lock (Sync)
             {
                 if (!owner.ReliableHandlers.TryGetValue(msg.MessageId, out handler)) return;
             }
             byte[] copy = (byte[])(msg.Payload ?? Array.Empty<byte>()).Clone();
-            var ctx = new ModPacketContext(msg.PeerNetId, msg.ModId, msg.MessageId, reliable: true, 0u, 0u);
             lock (Sync)
             {
                 QueuedCallbacks.Enqueue(new QueuedCallback
