@@ -730,6 +730,10 @@ namespace SailwindCoop.WorldServer
         // A live launcher rechecks the prepared source after taking the world
         // lock. This does not hold a lease over an external editor.
         internal Action RevalidateStartupConfig;
+        // The literal bytes actually parsed by strict Owned Continue. A
+        // transfer-bound selection compares this rather than rereading a name
+        // that may no longer be the file supplying the prepared access rules.
+        internal string ExactPrimaryStartupDigest { get; private set; }
 
         public string ToJson() => SimpleJson.SerializeObject(ToFields());
 
@@ -1087,6 +1091,7 @@ namespace SailwindCoop.WorldServer
                 // Owned Embedded Continue is a new hosting decision, not an
                 // operator request to restore older access rules from a backup.
                 var loaded = ReadRequiredPrimaryConfig(fullPath, canonicalDedicated, out string digest);
+                loaded.ExactPrimaryStartupDigest = digest;
                 beforeWrite?.Invoke(loaded);
                 loaded.RevalidateStartupConfig = () =>
                 {

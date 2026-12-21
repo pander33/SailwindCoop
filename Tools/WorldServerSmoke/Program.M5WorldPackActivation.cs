@@ -36,6 +36,12 @@ internal static partial class Program
             () => M5ActivationRejectsMarkerOnlyOrFallback(root));
         Test("M5 an activated writer verifies and never recreates or replaces its checkpoint template",
             () => M5ActivationTemplateMustMatch(root));
+        Test("M5 ordinary Embedded Continue selects an already-activated destination without a source or admin grant",
+            () => M5EmbeddedContinueUsesActivatedDestination(root));
+        Test("M5 a selected transferred Continue cannot lose or replace its audit before opening",
+            () => M5EmbeddedContinueRechecksActivationEvidence(root));
+        Test("M5 transferred Continue pins the exact primary parsed by startup and rechecks it under the writer lock",
+            () => M5EmbeddedContinuePinsPrimary(root));
     }
 
     private static StoppedWorldPackActivation M5PrepareActivation(M5RetirementFixture f) =>
@@ -279,6 +285,121 @@ internal static partial class Program
         // Snapshot the lock file only after both read-only leases have closed.
         Assert(M4SameFiles(f.World.Source, source) && M4SameFiles(f.Destination, committed),
             "Refusing historical confirmation keeps the independent edit and changes nothing else.");
+    }
+
+    private static EmbeddedOwnedWorld M5SelectEmbeddedDestination(M5RetirementFixture f) =>
+        EmbeddedOwnedWorld.SelectCurrent(Path.GetDirectoryName(f.Destination), f.World.WorldId, f.World.OwnerKey);
+
+    private static PlayableWorldStartup M5PrepareEmbeddedDestination(EmbeddedOwnedWorld choice) =>
+        PlayableWorldStartup.PrepareEmbedded(choice.WorldDirectory, PlayableWorldSelection.ForOwnedWorld(choice));
+
+    private static void M5ActivateTestDestination(M5RetirementFixture f)
+    {
+        M5RetireForActivation(f);
+        using var transaction = M5PrepareActivation(f);
+        Assert(transaction.Activate(transaction.Preview) == StoppedWorldPackActivation.Outcome.Committed,
+            "The fixture crosses the explicit activation boundary before selecting Continue.");
+    }
+
+    private static void M5EmbeddedContinueUsesActivatedDestination(string root)
+    {
+        var f = new M5RetirementFixture(root);
+        M5StageRefuses(() => M5SelectEmbeddedDestination(f), "staged offline");
+        M5ActivateTestDestination(f);
+        var source = M4FileSnapshot(f.World.Source);
+        var expected = M4FileSnapshot(f.Destination);
+        M5StageRefuses(() => EmbeddedOwnedWorld.SelectCurrent(Path.GetDirectoryName(f.Destination),
+            f.World.WorldId, f.World.OtherKey), "matching Embedded origin");
+
+        using (CheckpointWriter.OpenExistingStoppedWorld(f.World.Source))
+        {
+            var choice = M5SelectEmbeddedDestination(f);
+            Assert(!choice.IsNew && choice.WorldId == f.World.WorldId.ToString("N") &&
+                choice.Generation == f.World.Generation && choice.WorldDirectory == f.Destination &&
+                M4SameFiles(f.Destination, expected), "Selecting the existing transfer neither starts nor edits it.");
+            M5StageRefuses(() => PlayableWorldStartup.PrepareEmbedded(f.World.Source,
+                PlayableWorldSelection.ForOwnedWorld(choice)), "redirected outside its selected directory");
+            using var server = M5PrepareEmbeddedDestination(choice).Open(new NullTransport());
+            Assert(server.Database.WorldId == choice.WorldId && server.Database.WorldEpoch == f.World.Epoch &&
+                server.Database.LastOperationId == f.World.LastOperation &&
+                VanillaOwnerImport.ReadPendingPrivateRecipientForTransfer(server.Database) == f.World.Recipient &&
+                server.Config.AdminIds.SequenceEqual(new[] { f.World.Recipient.ToString("D") }, StringComparer.OrdinalIgnoreCase),
+                "The production storage entry reopens exactly one activated world and leaves its distinct recipient and ACL intact.");
+            Assert(server.TryFinalizeShutdown(out var error), "Could not stop the synthetic transferred world: " + error);
+        }
+
+        Assert(M4SameFiles(f.World.Source, source), "Continue never reads a new stopped proof or writes the original world.");
+        var successor = M5SelectEmbeddedDestination(f);
+        Assert(successor.Generation > f.World.Generation && !successor.IsNew,
+            "A new ordinary selection accepts a verified successor; it does not demand the original transfer cut forever.");
+        M5OpenActivatedDestination(f, embedded: true);
+    }
+
+    private static void M5EmbeddedContinueRechecksActivationEvidence(string root)
+    {
+        var f = new M5RetirementFixture(root);
+        M5ActivateTestDestination(f);
+        var source = M4FileSnapshot(f.World.Source);
+        string audit = Path.Combine(f.Destination, StoppedWorldPackProof.ActivatedMarker);
+        string retained = Path.Combine(f.Destination, StoppedWorldPackProof.ActivationPendingMarker);
+
+        var choice = M5SelectEmbeddedDestination(f);
+        var prepared = M5PrepareEmbeddedDestination(choice);
+        byte[] receipt = File.ReadAllBytes(audit);
+        byte[] otherRecipient = (byte[])receipt.Clone();
+        otherRecipient[sizeof(uint) + 3 * 16] ^= 1;
+        File.WriteAllBytes(audit, otherRecipient); // Only this disposable, same-path fixture.
+        var edited = M4FileSnapshot(f.Destination);
+        M5StageRefuses(() => M5SelectEmbeddedDestination(f), "recorded private import recipient");
+        M5StageRefuses(() => { using var other = prepared.Open(new NullTransport()); }, "activation evidence changed");
+        Assert(M4SameFiles(f.Destination, edited), "A changed receipt does not update even the writer lock bytes.");
+        File.WriteAllBytes(audit, receipt);
+
+        prepared = M5PrepareEmbeddedDestination(choice);
+        string savedAudit = Path.Combine(f.World.Root, "saved-test-activation");
+        string savedFence = Path.Combine(f.World.Root, "saved-test-fence");
+        File.Move(audit, savedAudit);
+        File.Move(retained, savedFence);
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(f.Destination, out var db, out _, out var current) &&
+            db.WorldId == choice.WorldId && current.Generation == choice.Generation,
+            "The unchanged literal checkpoint is valid; absence of both markers alone must invalidate this existing choice.");
+        var lost = M4FileSnapshot(f.Destination);
+        M5StageRefuses(() => M5PrepareEmbeddedDestination(choice), "activation evidence changed");
+        M5StageRefuses(() => { using var other = prepared.Open(new NullTransport()); }, "activation evidence changed");
+        Assert(M4SameFiles(f.World.Source, source) && M4SameFiles(f.Destination, lost),
+            "Refusing an incomplete transferred choice neither recreates its proof nor repairs its checkpoint.");
+        File.Move(savedAudit, audit);
+        File.Move(savedFence, retained);
+        M5OpenActivatedDestination(f, embedded: true);
+    }
+
+    private static void M5EmbeddedContinuePinsPrimary(string root)
+    {
+        var f = new M5RetirementFixture(root);
+        M5ActivateTestDestination(f);
+        var source = M4FileSnapshot(f.World.Source);
+        var choice = M5SelectEmbeddedDestination(f);
+        string configPath = Path.Combine(f.Destination, "server.config.json");
+        byte[] original = File.ReadAllBytes(configPath);
+
+        // A syntactically valid same-world primary, even with no semantic
+        // change, was not the file whose contents this operator selected.
+        File.AppendAllText(configPath, " ");
+        var changed = M4FileSnapshot(f.Destination);
+        M5StageRefuses(() => M5PrepareEmbeddedDestination(choice), "primary configuration changed");
+        Assert(M4SameFiles(f.Destination, changed), "Prepare never replaces a different primary with the selected one.");
+        File.WriteAllBytes(configPath, original);
+
+        var prepared = M5PrepareEmbeddedDestination(choice);
+        Assert(prepared.Config.ExactPrimaryStartupDigest == CheckpointWriter.ComputeSha256Hex(original),
+            "The actual strict parser exposes the immutable digest of the bytes it consumed.");
+        File.AppendAllText(configPath, " ");
+        changed = M4FileSnapshot(f.Destination);
+        M5StageRefuses(() => { using var other = prepared.Open(new NullTransport()); }, "configuration changed during startup");
+        Assert(M4SameFiles(f.World.Source, source) && M4SameFiles(f.Destination, changed),
+            "The locked open revalidates the parsed primary before checkpoint or writer publication.");
+        File.WriteAllBytes(configPath, original);
+        M5OpenActivatedDestination(f, embedded: true);
     }
 
     private static void M5ActivationBoundaryFault(M5RetirementFixture f, bool afterCommit)

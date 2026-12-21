@@ -11,13 +11,16 @@ namespace SailwindCoop.WorldServer
         private readonly EmbeddedLocalOwnerPin _owner;
         private readonly string _fingerprint;
         private readonly ulong _epoch;
+        private readonly StoppedWorldPackProof _activation;
+        private readonly string _activationConfigDigest;
         internal string WorldDirectory { get; }
         internal string WorldId { get; }
         internal long Generation { get; }
         internal bool IsNew => _fingerprint == null;
 
         private EmbeddedOwnedWorld(string directory, string worldId, EmbeddedLocalOwnerPin owner,
-            ulong epoch = 0, GenerationManifest manifest = null)
+            ulong epoch = 0, GenerationManifest manifest = null, StoppedWorldPackProof activation = null,
+            string activationConfigDigest = null)
         {
             WorldDirectory = directory;
             WorldId = worldId;
@@ -25,6 +28,8 @@ namespace SailwindCoop.WorldServer
             _epoch = epoch;
             Generation = manifest?.Generation ?? 0;
             _fingerprint = manifest?.DurableFingerprint();
+            _activation = activation;
+            _activationConfigDigest = activationConfigDigest;
         }
 
         internal static EmbeddedOwnedWorld SelectNew(string privateRoot, string selectedLocalIdentityPath)
@@ -42,11 +47,25 @@ namespace SailwindCoop.WorldServer
             CheckpointWriter.RequireUnstagedForHosting(directory);
             var owner = EmbeddedLocalOwnerPin.ReadExisting(selectedLocalIdentityPath);
             using var stopped = CheckpointWriter.OpenExistingStoppedWorld(directory);
+            var activation = StoppedWorldPackProof.ReadCompletedActivationIfPresent(directory);
             stopped.ReadStoppedEmbeddedCurrent(out var db, out var current, verifyTemplate: true);
             if (!string.Equals(db.WorldId, worldId, StringComparison.Ordinal))
                 throw new InvalidDataException("The selected directory does not contain its registered Embedded world.");
-            owner.RequireExistingOrigin(db);
-            return new EmbeddedOwnedWorld(directory, worldId, owner, db.WorldEpoch, current);
+
+            // This is the ordinary Continue choice. A copied world must already
+            // have completed activation; selecting it cannot move a marker,
+            // reopen the retired source, or infer ownership from a recipient.
+            string configDigest = null;
+            if (activation != null)
+            {
+                var config = ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(directory, "server.config.json"),
+                    canonicalDedicated: true, out configDigest);
+                if (PlayableWorldStartup.RequiresStandaloneForServerPlugins(config))
+                    throw new InvalidDataException("Server plugins require the standalone Dedicated server.");
+            }
+            var choice = new EmbeddedOwnedWorld(directory, worldId, owner, db.WorldEpoch, current, activation, configDigest);
+            choice.VerifyLoaded(db, current);
+            return choice;
         }
 
         internal bool MatchesSelectedIdentity(string path, Guid playerId, string publicKey) =>
@@ -64,6 +83,8 @@ namespace SailwindCoop.WorldServer
         {
             if (!string.Equals(config.WorldId, WorldId, StringComparison.Ordinal))
                 throw new InvalidDataException("The Embedded configuration does not match the selected world.");
+            if (_activation != null && !string.Equals(config.ExactPrimaryStartupDigest, _activationConfigDigest, StringComparison.Ordinal))
+                throw new InvalidDataException("The transferred Embedded world's primary configuration changed. Select the current world again.");
         }
 
         internal void VerifyPreparedCurrent()
@@ -90,6 +111,25 @@ namespace SailwindCoop.WorldServer
                 current.Generation != Generation || current.DurableFingerprint() != _fingerprint)
                 throw new InvalidDataException("The Embedded world changed. Select the current checkpoint again before hosting.");
             _owner.RequireExistingOrigin(db);
+            VerifyTransferActivation(db, current);
+        }
+
+        private void VerifyTransferActivation(WorldDatabase db, GenerationManifest current)
+        {
+            // Called again while opening under the ordinary writer lock. Two
+            // missing markers must not turn a selected transfer into an
+            // ordinary world with the very same checkpoint bytes.
+            var seen = StoppedWorldPackProof.ReadCompletedActivationIfPresent(WorldDirectory);
+            if (_activation == null ? seen != null : seen == null || !_activation.SameDelivery(seen))
+                throw new InvalidDataException("The selected World Pack activation evidence changed. Select the current world again.");
+            if (_activation == null) return;
+
+            _activation.VerifySelectedCheckpoint(db, current);
+            // The original cut still contains its recorded recipient. A
+            // later ordinary checkpoint can legitimately consume that remainder.
+            if (current.Generation == _activation.Generation &&
+                (VanillaOwnerImport.ReadPendingPrivateRecipientForTransfer(db) ?? Guid.Empty) != _activation.Recipient)
+                throw new InvalidDataException("The selected World Pack does not match its recorded private import recipient.");
         }
 
         internal void RecordReadyGenesis(WorldDatabase database)
