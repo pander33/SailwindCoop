@@ -10,7 +10,7 @@ namespace SailwindCoop.WorldServer
     {
         Unavailable, NoSavedAtomicCatalogProfile, UnverifiableCurrentCheckpoint, NoObservedLiteralPrimary, StaleSelectedWorld,
         UnsupportedNativeCatalog, ConflictingOperatorContent, SelectedSiteVerified, NoCurrentBuyer, ServerMerchantUnavailable,
-        NativeBodyEvidenceMissing,
+        StaleMerchantRegistry, NativeBodyEvidenceMissing,
     }
 
     // Only a diagnostic for this read. It deliberately contains neither an
@@ -167,7 +167,7 @@ namespace SailwindCoop.WorldServer
                         return M7CompassReadiness.Blocked(M7CompassFence.StaleSelectedWorld);
                     var content = Checkpoints.InspectM7CompassContent(db);
                     if (content.Fence != M7CompassFence.SelectedSiteVerified) return content;
-                    if (!HasExclusiveM7VanillaMerchantSource(db, content))
+                    if (!HasExclusiveM7VanillaMerchantSource(db, content, out var pluginRegistry))
                         return content.Block(M7CompassFence.ConflictingOperatorContent);
 
                     if (!key.Valid || !Guid.TryParse(db.WorldId, out var world) || key.WorldId != world ||
@@ -179,10 +179,18 @@ namespace SailwindCoop.WorldServer
 
                     // Use the startup's compiled T5 producer, not an injected
                     // ResolveQualifiedNativeShelfOffer or a mod's quoted price.
-                    if (PluginHost.HasUnqualifiedAtomicTradeValidator ||
+                    if (pluginRegistry.HasUnqualifiedTradeValidator ||
                         !TryQualifiedNativeShelf(buyer, content.Site, ResolveShelfPilotOffer, out var offer) ||
                         !CanActAtNativeShelf(buyer, new NativeShelfCheckoutWire.Intent(key.IntentId, content.Site,
                             buyer.Routing.BubbleId, buyer.Routing.BubbleEpoch, 0), offer, ResolveShelfPilotOffer))
+                        return content.Block(M7CompassFence.ServerMerchantUnavailable);
+
+                    // A late submission/compile or validator subscription
+                    // cannot reuse the previous read as a current merchant result.
+                    var registryState = RecheckPluginAtomicRegistry(pluginRegistry);
+                    if (registryState == PluginAtomicRegistryReadState.Changed)
+                        return content.Block(M7CompassFence.StaleMerchantRegistry);
+                    if (registryState == PluginAtomicRegistryReadState.UnqualifiedTradeValidator)
                         return content.Block(M7CompassFence.ServerMerchantUnavailable);
 
                     // The save proves the site and server market, not the buyer's

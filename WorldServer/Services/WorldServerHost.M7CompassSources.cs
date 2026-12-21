@@ -10,8 +10,10 @@ namespace SailwindCoop.WorldServer
         // The sealed 1.0.5 T8 pack remains the only qualified source for this
         // narrow diagnostic. Other catalogs never complete or modify that pack,
         // even when registrations or compiled facts name the same native site.
-        private bool HasExclusiveM7VanillaMerchantSource(WorldDatabase db, M7CompassReadiness content)
+        private bool HasExclusiveM7VanillaMerchantSource(WorldDatabase db, M7CompassReadiness content,
+            out PluginAtomicRegistrySnapshot pluginRegistry)
         {
+            pluginRegistry = null;
             try
             {
                 if (CatalogOverrides == null || CatalogOverrides.HasAnyOverride ||
@@ -51,13 +53,14 @@ namespace SailwindCoop.WorldServer
                             return false;
                 }
 
-                // Compilation can lag a v4 submission. Refuse competing raw
-                // claims as well as a competing previously compiled snapshot.
-                var compiled = CompiledPluginAtomicCatalog;
+                // One observation of the raw and published registries. A
+                // lagging but unrelated compilation is not itself a conflict.
+                var registry = CapturePluginAtomicRegistry();
+                var compiled = registry.Compiled;
                 if (compiled != null && (compiled.TryGetShelfSite(content.Site, out _) ||
                     compiled.TryGetOffer(vanilla.OfferKey, out _) || compiled.DeclaresNativePrefab(prefab)))
                     return false;
-                foreach (var pack in GetSubmittedPluginAtomicPacks())
+                foreach (var pack in registry.Submitted)
                 {
                     if (pack == null) return false;
                     foreach (var item in pack.Items)
@@ -67,6 +70,7 @@ namespace SailwindCoop.WorldServer
                     foreach (var decorator in pack.Decorators)
                         if (decorator == null || decorator.OfferKey == vanilla.OfferKey) return false;
                 }
+                pluginRegistry = registry;
                 return true;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)

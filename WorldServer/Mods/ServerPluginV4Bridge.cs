@@ -51,70 +51,10 @@ namespace SailwindCoop.WorldServer
         // shim. Its actual validators, if any, are visible on the event bus.
         internal static bool IsV4EndpointOwnerShim(ISailwindServerPlugin instance) => instance is LegacyBridgeShim;
 
-        private sealed class SubmittedAtomicPackEntry
-        {
-            public string OwnerGuid;
-            public string ProviderId;
-            public SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack Pack;
-        }
-
         private readonly List<RegisteredV4Plugin> _v4Plugins = new List<RegisteredV4Plugin>();
         private readonly ServiceContainer _pluginServices = new ServiceContainer();
-        private readonly List<SubmittedAtomicPackEntry> _submittedAtomicPacks =
-            new List<SubmittedAtomicPackEntry>();
 
         public int V4PluginCount => _v4Plugins.Count;
-        internal AtomicCatalogManifestV1 CompiledPluginAtomicCatalog { get; private set; }
-        public string PluginAtomicCatalogPin { get; private set; } = "";
-
-        public IReadOnlyList<SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack> GetSubmittedPluginAtomicPacks()
-        {
-            lock (_submittedAtomicPacks)
-            {
-                var result = new SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack[_submittedAtomicPacks.Count];
-                for (int i = 0; i < _submittedAtomicPacks.Count; i++)
-                    result[i] = _submittedAtomicPacks[i].Pack;
-                return result;
-            }
-        }
-
-        /// <summary>
-        /// Compiles all plugin-submitted <see cref="SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack"/> entries
-        /// through <see cref="AtomicCatalogRegistryV1"/> / <see cref="AtomicCatalogManifestV1"/> so cross-plugin collisions,
-        /// dependency graphs, and schema invariants fail closed with a deterministic SHA-256 catalog pin.
-        /// </summary>
-        internal AtomicCatalogManifestV1 CompileSubmittedPluginAtomicCatalog(string gameBuild = "1.0.5", int revision = 1)
-        {
-            SubmittedAtomicPackEntry[] snapshot;
-            lock (_submittedAtomicPacks)
-                snapshot = _submittedAtomicPacks.ToArray();
-
-            if (snapshot.Length == 0)
-            {
-                CompiledPluginAtomicCatalog = null;
-                PluginAtomicCatalogPin = "";
-                return null;
-            }
-
-            var expected = new SailwindCoop.Server.Contracts.Atomics.AtomicProviderDependency[snapshot.Length];
-            for (int i = 0; i < snapshot.Length; i++)
-                expected[i] = new SailwindCoop.Server.Contracts.Atomics.AtomicProviderDependency(snapshot[i].ProviderId, snapshot[i].Pack.Revision);
-
-            var registry = new AtomicCatalogRegistryV1(gameBuild, revision, expected);
-            for (int i = 0; i < snapshot.Length; i++)
-            {
-                SubmittedAtomicPackEntry entry = snapshot[i];
-                string sourcePin = AtomicCatalogManifestV1.Hash(
-                    System.Text.Encoding.UTF8.GetBytes("plugin:" + entry.OwnerGuid + "|provider:" + entry.ProviderId + "|rev:" + entry.Pack.Revision));
-                registry.ForProvider(entry.ProviderId, sourcePin).Submit(entry.Pack);
-            }
-
-            AtomicCatalogManifestV1 manifest = registry.Freeze();
-            CompiledPluginAtomicCatalog = manifest;
-            PluginAtomicCatalogPin = manifest.Pin;
-            EmitLog("[AtomicCatalog] Compiled " + snapshot.Length + " plugin atomic pack(s); pin=" + manifest.Pin.Substring(0, Math.Min(12, manifest.Pin.Length)));
-            return manifest;
-        }
 
         private static bool MeetsMinimumVersion(string actual, string minimum)
         {
@@ -255,9 +195,12 @@ namespace SailwindCoop.WorldServer
                 try { entry.Instance.OnStop(); }
                 catch (Exception ex) { EmitLog("[ServerPlugin] OnStop error for " + entry.Metadata.Guid + ": " + ex.Message); }
             }
-            entry.Stopped = true;
             string guid = entry.Metadata.Guid;
-            Events?.UnsubscribeOwner(guid);
+            lock (_submittedAtomicPacks)
+            {
+                entry.Stopped = true;
+                Events?.UnsubscribeOwner(guid);
+            }
             Scheduler?.CancelOwner(guid);
             AdminCommands?.UnregisterOwner(guid);
             PanelExtensions?.UnregisterOwner(guid);
@@ -268,8 +211,8 @@ namespace SailwindCoop.WorldServer
             {
                 if (_submittedAtomicPacks.RemoveAll(e => string.Equals(e.OwnerGuid, guid, StringComparison.OrdinalIgnoreCase)) > 0)
                 {
-                    CompiledPluginAtomicCatalog = null;
-                    PluginAtomicCatalogPin = "";
+                    _rawAtomicCatalogGeneration = new object();
+                    _compiledAtomicCatalogPublication = null;
                 }
             }
             PluginHost?.RemovePluginAndEndpoints(entry.LegacyOwnerShim);
@@ -414,7 +357,17 @@ namespace SailwindCoop.WorldServer
                     type == typeof(PeerAuthenticatingEvent) ? PluginPermission.Moderation :
                     type == typeof(CrewActionValidatingEvent) || type == typeof(SleepWarpValidatingEvent) ? PluginPermission.WorldControl :
                     PluginPermission.WorldRead;
-                _entry.Context.Require(required, "Subscribe " + type.Name);
+                // The two economic validators participate in the atomic
+                // readiness read point. Keep unrelated subscribers unchanged.
+                if (type == typeof(EconomyOpValidatingEvent) || type == typeof(ItemOpValidatingEvent))
+                    lock (_host._submittedAtomicPacks)
+                        return SubscribeChecked(handler, priority, required);
+                return SubscribeChecked(handler, priority, required);
+            }
+
+            private IDisposable SubscribeChecked<TEvent>(Action<TEvent> handler, ContractEventPriority priority, PluginPermission required)
+            {
+                _entry.Context.Require(required, "Subscribe " + typeof(TEvent).Name);
                 return _host.Events.Subscribe(
                     handler,
                     (ServerEventPriority)(byte)priority,
@@ -1878,6 +1831,9 @@ namespace SailwindCoop.WorldServer
                 }
                 lock (_host._submittedAtomicPacks)
                 {
+                    // A queued Submit cannot revive an owner torn down while
+                    // waiting for this same registry lock.
+                    _ctx.Require(PluginPermission.CatalogAuthoring, nameof(Submit));
                     for (int i = 0; i < _host._submittedAtomicPacks.Count; i++)
                     {
                         SubmittedAtomicPackEntry existing = _host._submittedAtomicPacks[i];
@@ -1885,17 +1841,14 @@ namespace SailwindCoop.WorldServer
                             continue;
                         if (!string.Equals(existing.OwnerGuid, pluginGuid, StringComparison.OrdinalIgnoreCase))
                             throw new UnauthorizedAccessException("AtomicProviderPack.ProviderId '" + providerId + "' is already owned by another plugin.");
-                        existing.Pack = pack;
+                        _host._submittedAtomicPacks[i] = new SubmittedAtomicPackEntry(existing.OwnerGuid, existing.ProviderId, pack);
+                        _host._rawAtomicCatalogGeneration = new object();
                         return;
                     }
                     if (_host._submittedAtomicPacks.Count >= 64)
                         throw new InvalidOperationException("Plugin atomic pack limit reached (64).");
-                    _host._submittedAtomicPacks.Add(new SubmittedAtomicPackEntry
-                    {
-                        OwnerGuid = pluginGuid,
-                        ProviderId = providerId,
-                        Pack = pack,
-                    });
+                    _host._submittedAtomicPacks.Add(new SubmittedAtomicPackEntry(pluginGuid, providerId, pack));
+                    _host._rawAtomicCatalogGeneration = new object();
                 }
             }
         }
