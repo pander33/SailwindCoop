@@ -1,0 +1,382 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    // One opt-in policy for an already opened Embedded world. These leases
+    // reserve ordinary carrier slots; none authenticates an identity, edits an
+    // access list, starts a socket or supplies a scoped gameplay grant.
+    internal sealed class EmbeddedGuestAdmission
+    {
+        internal enum Admission { Reserved, Closed, Full }
+
+        internal sealed class Owner
+        {
+            internal readonly object Link;
+            internal readonly long Ticket;
+            internal readonly int Port;
+            internal readonly Func<bool> Current;
+            internal Seat Seat;
+            internal bool WasPublished;
+
+            internal Owner(object link, long ticket, int port, Func<bool> current)
+            { Link = link; Ticket = ticket; Port = port; Current = current; }
+        }
+
+        internal sealed class Publication
+        {
+            internal readonly Owner Owner;
+            internal readonly ScopedJoinKey Scope;
+            internal readonly uint NetId;
+            internal readonly Func<bool> Current;
+
+            internal Publication(Owner owner, ScopedJoinKey scope, uint netId, Func<bool> current)
+            { Owner = owner; Scope = scope; NetId = netId; Current = current; }
+        }
+
+        internal sealed class Seat
+        {
+            internal readonly Owner Owner;
+            internal readonly Publication GuestsOf;
+            private readonly IPAddress _address;
+            private readonly int _port;
+            internal uint SessionId;
+            internal WorldClientSession Session;
+            internal bool ServerRetired;
+
+            internal Seat(Owner owner, Publication guestsOf, IPAddress address, int port)
+            {
+                Owner = owner;
+                GuestsOf = guestsOf;
+                _port = port;
+                var bytes = address.GetAddressBytes();
+                _address = bytes.Length == 16 ? new IPAddress(bytes, address.ScopeId) : new IPAddress(bytes);
+            }
+
+            internal bool MatchesSource(IPAddress address, int port) => _port == port && _address.Equals(address);
+        }
+
+        private readonly WorldServerHost _host;
+        private readonly EmbeddedWorldOrigin _origin;
+        private readonly object _worldLease;
+        private readonly int _maximum;
+        internal int PhysicalCeiling => _maximum + 1; // only the explicit owner path can spend the extra seat
+        private readonly List<Seat> _seats = new List<Seat>();
+        // Secondary index of those same seats after LiteNetLib assigns an ID.
+        private readonly Dictionary<uint, Seat> _mapped = new Dictionary<uint, Seat>();
+        private Owner _owner;
+        private Publication _published;
+        private long _lastOwnerTicket;
+        private bool _reading, _closed;
+
+        internal EmbeddedGuestAdmission(WorldServerHost host, EmbeddedWorldOrigin origin, object worldLease, int maximum)
+        { _host = host; _origin = origin; _worldLease = worldLease; _maximum = maximum; }
+
+        private bool Operational => !_closed && _host.CanPumpEmbeddedWorld && !_host.PreparingStop &&
+            !_host.RequiresStorageRecovery && _origin.Matches(_host.Database.WorldId, _host.Database.WorldEpoch,
+                _origin.OwnerPlayerId, _origin.OwnerPublicKey);
+
+        // Only the verified local shell knows the ordinary client's actual
+        // ephemeral source port and fresh join ticket. The port picks a
+        // provisional seat, never an identity. A ticket is single use.
+        internal bool TryArmOwner(object worldLease, object link, long ticket, int port, Func<bool> current)
+        {
+            if (_reading || !Operational || !ReferenceEquals(worldLease, _worldLease) || link == null ||
+                ticket <= _lastOwnerTicket || port <= 0 || port > ushort.MaxValue || current == null || _owner != null)
+                return false;
+            _lastOwnerTicket = ticket;
+            var owner = _owner = new Owner(link, ticket, port, current);
+            // Old provisional B may own the single unapplied scene fence.
+            // Retire that admission before it can delay this owner retry.
+            // Already-playing peers are not coupled to owner recovery.
+            _host.RetirePreviousEmbeddedGuestJoins(this);
+            return OwnsOwner(owner);
+        }
+
+        private bool IsExactOwner(object worldLease, object link, long ticket, Owner owner) =>
+            owner != null && ReferenceEquals(worldLease, _worldLease) && ReferenceEquals(owner, _owner) &&
+            ReferenceEquals(link, owner.Link) && ticket == owner.Ticket;
+
+        internal void RetireOwner(object worldLease, object link, long ticket)
+        {
+            if (!IsExactOwner(worldLease, link, ticket, _owner)) return;
+            ForgetOwner(_owner);
+        }
+
+        private void ForgetOwner(Owner owner)
+        {
+            if (!ReferenceEquals(_owner, owner)) return;
+            _published = null;
+            _owner = null;
+        }
+
+        internal bool TryPublishOwner(object worldLease, object link, long ticket, uint netId, ScopedJoinKey scope,
+            Func<bool> publishedLinkStillCurrent)
+        {
+            var owner = _owner;
+            if (_reading || _published != null || publishedLinkStillCurrent == null ||
+                !IsExactOwner(worldLease, link, ticket, owner) || owner.WasPublished) return false;
+            var exact = new Publication(owner, scope, netId, publishedLinkStillCurrent);
+            if (!IsPublishedServerOwner(exact) || !ObserveOwnerProof(owner) || !IsPublishedServerOwner(exact) ||
+                !ReadProof(exact.Current) || _published != null || !IsPublishedServerOwner(exact))
+                return false;
+            owner.WasPublished = true;
+            _published = exact;
+            return true;
+        }
+
+        private bool ReadProof(Func<bool> current)
+        {
+            if (_reading) return false;
+            _reading = true;
+            try { return current(); }
+            catch (Exception) { return false; }
+            finally { _reading = false; }
+        }
+
+        private bool OwnsOwner(Owner owner) => Operational && owner != null && ReferenceEquals(_owner, owner);
+
+        private bool ObserveOwnerProof(Owner owner)
+        {
+            if (_reading || !OwnsOwner(owner)) return false;
+            if (ReadProof(owner.Current) && OwnsOwner(owner)) return true;
+            if (!_host.PreparingStop) ForgetOwner(owner);
+            return false;
+        }
+
+        private bool IsPublishedServerOwner(Publication publication)
+        {
+            var owner = publication?.Owner;
+            if (!OwnsOwner(owner)) return false;
+            var seat = owner.Seat;
+            return seat?.Session != null && seat.SessionId == publication.Scope.Session &&
+                IsExactSession(seat, seat.Session) &&
+                _host.MatchesEmbeddedOwnerSession(_origin.OwnerPlayerId, _origin.OwnerPublicKey,
+                    _host.Database.WorldId, publication.NetId, publication.Scope);
+        }
+
+        private bool AllowsGuests(Publication publication)
+        {
+            // A reversible stop or an operator lock temporarily closes the
+            // gate. An observed lost owner route retires this publication;
+            // it cannot revive on a later callback for the same old link.
+            if (_reading || _host.IsSessionLocked || _host.PreparingStop ||
+                publication == null || !ReferenceEquals(_published, publication)) return false;
+            if (IsPublishedServerOwner(publication) && ObserveOwnerProof(publication.Owner) &&
+                IsPublishedServerOwner(publication) && ReadProof(publication.Current) &&
+                !_host.IsSessionLocked && ReferenceEquals(_published, publication) && IsPublishedServerOwner(publication))
+                return true;
+            if (!_host.IsSessionLocked && !_host.PreparingStop && ReferenceEquals(_published, publication))
+                ForgetOwner(publication.Owner);
+            return false;
+        }
+
+        internal Admission TryReserve(IPAddress address, int port, out Seat seat)
+        {
+            seat = null;
+            if (_reading || !Operational || address == null || port <= 0 || port > ushort.MaxValue)
+                return Admission.Closed;
+            var owner = _owner;
+            if (owner != null && IPAddress.Loopback.Equals(address) && owner.Port == port)
+            {
+                if (owner.Seat != null || !ObserveOwnerProof(owner) || owner.Seat != null)
+                    return Admission.Closed;
+                // Configured limit counts Playing A. Only its explicitly
+                // armed replacement may temporarily overlap a still mapped A
+                // at the limit. The ordinary signed join evicts the old row.
+                if (_seats.Count >= _maximum && (_seats.Count != _maximum || !HasSupersededPublishedOwner()))
+                    return Admission.Full;
+                seat = owner.Seat = new Seat(owner, null, address, port);
+            }
+            else
+            {
+                var published = _published;
+                if (!AllowsGuests(published)) return Admission.Closed;
+                int guests = 0;
+                foreach (var existing in _seats) if (existing.Owner == null) ++guests;
+                if (guests >= _maximum - 1 || _seats.Count >= _maximum) return Admission.Full;
+                seat = new Seat(null, published, address, port);
+            }
+            _seats.Add(seat);
+            return Admission.Reserved;
+        }
+
+        private bool HasSupersededPublishedOwner()
+        {
+            // A previously proven A can already be unregistered server-side
+            // while its exact carrier remains in the physical registry.
+            foreach (var seat in _seats)
+                if (seat.Owner?.WasPublished == true && !ReferenceEquals(seat.Owner, _owner))
+                    return true;
+            return false;
+        }
+
+        private bool CanAdvance(Seat seat) => seat != null && _seats.Contains(seat) && (seat.Owner != null
+            ? ReferenceEquals(seat.Owner.Seat, seat) && ObserveOwnerProof(seat.Owner) &&
+                ReferenceEquals(seat.Owner.Seat, seat) && _seats.Contains(seat)
+            : AllowsGuests(seat.GuestsOf) && _seats.Contains(seat));
+
+        internal bool TryAssignOrdinarySession(Seat seat, uint sessionId)
+        {
+            if (sessionId == 0u || seat == null || seat.SessionId != 0u || Find(sessionId) != null ||
+                !CanAdvance(seat) || seat.SessionId != 0u || Find(sessionId) != null) return false;
+            _mapped.Add(sessionId, seat);
+            seat.SessionId = sessionId;
+            return true;
+        }
+
+        internal bool TryBindOrdinarySession(WorldClientSession session)
+        {
+            var seat = session == null ? null : Find(session.SessionId);
+            if (seat == null || seat.ServerRetired || seat.Session != null || !CanAdvance(seat) ||
+                seat.ServerRetired || seat.Session != null || session.Routing.PeerSessionId != seat.SessionId) return false;
+            seat.Session = session;
+            return true;
+        }
+
+        internal bool AllowsAuthenticatedJoin(WorldClientSession session, Guid player, string publicKey, bool requestsModCheck)
+        {
+            var seat = session == null ? null : Find(session.SessionId);
+            if (!requestsModCheck || player == Guid.Empty || !IsExactSession(seat, session) ||
+                !CanAdvance(seat) || !IsExactSession(seat, session))
+                return false;
+            bool ownerKey = player == _origin.OwnerPlayerId &&
+                string.Equals(publicKey, _origin.OwnerPublicKey, StringComparison.Ordinal);
+            return seat.Owner != null ? ownerKey : player != _origin.OwnerPlayerId;
+        }
+
+        private bool IsExactSession(Seat seat, WorldClientSession session) =>
+            seat != null && !seat.ServerRetired && session != null && ReferenceEquals(seat.Session, session) &&
+            seat.SessionId == session.SessionId && session.Routing.PeerSessionId == seat.SessionId &&
+            _host.Sessions.TryGetBySessionId(seat.SessionId, out var current) && ReferenceEquals(current, session);
+
+        private Seat Find(uint sessionId) =>
+            sessionId != 0u && _mapped.TryGetValue(sessionId, out var seat) ? seat : null;
+
+        internal bool MatchesOrdinarySource(uint sessionId, IPAddress address, int port)
+        {
+            var seat = Find(sessionId);
+            return seat != null && !seat.ServerRetired && seat.MatchesSource(address, port);
+        }
+
+        internal void RetireServerSession(uint sessionId, bool carrierRetainsSeat)
+        {
+            var seat = Find(sessionId);
+            if (seat == null) return;
+            if (!carrierRetainsSeat) { Release(seat); return; }
+            seat.ServerRetired = true;
+            seat.Session = null;
+            RetireOwnerSeat(seat);
+        }
+
+        internal WorldClientSession[] RetiredGuests()
+        {
+            var retired = new List<WorldClientSession>();
+            foreach (var seat in _seats)
+                if (seat.Session != null && IsRetiredGuest(seat.Session)) retired.Add(seat.Session);
+            return retired.ToArray();
+        }
+
+        internal bool IsRetiredGuest(WorldClientSession session)
+        {
+            var seat = session == null ? null : Find(session.SessionId);
+            return seat?.GuestsOf != null && !ReferenceEquals(seat.GuestsOf, _published) &&
+                session.Stage != PeerJoinStage.Playing && IsExactSession(seat, session);
+        }
+
+        internal void ReleaseOrdinarySession(uint sessionId) => Release(Find(sessionId));
+
+        internal void Release(Seat seat)
+        {
+            if (seat == null || !_seats.Remove(seat)) return;
+            if (seat.SessionId != 0u) _mapped.Remove(seat.SessionId);
+            RetireOwnerSeat(seat);
+        }
+
+        private void RetireOwnerSeat(Seat seat)
+        {
+            if (seat.Owner != null && ReferenceEquals(seat.Owner.Seat, seat)) ForgetOwner(seat.Owner);
+        }
+
+        internal void Close()
+        {
+            _closed = true;
+            _published = null;
+            _owner = null;
+            _seats.Clear();
+            _mapped.Clear();
+        }
+    }
+
+    public sealed partial class WorldServerHost
+    {
+        private EmbeddedGuestAdmission _embeddedGuestAdmission;
+
+        // Explicit future shell seam. Neither the existing one-client probe
+        // nor the standalone launcher calls this. The in-memory host can
+        // exercise exactly the same server admission without opening a socket.
+        internal bool TryCreateEmbeddedGuestAdmission(EmbeddedWorldOrigin selectedOrigin, object worldLease,
+            out EmbeddedGuestAdmission admission)
+        {
+            admission = null;
+            if (selectedOrigin == null || worldLease == null || !RequiresScopedAuthorityV1 || !CanPumpEmbeddedWorld ||
+                PreparingStop || RequiresStorageRecovery || _embeddedGuestAdmission != null || _sessionsById.Count != 0)
+                return false;
+
+            if (!selectedOrigin.Matches(Database.WorldId, Database.WorldEpoch, selectedOrigin.OwnerPlayerId, selectedOrigin.OwnerPublicKey))
+                return false;
+            EmbeddedWorldOrigin origin;
+            try { origin = EmbeddedWorldOrigin.RequireExisting(Database, selectedOrigin.OwnerPlayerId, selectedOrigin.OwnerPublicKey); }
+            catch (System.IO.InvalidDataException) { return false; }
+            var candidate = new EmbeddedGuestAdmission(this, origin, worldLease, Math.Max(1, Math.Min(250, Config.MaxClients)));
+            if (_transport is LiteNetLibWorldTransport live && !live.TryInstallEmbeddedGuestAdmission(selectedOrigin, candidate))
+                return false;
+            admission = _embeddedGuestAdmission = candidate;
+            return true;
+        }
+
+        private bool ContinueEmbeddedAuthenticatedJoin(WorldClientSession session, Guid player, string key,
+            bool wantsModCheck, bool final = false, bool disconnectOnDeny = true)
+        {
+            var gate = _embeddedGuestAdmission;
+            if (gate == null) return true;
+            // Do not redo the signature or retain credentials. At late cuts
+            // recheck the same stock ACL/lock used by ModSyncResult.
+            if (gate.AllowsAuthenticatedJoin(session, player, key, wantsModCheck) &&
+                (!final || (!Identity.IsBanned(player, key) &&
+                    (Identity.IsAdmin(player, key) || (!IsSessionLocked && Identity.IsWhitelisted(player, key))))))
+                return true;
+            if (disconnectOnDeny) RefuseRetiredEmbeddedJoin(session);
+            return false;
+        }
+
+        internal void RetirePreviousEmbeddedGuestJoins(EmbeddedGuestAdmission admission)
+        {
+            if (admission == null || !ReferenceEquals(_embeddedGuestAdmission, admission)) return;
+            foreach (var session in admission.RetiredGuests())
+                if (admission.IsRetiredGuest(session)) RefuseRetiredEmbeddedJoin(session);
+        }
+
+        private void RefuseRetiredEmbeddedJoin(WorldClientSession session)
+        {
+            if (session == null || !_sessionsById.TryGetValue(session.SessionId, out var current) ||
+                !ReferenceEquals(current, session)) return;
+            try
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked,
+                    "The hosted owner connection or access is no longer current. Wait for the host and reconnect.");
+            }
+            finally
+            {
+                if (_sessionsById.TryGetValue(session.SessionId, out current) && ReferenceEquals(current, session))
+                    OnPeerDisconnected(session.SessionId, "embedded-admission-retired");
+            }
+        }
+
+        private bool ContinueEmbeddedReadyJoin(WorldClientSession session, bool disconnectOnDeny = true) =>
+            _embeddedGuestAdmission == null || ContinueEmbeddedAuthenticatedJoin(session, session.PlayerId,
+                session.IdentityPubKeyHex, wantsModCheck: true, final: true, disconnectOnDeny: disconnectOnDeny);
+    }
+}

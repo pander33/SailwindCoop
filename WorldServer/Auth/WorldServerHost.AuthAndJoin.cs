@@ -22,6 +22,7 @@ namespace SailwindCoop.WorldServer
 
         public void OnPeerConnected(uint sessionId, string endpoint)
         {
+            if (_embeddedGuestAdmission != null && _sessionsById.ContainsKey(sessionId)) return;
             long transportConnectedTimestamp = Storage.Performance.ConnectionTimestamp();
             if (IsDraining || PreparingStop)
             {
@@ -58,6 +59,11 @@ namespace SailwindCoop.WorldServer
                 PendingTransportConnectedTimestamp = transportConnectedTimestamp,
             };
             session.Routing.PeerSessionId = sessionId;
+            if (_embeddedGuestAdmission != null && !_embeddedGuestAdmission.TryBindOrdinarySession(session))
+            {
+                _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "This hosted connection is no longer reserved.");
+                return;
+            }
             _sessionsById[sessionId] = session;
         }
 
@@ -95,6 +101,7 @@ namespace SailwindCoop.WorldServer
 
         public void OnPeerDisconnected(uint sessionId, string reason)
         {
+            _embeddedGuestAdmission?.RetireServerSession(sessionId, carrierRetainsSeat: _transport is LiteNetLibWorldTransport);
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 #if EMBEDDED_OWNER_UNITY_QA
@@ -422,9 +429,14 @@ namespace SailwindCoop.WorldServer
             }
 
             string authPubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
-            // This listener belongs to the local owner startup. Even an otherwise
-            // allowed account must not claim the first slot or pin the mod catalog.
-            if ((_transport as LiteNetLibWorldTransport)?.RequiredLoopbackOwner is EmbeddedWorldOrigin requiredOwner &&
+            // The common Embedded shell may opt into scoped guest capacity.
+            // Until it does, retain the original one-client owner-only gate.
+            if (_embeddedGuestAdmission != null)
+            {
+                if (!ContinueEmbeddedAuthenticatedJoin(session, playerId, authPubKeyHex,
+                    (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0)) return;
+            }
+            else if ((_transport as LiteNetLibWorldTransport)?.RequiredLoopbackOwner is EmbeddedWorldOrigin requiredOwner &&
                 (!requiredOwner.Matches(Database.WorldId, Database.WorldEpoch, playerId, authPubKeyHex) ||
                  (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) == 0))
             {
@@ -931,6 +943,9 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (_embeddedGuestAdmission != null && !ContinueEmbeddedAuthenticatedJoin(session, playerId,
+                IdentityCrypto.ToHex(hello.IdentityPubKey), (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0, final: true))
+                return;
             ServerModCatalogSnapshot currentCatalog = ModSharing != null ? ModSharing.GetSnapshot(logicNowMs) : null;
             if (currentCatalog != null && !EvaluateFirstClientOfferedSimulationMods(hello, currentCatalog, out string firstClientSimProblem))
             {
@@ -962,6 +977,9 @@ namespace SailwindCoop.WorldServer
                 }
             }
 #endif
+            if (_embeddedGuestAdmission != null && !ContinueEmbeddedAuthenticatedJoin(session, playerId,
+                IdentityCrypto.ToHex(hello.IdentityPubKey), (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0, final: true))
+                return;
             if (!TryCompleteJoinCapabilities(session, hello, currentCatalog, commitPins: true)) return;
 
             ModCapabilityEntry[] normalizedCaps = hello.Capabilities ?? Array.Empty<ModCapabilityEntry>();
@@ -1056,6 +1074,9 @@ namespace SailwindCoop.WorldServer
                 UnityQaOwnerEvidence.ObserveActualOrdinaryCapabilities(currentAdjudicatedPeer, hello, playerId,
                     unityQaVerifiedPublicKey, unityQaOriginalOffer);
 #endif
+            if (_embeddedGuestAdmission != null && !ContinueEmbeddedAuthenticatedJoin(session, playerId,
+                IdentityCrypto.ToHex(hello.IdentityPubKey), (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0, final: true))
+                return;
             bool willDeferStarterGrant = Database.IsNewWorld || hello.SupportsInteractiveSpawn;
             PlayerRecord pr = Economy.EnsureAuthenticatedPlayerCreated(playerId, hello.PlayerName, hello.Avatar, wallNowMs, Config.IsSingleCrewMode, deferStarterGrant: willDeferStarterGrant);
             if (Config.IsSingleCrewMode)
@@ -1292,6 +1313,7 @@ namespace SailwindCoop.WorldServer
 
         private void GateSpawnOrBeginBootstrap(WorldClientSession session, long logicNowMs, long wallNowMs)
         {
+            if (!ContinueEmbeddedReadyJoin(session)) return;
             if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr) &&
                 !pr.HasCompletedInitialSpawn)
             {
@@ -1318,6 +1340,7 @@ namespace SailwindCoop.WorldServer
 
         private void BeginReturningBootstrap(WorldClientSession session, long logicNowMs, long wallNowMs)
         {
+            if (!ContinueEmbeddedReadyJoin(session)) return;
             if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
             {
                 RestoreStoredVesselsOnReconnect(session, pr, logicNowMs, wallNowMs);
@@ -1658,6 +1681,7 @@ namespace SailwindCoop.WorldServer
             bool preserveExistingWorldSpawn = false,
             bool automatic = false)
         {
+            if (!ContinueEmbeddedReadyJoin(session)) return false;
             if (!Economy.CompleteInitialPlayerSpawn(
                 session.PlayerId,
                 kind,
@@ -1780,12 +1804,14 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (!VerifyScopedBootstrapReady(session, ready) || DeferScopedSceneReady(session, ready, nowMs)) return;
+            if (!ContinueEmbeddedReadyJoin(session) || !VerifyScopedBootstrapReady(session, ready) ||
+                DeferScopedSceneReady(session, ready, nowMs)) return;
             PublishReadyCatchUp(session, nowMs);
         }
 
         private void PublishReadyCatchUp(WorldClientSession session, long nowMs)
         {
+            if (!ContinueEmbeddedReadyJoin(session)) return;
             // Assign bubble before emitting SpawnGrant so client knows authoritative leader/bubble
             session.LoadingStartedMs = nowMs;
             session.Stage = PeerJoinStage.WaitingCatchUpAck;

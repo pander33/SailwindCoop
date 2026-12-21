@@ -1,0 +1,357 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using LiteNetLib;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static int RunM4EmbeddedGuestAdmissionOnly()
+    {
+        const string prefix = "sailwind-m4-guest-admission-";
+        var root = Directory.CreateTempSubdirectory(prefix);
+        try
+        {
+            RunM4EmbeddedGuestAdmissionTests(root.FullName);
+            Console.WriteLine("M4 reserved guest admission: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        finally
+        {
+            if (root.Exists && root.Name.StartsWith(prefix, StringComparison.Ordinal) &&
+                string.Equals(root.Parent?.FullName, Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())),
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) &&
+                (root.Attributes & FileAttributes.ReparsePoint) == 0)
+                root.Delete(recursive: true);
+        }
+    }
+
+    private static void RunM4EmbeddedGuestAdmissionTests(string parent)
+    {
+        Test("M4 owner reserves the first ordinary seat; a full world allows only its scoped owner replacement",
+            () => TestM4EmbeddedReservedCapacity(parent, 2));
+        Test("M4 capacity one never creates a guest seat, including around owner recovery",
+            () => TestM4EmbeddedReservedCapacity(parent, 1));
+        Test("M4 stock passcode and removed allowlist still stop the guest before allocating its profile",
+            () => TestM4EmbeddedStockAccess(parent));
+        Test("M4 owner loss after the guest's lane fences prevents a final grant",
+            () => TestM4EmbeddedRevokedPublication(parent, recover: false));
+        Test("M4 a retired guest fence cannot block owner recovery or attach to the replacement owner",
+            () => TestM4EmbeddedRevokedPublication(parent, recover: true));
+        Test("M4 a delayed legitimate starter selection cannot commit after its owner cut is withdrawn",
+            () => TestM4EmbeddedRetiredSpawn(parent));
+    }
+
+    private static void TestM4EmbeddedReservedCapacity(string parent, int maximum)
+    {
+        using var f = new M4EmbeddedGuestHarness(parent, "embedded-cap-" + maximum, maximum);
+        var link = new object();
+        Assert(f.Reserve(2) == EmbeddedGuestAdmission.Admission.Closed &&
+            !f.Gate.TryArmOwner(new object(), link, 1, f.SourcePort(1), () => true) &&
+            f.Gate.TryArmOwner(f.Lease, link, 1, f.SourcePort(1), () => true) &&
+            f.Reserve(2) == EmbeddedGuestAdmission.Admission.Closed, "only the selected local seat before publication");
+        var a = f.Hello(1, f.A);
+        var ownerFence = f.ReachFence(a);
+        Assert(!f.Gate.TryPublishOwner(f.Lease, link, 1, a.NetId, ownerFence.Key, () => true) &&
+            f.Reserve(2) == EmbeddedGuestAdmission.Admission.Closed, "server fences alone do not open guest capacity");
+        f.Apply(a, ownerFence);
+        Assert(f.Reserve(2) == EmbeddedGuestAdmission.Admission.Closed &&
+            f.Gate.TryPublishOwner(f.Lease, link, 1, a.NetId, ownerFence.Key, () => true),
+            "stock Playing remains owner-only until the exact shell confirms the cut");
+
+        WorldClientSession b = null;
+        ScopedJoinFence bFence = default;
+        if (maximum == 2)
+        {
+            b = f.Hello(2, f.B);
+            Assert(f.Host.PlayingCount == 1 && f.Reserve(3) == EmbeddedGuestAdmission.Admission.Full,
+                "pending ordinary guest counts toward the configured capacity");
+            bFence = f.ReachFence(b);
+            f.Apply(b, bFence);
+            Assert(b.PlayerId == f.B.PlayerId && b.NetId != a.NetId && !f.Host.Identity.IsAdmin(b.PlayerId, b.IdentityPubKeyHex),
+                "ordinary guest has its own durably created profile without operator status");
+        }
+        else
+            Assert(f.Reserve(2) == EmbeddedGuestAdmission.Admission.Full, "the owner counts toward a one-player limit");
+
+        f.Gate.RetireOwner(f.Lease, new object(), 1);
+        Assert(f.Reserve(3) == EmbeddedGuestAdmission.Admission.Full, "an unrelated owner-link retirement is ignored");
+        f.Gate.RetireOwner(f.Lease, link, 1);
+        var newLink = new object();
+        Assert(f.Reserve(3) == EmbeddedGuestAdmission.Admission.Closed &&
+            !f.Gate.TryArmOwner(f.Lease, link, 1, f.SourcePort(4), () => true) &&
+            f.Gate.TryArmOwner(f.Lease, newLink, 2, f.SourcePort(4), () => true),
+            "no new guest capacity and no reusing the withdrawn owner ticket");
+
+        var returning = f.Hello(4, f.A);
+        Assert(f.Host.ConnectedPeerCount == maximum + 1 && f.Host.PlayingCount == maximum &&
+            f.Reserve(4) == EmbeddedGuestAdmission.Admission.Closed && f.Reserve(3) == EmbeddedGuestAdmission.Admission.Closed,
+            "only one provisional recovery seat overlaps the old authenticated owner at capacity");
+        var newFence = f.ReachFence(returning);
+        f.Apply(returning, newFence);
+        Assert(f.Transport.Refusals.Any(x => x.Session == a.SessionId && x.Reason == RejectReason.AlreadyConnected) &&
+            !f.Host.Sessions.ById.ContainsKey(a.SessionId) && !f.Host.Sessions.ByNetId.ContainsKey(a.NetId) &&
+            !f.Gate.TryPublishOwner(f.Lease, newLink, 2, a.NetId, ownerFence.Key, () => true) &&
+            f.Gate.TryPublishOwner(f.Lease, newLink, 2, returning.NetId, newFence.Key, () => true) &&
+            f.Host.ConnectedPeerCount == maximum && f.Host.PlayingCount == maximum &&
+            (b == null || f.Host.Sessions.ById[b.SessionId] == b && b.Routing.IsPlaying),
+            "stock reconnect evicts precisely A's old route and never revives its scope or drops B");
+        Assert(f.Reserve(3) == EmbeddedGuestAdmission.Admission.Full, "exact new publication still uses the original capacity");
+        if (b != null)
+        {
+            f.Send(b, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, bFence));
+            Assert(f.Host.Sessions.ById[b.SessionId] == b &&
+                ScopedSent(f.Transport.Wire, b.SessionId, ScopedAuthorityOp.LiveGranted).Length == 1,
+                "an old-fence retry does not grant again or eject an already-playing guest");
+        }
+    }
+
+    private static void TestM4EmbeddedStockAccess(string parent)
+    {
+        using var f = new M4EmbeddedGuestHarness(parent, "embedded-acl", 2);
+        var a = f.PublishFirstOwner(out _);
+        var denied = f.Hello(2, f.B, wrongPasscode: true);
+        Assert(!f.Host.Sessions.ById.ContainsKey(denied.SessionId) &&
+            f.Transport.Refusals.Last().Detail.IndexOf("passcode", StringComparison.OrdinalIgnoreCase) >= 0 &&
+            f.Count<ModManifestMsg>(denied.SessionId) == 0, "ordinary passcode decision precedes a mod offer");
+
+        var withdrawn = f.Hello(3, f.B);
+        Assert(withdrawn.Stage == PeerJoinStage.CheckingMods && !f.Host.Database.Players.ContainsKey(f.B.PlayerId),
+            "the configured guest is not a profile while comparing mods");
+        Assert(f.Host.Identity.RemoveWhitelist(IdentityCrypto.ToHex(f.B.PublicKey)), "revoke only the disposable stock allowlist entry");
+        f.Send(withdrawn, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+        Assert(!f.Host.Sessions.ById.ContainsKey(withdrawn.SessionId) && !f.Host.Database.Players.ContainsKey(f.B.PlayerId) &&
+            f.Transport.Refusals.Last().Detail.IndexOf("allowlist", StringComparison.OrdinalIgnoreCase) >= 0 &&
+            f.Host.Sessions.ById[a.SessionId] == a && f.Host.PlayingCount == 1,
+            "unchanged stock ACL recheck denies and leaves A untouched");
+    }
+
+    private static void TestM4EmbeddedRevokedPublication(string parent, bool recover)
+    {
+        using var f = new M4EmbeddedGuestHarness(parent, recover ? "embedded-retired-rejoin" : "embedded-retired-final", 3);
+        bool hasOwnerLink = true;
+        var a = f.PublishFirstOwner(out var oldLink, () => hasOwnerLink);
+        var b = f.Hello(2, f.B);
+        var bFence = f.ReachFence(b);
+        Assert(b.Stage == PeerJoinStage.WaitingCatchUpAck && !b.ScopedGrantSent && f.Host.PlayingCount == 1,
+            "B has the original ordinary scoped fence but has not played");
+        hasOwnerLink = false;
+        Assert(f.Reserve(3) == EmbeddedGuestAdmission.Admission.Closed, "local owner publication loss withdraws new guest seats");
+        hasOwnerLink = true;
+        Assert(f.Reserve(3) == EmbeddedGuestAdmission.Admission.Closed &&
+            !f.Gate.TryPublishOwner(f.Lease, oldLink, 1, a.NetId, a.ScopedJoin, () => true),
+            "the same old link cannot revive an observed lost owner publication");
+        if (!recover)
+        {
+            f.Send(b, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, bFence));
+            Assert(!f.Host.Sessions.ById.ContainsKey(b.SessionId) && !b.ScopedGrantSent &&
+                ScopedSent(f.Transport.Wire, b.SessionId, ScopedAuthorityOp.LiveGranted).Length == 0 &&
+                f.Host.Sessions.ById[a.SessionId] == a && f.Host.PlayingCount == 1,
+                "the ordinary final fence rechecks the owner publication before first Playing");
+            return;
+        }
+        f.Gate.RetireOwner(f.Lease, oldLink, 1);
+        var newLink = new object();
+        Assert(f.Gate.TryArmOwner(f.Lease, newLink, 2, f.SourcePort(4), () => true), "reserve the next local owner only");
+        var newOwner = f.Hello(4, f.A);
+        var newFence = f.ReachFence(newOwner);
+        f.Apply(newOwner, newFence);
+        Assert(!f.Host.Sessions.ById.ContainsKey(a.SessionId) &&
+            f.Gate.TryPublishOwner(f.Lease, newLink, 2, newOwner.NetId, newFence.Key, () => true),
+            "a genuinely new owner session is published");
+
+        f.Send(b, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, bFence));
+        Assert(!f.Host.Sessions.ById.ContainsKey(b.SessionId) && !b.ScopedGrantSent &&
+            ScopedSent(f.Transport.Wire, b.SessionId, ScopedAuthorityOp.LiveGranted).Length == 0 &&
+            f.Host.PlayingCount == 1 && f.Host.Sessions.ById[newOwner.SessionId] == newOwner,
+            "an exact ordinary fence from the earlier owner cut cannot publish B under a newer link");
+    }
+
+    private static void TestM4EmbeddedRetiredSpawn(string parent)
+    {
+        using var f = new M4EmbeddedGuestHarness(parent, "embedded-retired-spawn", 2);
+        bool hasOwnerLink = true;
+        var a = f.PublishFirstOwner(out _, () => hasOwnerLink);
+        var b = f.Hello(2, f.B);
+        f.Send(b, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+        f.Send(b, new TemplateRequestMsg { TemplateSha256 = f.Host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+        var option = f.Transport.Wire.Sent.Where(p => p.SessionId == b.SessionId).Select(p => p.Msg)
+            .OfType<SpawnOptionsMsg>().Single().Options.First(o => o.Kind == 0);
+        ulong cut = f.Host.Database.LastOperationId;
+        int vessels = f.Host.Database.Vessels.Count;
+        hasOwnerLink = false;
+        f.Send(b, new SpawnSelectMsg { OptionId = option.OptionId, Kind = option.Kind, Region = option.Region, VesselId = option.VesselId });
+        Assert(!f.Host.Sessions.ById.ContainsKey(b.SessionId) && f.Host.Sessions.ById[a.SessionId] == a &&
+            !f.Host.Database.Players[f.B.PlayerId].HasCompletedInitialSpawn && f.Host.Database.Vessels.Count == vessels &&
+            f.Host.Database.LastOperationId == cut, "retired provisional route cannot commit a starter or its durable grant");
+    }
+
+    private sealed class M4EmbeddedGuestHarness : IDisposable
+    {
+        internal readonly WorldServerHost Host;
+        internal readonly EmbeddedGuestAdmission Gate;
+        internal readonly M4EmbeddedGuestTransport Transport = new M4EmbeddedGuestTransport();
+        internal readonly object Lease = new object();
+        internal readonly ClientIdentity A = IdentityCrypto.GenerateIdentity(), B = IdentityCrypto.GenerateIdentity();
+        private const string Passcode = "synthetic-m4-fixture-passcode";
+
+        internal M4EmbeddedGuestHarness(string parent, string leaf, int maximum)
+        {
+            string root = Path.Combine(parent, leaf);
+            string worldId = Guid.NewGuid().ToString("N");
+            string world = Path.Combine(root, "world"), plugins = Path.Combine(root, "plugins");
+            Directory.CreateDirectory(plugins);
+            string file = Path.Combine(plugins, "EmbeddedAdmissionFixture.dll");
+            File.WriteAllText(file, "Inert compatibility fixture. Never loaded.");
+            string ownerKey = IdentityCrypto.ToHex(A.PublicKey);
+            var seed = WorldDatabase.CreateDefault(worldId);
+            seed.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+            EmbeddedWorldOrigin.RecordNew(seed, A.PlayerId, ownerKey);
+            var profile = seed.GetOrCreatePlayer(A.PlayerId, "A", "npc:auto|scoped");
+            profile.SupportKind = SupportAnchorKind.Shore;
+            profile.SupportPos = Vector3.zero;
+            profile.HasCompletedInitialSpawn = true;
+            using (var writer = new CheckpointWriter(world))
+            {
+                writer.AcquireWorldLock();
+                writer.CreateFreshDurableCommandLayout(seed.RequiredDurableFeatures);
+                writer.EnsureTemplate();
+                writer.WriteAdminBaseline(seed.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+            }
+            var config = new ServerConfig { WorldId = worldId, Port = 0, MaxClients = maximum, Passcode = Passcode,
+                ShareMods = false, RequireScopedAuthorityV1 = true, PauseWhenEmpty = false };
+            config.WhitelistIds.Add(ownerKey);
+            config.WhitelistIds.Add(IdentityCrypto.ToHex(B.PublicKey));
+            Host = new WorldServerHost(world, Transport, config, prelockedCheckpoints: null, standardStandaloneWorlds: true);
+            Transport.Host = Host;
+            try
+            {
+                Host.ModSharing.ConfigureExplicitHostPlugins(plugins,
+                    () => new List<LoadedPlugin> { new LoadedPlugin
+                        { Guid = "com.test.sailwindcoop.embedded-admission", Version = "1.0", Name = "Managed gate fixture", Location = file } },
+                    () => Array.Empty<string>(), () => false, () => new List<ModSetting>());
+                var origin = EmbeddedWorldOrigin.RequireExisting(Host.Database, A.PlayerId, ownerKey);
+                Assert(Host.TryCreateEmbeddedGuestAdmission(origin, Lease, out Gate), "select the explicit server-only gate");
+            }
+            catch { Dispose(); throw; }
+        }
+
+        internal int SourcePort(uint sid) => checked(25000 + (int)sid);
+        internal EmbeddedGuestAdmission.Admission Reserve(uint sid) => Gate.TryReserve(IPAddress.Loopback, SourcePort(sid), out _);
+
+        internal WorldClientSession Hello(uint sid, ClientIdentity identity, bool wrongPasscode = false)
+        {
+            Assert(Gate.TryReserve(IPAddress.Loopback, SourcePort(sid), out var seat) == EmbeddedGuestAdmission.Admission.Reserved &&
+                Gate.TryAssignOrdinarySession(seat, sid), "the fake carrier yields just the exact selected ordinary seat");
+            Host.OnPeerConnected(sid, "127.0.0.1:" + SourcePort(sid));
+            var peer = Host.Sessions.ById[sid];
+            Send(peer, new HelloExtMsg
+                { ProtocolVersion = Protocol.Version, WorldId = Host.Database.WorldId, IdentityPubKey = identity.PublicKey });
+            var challenge = Sent<HelloExtAckMsg>(sid).Single();
+            Assert(challenge.Mode == 0 && challenge.SessionId == sid && challenge.AssignedNetId == 0 &&
+                challenge.ChallengeOrAck?.Length == 32, "ordinary challenge and correct new session");
+            Send(peer, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version, RequestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck),
+                WorldId = challenge.WorldId, PlayerName = identity.PlayerId == A.PlayerId ? "A" : "B", Avatar = "npc:auto|scoped",
+                IdentityPubKey = identity.PublicKey, Passcode = wrongPasscode ? "wrong-fixture-passcode" : Passcode,
+                AuthSignature = IdentityCrypto.Sign(identity.PrivateKey,
+                    IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, challenge.WorldId, identity.PublicKey, challenge.ChallengeOrAck)),
+                CachedTemplateSha256 = Host.Checkpoints.TemplateSha256, GameBuild = "1.0.5",
+                NativeDomains = NativeDomainContract.All, DeckCharts = true, CompleteNativeConsumption = true,
+                NativeWaterReceiptV3 = challenge.HasCurrentNativeWaterContract, SupportsInteractiveSpawn = true,
+                CoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
+                    HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
+                    HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1 |
+                    HelloExtClientFeatures.AtomicStarterSetV1,
+            });
+            if (!wrongPasscode)
+                Assert(Host.Sessions.ById[sid] == peer && Count<ModManifestMsg>(sid) == 1 &&
+                    peer.Stage == PeerJoinStage.CheckingMods && peer.NetId == 0, "stock signed pending mod comparison");
+            return peer;
+        }
+
+        internal ScopedJoinFence ReachFence(WorldClientSession peer)
+        {
+            Send(peer, new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+            Send(peer, new TemplateRequestMsg { TemplateSha256 = Host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+            var options = Sent<SpawnOptionsMsg>(peer.SessionId).SingleOrDefault();
+            if (options != null)
+            {
+                var spawn = options.Options.First(o => o.Kind == 0);
+                Send(peer, new SpawnSelectMsg
+                    { OptionId = spawn.OptionId, Kind = spawn.Kind, Region = spawn.Region, VesselId = spawn.VesselId });
+            }
+            Assert(ScopedAuthorityWire.TryKey(ScopedSent(Transport.Wire, peer.SessionId, ScopedAuthorityOp.JoinBegin).Single(),
+                out var key) && key.Session == peer.SessionId && key.WorldEpoch == Host.Database.WorldEpoch &&
+                Sent<JoinBootstrapBeginMsg>(peer.SessionId).Single().BaselineTick == key.Tick &&
+                Sent<JoinBootstrapEndMsg>(peer.SessionId).Single().Ok, "real ordinary bootstrap cut for the selected player");
+            ScopedSceneReady(Host, key);
+            return ScopedFence(Transport.Wire, key);
+        }
+
+        internal void Apply(WorldClientSession peer, ScopedJoinFence fence)
+        {
+            Send(peer, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+            Assert(peer.Stage == PeerJoinStage.Playing && peer.Routing.IsPlaying && peer.ScopedGrantSent &&
+                ScopedSent(Transport.Wire, peer.SessionId, ScopedAuthorityOp.LiveGranted).Length == 1,
+                "ordinary server exclusively grants Playing after the three prefixes");
+        }
+
+        internal WorldClientSession PublishFirstOwner(out object link, Func<bool> published = null)
+        {
+            link = new object();
+            Assert(Gate.TryArmOwner(Lease, link, 1, SourcePort(1), () => true), "select the initial local owner seat");
+            var a = Hello(1, A);
+            var fence = ReachFence(a);
+            Apply(a, fence);
+            Assert(Gate.TryPublishOwner(Lease, link, 1, a.NetId, fence.Key, published ?? (() => true)),
+                "bind guest capacity to the exact Playing owner");
+            return a;
+        }
+
+        internal void Send(WorldClientSession peer, INetMessage message) => ScopedSend(Host, peer.SessionId, message);
+        internal int Count<T>(uint sid) where T : class, INetMessage => Sent<T>(sid).Length;
+        private T[] Sent<T>(uint sid) where T : class, INetMessage =>
+            Transport.Wire.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<T>().ToArray();
+
+        public void Dispose()
+        {
+            try { Host.Dispose(); }
+            finally
+            {
+                Array.Clear(A.PrivateKey, 0, A.PrivateKey.Length);
+                Array.Clear(B.PrivateKey, 0, B.PrivateKey.Length);
+            }
+        }
+    }
+
+    private sealed class M4EmbeddedGuestTransport : IWorldServerTransport
+    {
+        internal readonly CapturingTransport Wire = new CapturingTransport();
+        internal readonly List<(uint Session, RejectReason Reason, string Detail)> Refusals =
+            new List<(uint, RejectReason, string)>();
+        internal WorldServerHost Host;
+        private void Check(uint peer) => Assert(peer >= 1 && peer <= 4 && Wire.Sent.Count + Refusals.Count < 4096,
+            "bounded in-memory carrier, four sequential fixture session IDs");
+
+        public void SendToPeer(uint peer, byte channel, DeliveryMethod method, INetMessage message)
+        { Check(peer); Wire.SendToPeer(peer, channel, method, message); }
+        public void SendRawEnvelope(uint peer, byte channel, DeliveryMethod method, uint bubble, uint epoch,
+            uint sender, MsgType inner, ArraySegment<byte> payload)
+        { Check(peer); Wire.SendRawEnvelope(peer, channel, method, bubble, epoch, sender, inner, payload); }
+        public void SendRawDirect(uint peer, byte channel, DeliveryMethod method, MsgType type, ArraySegment<byte> payload)
+        { Check(peer); Wire.SendRawDirect(peer, channel, method, type, payload); }
+        public void DisconnectPeer(uint peer, RejectReason reason, string detail)
+        {
+            Check(peer);
+            Refusals.Add((peer, reason, detail));
+            Host.OnPeerDisconnected(peer, "managed fixture disconnect");
+        }
+    }
+}

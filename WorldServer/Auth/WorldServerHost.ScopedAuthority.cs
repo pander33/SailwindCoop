@@ -190,7 +190,8 @@ namespace SailwindCoop.WorldServer
             if (s.ScopedGrantSent)
             {
                 // Receipt retry cannot re-run admission or unlock a new lease.
-                SendScopedLiveGrant(s, applied);
+                // A suspended Embedded publication needn't drop an already-playing guest.
+                if (ContinueEmbeddedReadyJoin(s, disconnectOnDeny: false)) SendScopedLiveGrant(s, applied);
                 return;
             }
             if (s.Stage != PeerJoinStage.WaitingCatchUpAck) return;
@@ -207,6 +208,7 @@ namespace SailwindCoop.WorldServer
             // A missing or incorrect ACK for the *current* cut may be retried.
             // A replaced cut is not recoverable that way, so check scope first.
             if (NativeLampSocketRuntime && !HasAppliedNativeLampScope(s)) return;
+            if (!ContinueEmbeddedReadyJoin(s)) return;
             s.ScopedGrantSent = true;
             SendScopedLiveGrant(s, applied);
             CompleteJoinAdmission(s, CurrentLogicMs());

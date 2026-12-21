@@ -561,7 +561,10 @@ namespace SailwindCoop.WorldServer
             if (expired != null)
             {
                 for (int i = 0; i < expired.Count; i++)
+                {
                     _pendingAcceptTicks.Remove(expired[i]);
+                    ForgetEmbeddedPendingSeat(expired[i]);
+                }
             }
         }
 
@@ -586,7 +589,8 @@ namespace SailwindCoop.WorldServer
 #endif
             PrunePendingAccepts();
             int inflight = Math.Max(_peersById.Count, _net.ConnectedPeersCount) + _pendingAcceptTicks.Count;
-            if (_peersById.Count >= _maxClients || _net.ConnectedPeersCount >= _maxClients || inflight >= _maxClients + 8)
+            if (_embeddedAdmission == null &&
+                (_peersById.Count >= _maxClients || _net.ConnectedPeersCount >= _maxClients || inflight >= _maxClients + 8))
             {
                 request.Reject(Protocol.Write(new RejectMsg
                 {
@@ -601,9 +605,39 @@ namespace SailwindCoop.WorldServer
 
             if (string.Equals(incomingKey, ConnectionKey, StringComparison.Ordinal))
             {
-                NetPeer accepted = request.Accept();
-                if (accepted != null)
-                    _pendingAcceptTicks[accepted.Id] = Environment.TickCount;
+                EmbeddedGuestAdmission.Seat seat = null;
+                if (_embeddedAdmission != null)
+                {
+                    var remote = request.RemoteEndPoint;
+                    var decision = _embeddedAdmission.TryReserve(remote.Address, remote.Port, out seat);
+                    bool carrierFull = Math.Max(_peersById.Count, _net.ConnectedPeersCount) >= _embeddedAdmission.PhysicalCeiling;
+                    if (decision != EmbeddedGuestAdmission.Admission.Reserved || carrierFull)
+                    {
+                        _embeddedAdmission.Release(seat);
+                        bool full = carrierFull || decision == EmbeddedGuestAdmission.Admission.Full;
+                        request.Reject(Protocol.Write(new RejectMsg
+                        {
+                            Reason = full ? RejectReason.ServerFull : RejectReason.SessionLocked,
+                            Detail = full ? "Server is full." : "Wait for the hosted owner to finish joining.",
+                        }));
+                        return;
+                    }
+                }
+                try
+                {
+                    NetPeer accepted = request.Accept();
+                    if (accepted != null)
+                    {
+                        if (seat != null && !TryHoldEmbeddedAcceptedSeat(accepted, seat))
+                            accepted.Disconnect();
+                        else
+                        {
+                            _pendingAcceptTicks[accepted.Id] = Environment.TickCount;
+                            seat = null; // the exact successfully owned pending peer is now responsible
+                        }
+                    }
+                }
+                finally { if (seat != null) _embeddedAdmission.Release(seat); }
                 return;
             }
 
@@ -624,9 +658,14 @@ namespace SailwindCoop.WorldServer
 
         void INetEventListener.OnPeerConnected(NetPeer peer)
         {
+            bool observesAcceptance = _embeddedAdmission != null;
 #if EMBEDDED_OWNER_UNITY_QA
-            bool hadAcceptance = _pendingAcceptTicks.TryGetValue(peer.Id, out long acceptanceStamp);
+            observesAcceptance = true;
 #endif
+            long acceptanceStamp = 0;
+            bool hadAcceptance = observesAcceptance && _pendingAcceptTicks.TryGetValue(peer.Id, out acceptanceStamp);
+            if (_embeddedAdmission != null &&
+                (!IsOriginalEmbeddedDisconnect(peer) || _peerIdsByLiteId.ContainsKey(peer.Id))) return;
             _pendingAcceptTicks.Remove(peer.Id);
             uint id = _nextSessionId++;
             if (_nextSessionId == 0) _nextSessionId = 1;
@@ -645,6 +684,11 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 #endif
+            if (_embeddedAdmission != null && !TryMapEmbeddedAcceptedSeat(peer, id, hadAcceptance, acceptanceStamp))
+            {
+                peer.Disconnect();
+                return;
+            }
             _peersById[id] = peer;
             _peerIdsByLiteId[peer.Id] = id;
 #if EMBEDDED_OWNER_UNITY_QA
@@ -673,7 +717,9 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
 #endif
+                if (_embeddedAdmission != null && !IsOriginalEmbeddedDisconnect(peer)) return;
                 _pendingAcceptTicks.Remove(peer.Id);
+                ForgetEmbeddedPendingSeat(peer.Id);
 #if EMBEDDED_OWNER_UNITY_QA
                 ForgetUnityQaGuestUnmappedPeer(peer);
 #endif
@@ -701,7 +747,8 @@ namespace SailwindCoop.WorldServer
                 }
                 finally
                 {
-                    PeerDisconnected?.Invoke(id, disconnectInfo.Reason.ToString());
+                    try { PeerDisconnected?.Invoke(id, disconnectInfo.Reason.ToString()); }
+                    finally { _embeddedAdmission?.ReleaseOrdinarySession(id); }
                 }
             }
             finally
@@ -721,6 +768,7 @@ namespace SailwindCoop.WorldServer
 #endif
                 if (!_peerIdsByLiteId.TryGetValue(peer.Id, out uint sessionId) || reader.AvailableBytes < 1)
                     return;
+                if (_embeddedAdmission != null && !IsOriginalEmbeddedReceive(peer, sessionId)) return;
 
 #if HEADLESS_SERVER
                 if (OwnerAuthFixture != null && !OwnerAuthFixture.ConnectData.CanReceiveFromAcceptedPeer(peer, sessionId))
@@ -805,6 +853,8 @@ namespace SailwindCoop.WorldServer
             if (_disposed) return;
             _disposed = true;
             LanHostProvider = null;
+            _embeddedAdmission?.Close();
+            _embeddedAdmissionPending?.Clear();
 #if EMBEDDED_OWNER_UNITY_QA
             try
             {
