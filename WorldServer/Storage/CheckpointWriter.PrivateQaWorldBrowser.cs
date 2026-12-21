@@ -11,9 +11,11 @@ namespace SailwindCoop.WorldServer
     {
         internal readonly Guid WorldId;
         internal readonly long Generation;
+        internal readonly bool RequiresStandaloneForServerPlugins;
+        internal bool CanChooseForEmbedded => !RequiresStandaloneForServerPlugins;
 
-        internal EmbeddedSavedWorldHint(Guid worldId, long generation)
-        { WorldId = worldId; Generation = generation; }
+        internal EmbeddedSavedWorldHint(Guid worldId, long generation, bool requiresStandaloneForServerPlugins)
+        { WorldId = worldId; Generation = generation; RequiresStandaloneForServerPlugins = requiresStandaloneForServerPlugins; }
     }
 
     internal sealed class EmbeddedSavedWorldListing
@@ -25,10 +27,10 @@ namespace SailwindCoop.WorldServer
             bool limited = false, bool unavailable = false)
         { Worlds = worlds.AsReadOnly(); Skipped = skipped; Limited = limited; Unavailable = unavailable; }
 
-        internal bool Contains(Guid id)
+        internal bool HasEmbeddedCandidate(Guid id)
         {
             foreach (var world in Worlds)
-                if (world.WorldId == id) return true;
+                if (world.WorldId == id) return world.CanChooseForEmbedded;
             return false;
         }
     }
@@ -119,7 +121,17 @@ namespace SailwindCoop.WorldServer
             RequirePrivateQaListMember(Path.Combine(generation, "profiles.bin"));
             RequirePrivateQaListMember(Path.Combine(generation, "markets.bin"));
             RequirePrivateQaListMember(TemplatePath(root));
-            return new EmbeddedSavedWorldHint(id, manifest.Generation);
+
+            // Only a verified owner can inspect this primary, while its
+            // existing stopped lease is held. Do not retain config data or
+            // inspect any plugin paths; this is only a library hint.
+            string configPath = Path.Combine(root, "server.config.json");
+            var config = ServerConfig.ReadPrivateQaWorldListPrimaryConfig(configPath);
+            if (!string.Equals(config.WorldId, manifest.WorldId, StringComparison.Ordinal) ||
+                !config.PointsAtWorld(configPath, root))
+                throw new InvalidDataException("The primary configuration does not describe this stopped world.");
+            return new EmbeddedSavedWorldHint(id, manifest.Generation,
+                PlayableWorldStartup.RequiresStandaloneForServerPlugins(config));
         }
 
         private static GenerationManifest ReadPrivateQaListManifest(string path)

@@ -12,7 +12,7 @@ namespace SailwindCoop.Runtime
         internal static bool AllowsDisplayedChoice(EmbeddedSavedWorldListing listing,
             EmbeddedPrivateOwnerActionProof listedFor, EmbeddedPrivateOwnerActionProof displayed,
             EmbeddedPrivateOwnerActionProof current, Guid choice) =>
-            choice != Guid.Empty && listing?.Contains(choice) == true && listedFor.Matches(displayed) &&
+            choice != Guid.Empty && listing?.HasEmbeddedCandidate(choice) == true && listedFor.Matches(displayed) &&
             displayed.Matches(current);
     }
 

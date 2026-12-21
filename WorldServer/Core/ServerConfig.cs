@@ -34,7 +34,16 @@ namespace SailwindCoop.WorldServer
             return sb.ToString();
         }
 
+#if EMBEDDED_OWNER_UNITY_QA
+        public static Dictionary<string, object> ParseObject(string json) =>
+            ParseObjectWithBudget(json, int.MaxValue, -1);
+
+        // Only the private browser elects a budget. Keep the existing grammar,
+        // including comments, quoted punctuation and nested permissions.
+        internal static Dictionary<string, object> ParseObjectWithBudget(string json, int remainingDepth, int remainingValues)
+#else
         public static Dictionary<string, object> ParseObject(string json)
+#endif
         {
             if (json == null)
                 throw new InvalidDataException("Empty JSON content.");
@@ -44,7 +53,11 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Empty JSON content.");
             int pos = 0;
             SkipWhitespace(json, ref pos);
-            var obj = ParseObjectInternal(json, ref pos);
+            var obj = ParseObjectInternal(json, ref pos
+#if EMBEDDED_OWNER_UNITY_QA
+                , remainingDepth, ref remainingValues
+#endif
+            );
             SkipWhitespace(json, ref pos);
             if (pos != json.Length)
                 throw new InvalidDataException("Unexpected trailing JSON tokens.");
@@ -207,8 +220,15 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static Dictionary<string, object> ParseObjectInternal(string s, ref int pos)
+        private static Dictionary<string, object> ParseObjectInternal(string s, ref int pos
+#if EMBEDDED_OWNER_UNITY_QA
+            , int remainingDepth, ref int remainingValues
+#endif
+        )
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            RequireContainerBudget(remainingDepth);
+#endif
             ExpectChar(s, ref pos, '{');
             var dict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             SkipWhitespace(s, ref pos);
@@ -221,7 +241,11 @@ namespace SailwindCoop.WorldServer
                 SkipWhitespace(s, ref pos);
                 ExpectChar(s, ref pos, ':');
                 SkipWhitespace(s, ref pos);
-                object value = ParseValue(s, ref pos);
+                object value = ParseValue(s, ref pos
+#if EMBEDDED_OWNER_UNITY_QA
+                    , remainingDepth - 1, ref remainingValues
+#endif
+                );
                 dict[key] = value;
 
                 SkipWhitespace(s, ref pos);
@@ -238,13 +262,29 @@ namespace SailwindCoop.WorldServer
             throw new InvalidDataException("Unterminated JSON object.");
         }
 
-        private static object ParseValue(string s, ref int pos)
+        private static object ParseValue(string s, ref int pos
+#if EMBEDDED_OWNER_UNITY_QA
+            , int remainingDepth, ref int remainingValues
+#endif
+        )
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            if (remainingValues >= 0 && remainingValues-- == 0)
+                throw new InvalidDataException("The selected configuration exceeds the listing's value budget.");
+#endif
             if (pos >= s.Length) throw new InvalidDataException("Unexpected end of JSON.");
             char c = s[pos];
             if (c == '"') return ParseString(s, ref pos);
-            if (c == '[') return ParseArray(s, ref pos);
-            if (c == '{') return ParseObjectInternal(s, ref pos);
+            if (c == '[') return ParseArray(s, ref pos
+#if EMBEDDED_OWNER_UNITY_QA
+                , remainingDepth, ref remainingValues
+#endif
+            );
+            if (c == '{') return ParseObjectInternal(s, ref pos
+#if EMBEDDED_OWNER_UNITY_QA
+                , remainingDepth, ref remainingValues
+#endif
+            );
             if (c == 't' && MatchKeyword(s, ref pos, "true")) return true;
             if (c == 'f' && MatchKeyword(s, ref pos, "false")) return false;
             if (c == 'n' && MatchKeyword(s, ref pos, "null")) return null;
@@ -252,8 +292,23 @@ namespace SailwindCoop.WorldServer
             throw new InvalidDataException("Unsupported JSON token at " + pos);
         }
 
-        private static List<object> ParseArray(string s, ref int pos)
+#if EMBEDDED_OWNER_UNITY_QA
+        private static void RequireContainerBudget(int remainingDepth)
         {
+            if (remainingDepth <= 0)
+                throw new InvalidDataException("The selected configuration exceeds the listing's nesting budget.");
+        }
+#endif
+
+        private static List<object> ParseArray(string s, ref int pos
+#if EMBEDDED_OWNER_UNITY_QA
+            , int remainingDepth, ref int remainingValues
+#endif
+        )
+        {
+#if EMBEDDED_OWNER_UNITY_QA
+            RequireContainerBudget(remainingDepth);
+#endif
             ExpectChar(s, ref pos, '[');
             var items = new List<object>();
             SkipWhitespace(s, ref pos);
@@ -262,7 +317,11 @@ namespace SailwindCoop.WorldServer
             while (pos < s.Length)
             {
                 SkipWhitespace(s, ref pos);
-                object elem = ParseValue(s, ref pos);
+                object elem = ParseValue(s, ref pos
+#if EMBEDDED_OWNER_UNITY_QA
+                    , remainingDepth - 1, ref remainingValues
+#endif
+                );
                 items.Add(elem);
                 SkipWhitespace(s, ref pos);
                 if (pos < s.Length && s[pos] == ',')
@@ -1133,14 +1192,30 @@ namespace SailwindCoop.WorldServer
         internal static ServerConfig ReadRequiredPrimaryConfig(string path, bool canonicalDedicated, out string digest)
             => ReadRequiredPrimaryConfig(path, canonicalDedicated, out digest, out _);
 
+#if EMBEDDED_OWNER_UNITY_QA
+        internal static ServerConfig ReadRequiredPrimaryConfig(string path, bool canonicalDedicated, out string digest,
+            out Dictionary<string, object> originalFields) =>
+            ReadRequiredPrimaryConfigCore(path, canonicalDedicated, out digest, out originalFields, listing: false);
+
+        internal static ServerConfig ReadPrivateQaWorldListPrimaryConfig(string path) =>
+            ReadRequiredPrimaryConfigCore(path, canonicalDedicated: true, out _, out _, listing: true);
+
+        private static ServerConfig ReadRequiredPrimaryConfigCore(string path, bool canonicalDedicated, out string digest,
+            out Dictionary<string, object> originalFields, bool listing)
+#else
         internal static ServerConfig ReadRequiredPrimaryConfig(string path, bool canonicalDedicated, out string digest,
             out Dictionary<string, object> originalFields)
+#endif
         {
             try
             {
                 if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                     throw new InvalidDataException("A linked file or directory cannot be the primary configuration.");
                 using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+#if EMBEDDED_OWNER_UNITY_QA
+                if (listing && !SailwindCoop.Runtime.EmbeddedUnityQaRegularHandle.Matches(input, path))
+                    throw new InvalidDataException("The selected configuration is not the exact unlinked primary file.");
+#endif
                 long length = input.Length;
                 if (length == 0 || length > 256 * 1024)
                     throw new InvalidDataException("The primary configuration is outside its expected size.");
@@ -1151,13 +1226,22 @@ namespace SailwindCoop.WorldServer
                 // Use the ordinary config grammar, but compare the exact bytes
                 // consumed from this handle and never reopen the name or .bak.
                 using var text = new StreamReader(new MemoryStream(bytes, writable: false), new UTF8Encoding(false, true));
+#if EMBEDDED_OWNER_UNITY_QA
+                string json = text.ReadToEnd();
+                originalFields = listing ? SimpleJson.ParseObjectWithBudget(json, 8, 16 * 1024) : SimpleJson.ParseObject(json);
+#else
                 originalFields = SimpleJson.ParseObject(text.ReadToEnd());
+#endif
                 if (IsPlaceholderOrEmptyWorldId(SimpleJson.GetString(originalFields, "WorldId", "")))
                     throw new InvalidDataException("An explicit WorldId in the primary configuration is required.");
                 ServerConfig config = FromFields(originalFields, canonicalDedicated);
                 config.ConfigFilePath = path;
                 config.UseRealStarterWorld = true;
                 digest = CheckpointWriter.ComputeSha256Hex(bytes);
+#if EMBEDDED_OWNER_UNITY_QA
+                if (listing && !SailwindCoop.Runtime.EmbeddedUnityQaRegularHandle.Matches(input, path))
+                    throw new InvalidDataException("The selected configuration handle changed during the private listing.");
+#endif
                 return config;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException ||

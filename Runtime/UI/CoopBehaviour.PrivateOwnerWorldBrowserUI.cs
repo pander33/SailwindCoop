@@ -42,15 +42,20 @@ namespace SailwindCoop.Runtime
                 GUILayout.Label("Showing a limited scan. If your world is absent, enter its ID above.", _privateOwnerActionLabel);
             if (listing.Worlds.Count == 0) return;
 
-            GUILayout.Label("Choose an ID, then press Continue. The checkpoint will be checked again.", _privateOwnerActionLabel);
+            GUILayout.Label("Choose an available world. Continue checks its checkpoint again.", _privateOwnerActionLabel);
             _privateOwnerWorldScroll = GUILayout.BeginScrollView(_privateOwnerWorldScroll, GUILayout.Height(82f));
             try
             {
                 foreach (var world in listing.Worlds)
                 {
-                    if (GUILayout.Button(world.WorldId.ToString("D") + "  ·  #" +
-                        world.Generation.ToString(CultureInfo.InvariantCulture)))
-                        chosen = world.WorldId;
+                    string label = world.WorldId.ToString("D") + "  ·  #" +
+                        world.Generation.ToString(CultureInfo.InvariantCulture);
+                    if (world.RequiresStandaloneForServerPlugins)
+                    {
+                        GUILayout.Label(label + "\nRequires standalone Dedicated: this world uses server plugins.",
+                            _privateOwnerActionLabel);
+                    }
+                    else if (GUILayout.Button(label)) chosen = world.WorldId;
                 }
             }
             finally { GUILayout.EndScrollView(); }
@@ -68,7 +73,10 @@ namespace SailwindCoop.Runtime
             if (_privateOwnerBrowsedWorldText == null) return;
             bool fromBrowser = string.Equals(_privateOwnerWorldText, _privateOwnerBrowsedWorldText, StringComparison.Ordinal);
             if (fromBrowser && _privateOwnerBrowsedWorldProof.Matches(displayed) &&
-                displayed.Pin.Slot == LocalInstanceSlot.CurrentSlot) return;
+                displayed.Pin.Slot == LocalInstanceSlot.CurrentSlot &&
+                _privateOwnerWorldListProof.Matches(displayed) &&
+                EmbeddedPrivateOwnerActions.TryParseWorldId(_privateOwnerBrowsedWorldText, out var chosen) &&
+                _privateOwnerWorldListing?.HasEmbeddedCandidate(chosen) == true) return;
             if (fromBrowser) _privateOwnerWorldText = "";
             _privateOwnerBrowsedWorldText = null;
             _privateOwnerBrowsedWorldProof = default;

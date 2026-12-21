@@ -149,9 +149,11 @@ namespace SailwindCoop.WorldServer
             CheckpointWriter.RequireNoPendingReplacement(directory);
         }
 
+        internal static bool RequiresStandaloneForServerPlugins(ServerConfig candidate) => candidate.EnableServerPlugins;
+
         private static void ValidateEmbeddedConfig(string directory, ServerConfig candidate)
         {
-            if (candidate.EnableServerPlugins)
+            if (RequiresStandaloneForServerPlugins(candidate))
                 throw new InvalidDataException("Server plugins require the standalone Dedicated server.");
             string expected = Path.GetFullPath(Path.Combine(directory, "server.config.json"));
             if (!string.Equals(expected, candidate.ConfigFilePath, StringComparison.Ordinal))
