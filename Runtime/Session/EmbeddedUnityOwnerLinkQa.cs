@@ -11,14 +11,14 @@ namespace SailwindCoop.Runtime
         internal sealed class PrivateQaOwnerLink
         {
             internal readonly UnityOwnerPreparation Preparation;
-            internal readonly EmbeddedUnityWholeAttempt Attempt;
+            internal readonly EmbeddedOwnerAttempt Attempt;
             internal readonly int Port;
             internal readonly long Ticket;
             internal readonly EmbeddedUnityQaConnectOnce CanonicalConnect;
             internal JoinTarget Target;
             internal bool Published;
 
-            internal PrivateQaOwnerLink(UnityOwnerPreparation preparation, EmbeddedUnityWholeAttempt attempt,
+            internal PrivateQaOwnerLink(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt,
                 int port, long ticket)
             {
                 Preparation = preparation;
@@ -34,7 +34,7 @@ namespace SailwindCoop.Runtime
         // Reserve an observation of the exact next ordinary join. This does not
         // start a connection or grant permission to one. The future driver must
         // independently own initiating that join with the selected local client.
-        internal bool TryStagePrivateUnityQaOwnerLink(UnityOwnerPreparation preparation, EmbeddedUnityWholeAttempt attempt,
+        internal bool TryStagePrivateUnityQaOwnerLink(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt,
             out PrivateQaOwnerLink link)
         {
             link = null;

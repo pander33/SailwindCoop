@@ -213,6 +213,13 @@ internal static partial class Program
             Console.WriteLine("Dedicated join: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--embedded-private-second-client-only"))
+        {
+            Test("A published private owner is not a second-client permit", VerifyEmbeddedQaSecondClientBlockProjection);
+            Test("The verified QA owner overlay reports but never widens the one-peer boundary", VerifyEmbeddedQaSecondClientStatusBoundary);
+            Console.WriteLine("Private QA second-client prerequisite: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-host-status-only"))
         {
             Test("Embedded status projects exact lifecycle and owner evidence", VerifyEmbeddedHostStatusProjection);
@@ -248,6 +255,12 @@ internal static partial class Program
             Directory.CreateDirectory(root);
             Test("Inert QA artifact and ordinary mod catalog comparisons", () => VerifyEmbeddedManifestWitness(root));
             Console.WriteLine("Embedded manifest witness: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--embedded-owner-attempt-only"))
+        {
+            Test("Shared Embedded owner deadline, exact attempts and once-only retirement", VerifyEmbeddedOwnerAttempt);
+            Console.WriteLine("Shared Embedded owner attempt: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
         if (args.Contains("--embedded-unity-whole-attempt-only"))

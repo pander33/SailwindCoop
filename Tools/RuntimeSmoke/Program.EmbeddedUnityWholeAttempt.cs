@@ -5,10 +5,11 @@ using Mono.Cecil;
 
 internal static partial class Program
 {
-    // Reflection over the private QA artifact; simulated clock and object tokens
+    // Private adapter checks and the shared simulated lifetime. Object tokens
     // only. No Unity, host/database, save, ACL, socket, or process is created.
     private static void VerifyEmbeddedUnityWholeAttempt()
     {
+        VerifyEmbeddedOwnerAttempt();
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
             var coop = plugin.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
@@ -29,6 +30,15 @@ internal static partial class Program
                 Calls(reset, "TryCancelPrivateUnityQaOwner") &&
                 !Calls(Find(host, "Stop"), "TryHoldExactPrivateQaCandidateDuringCanonicalReset"),
                 "only the private ordinary entry can pass one exact reset hold; public Stop is never held");
+            var commonAttempt = plugin.MainModule.GetType("SailwindCoop.WorldServer.EmbeddedOwnerAttempt");
+            var begin = Find(host, "TryBeginPrivateUnityWholeAttempt");
+            Assert(commonAttempt != null && !commonAttempt.IsPublic &&
+                begin.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Newobj &&
+                    i.Operand is MethodReference ctor && ctor.DeclaringType.FullName == commonAttempt.FullName) &&
+                Calls(Find(host, "CanAdvancePrivateUnityQaOrdinary"), "CanAdvance") &&
+                Calls(Find(coop, "TryPublishPrivateOwnerJoin"), "TryRetainPublished") &&
+                Calls(Find(host, "DetachPrivateUnityWholeAttempt"), "DetachForOwnerRetirement"),
+                "the actual private start, owner acceptance and teardown use the shared attempt; the runner does not admit a player");
             var driver = Find(coop, "TryStartPrivateOwnerSession");
             var explicitAction = Find(coop, "StartPrivateOwnerFromActions");
             Assert(Calls(explicitAction, "TryStartPrivateOwnerSession") &&
@@ -45,8 +55,35 @@ internal static partial class Program
         WithRuntimeAssembly(assembly =>
         {
             const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
-            var type = assembly.GetType("SailwindCoop.Runtime.EmbeddedUnityWholeAttempt");
-            Assert(type != null, "select the private EmbeddedOwnerFixture=true SailwindCoop.dll");
+            var original = new object();
+            var replacement = new object();
+            var gateType = assembly.GetType("SailwindCoop.Runtime.EmbeddedUnityQaConnectOnce", true);
+            object gate = Activator.CreateInstance(gateType, hidden, null, new object[] { original, 71L }, null);
+            bool Gate(string method, object owner, long ticket) =>
+                (bool)gateType.GetMethod(method, hidden).Invoke(gate, new[] { owner, (object)ticket });
+            Assert(!Gate("TryBegin", replacement, 70L) && !Gate("TryBegin", original, 69L) &&
+                Gate("TryBegin", original, 70L) && !Gate("CanInvoke", original, 70L),
+                "no wrong link or previous ticket, and no connect until actual exact reset hold");
+            Assert(!Gate("TryHoldReset", replacement, 70L) && Gate("TryHoldReset", original, 70L) &&
+                !Gate("TryHoldReset", original, 70L) && Gate("CanInvoke", original, 70L) &&
+                !Gate("CanInvoke", original, 71L),
+                "the hold is one-shot and only the single expected next ordinary attempt may be invoked");
+            gateType.GetMethod("End", hidden).Invoke(gate, new[] { replacement });
+            Assert(Gate("CanInvoke", original, 70L), "stale exit cannot clear the retained attempt");
+            gateType.GetMethod("End", hidden).Invoke(gate, new[] { original });
+            Assert(!Gate("CanInvoke", original, 70L) && !Gate("TryBegin", original, 70L),
+                "exact exit removes the hold and forbids duplicate ordinary invocation");
+        });
+    }
+
+    // Test the same runtime type in QA and in ordinary artifacts, without a Unity player.
+    private static void VerifyEmbeddedOwnerAttempt()
+    {
+        WithRuntimeAssembly(assembly =>
+        {
+            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = assembly.GetType("SailwindCoop.WorldServer.EmbeddedOwnerAttempt");
+            Assert(type != null, "the pure shared runner is built independently of EmbeddedOwnerFixture");
             object Start(object owner, Action teardown, Func<long> clock, long window = 10L) =>
                 Activator.CreateInstance(type, hidden, null, new object[] { owner, teardown, clock, window }, null);
             bool Call(object attempt, string method, object owner) =>
@@ -67,6 +104,8 @@ internal static partial class Program
             now = 109L;
             Assert(Call(first, "CanAdvance", original), "deadline not reached");
             now = 110L;
+            Assert(!Call(first, "IsObservable", original) && Result(first) == "Pending" && retired == 0,
+                "read-only observation cannot latch expiry or tear down the candidate");
             Assert(!Call(first, "TryComplete", original) && Result(first) == "TimedOut" && retired == 1,
                 "exact deadline wins over completion and retires once");
             Assert(!Call(first, "CanAdvance", original) && !Call(first, "TryCancel", original) && retired == 1,
@@ -95,6 +134,8 @@ internal static partial class Program
                 "initial clock failure has one terminal retirement");
 
             object stopped = Start(original, () => { retired++; }, () => now);
+            type.GetMethod("DetachForOwnerRetirement", hidden).Invoke(stopped, new[] { replacement });
+            Assert(Result(stopped) == "Pending", "a stale external owner cannot detach the current attempt");
             type.GetMethod("DetachForOwnerRetirement", hidden).Invoke(stopped, new[] { original });
             Assert(Result(stopped) == "Cancelled" && !Call(stopped, "TryCancel", original) && retired == 4,
                 "external exact owner stop remains sole teardown");
@@ -115,22 +156,27 @@ internal static partial class Program
             Assert(!Call(late, "TryRetainPublished", original) && Result(late) == "TimedOut" && retired == 7,
                 "late Playing never revives a timed-out owner");
 
-            var gateType = assembly.GetType("SailwindCoop.Runtime.EmbeddedUnityQaConnectOnce", true);
-            object gate = Activator.CreateInstance(gateType, hidden, null, new object[] { original, 71L }, null);
-            bool Gate(string method, object owner, long ticket) =>
-                (bool)gateType.GetMethod(method, hidden).Invoke(gate, new[] { owner, (object)ticket });
-            Assert(!Gate("TryBegin", replacement, 70L) && !Gate("TryBegin", original, 69L) &&
-                Gate("TryBegin", original, 70L) && !Gate("CanInvoke", original, 70L),
-                "no wrong link or previous ticket, and no connect until actual exact reset hold");
-            Assert(!Gate("TryHoldReset", replacement, 70L) && Gate("TryHoldReset", original, 70L) &&
-                !Gate("TryHoldReset", original, 70L) && Gate("CanInvoke", original, 70L) &&
-                !Gate("CanInvoke", original, 71L),
-                "the hold is one-shot and only the single expected next ordinary attempt may be invoked");
-            gateType.GetMethod("End", hidden).Invoke(gate, new[] { replacement });
-            Assert(Gate("CanInvoke", original, 70L), "stale exit cannot clear the retained attempt");
-            gateType.GetMethod("End", hidden).Invoke(gate, new[] { original });
-            Assert(!Gate("CanInvoke", original, 70L) && !Gate("TryBegin", original, 70L),
-                "exact exit removes the hold and forbids duplicate ordinary invocation");
+            bool reenter = false, innerRetained = false;
+            int reentrantRetired = 0;
+            object reentrant = null;
+            reentrant = Start(original, () => reentrantRetired++, () =>
+            {
+                if (reenter)
+                {
+                    reenter = false;
+                    innerRetained = Call(reentrant, "TryRetainPublished", original);
+                }
+                return now;
+            });
+            reenter = true;
+            Assert(!Call(reentrant, "TryRetainPublished", original) && innerRetained &&
+                !Call(reentrant, "TryRetainPublished", original) && reentrantRetired == 0,
+                "same-attempt reentry during clock sampling has exactly one retention result");
+            now += 100;
+            Assert(Call(reentrant, "CanAdvance", original) &&
+                !Call(reentrant, "TryCancel", replacement) && Call(reentrant, "TryCancel", original) &&
+                !Call(reentrant, "TryCancel", original) && reentrantRetired == 1,
+                "the retained attempt still owns one exact retirement past the startup deadline");
         });
     }
 }

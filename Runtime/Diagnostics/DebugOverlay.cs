@@ -149,7 +149,12 @@ namespace SailwindCoop.Runtime
             _nextSampleAt = now + SampleIntervalSec;
 #if EMBEDDED_OWNER_UNITY_QA
             // The read-only status overlay is usable without admin privileges.
-            _viewPrivateEmbeddedStatus = showPrivateHost ? coop.ReadEmbeddedHostStatus().SummaryText : "";
+            if (showPrivateHost)
+            {
+                var status = coop.ReadEmbeddedHostStatus();
+                _viewPrivateEmbeddedStatus = status.SummaryText + EmbeddedQaSecondClientReadiness.StatusNote(status);
+            }
+            else _viewPrivateEmbeddedStatus = "";
 #endif
             _viewShowClientSlot = clientSlot > 0;
             if (_viewShowClientSlot)

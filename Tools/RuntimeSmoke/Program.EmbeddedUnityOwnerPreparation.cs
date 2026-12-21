@@ -158,7 +158,7 @@ internal static partial class Program
                     !Directory.Exists(replacement),
                     "pre-open manifest/bind calls fail without exposing outputs, opening a world or retiring its ticket");
 
-                var attemptType = assembly.GetType("SailwindCoop.Runtime.EmbeddedUnityWholeAttempt", true);
+                var attemptType = assembly.GetType("SailwindCoop.WorldServer.EmbeddedOwnerAttempt", true);
                 var attemptField = controllerType.GetField("_unityQaWholeAttempt", hidden);
                 var ordinaryOpen = controllerType.GetMethod("TryOpenPrivateUnityQaOrdinary", hidden);
                 var canonicalOpen = controllerType.GetMethod("TryOpenCanonicalCandidate", hidden);
