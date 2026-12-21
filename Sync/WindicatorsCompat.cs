@@ -58,7 +58,7 @@ namespace SailwindCoop.Sync
                     .FirstOrDefault(a => string.Equals(a.GetName().Name, BridgeAssemblyName, StringComparison.Ordinal));
                 if (bridge == null)
                 {
-                    Plugin.Logger.LogWarning("[WindicatorsCompat] Windicators detected, but WindiBridge assembly is not loaded.");
+                    Plugin.Logger?.LogWarning("[WindicatorsCompat] Windicators detected, but WindiBridge assembly is not loaded.");
                     return;
                 }
 
@@ -69,30 +69,34 @@ namespace SailwindCoop.Sync
                     _autoLevelShipItem = AccessTools.Field(autoLevel, "shipItem");
                     _autoLevelLocked = AccessTools.Field(autoLevel, "locked");
                     _autoLevelLocking = AccessTools.Field(autoLevel, "locking");
-                    _autoLevelReady = _autoLevelLateUpdate != null && _autoLevelShipItem != null &&
-                        _autoLevelLocked != null && _autoLevelLocking != null;
+                    _autoLevelReady = _autoLevelLateUpdate != null &&
+                        _autoLevelShipItem != null && typeof(ShipItem).IsAssignableFrom(_autoLevelShipItem.FieldType) &&
+                        _autoLevelLocked?.FieldType == typeof(bool) &&
+                        _autoLevelLocking?.FieldType == typeof(bool);
                 }
 
                 var invSwitcher = bridge.GetType("WindiBridge.InvSwitcher", false);
                 if (invSwitcher != null && typeof(Component).IsAssignableFrom(invSwitcher))
                 {
                     _invSwitcherType = invSwitcher;
-                    _invToSwitch = AccessTools.Field(invSwitcher, "toSwitch");
-                    _invHangable = AccessTools.Field(invSwitcher, "hangableItem");
+                    var toSwitch = AccessTools.Field(invSwitcher, "toSwitch");
+                    var hangable = AccessTools.Field(invSwitcher, "hangableItem");
+                    _invToSwitch = toSwitch?.FieldType == typeof(GameObject) ? toSwitch : null;
+                    _invHangable = hangable != null && typeof(HangableItem).IsAssignableFrom(hangable.FieldType) ? hangable : null;
                     _invSwitcherReady = _invToSwitch != null;
                 }
 
                 SyncEnabled = _autoLevelReady || _invSwitcherReady;
                 if (SyncEnabled)
-                    Plugin.Logger.LogInfo("[WindicatorsCompat] Windicators detected (autoLevel=" + _autoLevelReady +
+                    Plugin.Logger?.LogInfo("[WindicatorsCompat] Windicators detected (autoLevel=" + _autoLevelReady +
                         ", invSwitcher=" + _invSwitcherReady + ").");
                 else
-                    Plugin.Logger.LogWarning("[WindicatorsCompat] Windicators detected, but expected WindiBridge members did not resolve.");
+                    Plugin.Logger?.LogWarning("[WindicatorsCompat] Windicators detected, but expected WindiBridge members did not resolve.");
             }
             catch (Exception e)
             {
                 SyncEnabled = false;
-                Plugin.Logger.LogWarning("[WindicatorsCompat] Detection threw: " + e.Message);
+                Plugin.Logger?.LogWarning("[WindicatorsCompat] Detection threw: " + e.Message);
             }
         }
 
@@ -112,7 +116,7 @@ namespace SailwindCoop.Sync
             {
                 _autoLevelReady = false;
                 SyncEnabled = _invSwitcherReady;
-                Plugin.Logger.LogWarning("[WindicatorsCompat] Patching threw: " + e.Message);
+                Plugin.Logger?.LogWarning("[WindicatorsCompat] Patching threw: " + e.Message);
             }
         }
 
@@ -127,7 +131,7 @@ namespace SailwindCoop.Sync
             if (!_invSwitcherReady || _invSwitcherType == null || item == null) return;
             try
             {
-                var switcher = item.GetComponent(_invSwitcherType);
+                var switcher = item.GetComponent(_invSwitcherType) ?? item.GetComponentInChildren(_invSwitcherType, true);
                 if (switcher == null) return;
                 var toSwitch = _invToSwitch.GetValue(switcher) as GameObject;
                 if (toSwitch == null) return;
@@ -165,7 +169,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 var shipItem = _autoLevelShipItem.GetValue(__instance) as ShipItem;
-                if (shipItem != null && items.IsRemoteHeld(shipItem))
+                if (shipItem != null && shipItem.sold && items.IsRemoteHeld(shipItem))
                 {
                     // locked=false lets AutoLevel level the instrument; locking=true suppresses
                     // starting a duplicate LockRoutine() coroutine on every frame.

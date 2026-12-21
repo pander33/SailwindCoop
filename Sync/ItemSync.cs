@@ -1597,10 +1597,7 @@ namespace SailwindCoop.Sync
                 if (e.Item is ShipItemLight light) LightSync.ApplyState(light, msg.LightOn, msg.Health);
             }
             if (msg.Action == ItemAction.Pickup)
-            {
                 EnterRemoteHeldVisual(e.Item, "host pickup #" + e.Index);
-                WindicatorsCompat.SyncVisual(e.Item, remoteHeld: true, inInventory: false, attached: false);
-            }
             else if (msg.Action == ItemAction.Drop)
             {
                 if (attachedDrop)
@@ -1609,7 +1606,6 @@ namespace SailwindCoop.Sync
                     ScheduleFreeDynamic(e.Item, msg.Frame, msg.Vel, "host delayed drop #" + e.Index);
                 else
                     EnterFreeDynamic(e.Item, msg.Frame, msg.Vel, "host drop #" + e.Index);
-                WindicatorsCompat.SyncVisual(e.Item, remoteHeld: false, inInventory: false, attached: attachedDrop);
             }
             var state = BuildState(e, _net.Clock.ServerTick);
             if (msg.Action != ItemAction.Pose && msg.Action != ItemAction.State && state.HolderNetId == actor)
@@ -2068,6 +2064,7 @@ namespace SailwindCoop.Sync
             SetRemoteInventoryVisual(item, hidden: false);
             SetRootCollider(item, false);
             SetPuppet(item, true);
+            WindicatorsCompat.SyncVisual(item, remoteHeld: true, inInventory: false, attached: false);
             LogItemTransition("after held " + reason, item);
         }
 
@@ -2082,6 +2079,7 @@ namespace SailwindCoop.Sync
             SetRootCollider(item, true);
             ClearStaleHangFlags(item);
             SetPuppet(item, false);
+            WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
             // Boat-frame wire velocity is in boat-local axes; the proxy body simulates in the boat's
             // static walk copy, so map the direction into that frame's axes.
             if (frame == CoordFrame.Boat) vel = BoatToProxyAxes(item, vel);
@@ -2212,6 +2210,7 @@ namespace SailwindCoop.Sync
                 SetPuppet(item, false);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
                 SetProxyAttached(item, true);
+                WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: true);
                 try
                 {
                     var irb = item.GetItemRigidbody();
@@ -2362,6 +2361,7 @@ namespace SailwindCoop.Sync
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
                 SetPuppet(item, false);
+                WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
                 MoveProxyToItem(item, kinematic: false, Vector3.zero);
                 if (Instance != null && Instance._byItem.TryGetValue(item, out var entry))
                 {
@@ -2444,6 +2444,7 @@ namespace SailwindCoop.Sync
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
                 SetPuppet(item, false);
+                WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
                 MoveProxyToItem(item, kinematic: false, Vector3.zero);
             }
             catch { }
@@ -2859,6 +2860,7 @@ namespace SailwindCoop.Sync
             if (localOwnedAmount) amount = item.amount; // Do not undo a fresh local fold or height tweak with an old host echo.
             bool amountChanged = !item.amount.Equals(amount);
             bool healthChanged = !item.health.Equals(health);
+            bool soldChanged = item.sold != sold;
             item.amount = amount;
             item.health = health;
             item.sold = sold;
@@ -2869,8 +2871,19 @@ namespace SailwindCoop.Sync
             if (item is ShipItemFishingRod fr) InvokeRodUpdateHook(fr);
             if (item is ShipItemFoldable foldable && !localOwnedAmount) FoldableState.Apply(foldable, amount);
             if (amountChanged && !localOwnedAmount) SailorsKeepsakesCompat.OnScalarStateApplied(item);
-            if ((amountChanged || healthChanged) && item is ShipItemBottle)
+            if ((amountChanged || healthChanged || soldChanged) && item is ShipItemBottle)
+            {
                 try { item.UpdateLookText(); } catch { }
+                if (amountChanged || healthChanged)
+                {
+                    try
+                    {
+                        var irb = item.itemRigidbodyC;
+                        if (irb != null && irb.GetBody() != null) irb.UpdateMass();
+                    }
+                    catch { }
+                }
+            }
         }
 
         private static readonly MethodInfo RodUpdateHookMethod = typeof(ShipItemFishingRod).GetMethod(
@@ -5705,7 +5718,10 @@ namespace SailwindCoop.Sync
                     SetProxyAttached(item, false);
                     EnterRemoteHeldVisual(item, "host author held");
                 }
-                WindicatorsCompat.SyncVisual(item, remoteHeld: msg.Held, inInventory: false, attached: false);
+                else
+                {
+                    WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
+                }
                 if (boat != null)
                     EnsureBoatParentState(item, msg.BoatIndex);
                 _pendingAuthored.Add(item, retained);

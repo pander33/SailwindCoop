@@ -68,14 +68,18 @@ namespace SailwindCoop.Sync
                 var pluginType = asm.GetType("ISA_RainCollector.Plugin", false);
                 if (pluginType == null)
                 {
-                    Plugin.Logger.LogWarning("[RainCollectorCompat] ISA_RainCollector detected, but Plugin type was not found.");
+                    Plugin.Logger?.LogWarning("[RainCollectorCompat] ISA_RainCollector detected, but Plugin type was not found.");
                     return;
                 }
 
-                _fPatched = AccessTools.Field(pluginType, "patched");
-                _fRainSoundObject = AccessTools.Field(pluginType, "rainSoundObject");
-                _fRainAudioSources = AccessTools.Field(pluginType, "rainAudioSources");
-                _fUiSoundPlayer = AccessTools.Field(pluginType, "swUISoundPlayer");
+                var fPatched = AccessTools.Field(pluginType, "patched");
+                var fRainObj = AccessTools.Field(pluginType, "rainSoundObject");
+                var fRainSources = AccessTools.Field(pluginType, "rainAudioSources");
+                var fUiSound = AccessTools.Field(pluginType, "swUISoundPlayer");
+                _fPatched = fPatched?.IsStatic == true && fPatched.FieldType == typeof(bool) ? fPatched : null;
+                _fRainSoundObject = fRainObj?.IsStatic == true && fRainObj.FieldType == typeof(GameObject) ? fRainObj : null;
+                _fRainAudioSources = fRainSources?.IsStatic == true && fRainSources.FieldType == typeof(AudioSource[]) ? fRainSources : null;
+                _fUiSoundPlayer = fUiSound?.IsStatic == true && fUiSound.FieldType == typeof(UISoundPlayer) ? fUiSound : null;
                 _barrelRainCollection = pluginType
                     .GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly)
                     .FirstOrDefault(m => m.Name == "BarrelRainCollection" &&
@@ -84,7 +88,7 @@ namespace SailwindCoop.Sync
 
                 if (_barrelRainCollection == null || _fRainAudioSources == null)
                 {
-                    Plugin.Logger.LogWarning("[RainCollectorCompat] ISA_RainCollector detected, but expected rain members did not resolve.");
+                    Plugin.Logger?.LogWarning("[RainCollectorCompat] ISA_RainCollector detected, but expected rain members did not resolve.");
                     return;
                 }
 
@@ -109,6 +113,10 @@ namespace SailwindCoop.Sync
                             prefix: hasPre ? null : new HarmonyMethod(preWell) { priority = Priority.First },
                             postfix: hasPost ? null : new HarmonyMethod(postWell) { priority = Priority.Last });
                 }
+                else
+                {
+                    Plugin.Logger?.LogWarning("[RainCollectorCompat] MouseButtonPointer.LateUpdate did not resolve; well refill relay stays off.");
+                }
 
                 if (!_sceneHooked)
                 {
@@ -120,13 +128,13 @@ namespace SailwindCoop.Sync
                 if (IsPatched() && string.Equals(SceneManager.GetActiveScene().name, OceanSceneName, StringComparison.Ordinal))
                     RebindSceneObjects();
 
-                Plugin.Logger.LogInfo("[RainCollectorCompat] ISA_RainCollector " + info.Metadata?.Version +
-                    " detected; scene reload rebind, host-authoritative rain, and guest well sync enabled.");
+                Plugin.Logger?.LogInfo("[RainCollectorCompat] ISA_RainCollector " + info.Metadata?.Version +
+                    " detected; scene reload rebind, host-authoritative rain, and well sync enabled.");
             }
             catch (Exception e)
             {
                 SyncEnabled = false;
-                Plugin.Logger.LogWarning("[RainCollectorCompat] Init threw: " + e.Message);
+                Plugin.Logger?.LogWarning("[RainCollectorCompat] Init threw: " + e.Message);
             }
         }
 
@@ -164,7 +172,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                Plugin.Logger.LogWarning("[RainCollectorCompat] OnSceneLoaded threw: " + e.Message);
+                Plugin.Logger?.LogWarning("[RainCollectorCompat] OnSceneLoaded threw: " + e.Message);
             }
         }
 
@@ -197,7 +205,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                Plugin.Logger.LogWarning("[RainCollectorCompat] RebindSceneObjects threw: " + e.Message);
+                Plugin.Logger?.LogWarning("[RainCollectorCompat] RebindSceneObjects threw: " + e.Message);
                 return false;
             }
         }
@@ -294,12 +302,12 @@ namespace SailwindCoop.Sync
                 catch { }
 
                 var coop = CoopBehaviour.Instance;
-                if (coop != null && coop.PlayingCoop && coop.Net?.Role == Role.Client)
+                if (coop != null && coop.PlayingCoop && !coop.WorldGameplayPaused)
                     ItemSync.Instance?.NotifyItemStateChanged(bottle, "rain-collector-well");
             }
             catch (Exception e)
             {
-                Plugin.Logger.LogWarning("[RainCollectorCompat] PostWellClick threw: " + e.Message);
+                Plugin.Logger?.LogWarning("[RainCollectorCompat] PostWellClick threw: " + e.Message);
             }
         }
     }

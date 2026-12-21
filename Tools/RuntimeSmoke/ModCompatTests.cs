@@ -381,16 +381,28 @@ internal static class ModCompatTests
 
                 var items = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.ItemSync");
                 var applyScalar = items.Methods.FirstOrDefault(m => m.Name == "ApplyScalarState");
-                assert(Calls(applyScalar, null, "UpdateLookText"),
-                    "ItemSync.ApplyScalarState does not refresh ShipItemBottle look text");
-                var tryApply = items.Methods.FirstOrDefault(m => m.Name == "TryApplyItemState");
-                assert(Calls(tryApply, "SailwindCoop.Sync.WindicatorsCompat", "SyncVisual"),
-                    "ItemSync.TryApplyItemState does not reconcile Windicators InvSwitcher visuals");
+                assert(Calls(applyScalar, null, "UpdateLookText") && Calls(applyScalar, null, "UpdateMass"),
+                    "ItemSync.ApplyScalarState does not refresh ShipItemBottle look text and mass");
+                foreach (string hookMethod in new[]
+                {
+                    "TryApplyItemState",
+                    "EnterRemoteHeldVisual",
+                    "EnterFreeDynamic",
+                    "EnterAttachedStatic",
+                    "ReleaseRemoteActorItem"
+                })
+                {
+                    var m = items.Methods.FirstOrDefault(x => x.Name == hookMethod);
+                    assert(Calls(m, "SailwindCoop.Sync.WindicatorsCompat", "SyncVisual"),
+                        "ItemSync." + hookMethod + " does not reconcile Windicators InvSwitcher visuals");
+                }
 
                 var rain = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.RainCollectorCompat");
                 var postWell = rain.Methods.FirstOrDefault(m => m.Name == "PostWellClick");
-                assert(Calls(postWell, "SailwindCoop.Sync.ItemSync", "NotifyItemStateChanged"),
-                    "RainCollectorCompat.PostWellClick does not relay client well refills to ItemSync");
+                assert(postWell != null && postWell.Parameters.Any(p => p.Name == "__runOriginal") &&
+                    Calls(postWell, "SailwindCoop.Sync.ItemSync", "NotifyItemStateChanged") &&
+                    Calls(postWell, null, "get_WorldGameplayPaused"),
+                    "RainCollectorCompat.PostWellClick must guard __runOriginal/pause and relay well refills to ItemSync");
                 var initRain = rain.Methods.FirstOrDefault(m => m.Name == "Init");
                 assert(Calls(initRain, null, "add_sceneLoaded"),
                     "RainCollectorCompat.Init does not subscribe to SceneManager.sceneLoaded for reconnect rebinding");
