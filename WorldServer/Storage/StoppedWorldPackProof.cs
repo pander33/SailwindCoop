@@ -304,7 +304,7 @@ namespace SailwindCoop.WorldServer
             return Digest(CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(full)));
         }
 
-        private static string Digest(string value)
+        internal static string Digest(string value)
         {
             if (value == null || value.Length != 64) throw new InvalidDataException("A World Pack proof digest is invalid.");
             foreach (char c in value) if (!Uri.IsHexDigit(c)) throw new InvalidDataException("A World Pack proof digest is invalid.");

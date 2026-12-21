@@ -170,7 +170,7 @@ internal static partial class Program
             proof[3] == f.Owner.ToString("N") && proof[4] == Path.GetFileName(destination) &&
             proof[5] == PathPin(f.Primary) && proof[6] == PathPin(f.Key) && proof[7] == PathPin(stage) &&
             proof[8] == PathPin(targetRoot) && proof[9] == PathPin(destination) &&
-            proof[10] == Hash(f.Initial[f.Primary]) && proof[11] == fingerprint &&
+            proof[10] == Hash(f.Initial[f.Primary]) && proof[11] == fingerprint.ToUpperInvariant() &&
             proof[12] == Hash(File.ReadAllBytes(Path.Combine(stage, "server.config.json"))) && proof[13] == "",
             "The exact SWSO2 receipt binds source, identity, detached genesis and the independently selected destination without raw paths.");
 

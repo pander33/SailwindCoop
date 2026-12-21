@@ -76,6 +76,7 @@ namespace SailwindCoop.WorldServer
                 WorldId.ToString("N") + "\n" + StoppedWorldPackProof.PathPin(nativePath) + "\n" +
                 StoppedWorldPackProof.PathPin(identityPath) + "\n" + StoppedWorldPackProof.PathPin(stageDirectory) + "\n" +
                 StoppedWorldPackProof.PathPin(_ownerRoot) + "\n" + StoppedWorldPackProof.PathPin(WorldDirectory) + "\n" +
-                sourceDigest + "\n" + fingerprint + "\n" + configDigest + "\n");
+                StoppedWorldPackProof.Digest(sourceDigest) + "\n" + StoppedWorldPackProof.Digest(fingerprint) + "\n" +
+                StoppedWorldPackProof.Digest(configDigest) + "\n");
     }
 }
