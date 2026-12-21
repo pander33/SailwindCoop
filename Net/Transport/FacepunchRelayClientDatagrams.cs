@@ -48,9 +48,10 @@ namespace SailwindCoop.Net
             return true;
         }
 
+        // Let the exact retained probe retire this binding on a native state/identity change,
+        // rather than merely dropping a callback while leaving stale queued bytes pumpable.
         internal bool OnMessage(ConnectionManager sender, IntPtr borrowed, int length) =>
-            ReferenceEquals(sender, _manager) && sender.Connected && sender.Connection.Id == _connection.Id &&
-            _client.FromSteam(Binding, sender, _connection.Id, borrowed, length);
+            ReferenceEquals(sender, _manager) && _client.FromSteam(Binding, sender, _connection.Id, borrowed, length);
 
         internal bool OnClosed(ConnectionManager sender) =>
             ReferenceEquals(sender, _manager) && _client.OnClosed(Binding, sender);

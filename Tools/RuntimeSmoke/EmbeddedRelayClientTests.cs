@@ -8,14 +8,24 @@ using SailwindCoop.Net;
 // Same bounded transport handoff used by Facepunch, with no SDK, sockets, or Unity.
 internal static class EmbeddedRelayClientTests
 {
+    private const ulong SteamAccount = 76561198000000020UL;
+
     private sealed class Wire
     {
         internal readonly uint Handle;
         internal bool Connected = true;
+        internal ulong Account = SteamAccount;
         internal EmbeddedRelaySendResult Outcome = EmbeddedRelaySendResult.Sent;
         internal readonly List<byte> Sent = new List<byte>();
 
         internal Wire(uint handle) { Handle = handle; }
+        internal Action DuringProof;
+        internal bool StillConnected(ulong expected)
+        {
+            bool observed = Connected && Account == expected;
+            DuringProof?.Invoke();
+            return observed;
+        }
         internal EmbeddedRelaySendResult Send(byte[] packet, int length)
         {
             Check(length == 1, "wrong datagram size sent to Steam");
@@ -67,7 +77,7 @@ internal static class EmbeddedRelayClientTests
 
         internal Fixture()
         {
-            Check(EmbeddedSteamRelayTarget.TryCreate(76561198000000020UL, 19, out Target), "valid typed Steam target");
+            Check(EmbeddedSteamRelayTarget.TryCreate(SteamAccount, 19, out Target), "valid typed Steam target");
             Client = new EmbeddedRelayClient(port =>
             {
                 Requests.Add(port);
@@ -90,7 +100,8 @@ internal static class EmbeddedRelayClientTests
         }
 
         internal bool TryBind(EmbeddedRelayClient.Attempt attempt, Wire wire, out EmbeddedRelayClient.Binding binding) =>
-            Client.TryBind(attempt, wire, wire.Handle, Target.Account, () => wire.Connected, wire.Send, out binding);
+            Client.TryBind(attempt, wire, wire.Handle, wire.Account,
+                () => wire.StillConnected(Target.Account), wire.Send, out binding);
 
         internal EmbeddedRelayClient.Binding Bind(EmbeddedRelayClient.Attempt attempt, Wire wire)
         {
@@ -107,6 +118,8 @@ internal static class EmbeddedRelayClientTests
         test("M6 client relay: a dial loss or revoked connection during socket creation publishes nothing", InterruptedBind);
         test("M6 client relay: recycled UDP ports are bounded and old teardown cannot install a successor", Exhaustion);
         test("M6 client relay: loss of the selected local UDP lease prevents binding or forwarding", LocalLeaseLost);
+        test("M6 client relay: changing native proof stops data and only an exact lost attempt can retry", NativeProofAndRetry);
+        test("M6 client relay: a failed native release cannot authorize a recovery dial", ReleaseFailure);
     }
 
     private static void BindExact()
@@ -218,11 +231,13 @@ internal static class EmbeddedRelayClientTests
         var freshManager = new Wire(wire.Handle);
         f.Opening = () => freshManager.Connected = false;
         Check(!f.TryBind(next, freshManager, out var revoked) && revoked == null && f.Ports[1].Closes == 1 &&
-            f.Released[1].Item2 == EmbeddedRelayClientEnd.LinkFailed,
+            f.Released[1].Item2 == EmbeddedRelayClientEnd.ConnectionLost,
             "connection proof is rechecked after allocating a tentative port even without a close callback");
         var stopped = f.Begin();
-        Check(c.OnDialLost(stopped) && !c.Stop(stopped) && f.Ports.Count == 2 &&
-            f.Released[2].Item2 == EmbeddedRelayClientEnd.ConnectionLost, "a lost pending dial never creates UDP");
+        Check(c.OnDialLost(stopped) && c.Stop(stopped) && !c.Stop(stopped) && f.Ports.Count == 2 &&
+            f.Released[2].Item2 == EmbeddedRelayClientEnd.ConnectionLost &&
+            !c.TryReconnect(stopped, f.Local, f.HoldsLocal, f.Retired, out _),
+            "a lost pending dial never creates UDP; an explicit stop cancels its detached retry without another release");
     }
 
     private static void Exhaustion()
@@ -240,8 +255,9 @@ internal static class EmbeddedRelayClientTests
         Check(c.TryReconnect(first, f.Local, f.HoldsLocal, f.Retired, out var next), "reconnect after exact release");
         Check(!f.TryBind(next, new Wire(205), out var refused) && refused == null &&
             f.Ports.Count == 9 && f.Ports.All(p => p.Closes == 1) &&
-            f.Released.Count == 2 && f.Released[1].Item2 == EmbeddedRelayClientEnd.LinkFailed,
-            "bounded eight attempts to find a fresh port, never accepting a retired one");
+            f.Released.Count == 2 && f.Released[1].Item2 == EmbeddedRelayClientEnd.LinkFailed &&
+            !c.TryReconnect(next, f.Local, f.HoldsLocal, f.Retired, out _),
+            "bounded eight attempts to find a fresh port; allocation failure is not an implicit retry");
         f.ForcePort = 0;
         var later = f.Begin();
         var ready = f.Bind(later, new Wire(205));
@@ -275,6 +291,80 @@ internal static class EmbeddedRelayClientTests
             f.Ports[0].Received.Count == 0 && wire.Sent.Count == 0 &&
             f.Released.Count == 2 && f.Released[1].Item2 == EmbeddedRelayClientEnd.LocalEndpointLost,
             "no delayed data is forwarded to a numeric local endpoint after its original lease ends");
+    }
+
+    private static void NativeProofAndRetry()
+    {
+        var f = new Fixture();
+        var c = f.Client;
+        var first = f.Begin();
+        var wire = new Wire(207);
+        var original = f.Bind(first, wire);
+        Check(Borrow(c, original, wire, wire.Handle, 26), "queued only for the initially verified peer");
+        f.Ports[0].LocalPackets.Enqueue(27);
+        wire.Account++;
+        c.Pump(original);
+        Check(!c.IsCurrent(original) && f.Ports[0].Closes == 1 && f.Ports[0].Received.Count == 0 &&
+            wire.Sent.Count == 0 && f.Released.Single().Item2 == EmbeddedRelayClientEnd.ConnectionLost,
+            "changed verified account on the same manager/handle drops both directions before draining");
+
+        wire.Account = f.Target.Account;
+        Check(c.TryReconnect(first, f.Local, f.HoldsLocal, f.Retired, out var second) &&
+            first.Target.Account == second.Target.Account && first.Target.VirtualPort == second.Target.VirtualPort &&
+            second.Generation > first.Generation && !c.TryReconnect(first, f.Local, f.HoldsLocal, f.Retired, out _) &&
+            !f.TryBind(second, wire, out _),
+            "only one reconnect from this exact loss, always the originally selected target and a new manager");
+        var freshManager = new Wire(wire.Handle);
+        var fresh = f.Bind(second, freshManager);
+        freshManager.Account++;
+        Check(!Borrow(c, fresh, freshManager, freshManager.Handle, 28) && !c.IsCurrent(fresh) &&
+            f.Ports[1].Closes == 1 && f.Released[1].Item2 == EmbeddedRelayClientEnd.ConnectionLost,
+            "native proof is checked on ingress even without pumping");
+
+        Check(c.TryReconnect(second, f.Local, f.HoldsLocal, f.Retired, out var third) &&
+            c.OnDialLost(third), "exact native failure before the next binding leaves one retry");
+        Check(c.TryReconnect(third, f.Local, f.HoldsLocal, f.Retired, out var fourth),
+            "a pending dial loss can reconnect without a prior UDP route");
+        var closedManager = new Wire(wire.Handle);
+        var closed = f.Bind(fourth, closedManager);
+        bool closedDuringProof = false, retriedDuringProof = false;
+        closedManager.DuringProof = () =>
+        {
+            closedDuringProof = c.OnClosed(closed, closedManager);
+            retriedDuringProof = c.TryReconnect(fourth, f.Local, f.HoldsLocal, f.Retired, out _);
+        };
+        Check(!c.IsCurrent(closed) && closedDuringProof && !retriedDuringProof && !c.OnClosed(closed, closedManager),
+            "ordinary close can happen during a successful native sample, never letting that stale sample or reentry publish");
+
+        f.LocalHeld = false;
+        Check(!c.TryReconnect(fourth, f.Local, f.HoldsLocal, f.Retired, out _), "invalid local lease is not a new dial");
+        f.LocalHeld = true;
+        Check(c.TryReconnect(fourth, f.Local, f.HoldsLocal, f.Retired, out var fifth) &&
+            !c.TryReconnect(fourth, f.Local, f.HoldsLocal, f.Retired, out _) &&
+            c.Stop(fifth) && !c.TryReconnect(fifth, f.Local, f.HoldsLocal, f.Retired, out _),
+            "a normal native close can recover; no stale retry can override another attempt or a deliberate stop");
+    }
+
+    private static void ReleaseFailure()
+    {
+        var f = new Fixture();
+        var c = f.Client;
+        var attempt = f.Begin();
+        var wire = new Wire(208);
+        var binding = f.Bind(attempt, wire);
+        var failure = new InvalidOperationException("fake native cleanup failure");
+        f.Releasing = () => throw failure;
+        Exception observed = null;
+        try { c.OnClosed(binding, wire); }
+        catch (InvalidOperationException e) { observed = e; }
+        Check(ReferenceEquals(observed, failure) && f.Ports[0].Closes == 1 && f.Released.Count == 1 &&
+            !c.IsCurrent(binding) && !c.OnClosed(binding, wire) &&
+            !c.TryReconnect(attempt, f.Local, f.HoldsLocal, f.Retired, out _),
+            "an exact loss with an unconfirmed cleanup cannot start another dial or repeat release");
+
+        f.Releasing = null;
+        var manual = f.Begin();
+        Check(c.Stop(manual), "the owner may still deliberately choose a new lifecycle");
     }
 
     private static bool Borrow(EmbeddedRelayClient client, EmbeddedRelayClient.Binding binding, object lifetime, uint handle, byte value)

@@ -63,6 +63,7 @@ namespace SailwindCoop.Net
             internal Action<Attempt, EmbeddedRelayClientEnd> Release;
             internal Binding Binding;
             internal object NativeLifetime;
+            internal Func<bool> NativeStillConnected;
             internal Func<byte[], int, EmbeddedRelaySendResult> Send;
             internal IEmbeddedWorldDatagrams Port;
             internal readonly EmbeddedRelayQueue ToLocal = new EmbeddedRelayQueue();
@@ -76,6 +77,8 @@ namespace SailwindCoop.Net
         private readonly ConditionalWeakTable<object, Attempt> _usedConnections = new ConditionalWeakTable<object, Attempt>();
         private readonly byte[] _scratch = new byte[DatagramTunnel.MaxDatagram + 1];
         private State _current;
+        // A single spent attempt can remember its target after transport loss, never its I/O.
+        private Attempt _lastLoss;
         private long _generation;
         private bool _changing, _pumping, _observing;
         private bool OnOwner => Thread.CurrentThread.ManagedThreadId == _owner;
@@ -96,26 +99,34 @@ namespace SailwindCoop.Net
         // including while its dial is pending. Reconnect retires old before new and never falls
         // back. Release must never look up a connection by raw ID; it belongs to this attempt.
         internal bool TryBegin(EmbeddedSteamRelayTarget target, IPEndPoint boundLocalClient, Attempt previous,
-            Func<bool> localStillBound, Action<Attempt, EmbeddedRelayClientEnd> release, out Attempt attempt)
+            Func<bool> localStillBound, Action<Attempt, EmbeddedRelayClientEnd> release, out Attempt attempt) =>
+            TryBegin(target, boundLocalClient, previous, localStillBound, release, allowLastLoss: false, out attempt);
+
+        private bool TryBegin(EmbeddedSteamRelayTarget target, IPEndPoint boundLocalClient, Attempt previous,
+            Func<bool> localStillBound, Action<Attempt, EmbeddedRelayClientEnd> release, bool allowLastLoss, out Attempt attempt)
         {
             attempt = null;
             if (!OnOwner || _changing || _pumping || _observing || !target.IsValid ||
                 localStillBound == null || release == null ||
                 boundLocalClient == null || !IPAddress.Loopback.Equals(boundLocalClient.Address) ||
-                boundLocalClient.Port == 0 || !ReferenceEquals(_current?.Attempt, previous) ||
-                _generation == long.MaxValue) return false;
+                boundLocalClient.Port == 0 || _generation == long.MaxValue) return false;
+
+            var old = _current;
+            bool recovering = allowLastLoss && old == null && previous != null && ReferenceEquals(_lastLoss, previous);
+            if (!recovering && !ReferenceEquals(old?.Attempt, previous)) return false;
 
             int clientPort = boundLocalClient.Port;
             _changing = true;
             try
             {
-                var old = _current;
-                if (!ObservesLocal(localStillBound) || !ReferenceEquals(_current, old)) return false;
+                if (!Observes(localStillBound) || !ReferenceEquals(_current, old) ||
+                    (recovering && !ReferenceEquals(_lastLoss, previous))) return false;
                 if (old != null)
                 {
                     Retire(old, EmbeddedRelayClientEnd.Replaced);
-                    if (!ObservesLocal(localStillBound)) return false;
+                    if (!Observes(localStillBound)) return false;
                 }
+                _lastLoss = null;
                 attempt = new Attempt(target, ++_generation, clientPort);
                 _current = new State { Attempt = attempt, LocalStillBound = localStillBound, Release = release };
                 return true;
@@ -127,7 +138,8 @@ namespace SailwindCoop.Net
             Func<bool> localStillBound, Action<Attempt, EmbeddedRelayClientEnd> release, out Attempt attempt)
         {
             attempt = null;
-            return previous != null && TryBegin(previous.Target, boundLocalClient, previous, localStillBound, release, out attempt);
+            return previous != null && TryBegin(previous.Target, boundLocalClient, previous,
+                localStillBound, release, allowLastLoss: true, out attempt);
         }
 
         internal bool IsPending(Attempt attempt) => !_changing && !_pumping && !_observing && OwnsPending(attempt);
@@ -154,7 +166,7 @@ namespace SailwindCoop.Net
                 // A verified candidate manager is spent once, even if its native or UDP
                 // proof is lost before publication. Reconnect must present a fresh manager.
                 _usedConnections.Add(nativeLifetime, attempt);
-                if (!CheckLocal(state) || !stillConnected() || !CheckLocal(state)) return false;
+                if (!CheckNative(state, stillConnected)) return false;
                 for (int i = 0; i < PortAttempts; i++)
                 {
                     candidate = _openLoopback(attempt.ClientPort);
@@ -165,12 +177,13 @@ namespace SailwindCoop.Net
                     int port = endpoint.Port;
                     if (!_usedPorts[port])
                     {
-                        if (!stillConnected() || !CheckLocal(state)) return false;
+                        if (!CheckNative(state, stillConnected)) return false;
                         // No socket receive can identify a delayed UDP datagram's old generation.
                         // Never reassign a previously published port during this client lifetime.
                         var next = new Binding(attempt, handle, port);
                         _usedPorts[port] = true;
                         state.NativeLifetime = nativeLifetime;
+                        state.NativeStillConnected = stillConnected;
                         state.Send = send;
                         state.Port = candidate;
                         state.Binding = next;
@@ -190,13 +203,17 @@ namespace SailwindCoop.Net
             finally
             {
                 try { ReleaseResources(candidate, () => { if (state.Binding == null) Retire(state, EmbeddedRelayClientEnd.LinkFailed); }); }
-                catch (Exception e) when (primary != null)
-                { throw new AggregateException("Relay client binding and cleanup both failed.", primary, e); }
+                catch (Exception e)
+                {
+                    if (ReferenceEquals(_lastLoss, attempt)) _lastLoss = null;
+                    if (primary != null) throw new AggregateException("Relay client binding and cleanup both failed.", primary, e);
+                    throw;
+                }
                 finally { _changing = false; }
             }
         }
 
-        internal bool IsCurrent(Binding binding) => CheckLocal(Current(binding));
+        internal bool IsCurrent(Binding binding) => CheckBound(Current(binding));
 
         internal bool FromSteam(Binding binding, object nativeLifetime, uint handle, IntPtr borrowed, int length)
         {
@@ -204,7 +221,7 @@ namespace SailwindCoop.Net
             if (state == null || !ReferenceEquals(state.NativeLifetime, nativeLifetime) || binding.Handle != handle ||
                 borrowed == IntPtr.Zero || length <= 0 || length > DatagramTunnel.MaxDatagram) return false;
             long now = _now();
-            return CheckLocal(state) && state.ToLocal.Add(null, borrowed, length, now);
+            return CheckBound(state) && state.ToLocal.Add(null, borrowed, length, now);
         }
 
         // One bounded private UDP pump. The outer SDK owner delivers copied callbacks separately;
@@ -217,16 +234,16 @@ namespace SailwindCoop.Net
             try
             {
                 long now = _now();
-                for (int i = 0; i < EmbeddedRelayAdapter.BatchPerRoute && CheckLocal(state); i++)
+                for (int i = 0; i < EmbeddedRelayAdapter.BatchPerRoute && CheckBound(state); i++)
                 {
                     byte[] data = state.ToLocal.Take(now);
                     if (data == null) break;
                     state.Port.TrySend(data);
                 }
-                for (int i = 0; i < EmbeddedRelayAdapter.BatchPerRoute && CheckLocal(state); i++)
+                for (int i = 0; i < EmbeddedRelayAdapter.BatchPerRoute && CheckBound(state); i++)
                 {
                     if (!state.Port.TryRead(_scratch, out int length)) break;
-                    if (!CheckLocal(state)) return;
+                    if (!CheckBound(state)) return;
                     if (length <= 0 || length > DatagramTunnel.MaxDatagram) continue;
                     if (state.Send(_scratch, length) == EmbeddedRelaySendResult.ConnectionLost)
                     { Retire(state, EmbeddedRelayClientEnd.ConnectionLost); return; }
@@ -237,8 +254,14 @@ namespace SailwindCoop.Net
             finally { _pumping = false; }
         }
 
-        internal bool Stop(Attempt attempt) => OnOwner && attempt != null &&
-            ReferenceEquals(_current?.Attempt, attempt) && Retire(_current, EmbeddedRelayClientEnd.Stop);
+        internal bool Stop(Attempt attempt)
+        {
+            if (!OnOwner || attempt == null) return false;
+            if (ReferenceEquals(_current?.Attempt, attempt)) return Retire(_current, EmbeddedRelayClientEnd.Stop);
+            if (_current != null || !ReferenceEquals(_lastLoss, attempt)) return false;
+            _lastLoss = null; // Explicit stop can also cancel the exact detached retry.
+            return true;
+        }
 
         // A pending dial can fail before it ever produces a Binding.
         internal bool OnDialLost(Attempt attempt) => OwnsPending(attempt) &&
@@ -254,22 +277,34 @@ namespace SailwindCoop.Net
         private State Current(Binding binding) => OnOwner && binding != null &&
             ReferenceEquals(_current?.Binding, binding) ? _current : null;
 
-        private bool ObservesLocal(Func<bool> lease)
+        private bool Observes(Func<bool> lease)
         {
             if (_observing) return false;
             _observing = true;
             try { return lease(); }
-            catch (Exception) { return false; } // Optional transport has no local endpoint if proof is unavailable.
+            catch (Exception) { return false; } // An unavailable optional carrier proof cannot authorize delivery.
             finally { _observing = false; }
         }
 
         private bool CheckLocal(State state)
         {
             if (_observing || state == null || !ReferenceEquals(_current, state)) return false;
-            bool held = ObservesLocal(state.LocalStillBound);
+            bool held = Observes(state.LocalStillBound);
             if (!ReferenceEquals(_current, state)) return false;
             if (held) return true;
             Retire(state, EmbeddedRelayClientEnd.LocalEndpointLost);
+            return false;
+        }
+
+        private bool CheckBound(State state) => state?.Binding != null && CheckNative(state, state.NativeStillConnected);
+
+        private bool CheckNative(State state, Func<bool> stillConnected)
+        {
+            if (!CheckLocal(state)) return false;
+            bool held = Observes(stillConnected);
+            if (!ReferenceEquals(_current, state)) return false;
+            if (held) return CheckLocal(state);
+            Retire(state, EmbeddedRelayClientEnd.ConnectionLost);
             return false;
         }
 
@@ -277,10 +312,18 @@ namespace SailwindCoop.Net
         {
             if (state == null || !ReferenceEquals(_current, state)) return false;
             _current = null;
+            _lastLoss = reason == EmbeddedRelayClientEnd.ConnectionLost || reason == EmbeddedRelayClientEnd.LocalEndpointLost
+                ? state.Attempt : null;
             bool changing = _changing;
             _changing = true;
             state.ToLocal.Clear();
             try { ReleaseResources(state.Port, () => state.Release(state.Attempt, reason)); }
+            catch
+            {
+                // A failed native owner release cannot authorize a recovery dial.
+                if (ReferenceEquals(_lastLoss, state.Attempt)) _lastLoss = null;
+                throw;
+            }
             finally { _changing = changing; }
             return true;
         }
