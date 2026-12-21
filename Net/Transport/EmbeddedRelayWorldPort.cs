@@ -4,22 +4,22 @@ using System.Net.Sockets;
 
 namespace SailwindCoop.Net
 {
-    // Private to the owner-side carrier. Unlike the Classic tunnel, this socket never changes
-    // guest or generation. Connect filters replies to the one already-selected local WorldServer.
+    // Private to one Embedded relay generation on either side. Unlike the Classic tunnel,
+    // this socket never changes its selected local WorldServer or LiteNetLib client endpoint.
     internal sealed class EmbeddedRelayWorldPort : IEmbeddedWorldDatagrams
     {
         private readonly Socket _socket;
         public IPEndPoint LocalEndpoint { get; }
 
-        internal EmbeddedRelayWorldPort(int boundWorldPort)
+        internal EmbeddedRelayWorldPort(int boundPeerPort)
         {
-            if (boundWorldPort < 1 || boundWorldPort > 65535) throw new ArgumentOutOfRangeException(nameof(boundWorldPort));
+            if (boundPeerPort < 1 || boundPeerPort > 65535) throw new ArgumentOutOfRangeException(nameof(boundPeerPort));
             _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             try
             {
                 _socket.ExclusiveAddressUse = true;
                 _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                _socket.Connect(new IPEndPoint(IPAddress.Loopback, boundWorldPort));
+                _socket.Connect(new IPEndPoint(IPAddress.Loopback, boundPeerPort));
                 _socket.Blocking = false;
                 LocalEndpoint = (IPEndPoint)_socket.LocalEndPoint;
             }

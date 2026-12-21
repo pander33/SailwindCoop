@@ -24,7 +24,7 @@ namespace SailwindCoop.Net
             if (lifetime == null || connection.Id == 0 || mayAcceptTransport == null ||
                 !lifetime.MayAdvertise(permit) || !TryAccount(remote, out ulong account)) return false;
             if (!EmbeddedRelayGuestRoute.TryRegister(lifetime, permit, account, connection.Id, previous?._route,
-                mayAcceptTransport, datagram => Send(connection, datagram), out var route)) return false;
+                mayAcceptTransport, datagram => Send(connection, datagram, datagram.Length), out var route)) return false;
             bound = new FacepunchRelayDatagrams(route);
             return true;
         }
@@ -37,7 +37,7 @@ namespace SailwindCoop.Net
 
         internal bool OnClosed() => _route.OnClosed();
 
-        private static bool TryAccount(NetIdentity sender, out ulong account)
+        internal static bool TryAccount(NetIdentity sender, out ulong account)
         {
             account = 0;
             try { if (sender.IsSteamId) account = (ulong)sender.SteamId; }
@@ -45,11 +45,11 @@ namespace SailwindCoop.Net
             return account != 0;
         }
 
-        private static EmbeddedRelaySendResult Send(Connection connection, byte[] bytes)
+        internal static EmbeddedRelaySendResult Send(Connection connection, byte[] bytes, int length)
         {
             try
             {
-                var result = connection.SendMessage(bytes, 0, bytes.Length,
+                var result = connection.SendMessage(bytes, 0, length,
                     SendType.Unreliable | SendType.NoNagle | SendType.NoDelay);
                 if (result == Result.OK) return EmbeddedRelaySendResult.Sent;
                 return result == Result.NoConnection ? EmbeddedRelaySendResult.ConnectionLost : EmbeddedRelaySendResult.Dropped;
