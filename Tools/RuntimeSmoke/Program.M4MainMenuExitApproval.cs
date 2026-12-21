@@ -40,6 +40,14 @@ internal static partial class Program
             "nested save enumerator rechecks before acquiring native control or starting a write");
         var gate = Find(coopCode, "CanContinueApprovedMainMenuExit");
         var reject = Find(coopCode, "RejectMainMenuExitApproval");
+        var stoppedApproval = Find(coopCode, "IsCurrentMainMenuExitApproval");
+        Assert(Calls(stoppedApproval, "get_RetainsHostedWorld") && Calls(stoppedApproval, "Matches") &&
+            stoppedApproval.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_ownerJoin") &&
+            !Calls(Find(coopCode, "TrySaveOwnerForMenu"), "ForgetOwnerJoin") &&
+            Calls(Find(coopCode, "TeardownSession"), "ForgetOwnerJoin") &&
+            CallIndex(gate, "LeaveFailedEmbeddedWorld") > CallIndex(gate, "IsCurrentMainMenuExitApproval") &&
+            !Calls(reject, "LeaveFailedEmbeddedWorld"),
+            "only a matching stopped owner scene can force no-save unload; its routing marker stays until real teardown");
         Assert(Calls(gate, "IsCurrentMainMenuExitApproval") && Calls(gate, "MainMenuExitBlocked") &&
             Calls(gate, "RejectMainMenuExitApproval") && !Calls(reject, "AbortLeaveWorld") &&
             !Calls(reject, "Cancel") && !Calls(reject, "ReturnToSolo"),

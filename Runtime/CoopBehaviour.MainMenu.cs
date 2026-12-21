@@ -59,10 +59,19 @@ namespace SailwindCoop.Runtime
                 client?.State ?? DedicatedClientState.Idle, embedded, hostIdentity, classic);
         }
 
-        private bool IsCurrentMainMenuExitApproval(MainMenuExitApproval approved, bool stoppedEmbedded = false) =>
-            approved != null && (stoppedEmbedded
-                ? approved.Matches(CaptureMainMenuExitScope(approved.Mode), stoppedEmbedded: true)
-                : approved.Matches(CaptureMainMenuExitApproval()));
+        private bool IsCurrentMainMenuExitApproval(MainMenuExitApproval approved, bool stoppedEmbedded = false)
+        {
+            if (approved == null) return false;
+            if (!stoppedEmbedded) return approved.Matches(CaptureMainMenuExitApproval());
+            if (approved.Mode != MainMenuExitMode.EmbeddedHost || EmbeddedHost?.RetainsHostedWorld != false)
+                return false;
+            var current = CaptureMainMenuExitScope(approved.Mode);
+            // The common owner link is intentionally still here. The exact
+            // same scene, profile, client route and link may now leave because
+            // the controller has no writer/bind or replacement candidate.
+            return _ownerJoin != null ? approved.Matches(current) :
+                approved.Matches(current, stoppedEmbedded: true);
+        }
 
         private bool OwnsMainMenuExit(MainMenuExitApproval approved) =>
             approved != null && ReferenceEquals(Instance, this) && _returningToMainMenu &&
@@ -95,8 +104,17 @@ namespace SailwindCoop.Runtime
 
         private bool CanContinueApprovedMainMenuExit(MainMenuExitApproval approved, bool stoppedEmbedded = false)
         {
-            if (OwnsMainMenuExit(approved) && IsCurrentMainMenuExitApproval(approved, stoppedEmbedded) && !MainMenuExitBlocked())
-                return true;
+            if (OwnsMainMenuExit(approved) && IsCurrentMainMenuExitApproval(approved, stoppedEmbedded))
+            {
+                if (!MainMenuExitBlocked()) return true;
+                if (stoppedEmbedded && _mainMenuExitCommitted)
+                {
+                    // After a confirmed drain, a busy borrowed scene must
+                    // unload when it is safe, not resume with a closed host.
+                    LeaveFailedEmbeddedWorld("The hosted world was saved and stopped. Returning to the main menu.");
+                    return false;
+                }
+            }
             RejectMainMenuExitApproval(approved);
             return false;
         }

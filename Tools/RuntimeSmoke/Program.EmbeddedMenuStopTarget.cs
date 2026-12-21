@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Reflection;
 using System.Runtime.Serialization;
 
@@ -150,6 +151,55 @@ internal static partial class Program
                 !f.Recovery() && !f.Preparing() && f.Locked(),
                 "a drain requested before the menu action is not owned by that action");
         });
+        VerifyOwnerCancellationDuringMenuStop(assembly);
+    }
+
+    private static void VerifyOwnerCancellationDuringMenuStop(Assembly assembly)
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var controllerType = assembly.GetType("SailwindCoop.Runtime.EmbeddedHostController", true);
+        var selectionType = assembly.GetType("SailwindCoop.WorldServer.PlayableWorldSelection", true);
+        var selection = selectionType.GetField("New", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        var prepare = controllerType.GetMethod("TryPrepareCanonicalCandidate", members);
+        var cancel = controllerType.GetMethod("TryCancelCanonicalCandidate", members);
+        var begin = controllerType.GetMethod("TryBeginMenuStopScope", members);
+        var end = controllerType.GetMethod("EndMenuStopScope", members);
+        var owns = controllerType.GetProperty("MenuStopStillOwned", members);
+        var retains = controllerType.GetProperty("RetainsHostedWorld", members);
+        using var controller = (IDisposable)Activator.CreateInstance(controllerType);
+        string Scratch() => Path.Combine(Path.GetTempPath(), "sailwind-m3-stop-" + Guid.NewGuid().ToString("N"));
+        object Prepare(string path)
+        {
+            object[] args = { path, selection, null };
+            Assert((bool)prepare.Invoke(controller, args), "prepare the real stop candidate without opening a world");
+            return args[2];
+        }
+        bool Cancel(object ticket) => (bool)cancel.Invoke(controller, new[] { ticket });
+        bool Owns() => (bool)owns.GetValue(controller);
+        bool Retains() => (bool)retains.GetValue(controller);
+
+        string old = Scratch(), current = Scratch();
+        object stale = Prepare(old);
+        Assert(Cancel(stale), "release the exact unstarted predecessor");
+        object live = Prepare(current);
+        Assert((bool)begin.Invoke(controller, null) && Owns() && Retains(),
+            "begin the actual stop scope while the current candidate is retained");
+        try
+        {
+            Assert(!Cancel(stale) && Owns() && Retains(),
+                "unrelated cancellation cannot disturb the current menu transaction");
+            Assert(!Cancel(live) && !Owns() && Retains(),
+                "exact reentrant cancellation revokes consent but leaves resources with the writer");
+            Assert(!Cancel(live) && Retains(), "a duplicate request cannot release the candidate early");
+        }
+        finally { end.Invoke(controller, null); }
+        Assert(!Retains() && !Cancel(live) && !Directory.Exists(old) && !Directory.Exists(current),
+            "ending the scope retires the candidate exactly once without opening or saving a world");
+
+        string replacement = Scratch();
+        object next = Prepare(replacement);
+        Assert(!Cancel(live) && Retains() && Cancel(next) && !Retains() && !Directory.Exists(replacement),
+            "a stale cancellation after the next preparation cannot release that replacement");
     }
 
     private sealed class StopSmokeTarget

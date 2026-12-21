@@ -7,15 +7,16 @@ namespace SailwindCoop.Runtime
         private bool TrySaveOwnerForMenu(MainMenuExitApproval approval, out string error)
         {
             var link = _ownerJoin;
+            var host = EmbeddedHost;
             error = "The owner session changed. Check the world before leaving.";
-            bool Current() => ReferenceEquals(link, _ownerJoin) && EmbeddedOwnerPlaying &&
-                OwnsMainMenuExit(approval) && IsCurrentMainMenuExitApproval(approval) && !MainMenuExitBlocked();
+            bool Current() => ReferenceEquals(link, _ownerJoin) && ReferenceEquals(host, EmbeddedHost) &&
+                EmbeddedOwnerPlaying && OwnsMainMenuExit(approval) &&
+                IsCurrentMainMenuExitApproval(approval) && !MainMenuExitBlocked();
             try
             {
-                if (!Current() || !EmbeddedHost.TrySaveConnectedOwner(link, Current, out error))
-                    return false;
-                ForgetOwnerJoin(link);
-                return true;
+                // Keep the exact owner link until ordinary client teardown. A
+                // late disconnect from the retired port is never a guest loss.
+                return host != null && Current() && host.TrySaveConnectedOwner(link, Current, out error);
             }
             catch (Exception e)
             {
@@ -29,12 +30,6 @@ namespace SailwindCoop.Runtime
     public sealed partial class EmbeddedHostController
     {
         internal bool TrySaveConnectedOwner(OwnerLink link, Func<bool> current, out string error)
-        {
-            error = "The owner state is not ready to save. Wait for synchronization and try again.";
-            if (link == null || !link.Published || !IsCurrentOwnerPreparation(link.Owner)) return false;
-            bool Approved() => current() && link.MatchesApproval(this);
-            return TryStopPublishedOwner(link.Owner, Approved,
-                () => link.Poll(this), out error);
-        }
+            => TryStopPublishedOwner(link, current, out error);
     }
 }

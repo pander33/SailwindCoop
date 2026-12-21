@@ -168,19 +168,47 @@ namespace SailwindCoop.Runtime
 
         internal bool TryCancelCanonicalCandidate(EmbeddedStartCandidates.Ticket ticket)
         {
-            if (ticket == null || _releasing) return false;
-            _releasing = true;
-            try
+            if (_releasing || !_startCandidates.OwnsCandidate(ticket)) return false;
+            if (_menuStopInProgress)
             {
-                if (ReferenceEquals(_ownerPreparation?.Candidate, ticket)) DetachOwnerAttempt(_ownerPreparation);
-                return _startCandidates.TryCancel(ticket);
+                // A reentrant owner cancellation cannot release the writer
+                // underneath the exact final sample or checkpoint callback.
+                if (_deferredClose == DeferredClose.None) _deferredClose = DeferredClose.Stop;
+                return false;
             }
+            return ReleaseCanonicalCandidate(ticket);
+        }
+
+        // The acquired menu transaction may retire its own candidate while
+        // ordinary cancellations must wait for EndMenuStopScope.
+        private bool ReleaseCanonicalCandidate(EmbeddedStartCandidates.Ticket ticket)
+        {
+            if (_releasing || !_startCandidates.OwnsCandidate(ticket)) return false;
+            _releasing = true;
+            try { return ReleaseCandidateResources(ticket); }
             catch (Exception e)
             {
                 RequireRecovery(ticket.WorldDirectory, e.Message);
                 throw;
             }
             finally { _releasing = false; }
+        }
+
+        private bool ReleaseCandidateResources(EmbeddedStartCandidates.Ticket ticket)
+        {
+            bool retired = false;
+            try
+            {
+                if (ticket == null || ReferenceEquals(_ownerPreparation?.Candidate, ticket))
+                    DetachOwnerAttempt(_ownerPreparation);
+            }
+            finally
+            {
+                // A retire/observer callback cannot strand the actual
+                // transport or disk lease. Under _releasing no new candidate can replace it.
+                retired = ticket == null ? _startCandidates.TryCancelCurrent() : _startCandidates.TryCancel(ticket);
+            }
+            return retired;
         }
 
         internal bool StartNewOrFromCurrentSaveCore(
@@ -634,13 +662,13 @@ namespace SailwindCoop.Runtime
             _releasing = true;
             try
             {
-                DetachOwnerAttempt(_ownerPreparation);
                 if (_startCandidates.HasCandidate)
                 {
-                    try { _startCandidates.TryCancelCurrent(); }
+                    try { ReleaseCandidateResources(null); }
                     catch (Exception e) { RequireRecovery(_startCandidates.LastReleaseDirectory, e.Message); }
                     return;
                 }
+                DetachOwnerAttempt(_ownerPreparation);
                 var host = _host;
                 var transport = _transport;
                 bool wasActive = _running || host != null || transport != null;

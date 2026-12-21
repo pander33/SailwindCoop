@@ -7,27 +7,35 @@ namespace SailwindCoop.Runtime
     {
         private delegate bool WriteMenuStop(out string error);
 
-        private bool TryStopPublishedOwner(OwnerPreparation preparation, Func<bool> current,
-            Func<bool> poll, out string error)
+        private bool TryStopPublishedOwner(OwnerLink link, Func<bool> approved, out string error)
         {
             const string notReady = "The owner state is not ready to save. Wait for synchronization and try again.";
             error = notReady;
-            long ticket = _publishedOwnerTicket;
-            var scope = _publishedOwnerScope;
-            bool Current() => ticket > 0 && current() && _publishedOwnerTicket == ticket &&
-                MatchesOwnerRoute(preparation, ticket, out var live) && scope.Equals(live);
-            if (!Current()) return false;
+            if (_menuStopInProgress || _releasing || RecoveryRequired ||
+                link?.Owner?.Client == null || approved == null || !link.Published) return false;
+            var preparation = link.Owner;
             var candidate = preparation.Candidate;
+            long ticket = link.Ticket;
+            var scope = _publishedOwnerScope;
+            bool OwnsPublishedCut() =>
+                link.Published && ticket > 0 && ticket == _publishedOwnerTicket && link.Port == _ownerPort &&
+                ReferenceEquals(link.Attempt, _ownerAttempt) && scope.Equals(_publishedOwnerScope) &&
+                MatchesOwnerRoute(preparation, ticket, out var live) && scope.Equals(live);
+            bool Current() => OwnsPublishedCut() && approved() && link.MatchesApproval(this) && OwnsPublishedCut();
+            bool CanSample() => MenuStopStillOwned && Current() && MenuStopStillOwned;
+            if (!Current()) return false;
             bool WriteStop(out string failure)
             {
                 failure = notReady;
-                if (!poll() || !MenuStopStillOwned || !Current() ||
+                if (!CanSample() || !link.Poll(this) || !CanSample() ||
                     !preparation.Client.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character) ||
-                    !Current() || !MenuStopStillOwned) return false;
+                    !CanSample()) return false;
+                // The exact scoped update goes directly to the single writer.
+                // Neither a periodic acknowledgment nor a queued send is proof.
                 return _startCandidates.TrySaveOwner(candidate, scope, vessels, character, out failure);
             }
             return TryRunMenuStop(_startCandidates.GetMenuStopTarget(candidate), candidate.WorldDirectory, WriteStop,
-                () => TryCancelOwnerPreparation(preparation), out error);
+                () => ReleaseCanonicalCandidate(candidate), out error);
         }
 
         // Both controller entries use the same reversible stop and exact release.
