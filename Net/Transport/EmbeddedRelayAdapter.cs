@@ -1,0 +1,276 @@
+using System;
+using System.Collections;
+using System.Diagnostics;
+using System.Net;
+using System.Threading;
+
+namespace SailwindCoop.Net
+{
+    internal enum EmbeddedRelayOrigin { Unavailable, Unmapped, Retired, Current }
+
+    // One instance per WorldServer run. Dormant until TryStart. No listener, friend check, owner status,
+    // gameplay dispatch or connection establishment. Bind, callbacks and pumps run on one owner thread.
+    internal sealed class EmbeddedRelayAdapter
+    {
+        internal const int MaxRoutes = 64;
+        internal const int BatchPerRoute = 8;
+        internal const int IdleMs = 60000; // Beyond the ordinary Embedded 45 s disconnect timeout.
+        private const int PortAttempts = 8;
+
+        // A transport lifetime, not a credential. The controller must capture this object at bind
+        // time and retain it on each callback and ordinary admission attempt. Never retag by account.
+        internal sealed class Binding
+        {
+            internal readonly ulong Account;
+            internal readonly uint Handle;
+            internal readonly long Generation;
+            internal readonly int Port;
+            internal readonly int Slot;
+
+            internal Binding(ulong account, uint handle, long generation, int port, int slot)
+            {
+                Account = account; Handle = handle; Generation = generation; Port = port; Slot = slot;
+            }
+        }
+
+        private sealed class Route
+        {
+            internal Binding Key;
+            internal IEmbeddedRelayPeer Steam;
+            internal IEmbeddedWorldDatagrams World;
+            internal long LastIncoming;
+            internal readonly EmbeddedRelayQueue ToWorld = new EmbeddedRelayQueue();
+            internal readonly EmbeddedRelayQueue ToSteam = new EmbeddedRelayQueue();
+        }
+
+        private readonly Func<IEmbeddedWorldDatagrams> _openPort;
+        private readonly Func<long> _now;
+        private readonly int _owner = Thread.CurrentThread.ManagedThreadId;
+        private readonly Route[] _routes = new Route[MaxRoutes];
+        // A late kernel UDP reply has no generation tag. Never give an earlier source port to a
+        // later guest/generation of this server run; a fixed 8 KiB replaces unbounded tombstones.
+        private readonly BitArray _usedPorts = new BitArray(65536);
+        private readonly byte[] _scratch = new byte[DatagramTunnel.MaxDatagram + 1];
+        private long _lastGeneration;
+        private bool _started, _stopped, _opening, _pumping;
+        private bool Owner => Thread.CurrentThread.ManagedThreadId == _owner;
+        internal bool RunningOnOwner => Owner && _started && !_stopped;
+
+        internal EmbeddedRelayAdapter(Func<IEmbeddedWorldDatagrams> openPort, Func<long> monotonicMs)
+        {
+            _openPort = openPort ?? throw new ArgumentNullException(nameof(openPort));
+            _now = monotonicMs ?? throw new ArgumentNullException(nameof(monotonicMs));
+        }
+
+        // Construction allocates no socket and never calls Steam. Only a future M3 transport owner
+        // with a running world may explicitly start this adapter. Port zero or a remote host is not a target.
+        internal static EmbeddedRelayAdapter ForLoopbackWorld(IPEndPoint boundWorld, int worldMtuOverride)
+        {
+            if (boundWorld == null || boundWorld.Port == 0 ||
+                (!IPAddress.Loopback.Equals(boundWorld.Address) && !IPAddress.Any.Equals(boundWorld.Address)))
+                throw new ArgumentException("Expected a bound IPv4 world reachable at 127.0.0.1.", nameof(boundWorld));
+            int boundWorldPort = boundWorld.Port; // Do not retain the caller's mutable endpoint.
+            // Zero keeps LiteNetLib's 1024-byte initial MTU; if discovery is enabled, oversized probes
+            // are lost like any UDP datagram. An explicitly forced, incompatible MTU cannot work.
+            if (worldMtuOverride < 0 || worldMtuOverride > DatagramTunnel.MaxDatagram)
+                throw new ArgumentOutOfRangeException(nameof(worldMtuOverride));
+            var clock = Stopwatch.StartNew();
+            return new EmbeddedRelayAdapter(() => new EmbeddedRelayWorldPort(boundWorldPort), () => clock.ElapsedMilliseconds);
+        }
+
+        internal bool TryStart()
+        {
+            if (!Owner || _started || _stopped) return false;
+            _started = true;
+            return true;
+        }
+
+        // The lifetime owner assigns the host-scoped, increasing serial when observing the SDK
+        // connection (never from a packet). A refresh is compare-and-swap against the old binding.
+        internal bool TryBind(IEmbeddedRelayPeer peer, long generation, Binding expectedOld, out Binding next)
+        {
+            next = null;
+            if (!RunningOnOwner || _opening || peer == null || peer.Account == 0 || peer.Handle == 0 ||
+                generation <= _lastGeneration) return false;
+            int index = -1;
+            for (int i = 0; i < _routes.Length; i++)
+            {
+                Route r = _routes[i];
+                if (r == null) { if (index < 0) index = i; continue; }
+                if (r.Key.Account == peer.Account)
+                {
+                    if (!ReferenceEquals(r.Key, expectedOld) || ReferenceEquals(r.Steam, peer)) return false;
+                    index = i;
+                }
+                else if (r.Key.Handle == peer.Handle) return false;
+            }
+            if (index < 0 || !ReferenceEquals(_routes[index]?.Key, expectedOld)) return false;
+
+            _opening = true;
+            IEmbeddedWorldDatagrams candidate = null;
+            try
+            {
+                for (int i = 0; i < PortAttempts; i++)
+                {
+                    candidate = _openPort();
+                    if (candidate == null) return false;
+                    var ep = candidate.LocalEndpoint;
+                    if (ep == null || !IPAddress.Loopback.Equals(ep.Address) || ep.Port <= 0) return false;
+                    if (!_usedPorts[ep.Port])
+                    {
+                        if (!RunningOnOwner || !ReferenceEquals(_routes[index]?.Key, expectedOld)) return false;
+                        var key = new Binding(peer.Account, peer.Handle, generation, ep.Port, index);
+                        var old = _routes[index];
+                        var fresh = new Route { Key = key, Steam = peer, World = candidate, LastIncoming = _now() };
+                        _usedPorts[key.Port] = true;
+                        _lastGeneration = generation;
+                        _routes[index] = fresh;
+                        candidate = null;
+                        Release(old); // Past callbacks already see a non-current route.
+                        if (Current(key) == null) return false;
+                        next = key;
+                        return true;
+                    }
+                    Close(candidate);
+                    candidate = null;
+                    if (!RunningOnOwner) return false;
+                }
+                return false; // Port exhaustion must never alias an earlier guest or direct connection.
+            }
+            catch (System.Net.Sockets.SocketException) { return false; }
+            finally { Close(candidate); _opening = false; }
+        }
+
+        private Route Current(Binding key)
+        {
+            if (!RunningOnOwner || key == null || (uint)key.Slot >= MaxRoutes) return null;
+            var route = _routes[key.Slot];
+            return ReferenceEquals(route?.Key, key) ? route : null;
+        }
+
+        internal bool IsCurrent(Binding key)
+        {
+            var route = Current(key);
+            return route != null && !Expired(route, _now());
+        }
+
+        // Capture at actual peer connection, before handing it to the common pipeline. Retired and
+        // unavailable are not Direct. Unmapped is never affirmative evidence of a local owner.
+        internal EmbeddedRelayOrigin ClassifySource(IPEndPoint source, out Binding key)
+        {
+            key = null;
+            if (!RunningOnOwner || source == null) return EmbeddedRelayOrigin.Unavailable;
+            var address = source.Address;
+            if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+            if (!IPAddress.Loopback.Equals(address) || !_usedPorts[source.Port]) return EmbeddedRelayOrigin.Unmapped;
+            for (int i = 0; i < _routes.Length; i++)
+            {
+                var route = _routes[i];
+                if (route != null && route.Key.Port == source.Port && !Expired(route, _now()))
+                {
+                    key = route.Key;
+                    return EmbeddedRelayOrigin.Current;
+                }
+            }
+            return EmbeddedRelayOrigin.Retired;
+        }
+
+        internal bool FromSteam(Binding key, IEmbeddedRelayPeer sender, byte[] bytes, int length) =>
+            Accept(key, sender, bytes, IntPtr.Zero, length);
+
+        // Only the SDK receiver supplies this borrowed pointer; no trust attaches to the payload.
+        internal bool FromSteam(Binding key, IEmbeddedRelayPeer sender, IntPtr borrowed, int length) =>
+            Accept(key, sender, null, borrowed, length);
+
+        private bool Accept(Binding key, IEmbeddedRelayPeer sender, byte[] bytes, IntPtr borrowed, int length)
+        {
+            var route = Current(key);
+            if (route == null || !ReferenceEquals(sender, route.Steam)) return false;
+            long now = _now();
+            if (Expired(route, now)) { Retire(key); return false; }
+            if (!route.ToWorld.Add(bytes, borrowed, length, now)) return false;
+            route.LastIncoming = now;
+            return true;
+        }
+
+        // Nonblocking, fair and bounded per tick even if a single guest/WorldServer never runs dry.
+        // UDP losses (including a failed send) are not retried by this carrier.
+        internal void PumpWorld() => Pump(false);
+        internal void FlushSteam() => Pump(true);
+
+        private void Pump(bool flushSteam)
+        {
+            if (!RunningOnOwner || _pumping) return;
+            _pumping = true;
+            try
+            {
+                for (int i = 0; i < _routes.Length && RunningOnOwner; i++)
+                {
+                    var r = _routes[i];
+                    if (r == null) continue;
+                    long now = _now();
+                    if (Expired(r, now)) { Retire(r.Key); continue; }
+                    try
+                    {
+                        var queue = flushSteam ? r.ToSteam : r.ToWorld;
+                        for (int j = 0; j < BatchPerRoute && Current(r.Key) != null; j++)
+                        {
+                            var packet = queue.Take(now);
+                            if (packet == null) break;
+                            if (flushSteam) r.Steam.TrySendUnreliable(packet);
+                            else r.World.TrySend(packet);
+                        }
+                        if (flushSteam) continue;
+                        for (int j = 0; j < BatchPerRoute && Current(r.Key) != null; j++)
+                        {
+                            if (!r.World.TryRead(_scratch, out int length)) break;
+                            if (Current(r.Key) != null) r.ToSteam.Add(_scratch, IntPtr.Zero, length, now);
+                        }
+                    }
+                    catch (System.Net.Sockets.SocketException) { Retire(r.Key); }
+                    catch (ObjectDisposedException) { Retire(r.Key); }
+                }
+            }
+            finally { _pumping = false; }
+        }
+
+        private static bool Expired(Route route, long now) => now - route.LastIncoming >= IdleMs;
+
+        internal bool Retire(Binding key)
+        {
+            var r = Current(key);
+            if (r == null) return false;
+            _routes[key.Slot] = null;
+            Release(r);
+            return true;
+        }
+
+        internal bool Stop()
+        {
+            if (!Owner || _stopped) return false;
+            _stopped = true;
+            for (int i = 0; i < _routes.Length; i++)
+            {
+                var route = _routes[i];
+                _routes[i] = null;
+                Release(route);
+            }
+            return true;
+        }
+
+        private static void Release(Route route)
+        {
+            if (route == null) return;
+            route.ToSteam.Clear();
+            route.ToWorld.Clear();
+            Close(route.World);
+        }
+
+        private static void Close(IEmbeddedWorldDatagrams port)
+        {
+            try { port?.Dispose(); }
+            catch (System.Net.Sockets.SocketException) { }
+            catch (ObjectDisposedException) { }
+        }
+    }
+}

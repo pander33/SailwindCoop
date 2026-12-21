@@ -207,6 +207,12 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--m6-relay-adapter-only"))
+        {
+            EmbeddedRelayAdapterTests.Run(Test);
+            Console.WriteLine("M6 fake relay: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-manifest-witness-only"))
         {
             string root = Path.Combine(Path.GetTempPath(), "sw-manifest-witness-" + Guid.NewGuid().ToString("N"));
@@ -763,6 +769,7 @@ internal static partial class Program
             ItemReliabilityTests.Run(Test);
             DiceTests.Run(Test);
             ModSharingTests.Run(Test);
+            EmbeddedRelayAdapterTests.Run(Test);
             TunnelTests.Run(Test);
             LanSearchTests.Run(Test);
             Test("a later mod version in the crew is found, an unreadable one is ignored", () => {

@@ -117,6 +117,9 @@
     <Compile Include="..\..\Net\Transport\LinkHealthMonitor.cs" Link="Net\Transport\LinkHealthMonitor.cs" />
     <Compile Include="..\..\Net\Transport\DedicatedLinkProbeWindow.cs" Link="Net\Transport\DedicatedLinkProbeWindow.cs" />
     <Compile Include="..\..\Net\Transport\DatagramTunnel.cs" Link="Net\Transport\DatagramTunnel.cs" />
+    <Compile Include="..\..\Net\Transport\EmbeddedRelayDatagrams.cs" Link="Net\Transport\EmbeddedRelayDatagrams.cs" />
+    <Compile Include="..\..\Net\Transport\EmbeddedRelayAdapter.cs" Link="Net\Transport\EmbeddedRelayAdapter.cs" />
+    <Compile Include="..\..\Net\Transport\EmbeddedRelayWorldPort.cs" Link="Net\Transport\EmbeddedRelayWorldPort.cs" />
     <Compile Include="..\..\Net\Transport\LagRelay.cs" Link="Net\Transport\LagRelay.cs" />
     <Compile Include="..\..\Net\Transport\SteamJoinLink.cs" Link="Net\Transport\SteamJoinLink.cs" />
     <Compile Include="..\..\Runtime\Session\DedicatedSteamInviteState.cs" Link="Runtime\Session\DedicatedSteamInviteState.cs" />
