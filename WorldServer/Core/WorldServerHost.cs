@@ -206,7 +206,8 @@ namespace SailwindCoop.WorldServer
                 _onlineSessionByPlayerId = Sessions.OnlineByPlayerId;
                 _scheduledDisconnects = Sessions.ScheduledDisconnects;
 
-                CheckpointWriter.RequireUnstagedForHosting(_worldDir);
+                if (ownedWorld != null) ownedWorld.RequireHostingFence(_worldDir);
+                else CheckpointWriter.RequireUnstagedForHosting(_worldDir);
                 if (prelockedCheckpoints == null)
                     CheckpointWriter.RequireNoPendingReplacement(_worldDir);
                 // Reject a staged world for every live host, even if a caller
@@ -272,7 +273,7 @@ namespace SailwindCoop.WorldServer
                     // writes remains a separate step after config publication.
                     if (ownedContinue)
                     {
-                        Checkpoints = CheckpointWriter.OpenForOwnedEmbeddedContinue(_worldDir);
+                        Checkpoints = CheckpointWriter.OpenForOwnedEmbeddedContinue(_worldDir, ownedWorld);
                         Checkpoints.LoadOwnedEmbeddedCurrent(out loadedDb, out checkpointReceipts, out loadedManifest);
                         haveCheckpoint = true;
                     }
@@ -503,7 +504,8 @@ namespace SailwindCoop.WorldServer
                 // Apply the validated WAL to memory with the writer gate closed.
                 // This covers every genesis of private profile state, without
                 // guessing from record kinds (or staging for unrelated records).
-                var walStartup = Wal.ScanForStartup(checkpointOpId, requireRegularPaths: ownedContinue);
+                var walStartup = Wal.ScanForStartup(checkpointOpId, requireRegularPaths: ownedContinue,
+                    requireSingleLinkHandle: ownedWorld?.IsSoloActivation == true);
                 if (Receipts.Count == 0)
                     WalTx.RestoreCoveredLegacyReceipts(walStartup.AllRecords, checkpointOpId);
                 ReplayedWalRecords = WalTx.ReplayAll(walStartup.Replay);
@@ -514,6 +516,7 @@ namespace SailwindCoop.WorldServer
                 // artifacts until that non-overwriting publication succeeds.
                 if (ownedContinue) Config.RevalidateStartupConfig?.Invoke();
                 publishStartupConfig?.Invoke(Database.WorldId);
+                if (ownedContinue) Checkpoints.VerifySoloWriterProofForStartup(Database);
                 bool fence = profileBaseline != null && (profileBaseline.VerifiedPro6 ||
                     System.Linq.Enumerable.Any(Database.Players.Values, p => p.HasPrivateMissionState));
                 // Offline apply/reset use the same path. Preserve the unchanged
@@ -521,8 +524,9 @@ namespace SailwindCoop.WorldServer
                 using (var backup = profileBaseline == null ? null : Checkpoints.PreparePrivateProfileBackup(profileBaseline,
                     Database.WorldEpoch, accessPath, requiresExact: fence))
                     Checkpoints.PublishPrivateProfileBackup(backup, Wal.LastOperationId, fence);
+                if (ownedContinue) Checkpoints.VerifySoloWriterProofForStartup(Database);
                 Wal.OpenAfterStartupScan(walStartup);
-                if (ownedContinue) Checkpoints.MarkVerifiedEmbeddedWriter();
+                if (ownedContinue) Checkpoints.MarkVerifiedEmbeddedWriter(Database);
                 if (fence) Checkpoints.FencePrivateProfileCheckpoint();
                 // Legacy identity writes retain their previous recovery order.
                 if (publishStartupConfig == null && !offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)

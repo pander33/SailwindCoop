@@ -92,8 +92,8 @@ namespace SailwindCoop.WorldServer
             string explicitWorld, bool worldOnly, PlayableWorldSelection selection)
         {
             if (!string.IsNullOrWhiteSpace(explicitWorld))
-                RequireOrdinaryStartupDirectory(explicitWorld);
-            RequireOrdinaryStartupDirectory(configDirectory);
+                RequireOrdinaryStartupDirectory(explicitWorld, selection?.OwnedWorld);
+            RequireOrdinaryStartupDirectory(configDirectory, selection?.OwnedWorld);
             string directory = explicitWorld;
             bool unrelated = false;
             ServerConfig config = ServerConfig.PrepareLoadOrCreate(configPath, out bool created,
@@ -121,7 +121,7 @@ namespace SailwindCoop.WorldServer
                         }
                         if (unrelated) candidate.WorldId = Guid.NewGuid().ToString("N");
                     }
-                    RequireOrdinaryStartupDirectory(directory);
+                    RequireOrdinaryStartupDirectory(directory, selection?.OwnedWorld);
                     if (selection?.OwnedWorld?.IsNew == false)
                     {
                         DedicatedWorldProfile.RejectRawImport(candidate);
@@ -143,9 +143,10 @@ namespace SailwindCoop.WorldServer
             return new PlayableWorldStartup(directory, config, created, publish, selection);
         }
 
-        private static void RequireOrdinaryStartupDirectory(string directory)
+        private static void RequireOrdinaryStartupDirectory(string directory, EmbeddedOwnedWorld owned)
         {
-            CheckpointWriter.RequireUnstagedForHosting(directory);
+            if (owned != null) owned.RequireHostingFence(directory);
+            else CheckpointWriter.RequireUnstagedForHosting(directory);
             CheckpointWriter.RequireNoPendingReplacement(directory);
         }
 

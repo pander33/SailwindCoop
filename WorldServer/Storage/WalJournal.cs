@@ -144,6 +144,7 @@ namespace SailwindCoop.WorldServer
             internal string LastPath;
             internal long FileLength, ValidLength;
             internal bool RequireRegularPaths;
+            internal bool RequireSingleLinkHandle;
         }
 
         public List<WalRecord> OpenAndScan(ulong checkpointLastOpId, out List<WalRecord> replayRecords)
@@ -156,12 +157,17 @@ namespace SailwindCoop.WorldServer
 
         // Separate inspection from repair/open for the stopped-world migration. A
         // caller can copy the original bytes and validate replay before we touch it.
-        internal StartupRead ScanForStartup(ulong checkpointLastOpId, bool requireRegularPaths = false)
+        internal StartupRead ScanForStartup(ulong checkpointLastOpId, bool requireRegularPaths = false,
+            bool requireSingleLinkHandle = false)
         {
             ThrowIfRecoveryRequired(); // Never attempt recovery inside the poisoned live journal instance.
             if (_disposed || _stream != null || IsStartupReadOnly)
                 throw new InvalidOperationException("Startup scan requires a closed WAL with no pending scan.");
-            var scanned = new StartupRead { RequireRegularPaths = requireRegularPaths };
+            var scanned = new StartupRead
+            {
+                RequireRegularPaths = requireRegularPaths,
+                RequireSingleLinkHandle = requireSingleLinkHandle,
+            };
 
             ulong previous = 0, through = checkpointLastOpId;
             void Validate(WalRecord record)
@@ -231,6 +237,8 @@ namespace SailwindCoop.WorldServer
                 // A normal world.lock owner has excluded every cooperating writer
                 // since the scan. Verify the length before any recovery truncation.
                 using var last = new FileStream(scanned.LastPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+                if (scanned.RequireSingleLinkHandle && !WindowsRegularReadHandle.Matches(last.SafeFileHandle, scanned.LastPath))
+                    throw new InvalidDataException("An operation journal segment must be a single-link regular file.");
                 if (last.Length != scanned.FileLength)
                     throw new InvalidDataException("Operation journal length changed during startup.");
                 if (scanned.ValidLength != scanned.FileLength)
@@ -242,12 +250,12 @@ namespace SailwindCoop.WorldServer
             }
 
             _currentSegmentIndex = scanned.LastSegment;
-            OpenSegment(_currentSegmentIndex);
+            OpenSegment(_currentSegmentIndex, scanned.RequireRegularPaths, scanned.RequireSingleLinkHandle);
             if (_stream.Length >= _rotateBytes)
             {
                 _stream.Dispose();
                 _currentSegmentIndex++;
-                OpenSegment(_currentSegmentIndex);
+                OpenSegment(_currentSegmentIndex, scanned.RequireRegularPaths, scanned.RequireSingleLinkHandle);
             }
             _pendingStartup = null;
         }
@@ -686,14 +694,18 @@ namespace SailwindCoop.WorldServer
         private string OperationSegmentPath(int index) =>
             Path.Combine(_operationsDir, FormatSegmentIndex(index) + ".journal");
 
-        private void OpenSegment(int index)
+        private void OpenSegment(int index, bool requireRegularPath = false, bool requireSingleLinkHandle = false)
         {
             string path = OperationSegmentPath(index);
             FileStream opened = null;
             try
             {
+                if (requireRegularPath) RequireOperationsDirectory(_operationsDir);
                 Directory.CreateDirectory(_operationsDir);
+                if (requireRegularPath) RequireSegmentFile(path, optional: true);
                 opened = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
+                if (requireSingleLinkHandle && !WindowsRegularReadHandle.Matches(opened.SafeFileHandle, path))
+                    throw new InvalidDataException("An operation journal segment must be a single-link regular file.");
                 opened.Seek(0, SeekOrigin.End);
                 _stream = opened;
             }

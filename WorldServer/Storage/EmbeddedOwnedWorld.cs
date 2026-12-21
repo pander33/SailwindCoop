@@ -12,7 +12,10 @@ namespace SailwindCoop.WorldServer
         private readonly string _fingerprint;
         private readonly ulong _epoch;
         private readonly StoppedWorldPackProof _activation;
+        private readonly SoloActiveProof _soloActivation;
         private readonly string _activationConfigDigest;
+        private readonly Guid? _requiredSoloImportRecipient;
+        internal bool IsSoloActivation => _soloActivation != null;
         internal string WorldDirectory { get; }
         internal string WorldId { get; }
         internal long Generation { get; }
@@ -20,7 +23,8 @@ namespace SailwindCoop.WorldServer
 
         private EmbeddedOwnedWorld(string directory, string worldId, EmbeddedLocalOwnerPin owner,
             ulong epoch = 0, GenerationManifest manifest = null, StoppedWorldPackProof activation = null,
-            string activationConfigDigest = null)
+            string activationConfigDigest = null, SoloActiveProof soloActivation = null,
+            Guid? requiredSoloImportRecipient = null)
         {
             WorldDirectory = directory;
             WorldId = worldId;
@@ -29,7 +33,9 @@ namespace SailwindCoop.WorldServer
             Generation = manifest?.Generation ?? 0;
             _fingerprint = manifest?.DurableFingerprint();
             _activation = activation;
+            _soloActivation = soloActivation;
             _activationConfigDigest = activationConfigDigest;
+            _requiredSoloImportRecipient = requiredSoloImportRecipient;
         }
 
         internal static EmbeddedOwnedWorld SelectNew(string privateRoot, string selectedLocalIdentityPath)
@@ -44,10 +50,16 @@ namespace SailwindCoop.WorldServer
         {
             string worldId = selectedWorldId.ToString("N");
             string directory = ResolveDirectory(privateRoot, selectedWorldId, allowMissing: false);
-            CheckpointWriter.RequireUnstagedForHosting(directory);
-            var owner = EmbeddedLocalOwnerPin.ReadExisting(selectedLocalIdentityPath);
+            var expectedSolo = SoloActiveProof.ReadIfCompleted(directory);
+            if (expectedSolo == null) CheckpointWriter.RequireUnstagedForHosting(directory);
+            var owner = expectedSolo != null
+                ? EmbeddedLocalOwnerPin.ReadExactPrimary(selectedLocalIdentityPath)
+                : EmbeddedLocalOwnerPin.ReadExisting(selectedLocalIdentityPath);
             using var stopped = CheckpointWriter.OpenExistingStoppedWorld(directory);
-            var activation = StoppedWorldPackProof.ReadCompletedActivationIfPresent(directory);
+            var solo = SoloActiveProof.ReadIfCompleted(directory);
+            if (expectedSolo == null ? solo != null : !expectedSolo.Matches(solo))
+                throw new InvalidDataException("The selected Solo activation changed while taking the stopped world lock.");
+            var activation = solo == null ? StoppedWorldPackProof.ReadCompletedActivationIfPresent(directory) : null;
             stopped.ReadStoppedEmbeddedCurrent(out var db, out var current, verifyTemplate: true);
             if (!string.Equals(db.WorldId, worldId, StringComparison.Ordinal))
                 throw new InvalidDataException("The selected directory does not contain its registered Embedded world.");
@@ -56,16 +68,49 @@ namespace SailwindCoop.WorldServer
             // have completed activation; selecting it cannot move a marker,
             // reopen the retired source, or infer ownership from a recipient.
             string configDigest = null;
-            if (activation != null)
+            Guid? requiredSoloRecipient = null;
+            if (activation != null || solo != null)
             {
-                var config = ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(directory, "server.config.json"),
+                string configPath = Path.Combine(directory, "server.config.json");
+                var config = ServerConfig.ReadRequiredPrimaryConfig(configPath,
                     canonicalDedicated: true, out configDigest);
                 if (PlayableWorldStartup.RequiresStandaloneForServerPlugins(config))
                     throw new InvalidDataException("Server plugins require the standalone Dedicated server.");
+                if (solo != null)
+                {
+                    if (!string.Equals(config.WorldId, worldId, StringComparison.Ordinal) ||
+                        !config.PointsAtWorld(configPath, directory))
+                        throw new InvalidDataException("The activated Solo world's primary configuration does not match this world.");
+                    requiredSoloRecipient = RequireSoloImportRecipient(db, current, solo, config);
+                }
             }
-            var choice = new EmbeddedOwnedWorld(directory, worldId, owner, db.WorldEpoch, current, activation, configDigest);
+            var choice = new EmbeddedOwnedWorld(directory, worldId, owner, db.WorldEpoch, current, activation,
+                configDigest, solo, requiredSoloRecipient);
             choice.VerifyLoaded(db, current);
             return choice;
+        }
+
+        internal static Guid? RequireSoloImportRecipient(WorldDatabase db, GenerationManifest current,
+            SoloActiveProof solo, ServerConfig config)
+        {
+            var pending = VanillaOwnerImport.ReadPendingPrivateRecipientForTransfer(db);
+            if (current.Generation == SoloActiveProof.InitialGeneration)
+            {
+                if (pending != solo.Owner)
+                    throw new InvalidDataException("The activated Solo genesis does not match its original private recipient.");
+                if (config != null && config.ImportOwnerPlayerId != solo.Owner)
+                    throw new InvalidDataException("The activated Solo world's configured import recipient differs from its recorded owner.");
+                return solo.Owner;
+            }
+            if (pending.HasValue)
+            {
+                if (pending.Value != solo.Owner)
+                    throw new InvalidDataException("The activated Solo world's remaining private import does not match its recorded owner.");
+                if (config != null && config.ImportOwnerPlayerId != solo.Owner)
+                    throw new InvalidDataException("The activated Solo world's configured import recipient differs from its remaining private import.");
+                return solo.Owner;
+            }
+            return null;
         }
 
         internal bool MatchesSelectedIdentity(string path, Guid playerId, string publicKey) =>
@@ -79,12 +124,47 @@ namespace SailwindCoop.WorldServer
             RequireUnlinkedDirectory(WorldDirectory, allowMissing: IsNew);
         }
 
+        internal void RequireHostingFence(string worldDirectory)
+        {
+            if (_soloActivation == null)
+            {
+                CheckpointWriter.RequireUnstagedForHosting(worldDirectory);
+                return;
+            }
+            VerifyLocation(worldDirectory);
+            VerifySoloWriterProof();
+        }
+
+        // Only the existing Owned Continue choice passes this evidence to a
+        // live writer. The exact proof is rechecked before checkpoint writes.
+        internal SoloActiveProof VerifySoloWriterProof(WorldDatabase snapshot = null)
+        {
+            var current = SoloActiveProof.ReadIfCompleted(WorldDirectory);
+            if (_soloActivation == null || !_soloActivation.Matches(current))
+                throw new InvalidDataException("The selected Solo activation evidence changed. Select the current world again.");
+            _owner.RequireExactPrimaryUnchanged();
+            current.RequireSelectedProfile(_owner);
+            if (snapshot != null)
+            {
+                current.VerifyWorldLineage(snapshot);
+                _owner.RequireExistingOrigin(snapshot);
+                var pending = VanillaOwnerImport.ReadPendingPrivateRecipientForTransfer(snapshot);
+                if (pending.HasValue && pending.Value != current.Owner)
+                    throw new InvalidDataException("The activated Solo world's remaining private import does not match its recorded owner.");
+            }
+            return current;
+        }
+
         internal void RequireMatchingConfig(ServerConfig config)
         {
             if (!string.Equals(config.WorldId, WorldId, StringComparison.Ordinal))
                 throw new InvalidDataException("The Embedded configuration does not match the selected world.");
-            if (_activation != null && !string.Equals(config.ExactPrimaryStartupDigest, _activationConfigDigest, StringComparison.Ordinal))
+            if ((_activation != null || _soloActivation != null) &&
+                !string.Equals(config.ExactPrimaryStartupDigest, _activationConfigDigest, StringComparison.Ordinal))
                 throw new InvalidDataException("The transferred Embedded world's primary configuration changed. Select the current world again.");
+            if (_soloActivation != null && _requiredSoloImportRecipient.HasValue &&
+                config.ImportOwnerPlayerId != _requiredSoloImportRecipient.Value)
+                throw new InvalidDataException("The activated Solo world's configured import recipient differs from its recorded owner.");
         }
 
         internal void VerifyPreparedCurrent()
@@ -111,7 +191,13 @@ namespace SailwindCoop.WorldServer
                 current.Generation != Generation || current.DurableFingerprint() != _fingerprint)
                 throw new InvalidDataException("The Embedded world changed. Select the current checkpoint again before hosting.");
             _owner.RequireExistingOrigin(db);
-            VerifyTransferActivation(db, current);
+            if (_soloActivation != null)
+            {
+                var verified = VerifySoloWriterProof();
+                verified.VerifySelectedCheckpoint(db, current);
+                RequireSoloImportRecipient(db, current, verified, config: null);
+            }
+            else VerifyTransferActivation(db, current);
         }
 
         private void VerifyTransferActivation(WorldDatabase db, GenerationManifest current)

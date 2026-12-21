@@ -91,6 +91,8 @@ namespace SailwindCoop.WorldServer
         private EmbeddedSavedWorldHint? ReadPrivateQaSavedWorldHint(Guid id, Guid ownerId, string publicKey)
         {
             string root = RequireStoppedWorldLease();
+            if (SoloActiveProof.ReadIfCompleted(root) == null)
+                RequireUnstagedForHosting(root);
             // The primary pointer alone elects the cut. Don't show previous or
             // staging generations as saved worlds if the current one is absent.
             var manifest = ReadPrivateQaListManifest(_currentManifestPath);

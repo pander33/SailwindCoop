@@ -234,6 +234,11 @@ namespace SailwindCoop.WorldServer
                 RequireSoloGenesisMutation(snapshot);
                 return;
             }
+            if (_soloContinue != null)
+            {
+                VerifySoloWriterProofForStartup(snapshot);
+                return;
+            }
             var activation = ReadHostingFence(_worldDir);
             if (activation == null) return;
             if (_lockStream?.CanWrite != true)
@@ -308,6 +313,15 @@ namespace SailwindCoop.WorldServer
                 WriteCheckpointEntry(TemplatePath(_worldDir), initialBytes);
                 _templateBytes = initialBytes;
                 _templateSha256 = ComputeSha256Hex(initialBytes);
+                return;
+            }
+            if (_soloContinue != null)
+            {
+                if (overwrite || initialBytes != null || _lockStream?.CanWrite != true)
+                    throw new InvalidOperationException("The activated Solo template cannot be created or replaced.");
+                _soloContinue.VerifySoloWriterProof();
+                ReadVerifiedEmbeddedCurrent(_worldDir, out _, out _, out var current);
+                LoadCheckpointTemplate(current);
                 return;
             }
             if (StoppedWorldPackProof.HasActivationEvidence(_worldDir))
@@ -529,9 +543,9 @@ namespace SailwindCoop.WorldServer
                 if (_soloGenesis != null)
                     AtomicSaveFile.WriteNew(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
                         () => RequireSoloGenesisMutation(snapshot));
-                else if (requiresCatalogCut || verifyEmbeddedStop)
+                else if (requiresCatalogCut || verifyEmbeddedStop || _soloContinue != null)
                     PublishVerifiedCurrentPointer(manifest, jsonBytes, !primaryWasGood, requiresCatalogCut,
-                        verifyEmbeddedStop, stoppedBefore);
+                        verifyEmbeddedStop, stoppedBefore, _soloContinue != null ? () => VerifySoloWriterProofForStartup(snapshot) : (Action)null);
                 else
                     AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
                         preserveBackup: !primaryWasGood);
@@ -565,15 +579,17 @@ namespace SailwindCoop.WorldServer
             _catalogPublicationFailure ??= new CheckpointPublicationUncertainException(manifest, cause);
 
         private void PublishVerifiedCurrentPointer(GenerationManifest manifest, byte[] bytes, bool preserveBackup,
-            bool catalog, bool verifyEmbeddedStop, byte[] stoppedBefore)
+            bool catalog, bool verifyEmbeddedStop, byte[] stoppedBefore, Action beforeCommit = null)
         {
             // The common staged file is flushed before the single rename
             // boundary. A stopped Embedded world cannot retry an unknown rename.
             AtomicSaveFile.WriteStaged(_currentManifestPath, s => s.Write(bytes, 0, bytes.Length), staged =>
             {
+                beforeCommit?.Invoke();
                 byte[] original = verifyEmbeddedStop ? stoppedBefore : ReadCurrentPointerOrMissing();
                 if (verifyEmbeddedStop && !CurrentPointerStillMatches(original))
                     throw LatchPointerUncertainty(manifest, new IOException("The hosted current pointer changed before publication."));
+                beforeCommit?.Invoke();
                 try
                 {
                     if (verifyEmbeddedStop)

@@ -40,6 +40,12 @@ internal static partial class Program
                     M5SoloDeliveryHandlesFaults(Fixture("move-race"), Fixture("move-reply")));
                 Test("M5 Solo delivery rejects an old stage and an unrelated occupied destination", () =>
                     M5SoloDeliveryRejectsUnsupported(Fixture("old-proof"), Fixture("foreign-target")));
+                Test("M5 Solo activation opens and saves only through the exact ordinary owner Continue", () =>
+                    M5SoloActivationOwnsOrdinaryContinue(Fixture("activated")));
+                Test("M5 Solo activation result reconciles after the final rename but partial evidence cannot start", () =>
+                    M5SoloActivationRecoversAndRejectsMarkerLoss(Fixture("activate-reply")));
+                Test("M5 Solo activation enforces exact primary key, gen-1 config edit recovery, gen-2+ recipient, publish recheck and offline boundaries", () =>
+                    M5SoloActivationHardeningChecks(Fixture("act-h")));
                 Test("M5 Solo refuses an unsupported staged file path before reserving any world", () =>
                     M5SoloCheckStagePathBudget(Fixture("path")));
                 Test("M5 Solo requires exact held canonical native and identity primaries, no backup or hardlink", () =>
@@ -379,6 +385,255 @@ internal static partial class Program
             !Directory.EnumerateFileSystemEntries(other).Any(),
             "An occupied unrelated target is not a successful retry and is never adopted or modified.");
         foreign.AssertOriginals();
+    }
+
+    private static object M5SoloPrepareOrdinaryOwner(M5SoloFixture f, M5SoloDeliveryFixture cut, string key = null)
+    {
+        object owned = f.Core("EmbeddedOwnedWorld").GetMethod("SelectCurrent", M5SoloStatic)
+            .Invoke(null, new object[] { cut.Root, cut.World, key ?? f.Key });
+        object selection = f.Core("PlayableWorldSelection").GetMethod("ForOwnedWorld", M5SoloStatic)
+            .Invoke(null, new[] { owned });
+        return f.Core("PlayableWorldStartup").GetMethod("PrepareEmbedded", M5SoloStatic)
+            .Invoke(null, new[] { cut.Destination, selection });
+    }
+
+    private static IDisposable M5SoloOpenOrdinaryOwner(M5SoloFixture f, object prepared)
+    {
+        var transport = Activator.CreateInstance(f.Core("WorldServerHost+OfflineNoOpTransport"), nonPublic: true);
+        return (IDisposable)prepared.GetType().GetMethod("Open", M5SoloInstance).Invoke(prepared, new[] { transport });
+    }
+
+    private static IDisposable M5SoloPrepareActivation(M5SoloFixture f, M5SoloDeliveryFixture cut, Func<bool> current = null) =>
+        f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin, current);
+
+    private static string M5SoloActivate(M5SoloFixture f, IDisposable activation, object exact = null) =>
+        activation.GetType().GetMethod("Activate", M5SoloInstance).Invoke(activation, new[] { exact ?? f.Preview(activation) }).ToString();
+
+    private static long M5SoloFinalizeOwner(IDisposable server)
+    {
+        var error = new object[] { null };
+        Assert((bool)server.GetType().GetMethod("TryFinalizeShutdown", M5SoloInstance).Invoke(server, error),
+            "The confirmed owner must be able to write its real final checkpoint: " + error[0]);
+        object writer = server.GetType().GetProperty("Checkpoints", M5SoloInstance).GetValue(server, null);
+        return (long)writer.GetType().GetProperty("CurrentGeneration", M5SoloInstance).GetValue(writer, null);
+    }
+
+    private static void M5SoloActivationOwnsOrdinaryContinue(M5SoloFixture f)
+    {
+        const string Active = ".world-pack-activated", Receipt = ".world-pack-solo-import";
+        var cut = M5SoloMakeDeliveryStage(f);
+        var original = M5SoloSnapshot(cut.Stage);
+        using (new FileStream(f.Primary, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            using (var missing = M5SoloPrepareActivation(f, cut))
+                M5SoloRefuses(() => M5SoloActivate(f, missing), "deliver the exact fenced Solo destination");
+            using (var delivery = M5SoloPrepareActivation(f, cut))
+                Assert(f.Deliver(delivery) == "Delivered", "Explicit delivery is still distinct from activation.");
+            M5SoloRejectHosting(f, cut.Root, cut.World);
+            string receipt = Path.Combine(cut.Destination, Receipt);
+            byte[] proof = File.ReadAllBytes(receipt);
+            object stale;
+            using (var prior = M5SoloPrepareActivation(f, cut)) stale = f.Preview(prior);
+            using (var current = M5SoloPrepareActivation(f, cut))
+                M5SoloRefuses(() => M5SoloActivate(f, current, stale), "exact staged Solo activation preview");
+            using (var current = M5SoloPrepareActivation(f, cut))
+                Assert(M5SoloActivate(f, current) == "Activated", "The first explicit activation commits its single proof rename.");
+            string active = Path.Combine(cut.Destination, Active);
+            Assert(!File.Exists(receipt) && proof.SequenceEqual(File.ReadAllBytes(active)) &&
+                File.Exists(Path.Combine(cut.Destination, ".world-pack-staged")) &&
+                M5SoloSameFiles(cut.Stage, original),
+                "Only the canonical typed receipt changed names; the physical fence and original stage survive.");
+
+            // This canonical active target still cannot use the Dedicated or
+            // direct writer path, or a duplicate key from another slot.
+            M5SoloRefuses(() => f.Core("PlayableWorldStartup").GetMethod("PrepareDedicated", M5SoloStatic)
+                .Invoke(null, new object[] { Path.Combine(cut.Destination, "server.config.json"), cut.Destination, cut.Destination, true }), "staged offline");
+            M5SoloRefuses(() => { using var other = (IDisposable)Activator.CreateInstance(f.Core("CheckpointWriter"), cut.Destination); },
+                "staged offline");
+            string duplicateKey = Path.Combine(Path.GetDirectoryName(f.Key), "coop_identity.8.key");
+            File.Copy(f.Key, duplicateKey);
+            M5SoloRefuses(() => M5SoloPrepareOrdinaryOwner(f, cut, duplicateKey), "originally selected Embedded owner profile");
+
+            long generation;
+            using (var first = M5SoloOpenOrdinaryOwner(f, M5SoloPrepareOrdinaryOwner(f, cut)))
+            {
+                object state = first.GetType().GetProperty("Database", M5SoloInstance).GetValue(first, null);
+                object checkpoint = first.GetType().GetProperty("Checkpoints", M5SoloInstance).GetValue(first, null);
+                Assert((string)M5SoloField(state, "WorldId") == cut.World.ToString("N") &&
+                    (ulong)M5SoloField(state, "WorldEpoch") == 1UL && (ulong)M5SoloField(state, "LastOperationId") == 0UL,
+                    "The actual ordinary Open hosts the exact Solo genesis, not a reconstruction.");
+                var from = f.Read(cut.Destination);
+                string held = Path.Combine(f.Root, "temporarily-withheld-audit.fixture");
+                File.Move(active, held);
+                M5SoloRefuses(() => checkpoint.GetType().GetMethod("WriteCheckpoint").Invoke(checkpoint, new[] { state, from[2] }),
+                    "activation evidence changed");
+                File.Move(held, active);
+                M5SoloRefuses(() => checkpoint.GetType().GetMethod("EnsureTemplate").Invoke(checkpoint, new object[] { new byte[] { 1 }, true }),
+                    "cannot be created or replaced");
+                generation = M5SoloFinalizeOwner(first);
+            }
+            Assert(generation > 1, "The normal owner writer published a genuine successor.");
+            var saved = M5SoloSnapshot(cut.Destination);
+            using (var repeated = M5SoloPrepareActivation(f, cut))
+                Assert(M5SoloActivate(f, repeated) == "AlreadyActive", "A later valid same-lineage checkpoint is not a second activation.");
+            Assert(M5SoloSameFiles(cut.Destination, saved) && M5SoloSameFiles(cut.Stage, original),
+                "Historical activation replay writes neither an evolved current generation nor the original stage.");
+
+            // A real cold Continue now needs only the canonical target and
+            // exact owner profile, not the native save or the checked stage.
+            Directory.Move(cut.Stage, Path.Combine(f.Root, "withheld-test-original-stage"));
+            using var next = M5SoloOpenOrdinaryOwner(f, M5SoloPrepareOrdinaryOwner(f, cut));
+            Assert(M5SoloFinalizeOwner(next) > generation, "A fresh ordinary Continue saves again without the original stage.");
+        }
+        f.AssertOriginals();
+    }
+
+    private static void M5SoloActivationRecoversAndRejectsMarkerLoss(M5SoloFixture f)
+    {
+        var cut = M5SoloMakeDeliveryStage(f);
+        using (var deliver = M5SoloPrepareActivation(f, cut))
+            Assert(f.Deliver(deliver) == "Delivered", "The test starts from a real independently delivered candidate.");
+        string active = Path.Combine(cut.Destination, ".world-pack-activated");
+        using (var failed = M5SoloPrepareActivation(f, cut, () => !File.Exists(active)))
+            M5SoloRefuses(() => M5SoloActivate(f, failed), "committed, but post-commit verification failed");
+        Assert(File.Exists(active), "The deterministic acknowledgement fault took place after the actual proof rename.");
+        var committed = M5SoloSnapshot(cut.Destination);
+        using (var verified = M5SoloPrepareActivation(f, cut))
+            Assert(M5SoloActivate(f, verified) == "AlreadyActive", "A lost result can be verified without a second publication.");
+        Assert(M5SoloSameFiles(cut.Destination, committed), "Reconciliation must leave all committed files intact.");
+
+        var prepared = M5SoloPrepareOrdinaryOwner(f, cut);
+        string before = Path.Combine(f.Root, "sw-test-activated-receipt");
+        File.Move(active, before);
+        var missing = M5SoloSnapshot(cut.Destination);
+        M5SoloRejectHosting(f, cut.Root, cut.World);
+        M5SoloRefuses(() => { using var blocked = M5SoloOpenOrdinaryOwner(f, prepared); }, "activation evidence changed");
+        Assert(M5SoloSameFiles(cut.Destination, missing), "A removed proof cannot fall back or write a new lock marker.");
+        File.Move(before, active);
+
+        string physical = Path.Combine(cut.Destination, ".world-pack-staged");
+        string savedFence = Path.Combine(f.Root, "sw-test-physical-fence");
+        File.Move(physical, savedFence);
+        M5SoloRefuses(() => M5SoloPrepareOrdinaryOwner(f, cut), "staged offline");
+        File.Move(savedFence, physical);
+        using var server = M5SoloOpenOrdinaryOwner(f, M5SoloPrepareOrdinaryOwner(f, cut));
+        Assert(M5SoloFinalizeOwner(server) > 1, "A fully restored exact pair reopens and checkpoints normally.");
+        f.AssertOriginals();
+    }
+
+    private static void M5SoloActivationHardeningChecks(M5SoloFixture f)
+    {
+        var cut = M5SoloMakeDeliveryStage(f);
+        string fingerprint;
+        using (var deliver = M5SoloPrepareActivation(f, cut))
+        {
+            fingerprint = (string)M5SoloField(f.Preview(deliver), "Fingerprint");
+            Assert(f.Deliver(deliver) == "Delivered", "Deliver before hardening checks.");
+        }
+        using (var act = M5SoloPrepareActivation(f, cut))
+            Assert(M5SoloActivate(f, act) == "Activated", "Activate before hardening checks.");
+
+        string configPath = Path.Combine(cut.Destination, "server.config.json");
+        string activePath = Path.Combine(cut.Destination, ".world-pack-activated");
+
+        // 1. Offline boundaries: DedicatedWorldProfile.Preflight and StoppedWorldCopyCut.Capture refuse Solo worlds.
+        object cfgObj = Activator.CreateInstance(f.Core("ServerConfig"));
+        M5SoloRefuses(() => f.Core("DedicatedWorldProfile").GetMethod("Preflight", M5SoloStatic)
+            .Invoke(null, new object[] { cut.Destination, cfgObj, null }), "staged offline");
+        using (var stopped = (IDisposable)f.Core("CheckpointWriter").GetMethod("OpenExistingStoppedWorld", M5SoloStatic)
+            .Invoke(null, new object[] { cut.Destination }))
+        {
+            M5SoloRefuses(() => f.Core("StoppedWorldCopyCut").GetMethod("Capture", M5SoloStatic)
+                .Invoke(null, new object[] { stopped, fingerprint, f.Key }), "staged offline");
+        }
+
+        // 2. Ambiguous marker combinations (leftover receipt alongside activated marker) are rejected.
+        string strayReceipt = Path.Combine(cut.Destination, ".world-pack-solo-import");
+        File.Copy(activePath, strayReceipt);
+        M5SoloRefuses(() => M5SoloPrepareOrdinaryOwner(f, cut), "not exact");
+        File.Delete(strayReceipt);
+
+        // 3. Gen-1 admin access change (server.config.json edit) + crash before gen 2 does NOT permanently lock the world.
+        string originalConfig = File.ReadAllText(configPath);
+        string editedConfig = originalConfig.Replace("\"Whitelist\": []", "\"Whitelist\": [\"00000000000000000000000000000001\"]");
+        if (editedConfig == originalConfig)
+            editedConfig = originalConfig.Replace("\"WorldName\":", "\"Passcode\": \"test-access\",\n  \"WorldName\":");
+        Assert(editedConfig != originalConfig, "Config fixture must produce a distinct primary digest.");
+        File.WriteAllText(configPath, editedConfig);
+        using (var gen1AfterAdminEdit = M5SoloOpenOrdinaryOwner(f, M5SoloPrepareOrdinaryOwner(f, cut)))
+        {
+            // Simulate crash before writing gen 2 (dispose without TryFinalizeShutdown).
+        }
+        // Still selectable and able to produce gen 2 after gen-1 crash with edited config.
+        long gen2;
+        using (var promoteToGen2 = M5SoloOpenOrdinaryOwner(f, M5SoloPrepareOrdinaryOwner(f, cut)))
+            gen2 = M5SoloFinalizeOwner(promoteToGen2);
+        Assert(gen2 > 1, "Gen-1 admin config edit + crash must remain continuable and produce gen 2.");
+
+        // 4. Backup .bak identity key fallback is rejected for Solo Continue.
+        string keyBak = f.Key + ".bak";
+        string heldKey = Path.Combine(f.Root, "held-primary-key");
+        bool createdBak = !File.Exists(keyBak);
+        if (createdBak) File.Copy(f.Key, keyBak);
+        File.Move(f.Key, heldKey);
+        try
+        {
+            M5SoloRefuses(() => M5SoloPrepareOrdinaryOwner(f, cut), "regular local identity primary");
+        }
+        finally
+        {
+            File.Move(heldKey, f.Key);
+            if (createdBak && File.Exists(keyBak)) File.Delete(keyBak);
+        }
+
+        // 5. Gen 2+ with unclaimed pending VanillaOwnerImport rejects tampered ImportOwnerPlayerId,
+        //    and missing primary config rejects AlreadyActive reconciliation.
+        string savedGen2Config = File.ReadAllText(configPath);
+        string wrongRecipient = Guid.NewGuid().ToString("N");
+        string tamperedConfig = savedGen2Config.Replace(f.Owner.ToString("N"), wrongRecipient);
+        if (tamperedConfig == savedGen2Config)
+            tamperedConfig = savedGen2Config.Replace(f.Owner.ToString("D"), Guid.NewGuid().ToString("D"));
+        Assert(tamperedConfig != savedGen2Config, "Config must contain the owner ImportOwnerPlayerId.");
+        File.WriteAllText(configPath, tamperedConfig);
+        M5SoloRefuses(() => M5SoloPrepareOrdinaryOwner(f, cut), "configured import recipient differs");
+        using (var reconcileBadConfig = M5SoloPrepareActivation(f, cut))
+            M5SoloRefuses(() => M5SoloActivate(f, reconcileBadConfig), "configured import recipient differs");
+        File.Delete(configPath);
+        using (var reconcileMissingConfig = M5SoloPrepareActivation(f, cut))
+            M5SoloRefuses(() => M5SoloActivate(f, reconcileMissingConfig), "valid primary server configuration");
+        File.WriteAllText(configPath, savedGen2Config);
+
+        // 6. Proof removed inside BeforeCurrentManifestPublishForTest aborts checkpoint publication.
+        string heldActive = Path.Combine(f.Root, "held-before-publish-active");
+        using (var server = M5SoloOpenOrdinaryOwner(f, M5SoloPrepareOrdinaryOwner(f, cut)))
+        {
+            object checkpoint = server.GetType().GetProperty("Checkpoints", M5SoloInstance).GetValue(server, null);
+            var hookProp = checkpoint.GetType().GetProperty("BeforeCurrentManifestPublishForTest", M5SoloInstance);
+            object state = server.GetType().GetProperty("Database", M5SoloInstance).GetValue(server, null);
+            var from = f.Read(cut.Destination);
+            long beforeGen = (long)checkpoint.GetType().GetProperty("CurrentGeneration", M5SoloInstance).GetValue(checkpoint, null);
+            Action removeOnce = () => { if (File.Exists(activePath)) File.Move(activePath, heldActive); };
+            hookProp.SetValue(checkpoint, removeOnce, null);
+            try
+            {
+                M5SoloRefuses(() => checkpoint.GetType().GetMethod("WriteCheckpoint").Invoke(checkpoint, new[] { state, from[2] }),
+                    "activation evidence changed");
+                Assert((long)checkpoint.GetType().GetProperty("CurrentGeneration", M5SoloInstance).GetValue(checkpoint, null) == beforeGen,
+                    "Aborting before pointer commit must not advance the published generation.");
+            }
+            finally
+            {
+                hookProp.SetValue(checkpoint, null, null);
+                if (File.Exists(heldActive)) File.Move(heldActive, activePath);
+            }
+        }
+
+        // Restored proof still reconciles and continues cleanly.
+        using (var okReconcile = M5SoloPrepareActivation(f, cut))
+            Assert(M5SoloActivate(f, okReconcile) == "AlreadyActive", "Intact gen-2+ Solo world reconciles as AlreadyActive.");
+        using (var finalRun = M5SoloOpenOrdinaryOwner(f, M5SoloPrepareOrdinaryOwner(f, cut)))
+            Assert(M5SoloFinalizeOwner(finalRun) > gen2, "Restored gen-2+ Solo world continues and saves.");
+        f.AssertOriginals();
     }
 
     private static void M5SoloCheckStagePathBudget(M5SoloFixture f)
@@ -797,7 +1052,8 @@ internal static partial class Program
             !methods.Any(m => Calls(m, c =>
                 (c.DeclaringType.FullName == prepared.FullName &&
                     (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded")) ||
-                (c.DeclaringType.FullName == delivery.FullName && (c.Name == "Prepare" || c.Name == "Deliver")))),
+                (c.DeclaringType.FullName == delivery.FullName &&
+                    (c.Name == "Prepare" || c.Name == "Deliver" || c.Name == "Activate")))),
             "No ordinary session, direct writer, menu or reverse operation invokes private Solo staging.");
     }
 }

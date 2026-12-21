@@ -22,6 +22,10 @@ namespace SailwindCoop.WorldServer
         internal static void Preflight(string directory, ServerConfig config, PlayableWorldSelection selection = null)
         {
             RejectRawImport(config);
+            if (StoppedWorldPackProof.MarkerExists(directory, CheckpointWriter.WorldPackStageMarker) ||
+                StoppedWorldPackProof.MarkerExists(directory, StoppedWorldPackProof.SoloImportReceipt) ||
+                SoloActiveProof.ReadIfCompleted(directory) != null)
+                throw new InvalidDataException("This world is staged offline and cannot be opened on the ordinary Dedicated path.");
             if (IsInitializedOrIncomplete(directory))
             {
                 var activation = StoppedWorldPackProof.ReadCompletedActivationIfPresent(directory);

@@ -276,6 +276,48 @@ namespace SailwindCoop.WorldServer
             MoveProofThrough(mirror, target.WorldDirectory);
         }
 
+        internal static void CommitSoloActivation(CheckpointWriter destination, SoloImportDestination target,
+            byte[] expectedReceiptBytes, Action beforeCommit = null)
+        {
+            string path = destination.RequireSoloImportStoppedLease();
+            if (expectedReceiptBytes == null || expectedReceiptBytes.Length == 0 ||
+                !string.Equals(path, target.WorldDirectory, EmbeddedLocalOwnerPin.PathComparison) ||
+                !SupportsActivationVolume(path) || MarkerExists(path, ActivatedMarker) ||
+                MarkerExists(path, ActivationPendingMarker) || MarkerExists(path, DeliveryMarker) ||
+                MarkerExists(path, RetirementMarker))
+                throw new InvalidDataException("Only the exact unactivated Solo delivery may commit.");
+            string fencePath = Path.Combine(path, CheckpointWriter.WorldPackStageMarker);
+            string receiptPath = Path.Combine(path, SoloImportReceipt);
+            if (!CheckpointWriter.IsRegularCheckpointEntry(fencePath) || !CheckpointWriter.IsRegularCheckpointEntry(receiptPath))
+                throw new InvalidDataException("Only the exact unactivated Solo delivery may commit.");
+            // Hold both the physical fence and the exact receipt handle (with FileShare.Delete
+            // so NTFS MoveFileExW can atomically rename the exact bound receipt while denying writers).
+            using var heldFence = new FileStream(fencePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var heldReceipt = new FileStream(receiptPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (!WindowsRegularReadHandle.Matches(heldFence.SafeFileHandle, fencePath) ||
+                !WindowsRegularReadHandle.Matches(heldReceipt.SafeFileHandle, receiptPath))
+                throw new InvalidDataException("Only the exact single-link unactivated Solo delivery may commit.");
+            StoppedWorldPackCopy.RequireKnownFence(path, CheckpointWriter.WorldPackStageMarker);
+            if (heldReceipt.Length != expectedReceiptBytes.Length)
+                throw new InvalidDataException("The exact destination-bound Solo receipt changed before activation.");
+            byte[] actual = new byte[expectedReceiptBytes.Length];
+            int offset = 0;
+            while (offset < actual.Length)
+            {
+                int read = heldReceipt.Read(actual, offset, actual.Length - offset);
+                if (read == 0) break;
+                offset += read;
+            }
+            if (offset != actual.Length || heldReceipt.ReadByte() != -1 ||
+                !System.Linq.Enumerable.SequenceEqual(actual, expectedReceiptBytes))
+                throw new InvalidDataException("The exact destination-bound Solo receipt changed before activation.");
+            beforeCommit?.Invoke();
+            if (!WindowsRegularReadHandle.Matches(heldFence.SafeFileHandle, fencePath) ||
+                !WindowsRegularReadHandle.Matches(heldReceipt.SafeFileHandle, receiptPath))
+                throw new InvalidDataException("The exact destination-bound Solo receipt changed before activation.");
+            MoveProofThrough(receiptPath, Path.Combine(path, ActivatedMarker));
+        }
+
         private static void MoveProofThrough(string source, string destination)
         {
             // Callers construct same-directory paths. Request synchronous

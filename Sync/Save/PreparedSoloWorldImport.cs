@@ -387,16 +387,8 @@ namespace SailwindCoop.Sync
             StoppedWorldPackPreparation.RequireIndependentStorageParent(stagingRoot);
         }
 
-        internal static Guid StageWorldId(int slot, Guid owner, string digest)
-        {
-            string choice = "SailwindCoop/SoloImport/v1\n" + slot.ToString(CultureInfo.InvariantCulture) +
-                "\n" + owner.ToString("N") + "\n" + digest;
-            using var sha = SHA256.Create();
-            byte[] hash = sha.ComputeHash(Encoding.ASCII.GetBytes(choice));
-            var id = new byte[16];
-            Buffer.BlockCopy(hash, 0, id, 0, id.Length);
-            return new Guid(id);
-        }
+        internal static Guid StageWorldId(int slot, Guid owner, string digest) =>
+            SoloActiveProof.DeriveStageWorldId(slot, owner, digest);
 
         private void RequireIdle()
         {

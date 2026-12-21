@@ -8,14 +8,16 @@ namespace SailwindCoop.WorldServer
     internal sealed class EmbeddedLocalOwnerPin
     {
         private readonly string _identityPath;
+        private readonly bool _exactPrimary;
         internal Guid PlayerId { get; }
         internal string PublicKey { get; }
         internal static StringComparison PathComparison =>
             Path.DirectorySeparatorChar == (char)92 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-        private EmbeddedLocalOwnerPin(string identityPath, Guid playerId, string publicKey)
+        private EmbeddedLocalOwnerPin(string identityPath, Guid playerId, string publicKey, bool exactPrimary = false)
         {
             _identityPath = identityPath;
+            _exactPrimary = exactPrimary;
             PlayerId = playerId;
             PublicKey = publicKey;
         }
@@ -37,10 +39,24 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal static EmbeddedLocalOwnerPin ReadExactPrimary(string selectedLocalIdentityPath)
+        {
+            string path = Path.GetFullPath(selectedLocalIdentityPath);
+            if (!CheckpointWriter.IsRegularCheckpointEntry(path))
+                throw new InvalidDataException("The selected profile requires its exact regular local identity primary.");
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!WindowsRegularReadHandle.Matches(file.SafeFileHandle, path))
+                throw new InvalidDataException("The selected profile requires its exact single-link local identity primary.");
+            IdentityCrypto.ReadHeldPrimaryPublicIdentity(file, out Guid id, out string key);
+            if (!WindowsRegularReadHandle.Matches(file.SafeFileHandle, path))
+                throw new InvalidDataException("The selected local identity primary changed while reading.");
+            return new EmbeddedLocalOwnerPin(path, id, key, exactPrimary: true);
+        }
+
         internal static EmbeddedLocalOwnerPin ReadHeldPrimary(FileStream heldPrimary)
         {
             IdentityCrypto.ReadHeldPrimaryPublicIdentity(heldPrimary, out Guid id, out string key);
-            return new EmbeddedLocalOwnerPin(Path.GetFullPath(heldPrimary.Name), id, key);
+            return new EmbeddedLocalOwnerPin(Path.GetFullPath(heldPrimary.Name), id, key, exactPrimary: true);
         }
 
         internal bool MatchesSelection(string path, Guid playerId, string publicKey)
@@ -52,9 +68,20 @@ namespace SailwindCoop.WorldServer
             { return false; }
         }
 
+        internal bool MatchesStoredKeyLocation(string expectedKeyName, string expectedPathPin) =>
+            string.Equals(Path.GetFileName(_identityPath), expectedKeyName, StringComparison.Ordinal) &&
+            StoppedWorldPackProof.PathPin(_identityPath) == expectedPathPin;
+
         internal void RequireUnchanged()
         {
-            var current = ReadExisting(_identityPath);
+            var current = _exactPrimary ? ReadExactPrimary(_identityPath) : ReadExisting(_identityPath);
+            if (current.PlayerId != PlayerId || !string.Equals(current.PublicKey, PublicKey, StringComparison.Ordinal))
+                throw new InvalidDataException("The selected local profile changed. Select the world again.");
+        }
+
+        internal void RequireExactPrimaryUnchanged()
+        {
+            var current = ReadExactPrimary(_identityPath);
             if (current.PlayerId != PlayerId || !string.Equals(current.PublicKey, PublicKey, StringComparison.Ordinal))
                 throw new InvalidDataException("The selected local profile changed. Select the world again.");
         }

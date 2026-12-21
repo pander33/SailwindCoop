@@ -13,6 +13,7 @@ namespace SailwindCoop.Sync
     internal sealed class PreparedSoloWorldDelivery : IDisposable
     {
         internal enum Outcome { Delivered = 1, AlreadyDelivered = 2 }
+        internal enum ActivationOutcome { Activated = 1, AlreadyActive = 2 }
 
         internal sealed class Intent
         {
@@ -194,6 +195,78 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal ActivationOutcome Activate(Intent exactPreview)
+        {
+            lock (_gate)
+            {
+                RequireIdle();
+                if (_stage == null || _identity == null) throw new InvalidOperationException("The staged Solo delivery ended.");
+                _delivering = true;
+                try
+                {
+                    if (!ReferenceEquals(exactPreview, Preview))
+                        throw new InvalidDataException("Confirm this exact staged Solo activation preview.");
+                    Recheck();
+                    if (!_target.Exists)
+                        throw new InvalidDataException("Deliver the exact fenced Solo destination before activating it.");
+                    using var target = CheckpointWriter.OpenExistingStoppedWorld(_target.WorldDirectory);
+                    var completed = SoloActiveProof.ReadIfCompleted(target.RequireSoloImportStoppedLease());
+                    if (completed != null)
+                    {
+                        VerifyCompletedActivation(target, completed);
+                        return ActivationOutcome.AlreadyActive;
+                    }
+
+                    // Hold both stopped leases continuously. The physical
+                    // fence is not removed; a single immutable proof rename
+                    // is the only transition recognized by Owned Continue.
+                    _image.RequireSame(ReadExactImage(target, _target.WorldDirectory));
+                    Recheck();
+                    StoppedWorldPackProof.CommitSoloActivation(target, _target, _receipt.Bytes, () =>
+                    {
+                        _image.RequireSame(ReadExactImage(target, _target.WorldDirectory, verifyReceiptFile: false));
+                        RequireCurrentOwner();
+                    });
+                    try
+                    {
+                        VerifyCompletedActivation(target, SoloActiveProof.ReadIfCompleted(_target.WorldDirectory));
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
+                    {
+                        throw new InvalidDataException("The Solo activation committed, but post-commit verification failed (" +
+                            ex.Message + "). Verify the activated world again to reconcile.", ex);
+                    }
+                    return ActivationOutcome.Activated;
+                }
+                finally
+                {
+                    try { Release(); }
+                    finally { _delivering = false; }
+                }
+            }
+        }
+
+        private void VerifyCompletedActivation(CheckpointWriter target, SoloActiveProof evidence)
+        {
+            if (evidence == null || !evidence.MatchesReceipt(_receipt.Bytes))
+                throw new InvalidDataException("The completed Solo activation does not match the selected source and destination.");
+            evidence.RequireSelectedProfile(_owner);
+            target.ReadStoppedEmbeddedCurrent(out var db, out var current, verifyTemplate: true);
+            string configPath = Path.Combine(_target.WorldDirectory, "server.config.json");
+            var config = ServerConfig.ReadRequiredPrimaryConfig(configPath, canonicalDedicated: true, out _);
+            if (PlayableWorldStartup.RequiresStandaloneForServerPlugins(config))
+                throw new InvalidDataException("Server plugins require the standalone Dedicated server.");
+            if (!string.Equals(config.WorldId, evidence.WorldId.ToString("N"), StringComparison.Ordinal) ||
+                !config.PointsAtWorld(configPath, _target.WorldDirectory))
+                throw new InvalidDataException("The activated Solo world's primary configuration does not match this world.");
+            EmbeddedOwnedWorld.RequireSoloImportRecipient(db, current, evidence, config);
+            _owner.RequireExistingOrigin(db);
+            RequireCurrentOwner();
+            var reread = SoloActiveProof.ReadIfCompleted(target.RequireSoloImportStoppedLease());
+            if (!evidence.Matches(reread))
+                throw new InvalidDataException("The completed Solo activation changed while verifying the selected destination.");
+        }
+
         private void VerifyDelivered()
         {
             try
@@ -209,10 +282,14 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private StoppedWorldPackCopy.FencedSoloImage ReadExactImage(CheckpointWriter stopped, string path)
+        private StoppedWorldPackCopy.FencedSoloImage ReadExactImage(CheckpointWriter stopped, string path,
+            bool verifyReceiptFile = true)
         {
-            using var receiptFile = PreparedSoloWorldImport.OpenPrimary(Path.Combine(path, StoppedWorldPackProof.SoloImportReceipt));
-            _receipt.RequireSame(receiptFile);
+            if (verifyReceiptFile)
+            {
+                using var receiptFile = PreparedSoloWorldImport.OpenPrimary(Path.Combine(path, StoppedWorldPackProof.SoloImportReceipt));
+                _receipt.RequireSame(receiptFile);
+            }
             var files = PreparedSoloWorldImport.VerifyStoppedGenesis(stopped, path, _receipt.World, _receipt.Owner,
                 _owner, _receipt.Fingerprint, _receipt.ConfigDigest, out _, out _);
             return StoppedWorldPackCopy.FencedSoloImage.Capture(stopped, files);
