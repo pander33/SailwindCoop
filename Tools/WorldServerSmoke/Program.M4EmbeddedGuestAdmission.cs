@@ -43,6 +43,10 @@ internal static partial class Program
             () => TestM4EmbeddedRevokedPublication(parent, recover: false));
         Test("M4 a retired guest fence cannot block owner recovery or attach to the replacement owner",
             () => TestM4EmbeddedRevokedPublication(parent, recover: true));
+        Test("M4 retiring a provisional guest cannot leave a failed owner arm active",
+            () => TestM4EmbeddedArmFailure(parent, replaceDuringDisconnect: false));
+        Test("M4 failed owner arm cleanup preserves a newer exact arm selected by the disconnect callback",
+            () => TestM4EmbeddedArmFailure(parent, replaceDuringDisconnect: true));
         Test("M4 a delayed legitimate starter selection cannot commit after its owner cut is withdrawn",
             () => TestM4EmbeddedRetiredSpawn(parent));
     }
@@ -170,6 +174,56 @@ internal static partial class Program
             ScopedSent(f.Transport.Wire, b.SessionId, ScopedAuthorityOp.LiveGranted).Length == 0 &&
             f.Host.PlayingCount == 1 && f.Host.Sessions.ById[newOwner.SessionId] == newOwner,
             "an exact ordinary fence from the earlier owner cut cannot publish B under a newer link");
+    }
+
+    private static void TestM4EmbeddedArmFailure(string parent, bool replaceDuringDisconnect)
+    {
+        using var f = new M4EmbeddedGuestHarness(parent, "embedded-arm-failure-" + replaceDuringDisconnect, 3);
+        var original = f.PublishFirstOwner(out var oldLink);
+        var pending = f.Hello(2, f.B);
+        var pendingFence = f.ReachFence(pending);
+        Assert(pending.Stage == PeerJoinStage.WaitingCatchUpAck, "the prior guest holds a real provisional fence");
+        f.Gate.RetireOwner(f.Lease, oldLink, 1);
+
+        var failed = new object();
+        var replacement = new object();
+        var failure = new InvalidOperationException("Synthetic failure while disconnecting the old provisional guest.");
+        f.Transport.BeforeDisconnect = peer =>
+        {
+            if (peer != pending.SessionId) return;
+            f.Transport.BeforeDisconnect = null;
+            if (replaceDuringDisconnect)
+            {
+                f.Host.OnPeerDisconnected(peer, "managed fixture reentrant retirement");
+                f.Gate.RetireOwner(f.Lease, failed, 2);
+                Assert(f.Gate.TryArmOwner(f.Lease, replacement, 3, f.SourcePort(4), () => true),
+                    "an exact newer selection may take ownership during the retiring callback");
+            }
+            throw failure;
+        };
+
+        bool surfaced = false;
+        try { f.Gate.TryArmOwner(f.Lease, failed, 2, f.SourcePort(3), () => true); }
+        catch (InvalidOperationException ex) when (ReferenceEquals(ex, failure)) { surfaced = true; }
+        Assert(surfaced && !f.Host.Sessions.ById.ContainsKey(pending.SessionId) &&
+            f.Host.Sessions.ById[original.SessionId] == original && f.Host.PlayingCount == 1,
+            "the ordinary retirement fault is visible, the exact old guest is gone, and the playing owner is untouched");
+        Assert(f.Reserve(3) == EmbeddedGuestAdmission.Admission.Closed &&
+            !f.Gate.TryArmOwner(f.Lease, failed, 2, f.SourcePort(3), () => true),
+            "the failed port stays closed and the failed ticket is consumed");
+        if (!replaceDuringDisconnect)
+            Assert(f.Gate.TryArmOwner(f.Lease, replacement, 3, f.SourcePort(4), () => true),
+                "an explicit fresh ticket can recover the owner after a failed arm");
+
+        var returning = f.Hello(4, f.A);
+        var returningFence = f.ReachFence(returning);
+        f.Apply(returning, returningFence);
+        Assert(f.Gate.TryPublishOwner(f.Lease, replacement, 3, returning.NetId, returningFence.Key, () => true) &&
+            f.Host.PlayingCount == 1 && !f.Host.Sessions.ById.ContainsKey(original.SessionId),
+            "only the fresh exact arm reaches ordinary Playing and may publish capacity");
+        f.Send(pending, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, pendingFence));
+        Assert(ScopedSent(f.Transport.Wire, pending.SessionId, ScopedAuthorityOp.LiveGranted).Length == 0,
+            "the old guest still has no grant after recovery");
     }
 
     private static void TestM4EmbeddedRetiredSpawn(string parent)
@@ -337,6 +391,7 @@ internal static partial class Program
         internal readonly List<(uint Session, RejectReason Reason, string Detail)> Refusals =
             new List<(uint, RejectReason, string)>();
         internal WorldServerHost Host;
+        internal Action<uint> BeforeDisconnect;
         private void Check(uint peer) => Assert(peer >= 1 && peer <= 4 && Wire.Sent.Count + Refusals.Count < 4096,
             "bounded in-memory carrier, four sequential fixture session IDs");
 
@@ -351,6 +406,7 @@ internal static partial class Program
         {
             Check(peer);
             Refusals.Add((peer, reason, detail));
+            BeforeDisconnect?.Invoke(peer);
             Host.OnPeerDisconnected(peer, "managed fixture disconnect");
         }
     }

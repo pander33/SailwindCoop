@@ -88,11 +88,21 @@ namespace SailwindCoop.WorldServer
                 return false;
             _lastOwnerTicket = ticket;
             var owner = _owner = new Owner(link, ticket, port, current);
-            // Old provisional B may own the single unapplied scene fence.
-            // Retire that admission before it can delay this owner retry.
-            // Already-playing peers are not coupled to owner recovery.
-            _host.RetirePreviousEmbeddedGuestJoins(this);
-            return OwnsOwner(owner);
+            bool retained = false;
+            try
+            {
+                // Old provisional B may own the single unapplied scene fence.
+                // Already-playing peers are not coupled to owner recovery.
+                _host.RetirePreviousEmbeddedGuestJoins(this);
+                retained = OwnsOwner(owner);
+                return retained;
+            }
+            finally
+            {
+                // Retire only this failed arm, never a re-entrant successor.
+                // The ticket stays consumed even if the transport threw.
+                if (!retained) ForgetOwner(owner);
+            }
         }
 
         private bool IsExactOwner(object worldLease, object link, long ticket, Owner owner) =>
