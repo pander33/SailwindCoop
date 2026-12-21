@@ -42,6 +42,7 @@ internal static partial class Program
         var reject = Find(coopCode, "RejectMainMenuExitApproval");
         var stoppedApproval = Find(coopCode, "IsCurrentMainMenuExitApproval");
         Assert(Calls(stoppedApproval, "get_RetainsHostedWorld") && Calls(stoppedApproval, "Matches") &&
+            CallIndex(stoppedApproval, "MatchesReleasedOwner") > CallIndex(stoppedApproval, "get_RetainsHostedWorld") &&
             stoppedApproval.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_ownerJoin") &&
             !Calls(Find(coopCode, "TrySaveOwnerForMenu"), "ForgetOwnerJoin") &&
             Calls(Find(coopCode, "TeardownSession"), "ForgetOwnerJoin") &&
@@ -122,6 +123,20 @@ internal static partial class Program
         int stillOurs = CallIndex(leave, "CanContinueApprovedMainMenuExit");
         Assert(busy >= 0 && stillOurs > busy && departure > stillOurs && CallIndex(leave, "PrepareToLeaveWorld") > departure,
             "after waiting for saves, revalidate before changing reconnect, Steam targets or unloading a world");
+        var holdFailedTitle = Find(coopCode, "HoldFailedEmbeddedTitle");
+        var departureFailed = leave.Body.Instructions.Select(i => i.Operand as MethodReference)
+            .First(c => c?.Name.StartsWith("<LeaveWorld>g__DepartureFailed|", StringComparison.Ordinal) == true).Resolve();
+        var titleFenceFields = holdFailedTitle.Body.Instructions.Where(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld)
+            .Select(i => ((FieldReference)i.Operand).Name).ToArray();
+        Assert(leave.Body.Instructions.Count(i => i.Operand is MethodReference called &&
+            called.FullName == departureFailed.FullName) == 4,
+            "all failed departure branches use the closed-scene boundary rather than resuming Solo");
+        Assert(Calls(departureFailed, "OwnsMainMenuExit") && Calls(departureFailed, "get_JoinTicket") &&
+            Calls(departureFailed, "get_RetainsHostedWorld") && Calls(departureFailed, "HoldFailedEmbeddedTitle") &&
+            Calls(Find(coopCode, "TickJoinFlow"), "HoldFailedEmbeddedTitle") &&
+            titleFenceFields.Contains("_discardDedicatedWorldOnLoadEnd") && titleFenceFields.Contains("_mainMenuExitCommitted") &&
+            !Calls(holdFailedTitle, "AbortLeaveWorld") && !Calls(holdFailedTitle, "ReturnToSolo"),
+            "a failed title load of a stopped Embedded owner keeps the borrowed save and poll fences");
 
         WithRuntimeAssembly(assembly =>
         {
@@ -152,6 +167,42 @@ internal static partial class Program
             stoppedScope[8] = 71L;
             Assert(!Matches(Create(stoppedScope), stopped: true),
                 "same controller and stopped host cannot authorize leaving a replacement client attempt");
+
+            var ownerLink = Runtime("EmbeddedHostController").GetNestedType("PrivateQaOwnerLink", BindingFlags.NonPublic);
+            if (ownerLink != null)
+            {
+                object originalLink = StandIn(ownerLink);
+                var published = (object[])source.Clone();
+                published[13] = originalLink;
+                var approvedOwner = Create(published);
+                var retired = approval.GetMethod("MatchesReleasedOwner", hidden);
+                bool Released(object[] values, object link) =>
+                    (bool)retired.Invoke(approvedOwner, new[] { Create(values), link });
+                var lost = (object[])published.Clone();
+                lost[9] = 0UL; lost[10] = 0u; lost[11] = Enum.Parse(stage, "Idle");
+                Assert(Released(published, originalLink) && Released(lost, originalLink) &&
+                    !(bool)matches.Invoke(approvedOwner, new object[] { Create(lost), false }),
+                    "loss of only the stopped owner's physical peer allows departure, never an active save");
+                lost[11] = Enum.Parse(stage, "Failed");
+                Assert(Released(lost, originalLink), "a fully detached failed client may leave that exact scene");
+                for (int i = 1; i <= 8; ++i)
+                {
+                    var switched = (object[])lost.Clone();
+                    switched[i] = i switch
+                    {
+                        1 or 2 or 3 or 4 or 6 => (int)switched[i] + 1,
+                        5 => "different-profile",
+                        7 => StandIn(session),
+                        8 => 71L,
+                        _ => throw new InvalidOperationException(),
+                    };
+                    Assert(!Released(switched, originalLink), "a stopped owner cannot leave a replacement scene, profile or attempt");
+                }
+                lost[10] = 10u;
+                Assert(!Released(lost, originalLink), "a partial actor detach is not a released route");
+                lost[10] = 0u;
+                Assert(!Released(lost, StandIn(ownerLink)), "same slot and ticket do not make a different owner link current");
+            }
 
             var trackerType = assembly.GetType("SailwindCoop.Sync.NativeSaveBusyOwners", true);
             var tracker = Activator.CreateInstance(trackerType, nonPublic: true);

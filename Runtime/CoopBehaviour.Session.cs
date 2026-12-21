@@ -104,6 +104,29 @@ namespace SailwindCoop.Runtime
             }
             if (_discardDedicatedWorldOnLoadEnd && _activeJoinTarget == null && !IsDedicatedActive && !GameState.currentlyLoading)
             {
+                bool closedEmbedded = _discardStoppedEmbeddedScene;
+                if (closedEmbedded && SaveTransferSync.HostSaveBusy()) return;
+                if (closedEmbedded)
+                {
+                    _discardStoppedEmbeddedScene = false;
+                    // Do not clear the borrowed save fence before a real scene
+                    // change. A failed start already at a verified title only
+                    // needs to release its staging state.
+                    bool atTitle = !_inHostWorldCopy && !_loadedDedicatedWorldCopy &&
+                        GameMenuUI.IsNativeTitleReady(UnityEngine.Object.FindObjectOfType<StartMenu>());
+                    if (!Guarded("Returning to the title screen", () =>
+                    {
+                        DynamicBoatCloneManager.ClearAllClones();
+                        if (!atTitle) ReloadGameScenes();
+                        else
+                        {
+                            Dedicated?.Bootstrap?.ClearStagedLoadFile();
+                            RestoreDedicatedSlotState();
+                            _discardDedicatedWorldOnLoadEnd = _loadingDedicatedStagedWorld = false;
+                        }
+                    })) HoldFailedEmbeddedTitle();
+                    return;
+                }
                 _discardDedicatedWorldOnLoadEnd = false;
                 _loadingDedicatedStagedWorld = false;
                 Dedicated?.Bootstrap?.ClearStagedLoadFile();
@@ -1626,16 +1649,25 @@ namespace SailwindCoop.Runtime
         private IEnumerator LeaveWorld(System.Action join, MainMenuExitApproval approved = null)
         {
             bool returningToMenu = join == null;
+            bool stoppedEmbedded = approved?.Mode == MainMenuExitMode.EmbeddedHost;
+            var stoppedClient = stoppedEmbedded ? Dedicated : null;
+            long stoppedTicket = stoppedClient?.JoinTicket ?? 0L;
+            void DepartureFailed(string message)
+            {
+                if (!stoppedEmbedded) AbortLeaveWorld(message, returningToMenu);
+                else if (OwnsMainMenuExit(approved) && _mainMenuExitCommitted && EmbeddedHost?.RetainsHostedWorld == false &&
+                    ReferenceEquals(Dedicated, stoppedClient) && (Dedicated?.JoinTicket ?? 0L) == stoppedTicket)
+                    HoldFailedEmbeddedTitle();
+            }
             StartMenu previousMenu = UnityEngine.Object.FindObjectOfType<StartMenu>();
-            // No session has been torn down at this point. Never destroy the native
-            // save coroutine; abort before touching the world if it cannot finish.
+            // Never destroy a native save iterator. A stopped Embedded world
+            // may only wait for the old scene to leave, not resume it as Solo.
             for (float t = 0f; t < 10f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime)
                 yield return null;
-            if (approved != null && !CanContinueApprovedMainMenuExit(approved,
-                stoppedEmbedded: approved.Mode == MainMenuExitMode.EmbeddedHost)) yield break;
+            if (approved != null && !CanContinueApprovedMainMenuExit(approved, stoppedEmbedded)) yield break;
             if (SaveTransferSync.HostSaveBusy())
             {
-                AbortLeaveWorld("A save is still running. Your world has not been closed.", returningToMenu);
+                DepartureFailed("A save is still running. Your world has not been closed.");
                 yield break;
             }
 
@@ -1651,13 +1683,13 @@ namespace SailwindCoop.Runtime
 
             if (!Guarded("Leaving the world", PrepareToLeaveWorld))
             {
-                AbortLeaveWorld("Could not safely close this world. Check the game log.", returningToMenu);
+                DepartureFailed("Could not safely close this world. Check the game log.");
                 yield break;
             }
 
             if (!Guarded("Returning to the title screen", ReloadGameScenes))
             {
-                AbortLeaveWorld("Could not open the main menu. Restart the game.", returningToMenu);
+                DepartureFailed("Could not open the main menu. Restart the game.");
                 yield break;
             }
 
@@ -1672,7 +1704,7 @@ namespace SailwindCoop.Runtime
 
             if (!title)
             {
-                AbortLeaveWorld("The main menu did not finish loading. Restart the game.", returningToMenu);
+                DepartureFailed("The main menu did not finish loading. Restart the game.");
                 yield break;
             }
             _leavingWorld = false;

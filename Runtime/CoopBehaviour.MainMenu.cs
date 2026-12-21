@@ -12,6 +12,7 @@ namespace SailwindCoop.Runtime
     public sealed partial class CoopBehaviour
     {
         private bool _returningToMainMenu, _mainMenuExitCommitted;
+        private bool _discardStoppedEmbeddedScene;
         private SavePatches.MenuWorldSave _mainMenuNativeSave;
         private MainMenuExitApproval _activeMainMenuExitApproval;
         internal bool ReturningToMainMenu => _returningToMainMenu;
@@ -69,7 +70,7 @@ namespace SailwindCoop.Runtime
             // The common owner link is intentionally still here. The exact
             // same scene, profile, client route and link may now leave because
             // the controller has no writer/bind or replacement candidate.
-            return _ownerJoin != null ? approved.Matches(current) :
+            return _ownerJoin != null ? approved.MatchesReleasedOwner(current, _ownerJoin) :
                 approved.Matches(current, stoppedEmbedded: true);
         }
 
@@ -208,7 +209,7 @@ namespace SailwindCoop.Runtime
         private void LeaveFailedEmbeddedWorld(string message)
         {
             _leavingWorld = true;
-            _discardDedicatedWorldOnLoadEnd = true;
+            _discardStoppedEmbeddedScene = _discardDedicatedWorldOnLoadEnd = true;
             CommitBoundMainMenuDeparture();
             _activeMainMenuExitApproval = null;
             _mainMenuNativeSave = null;
@@ -226,6 +227,18 @@ namespace SailwindCoop.Runtime
                 MainMenuExitError = message;
                 Notice(message);
             }
+        }
+
+        private void HoldFailedEmbeddedTitle()
+        {
+            // The writer is already retired. If Unity could not reload its
+            // title, keep both the no-poll and borrowed-world save fences.
+            // Restart, rather than resume or retry an uncertain scene change.
+            _discardStoppedEmbeddedScene = false;
+            _discardDedicatedWorldOnLoadEnd = _leavingWorld = _mainMenuExitCommitted = true;
+            CommitBoundMainMenuDeparture();
+            MainMenuExitError = "The hosted world stopped, but the main menu did not load. Restart Sailwind.";
+            Notice(MainMenuExitError);
         }
 
         private void CommitBoundMainMenuDeparture()
