@@ -690,6 +690,11 @@ namespace ProtocolSmoke
                     OperationId = 44, WorldEffects = ItemOperationBody.Caulk, CaulkAmount = 2,
                     CaulkTarget = new CaulkIntent(2, 3, 4, 5, 6, 789, 11, 12),
                 },
+                new ItemOperationRequestMsg
+                {
+                    OperationId = 45, WorldEffects = ItemOperationRequestMsg.KemySinkPair,
+                    Sink = new KemySinkRequest(1, 500, 488, 3u, 501, 20, 4u),
+                },
                 new ItemOperationResultMsg
                 {
                     Actor = 10, OperationId = 44, WorldEffects = ItemOperationBody.Caulk, CaulkLease = 13,
@@ -787,6 +792,11 @@ namespace ProtocolSmoke
                 new ForageTakenMsg { Spawner = 41, Cooldown = 1834.5f },
                 new BeltStateMsg { NetId = 0x12345678, Prefabs = new[] { 110, 0, 57, 0, 233 }, Lit = 0x01 },
                 new PumpStrokeMsg { BoatIndex = 30, Generation = 7, PumpIndex = 2, Rotation = 42.5f, Effort = 1.25f },
+                new PumpStrokeMsg
+                {
+                    BoatIndex = 30, Generation = 7, PumpIndex = PortablePumpTarget.Marker, Rotation = 18.5f, Effort = 0.75f,
+                    PortableTarget = new PortablePumpTarget(712, 9u, 30, 7u),
+                },
                 new MoneyOfferMsg { FromNetId = 0x12345678, ToNetId = 0x87654321, Kind = MoneyOfferKind.Take, Currency = 2, Amount = 75 },
                 new ModManifestMsg { FilesOffered = true, Features = ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.VittlesSoup | ModFeatures.Clothesline | ModFeatures.SailwindRadio | ModFeatures.CustomPaintings, Mods = new[] {
                     new ModEntry { Folder = "SeaLifeMod", Complete = true,

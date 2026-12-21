@@ -238,6 +238,7 @@ namespace SailwindCoop.Net
         EoMarketContinuation124 = 1UL << 45,
         EconomyCreditPayoff124 = 1UL << 51, // per-peer, standalone repayment at the original lender
         EconomyNativeCredit124 = 1UL << 46, // opt-in pinned native market and canonical regional credit
+        KemyFurnitureInteractions = 1UL << 55, // optional Kemy 1.8.0 sink + portable bilge pump
     }
 
     /// <summary>
@@ -283,6 +284,7 @@ namespace SailwindCoop.Net
                 { "com.winter.betterports", ModFeatures.BetterPorts },
                 { "com.dixiecapt.sailwind.vittles", ModFeatures.VittlesSoup },
                 { "com.skeptic043.sailwind.custompaintings", ModFeatures.CustomPaintings },
+                { "com.kemy.kemyfurniture", ModFeatures.KemyFurnitureInteractions },
             };
 
         public static ModFeatures FeatureFlagsForGuid(string guid)

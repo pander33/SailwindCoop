@@ -1936,6 +1936,7 @@ internal static partial class Program
             Test("native settings swap uses the verified legacy or instant signature without reopening the pause session", VerifyNativeSettingsPageToggle);
             RunNativeTitleMenuTests();
             RunBetterFishingPrefabAliasTests();
+            RunKemyDedicatedTests();
             Test("startup notice reports the real fault for compatible patch families", VerifyStartupTextForNativePatchFamily);
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
                 var host = new ItemDetails

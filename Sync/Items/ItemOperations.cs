@@ -367,6 +367,7 @@ namespace SailwindCoop.Sync
                 (msg.Changes.Length != 0 || msg.SealNailsId == 0 || msg.Created.Length != 1 || msg.Consumed.Length < 2)) return;
             msg.Actor = actor; // never trust a packet's claimed author.
             if (msg.HasCaulk) { ApplyDedicatedCaulk(msg); return; }
+            if ((msg.WorldEffects & ItemOperationRequestMsg.KemySinkPair) != 0) { ApplyKemySink(msg, peer); return; }
             // Do not debit a source from an older post-mutation request without a paired live hull intent.
             if (SessionGateway.IsDedicatedActive && Array.Exists(msg.Damage, d => d.Action == DamageAction.AddOakum))
             { FinishMissingTarget(msg, ((ulong)actor << 32) | msg.OperationId, "Dedicated caulk requires a paired intent"); return; }

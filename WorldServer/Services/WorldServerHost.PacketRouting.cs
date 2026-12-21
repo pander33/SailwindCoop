@@ -402,6 +402,18 @@ namespace SailwindCoop.WorldServer
                         var opReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, opReader) is ItemOperationRequestMsg op)) return;
                         if (op.HasCaulk) { AdmitCaulkRequest(session, reqBubble, op, payload, method); return; }
+                        if ((op.WorldEffects & ItemOperationRequestMsg.KemySinkPair) != 0)
+                        {
+                            if ((session.ModFeatures & ModFeatures.KemyFurnitureInteractions) == 0 ||
+                                op.WorldEffects != ItemOperationRequestMsg.KemySinkPair ||
+                                op.Changes.Length != 0 || op.Created.Length != 0 || op.Consumed.Length != 0 ||
+                                op.Damage.Length != 0 || !op.Sink.WellFormed)
+                                return;
+                            if (Handovers.ActiveCount != 0 &&
+                                (IsDeckAuthorityPending(itemId: (uint)op.Sink.SinkId) ||
+                                 IsDeckAuthorityPending(itemId: (uint)op.Sink.HeldId)))
+                                return;
+                        }
                         if (Array.Exists(op.Damage, damage => damage.Action == DamageAction.AddOakum)) return;
                         if ((_carrierFeeCatalog != null || Handovers.ActiveCount != 0 || RequiresScopedAuthorityV1) &&
                             (BlocksLegacyManagedOperation(op) || BlocksNativeLampOperation(op))) return;

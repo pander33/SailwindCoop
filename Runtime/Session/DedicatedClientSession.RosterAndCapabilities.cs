@@ -135,6 +135,8 @@ namespace SailwindCoop.Runtime
                     return (WorldContentCompat.Features & ModFeatures.CrystalIslesGaff) != 0 ? (ulong)ModFeatures.CrystalIslesGaff : 0UL;
                 if (string.Equals(guid, BetterStovesCompat.VittlesGuid, StringComparison.OrdinalIgnoreCase))
                     return VittlesCompat.Ready ? (ulong)ModFeatures.VittlesSoup : 0UL;
+                if (string.Equals(guid, KemyFurnitureCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                    return (ulong)KemyFurnitureProtocol.LocalFeature;
             }
             catch { return 0UL; }
             return baseFlags;

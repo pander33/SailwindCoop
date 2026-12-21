@@ -153,6 +153,9 @@ namespace SailwindCoop.Sync
             bool run = true;
             PatchGuard.Run(() => {
                 string name = __originalMethod.Name;
+                if (name == "OnItemClick" && __originalMethod.DeclaringType == typeof(ShipItemBottle) &&
+                    __instance is ShipItemBottle cabinet && __args != null && __args.Length == 1 &&
+                    KemySinkCompat.OwnsBottleClick(cabinet, __args[0] as PickupableItem)) return;
                 if (NativeConsumptionPatches.BlocksPendingItem(__instance as ShipItem)) { run = false; return; }
                 for (int i = 0; __args != null && i < __args.Length; ++i)
                     if (NativeConsumptionPatches.BlocksPendingItem(__args[i] as ShipItem)) { run = false; return; }

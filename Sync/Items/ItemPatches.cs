@@ -363,6 +363,7 @@ namespace SailwindCoop.Sync
             __state = new BottleClickState();
             try
             {
+                if (KemySinkCompat.OwnsBottleClick(__instance, __0)) return true;
                 if (__instance != null)
                 {
                     __state.HasTarget = true;

@@ -2,12 +2,15 @@ using System;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
+using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// KemyFurnitureMod (com.kemy.kemyfurniture) levels nailed furniture via AutoLeveler.ExecuteLevel
-    /// by mutating transform/ItemRigidbody directly. Relay the resulting pose through ItemSync.
+    /// KemyFurnitureMod (com.kemy.kemyfurniture):
+    /// - Shared shop display mesh transpiler for published 1.8.0 (KemyShopMeshPatch);
+    /// - Guarded AutoLeveler.ExecuteLevel pose relay (refuses leveling while paused or unsynced);
+    /// - SinkCabinet (KemySinkCompat) and Portable Bilge Pump (KemyPortableBilgePump) coordination.
     /// </summary>
     public static class KemyFurnitureCompat
     {
@@ -18,26 +21,30 @@ namespace SailwindCoop.Sync
         public static bool SyncEnabled { get; private set; }
 
         private static MethodInfo _executeLevel;
+        private static BepInEx.PluginInfo _plugin;
+        private static float _nextUnavailableNotice;
 
         public static void Init()
         {
             IsInstalled = false;
             SyncEnabled = false;
             _executeLevel = null;
+            _plugin = null;
+            _nextUnavailableNotice = 0f;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
                     return;
                 IsInstalled = true;
+                _plugin = info;
+                KemyFurnitureProtocol.Initialize();
                 var asm = info.Instance != null ? info.Instance.GetType().Assembly : null;
                 asm = asm ?? AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == AssemblyName);
                 var type = asm?.GetType("KemyFurniture.Core.AutoLeveler");
                 _executeLevel = type != null ? AccessTools.Method(type, "ExecuteLevel", new[] { typeof(ShipItem) }) : null;
-                SyncEnabled = _executeLevel != null;
-                if (SyncEnabled)
-                    Plugin.Logger.LogInfo("[KemyFurnitureCompat] KemyFurnitureMod detected; AutoLeveler sync enabled.");
-                else
-                    Plugin.Logger.LogWarning("[KemyFurnitureCompat] KemyFurnitureMod detected, but AutoLeveler.ExecuteLevel not found.");
+                SyncEnabled = _executeLevel?.ReturnType == typeof(bool);
+                if (!SyncEnabled)
+                    Plugin.Logger.LogWarning("[KemyFurnitureCompat] KemyFurnitureMod detected, but no supported AutoLeveler.ExecuteLevel was found.");
             }
             catch (Exception e)
             {
@@ -48,10 +55,29 @@ namespace SailwindCoop.Sync
 
         public static void ApplyPatches(Harmony harmony)
         {
+            KemyShopMeshPatch.TryInstall(harmony, _plugin, out var releasedAssembly);
+            KemySinkCompat.Apply(harmony);
             if (!SyncEnabled || _executeLevel == null) return;
             try
             {
-                harmony.Patch(_executeLevel, postfix: new HarmonyMethod(typeof(KemyFurnitureCompat), nameof(PostExecuteLevel)));
+                bool qualified = _executeLevel.IsStatic && releasedAssembly != null &&
+                    ReferenceEquals(_executeLevel.DeclaringType?.Assembly, releasedAssembly);
+                var prefix = qualified ? AccessTools.DeclaredMethod(typeof(KemyFurnitureCompat), nameof(PreExecuteLevel)) : null;
+                var guarded = AccessTools.DeclaredMethod(typeof(KemyFurnitureCompat), nameof(PostExecuteLevel));
+                var unverified = AccessTools.DeclaredMethod(typeof(KemyFurnitureCompat), nameof(PostUnverifiedExecuteLevel));
+                var postfix = qualified ? guarded : unverified;
+                var alternate = qualified ? unverified : guarded;
+                var patches = Harmony.GetPatchInfo(_executeLevel);
+                if (patches?.Postfixes.Any(p => p.owner == harmony.Id && Equals(p.PatchMethod, alternate)) == true)
+                    return;
+                bool hasPrefix = prefix == null || patches?.Prefixes.Any(p => p.owner == harmony.Id && Equals(p.PatchMethod, prefix)) == true;
+                bool hasPostfix = patches?.Postfixes.Any(p => p.owner == harmony.Id && Equals(p.PatchMethod, postfix)) == true;
+                if (hasPrefix && hasPostfix) return;
+                harmony.Patch(_executeLevel, prefix: hasPrefix ? null : new HarmonyMethod(prefix),
+                    postfix: hasPostfix ? null : new HarmonyMethod(postfix));
+                Plugin.Logger.LogInfo(qualified
+                    ? "[KemyFurnitureCompat] Published KemyFurniture 1.8.0 detected; guarded AutoLeveler sync enabled."
+                    : "[KemyFurnitureCompat] Unverified KemyFurniture build; keeping baseline leveling relay.");
             }
             catch (Exception e)
             {
@@ -60,13 +86,74 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void PostExecuteLevel(ShipItem __0, bool __result)
+        private static bool PreExecuteLevel(ShipItem __0, ref bool __result, out LevelPose __state)
+        {
+            __state = default;
+            var coop = Runtime.CoopBehaviour.Instance;
+            if (coop == null || !SessionGateway.IsGameplayConnected()) return true;
+            if (InteractionContext.Suppressed)
+            {
+                __result = false;
+                return false;
+            }
+            bool paused = coop.WorldGameplayPaused;
+            try
+            {
+                if (!paused && ItemSync.Instance?.CanRelayKemyAutoLevel(__0) == true)
+                {
+                    __state = new LevelPose(__0);
+                    return true;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[KemyFurnitureCompat] PreExecuteLevel: " + e.Message);
+            }
+            __result = false;
+            if (Time.unscaledTime >= _nextUnavailableNotice)
+            {
+                _nextUnavailableNotice = Time.unscaledTime + 2f;
+                coop.ShowToast(paused
+                    ? "Resume the co-op world before levelling furniture."
+                    : "Furniture is not ready to level in co-op. Nail it in place, let it sync, then try again.");
+            }
+            return false;
+        }
+
+        private readonly struct LevelPose
+        {
+            private readonly ShipItem _item;
+            private readonly Vector3 _position;
+            private readonly Quaternion _rotation;
+
+            internal LevelPose(ShipItem item)
+            {
+                _item = item;
+                _position = item.transform.position;
+                _rotation = item.transform.rotation;
+            }
+
+            internal bool Changed(ShipItem item) => item != null && ReferenceEquals(_item, item) &&
+                (!_position.Equals(item.transform.position) || !_rotation.Equals(item.transform.rotation));
+        }
+
+        private static void PostExecuteLevel(ShipItem __0, bool __result, bool __runOriginal, LevelPose __state)
+        {
+            if (__runOriginal && __result && __state.Changed(__0)) RelayLevelPose(__0);
+        }
+
+        private static void PostUnverifiedExecuteLevel(ShipItem __0, bool __result, bool __runOriginal)
+        {
+            if (__runOriginal && __result) RelayLevelPose(__0);
+        }
+
+        private static void RelayLevelPose(ShipItem item)
         {
             try
             {
-                if (!__result || __0 == null) return;
-                if (Runtime.CoopBehaviour.Instance?.PlayingCoop != true) return;
-                ItemSync.Instance?.NotifyItemStateChanged(__0, "kemy-autolevel");
+                if (item == null || InteractionContext.Suppressed) return;
+                if (!SessionGateway.IsGameplayConnected()) return;
+                ItemSync.Instance?.NotifyItemStateChanged(item, "kemy-autolevel");
             }
             catch (Exception e)
             {
