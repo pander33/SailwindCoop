@@ -156,8 +156,8 @@ internal static partial class Program
                 !Directory.EnumerateFileSystemEntries(targetRoot).Any() &&
                 !Directory.EnumerateFileSystemEntries(f.StageRoot).Any(),
                 "The approved exact destination is the ordinary owner-root UUID, without creating any world during preview.");
-            AssertWriteDenied(f.Primary);
-            AssertWriteDenied(f.Key);
+            M5SoloAssertWriteDenied(f.Primary);
+            M5SoloAssertWriteDenied(f.Key);
             stage = f.Stage(pending, intent);
         }
 
@@ -273,8 +273,8 @@ internal static partial class Program
         {
             var intent = f.Preview(pending);
             Assert(Directory.GetFileSystemEntries(f.StageRoot).Length == 0, "A preview cannot create storage.");
-            AssertWriteDenied(f.Primary);
-            AssertWriteDenied(f.Key);
+            M5SoloAssertWriteDenied(f.Primary);
+            M5SoloAssertWriteDenied(f.Key);
             stage = f.Stage(pending, intent);
         }
         var actual = f.Read(stage);
@@ -310,14 +310,14 @@ internal static partial class Program
             "staged offline");
         Assert(Directory.GetFileSystemEntries(renamedReceiptOnly).Length == 1, "The receipt barrier alone is not a blank New writer.");
         f.AssertOriginals();
+    }
 
-        void AssertWriteDenied(string path)
-        {
-            bool refused = false;
-            try { using var writer = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite); }
-            catch (IOException) { refused = true; }
-            Assert(refused, "A cooperating writer cannot change either primary during the confirmed attempt.");
-        }
+    private static void M5SoloAssertWriteDenied(string path)
+    {
+        bool refused = false;
+        try { using var writer = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite); }
+        catch (IOException) { refused = true; }
+        Assert(refused, "A cooperating writer cannot change either primary during the confirmed attempt.");
     }
 
     private static void M5SoloRequirePrimaries(M5SoloFixture f)
