@@ -42,7 +42,8 @@ internal static partial class Program
             var oldGold = gold.GetValue(null);
             var oldPlaying = playing.GetValue(null);
             object coop = FormatterServices.GetUninitializedObject(coopType);
-            object ded = FormatterServices.GetUninitializedObject(dedType);
+            var context = Activator.CreateInstance(asm.GetType("SailwindCoop.Sync.CoopSessionContext", true));
+            object ded = Activator.CreateInstance(dedType, context, null, null, null);
             object carrier = FormatterServices.GetUninitializedObject(carrierType);
             coopType.GetProperty("Dedicated").SetValue(coop, ded);
             var state = dedType.GetProperty("State");
@@ -64,6 +65,9 @@ internal static partial class Program
                 features.SetValue(carrier, Enum.Parse(features.PropertyType, "ClassicExactMoneyOffers"));
                 caps.SetValue(ded, true);
                 Phase("Playing");
+                Assert(!(bool)exact.Invoke(sync, null) && legacy.GetValue(overlay) == null,
+                    "provisional Playing may not use exact offers or fall back to Classic");
+                dedType.GetField("_joinCommitted", Hidden).SetValue(ded, true);
                 Assert((bool)exact.Invoke(sync, null) && legacy.GetValue(overlay) == null,
                     "negotiated actual WorldServer offers are exact without any Classic carrier");
 

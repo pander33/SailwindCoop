@@ -302,7 +302,9 @@ internal static class FastReconnectTests
                 Calls(Method(sessionGateway, "IsBubbleMember"), "get_HasBubbleAssignment") &&
                 Calls(Method(sessionGateway, "DrivesRemoteBoat"), "get_HasBubbleAssignment") &&
                 Calls(Method(sessionGateway, "CanReceiveModState"), "get_IsDedicatedCatchingUp") &&
-                Calls(send, "get_IsDedicatedPlaying") && send.Body.Instructions.Any(i => i.Operand is MethodReference target &&
+                Calls(send, "IsGameplayConnected") &&
+                Calls(Method(sessionGateway, "IsGameplayConnected"), "get_IsDedicatedPlaying") &&
+                Calls(Method(sessionGateway, "IsGameplayConnected"), "get_IsConnected") && send.Body.Instructions.Any(i => i.Operand is MethodReference target &&
                     target.DeclaringType.Name == "DedicatedClientSession" && target.Name == "Send") &&
                 Calls(Method(sessionGateway, "RelayBubble"), "BlockHandoverItemMessage") &&
                 Calls(Method(sessionGateway, "RelayBubble"), "get_CurrentEnvelopeSenderNetId"),

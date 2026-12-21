@@ -74,6 +74,11 @@ internal static partial class Program
                 Phase("CheckingMods");
                 Assert(!FollowsWeather() && !AcceptsCursor(current), "checking mods cannot use the old weather or cursor route");
                 Phase("Playing");
+                Assert(!AcceptsCursor(current), "provisional Playing has no live chart route");
+                clientType.GetField("_joinCommitted", hidden).SetValue(client, true);
+                var connectionState = peerField.FieldType.GetProperty("ConnectionState").PropertyType;
+                peerField.FieldType.GetFields(hidden | BindingFlags.Public).Single(f => f.FieldType == connectionState)
+                    .SetValue(current, Enum.Parse(connectionState, "Connected"));
                 Assert(FollowsWeather() && AcceptsCursor(current) && !AcceptsCursor(stale) && !AcceptsCursor(null) &&
                     (uint)actor.GetValue(cursor) == 23u, "only the selected WorldServer route can project the unchanged cursor actor");
                 authType.GetField("_hasBubbleAssignment", hidden).SetValue(auth, true);

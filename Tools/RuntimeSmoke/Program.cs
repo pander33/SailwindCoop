@@ -5428,13 +5428,18 @@ internal static partial class Program
                 mr.DeclaringType.FullName.Contains("Dictionary"));
             Assert(removeDeadlineCalls == 1,
                 "ProcessPendingColdWakeups must only remove resolved cold wake-ups (not drop un-awakened boats on timeout), found " + removeDeadlineCalls);
-            foreach (string mName in new[] { "ProcessPendingColdWakeups", "SendFarBoatStatesNow", "SendCheckpointNow" })
+            foreach (string mName in new[] { "ProcessPendingColdWakeups", "SendFarBoatStatesNow", "CaptureCurrentCheckpoint" })
             {
                 Assert(bubbleCtrl.Methods.Where(m => m.Name == mName && m.HasBody).Any(m =>
                         m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                             mr.DeclaringType.FullName == "SailwindCoop.Sync.ShipyardSync" && mr.Name == "Suspended")),
                     "BubbleClientController." + mName + " must skip boats suspended in Shipyard");
             }
+
+            Assert(bubbleCtrl.Methods.Where(m => m.Name == "SendCheckpointNow" && m.HasBody).Any(m =>
+                    m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                        mr.DeclaringType.FullName == bubbleCtrl.FullName && mr.Name == "CaptureCurrentCheckpoint")),
+                "SendCheckpointNow must send the filtered CaptureCurrentCheckpoint result");
 
             var handoverCtrl = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.VesselHandoverClient");
             foreach (string mName in new[] { "OnFreeze", "TickInWorld" })
