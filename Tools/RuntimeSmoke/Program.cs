@@ -221,6 +221,14 @@ internal static partial class Program
             Console.WriteLine("Embedded host status: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--m8-bookmark-route-only"))
+        {
+            Test("M8 saved servers reach only the WorldServer UDP dial boundary", VerifyM8BookmarkUdpBoundary);
+            Test("M8 saved-row clicks preserve the endpoint and refuse retired routes", VerifyM8BookmarkClicksWithoutTransport);
+            Test("M8 distinguishes dead legacy metadata, a reachable fallback and the exact UDP key", VerifyM8BookmarkGuardNegativeControls);
+            Console.WriteLine("M8 bookmark route: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-owner-final-character-only"))
         {
             Test("Embedded final character capture and native stamps", VerifyEmbeddedOwnerFinalCharacter);
