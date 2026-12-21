@@ -671,6 +671,7 @@ namespace SailwindCoop.WorldServer
 #endif
 #if EMBEDDED_OWNER_UNITY_QA
                 _unityQaOffers?.ObserveDisconnected(peer);
+                ForgetUnityQaGuestMapping(peer, id);
 #endif
                 _peerIdsByLiteId.Remove(peer.Id);
                 _peersById.Remove(id);
@@ -789,6 +790,7 @@ namespace SailwindCoop.WorldServer
 #if EMBEDDED_OWNER_UNITY_QA
             try
             {
+                CloseUnityQaGuestObservation();
                 CloseUnityQaOfferRecorder();
                 _unityOwnerQuarantine?.Close();
             }

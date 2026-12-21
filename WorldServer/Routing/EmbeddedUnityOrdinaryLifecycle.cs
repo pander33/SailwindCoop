@@ -28,8 +28,10 @@ namespace SailwindCoop.WorldServer
             _net.IPv6Enabled = false;
             _net.UnconnectedMessagesEnabled = false;
             _net.BroadcastReceiveEnabled = false;
-            return RecordBind(_net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, 0)) &&
-                IsBoundUnityQaOrdinary;
+            if (!RecordBind(_net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, 0)) || !IsBoundUnityQaOrdinary)
+                return false;
+            CreateUnityQaGuestObservation();
+            return true;
         }
     }
 }

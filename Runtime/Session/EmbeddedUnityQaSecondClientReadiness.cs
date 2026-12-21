@@ -26,7 +26,7 @@ namespace SailwindCoop.Runtime
         {
             EmbeddedQaSecondClientBlock.OwnerNotPublished => "\nSecond QA client: blocked. The owner world is not published.",
             EmbeddedQaSecondClientBlock.UnexpectedPeerState => "\nSecond QA client: blocked. Private peer counts do not match.",
-            EmbeddedQaSecondClientBlock.OwnerOnlyAdmission => "\nSecond QA client: blocked. Only the owner can join this private world.",
+            EmbeddedQaSecondClientBlock.OwnerOnlyAdmission => "\nSecond QA client: blocked. Only the owner can join this private world. A second peer needs a scoped ordinary admission lease.",
             _ => "",
         };
     }

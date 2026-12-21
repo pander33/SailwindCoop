@@ -10,6 +10,7 @@ internal static partial class Program
     private static void RunEmbeddedQaGuestPlanTests()
     {
         Test("Private second-client planning follows the real read-only A prerequisites", VerifyEmbeddedQaGuestPlanBoundary);
+        Test("Private B carrier keeps the one-peer ordinary listener and actual post-auth boundary", VerifyEmbeddedQaGuestCarrierBoundary);
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         if (plugin.MainModule.GetType("SailwindCoop.Runtime.EmbeddedQaGuestPlanMailbox") != null)
         {
@@ -18,6 +19,7 @@ internal static partial class Program
                 VerifyEmbeddedQaGuestPlanOwnerPair);
             Test("Private B observations are short-lived, exact, one-shot and retire with A", VerifyEmbeddedQaGuestObservationHandoff);
             Test("Private B observation cannot survive lease replacement, reentry or a reversed clock", VerifyEmbeddedQaGuestObservationReentry);
+            Test("Private B carrier follows one exact ordinary observation and retires it once", VerifyEmbeddedQaGuestCarrierLifetime);
         }
     }
 

@@ -220,6 +220,12 @@ internal static partial class Program
             Console.WriteLine("Private QA second-client prerequisite: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--embedded-qa-guest-membership-only"))
+        {
+            RunEmbeddedQaGuestMembershipTests();
+            Console.WriteLine("Embedded QA guest membership: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-qa-guest-plan-only"))
         {
             RunEmbeddedQaGuestPlanTests();

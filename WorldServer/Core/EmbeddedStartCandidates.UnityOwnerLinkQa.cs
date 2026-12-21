@@ -15,6 +15,16 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // Only this candidate's actual ordinary policy can report QA evidence.
+        // Do not make a locked/stopping host appear open through another store.
+        internal IdentityStore ReadUnityQaGuestOrdinaryIdentity(Ticket ticket, int port, EmbeddedUnityQaOwnerPin pin)
+        {
+            if (!TryDescribeUnityQaOrdinaryPort(ticket, out int boundPort) || boundPort != port ||
+                !_ordinaryQaOwner.Matches(pin)) return null;
+            var host = _host;
+            return host.PreparingStop || host.IsSessionLocked ? null : host.Identity;
+        }
+
         internal bool TryReadUnityQaOrdinaryOfferWitness(Ticket ticket, int port, out string witness)
         {
             witness = null;

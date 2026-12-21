@@ -86,13 +86,19 @@ namespace SailwindCoop.WorldServer
 
             if (!OwnsExactHealthy() || !HasExistingOrdinaryQaPolicy(exactOwner, exactWitness) ||
                 !ownsLiveLease() || !OwnsExactHealthy()) return false;
-            int steps = _ordinaryCadence.TakeEmbeddedTicks(Stopwatch.GetTimestamp());
-            if (steps == 0) exactHost.PollNetwork();
-            for (int i = 0; i < steps; i++)
+            if (exactTransport.ReconcileUnityQaGuestObservation() &&
+                (!OwnsExactHealthy() || !ownsLiveLease() || !OwnsExactHealthy())) return false;
+            try
             {
-                if (i != 0 && (!OwnsExactHealthy() || !ownsLiveLease() || !OwnsExactHealthy())) return false;
-                exactHost.Tick(exactHost.ClockMs);
+                int steps = _ordinaryCadence.TakeEmbeddedTicks(Stopwatch.GetTimestamp());
+                if (steps == 0) exactHost.PollNetwork();
+                for (int i = 0; i < steps; i++)
+                {
+                    if (i != 0 && (!OwnsExactHealthy() || !ownsLiveLease() || !OwnsExactHealthy())) return false;
+                    exactHost.Tick(exactHost.ClockMs);
+                }
             }
+            finally { exactTransport.ReconcileUnityQaGuestObservation(); }
             // The pump invokes application callbacks. A callback can retire
             // this candidate, change policy, or take storage into recovery.
             // Never inspect or retire a replacement as if it were this one.

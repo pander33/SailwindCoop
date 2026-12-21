@@ -839,6 +839,35 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+#if EMBEDDED_OWNER_UNITY_QA
+        // Ordinary callers still get the exact same refusal. This typed
+        // diagnostic is available solely to the private QA membership seam.
+        internal bool SupportsPrivateQaLoopbackMembershipObservation => !_requireVerifiedSteamIdentity;
+
+        internal bool TryObservePrivateQaAllowlistMiss(HelloExtMsg hello, string worldId, int expectedProtocolVersion,
+            byte[] serverChallenge, out Guid verifiedActor, out string verifiedPublicKey)
+        {
+            verifiedActor = Guid.Empty;
+            verifiedPublicKey = null;
+            // Do not invoke optional Steam providers or report an allowlist-only
+            // observation if an ordinary Steam check would still be required.
+            if (_requireVerifiedSteamIdentity || (hello?.SteamTicketOpt?.Length ?? 0) != 0) return false;
+            bool granted = AuthorizeJoinCore(hello, worldId, expectedProtocolVersion, serverChallenge,
+                out var actor, out _, out _, out string allowlistMissKey);
+            if (granted || allowlistMissKey == null || actor == Guid.Empty) return false;
+            verifiedActor = actor;
+            verifiedPublicKey = allowlistMissKey; // Public hex captured by the same ordinary verification.
+            return true;
+        }
+
+        public bool AuthorizeJoin(HelloExtMsg hello, string worldId, int expectedProtocolVersion, byte[] serverChallenge,
+            out Guid playerId, out RejectReason rejectReason, out string detail) =>
+            AuthorizeJoinCore(hello, worldId, expectedProtocolVersion, serverChallenge, out playerId,
+                out rejectReason, out detail, out _);
+
+        private bool AuthorizeJoinCore(HelloExtMsg hello, string worldId, int expectedProtocolVersion, byte[] serverChallenge,
+            out Guid playerId, out RejectReason rejectReason, out string detail, out string allowlistMissKey)
+#else
         public bool AuthorizeJoin(
             HelloExtMsg hello,
             string worldId,
@@ -847,7 +876,11 @@ namespace SailwindCoop.WorldServer
             out Guid playerId,
             out RejectReason rejectReason,
             out string detail)
+#endif
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            allowlistMissKey = null;
+#endif
             playerId = Guid.Empty;
             rejectReason = RejectReason.None;
             detail = "";
@@ -924,6 +957,9 @@ namespace SailwindCoop.WorldServer
 
             if (_whitelist.Count > 0 && !IsAdmin(playerId, pubHex) && !IsWhitelisted(playerId, pubHex))
             {
+#if EMBEDDED_OWNER_UNITY_QA
+                allowlistMissKey = pubHex;
+#endif
                 rejectReason = RejectReason.SessionLocked;
                 detail = "Player is not on the server allowlist.";
                 return false;

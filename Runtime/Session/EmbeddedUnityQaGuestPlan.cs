@@ -42,6 +42,16 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
+        internal string MemberWorld => _world;
+        internal bool IsDistinctGuestSession(uint session) => Link != null && session != 0 && session != _admission.Session;
+
+        internal bool MatchesLiveCarrierOwner(object link, object candidate, object lease, int port,
+            DedicatedClientSession.PrivateQaAdmissionObservation live) =>
+            Link != null && ReferenceEquals(Link, link) && ReferenceEquals(_candidate, candidate) &&
+            ReferenceEquals(_slotLease, lease) && _port == port && _ticket == live.Ticket &&
+            ReferenceEquals(_peer, live.Peer) && _world == live.World && _netId == live.NetId &&
+            _admission.Equals(live.Scope) && Pin.PlayerId == live.Player;
+
         internal bool Matches(EmbeddedQaGuestOwnerCut current) =>
             Link != null && ReferenceEquals(Link, current.Link) && ReferenceEquals(_candidate, current._candidate) &&
             ReferenceEquals(_peer, current._peer) && ReferenceEquals(_slotLease, current._slotLease) &&
@@ -59,9 +69,14 @@ namespace SailwindCoop.Runtime
             internal readonly EmbeddedQaGuestOwnerCut Owner;
             internal readonly int GuestSlot;
             internal readonly Guid GuestPlayerId;
+            internal readonly string GuestPublicKey;
+            private int _temporaryMembershipIssued;
 
             internal Selection(EmbeddedQaGuestOwnerCut owner, EmbeddedUnityQaGuestSlotProof guest)
-            { Owner = owner; GuestSlot = guest.Slot; GuestPlayerId = guest.PlayerId; }
+            { Owner = owner; GuestSlot = guest.Slot; GuestPlayerId = guest.PlayerId; GuestPublicKey = guest.PublicKey; }
+
+            internal bool TryIssueTemporaryMembership() =>
+                System.Threading.Interlocked.CompareExchange(ref _temporaryMembershipIssued, 1, 0) == 0;
         }
 
         private Selection _selected;
