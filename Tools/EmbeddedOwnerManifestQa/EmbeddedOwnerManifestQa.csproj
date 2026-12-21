@@ -2,10 +2,13 @@
   <PropertyGroup>
     <TargetFramework>net46</TargetFramework>
     <AssemblyName>SailwindCoop.EmbeddedOwnerManifestQa</AssemblyName>
+    <!-- Do not compile the separate staged supervisor or tooling into the Unity witness. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="ManifestWitness.cs" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <Reference Include="BepInEx" HintPath="$(QaReferenceRoot)/BepInEx/core/BepInEx.dll" Private="false" />
     <Reference Include="UnityEngine" HintPath="$(QaReferenceRoot)/Sailwind_Data/Managed/UnityEngine.dll" Private="false" />

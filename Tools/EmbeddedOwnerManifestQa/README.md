@@ -87,3 +87,43 @@ Run the same self-apphost with `--endpoint-smoke` for bounded in-memory
 checks; `--smoke` also exercises the adapter through its real inherited pipes
 in the two synthetic processes. A live, explicitly approved A/B launcher with
 its own inherited endpoints and exact current profile leases is still missing.
+
+### Sealed staged-tool handoff (Windows x64, inert tool only)
+
+Run the audited apphost directly with
+`--staged-smoke <reviewed-exe-sha256> <reviewed-dll-sha256> <reviewed-deps-json-sha256> <reviewed-runtimeconfig-json-sha256>`.
+Record those four SHA-256 values separately from the exact reviewed build,
+in that order. Do not derive approval from the staged destination or a manifest
+provided by a child. The command takes no executable, directory, handle,
+process, or game selection from the caller. It opens the already running inert
+tool's four fixed files and checks all independently supplied pins on their
+held handles before creating any stage, then copies those same inputs to
+separate disposable `clientA` and `clientB` tool directories and seals the new
+run manifest.
+Unexpected files, same-byte aliases and another run's manifest are refused.
+Read-only file and directory handles remain held across both child lifetimes.
+The game package preflight and its `approved-inputs.json` are separate and do
+not approve this tool or launch a game.
+
+The launcher verifies the exact suspended image against the staged path
+before it resumes. It supplies only the two anonymous pipe handles via the
+[Windows explicit handle list](https://learn.microsoft.com/windows/win32/procthread/creating-processes).
+It uses the original 64/116-byte codec and the same bounded supervisor
+exchange. The exact handle list contains only the two anonymous pipe ends.
+The child verifies its staged role and does not use standard I/O. Nothing is
+inferred from stdout, a role environment variable, or a PID received from
+the child. The parent's actual process handle is the lifetime
+authority. If it cannot confirm exit, it refuses the result and leaves
+scratch intact rather than cleaning an active stage. Cleanup retires only
+objects created by the run, using the same open handle that passed
+[Windows file identity](https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-file_id_info)
+checks for the [deletion operation](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle).
+A collision, uncertain ownership, or a failed directory proof leaves
+scratch for inspection. Held inputs and inventory checks do not claim to
+sandbox arbitrary code running with the same Windows account.
+
+This is evidence that the inert tool handoff works, not evidence about a
+Sailwind process or a guest. A real A/B Unity launcher still needs separately
+approved native inputs, its own inherited bootstrap, exact current game
+leases and in-game acceptance. The tool does not read a player's profile,
+create a guest proof, or supply anything to the planner or allowlist.

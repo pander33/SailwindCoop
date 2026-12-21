@@ -26,11 +26,25 @@ internal static partial class Program
 
     private static async Task<int> Main(string[] args)
     {
+        // This child mode has only an exit code and its nominated pipes.
+        // Leave console logging solely to the fixture supervisor.
+        if (args.Length != 0 && args[0] == "--staged-observation-child")
+        {
+            try { return OperatingSystem.IsWindows() ? RunStagedChild(args) : 2; }
+            catch (Exception) { return 9; }
+        }
         try
         {
             if (!OperatingSystem.IsWindows()) return 2;
             if (args.Length != 0 && args[0] == "--synthetic-child") return RunChild(args);
+
             if (args is ["--endpoint-smoke"]) { RunEndpointMemoryCases(); return 0; }
+            if (args.Length != 0 && args[0] == "--staged-smoke")
+            {
+                if (args.Length != 5 || !StagedToolFixture.AreReviewedPins(args[1..])) return 2;
+                await RunStagedCases(args[1..]);
+                return 0;
+            }
             if (args is not ["--smoke"]) return 2;
             await RunCases();
             return 0;
@@ -87,10 +101,17 @@ internal static partial class Program
     {
         if (a.Role != EmbeddedQaObservationRole.OwnerA || b.Role != EmbeddedQaObservationRole.GuestB ||
             !a.HasSameStage(b)) return Result.Refused;
-        long generation = Interlocked.Increment(ref _generation);
         using var owner = Child.Start(a, Simulation.Normal);
         using var guest = Child.Start(launchB, mode);
-        if (owner.Pid == guest.Pid) return Result.Refused;
+        return await ObserveOwnedPair(owner, guest, a, b, timeout);
+    }
+
+    private static async Task<Result> ObserveOwnedPair(Child owner, Child guest,
+        EmbeddedQaObservationContext a, EmbeddedQaObservationContext b, TimeSpan timeout)
+    {
+        if (a.Role != EmbeddedQaObservationRole.OwnerA || b.Role != EmbeddedQaObservationRole.GuestB ||
+            !a.HasSameStage(b) || owner.Pid == guest.Pid) return Result.Refused;
+        long generation = Interlocked.Increment(ref _generation);
         using var deadline = new CancellationTokenSource(timeout);
         try
         {
@@ -114,21 +135,24 @@ internal static partial class Program
         catch (IOException) { return Result.Refused; }
     }
 
+    private interface IOwnedProcess : IDisposable
+    {
+        int Pid { get; }
+        bool StillOwned { get; }
+        Task<bool> WaitCleanExit(CancellationToken deadline);
+    }
+
     private sealed class Child : IDisposable
     {
         private readonly EmbeddedQaObservationContext _assigned;
-        private readonly Process _process;
-        private readonly SafeProcessHandle _handle;
+        private readonly IOwnedProcess _process;
         private readonly Stream _request, _reply;
         private bool _spent;
 
-        private Child(Process started, EmbeddedQaObservationContext assigned)
-        {
-            _assigned = assigned; _process = started; _handle = started.SafeHandle; Pid = started.Id;
-            _request = started.StandardInput.BaseStream; _reply = started.StandardOutput.BaseStream;
-        }
+        internal Child(EmbeddedQaObservationContext assigned, IOwnedProcess process, Stream request, Stream reply)
+        { _assigned = assigned; _process = process; _request = request; _reply = reply; }
 
-        internal int Pid { get; }
+        internal int Pid => _process.Pid;
 
         internal static Child Start(EmbeddedQaObservationContext assigned, Simulation mode)
         {
@@ -148,13 +172,11 @@ internal static partial class Program
                 assigned.Run.ToString("N"), assigned.ManifestSha256, assigned.Slot.ToString(CultureInfo.InvariantCulture), mode.ToString() })
                 start.ArgumentList.Add(value);
             var p = Process.Start(start) ?? throw new InvalidOperationException("Synthetic QA child did not start.");
-            try { return new Child(p, assigned); }
-            catch { try { Reap(p); } finally { p.Dispose(); } throw; }
+            try { return new Child(assigned, new RedirectedProcess(p), p.StandardInput.BaseStream, p.StandardOutput.BaseStream); }
+            catch { try { RedirectedProcess.Reap(p); } finally { p.Dispose(); } throw; }
         }
 
-        internal bool StillOwned(EmbeddedQaObservationContext expected) => _assigned.Matches(expected) &&
-            !_handle.IsInvalid && !_handle.IsClosed && ReferenceEquals(_process.SafeHandle, _handle) &&
-            _process.Id == Pid && !_process.HasExited;
+        internal bool StillOwned(EmbeddedQaObservationContext expected) => _assigned.Matches(expected) && _process.StillOwned;
 
         internal async Task<EmbeddedQaPublicObservation> Read(EmbeddedQaObservationContext expected,
             long generation, CancellationToken deadline)
@@ -182,9 +204,7 @@ internal static partial class Program
         {
             var extra = new byte[1];
             if (await _reply.ReadAsync(extra, deadline) != 0) return false;
-            await _process.WaitForExitAsync(deadline);
-            return !_handle.IsInvalid && !_handle.IsClosed && ReferenceEquals(_handle, _process.SafeHandle) &&
-                _process.Id == Pid && _process.ExitCode == 0;
+            return await _process.WaitCleanExit(deadline);
         }
 
         public void Dispose()
@@ -192,16 +212,39 @@ internal static partial class Program
             try { _request.Dispose(); }
             finally
             {
-                try { Reap(_process); }
-                finally
-                {
-                    try { _reply.Dispose(); }
-                    finally { _process.Dispose(); }
-                }
+                try { _process.Dispose(); }
+                finally { _reply.Dispose(); }
             }
         }
+    }
 
-        private static void Reap(Process p)
+    // Existing standard-pipe smoke keeps its same process ownership contract.
+    private sealed class RedirectedProcess : IOwnedProcess
+    {
+        private readonly Process _process;
+        private readonly SafeProcessHandle _handle;
+
+        internal RedirectedProcess(Process started)
+        { _process = started; _handle = started.SafeHandle; Pid = started.Id; }
+
+        public int Pid { get; }
+        private bool SameHandle => !_handle.IsInvalid && !_handle.IsClosed && ReferenceEquals(_handle, _process.SafeHandle) &&
+            _process.Id == Pid;
+        public bool StillOwned => SameHandle && !_process.HasExited;
+
+        public async Task<bool> WaitCleanExit(CancellationToken deadline)
+        {
+            await _process.WaitForExitAsync(deadline);
+            return SameHandle && _process.ExitCode == 0;
+        }
+
+        public void Dispose()
+        {
+            try { Reap(_process); }
+            finally { _process.Dispose(); }
+        }
+
+        internal static void Reap(Process p)
         {
             if (p.HasExited) return;
             try { p.Kill(); } catch (InvalidOperationException) when (p.HasExited) { }
@@ -212,16 +255,26 @@ internal static partial class Program
 
     private static int RunChild(string[] args)
     {
-        if (!OperatingSystem.IsWindows() || !Console.IsInputRedirected || !Console.IsOutputRedirected ||
-            args.Length != 6 || !byte.TryParse(args[1], out byte role) ||
-            !Guid.TryParseExact(args[2], "N", out var run) ||
-            !int.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out int slot) ||
-            !Enum.TryParse<Simulation>(args[5], out var mode) || !Enum.IsDefined(mode) ||
-            !EmbeddedQaObservationContext.TryCreate((EmbeddedQaObservationRole)role, run, args[3], slot, out var assigned))
-            return 2;
-
+        if (!Console.IsInputRedirected || !Console.IsOutputRedirected || args.Length != 6 ||
+            !TryReadChildArgs(args, out var assigned, out var mode)) return 2;
         using var input = Console.OpenStandardInput();
         using var output = Console.OpenStandardOutput();
+        return RunSyntheticObservation(input, output, assigned, mode);
+    }
+
+    private static bool TryReadChildArgs(string[] args, out EmbeddedQaObservationContext assigned, out Simulation mode)
+    {
+        assigned = default;
+        mode = default;
+        return args.Length >= 6 && byte.TryParse(args[1], out byte role) &&
+            Guid.TryParseExact(args[2], "N", out var run) &&
+            int.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out int slot) &&
+            Enum.TryParse(args[5], out mode) && Enum.IsDefined(mode) &&
+            EmbeddedQaObservationContext.TryCreate((EmbeddedQaObservationRole)role, run, args[3], slot, out assigned);
+    }
+
+    private static int RunSyntheticObservation(Stream input, Stream output, EmbeddedQaObservationContext assigned, Simulation mode)
+    {
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         var request = new byte[ObservationFrame.RequestBytes];
         // This synthetic apphost controls its own thread; it alone performs
