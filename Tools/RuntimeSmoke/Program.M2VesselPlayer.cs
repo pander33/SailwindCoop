@@ -136,37 +136,60 @@ internal static partial class Program
         var instance = coopType.GetProperty("Instance");
         var oldInstance = instance.GetValue(null);
         var world = FormatterServices.GetUninitializedObject(coopType);
-        var session = FormatterServices.GetUninitializedObject(sessionType);
+        var context = Activator.CreateInstance(asm.GetType("SailwindCoop.Sync.CoopSessionContext", true));
+        var session = Activator.CreateInstance(sessionType, context, boat, null, clock);
         coopType.GetProperty("Dedicated").SetValue(world, session);
         var state = sessionType.GetProperty("State");
         var assignedId = sessionType.GetProperty("AssignedNetId");
+        var committed = sessionType.GetField("_joinCommitted", Hidden);
+        var projecting = sessionType.GetField("_projectingScopedJoin", Hidden);
+        var peerField = sessionType.GetField("_serverPeer", Hidden);
+        var peer = FormatterServices.GetUninitializedObject(peerField.FieldType);
+        var connectionState = peerField.FieldType.GetProperty("ConnectionState").PropertyType;
+        peerField.FieldType.GetFields(Hidden | BindingFlags.Public).Single(f => f.FieldType == connectionState)
+            .SetValue(peer, Enum.Parse(connectionState, "Connected"));
         var outbound = playerType.GetMethod("TryGetOutboundPoseRoute", Hidden);
         var classicRoute = playerType.GetMethod("ClassicPoseRoute", Hidden);
         var localId = playerType.GetMethod("LocalPoseNetId", BindingFlags.Static | BindingFlags.NonPublic);
         try
         {
-            foreach (string phase in new[] { "Solo", "Connecting", "LoadingBootstrap", "WaitingCatchUp", "Playing",
-                         "Connecting", "Failed", "Idle", "Solo" })
+            void CheckPose(string cut, string clientState, bool published = false,
+                bool receivingSnapshot = false, bool connected = false, bool maySend = false)
             {
-                instance.SetValue(null, phase == "Solo" ? null : world);
-                state.SetValue(session, Enum.Parse(state.PropertyType, phase == "Solo" ? "Idle" : phase));
-                Assert((bool)boatType.GetProperty("SessionConnected", Hidden).GetValue(boat) == (phase == "Playing") &&
+                bool solo = cut == "Solo";
+                instance.SetValue(null, solo ? null : world);
+                state.SetValue(session, Enum.Parse(state.PropertyType, clientState));
+                committed.SetValue(session, published);
+                projecting.SetValue(session, receivingSnapshot);
+                peerField.SetValue(session, connected ? peer : null);
+                Assert((bool)boatType.GetProperty("SessionConnected", Hidden).GetValue(boat) ==
+                    (clientState == "Playing" && published) &&
                     !(bool)boatType.GetProperty("ClassicHost", Hidden).GetValue(boat) &&
                     !(bool)boatType.GetProperty("ClassicGuest", Hidden).GetValue(boat) &&
                     (int)boatType.GetProperty("BoatCount").GetValue(boat) == 0,
-                    "no legacy role, link or vessel authority without a client assignment at " + phase);
-                bool active = phase != "Solo" && phase != "Idle" && phase != "Failed";
-                bool playing = phase == "Playing";
-                uint expectedId = phase == "Playing" || phase == "WaitingCatchUp" ? 77u : 0u;
+                    "no legacy role, link or vessel authority without a client assignment at " + cut);
+                bool active = !solo && clientState != "Idle" && clientState != "Failed";
+                uint expectedId = clientState == "Playing" || clientState == "WaitingCatchUp" ? 77u : 0u;
                 assignedId.SetValue(session, expectedId);
-                object[] routeArgs = { phase == "Solo" ? null : session, false, null };
-                Assert((bool)outbound.Invoke(player, routeArgs) == playing &&
-                    (bool)routeArgs[1] == playing && routeArgs[2] == null &&
+                object[] routeArgs = { solo ? null : session, false, null };
+                Assert((bool)outbound.Invoke(player, routeArgs) == maySend &&
+                    (bool)routeArgs[1] == maySend && routeArgs[2] == null &&
                     classicRoute.Invoke(player, new object[] { active }) == null &&
                     (uint)localId.Invoke(null, new object[] { active, null }) == expectedId &&
                     (int)playerType.GetProperty("RemoteCount").GetValue(player) == 0,
-                    "the production pose routes use only the assigned WorldServer identity at " + phase);
+                    "the pose route only sends for the published, connected WorldServer session at " + cut);
             }
+            CheckPose("Solo", "Idle");
+            CheckPose("Connecting", "Connecting");
+            CheckPose("Fetching", "LoadingBootstrap", connected: true);
+            CheckPose("Catch-up", "WaitingCatchUp", connected: true);
+            CheckPose("Provisional Playing", "Playing", receivingSnapshot: true, connected: true);
+            CheckPose("Published Playing", "Playing", published: true, connected: true, maySend: true);
+            CheckPose("Lost current peer", "Playing", published: true);
+            CheckPose("Reconnect", "Connecting", connected: true);
+            CheckPose("Failed", "Failed");
+            CheckPose("Idle", "Idle");
+            CheckPose("Solo", "Idle");
         }
         finally { instance.SetValue(null, oldInstance); }
     }

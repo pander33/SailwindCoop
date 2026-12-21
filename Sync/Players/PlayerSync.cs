@@ -655,7 +655,11 @@ namespace SailwindCoop.Sync
         private bool TryGetOutboundPoseRoute(DedicatedClientSession session, out bool dedicatedPlaying,
             out CoopNet classic)
         {
-            dedicatedPlaying = session?.State == DedicatedClientState.Playing;
+            var coop = CoopBehaviour.Instance;
+            // Do not sample or consume the pose cadence during provisional
+            // Playing or while the current WorldServer link is being replaced.
+            dedicatedPlaying = session != null && ReferenceEquals(coop?.Dedicated, session) &&
+                SessionGateway.IsGameplayConnected();
             classic = ClassicPoseRoute(session?.IsActive == true);
             return dedicatedPlaying || classic != null;
         }
