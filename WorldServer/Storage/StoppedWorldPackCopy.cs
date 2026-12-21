@@ -212,7 +212,7 @@ namespace SailwindCoop.WorldServer
         // directory name, a receipt alone, or a successful checkpoint read as
         // evidence for the actual bytes that were delivered.
         internal static string ReadDeliveredImagePin(CheckpointWriter destination, long generation, CheckpointWriter source,
-            bool activationPending = false)
+            StoppedWorldPackProof.ActivationPhase phase = StoppedWorldPackProof.ActivationPhase.Delivered)
         {
             string original = source.RequireStoppedWorldLease(), root = destination.RequireStoppedWorldLease();
             string gen = Path.Combine("generations", generation.ToString("D6", CultureInfo.InvariantCulture));
@@ -228,9 +228,11 @@ namespace SailwindCoop.WorldServer
             if (!WalJournal.ListClosedTransferSegments(original).SequenceEqual(names))
                 throw new InvalidDataException("The delivered World Pack's journal differs from the original source.");
             string[] journal = names.Select(p => Path.Combine("operations", p)).ToArray();
-            string physicalFence = StageFenceName(activationPending);
+            string physicalFence = StageFenceName(phase != StoppedWorldPackProof.ActivationPhase.Delivered);
+            string proofName = phase == StoppedWorldPackProof.ActivationPhase.Activated
+                ? StoppedWorldPackProof.ActivatedMarker : StoppedWorldPackProof.DeliveryMarker;
             var payload = files.Concat(journal).Concat(new[] { physicalFence });
-            RequireExactInventory(root, directories, payload.Concat(new[] { StoppedWorldPackProof.DeliveryMarker }));
+            RequireExactInventory(root, directories, payload.Concat(new[] { proofName }));
             var image = new List<Written>();
             long journalAvailable = JournalLimit;
             foreach (string file in payload)

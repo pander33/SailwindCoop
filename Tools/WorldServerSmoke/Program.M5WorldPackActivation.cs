@@ -22,8 +22,10 @@ internal static partial class Program
             () => M5ActivationRestartsBeforeCommit(root));
         Test("M5 an interrupted activation cannot replace an occupied final audit",
             () => M5ActivationDoesNotOverwrite(root));
-        Test("M5 a fault after final activation stays one-way across a fresh ordinary host",
+        Test("M5 a lost final activation result reconciles the exact committed cut without another write",
             () => M5ActivationReopensAfterCommit(root));
+        Test("M5 committed activation reconciliation refuses changed proof, owner and delivered primary",
+            () => M5ActivationRejectsChangedCommittedResult(root));
         Test("M5 incomplete or mismatched retained activation evidence cannot open a writer",
             () => M5ActivationGuardRejectsAmbiguousPairs(root));
         Test("M5 an activated path cannot host a valid checkpoint from a different world",
@@ -97,7 +99,9 @@ internal static partial class Program
                 M5ExpectExistingWorldBusy(f.Destination);
                 M5StageRefuses(() => M5OrdinaryStartup(f.World.Source), "retired for transfer");
             };
-            activation.Activate(preview);
+            Assert(!preview.ConfirmsExistingActivation &&
+                activation.Activate(preview) == StoppedWorldPackActivation.Outcome.Committed,
+                "The first explicit cutover reports a new durable activation.");
         }
         M5ActivationCheckRenames(f, source, destination, committed: true);
 
@@ -185,7 +189,7 @@ internal static partial class Program
         using (var activation = M5PrepareActivation(f))
         {
             activation.BeforeFinalRenameForTest = () => File.WriteAllText(collision, "unrelated existing metadata");
-            M5StageRefuses(() => activation.Activate(activation.Preview), "markers are incomplete, ambiguous or already activated");
+            M5StageRefuses(() => activation.Activate(activation.Preview), "markers are incomplete or ambiguous");
         }
         M5ActivationOrdinaryHostsRemainBlocked(f);
         Assert(File.ReadAllText(collision) == "unrelated existing metadata", "A competing final file remains untouched.");
@@ -201,9 +205,77 @@ internal static partial class Program
         var destination = M4FileSnapshot(f.Destination);
         M5ActivationBoundaryFault(f, afterCommit: true);
         M5ActivationCheckRenames(f, source, destination, committed: true);
-        M5StageRefuses(() => { using var already = M5PrepareActivation(f); }, "already activated");
+        var committed = M4FileSnapshot(f.Destination);
+        StoppedWorldPackActivation.Intent stale;
+        using (var readOnly = M5PrepareActivation(f)) stale = readOnly.Preview;
+        Assert(stale.ConfirmsExistingActivation && M4SameFiles(f.Destination, committed),
+            "A fresh preview can distinguish an already committed result without touching the destination.");
+        using (var fresh = M5PrepareActivation(f))
+            M5StageRefuses(() => fresh.Activate(stale), "Confirm this exact");
+        using (var repeat = M5PrepareActivation(f))
+        {
+            M5ExpectExistingWorldBusy(f.World.Source);
+            M5ExpectExistingWorldBusy(f.Destination);
+            void UnexpectedWrite() => throw new InvalidOperationException("Reconciliation tried to change a durable marker.");
+            repeat.AfterFenceRetentionForTest = UnexpectedWrite;
+            repeat.BeforeFinalRenameForTest = UnexpectedWrite;
+            repeat.AfterFinalRenameForTest = UnexpectedWrite;
+            Assert(repeat.Preview.ConfirmsExistingActivation && repeat.Preview.DeliveryId == f.Delivery &&
+                repeat.Preview.PendingRecipient == f.World.Recipient &&
+                repeat.Activate(repeat.Preview) == StoppedWorldPackActivation.Outcome.AlreadyCommitted,
+                "Retry of the exact committed delivery reports its result, not a second activation.");
+        }
+        Assert(M4SameFiles(f.World.Source, source) && M4SameFiles(f.Destination, committed),
+            "Preparing and confirming an already committed result changes neither world nor its lock files.");
+
         M5OpenActivatedDestination(f);
-        Assert(M4SameFiles(f.World.Source, source), "A fault after the final rename never rolls back retirement.");
+        var successor = M4FileSnapshot(f.Destination);
+        M5StageRefuses(() => { using var replayed = M5PrepareActivation(f); }, "closed checkpoint manifest or operation cut has changed");
+        Assert(M4SameFiles(f.Destination, successor) && M4SameFiles(f.World.Source, source),
+            "The historical operation cannot replace a successor after ordinary Continue.");
+        M5OpenActivatedDestination(f);
+    }
+
+    private static void M5ActivationRejectsChangedCommittedResult(string root)
+    {
+        var f = new M5RetirementFixture(root);
+        M5RetireForActivation(f);
+        M5ActivationBoundaryFault(f, afterCommit: true);
+        var source = M4FileSnapshot(f.World.Source);
+        M5StageRefuses(() =>
+        {
+            using var wrong = StoppedWorldPackActivation.Prepare(f.World.Source, f.Destination,
+                f.Delivery, f.World.Fingerprint, f.World.OtherKey);
+        }, "matching Embedded origin");
+        M5StageRefuses(() =>
+        {
+            using var wrong = StoppedWorldPackActivation.Prepare(f.World.Source, f.Destination,
+                Guid.NewGuid(), f.World.Fingerprint, f.World.OwnerKey);
+        }, "does not match the recorded delivery");
+
+        // Exactly the same destination can contain a syntactically valid but
+        // different recipient receipt. Never use it to reconstruct ownership.
+        string final = Path.Combine(f.Destination, StoppedWorldPackProof.ActivatedMarker);
+        byte[] proof = File.ReadAllBytes(final);
+        byte[] changed = (byte[])proof.Clone();
+        changed[sizeof(uint) + 3 * 16] ^= 1;
+        File.WriteAllBytes(final, changed);
+        var wrongAudit = M4FileSnapshot(f.Destination);
+        M5StageRefuses(() => { using var wrong = M5PrepareActivation(f); }, "activated World Pack audit changed");
+        Assert(M4SameFiles(f.Destination, wrongAudit), "An unrelated activation receipt must remain untouched.");
+        File.WriteAllBytes(final, proof);
+
+        string primary = Path.Combine(f.Destination, "server.config.json");
+        var committed = M4FileSnapshot(f.Destination);
+        using (var readOnly = M5PrepareActivation(f))
+        {
+            File.AppendAllText(primary, " ");
+            var wrongConfig = M4FileSnapshot(f.Destination);
+            M5StageRefuses(() => readOnly.Activate(readOnly.Preview), "primary configuration changed");
+            Assert(M4SameFiles(f.Destination, wrongConfig), "Even after preview, do not repair or accept a changed primary.");
+        }
+        Assert(M4SameFiles(f.World.Source, source) && !M4SameFiles(f.Destination, committed),
+            "Refusing historical confirmation does not rewrite either side or clear retirement.");
     }
 
     private static void M5ActivationBoundaryFault(M5RetirementFixture f, bool afterCommit)

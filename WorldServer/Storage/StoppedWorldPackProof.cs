@@ -108,14 +108,19 @@ namespace SailwindCoop.WorldServer
         // While an activation is pending, the original delivery name always
         // remains a hard fence. A retained prepare marker is also a fence if
         // its exact destination-bound audit is ever missing or invalid.
-        internal static bool ActivationNeedsFirstRename(CheckpointWriter destination)
+        internal enum ActivationPhase { Delivered, Retained, Activated }
+
+        internal static ActivationPhase ReadActivationPhase(CheckpointWriter destination)
         {
             string root = destination.RequireStoppedWorldLease();
             bool staged = MarkerExists(root, CheckpointWriter.WorldPackStageMarker);
-            bool prepared = MarkerExists(root, ActivationPendingMarker);
-            if (staged == prepared || MarkerExists(root, ActivatedMarker))
-                throw new InvalidDataException("The required World Pack activation markers are incomplete, ambiguous or already activated.");
-            return staged;
+            bool retained = MarkerExists(root, ActivationPendingMarker);
+            bool delivered = MarkerExists(root, DeliveryMarker);
+            bool activated = MarkerExists(root, ActivatedMarker);
+            if (staged && !retained && delivered && !activated) return ActivationPhase.Delivered;
+            if (!staged && retained && delivered && !activated) return ActivationPhase.Retained;
+            if (!staged && retained && !delivered && activated) return ActivationPhase.Activated;
+            throw new InvalidDataException("The required World Pack activation markers are incomplete or ambiguous.");
         }
 
         internal static void RetainActivationFence(CheckpointWriter destination) =>
