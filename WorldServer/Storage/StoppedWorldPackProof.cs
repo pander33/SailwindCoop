@@ -297,7 +297,7 @@ namespace SailwindCoop.WorldServer
 
         private static string ExtendedLocalPath(string path) => @"\\?\" + Path.GetFullPath(path);
 
-        private static string PathPin(string path)
+        internal static string PathPin(string path)
         {
             string full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (Path.DirectorySeparatorChar == (char)92) full = full.ToUpperInvariant();

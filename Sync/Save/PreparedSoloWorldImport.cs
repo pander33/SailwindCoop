@@ -26,29 +26,35 @@ namespace SailwindCoop.Sync
         {
             internal readonly int SaveSlot, ProfileSlot;
             internal readonly Guid Recipient, WorldId;
-            internal readonly string SourceDigest, WorldName, StageDirectory;
+            internal readonly string SourceDigest, WorldName, StageDirectory, EmbeddedDestination;
 
-            internal Intent(int saveSlot, int profileSlot, Guid recipient, Guid world, string digest, string title, string stage)
+            internal Intent(int saveSlot, int profileSlot, Guid recipient, Guid world, string digest, string title,
+                string stage, SoloImportDestination destination)
             {
                 SaveSlot = saveSlot; ProfileSlot = profileSlot; Recipient = recipient; WorldId = world;
                 SourceDigest = digest; WorldName = title; StageDirectory = stage;
+                EmbeddedDestination = destination?.WorldDirectory;
             }
         }
 
         private readonly object _gate = new object();
         private readonly EmbeddedLocalOwnerPin _owner;
         private readonly Func<bool> _stillSelected;
+        private readonly SoloImportDestination _destination;
         private FileStream _primary, _identity;
         private bool _operationActive;
         internal Intent Preview { get; }
 
         private PreparedSoloWorldImport(FileStream primary, FileStream identity, EmbeddedLocalOwnerPin owner,
-            Func<bool> stillSelected, int saveSlot, int profileSlot, string root, string title, string sourceDigest)
+            Func<bool> stillSelected, int saveSlot, int profileSlot, string root, string title, string sourceDigest,
+            string trustedEmbeddedWorldsRoot)
         {
             _primary = primary; _identity = identity; _owner = owner; _stillSelected = stillSelected;
             Guid worldId = StageWorldId(saveSlot, owner.PlayerId, sourceDigest);
+            if (trustedEmbeddedWorldsRoot != null)
+                _destination = SoloImportDestination.Select(trustedEmbeddedWorldsRoot, worldId, primary.Name, identity.Name);
             Preview = new Intent(saveSlot, profileSlot, owner.PlayerId, worldId, sourceDigest, title,
-                ReservedStagePath(root, worldId));
+                ReservedStagePath(root, worldId), _destination);
         }
 
         // The future owner controller must obtain the trusted directory from
@@ -59,7 +65,28 @@ namespace SailwindCoop.Sync
         // stage is not consent. Never accept player-supplied network bytes.
         internal static PreparedSoloWorldImport Prepare(string trustedVanillaSlotDirectory, string selectedSlotPrimary,
             int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot, Guid confirmedRecipient, string stagingRoot,
-            string worldName, Func<bool> selectedSoloStillCurrent)
+            string worldName, Func<bool> selectedSoloStillCurrent) =>
+            PrepareCore(trustedVanillaSlotDirectory, selectedSlotPrimary, selectedSaveSlot, selectedConfigRoot,
+                selectedProfileSlot, confirmedRecipient, stagingRoot, worldName, selectedSoloStillCurrent, null);
+
+        // A distinct explicit selection of the eventual ordinary Embedded
+        // destination. It still only stages; the source and staged genesis
+        // are held just as in the older private operation.
+        internal static PreparedSoloWorldImport PrepareForEmbedded(string trustedVanillaSlotDirectory,
+            string selectedSlotPrimary, int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot,
+            Guid confirmedRecipient, string stagingRoot, string worldName, string trustedEmbeddedWorldsRoot,
+            Func<bool> selectedSoloStillCurrent)
+        {
+            if (string.IsNullOrWhiteSpace(trustedEmbeddedWorldsRoot))
+                throw new InvalidDataException("Select the independently verified Embedded worlds root.");
+            return PrepareCore(trustedVanillaSlotDirectory, selectedSlotPrimary, selectedSaveSlot, selectedConfigRoot,
+                selectedProfileSlot, confirmedRecipient, stagingRoot, worldName, selectedSoloStillCurrent,
+                trustedEmbeddedWorldsRoot);
+        }
+
+        private static PreparedSoloWorldImport PrepareCore(string trustedVanillaSlotDirectory, string selectedSlotPrimary,
+            int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot, Guid confirmedRecipient, string stagingRoot,
+            string worldName, Func<bool> selectedSoloStillCurrent, string trustedEmbeddedWorldsRoot)
         {
             if (selectedSaveSlot < CoopSettingsLogic.MinSaveSlot || selectedSaveSlot > CoopSettingsLogic.MaxVanillaSaveSlot ||
                 CoopSettingsLogic.IsDedicatedCoopSlot(selectedSaveSlot) || !LocalInstanceSlot.IsValidSlot(selectedProfileSlot) ||
@@ -105,7 +132,7 @@ namespace SailwindCoop.Sync
                     throw new InvalidDataException("The selected existing local identity does not match the confirmed recipient.");
                 var digest = ReadSourceDigest(primary);
                 var preparation = new PreparedSoloWorldImport(primary, identity, owner, selectedSoloStillCurrent,
-                    selectedSaveSlot, selectedProfileSlot, root, title, digest);
+                    selectedSaveSlot, selectedProfileSlot, root, title, digest, trustedEmbeddedWorldsRoot);
                 preparation.RecheckSelection();
                 return preparation;
             }
@@ -174,7 +201,7 @@ namespace SailwindCoop.Sync
             using var file = OpenPrimary(path);
             using var reader = new BinaryReader(file);
             if (file.Length != expected.Length || !reader.ReadBytes(expected.Length).SequenceEqual(expected))
-                throw new InvalidDataException("The existing Solo import receipt does not match the confirmed source, recipient and stage.");
+                throw new InvalidDataException("The existing Solo import receipt does not match the confirmed source, recipient, stage or destination.");
             RecheckSelection();
             VerifyGenesis(stage, actual, digest, out _, out _);
         }
@@ -223,6 +250,8 @@ namespace SailwindCoop.Sync
         }
 
         private byte[] Receipt(string fingerprint, string configDigest) =>
+            _destination != null ? _destination.EncodeStagedProof(Preview.SaveSlot, Preview.ProfileSlot, Preview.Recipient,
+                _primary.Name, _identity.Name, Preview.StageDirectory, Preview.SourceDigest, fingerprint, configDigest) :
             Encoding.ASCII.GetBytes(ReceiptTag + "\n" + Preview.SaveSlot.ToString(CultureInfo.InvariantCulture) + "\n" +
                 Preview.ProfileSlot.ToString(CultureInfo.InvariantCulture) + "\n" + Preview.Recipient.ToString("N") + "\n" + Preview.WorldId.ToString("N") + "\n" +
                 Preview.SourceDigest + "\n" + fingerprint + "\n" + configDigest + "\n");
@@ -333,6 +362,7 @@ namespace SailwindCoop.Sync
                 throw new InvalidDataException("The held local identity no longer matches the approved Solo import recipient.");
             if (ReadSourceDigest(_primary) != Preview.SourceDigest)
                 throw new InvalidDataException("The held native slot differs from the approved Solo snapshot.");
+            _destination?.RequireUnoccupied();
         }
 
         private static void RequireSeparateRoot(string stagingRoot, string source, string key)

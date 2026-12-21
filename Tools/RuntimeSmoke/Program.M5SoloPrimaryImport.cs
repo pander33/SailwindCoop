@@ -30,6 +30,10 @@ internal static partial class Program
                 M5SoloFixture Fixture(string name) => new M5SoloFixture(plugin, saveContainer, Path.Combine(root, name));
                 Test("M5 Solo candidate is a canonical, private checked genesis with an idempotent restart", () =>
                     M5SoloCheckGenesis(Fixture("canonical")));
+                Test("M5 Solo staging binds the exact future Embedded destination and neither migrates nor activates a stage", () =>
+                    M5SoloBindsEmbeddedDestination(Fixture("bound"), Fixture("legacy")));
+                Test("M5 Solo rejects a destination collision before creating or replacing any world data", () =>
+                    M5SoloRejectsBoundDestinationCollision(Fixture("target-collision")));
                 Test("M5 Solo refuses an unsupported staged file path before reserving any world", () =>
                     M5SoloCheckStagePathBudget(Fixture("path")));
                 Test("M5 Solo requires exact held canonical native and identity primaries, no backup or hardlink", () =>
@@ -103,6 +107,12 @@ internal static partial class Program
                 { Path.GetDirectoryName(Primary), path ?? Primary, slot, ConfigPath, profile, recipient ?? Owner, stagingRoot ?? StageRoot, "Fixture Solo",
                     current ?? (Func<bool>)(() => true) });
 
+        internal IDisposable PrepareForEmbedded(string trustedRoot, Func<bool> current = null) =>
+            (IDisposable)Plugin.GetType("SailwindCoop.Sync.PreparedSoloWorldImport", true)
+                .GetMethod("PrepareForEmbedded", M5SoloStatic).Invoke(null, new object[]
+                { Path.GetDirectoryName(Primary), Primary, Slot, ConfigPath, ProfileSlot, Owner, StageRoot, "Fixture Solo",
+                    trustedRoot, current ?? (Func<bool>)(() => true) });
+
         internal object Preview(IDisposable pending) =>
             pending.GetType().GetProperty("Preview", M5SoloInstance).GetValue(pending, null);
 
@@ -128,6 +138,89 @@ internal static partial class Program
     private const BindingFlags M5SoloStatic = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
     private const BindingFlags M5SoloInstance = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
     private static object M5SoloField(object obj, string name) => obj.GetType().GetField(name, M5SoloInstance).GetValue(obj);
+
+    private static void M5SoloBindsEmbeddedDestination(M5SoloFixture f, M5SoloFixture legacy)
+    {
+        const string name = ".world-pack-solo-import";
+        string targetRoot = Path.Combine(f.ConfigPath, "SailwindCoop", "embedded-worlds");
+        string otherRoot = Path.Combine(f.Root, "another-owner-root");
+        Directory.CreateDirectory(targetRoot);
+        Directory.CreateDirectory(otherRoot);
+        string stage, destination;
+        using (var pending = f.PrepareForEmbedded(targetRoot))
+        {
+            var intent = f.Preview(pending);
+            Guid id = (Guid)M5SoloField(intent, "WorldId");
+            destination = (string)M5SoloField(intent, "EmbeddedDestination");
+            Assert(destination == Path.Combine(targetRoot, id.ToString("N")) &&
+                !Directory.EnumerateFileSystemEntries(targetRoot).Any() &&
+                !Directory.EnumerateFileSystemEntries(f.StageRoot).Any(),
+                "The approved exact destination is the ordinary owner-root UUID, without creating any world during preview.");
+            AssertWriteDenied(f.Primary);
+            AssertWriteDenied(f.Key);
+            stage = f.Stage(pending, intent);
+        }
+
+        string Hash(byte[] bytes) => BitConverter.ToString(M5HashBytes(bytes)).Replace("-", "");
+        string PathPin(string path) => Hash(Encoding.UTF8.GetBytes(Path.GetFullPath(path).ToUpperInvariant()));
+        string[] proof = File.ReadAllText(Path.Combine(stage, name), Encoding.ASCII).Split('\n');
+        var actual = f.Read(stage);
+        var fingerprint = (string)actual[3].GetType().GetMethod("DurableFingerprint", M5SoloInstance).Invoke(actual[3], null);
+        Assert(proof.Length == 14 && proof[0] == "SWSO2" && proof[1] == "3" && proof[2] == "2" &&
+            proof[3] == f.Owner.ToString("N") && proof[4] == Path.GetFileName(destination) &&
+            proof[5] == PathPin(f.Primary) && proof[6] == PathPin(f.Key) && proof[7] == PathPin(stage) &&
+            proof[8] == PathPin(targetRoot) && proof[9] == PathPin(destination) &&
+            proof[10] == Hash(f.Initial[f.Primary]) && proof[11] == fingerprint &&
+            proof[12] == Hash(File.ReadAllBytes(Path.Combine(stage, "server.config.json"))) && proof[13] == "",
+            "The exact SWSO2 receipt binds source, identity, detached genesis and the independently selected destination without raw paths.");
+
+        var saved = M5SoloSnapshot(stage);
+        using (var same = f.PrepareForEmbedded(targetRoot))
+            Assert(f.Stage(same) == stage, "A new same-target approval can reverify, not replace, its exact staged receipt.");
+        using (var redirected = f.PrepareForEmbedded(otherRoot))
+            M5SoloRefuses(() => f.Stage(redirected), "receipt does not match");
+        using (var noTarget = f.Prepare())
+            M5SoloRefuses(() => f.Stage(noTarget), "receipt does not match");
+        Assert(M5SoloSameFiles(stage, saved) && !Directory.EnumerateFileSystemEntries(targetRoot).Any() &&
+            !Directory.EnumerateFileSystemEntries(otherRoot).Any(), "Retargeting never edits the verified stage or a destination.");
+        M5SoloRefuses(() => { using var writer = (IDisposable)Activator.CreateInstance(f.Core("CheckpointWriter"), stage); },
+            "staged offline");
+        f.AssertOriginals();
+
+        using (var before = legacy.Prepare()) stage = legacy.Stage(before);
+        Assert(File.ReadAllText(Path.Combine(stage, name), Encoding.ASCII).StartsWith("SWSO1\n", StringComparison.Ordinal),
+            "An old stage has no evidence of any selected destination.");
+        targetRoot = Path.Combine(legacy.ConfigPath, "SailwindCoop", "embedded-worlds");
+        Directory.CreateDirectory(targetRoot);
+        saved = M5SoloSnapshot(stage);
+        using (var attemptedUpgrade = legacy.PrepareForEmbedded(targetRoot))
+            M5SoloRefuses(() => legacy.Stage(attemptedUpgrade), "receipt does not match");
+        Assert(M5SoloSameFiles(stage, saved) && !Directory.EnumerateFileSystemEntries(targetRoot).Any(),
+            "Older stages are not promoted or rewritten as if their creation had selected a destination.");
+        legacy.AssertOriginals();
+    }
+
+    private static void M5SoloRejectsBoundDestinationCollision(M5SoloFixture f)
+    {
+        string ownerRoot = Path.Combine(f.ConfigPath, "SailwindCoop", "embedded-worlds");
+        Directory.CreateDirectory(ownerRoot);
+        M5SoloRefuses(() => { using var relative = f.PrepareForEmbedded("not-a-trusted-worlds-root"); }, "exact local Embedded");
+        M5SoloRefuses(() => { using var native = f.PrepareForEmbedded(Path.GetDirectoryName(f.Primary)); }, "separate from");
+        using (var pending = f.PrepareForEmbedded(ownerRoot))
+        {
+            var intent = f.Preview(pending);
+            string collision = (string)M5SoloField(intent, "EmbeddedDestination");
+            Directory.CreateDirectory(collision);
+            byte[] note = { 12, 34, 56 };
+            string file = Path.Combine(collision, "unchanged.fixture");
+            File.WriteAllBytes(file, note);
+            M5SoloRefuses(() => f.Stage(pending, intent), "destination is already occupied");
+            Assert(!Directory.EnumerateFileSystemEntries(f.StageRoot).Any() &&
+                Directory.GetFileSystemEntries(collision).SequenceEqual(new[] { file }) && File.ReadAllBytes(file).SequenceEqual(note),
+                "A competitor after preview is never adopted or modified and the import emits no payload.");
+        }
+        f.AssertOriginals();
+    }
 
     private static void M5SoloCheckStagePathBudget(M5SoloFixture f)
     {
@@ -541,7 +634,8 @@ internal static partial class Program
         bool Calls(MethodDefinition m, Func<MethodReference, bool> predicate) =>
             m.Body.Instructions.Any(i => i.Operand is MethodReference call && predicate(call));
         Assert(prepared != null && !prepared.IsPublic &&
-            !methods.Any(m => Calls(m, c => c.DeclaringType.FullName == prepared.FullName && (c.Name == "Stage" || c.Name == "Prepare"))),
+            !methods.Any(m => Calls(m, c => c.DeclaringType.FullName == prepared.FullName &&
+                (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded"))),
             "No ordinary session, direct writer, menu or reverse operation invokes private Solo staging.");
     }
 }
