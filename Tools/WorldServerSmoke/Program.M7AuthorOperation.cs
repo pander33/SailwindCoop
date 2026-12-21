@@ -411,7 +411,7 @@ internal static partial class Program
                     new AtomicIntentReply { Ticket = request.Handle, Terms = request.CopyBody() }));
             case W.Tag.Status:
                 Assert(request.BodySize == 0, "existing private Status has no mutation payload");
-                return s.Project(request, s.Call(key, Ex.Action.Status, price));
+                return RequireM7CompassStatus(s, request, Ex.Request(price));
             default: throw new InvalidOperationException("The author sample has no other route.");
         }
     }

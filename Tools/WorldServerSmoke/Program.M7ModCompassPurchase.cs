@@ -244,7 +244,7 @@ internal static partial class Program
                 "reconnect does not turn unresolved exact consent into a new purchase");
             var status = rejoin.StatusExact(prior, Ex.Domain, Ex.Request(M7CompassFixture.Price));
             Assert(status?.Type == W.Tag.Status, "read-only recovery of the original key");
-            var typedReceipt = recovered.Project(status, recovered.Call(k, Ex.Action.Status));
+            var typedReceipt = RequireM7CompassStatus(recovered, status, Ex.Request(M7CompassFixture.Price));
             Assert(typedReceipt.Operation == operation && typedReceipt.BodyEquals(receipt) &&
                 rejoin.Observe(typedReceipt) == Client.Notice.Applied && rejoin.TryReadCurrentJournal(out var resolved) && !resolved.Pending,
                 "the one authoritative receipt resolves only the matching saved client intent");
@@ -268,6 +268,11 @@ internal static partial class Program
         Assert(later.Db.LastOperationId == operation + 1 && later.Catalog.Manifest.Pin == pin,
             "new checkpoint plus uncovered WAL replayed under the same retained catalog pin");
         AssertM7CompassPaid(later, k, operation, purchasedItem, modRevision, receipt, readStatus: true);
+        var historical = new W.Frame(W.Tag.Status, later.Player.ScopedJoin.Run,
+            new W.Key(later.Scope, k.Sequence, k.IntentId));
+        var exact = RequireM7CompassStatus(later, historical, Ex.Request(M7CompassFixture.Price));
+        Assert(exact.Type == W.Tag.Applied && exact.Operation == operation && exact.BodyEquals(receipt) && exact.Cut == operation + 1,
+            "selected route recovers the original result, not a new order, after checkpoint plus unrelated WAL");
         Assert(later.Call(k, Ex.Action.Status, price: M7CompassFixture.Price + 1).Status == AtomicIntentStatus.Conflict,
             "closed request binding survived checkpoint and late WAL");
     }

@@ -12,6 +12,7 @@ internal static partial class Program
     {
         RunM7ModOperationClient(root);
         RunM7ModCompassPurchase(root);
+        RunM7CompassStatusBoundary(root);
         RunM7AuthorExample(root);
         RunM7CompassReadiness(root);
         RunM7PluginAtomicRegistryTests(root);

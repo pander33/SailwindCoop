@@ -2,13 +2,14 @@ using System;
 using System.IO;
 using System.Text;
 using SailwindCoop.Net;
+using W = SailwindCoop.Net.AtomicIntentWire;
 
 namespace SailwindCoop.WorldServer
 {
     public sealed partial class ModStateStore
     {
-        // Closed A11 example: compiled single-site effect, not a mod authoring
-        // engine, wire handler, feature flag or production replay registration.
+        // Closed A11 single-site effect. The opt-in Status bridge below does not
+        // register a route, advertise a feature or select a production reducer.
         // Changes a real native wallet, shore item and shelf stock and one
         // existing mod-owned counter in the SAME AtomicIntent Applied frame.
         internal sealed class AtomicModCompassPurchase : IAtomicBoundRequestDomain
@@ -106,14 +107,77 @@ namespace SailwindCoop.WorldServer
 
             private static AtomicIntentReply Refused() => new AtomicIntentReply { Status = AtomicIntentStatus.Refused };
 
+            private static byte[] CopyCanonicalRequest(byte[] command, out int debit)
+            {
+                debit = 0;
+                if (command?.Length != Identity.Length + 4) return null;
+                var detached = AtomicIntentCodec.Copy(command);
+                return TryRequest(detached, out debit) ? detached : null;
+            }
+
+            // Common bound coordinator lookup. Deliberately never use the legacy V2 receipt
+            // cache, the live merchant, an action ticket or a second durable journal.
+            private static AtomicIntentReply ReadBoundResult(WalTransactionService tx, Guid actor, AtomicIntentKey key,
+                Guid route, long now, byte[] request, int debit, bool readOnlyStatus)
+            {
+                var seen = tx.AtomicIntents.GetBoundStatus(actor, key, route, now, Domain, request, readOnlyStatus);
+                if (seen.Status == AtomicIntentStatus.Applied &&
+                    (!TryReceipt(seen.Result, out var paid) || paid.Native.Debit != debit))
+                    return new AtomicIntentReply { Status = AtomicIntentStatus.Unavailable };
+                return seen;
+            }
+
+            // Private recovery ingress for the explicitly selected reducer instance. The caller
+            // supplies the route captured at authenticated receive and the original versioned
+            // canonical request. Status stays empty on the existing wire and cannot execute.
+            // Call on the serialized host event loop. This does not negotiate/register a capability.
+            internal bool TryReadStatusFrame(WalTransactionService tx, SessionRegistry sessions, WorldClientSession peer,
+                Guid receivedRoute, W.Frame status, byte[] originalCommand, long now, out W.Frame reply)
+            {
+                reply = null;
+                if (tx == null || receivedRoute == Guid.Empty || status?.Type != W.Tag.Status) return false;
+                var request = CopyCanonicalRequest(originalCommand, out int debit);
+                if (request == null) return false;
+
+                lock (tx.SyncRoot)
+                {
+                    try
+                    {
+                        if (!store.TryGetAtomicModRoute(tx, this, sessions, peer, Mod, Owner, Schema, out var route) ||
+                            route != receivedRoute || status.Run != peer.ScopedJoin.Run) return false;
+
+                        var db = tx.Database;
+                        const DurableWorldFeatures required = DurableWorldFeatures.ScopedAuthorityV1 | DurableWorldFeatures.AtomicIntentV1;
+                        if (!ReferenceEquals(db, store._db) || !db.IsDurableCommandWorld ||
+                            (db.RequiredDurableFeatures & required) != required || !Guid.TryParse(db.WorldId, out var world)) return false;
+
+                        var actual = new W.Scope(world, db.WorldEpoch, AtomicIntentWal.ReadLineage(db), peer.PlayerId);
+                        if (!actual.SameActorWorld(status.K.Stream)) return false;
+
+                        // Preserve the request's lineage for the ordinary WrongLineage diagnostic;
+                        // never reinterpret a receipt or use the active lineage to re-key it.
+                        var key = new AtomicIntentKey(actual.World, actual.Epoch, status.K.Stream.Lineage,
+                            actual.Actor, status.K.Sequence, status.K.Id);
+                        var result = ReadBoundResult(tx, actual.Actor, key, route, now, request, debit, readOnlyStatus: true);
+                        if (!store.TryGetAtomicModRoute(tx, this, sessions, peer, Mod, Owner, Schema, out route))
+                            return false;
+                        return AtomicIntentWireAdapter.TryMap(peer.ScopedJoin.Run, receivedRoute, route, actual, status, result, out reply);
+                    }
+                    catch (Exception e) when (e is IOException || e is InvalidDataException || e is InvalidOperationException)
+                    {
+                        reply = null;
+                        return false; // No correlated historical payload from a cut we could not read.
+                    }
+                }
+            }
+
             internal AtomicIntentReply Handle(WalTransactionService tx, SessionRegistry sessions, WorldClientSession peer,
                 AtomicIntentKey key, byte[] command, Action action, long now, long utc, AtomicInstalledCatalogV1 installed = null,
                 ShelfWitness witness = default, Guid ticket = default, byte[] echoedTerms = null)
             {
-                if (tx == null || action < Action.Status || action > Action.Cancel ||
-                    command == null || command.Length != Identity.Length + 4) return Refused();
-                byte[] request = AtomicIntentCodec.Copy(command);
-                if (!TryRequest(request, out var debit)) return Refused();
+                if (tx == null || action < Action.Status || action > Action.Cancel) return Refused();
+                byte[] request = CopyCanonicalRequest(command, out int debit);
+                if (request == null) return Refused();
                 // Opening/settling a new offer must share its host observation's
                 // writer turn. Status and exact terminal replay need no live merchant.
                 bool observingUnderWriter = System.Threading.Monitor.IsEntered(tx.SyncRoot);
@@ -122,10 +186,7 @@ namespace SailwindCoop.WorldServer
                     if (!store.TryGetAtomicModRoute(tx, this, sessions, peer, Mod, Owner, Schema, out var route)) return Refused();
                     Guid actor = peer.PlayerId;
                     var writer = tx.AtomicIntents;
-                    var seen = writer.GetBoundStatus(actor, key, route, now, Domain, request, action == Action.Status);
-                    if (seen.Status == AtomicIntentStatus.Applied &&
-                        (!TryReceipt(seen.Result, out var paid) || paid.Native.Debit != debit))
-                        return new AtomicIntentReply { Status = AtomicIntentStatus.Unavailable };
+                    var seen = ReadBoundResult(tx, actor, key, route, now, request, debit, readOnlyStatus: action == Action.Status);
                     if (action == Action.Status || seen.Status != AtomicIntentStatus.Pending && seen.Status != AtomicIntentStatus.PendingNoLiveTicket &&
                         seen.Status != AtomicIntentStatus.NotOpenAtCut) return seen;
                     if (action == Action.Cancel)

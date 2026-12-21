@@ -1,5 +1,6 @@
 using System;
 using SailwindCoop.Net;
+using W = SailwindCoop.Net.AtomicIntentWire;
 
 namespace SailwindCoop.WorldServer
 {
@@ -15,6 +16,17 @@ namespace SailwindCoop.WorldServer
                 return true;
             route = Guid.Empty;
             return false;
+        }
+
+        // Explicitly opted-in composition only. Nothing here selects/registers the private
+        // reducer, enables a payment or sends on the wire. The eventual typed owner dispatcher
+        // must already have negotiated support and captured the receive route and command.
+        internal bool TryReadAtomicModCompassStatus(ModStateStore.AtomicModCompassPurchase selected,
+            WorldClientSession buyer, Guid receivedRoute, W.Frame status, byte[] originalCommand, out W.Frame reply)
+        {
+            reply = null;
+            return selected != null && RequiresScopedAuthorityV1 &&
+                selected.TryReadStatusFrame(WalTx, Sessions, buyer, receivedRoute, status, originalCommand, CurrentLogicMs(), out reply);
         }
 
         private static AtomicIntentReply ShelfReply(AtomicIntentReply reply) =>
