@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
         private Attempt _active;
         private MissionEntry[] _journal;
         private Guid[] _generations;
+        private readonly Guid[] _redrawnBoardGenerations = new Guid[CrewMissionStateMsg.MaxMissions];
         private uint _journalRevision;
         private int _sends;
         private float _next, _deadline;
@@ -40,6 +41,7 @@ namespace SailwindCoop.Sync
             _active = null;
             _journal = null;
             _generations = null;
+            Array.Clear(_redrawnBoardGenerations, 0, _redrawnBoardGenerations.Length);
             _journalRevision = 0;
         }
 
@@ -106,15 +108,51 @@ namespace SailwindCoop.Sync
             attempt.Freight = generation;
         }
 
-        internal void ObserveJournal(uint revision, MissionEntry[] journal, Guid[] generations, Action<Attempt, bool> project)
+        internal void ObserveJournal(uint revision, MissionEntry[] journal, Guid[] generations, Action<Attempt, bool> project,
+            Func<MissionEntry, bool> redrawAcceptedOffer = null)
         {
             if (_journal != null && unchecked((int)(revision - _journalRevision)) < 0) return;
             _journalRevision = revision;
-            _journal = (MissionEntry[])journal.Clone();
+            var rows = _journal = (MissionEntry[])journal.Clone();
             // The previous trailer is not proof of the generation in this journal.
             // Use an atomic snapshot, not the native freight projection that can lag.
-            _generations = generations?.Length == CrewMissionStateMsg.MaxMissions ? (Guid[])generations.Clone() : null;
+            var freight = _generations = generations?.Length == CrewMissionStateMsg.MaxMissions ? (Guid[])generations.Clone() : null;
             ProjectConfirmed(project);
+            if (redrawAcceptedOffer != null && freight != null) ProjectAcceptedBoardRows(rows, freight, redrawAcceptedOffer);
+        }
+
+        private void ProjectAcceptedBoardRows(MissionEntry[] rows, Guid[] freight, Func<MissionEntry, bool> redraw)
+        {
+            if (rows.Length > freight.Length) return;
+            int slots = 0;
+            foreach (var row in rows)
+            {
+                if (row.MissionIndex >= freight.Length) return;
+                int bit = 1 << row.MissionIndex;
+                if ((slots & bit) != 0) return;
+                slots |= bit;
+            }
+            for (int i = 0; i < freight.Length; ++i)
+            {
+                if (freight[i] == Guid.Empty) continue; // An unbound journal row carries no evidence.
+                if ((slots & (1 << i)) == 0 || Array.IndexOf(freight, freight[i]) != i) return;
+            }
+
+            // This is a shared crew fact, not a result for a local attempt. A rejoin
+            // can redraw the port board without inventing a receipt or debiting demand.
+            foreach (var row in rows)
+            {
+                if (!ReferenceEquals(rows, _journal) || !ReferenceEquals(freight, _generations)) return;
+                int slot = row.MissionIndex;
+                Guid generation = freight[slot];
+                if (generation == Guid.Empty || _redrawnBoardGenerations[slot] == generation ||
+                    row.PostalKind != 0 || row.ModFlags != 0 || row.DeliveredGoods < 0 ||
+                    row.DeliveredGoods >= row.GoodCount)
+                    continue;
+                if (!redraw(row)) continue;
+                if (!ReferenceEquals(rows, _journal) || !ReferenceEquals(freight, _generations)) return;
+                _redrawnBoardGenerations[slot] = generation;
+            }
         }
 
         internal void ProjectConfirmed(Action<Attempt, bool> project)
@@ -131,6 +169,8 @@ namespace SailwindCoop.Sync
                 if (matchingSlot && _generations == null) continue;
                 bool active = matchingSlot && _generations[attempt.Slot] == attempt.Freight;
                 _open.RemoveAt(i); // consume before any native/Unity callback
+                // The exact receipt's existing projection also redraws this generation.
+                if (active) _redrawnBoardGenerations[attempt.Slot] = attempt.Freight;
                 try { project(attempt, active); }
                 finally { attempt.Native = null; }
             }

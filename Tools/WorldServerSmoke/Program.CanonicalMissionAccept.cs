@@ -1,12 +1,29 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
 internal static partial class Program
 {
+    private static int RunCanonicalMissionBoardOnly()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "sailwind-mission-board-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            Test("Canonical Dedicated mission commit and passive lost-result board rejoin", () => TestCanonicalMissionAccept(root));
+            Test("Mission board retries use the original request after timeout and accept late receipts", TestMissionBoardRetries);
+            Test("Legacy mission advertisements never migrate to another item, crew or mission", TestLegacyMissionAdvertisement);
+            Console.WriteLine("Canonical mission board: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void TestCanonicalMissionAccept(string root)
     {
         const HelloExtClientFeatures native = HelloExtClientFeatures.MissionPortPolicy |
@@ -24,6 +41,7 @@ internal static partial class Program
         uint[] firstIds = Array.Empty<uint>(), secondIds = Array.Empty<uint>();
         uint actorSessionId = 0;
         CanonicalMissionAcceptRequest first = null, second = null;
+        var board = new CanonicalMissionAccepts<object>();
         long originalNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
         ModApiSmokeTransport tx = new ModApiSmokeTransport();
@@ -76,7 +94,12 @@ internal static partial class Program
             ulong op0 = host.Database.LastOperationId;
             SendModWireMsg(host, 93, first.Pack());
             Assert(host.Database.LastOperationId == op0, "old client cannot mint a canonical mission");
-            SendModWireMsg(host, actorSessionId, first.Pack());
+            var started = board.StartOrRetry(first, new object(), crew.SavedMissions.ToArray(), 1f);
+            var firstPoll = board.Tick(1f, out var firstSend);
+            Assert(started == CanonicalMissionAccepts<object>.Start.Ready &&
+                firstPoll == CanonicalMissionAccepts<object>.Poll.Send && ReferenceEquals(firstSend, first), "client sends the ordinary request");
+            // Observe the response below only as server-side test evidence, never apply it to the client board.
+            SendModWireMsg(host, actorSessionId, firstSend.Pack());
             OperationReceiptMsg Applied(out byte s, out Guid generation, out uint[] ids)
             {
                 var envelope = tx.Sent.Where(x => x.SessionId == actorSessionId).Select(x => x.Msg)
@@ -154,6 +177,57 @@ internal static partial class Program
                 host.Database.Items.Values.Any(i => i.PrefabIndex == 11 && i.Amount == 2f && i.Health == 60f),
                 "crash replays the complete batches, exact identities and the pre-existing mission");
             ulong op = host.Database.LastOperationId;
+            int itemCount = host.Database.Items.Count;
+            const uint reconnect = 191;
+            var id = actorId == a.PlayerId ? a : b;
+            board.Clear(); // New client scope after the private response was lost.
+            Assert(AuthenticateModClient(host, tx, reconnect, id, "Returning", null, out bool rejected,
+                    gameVersion: "1.0.4", coreFeatures: native | HelloExtClientFeatures.CanonicalMissionAcceptV1) != 0 &&
+                !rejected && host.SessionsByIdInternal[reconnect].Stage == PeerJoinStage.Playing, "ordinary authenticated rejoin reaches Playing");
+            var snapshot = tx.Sent.Where(x => x.SessionId == reconnect).Select(x => x.Msg).OfType<CrewMissionStateMsg>().Last();
+            Assert(snapshot.CrewId == crewId && snapshot.FreightIds?.Length == CrewMissionStateMsg.MaxMissions &&
+                snapshot.FreightIds[1] == firstFreight && snapshot.FreightIds[2] == secondFreight &&
+                snapshot.FreightCargoItemIds[1].OrderBy(x => x).SequenceEqual(firstIds.OrderBy(x => x)) &&
+                !tx.Sent.Any(x => x.SessionId == reconnect && x.Msg is WorldAdminEnvelopeMsg m &&
+                    m.SubType == (ushort)WorldAdminSubType.CanonicalMissionAcceptResultV1),
+                "the ordinary join sends exact crew facts, not a private accept receipt");
+
+            var redrawn = new List<byte>();
+            bool nativeMirrorReady = false;
+            static void NoPersonalReceipt(CanonicalMissionAccepts<object>.Attempt attempt, bool active) =>
+                throw new Exception("A crew journal cannot stand in for the actor's private receipt");
+            bool Redraw(MissionEntry row)
+            {
+                if (row.MissionIndex == 1 && !nativeMirrorReady) return false;
+                Assert(row.OriginPort == first.Offer.OriginPort && row.GoodCount > row.DeliveredGoods,
+                    "only active accepted port rows are redrawn");
+                redrawn.Add(row.MissionIndex);
+                return true;
+            }
+            void Observe(uint revision, MissionEntry[] rows, Guid[] generations) =>
+                board.ObserveJournal(revision, rows, generations, NoPersonalReceipt, Redraw);
+
+            Observe(snapshot.Revision, snapshot.Missions, null);
+            var duplicate = (Guid[])snapshot.FreightIds.Clone();
+            duplicate[2] = duplicate[1];
+            Observe(snapshot.Revision, snapshot.Missions, duplicate);
+            Observe(snapshot.Revision, snapshot.Missions.Concat(new[] { snapshot.Missions[1] }).ToArray(), snapshot.FreightIds);
+            Assert(redrawn.Count == 0, "missing or ambiguous exact evidence does not redraw the board");
+
+            Observe(snapshot.Revision, snapshot.Missions, snapshot.FreightIds);
+            Assert(redrawn.OrderBy(x => x).SequenceEqual(new byte[] { 2, 3 }),
+                "other verified crew rows redraw without treating a missing native mirror or an unbound mission as accepted locally");
+            nativeMirrorReady = true;
+            Observe(unchecked(snapshot.Revision - 1), snapshot.Missions, snapshot.FreightIds);
+            Assert(redrawn.Count == 2, "stale revision is still ignored even when the native row is now present");
+            Observe(snapshot.Revision, snapshot.Missions, snapshot.FreightIds);
+            Observe(snapshot.Revision, snapshot.Missions, snapshot.FreightIds);
+            Assert(redrawn.OrderBy(x => x).SequenceEqual(new byte[] { 1, 2, 3 }) && !board.HasOpen && !board.HasActive &&
+                board.FindPending(first.RequestId) == null && board.Tick(10f, out _) == CanonicalMissionAccepts<object>.Poll.None &&
+                board.StartOrRetry(first, new object(), snapshot.Missions, 11f) == CanonicalMissionAccepts<object>.Start.InJournal &&
+                host.Database.LastOperationId == op && host.Database.Items.Count == itemCount,
+                "same-port board catches up once per exact generation; no receipt or input is manufactured and no cargo is repeated");
+
             var savedDuplicate = host.Economy.AcceptCanonicalMission(actorId, first, originalNow + 1000, out var noNew,
                 routeAvailable: false);
             Assert(savedDuplicate.Status == (byte)OperationReceiptStatus.DuplicateCached && noNew.Length == 0,

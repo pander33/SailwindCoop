@@ -334,6 +334,8 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--canonical-mission-board-only")
+            return RunCanonicalMissionBoardOnly();
         if (args.Length == 1 && args[0] == "--m4-ordinary-pair-only")
             return RunM4OrdinaryPairOnly();
         if (args.Length == 1 && args[0] == "--m9-connect-to-playing-only")

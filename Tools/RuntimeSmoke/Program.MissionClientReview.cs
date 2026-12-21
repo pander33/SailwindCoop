@@ -25,6 +25,14 @@ internal static partial class Program
                     i.Operand is FieldReference f && f.Name == "_journalRevision"),
                 "accept fence reflects only the guarded server journal");
             Assert(Calls(Find("MissionSync", "Clear"), "ClearCanonicalMissionState"), "clean old requests on in-process session reuse");
+            var journal = Find("MissionSync", "ObserveCanonicalMissionJournal");
+            var redraw = Find("MissionSync", "RedrawAcceptedOfferFromCrewJournal");
+            Assert(Calls(journal, "ObserveJournal") && journal.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                mr.Name == redraw.Name) && Index(redraw, "PrepareSaveData") >= 0 &&
+                Index(redraw, "RefreshOpenPortBoard") > Index(redraw, "PrepareSaveData") &&
+                !Calls(redraw, "AcceptMission") && !Calls(redraw, "ReduceDemand") &&
+                !Calls(redraw, "ShowNotification") && !Calls(redraw, "SpawnGoods") && !Calls(redraw, "Send"),
+                "a verified current native mirror may redraw crew offers but cannot project the local receipt's effects");
             var receipt = Find("MissionSync", "ReceiveCanonicalMissionAcceptReceipt");
             var projection = Find("MissionSync", "ProjectCanonicalMissionReceipt");
             Assert(Calls(receipt, "TryReadAccepted") && Calls(receipt, "Confirm") && Calls(receipt, "ProjectConfirmed") &&

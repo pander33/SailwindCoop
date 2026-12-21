@@ -24,7 +24,27 @@ namespace SailwindCoop.Sync
             if (ded?.SupportsCanonicalMissionAcceptV1 != true || _journalCrew == Guid.Empty ||
                 _journalCrew != ded.LatestCrewRoster?.CrewId) return;
             _hasCanonicalJournal = true;
-            _canonical.ObserveJournal(msg.Revision, _serverBase, msg.FreightIds, ProjectCanonicalMissionReceipt);
+            _canonical.ObserveJournal(msg.Revision, _serverBase, msg.FreightIds, ProjectCanonicalMissionReceipt,
+                RedrawAcceptedOfferFromCrewJournal);
+        }
+
+        private static bool RedrawAcceptedOfferFromCrewJournal(MissionEntry row)
+        {
+            // ApplyJournal has already attempted to install this exact native row.
+            // If creation failed (e.g. unloaded native port), don't close an unrelated offer.
+            var missions = PlayerMissions.missions;
+            if (missions == null || row.MissionIndex >= missions.Length || missions[row.MissionIndex] == null) return false;
+            try
+            {
+                var mirror = missions[row.MissionIndex].PrepareSaveData();
+                if (mirror.missionIndex != row.MissionIndex || mirror.originPort != row.OriginPort ||
+                    mirror.destinationPort != row.DestinationPort || mirror.goodPrefabIndex != row.GoodPrefabIndex ||
+                    mirror.goodCount != row.GoodCount || mirror.deliveredGoods != row.DeliveredGoods)
+                    return false;
+                MissionPatches.RefreshOpenPortBoard(row);
+                return true;
+            }
+            catch (Exception) { return false; }
         }
 
         private bool TryRequestCanonicalMissionAccept(Mission mission)
