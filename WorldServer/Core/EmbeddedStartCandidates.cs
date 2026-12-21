@@ -40,6 +40,7 @@ namespace SailwindCoop.WorldServer
         private ulong _openedOpId;
 
         internal bool HasCandidate => _ticket != null;
+        internal string LastReleaseDirectory { get; private set; }
 
         internal IDisposable TryAcquireLegacyStart()
         {
@@ -203,6 +204,16 @@ namespace SailwindCoop.WorldServer
         }
 #endif
 
+        internal EmbeddedMenuStopTarget GetMenuStopTarget(Ticket ticket)
+        {
+            var host = _host;
+            var transport = _transport;
+            bool OwnsExactHost() => !_disposed && Owns(ticket) &&
+                ReferenceEquals(_host, host) && ReferenceEquals(_transport, transport);
+            return host != null && transport != null && OwnsExactHost()
+                ? new EmbeddedMenuStopTarget(host, OwnsExactHost) : null;
+        }
+
         internal bool TryCancel(Ticket ticket)
         {
             if (!Owns(ticket)) return false;
@@ -229,6 +240,7 @@ namespace SailwindCoop.WorldServer
         private void Release()
         {
             var ticket = _ticket;
+            if (ticket != null) LastReleaseDirectory = ticket.WorldDirectory;
             var host = _host;
             var transport = _transport;
             _host = null;

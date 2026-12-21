@@ -46,7 +46,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private static bool IsIdentityReadFailure(Exception error)
+        internal static bool IsIdentityReadFailure(Exception error)
         {
             if (error is AggregateException aggregate)
             {
@@ -69,6 +69,33 @@ namespace SailwindCoop.Runtime
 
     public sealed partial class DedicatedClientSession
     {
+        // A fresh Unity process has no cached signing key. Never create or
+        // repair a key here, and never replace a different cached identity.
+        internal bool TryLoadPrivateOwnerIdentity(EmbeddedUnityQaOwnerPin pin)
+        {
+            if (pin == null || !TryPinPrivateUnityOwner(out var current) || !pin.Matches(current)) return false;
+            if (_identity != null) return HasPrivateQaPinnedCachedIdentity(pin);
+            string path = ResolveIdentityKeyPath(out _);
+            if (!IsolatedUnityQa.IsVerifiedOwnerKeyPath(Paths.ConfigPath, path)) return false;
+            ClientIdentity existing = null;
+            try
+            {
+                existing = IdentityCrypto.ReadExistingKeyFile(path);
+                if (existing == null || existing.PlayerId != pin.PlayerId || existing.PublicKey?.Length != 32 ||
+                    !string.Equals(IdentityCrypto.ToHex(existing.PublicKey), pin.PublicKey, StringComparison.Ordinal) ||
+                    !TryPinPrivateUnityOwner(out current) || !pin.Matches(current)) return false;
+                _identity = existing;
+                PlayerId = existing.PlayerId;
+                existing = null;
+                return true;
+            }
+            catch (Exception e) when (EmbeddedUnityQaOwnerPin.IsIdentityReadFailure(e)) { return false; }
+            finally
+            {
+                if (existing?.PrivateKey != null) Array.Clear(existing.PrivateKey, 0, existing.PrivateKey.Length);
+            }
+        }
+
         internal bool TryPinPrivateUnityOwner(out EmbeddedUnityQaOwnerPin pin)
         {
             pin = null;

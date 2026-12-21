@@ -23,19 +23,23 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public static bool IsDedicatedPlaying => CoopBehaviour.Instance?.IsDedicatedPlaying == true;
+        // Existing receive handlers must interpret the snapshot as a Dedicated
+        // world (wallet, belt, vessel frames). This is not permission to send.
+        public static bool IsDedicatedPlaying => CoopBehaviour.Instance?.IsDedicatedPlaying == true ||
+            CoopBehaviour.Instance?.Dedicated?.IsReplayingWorld == true;
         internal static bool AtomicCargoCredit => CoopBehaviour.Instance?.Dedicated?.SupportsAtomicCargoCredit == true;
 
         public static bool IsConnected() => IsDedicatedPlaying;
 
         public static bool IsAwaitingWorldSync() => CoopBehaviour.Instance?.ClientAwaitingWorldSync == true;
 
-        public static bool IsGameplayConnected() => IsDedicatedPlaying && !IsAwaitingWorldSync();
+        public static bool IsGameplayConnected() => CoopBehaviour.Instance?.IsDedicatedPlaying == true &&
+            CoopBehaviour.Instance.Dedicated.IsConnected && !IsAwaitingWorldSync();
 
         public static bool IsBubbleLeader()
         {
             var auth = CoopBehaviour.Instance?.Authority;
-            return auth != null && auth.HasBubbleAssignment && auth.IsBubbleLeader;
+            return IsGameplayConnected() && auth != null && auth.HasBubbleAssignment && auth.IsBubbleLeader;
         }
 
         public static bool IsBubbleMember()
@@ -47,7 +51,7 @@ namespace SailwindCoop.Sync
         public static bool SimulatesBoat(ushort boatId)
         {
             IAuthorityContext auth = CoopBehaviour.Instance?.Authority;
-            if (auth != null && auth.HasBubbleAssignment)
+            if (IsGameplayConnected() && auth != null && auth.HasBubbleAssignment)
                 return boatId == BoatLocator.NoBoat ? auth.IsBubbleLeader : auth.SimulatesBoat(boatId);
             return false;
         }
@@ -124,11 +128,11 @@ namespace SailwindCoop.Sync
         }
 
         public static bool IsEconomyAuthority() =>
-            IsDedicatedPlaying && CoopBehaviour.Instance.Dedicated.IsEconomyAuthority;
+            IsGameplayConnected() && CoopBehaviour.Instance.Dedicated.IsEconomyAuthority;
 
         public static void Send(INetMessage message, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
         {
-            if (message != null && IsDedicatedPlaying)
+            if (message != null && IsGameplayConnected())
                 CoopBehaviour.Instance.Dedicated.Send(message, method);
         }
 
@@ -140,7 +144,7 @@ namespace SailwindCoop.Sync
         [ThreadStatic]
         private static NetDataWriter _relayWriter;
 
-        public static bool CanSendUnreliable() => IsDedicatedPlaying && CoopBehaviour.Instance.Dedicated.IsConnected;
+        public static bool CanSendUnreliable() => IsGameplayConnected();
 
         public static bool IsReceivingUnreliable() => IsDedicatedActive && CoopBehaviour.Instance.Dedicated.ReceivingUnreliable;
 

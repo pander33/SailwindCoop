@@ -47,6 +47,7 @@ namespace SailwindCoop.Runtime
         private double _deadline;
 
         internal long Ticket { get; private set; }
+        internal long NextTicket => checked(Ticket + 1);
         internal bool Pending { get; private set; }
         internal DedicatedJoinPhase Phase { get; private set; }
         internal bool HasScene => Pending &&
@@ -59,7 +60,7 @@ namespace SailwindCoop.Runtime
         internal long Begin()
         {
             if (Pending) throw new InvalidOperationException("The previous join must be ended first.");
-            Ticket++;
+            Ticket = NextTicket;
             Pending = true;
             Enter(DedicatedJoinPhase.Connecting, double.PositiveInfinity);
             return Ticket;

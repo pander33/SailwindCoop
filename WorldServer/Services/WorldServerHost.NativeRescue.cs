@@ -175,7 +175,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private bool ApplyFinalCharacterState(WorldClientSession session, PlayerCharacterStateMsg snapshot, bool departing)
+        internal bool ApplyFinalCharacterState(WorldClientSession session, PlayerCharacterStateMsg snapshot, bool departing)
         {
             if (snapshot == null) return false;
             lock (WalTx.SyncRoot)

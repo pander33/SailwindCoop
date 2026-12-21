@@ -45,6 +45,9 @@ namespace SailwindCoop.WorldServer
         internal readonly string WorldDirectory;
         internal readonly ServerConfig Config;
         internal readonly bool CreatedNewConfig;
+#if EMBEDDED_OWNER_UNITY_QA
+        internal SailwindCoop.Runtime.EmbeddedUnityQaOwnerPin PrivateOwner;
+#endif
         private readonly PlayableWorldSelection _selection;
         private readonly Action<string> _publish;
         private int _opened;
@@ -150,7 +153,11 @@ namespace SailwindCoop.WorldServer
             if (_selection != null) ValidateEmbeddedConfig(WorldDirectory, Config);
             return new WorldServerHost(WorldDirectory, transport, Config, prelockedCheckpoints: null,
                 deferModSharingScan: _selection != null, standardStandaloneWorlds: true,
-                publishStartupConfig: _publish, selection: _selection);
+                publishStartupConfig: _publish, selection: _selection
+#if EMBEDDED_OWNER_UNITY_QA
+                , privateOwner: PrivateOwner
+#endif
+            );
         }
 
         // Used by startup race tests to interpose a competing config writer.

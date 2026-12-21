@@ -91,7 +91,7 @@ namespace SailwindCoop.Runtime
 
         private Place _place = Place.Closed;
         private bool _pauseOpen;
-        private MainMenuExitMode? _confirmMainMenuExit;
+        private MainMenuExitApproval _confirmMainMenuExit;
         private string _mainMenuPromptError = "";
         private bool _quitOpenedFromPause;
         private int _lastPauseRowCount = -1;
@@ -305,7 +305,7 @@ namespace SailwindCoop.Runtime
                 _coop.ReturningToMainMenu) return true;
             if (_pauseOpen && GameState.playing)
             {
-                if (_confirmMainMenuExit.HasValue)
+                if (_confirmMainMenuExit != null)
                 {
                     CancelMainMenuExit();
                     return true;
@@ -984,7 +984,7 @@ namespace SailwindCoop.Runtime
         {
             if (_pausePage == null) return;
             _pauseRefreshAt = Time.unscaledTime + 0.2f;
-            if (_coop.ReturningToMainMenu || _confirmMainMenuExit.HasValue)
+            if (_coop.ReturningToMainMenu || _confirmMainMenuExit != null)
             {
                 RefreshMainMenuExitPrompt();
                 return;
@@ -1077,7 +1077,7 @@ namespace SailwindCoop.Runtime
             PlayUiSound(UISounds.buttonClick);
             _coop.ClearMainMenuExitError();
             _mainMenuPromptError = "";
-            _confirmMainMenuExit = _coop.CurrentMainMenuExitMode;
+            _confirmMainMenuExit = _coop.CaptureMainMenuExitApproval();
             RefreshPausePage();
         }
 
@@ -1089,12 +1089,12 @@ namespace SailwindCoop.Runtime
             var entries = new List<Entry>(2);
             if (busy)
             {
-                if (_pauseBody != null) _pauseBody.text = _confirmMainMenuExit == MainMenuExitMode.DedicatedGuest
+                if (_pauseBody != null) _pauseBody.text = _confirmMainMenuExit?.Mode == MainMenuExitMode.DedicatedGuest
                     ? "Leaving the server..." : "Saving and leaving this world...";
             }
             else
             {
-                var mode = _confirmMainMenuExit.Value;
+                var mode = _confirmMainMenuExit.Mode;
                 string detail, label;
                 switch (mode)
                 {
@@ -1126,13 +1126,13 @@ namespace SailwindCoop.Runtime
 
         private void ConfirmMainMenuExit()
         {
-            if (!_confirmMainMenuExit.HasValue || _coop.ReturningToMainMenu) return;
+            if (_confirmMainMenuExit == null || _coop.ReturningToMainMenu) return;
             PlayUiSound(UISounds.buttonClick);
             _coop.ClearMainMenuExitError();
             _mainMenuPromptError = "";
-            if (!_coop.TryReturnToMainMenu(_confirmMainMenuExit.Value, out string error))
+            if (!_coop.TryReturnToMainMenu(_confirmMainMenuExit, out string error))
             {
-                _confirmMainMenuExit = _coop.CurrentMainMenuExitMode;
+                _confirmMainMenuExit = _coop.CaptureMainMenuExitApproval();
                 _mainMenuPromptError = error;
             }
             RefreshPausePage();
@@ -1151,7 +1151,7 @@ namespace SailwindCoop.Runtime
         private void BackFromPauseMenu()
         {
             if (_coop.ReturningToMainMenu) return;
-            if (_confirmMainMenuExit.HasValue) CancelMainMenuExit();
+            if (_confirmMainMenuExit != null) CancelMainMenuExit();
             else ResumeFromPauseMenu();
         }
 

@@ -761,9 +761,15 @@ namespace SailwindCoop.Sync
 
         public void SendCheckpointNow(long serverTick, Action<INetMessage, DeliveryMethod> sendReliable, out BubbleCheckpointMsg sentCheckpoint)
         {
-            sentCheckpoint = null;
-            if (sendReliable == null || !_authority.HasBubbleAssignment || !_authority.IsBubbleLeader || !CoordSpace.Ready)
-                return;
+            sentCheckpoint = sendReliable == null ? null : CaptureCurrentCheckpoint(serverTick);
+            if (sentCheckpoint == null) return;
+            sendReliable(sentCheckpoint, DeliveryMethod.ReliableOrdered);
+            CheckpointsSent++;
+        }
+
+        internal BubbleCheckpointMsg CaptureCurrentCheckpoint(long serverTick)
+        {
+            if (!_authority.HasBubbleAssignment || !_authority.IsBubbleLeader || !CoordSpace.Ready) return null;
 
             var vessels = new List<VesselCheckpointDto>(_simulatedBoats.Count);
             var settledItems = new List<SettledItemPoseDto>();
@@ -784,9 +790,9 @@ namespace SailwindCoop.Sync
                     CaptureSettledItems(boat, vesselId, settledItems);
             }
 
-            if (vessels.Count == 0 && settledItems.Count == 0) return;
+            if (vessels.Count == 0 && settledItems.Count == 0) return null;
 
-            var cp = new BubbleCheckpointMsg
+            return new BubbleCheckpointMsg
             {
                 BubbleId = _authority.ActiveBubbleId,
                 BubbleEpoch = _authority.ActiveBubbleEpoch,
@@ -794,10 +800,12 @@ namespace SailwindCoop.Sync
                 Vessels = vessels.ToArray(),
                 SettledItems = settledItems.Count > 0 ? settledItems.ToArray() : Array.Empty<SettledItemPoseDto>(),
             };
-            sentCheckpoint = cp;
-            sendReliable(cp, DeliveryMethod.ReliableOrdered);
-            CheckpointsSent++;
         }
+
+        internal bool HasCompleteOwnerCheckpoint(BubbleCheckpointMsg checkpoint) =>
+            !_authority.IsBubbleLeader || (_simulatedBoats.Count == 0
+                ? checkpoint == null
+                : checkpoint?.Vessels.Length == _simulatedBoats.Count);
 
         internal static VesselCheckpointDto CaptureVesselCheckpoint(ushort boatIndex, Transform boat, BoatSync boatSync, Guid vesselId,
                                                                     ref DockSpringLookup dockLookup)

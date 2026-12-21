@@ -207,6 +207,18 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--dedicated-join-only"))
+        {
+            RunDedicatedJoinAttemptTests();
+            Console.WriteLine("Dedicated join: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--embedded-owner-final-character-only"))
+        {
+            Test("Embedded final character capture and native stamps", VerifyEmbeddedOwnerFinalCharacter);
+            Console.WriteLine("Embedded final character: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--m6-relay-adapter-only"))
         {
             EmbeddedRelayAdapterTests.Run(Test);

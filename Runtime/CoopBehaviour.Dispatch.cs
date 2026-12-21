@@ -51,7 +51,7 @@ namespace SailwindCoop.Runtime
             }
             if (type == MsgType.PauseState)
             {
-                if (dedicated ? IsDedicatedPlaying && SessionGateway.IsServerPushInDedicated(fromPeer) : legacyTransport.Role == Role.Client && !ClientAwaitingWorldSync)
+                if (dedicated ? SessionGateway.IsDedicatedPlaying && SessionGateway.IsServerPushInDedicated(fromPeer) : legacyTransport.Role == Role.Client && !ClientAwaitingWorldSync)
                 {
                     var state = (PauseStateMsg)msg;
                     HostPause.OnState(state);
@@ -155,7 +155,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             // A live 1.0.3 Moor refers to a particular authenticated remote hand, not a future refit.
-            if (IsDedicatedPlaying && MooringCarryPatches.UsesVerifiedNativeThrow &&
+            if (dedicated && SessionGateway.IsDedicatedPlaying && MooringCarryPatches.UsesVerifiedNativeThrow &&
                 msg is MooringRequestMsg nativeMoor && nativeMoor.Kind == MooringKind.Moor)
             {
                 Mooring?.OnMooringRequest(nativeMoor, fromPeer);

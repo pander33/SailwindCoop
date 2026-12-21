@@ -63,6 +63,7 @@ namespace SailwindCoop.Runtime
             SupportsNativeShelfCheckout = false;
             _nativeShelfQuote = _nativeShelfPurchasedPanel = null;
             _nativeShelfPending = default;
+            _embeddedShelfMutation = default;
             _nativeShelfJournalPath = null;
             _nativeShelfJournalRead = _nativeShelfJournalCorrupt = false;
             _nativeShelfNextStatus = _lastNativeShelfCooldown = 0f;
@@ -226,23 +227,27 @@ namespace SailwindCoop.Runtime
             if (!_nativeShelfPending.Valid || receipt.ClientRequestGuid != _nativeShelfPending.Id) return;
             if (NativeShelfCheckoutWire.IsArchivedStatus(receipt, _nativeShelfPending.Id, _nativeShelfPending.Site))
             {
+                ObserveEmbeddedMutationSettled(ref _embeddedShelfMutation, receipt.ClientRequestGuid);
                 if (RetireNativeShelfPending(archiveUnknown: true))
                     ShelfNotice("The old purchase can no longer go through, but its result is unknown. Check your wallet before buying again.");
                 return;
             }
             if (receipt.Status == (byte)OperationReceiptStatus.Rejected && receipt.OperationId == 0)
             {
+                ObserveEmbeddedMutationSettled(ref _embeddedShelfMutation, receipt.ClientRequestGuid);
                 if (RetireNativeShelfPending())
                     ShelfNotice("The server declined this purchase. Check your balance and the shelf.");
                 return;
             }
-            if (receipt.OperationId == 0 || !NativeShelfCheckoutWire.TryProjection(receipt.ResultPayload, out var bought) ||
+            if ((receipt.Status != (byte)OperationReceiptStatus.Applied && receipt.Status != (byte)OperationReceiptStatus.DuplicateCached) ||
+                receipt.OperationId == 0 || !NativeShelfCheckoutWire.TryProjection(receipt.ResultPayload, out var bought) ||
                 !_nativeShelfPending.Matches(bought))
                 return; // still unknown: never resubmit a purchase from a reconciliation ticket
 
             // WalletState, item spawn and current stock each arrive through
             // authoritative server streams. A historical receipt is UI-only.
             var boughtClick = _nativeShelfPurchasedPanel;
+            ObserveEmbeddedMutationSettled(ref _embeddedShelfMutation, receipt.ClientRequestGuid);
             if (!RetireNativeShelfPending()) return; // do not repeat purchase feedback while a journal is unreadable
             if (boughtClick != null)
             {
@@ -293,7 +298,9 @@ namespace SailwindCoop.Runtime
             _nativeShelfNextStatus = Time.realtimeSinceStartup + ShelfStatusSeconds;
             // Existing local wallet deltas precede checkout on the same ordered channel.
             WalletSync.Instance?.FlushDedicatedDelta();
-            if (!SendMarketEnvelope(NativeShelfCheckoutWire.EncodeIntent(request)) && RetireNativeShelfPending())
+            if (SendMarketEnvelope(NativeShelfCheckoutWire.EncodeIntent(request)))
+                ObserveEmbeddedMutationQueued(ref _embeddedShelfMutation, request.Id);
+            else if (RetireNativeShelfPending())
                 ShelfNotice("Shop connection closed before sending the purchase. Nothing was charged.");
         }
 

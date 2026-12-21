@@ -3,6 +3,7 @@ using System.Collections;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace SailwindCoop.Runtime
 {
@@ -12,6 +13,7 @@ namespace SailwindCoop.Runtime
     {
         private bool _returningToMainMenu, _mainMenuExitCommitted;
         private SavePatches.MenuWorldSave _mainMenuNativeSave;
+        private MainMenuExitApproval _activeMainMenuExitApproval;
         internal bool ReturningToMainMenu => _returningToMainMenu;
         private bool MainMenuNativeSaveCommitted => _returningToMainMenu && _mainMenuNativeSave != null &&
             _mainMenuNativeSave.Finished && _mainMenuNativeSave.Written && _mainMenuNativeSave.Failure.Length == 0 &&
@@ -23,6 +25,9 @@ namespace SailwindCoop.Runtime
             get
             {
                 // A Dedicated admin or bubble physics leader is not a server host.
+#if EMBEDDED_OWNER_UNITY_QA
+                if (_privateOwnerJoin != null) return MainMenuExitMode.EmbeddedHost;
+#endif
                 if (IsBubbleHosting) return MainMenuExitMode.EmbeddedHost;
                 if (IsDedicatedWorldContext || _loadedDedicatedWorldCopy) return MainMenuExitMode.DedicatedGuest;
                 if (Net?.Role == Role.Host) return MainMenuExitMode.ClassicHost;
@@ -39,7 +44,38 @@ namespace SailwindCoop.Runtime
             GameState.changingStartRegion || GameState.recovering || GameState.inBed != null || GameState.sleeping ||
             GameState.currentShipyard != null || GameState.waitingForShift || SaveTransferSync.HostSaveBusy();
 
-        internal bool TryReturnToMainMenu(MainMenuExitMode confirmedMode, out string error)
+        internal MainMenuExitApproval CaptureMainMenuExitApproval() =>
+            CaptureMainMenuExitScope(CurrentMainMenuExitMode);
+
+        private MainMenuExitApproval CaptureMainMenuExitScope(MainMenuExitMode mode)
+        {
+            var client = mode == MainMenuExitMode.DedicatedGuest || mode == MainMenuExitMode.EmbeddedHost
+                ? Dedicated : null;
+            var embedded = mode == MainMenuExitMode.EmbeddedHost ? EmbeddedHost : null;
+            object hostIdentity = embedded?.Host;
+#if EMBEDDED_OWNER_UNITY_QA
+            if (embedded != null && _privateOwnerJoin != null) hostIdentity = _privateOwnerJoin;
+#endif
+            var classic = mode == MainMenuExitMode.ClassicGuest || mode == MainMenuExitMode.ClassicHost ? Net : null;
+            return new MainMenuExitApproval(mode, SceneManager.GetActiveScene().handle, SaveSlots.currentSlot,
+                LocalInstanceSlot.CurrentSlot, ClientProfileRevision, LocalProfileGuid, _sessionGen,
+                client, client?.JoinTicket ?? 0L, client?.SessionId ?? 0UL, client?.AssignedNetId ?? 0u,
+                client?.State ?? DedicatedClientState.Idle, embedded, hostIdentity, classic);
+        }
+
+        private bool IsCurrentMainMenuExitApproval(MainMenuExitApproval approved, bool stoppedEmbedded = false) =>
+            approved != null && (stoppedEmbedded
+                ? approved.Matches(CaptureMainMenuExitScope(approved.Mode), stoppedEmbedded: true)
+                : approved.Matches(CaptureMainMenuExitApproval()));
+
+        private bool OwnsMainMenuExit(MainMenuExitApproval approved) =>
+            approved != null && ReferenceEquals(Instance, this) && _returningToMainMenu &&
+            ReferenceEquals(_activeMainMenuExitApproval, approved);
+
+        private bool CanWriteMainMenuNativeSave(MainMenuExitApproval approved) =>
+            OwnsMainMenuExit(approved) && _waitingForOwnSave && IsCurrentMainMenuExitApproval(approved);
+
+        internal bool TryReturnToMainMenu(MainMenuExitApproval approved, out string error)
         {
             error = "";
             if (_leavingWorld || _waitingForOwnSave || MainMenuExitBlocked())
@@ -47,43 +83,71 @@ namespace SailwindCoop.Runtime
                 error = "Wait for loading, recovery or saving to finish. Leave bed or shipyard and try again.";
                 return false;
             }
-            if (CurrentMainMenuExitMode != confirmedMode)
+            if (!IsCurrentMainMenuExitApproval(approved))
             {
-                error = "The session changed. Check who will leave before confirming again.";
+                error = "The world or session changed. Check who will leave before confirming again.";
                 return false;
             }
 
             ClearMainMenuExitError();
+            _activeMainMenuExitApproval = approved;
             _returningToMainMenu = true;
             _leavingWorld = true;
-            StartCoroutine(ReturnToMainMenu(confirmedMode));
+            StartCoroutine(ReturnToMainMenu(approved));
             return true;
         }
 
-        private IEnumerator ReturnToMainMenu(MainMenuExitMode mode)
+        private bool CanContinueApprovedMainMenuExit(MainMenuExitApproval approved, bool stoppedEmbedded = false)
+        {
+            if (OwnsMainMenuExit(approved) && IsCurrentMainMenuExitApproval(approved, stoppedEmbedded) && !MainMenuExitBlocked())
+                return true;
+            RejectMainMenuExitApproval(approved);
+            return false;
+        }
+
+        private void RejectMainMenuExitApproval(MainMenuExitApproval approved)
+        {
+            // Do not call generic leave teardown: the replacement session,
+            // its reconnect attempt and its movement/clock state are not ours.
+            if (!OwnsMainMenuExit(approved)) return;
+            _leavingWorld = _returningToMainMenu = _mainMenuExitCommitted = false;
+            _activeMainMenuExitApproval = null;
+            _mainMenuNativeSave = null;
+            MainMenuExitError = "The world is busy or the session changed. Check who will leave and confirm again.";
+            Notice(MainMenuExitError);
+        }
+
+        private IEnumerator ReturnToMainMenu(MainMenuExitApproval approved)
         {
             // Let the confirmation page become a non-interactive progress page before saving.
             yield return null;
-            if (mode != CurrentMainMenuExitMode || MainMenuExitBlocked())
-            {
-                AbortLeaveWorld("The world is busy or the session changed. Try again.", returningToMenu: true);
-                yield break;
-            }
+            if (!CanContinueApprovedMainMenuExit(approved)) yield break;
+            var mode = approved.Mode;
 
             if (mode == MainMenuExitMode.Solo || mode == MainMenuExitMode.ClassicHost)
             {
                 // The native atomic write, including the Classic/solo save slot, must
                 // finish before anyone disconnects. Never accept a previous save as proof.
-                yield return SaveLocalWorldForMainMenu();
-                if (!_returningToMainMenu) yield break;
+                yield return SaveLocalWorldForMainMenu(approved);
+                if (!CanContinueApprovedMainMenuExit(approved)) yield break;
             }
             else if (mode == MainMenuExitMode.EmbeddedHost)
             {
-                // The in-process server flushes the owner's live state in either
-                // kind of Embedded world. Its optional vanilla export uses the scene
-                // overlay only when the owner still occupies their original slot scene.
+                // Menu exit only saves the hosted world. Export is a separate operation.
+                string saveError;
+#if EMBEDDED_OWNER_UNITY_QA
+                if (_privateOwnerJoin != null)
+                {
+                    if (!TrySavePrivateOwnerForMenu(approved, out saveError))
+                    {
+                        HandleEmbeddedMenuFailure(approved, saveError);
+                        yield break;
+                    }
+                }
+                else
+#endif
                 if (!EmbeddedHost.TrySaveAndStopForMainMenu(
-                        Dedicated, true, useLiveVanillaScene: IsInOwnHostedBubbleWorld, out string saveError))
+                        Dedicated, false, useLiveVanillaScene: false, out saveError))
                 {
                     Plugin.Logger.LogError("[Coop] Return to main menu could not save the embedded world: " + saveError);
                     string message = !EmbeddedHost.IsRunning ? "The hosted server stopped: " + saveError :
@@ -92,7 +156,7 @@ namespace SailwindCoop.Runtime
                         : saveError?.IndexOf(AtomicSaveFile.PreparedSlot.StaleSlotMessage, StringComparison.Ordinal) >= 0
                         ? "The vanilla save slot changed and was not overwritten. Your hosted session is still open."
                         : "Could not save the hosted world. Check the game log and try again.";
-                    AbortLeaveWorld(message, returningToMenu: true);
+                    HandleEmbeddedMenuFailure(approved, message);
                     yield break;
                 }
             }
@@ -102,7 +166,9 @@ namespace SailwindCoop.Runtime
                 // the selected profile. Leave without writing it; a connected guest still fails closed.
                 if (!TryPreserveClassicGuestProfile())
                 {
-                    AbortLeaveWorld("Could not save your character profile. You have not left.", returningToMenu: true);
+                    if (OwnsMainMenuExit(approved) && IsCurrentMainMenuExitApproval(approved))
+                        AbortLeaveWorld("Could not save your character profile. You have not left.", returningToMenu: true);
+                    else RejectMainMenuExitApproval(approved);
                     yield break;
                 }
             }
@@ -110,6 +176,52 @@ namespace SailwindCoop.Runtime
             // Do not save its borrowed world into the local single-player slot.
 
             _mainMenuExitCommitted = true;
+            yield return LeaveWorld(null, approved);
+        }
+
+        private void HandleEmbeddedMenuFailure(MainMenuExitApproval approved, string error)
+        {
+            if (!OwnsMainMenuExit(approved) || (!IsCurrentMainMenuExitApproval(approved) &&
+                !IsCurrentMainMenuExitApproval(approved, stoppedEmbedded: true)))
+            {
+                RejectMainMenuExitApproval(approved);
+                return;
+            }
+            if (EmbeddedHost.RecoveryRequired) LeaveFailedEmbeddedWorld(EmbeddedHost.RecoveryMessage);
+            else if (!EmbeddedHost.RetainsHostedWorld) LeaveFailedEmbeddedWorld(error);
+            else AbortLeaveWorld(error, returningToMenu: true);
+        }
+
+        // A terminal storage failure can also occur between frames, without
+        // a menu approval. The borrowed scene must never resume as Solo.
+        private void LeaveFailedEmbeddedWorld(string message)
+        {
+            _leavingWorld = true;
+            _discardDedicatedWorldOnLoadEnd = true;
+            CommitBoundMainMenuDeparture();
+            _activeMainMenuExitApproval = null;
+            _mainMenuNativeSave = null;
+            _returningToMainMenu = _mainMenuExitCommitted = false;
+#if EMBEDDED_OWNER_UNITY_QA
+            PrivateOwnerContinuation = null;
+#endif
+            try
+            {
+                try { TeardownSession("embedded-recovery", saveClientProfile: false); }
+                finally { InvalidateLoadedHostWorld(); }
+            }
+            finally
+            {
+                // TickJoinFlow restores the slot and unloads the scene once
+                // Unity has finished any native load already in progress.
+                _leavingWorld = false;
+                MainMenuExitError = message;
+                Notice(message);
+            }
+        }
+
+        private void CommitBoundMainMenuDeparture()
+        {
             Reconnect?.Cancel();
             _activeJoinTarget = _retryJoinTarget = null;
             _dedicatedPasscode = "";
@@ -117,8 +229,6 @@ namespace SailwindCoop.Runtime
             JoinFailure = "";
             ForgetSteamJoinRequests();
             if (_menuUI != null) _menuUI.Visible = false;
-            yield return LeaveWorld(null);
-            ForgetSteamJoinRequests();
         }
 
         private void ForgetSteamJoinRequests()
@@ -128,29 +238,41 @@ namespace SailwindCoop.Runtime
             SteamLink.TakeDedicatedJoinRequest(out _);
         }
 
-        private IEnumerator SaveLocalWorldForMainMenu()
+        private IEnumerator SaveLocalWorldForMainMenu(MainMenuExitApproval approved)
         {
+            if (!CanContinueApprovedMainMenuExit(approved)) yield break;
+            if (!GameMenuPause.BeginOwnSaveHold(approved))
+            {
+                RejectMainMenuExitApproval(approved);
+                yield break;
+            }
             bool saved = false;
-            GameMenuPause.BeginOwnSaveHold();
+            bool sameApproval = false;
             _waitingForOwnSave = true;
             try
             {
-                try { _mainMenuNativeSave = SavePatches.StartMenuWorldSave(); }
+                try { _mainMenuNativeSave = SavePatches.StartMenuWorldSave(() => CanWriteMainMenuNativeSave(approved)); }
                 catch (Exception e) { Plugin.Logger.LogError("[Coop] Could not start the main-menu world save: " + e); }
-                for (float t = 0f; t < 30f && _mainMenuNativeSave != null &&
+                for (float t = 0f; t < 30f && CanWriteMainMenuNativeSave(approved) && _mainMenuNativeSave != null &&
                      (!_mainMenuNativeSave.Finished || SavePatches.WorldSaveBusy); t += Time.unscaledDeltaTime)
                     yield return null;
 
-                saved = MainMenuNativeSaveCommitted;
+                saved = CanWriteMainMenuNativeSave(approved) && MainMenuNativeSaveCommitted;
                 if (!saved && !string.IsNullOrEmpty(_mainMenuNativeSave?.Failure))
                     Plugin.Logger.LogError("[Coop] Return to main menu save failed: " + _mainMenuNativeSave.Failure);
             }
             finally
             {
-                _waitingForOwnSave = false;
-                GameMenuPause.EndOwnSaveHold(restorePause: !saved);
+                try { sameApproval = CanWriteMainMenuNativeSave(approved); }
+                finally
+                {
+                    if (ReferenceEquals(_activeMainMenuExitApproval, approved)) _waitingForOwnSave = false;
+                    GameMenuPause.EndOwnSaveHold(restorePause: sameApproval && !saved, owner: approved);
+                }
             }
-            if (!saved)
+            if (!sameApproval)
+                RejectMainMenuExitApproval(approved);
+            else if (!saved)
                 AbortLeaveWorld("Could not confirm the world was saved. You have not left.", returningToMenu: true);
         }
 
@@ -158,6 +280,7 @@ namespace SailwindCoop.Runtime
         {
             _leavingWorld = false;
             _returningToMainMenu = _mainMenuExitCommitted = false;
+            _activeMainMenuExitApproval = null;
             _mainMenuNativeSave = null;
             if (returningToMenu) MainMenuExitError = error;
             Reconnect?.Cancel();

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using Mono.Cecil;
 using SailwindCoop.Runtime;
 using SailwindCoop.Sync;
@@ -12,6 +13,7 @@ internal static partial class Program
         Test("Scoped SpawnGrant wait covers two slow predecessors, but cannot be renewed", VerifyScopedSpawnGrantTimeout);
         Test("D4a scene-created disconnect before the final barrier cannot reset the retry budget", VerifyDedicatedPreBarrierDrop);
         Test("D4a attempt fencing drops stale callbacks and reports one outcome through the native and transport entry points", VerifyDedicatedAttemptFencing);
+        Test("M3 late disconnect, manifest and scene callbacks cannot cross a retry", VerifyDedicatedCallbackOwnership);
         Test("D4c scoped post-projection grant is timed, exact and the sole route to native publication", VerifyDedicatedScopedLiveGrant);
         Test("D4c staged local hull excludes network interpolation while its lease is pending", VerifyScopedPendingPlaybackFence);
         Test("D4c scoped freeze relinquishes horizon physics before claiming the near body", VerifyScopedFarOwnershipTransfer);
@@ -19,6 +21,49 @@ internal static partial class Program
         Test("Native consumption fences the actual pointer drop and click before changing custody", VerifyNativeConsumeCustodyInput);
         Test("Native recovery interception stops the original entry before any fee or teleport", VerifyNativeRescueEntry);
     }
+
+    private static void VerifyDedicatedCallbackOwnership() => WithRuntimeAssembly(assembly =>
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+        System.Type Runtime(string name) => assembly.GetType("SailwindCoop.Runtime." + name, true);
+        object Stub(string name) => System.Runtime.Serialization.FormatterServices.GetUninitializedObject(Runtime(name));
+        var coop = Stub("CoopBehaviour");
+        var client = Stub("DedicatedClientSession");
+        var target = Stub("JoinTarget");
+        var attempts = System.Activator.CreateInstance(Runtime("DedicatedJoinAttempt"), flags, null,
+            new object[] { (System.Func<double>)(() => 0) }, null);
+        void Set(object obj, string field, object value) => obj.GetType().GetField(field, flags).SetValue(obj, value);
+        object Call(object obj, string method, params object[] args) =>
+            obj.GetType().GetMethod(method, flags).Invoke(obj, args);
+        System.Delegate Callback(string name) =>
+            (System.Delegate)client.GetType().GetField(name, flags).GetValue(client);
+        Set(client, "_joinAttempt", attempts);
+        Set(coop, "<Dedicated>k__BackingField", client);
+        Set(coop, "_sessionIsDedicated", true);
+        Set(coop, "_activeJoinTarget", target);
+        Call(coop, "BindDedicatedJoinCallbacks", client, target);
+        long first = (long)Call(attempts, "Begin");
+        var disconnect = Callback("OnDisconnected");
+        var manifest = Callback("OnModManifestReceived");
+        var scene = Callback("OnWorldLoadRequested");
+        var finished = Callback("OnJoinFinished");
+        var failure = Call(attempts, "End", first, System.Enum.Parse(Runtime("DedicatedJoinOutcome"), "Failed"), "late");
+        Call(coop, "BindDedicatedJoinCallbacks", client, target);
+        long second = (long)Call(attempts, "Begin");
+        Assert((bool)Call(coop, "OwnsDedicatedAttempt", client, target, second) &&
+            !(bool)Call(coop, "OwnsDedicatedAttempt", client, target, first) &&
+            !(bool)Call(coop, "OwnsDedicatedAttempt", Stub("DedicatedClientSession"), target, second) &&
+            !(bool)Call(coop, "OwnsDedicatedAttempt", client, Stub("JoinTarget"), second),
+            "attempt ownership requires the same client, target instance and ticket");
+        scene.DynamicInvoke(6, null);
+        manifest.DynamicInvoke(new object[] { null });
+        finished.DynamicInvoke(failure);
+        Set(coop, "_activeJoinTarget", null);
+        Set(coop, "_sessionJoinTarget", target);
+        disconnect.DynamicInvoke("late disconnect");
+        Assert((bool)Call(coop, "OwnsDedicatedSession", client, target, second) &&
+            (bool)Call(attempts, "IsCurrent", second), "callbacks of A left B untouched");
+    });
 
     private static void VerifyDedicatedPreSceneTimeout()
     {
@@ -149,7 +194,11 @@ internal static partial class Program
             Call(apply, "RequestLiveGrant") < Call(apply, "Send") && Call(apply, "ReportJoinResult") < 0,
             "Unity packet entry point projects all current prefix handlers before typed Applied, without UI success");
         Assert(Call(finish, "AcceptLiveGrant") >= 0 && Call(finish, "AcceptLiveGrant") < Call(finish, "ReplayScoped") &&
-            Call(finish, "ReplayScoped") < Call(finish, "ReportJoinResult"),
+            Call(finish, "ReplayScoped") < Call(finish, "ReportJoinResult") &&
+            Call(finish, "ReportJoinResult") < Call(finish, "IsPublishedJoin") &&
+            Call(finish, "IsPublishedJoin") < Call(finish, "FlushDeferredDedicatedBeltConsumes") &&
+            Call(Entry("CoopBehaviour", "get_IsDedicatedPlaying"), "get_HasPublishedWorldSession") >= 0 &&
+            Call(Entry("SessionGateway", "SimulatesBoat"), "IsGameplayConnected") >= 0,
             "current grant, tail, then terminal success");
         Assert(Call(Entry("DedicatedClientSession", "Send"), "CanSendScopedMessage") >= 0 &&
             Call(Entry("DedicatedClientSession", "SendMarketEnvelope"), "CanSendScopedMessage") >= 0 &&
@@ -254,7 +303,7 @@ internal static partial class Program
             var loader = coop.NestedTypes.Single(t => t.Name.StartsWith("<LoadDedicatedBootstrapWorld>"));
             var moveNext = Entry(loader, "MoveNext");
             Assert(Calls(Entry(coop, "StartDedicatedWorldLoad"), "get_JoinTicket") &&
-                Calls(moveNext, "IsCurrentJoin") && Calls(moveNext, "NotifyWorldSceneStarted") &&
+                Calls(moveNext, "OwnsDedicatedAttempt") && Calls(moveNext, "IsCurrentJoin") && Calls(moveNext, "NotifyWorldSceneStarted") &&
                 Calls(moveNext, "NotifyWorldSceneLoaded") && !Calls(moveNext, "CommitStagedLoadFile") &&
                 !moveNext.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_clientCoopWorldLoaded"),
                 "the actual native load coroutine reports progress by ticket; it must not commit success");

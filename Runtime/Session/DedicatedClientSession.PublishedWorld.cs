@@ -6,5 +6,12 @@ namespace SailwindCoop.Runtime
         // snapshot. Only the committed live grant may drive gameplay input here.
         internal bool HasPublishedWorldSession => State == DedicatedClientState.Playing &&
             !_projectingScopedJoin && _joinCommitted && (!SupportsScopedAuthorityV1 || _scopedLiveReceived);
+
+        internal bool IsReplayingWorld => IsApplyingJoinCatchUp(_serverPeer);
+
+        // A callback can synchronously tear down the link or start another join.
+        private bool IsPublishedJoin(long ticket) =>
+            JoinTicket == ticket && HasPublishedWorldSession && IsConnected &&
+            ReferenceEquals(CoopBehaviour.Instance?.Dedicated, this);
     }
 }

@@ -23,8 +23,9 @@ namespace SailwindCoop.Runtime
         private Guid _ownerPlayerId;
         private bool _running;
         private bool _steamFriendsOnly;
-        private bool _syncedOnShutdown;
-        private bool _disposed;
+        private bool _disposed, _releasing, _menuStopInProgress;
+        private enum DeferredClose { None, Stop, Dispose }
+        private DeferredClose _deferredClose;
         private FixedTickCadence _realtimeCadence;
 
         public const string StandaloneNewWorldName = "new-world";
@@ -33,7 +34,39 @@ namespace SailwindCoop.Runtime
         public int BoundPort => _transport != null ? _transport.BoundPort : 0;
         public bool SteamRelayActive => false;
         public bool SteamFriendsOnly => _steamFriendsOnly;
-        public bool AcceptingClients => IsRunning && !(_host?.IsSessionLocked ?? false);
+        public bool AcceptingClients => IsRunning && !_host.PreparingStop && !_host.IsDraining && !_host.IsSessionLocked;
+        internal string RecoveryMessage { get; private set; }
+        internal bool RecoveryRequired => RecoveryMessage != null;
+        internal bool RetainsHostedWorld => IsRunning || _startCandidates.HasCandidate;
+
+        // A checkpoint callback can synchronously ask to quit. Let the current
+        // writer finish before releasing its resources; never start a second drain.
+        private bool TryBeginMenuStopScope()
+        {
+            if (_disposed || _releasing || _menuStopInProgress || RecoveryRequired) return false;
+            return _menuStopInProgress = true;
+        }
+
+        private bool MenuStopStillOwned => _menuStopInProgress && _deferredClose == DeferredClose.None &&
+            !_disposed && !RecoveryRequired;
+
+        private void EndMenuStopScope()
+        {
+            var pending = _deferredClose;
+            _menuStopInProgress = false;
+            _deferredClose = DeferredClose.None;
+            if (pending == DeferredClose.Dispose) Dispose();
+            else if (pending == DeferredClose.Stop) Stop();
+        }
+
+        private void RequireRecovery(string directory, string reason)
+        {
+            if (RecoveryRequired) return;
+            RecoveryMessage = "Hosted world stopped. Restart and recover from the checkpoint and journal in " +
+                directory + ". " + reason;
+            LastError = RecoveryMessage;
+            Plugin.Logger?.LogError("[EmbeddedHost] " + RecoveryMessage);
+        }
         public string WorldDirectory { get; private set; } = "";
         public string SourceSavePath { get; private set; } = "";
         public bool HasSourceSave => !string.IsNullOrWhiteSpace(SourceSavePath);
@@ -96,6 +129,7 @@ namespace SailwindCoop.Runtime
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
 
             startup = null;
+            if (RecoveryRequired || _releasing || _menuStopInProgress) return false;
             try
             {
                 startup = PlayableWorldStartup.PrepareEmbedded(worldDirectory, selection);
@@ -116,7 +150,8 @@ namespace SailwindCoop.Runtime
             out EmbeddedStartCandidates.Ticket ticket)
         {
             ticket = null;
-            return !_disposed && !_running && _host == null && _transport == null &&
+            return !_disposed && !RecoveryRequired && !_releasing && !_menuStopInProgress &&
+                !_running && _host == null && _transport == null &&
                 _startCandidates.TryPrepare(worldDirectory, selection, out ticket);
         }
 
@@ -130,18 +165,30 @@ namespace SailwindCoop.Runtime
         }
 
         private bool TryOpenCanonicalCandidateCore(EmbeddedStartCandidates.Ticket ticket)
-            => !_disposed && !_running && _host == null && _transport == null && _startCandidates.TryOpen(ticket);
+            => !_disposed && !RecoveryRequired && !_releasing && !_menuStopInProgress &&
+                !_running && _host == null && _transport == null && _startCandidates.TryOpen(ticket);
 
         internal bool TryCancelCanonicalCandidate(EmbeddedStartCandidates.Ticket ticket)
         {
-#if EMBEDDED_OWNER_UNITY_QA
-            if (ticket != null && ReferenceEquals(_unityQaOwner?.Candidate, ticket))
+            if (ticket == null || _releasing) return false;
+            _releasing = true;
+            try
             {
-                DetachPrivateUnityWholeAttempt(_unityQaOwner);
-                _unityQaOwner = null;
-            }
+#if EMBEDDED_OWNER_UNITY_QA
+                if (ReferenceEquals(_unityQaOwner?.Candidate, ticket))
+                {
+                    DetachPrivateUnityWholeAttempt(_unityQaOwner);
+                    _unityQaOwner = null;
+                }
 #endif
-            return _startCandidates.TryCancel(ticket);
+                return _startCandidates.TryCancel(ticket);
+            }
+            catch (Exception e)
+            {
+                RequireRecovery(ticket.WorldDirectory, e.Message);
+                throw;
+            }
+            finally { _releasing = false; }
         }
 
         internal bool StartNewOrFromCurrentSaveCore(
@@ -159,6 +206,7 @@ namespace SailwindCoop.Runtime
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
+            if (RecoveryRequired || _releasing || _menuStopInProgress) return false;
             using var legacyStart = _startCandidates.TryAcquireLegacyStart();
             if (legacyStart == null)
             {
@@ -205,14 +253,14 @@ namespace SailwindCoop.Runtime
             }
 
             beforeStart?.Invoke();
-            if (_disposed) return false;
+            if (_disposed || RecoveryRequired) return false;
             Stop();
+            if (RecoveryRequired) return false;
             LastError = "";
             SteamRelayNote = "";
             SourceSavePath = hasSave ? savePath : "";
             IsStandaloneNewWorld = !hasSave && string.Equals((worldName ?? "").Trim(), StandaloneNewWorldName, StringComparison.OrdinalIgnoreCase);
             _steamFriendsOnly = steamFriendsOnly;
-            _syncedOnShutdown = false;
 
             string targetWorldDir = ResolveWorldDirectory(worldDirectory, worldName);
             WorldDirectory = targetWorldDir;
@@ -367,17 +415,18 @@ namespace SailwindCoop.Runtime
             if (!IsRunning)
                 return;
 
-            long nowClockMs = _host.ClockMs;
+            var host = _host;
+            long nowClockMs = host.ClockMs;
             int steps = _realtimeCadence.TakeEmbeddedTicks(Stopwatch.GetTimestamp());
             try
             {
                 if (steps == 0) _host.PollNetwork();
                 else
-                    for (int i = 0; i < steps && _host != null && !_host.RequiresStorageRecovery; i++)
+                    for (int i = 0; i < steps && ReferenceEquals(host, _host) && !host.RequiresStorageRecovery; i++)
                         Tick(nowClockMs);
             }
             catch (WalRecoveryRequiredException) { } // Stop reports and preserves the recovery point.
-            if (_host != null && _host.RequiresStorageRecovery) Stop();
+            finally { StopFailedHost(host); }
         }
 
         internal bool ConnectLocalOwner(DedicatedClientSession localClient, string playerName,
@@ -409,41 +458,40 @@ namespace SailwindCoop.Runtime
 
         private void FlushNetworkForCheckpoint(DedicatedClientSession localClient)
         {
-            _host.Wal?.EnsureCheckpointable();
-
-            _host.GetEmbeddedClientFlushCounters(_ownerPlayerId, out long cpBefore, out long csBefore);
-            BubbleCheckpointMsg cp = null;
-            PlayerCharacterStateMsg cs = null;
-            if (localClient != null)
-                localClient.FlushToServerNow(out cp, out cs, forceCharacter: true);
-
-            if (cp != null || cs != null)
+            var host = _host;
+            var owner = _ownerPlayerId;
+            long ticket = localClient?.JoinTicket ?? 0L;
+            ulong session = localClient?.SessionId ?? 0UL;
+            void EnsureCurrent()
             {
-                for (int i = 0; i < 12; i++)
-                {
-                    localClient?.PollNetworkOnce();
-                    _host.PollNetwork();
-                    _host.GetEmbeddedClientFlushCounters(_ownerPlayerId, out long cpNow, out long csNow);
-                    bool cpDone = cp == null || cpNow > cpBefore;
-                    bool csDone = cs == null || csNow > csBefore;
-                    if (cpDone && csDone)
-                        break;
-                    if (i < 11)
-                        System.Threading.Thread.Sleep(3);
-                }
-
-                _host.Wal?.EnsureCheckpointable();
-                _host.GetEmbeddedClientFlushCounters(_ownerPlayerId, out long cpFinal, out _);
-                BubbleCheckpointMsg fallbackCp = (cp != null && cpFinal == cpBefore) ? cp : null;
-                if (fallbackCp != null || cs != null)
-                    _host.ApplyDirectEmbeddedClientFlush(_ownerPlayerId, fallbackCp, cs);
-            }
-            else
-            {
-                _host.PollNetwork();
+                if (!IsRunning || !ReferenceEquals(host, _host) || _ownerPlayerId != owner ||
+                    _deferredClose != DeferredClose.None || !host.HasEmbeddedOwner(owner) ||
+                    (localClient != null && (session == 0 || localClient.SessionId != session ||
+                        localClient.JoinTicket != ticket || localClient.PlayerId != owner ||
+                        !localClient.HasPublishedWorldSession || !localClient.IsConnected ||
+                        localClient.WorldId != host.Database.WorldId || localClient.WorldEpoch != host.Database.WorldEpoch)) ||
+                    (localClient == null && host.Sessions.TryGetByPlayerId(owner, out _)))
+                    throw new InvalidOperationException("The hosted session changed during checkpoint preparation.");
+                host.Wal.EnsureCheckpointable();
             }
 
-            Tick(_host.ClockMs);
+            // Pump already delivered commands before sampling. A later heartbeat
+            // or an empty transport queue is not an acknowledgement of this sample.
+            EnsureCurrent();
+            localClient?.PollNetworkOnce();
+            EnsureCurrent();
+            Tick(host.ClockMs);
+            EnsureCurrent();
+            if (localClient == null) return;
+            localClient.PollNetworkOnce();
+            EnsureCurrent();
+
+            if (!localClient.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character))
+                throw new InvalidOperationException("The owner's final state is not ready. Wait for synchronization and try again.");
+            EnsureCurrent();
+            if (!host.ApplyDirectEmbeddedClientFlush(owner, vessels, character, session))
+                throw new InvalidOperationException("The final hosted state was not confirmed.");
+            EnsureCurrent();
         }
 
         public string SyncWorldToSave(string targetSavePath = null, DedicatedClientSession localClient = null)
@@ -496,7 +544,7 @@ namespace SailwindCoop.Runtime
 
         public void SetAcceptingClients(bool accepting)
         {
-            if (!IsRunning || _host == null) return;
+            if (!IsRunning || _menuStopInProgress || _host.IsDraining) return;
             _host.SetSessionLocked(!accepting);
         }
 
@@ -505,32 +553,11 @@ namespace SailwindCoop.Runtime
             _steamFriendsOnly = friendsOnly;
         }
 
-        /// <summary>
-        /// Best-effort automatic sync back to the owner's vanilla slot*.save before stopping the
-        /// embedded host. Protected against double execution; never overwrites an existing save on error.
-        /// </summary>
-        public bool TryAutoSyncWorldToSaveOnShutdown(DedicatedClientSession localClient, out string error)
-        {
-            error = "";
-            if (_syncedOnShutdown || !IsRunning || !HasSourceSave || IsStandaloneNewWorld)
-                return false;
-            _syncedOnShutdown = true;
-            try
-            {
-                SyncWorldToSaveCore(null, localClient, shuttingDown: true);
-                return true;
-            }
-            catch (Exception e)
-            {
-                error = e.Message;
-                Plugin.Logger?.LogWarning("[EmbeddedHost] Auto-sync to the vanilla save failed: " + e.Message);
-                return false;
-            }
-        }
-
         public LanHost BuildLanHostInfo(string modVersion = "")
         {
-            if (!IsRunning)
+            // Withdraw the listing while a stop owns admission; a reversible
+            // pre-publication failure leaves the original operator lock untouched.
+            if (!IsRunning || _menuStopInProgress || _host.PreparingStop || _host.IsDraining)
                 return null;
 
             ServerConfig cfg = _host.Config;
@@ -545,7 +572,7 @@ namespace SailwindCoop.Runtime
                 HostName = !string.IsNullOrEmpty(cfg?.WorldName) ? cfg.WorldName : "Sailwind Co-op",
                 Players = players,
                 MaxPlayers = maxPlayers,
-                Accepting = !_host.IsDraining && !_host.IsSessionLocked && connected < maxPlayers,
+                Accepting = AcceptingClients && connected < maxPlayers,
                 Address = cfg != null ? (cfg.BindAddress ?? "") : "",
                 Port = BoundPort,
                 IsDedicated = true,
@@ -562,12 +589,16 @@ namespace SailwindCoop.Runtime
             }
 
             var host = _host;
-            try
+            var transport = _transport;
+            bool OwnsHost() => IsRunning && ReferenceEquals(host, _host) && ReferenceEquals(transport, _transport);
+            var target = new EmbeddedMenuStopTarget(host, OwnsHost);
+
+            bool WriteStop(out string failure)
             {
                 FlushNetworkForCheckpoint(localClient);
-                if (!ReferenceEquals(host, _host))
+                if (!MenuStopStillOwned || !OwnsHost())
                 {
-                    error = "The embedded server stopped while preparing the checkpoint.";
+                    failure = "The embedded server stopped while preparing the checkpoint.";
                     return false;
                 }
 
@@ -577,100 +608,113 @@ namespace SailwindCoop.Runtime
                     stageVanilla = () => StageWorldToSave(null, useLiveVanillaScene ? localClient : null,
                         shuttingDown: false);
                 }
-
-                if (!host.TrySaveAndDrainEmbeddedForMenu(stageVanilla, out error))
-                {
-                    if (host.HasTerminalDrainFailure) Stop();
-                    return false;
-                }
+                return host.TrySaveAndDrainEmbeddedForMenu(stageVanilla, out failure);
             }
-            catch (Exception e)
+
+            bool ReleaseHost()
             {
-                error = e.Message;
-                return false;
+                if (!OwnsHost()) return false;
+                StopNow();
+                return !OwnsHost();
             }
 
-            // Finalization was already confirmed by the save-first drain. Release the
-            // local server and its transports without another disk write.
-            Stop();
-            return true;
+            return TryRunMenuStop(target, WorldDirectory, WriteStop, ReleaseHost, out error);
+        }
+
+        private void StopFailedHost(WorldServerHost host)
+        {
+            if (host != null && ReferenceEquals(host, _host) && host.HasTerminalDrainFailure) Stop();
         }
 
         public void Stop()
         {
-#if EMBEDDED_OWNER_UNITY_QA
-            DetachPrivateUnityWholeAttempt(_unityQaOwner);
-            _unityQaOwner = null;
-#endif
-            if (_startCandidates.HasCandidate)
+            if (_menuStopInProgress)
             {
-                try { _startCandidates.TryCancelCurrent(); }
-                catch (Exception e) { LastError = e.Message; Plugin.Logger?.LogWarning("[EmbeddedHost] Candidate close: " + e.Message); }
+                if (_deferredClose == DeferredClose.None) _deferredClose = DeferredClose.Stop;
                 return;
             }
-            bool wasActive = _running || _host != null || _transport != null;
-            _running = false;
-            _realtimeCadence = default;
+            StopNow();
+        }
 
-            bool saved = true;
-            if (_host != null)
+        private void StopNow()
+        {
+            if (_releasing) return;
+            _releasing = true;
+            try
             {
-                saved = _host.TryFinalizeShutdown(out string saveError);
-                if (!saved)
+#if EMBEDDED_OWNER_UNITY_QA
+                DetachPrivateUnityWholeAttempt(_unityQaOwner);
+                _unityQaOwner = null;
+#endif
+                if (_startCandidates.HasCandidate)
                 {
-                    Plugin.Logger?.LogError("[EmbeddedHost] Final shutdown was not confirmed: " + saveError);
-                    CoopBehaviour.Notice("Hosted server stopped. Final shutdown was not confirmed; check the game log.");
+                    try { _startCandidates.TryCancelCurrent(); }
+                    catch (Exception e) { RequireRecovery(_startCandidates.LastReleaseDirectory, e.Message); }
+                    return;
                 }
-
-                try { _host.Dispose(); }
-                catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] Host dispose error during stop: " + e.Message); }
-
+                var host = _host;
+                var transport = _transport;
+                bool wasActive = _running || host != null || transport != null;
+                _running = false;
+                _realtimeCadence = default;
                 _host = null;
-            }
-
-            if (_transport != null)
-            {
-                try { _transport.Dispose(); }
-                catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] Transport dispose error during stop: " + e.Message); }
-
                 _transport = null;
+                try
+                {
+                    if (host != null && !host.TryFinalizeShutdown(out string saveError))
+                    {
+                        RequireRecovery(WorldDirectory, saveError);
+                        CoopBehaviour.Notice(RecoveryMessage);
+                    }
+                }
+                catch (Exception e) { RequireRecovery(WorldDirectory, e.Message); }
+                finally
+                {
+                    // After successful construction WorldServerHost owns the transport.
+                    // An unattached transport (partial start) is still ours to close.
+                    try
+                    {
+                        if (host != null) host.Dispose();
+                        else transport?.Dispose();
+                    }
+                    catch (Exception e) { RequireRecovery(WorldDirectory, e.Message); }
+                }
+                if (wasActive && !RecoveryRequired) Plugin.Logger?.LogInfo("[EmbeddedHost] Stopped.");
             }
-
-
-            if (wasActive && saved)
-                Plugin.Logger?.LogInfo("[EmbeddedHost] Stopped.");
+            finally { _releasing = false; }
         }
 
         public void Dispose()
         {
-            if (_disposed)
+            if (_disposed) return;
+            if (_menuStopInProgress)
+            {
+                _deferredClose = DeferredClose.Dispose;
                 return;
+            }
             _disposed = true;
-#if EMBEDDED_OWNER_UNITY_QA
-            DetachPrivateUnityWholeAttempt(_unityQaOwner);
-            _unityQaOwner = null;
-#endif
-            try { _startCandidates.Dispose(); }
-            catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] Candidate close: " + e.Message); }
-            finally { Stop(); }
+            try { Stop(); }
+            finally
+            {
+                try { _startCandidates.Dispose(); }
+                catch (Exception e) { RequireRecovery(_startCandidates.LastReleaseDirectory, e.Message); }
+            }
         }
 
         private void CleanupPartiallyStarted()
         {
+            var host = _host;
+            var transport = _transport;
             _running = false;
             _realtimeCadence = default;
-
-            if (_host != null)
+            _host = null;
+            _transport = null;
+            try
             {
-                try { _host.Dispose(); } catch { }
-                _host = null;
+                if (host != null) host.Dispose();
+                else transport?.Dispose();
             }
-
-            if (_transport != null)
-            {
-                try { _transport.Dispose(); } catch { }
-                _transport = null;
-            }
+            catch (Exception e) { RequireRecovery(WorldDirectory, e.Message); }
         }
 
         private static ServerConfig PrepareServerConfig(

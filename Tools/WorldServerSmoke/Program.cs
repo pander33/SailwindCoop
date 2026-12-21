@@ -231,6 +231,7 @@ internal static partial class Program
         Test("Staged native rescue applies fees, needs and shore atomically through a guarded WAL version", () => TestDurableNativeRescueEffects(tempRoot));
         Test("Native rescue qualification, authenticated wire, live receipt fences and restart status", () => TestNativeRescueIngress(tempRoot));
         Test("Native vessel recovery revokes a live scoped lease and rejects stale poses", () => TestNativeRescueLease(tempRoot));
+        RunNativeCharacterStreamTests(tempRoot);
         Test("Combined durable rescue and socket flags remain canonical and fail closed", TestDurableLayoutCombination);
         Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
         Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
@@ -365,6 +366,7 @@ internal static partial class Program
         bool atomicBoundMissionOnly = args.Contains("--atomic-bound-mission-only");
         bool vesselPricesOnly = args.Contains("--vessel-prices-only");
         bool nativeConsumptionOnly = args.Contains("--native-consumption-only");
+        bool nativeCharacterStreamsOnly = args.Contains("--native-character-streams-only");
         bool networkPerf = args.Contains("--network-perf");
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
@@ -373,7 +375,7 @@ internal static partial class Program
             !args.Contains("--playable-startup-only") && !args.Contains("--crew-backup-only") &&
             !args.Contains("--mod-bonds-only") && !args.Contains("--atomic-catalog-closure-only") && !args.Contains("--atomic-catalog-promotion-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
-            !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+            !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly && !nativeCharacterStreamsOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
@@ -460,6 +462,12 @@ internal static partial class Program
                 Console.WriteLine("Native shipyard: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            if (nativeCharacterStreamsOnly)
+            {
+                RunNativeCharacterStreamTests(tempRoot);
+                Console.WriteLine("Native character streams: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (nativeConsumptionOnly)
             {
                 RunNativeConsumptionTests(tempRoot);
@@ -493,6 +501,7 @@ internal static partial class Program
             if (args.Contains("--embedded-menu-exit-only"))
             {
                 Test("Embedded main menu exit verifies persistence before disconnecting any peer", () => TestEmbeddedMainMenuExitSaveBeforeDrain(tempRoot));
+                Test("Embedded terminal recovery holds the writer through unsubscribe and releases it once", () => TestEmbeddedTerminalRecoveryReleasesOwnership(tempRoot));
                 Console.WriteLine("Embedded main menu exit: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }

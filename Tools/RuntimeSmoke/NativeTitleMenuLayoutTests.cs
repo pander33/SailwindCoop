@@ -14,6 +14,7 @@ internal static partial class Program
         Test("title click opens the native Co-op page and keeps F8 independent", VerifyNativeTitleEntryWiring);
         Test("Return to Main Menu is opt-in and directly above native Quit", VerifyOptionalReturnToMenuRow);
         Test("Main menu exit waits for confirmed saves and protects borrowed slots", VerifySafeReturnToMenuRouting);
+        Test("Main menu exit approval cannot transfer to another scene, profile or session", VerifyMainMenuExitApproval);
         Test("Leaving a disconnected host copy never writes the newly selected character", VerifyClassicGuestExit);
         Test("F8 cycle/new keeps the owning Classic profile and lease on write failure, then permits retry", VerifyClassicSlotChange);
         Test("Incomplete native Classic capture cannot replace a nonempty profile or authorize exit", VerifyIncompleteClassicProfileCapture);

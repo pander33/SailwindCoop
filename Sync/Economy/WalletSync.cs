@@ -48,7 +48,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!SessionGateway.IsConnected()) return "No active session";
+                if (!SessionGateway.IsGameplayConnected()) return "No active session";
                 if (Shared)
                 {
                     if (!SessionGateway.IsDedicatedPlaying || IsDedicatedTeammate(toNetId))
@@ -309,7 +309,7 @@ namespace SailwindCoop.Sync
 
         private void SendOffer(MoneyOfferKind kind, uint toNetId, MoneyOfferTerms terms)
         {
-            if (!SessionGateway.IsConnected()) return;
+            if (!SessionGateway.IsGameplayConnected()) return;
             var msg = new MoneyOfferMsg
             {
                 FromNetId = SessionGateway.LocalNetId(), ToNetId = toNetId, Kind = kind,

@@ -124,6 +124,23 @@ namespace SailwindCoop.WorldServer
         internal bool RequiresStorageRecovery => Wal != null && Wal.RecoveryFailure != WalRecoveryFailure.None;
         public bool IsDraining => _draining || RequiresStorageRecovery;
         internal bool HasTerminalDrainFailure => RequiresStorageRecovery || _finalDrainPhase == FinalDrainPhase.CleanupFailed;
+        // Keep the writer and existing links live for the final owner samples.
+        // IsDraining would close them too early. Never change the operator's lock.
+        internal bool PreparingStop { get; private set; }
+
+        internal bool TryPrepareMenuStop()
+        {
+            if (PreparingStop || _disposed || IsDraining || _finalDrainPhase != FinalDrainPhase.NotStarted)
+                return false;
+            PreparingStop = true;
+            return true;
+        }
+
+        internal void CancelMenuStop()
+        {
+            if (!_disposed && !IsDraining && _finalDrainPhase == FinalDrainPhase.NotStarted)
+                PreparingStop = false;
+        }
         public bool IsSessionLocked { get; private set; }
         public void SetSessionLocked(bool locked)
         {
@@ -792,6 +809,7 @@ namespace SailwindCoop.WorldServer
             }
 
             long stopUtcMs;
+            long initialGeneration = Checkpoints.CurrentGeneration;
             try
             {
                 if (stageVanilla != null)
@@ -843,6 +861,15 @@ namespace SailwindCoop.WorldServer
             }
             catch (Exception e)
             {
+                // A notification or retention hook can fail after the stop
+                // generation has become current. Never resume that live world
+                // or replace the published generation during disposal.
+                if (stageVanilla == null && Checkpoints.CurrentGeneration != initialGeneration)
+                {
+                    _shutdownResultHandled = _draining = true;
+                    _finalDrainCleanupError = e;
+                    _finalDrainPhase = FinalDrainPhase.CleanupFailed;
+                }
                 error = e.Message;
                 return false;
             }
@@ -1032,33 +1059,42 @@ namespace SailwindCoop.WorldServer
         }
 
         /// <summary>Releases locks/streams without writing a clean shutdown checkpoint (for crash recovery tests).</summary>
-        public void SimulateCrashDispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            _draining = true;
-            DetachTransportEvents();
-#if !THUNDERSTORE
-            try { ModSharing?.Dispose(); } catch { }
-#endif
-            Storage?.Dispose();
-            (_transport as IDisposable)?.Dispose();
-        }
+        public void SimulateCrashDispose() => ReleaseHost(crash: true);
 
-        public void Dispose()
+        public void Dispose() => ReleaseHost(crash: false);
+
+        private void ReleaseHost(bool crash)
         {
             if (_disposed) return;
-            _disposed = true;
-            if (!_skipShutdownCheckpoint && !_shutdownResultHandled && _finalDrainPhase != FinalDrainPhase.Saved &&
-                !TryFinalizeShutdown(out string saveError))
-                EmitLog("[Save] Host closed without confirming a final checkpoint: " + saveError);
-            StopPluginsOnce();
-            StopModSharingOnce();
-            if (ModApi != null)
-                ModApi.ServerPluginDeltaEmitted -= BroadcastServerPluginDelta;
-            DetachTransportEvents();
-            Storage?.Dispose();
-            (_transport as IDisposable)?.Dispose();
+            _disposed = true; // Callbacks must not acquire a second cleanup attempt.
+            Exception first = null;
+            void Release(Action release)
+            {
+                try { release(); }
+                catch (Exception e)
+                {
+                    if (first == null) first = e;
+                    else EmitLog("[Shutdown] Additional cleanup failure: " + e.Message);
+                }
+            }
+
+            if (crash) _draining = true;
+            else
+            {
+                Release(() =>
+                {
+                    if (!_skipShutdownCheckpoint && !_shutdownResultHandled && _finalDrainPhase != FinalDrainPhase.Saved &&
+                        !TryFinalizeShutdown(out string saveError))
+                        EmitLog("[Save] Host closed without confirming a final checkpoint: " + saveError);
+                });
+                Release(StopPluginsOnce);
+            }
+            Release(StopModSharingOnce);
+            if (ModApi != null) Release(() => ModApi.ServerPluginDeltaEmitted -= BroadcastServerPluginDelta);
+            Release(DetachTransportEvents);
+            Release(() => Storage?.Dispose());
+            Release(() => (_transport as IDisposable)?.Dispose());
+            if (first != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(first).Throw();
         }
 
         private void DetachTransportEvents()

@@ -22,7 +22,7 @@ namespace SailwindCoop.WorldServer
 
         public void OnPeerConnected(uint sessionId, string endpoint)
         {
-            if (IsDraining)
+            if (IsDraining || PreparingStop)
             {
                 _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "Server is shutting down.");
                 return;

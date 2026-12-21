@@ -251,7 +251,7 @@ internal static partial class Program
                     "a partial stamped departure must not downgrade");
             Assert(CharacterDepartureWire.TryRead(new NetDataReader(final), out var restored) &&
                 restored.ReputationGeneration == 0 && restored.Water == 85f &&
-                !host.ApplyDirectEmbeddedClientFlush(id.PlayerId, null, restored),
+                !host.ApplyFinalCharacterState(session, restored, departing: false),
                 "a terminal sample cannot overwrite the unprojected recovery on disconnect or embedded save");
             long relaysBefore = transport.Sent.Count(p => p.SessionId == witnessSid && p.Msg is PlayerStateMsg);
             Pose(host, actorSid, 3u, 0, incident);
@@ -273,16 +273,16 @@ internal static partial class Program
             Assert(!session.NativeRescue.WaitingForShore && !session.NativeRescue.HoldingWallet,
                 "verified post-recovery pose opens needs; ordered applied ticket opens wallet");
             restored.RecoverySession++;
-            Assert(!host.ApplyDirectEmbeddedClientFlush(id.PlayerId, null, restored),
+            Assert(!host.ApplyFinalCharacterState(session, restored, departing: false),
                 "the prior session cannot stamp a character after rejoin");
             restored.RecoverySession = actorSid;
             restored.RecoveryOperation = 0;
-            Assert(!host.ApplyDirectEmbeddedClientFlush(id.PlayerId, null, restored) &&
-                !host.ApplyDirectEmbeddedClientFlush(id.PlayerId, null, new PlayerCharacterStateMsg { Water = 4f }),
+            Assert(!host.ApplyFinalCharacterState(session, restored, departing: false) &&
+                !host.ApplyFinalCharacterState(session, new PlayerCharacterStateMsg { Water = 4f }, departing: false),
                 "unstamped and pre-rescue data are stale even after both fences open");
             restored.RecoveryOperation = receipt.Operation;
-            Assert(host.ApplyDirectEmbeddedClientFlush(id.PlayerId, null, restored) && player.Water == 85f &&
-                !host.ApplyDirectEmbeddedClientFlush(id.PlayerId, null, restored),
+            Assert(host.ApplyFinalCharacterState(session, restored, departing: false) && player.Water == 85f &&
+                !host.ApplyFinalCharacterState(session, restored, departing: false),
                 "the correct terminal sample applies once, even inside the normal throttle window");
             Command(host, actorSid, NativeRescueRequest.Status, ticket);
             var historical = Find(transport, actorSid, ticket, NativeRescueRequest.Status);

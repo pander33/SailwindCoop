@@ -55,6 +55,7 @@ namespace SailwindCoop.Runtime
         private readonly DedicatedJoinAttempt _joinAttempt = new DedicatedJoinAttempt(() => Time.realtimeSinceStartup);
         private bool _joinCommitted;
         internal long JoinTicket => _joinAttempt.Ticket;
+        internal long NextJoinTicket => _joinAttempt.NextTicket;
         internal bool IsCurrentJoin(long ticket) => _joinAttempt.IsCurrent(ticket);
         internal void NotifyWorldSceneStarted(long ticket) => _joinAttempt.SceneStarted(ticket);
         internal bool IsApplyingJoinCatchUp(NetPeer peer) =>
@@ -420,7 +421,9 @@ namespace SailwindCoop.Runtime
         public void PollAndTick(float dt)
         {
             if (_disposed) return;
+            long ticket = JoinTicket;
             PollNativeConsumption();
+            if (ticket != JoinTicket) return;
 
             _linkProbes.BeginPoll(_clock?.LocalTick ?? 0L, JoinTicket, SessionId,
                 _clock != null && _joinCommitted && State == DedicatedClientState.Playing && IsConnected &&
@@ -428,7 +431,7 @@ namespace SailwindCoop.Runtime
             if (_net != null && _net.IsRunning)
                 _net.PollEvents();
 
-            if (!IsActive) return;
+            if (ticket != JoinTicket || !IsActive) return;
             string expired = _joinAttempt.DeadlineFailure();
             if (expired != null)
             {
@@ -438,7 +441,7 @@ namespace SailwindCoop.Runtime
             TickSteamInvite();
             TickNativeRescue();
             TickHandTransfer();
-            if (!IsActive) return;
+            if (ticket != JoinTicket || !IsActive) return;
             TickPreparedMissionBook();
             TickNativeShelfCheckout();
             if (_pendingShelf != null && !IsCurrentShelfClick(_pendingShelf)) CancelPendingShelf();
@@ -447,7 +450,7 @@ namespace SailwindCoop.Runtime
             {
                 Modules.TickFrame(dt);
 
-                if (State == DedicatedClientState.Playing)
+                if (ticket == JoinTicket && HasPublishedWorldSession)
                 {
                     TickNativeOnsenPurchase(dt);
                     TickNativeWater();
@@ -471,7 +474,7 @@ namespace SailwindCoop.Runtime
 
         public void TickFixed(float dt)
         {
-            if (_disposed || State != DedicatedClientState.Playing || dt <= 0f)
+            if (_disposed || !HasPublishedWorldSession || dt <= 0f)
                 return;
             Modules.TickFixed(dt);
         }
@@ -486,7 +489,7 @@ namespace SailwindCoop.Runtime
         {
             checkpoint = null;
             charState = null;
-            if (State != DedicatedClientState.Playing || !IsConnected)
+            if (!HasPublishedWorldSession || !IsConnected)
                 return;
             if (Bubbles != null)
             {
@@ -498,7 +501,7 @@ namespace SailwindCoop.Runtime
 
         internal void FlushBubbleCheckpointNow()
         {
-            if (State != DedicatedClientState.Playing || !IsConnected || Bubbles == null)
+            if (!HasPublishedWorldSession || !IsConnected || Bubbles == null)
                 return;
             long tick = _clock != null ? _clock.ServerTick : ServerTick;
             Bubbles.SendCheckpointNow(tick, Send);
@@ -618,7 +621,7 @@ namespace SailwindCoop.Runtime
         }
 
         internal bool SendWalletTransfer(MoneyTransferMsg msg) => msg != null &&
-            State == DedicatedClientState.Playing && CanSendScopedMessage(msg) &&
+            HasPublishedWorldSession && IsConnected && CanSendScopedMessage(msg) &&
             _serverPeer.SendDedicatedWalletTransfer(msg);
 
         internal bool SendOfficeWages(WorldAdminEnvelopeMsg msg) => SendMarketEnvelope(msg);
@@ -635,7 +638,7 @@ namespace SailwindCoop.Runtime
 
         public bool SendAdminCommand(WorldAdminSubType subType, string arg = "", string adminToken = "")
         {
-            if (!IsConnected || AdminReplies.CommandPending)
+            if (!HasPublishedWorldSession || !IsConnected || AdminReplies.CommandPending)
                 return false;
 
             string safeToken = (adminToken ?? "").Replace("\r", "").Replace("\n", "").Trim();

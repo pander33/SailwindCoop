@@ -406,7 +406,9 @@ internal static class FastReconnectTests
             Assert(new[] { "Send", "SendWalletTransfer", "SendMarketEnvelope" }.All(name =>
                     Calls(Method(liveClient, name), "CanSendScopedMessage")) &&
                 Calls(outboundGate, "AllowedBeforeLive") &&
-                new[] { "_joinCommitted", "_scopedLiveReceived" }.All(name => outboundGate.Body.Instructions.Any(
+                Calls(outboundGate, "get_HasPublishedWorldSession") &&
+                new[] { "_joinCommitted", "_scopedLiveReceived", "_projectingScopedJoin" }.All(name =>
+                    Method(liveClient, "get_HasPublishedWorldSession").Body.Instructions.Any(
                     i => i.Operand is FieldReference f && f.Name == name)) &&
                 !Method(coop, "Awake").Body.Instructions.Any(i =>
                     i.Operand is FieldReference f && f.Name == "SuppressClientGameplaySend"),
@@ -650,7 +652,8 @@ internal static class FastReconnectTests
             var tryCompleteCatchUp = Method(dedicated, "TryCompleteCatchUp");
             var applyCatchUp = Method(dedicated, "ApplyCatchUpProjection");
             Assert(Calls(tryCompleteCatchUp, "ApplyCatchUpProjection") &&
-                Calls(applyCatchUp, "FlushDeferredDedicatedBeltConsumes") &&
+                !Calls(applyCatchUp, "FlushDeferredDedicatedBeltConsumes") &&
+                Calls(tryCompleteCatchUp, "FlushDeferredDedicatedBeltConsumes") &&
                 Calls(Method(itemSync, "ReconcileDedicatedBootstrapItemsInPlace"), "SpawnClientItem") &&
                 Calls(Method(itemSync, "ReconcileDedicatedBootstrapItemsInPlace"), "BindClientSpawn") &&
                 Calls(Method(itemSync, "PrepareInPlaceRejoin"), "SendReadyPing"),
@@ -775,7 +778,9 @@ internal static class FastReconnectTests
                 Calls(Method(savePatches, "PreSaveGame"), "PrepareEmbeddedBubbleWorldForVanillaSave") &&
                 CalledBefore(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "FlushNetworkForCheckpoint", "WriteEmbeddedCheckpoint") &&
                 Calls(Method(embeddedHost, "FlushNetworkForCheckpoint"), "ApplyDirectEmbeddedClientFlush") &&
-                Calls(Method(embeddedHost, "FlushNetworkForCheckpoint"), "GetEmbeddedClientFlushCounters") &&
+                CalledBefore(Method(embeddedHost, "FlushNetworkForCheckpoint"), "TryCaptureEmbeddedOwnerCheckpoint", "ApplyDirectEmbeddedClientFlush") &&
+                !Calls(Method(embeddedHost, "FlushNetworkForCheckpoint"), "GetEmbeddedClientFlushCounters") &&
+                !Calls(Method(embeddedHost, "FlushNetworkForCheckpoint"), "FlushToServerNow") &&
                 CalledBefore(Method(embeddedHost, "SyncWorldToSaveCore"), "FlushNetworkForCheckpoint", "ExportWorldToSave") &&
                 CalledBefore(Method(embeddedHost, "SyncWorldToSaveCore"), "FlushNetworkAndWriteCheckpoint", "ExportWorldToSave") &&
                 CalledBefore(Method(embeddedHost, "ExportWorldToSave"), "StageWorldToSave", "Publish") &&
@@ -785,7 +790,7 @@ internal static class FastReconnectTests
                 Calls(Method(mooringBinder, "ReconcileVesselInPlace"), "ApplyAuthoritativeAnchorState") &&
                 Calls(Method(anchorSync, "ApplyAuthoritativeAnchorState"), "IsAnchorStartComplete") &&
                 Calls(Method(itemSync, "Tick"), "RetryPendingBootstrapMemberships"),
-                "Iteration 1-3 fixes: WriteWorld clone+belt stripping, EmbeddedHost direct flush + per-session counters, BoatContexts SetEpoch, anchor pre-Start guard, and pending bootstrap item retries must be wired");
+                "Iteration 1-3 fixes: WriteWorld clone+belt stripping, EmbeddedHost exact owner capture + direct application, BoatContexts SetEpoch, anchor pre-Start guard, and pending bootstrap item retries must be wired");
             Assert(!Calls(Method(itemSync, "ReconcileDedicatedBootstrapItemsInPlace"), "op_Multiply"),
                 "ReconcileDedicatedBootstrapItemsInPlace must keep world-space house item rotations without double-multiplying by houseSo.transform.rotation");
             int getStateIdx = catchUpInst.FindIndex(i =>

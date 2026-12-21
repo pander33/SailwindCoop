@@ -60,9 +60,10 @@ namespace SailwindCoop.Runtime
 
         private bool CanSendScopedMessage(INetMessage msg)
         {
-            if (!SupportsScopedAuthorityV1 || (_joinCommitted && _scopedLiveReceived) ||
-                ScopedAuthorityWire.AllowedBeforeLive(msg.Type))
+            if (HasPublishedWorldSession || ScopedAuthorityWire.AllowedBeforeLive(msg.Type))
                 return true;
+            if (!SupportsScopedAuthorityV1)
+                return msg is CatchUpAckMsg && _joinAttempt.IsApplyingCatchUp;
             if (!(msg is BubbleControlEnvelopeMsg env)) return false;
             if (UsesNativeLampSockets &&
                 (State == DedicatedClientState.LoadingBootstrap && NativeLampSocketWire.TryMode(env, fromServer: false, out var mode, walls: _nativeWallMode) &&
@@ -73,24 +74,31 @@ namespace SailwindCoop.Runtime
             return env.SubType == (ushort)ScopedAuthorityOp.JoinApplied && State == DedicatedClientState.WaitingLiveGrant;
         }
 
+        private bool TryStampCurrentCheckpoint(BubbleCheckpointMsg checkpoint)
+        {
+            checkpoint.ScopedStamps = null;
+            if (checkpoint.Vessels.Length == 0 || checkpoint.Vessels.Length > BubbleCheckpointMsg.MaxVessels)
+                return false;
+            var stamps = new ScopedPoseStamp[checkpoint.Vessels.Length];
+            for (int i = 0; i < stamps.Length; i++)
+            {
+                var v = checkpoint.Vessels[i];
+                if (!_authority.TryGetActiveScopedLease(v.BoatIndex, out var lease) ||
+                    v.VesselId != lease.Vessel || v.Generation != lease.Generation) return false;
+                stamps[i] = new ScopedPoseStamp(lease.Boat, lease.Generation, lease.Epoch, lease.Transfer);
+            }
+            checkpoint.ScopedStamps = stamps;
+            return true;
+        }
+
         private bool TrySendScopedPose(INetMessage msg, DeliveryMethod method)
         {
             if (!SupportsScopedAuthorityV1 || !ScopedPoseStamp.IsPose(msg.Type)) return false;
             ScopedPoseStamp[] stamps;
             if (msg is BubbleCheckpointMsg checkpoint)
             {
-                checkpoint.ScopedStamps = null;
-                if (checkpoint.Vessels.Length == 0 || checkpoint.Vessels.Length > BubbleCheckpointMsg.MaxVessels)
-                    return true;
-                stamps = new ScopedPoseStamp[checkpoint.Vessels.Length];
-                for (int i = 0; i < stamps.Length; i++)
-                {
-                    var v = checkpoint.Vessels[i];
-                    if (!_authority.TryGetActiveScopedLease(v.BoatIndex, out var lease) ||
-                        v.VesselId != lease.Vessel || v.Generation != lease.Generation) return true;
-                    stamps[i] = new ScopedPoseStamp(lease.Boat, lease.Generation, lease.Epoch, lease.Transfer);
-                }
-                checkpoint.ScopedStamps = stamps;
+                if (!TryStampCurrentCheckpoint(checkpoint)) return true;
+                stamps = checkpoint.ScopedStamps;
             }
             else
             {
@@ -220,7 +228,7 @@ namespace SailwindCoop.Runtime
                     FinishScopedGrant();
                 return;
             }
-            if (_joinCommitted && ScopedAuthorityWire.TryLease(env, out var lease) && lease.Holder.Equals(_scopedJoin))
+            if (HasPublishedWorldSession && ScopedAuthorityWire.TryLease(env, out var lease) && lease.Holder.Equals(_scopedJoin))
                 HandleScopedLease(op, lease);
         }
 
@@ -256,7 +264,7 @@ namespace SailwindCoop.Runtime
                 Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence), DeliveryMethod.ReliableOrdered);
             }
             catch (Exception ex) { FailScopedProjection(ticket, ex); }
-            finally { _projectingScopedJoin = false; }
+            finally { if (JoinTicket == ticket) _projectingScopedJoin = false; }
         }
 
         private void PrimeScopedProjection()
@@ -304,8 +312,9 @@ namespace SailwindCoop.Runtime
                 else
                     HandleMessage(entry.Type, entry.Message, entry.Peer);
             }
+            if (!IsCurrentJoin(ticket)) return false;
             queue.Clear();
-            return IsCurrentJoin(ticket);
+            return true;
         }
 
         private void FinishScopedGrant()
@@ -322,12 +331,11 @@ namespace SailwindCoop.Runtime
                 _scopedBufferedBytes = 0;
                 _joinCommitted = true; // The server grant is now matched and replay is complete.
                 RestoreBootstrapMushroom();
-                var items = CoopBehaviour.Instance?.Items;
-                items?.FlushDeferredDedicatedBeltConsumes();
-                items?.QueueColdBootstrapBeltRepair(this);
+                if (!IsCurrentJoin(ticket)) return;
+                CoopBehaviour.Instance?.Items?.QueueColdBootstrapBeltRepair(this);
             }
             catch (Exception ex) { FailScopedProjection(ticket, ex); return; }
-            finally { _projectingScopedJoin = false; }
+            finally { if (JoinTicket == ticket) _projectingScopedJoin = false; }
 
             var ready = _joinAttempt.End(ticket, DedicatedJoinOutcome.Ready, "");
             if (!ready.HasValue) return;
@@ -337,9 +345,12 @@ namespace SailwindCoop.Runtime
 #endif
             ClearInPlaceJoin();
             ReportJoinResult(ready);
-            if (ticket != JoinTicket || State != DedicatedClientState.Playing) return;
+            if (!IsPublishedJoin(ticket)) return;
+            CoopBehaviour.Instance?.Items?.FlushDeferredDedicatedBeltConsumes();
             if (wasInPlace) OnInPlaceReconnectCompleted?.Invoke(this);
+            if (!IsPublishedJoin(ticket)) return;
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, bootstrap: null);
+            if (!IsPublishedJoin(ticket)) return;
             Modules.NotifyWorldLoaded();
             Plugin.Logger?.LogInfo("[Dedicated] Scoped join granted and applied (NetId=" + AssignedNetId + ")");
         }
@@ -375,7 +386,7 @@ namespace SailwindCoop.Runtime
 
         internal void ReceiveScopedHandoverSnapshot(VesselHandoverSnapshotMsg snapshot)
         {
-            if (!_joinCommitted || snapshot == null || !_scopedOffers.TryGetValue(snapshot.BoatIndex, out var lease) ||
+            if (!HasPublishedWorldSession || snapshot == null || !_scopedOffers.TryGetValue(snapshot.BoatIndex, out var lease) ||
                 !lease.MatchesSnapshot(snapshot)) return;
             _paidVesselOffers.TryGetValue(lease.Boat, out var paid);
             Handovers.OnScopedSnapshot(snapshot, lease, Send, () =>

@@ -1,70 +1,134 @@
 using System;
 using System.Reflection;
+using System.Linq;
+using Mono.Cecil;
 
 internal static partial class Program
 {
     // Reflection over the private QA artifact; simulated clock and object tokens
     // only. No Unity, host/database, save, ACL, socket, or process is created.
-    private static void VerifyEmbeddedUnityWholeAttempt() => WithRuntimeAssembly(assembly =>
+    private static void VerifyEmbeddedUnityWholeAttempt()
     {
-        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
-        var type = assembly.GetType("SailwindCoop.Runtime.EmbeddedUnityWholeAttempt");
-        Assert(type != null, "select the private EmbeddedOwnerFixture=true SailwindCoop.dll");
-        object Start(object owner, Action teardown, Func<long> clock, long window = 10L) =>
-            Activator.CreateInstance(type, hidden, null, new object[] { owner, teardown, clock, window }, null);
-        bool Call(object attempt, string method, object owner) =>
-            (bool)type.GetMethod(method, hidden).Invoke(attempt, new[] { owner });
-        string Result(object attempt) => type.GetProperty("Result", hidden).GetValue(attempt).ToString();
-
-        long now = 100L;
-        int retired = 0;
-        var original = new object();
-        var replacement = new object();
-        object first = null;
-        first = Start(original, () =>
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
-            retired++;
-            Assert(!Call(first, "TryCancel", original), "reentrant teardown cannot retire twice");
-        }, () => now);
-        Assert(!Call(first, "TryCancel", replacement) && retired == 0, "wrong preparation cannot cancel");
-        now = 109L;
-        Assert(Call(first, "CanAdvance", original), "deadline not reached");
-        now = 110L;
-        Assert(!Call(first, "TryComplete", original) && Result(first) == "TimedOut" && retired == 1,
-            "exact deadline wins over completion and retires once");
-        Assert(!Call(first, "CanAdvance", original) && !Call(first, "TryCancel", original) && retired == 1,
-            "timeout is sticky");
+            var coop = plugin.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
+            var host = plugin.MainModule.GetType("SailwindCoop.Runtime.EmbeddedHostController");
+            MethodDefinition Find(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
+            bool Calls(MethodDefinition method, string target) => method.Body.Instructions.Any(
+                i => i.Operand is MethodReference call && call.Name == target);
+            var entry = Find(coop, "TryStartPrivateUnityQaCanonicalConnect");
+            var common = Find(coop, "StartDedicatedClientSessionCore");
+            var reset = Find(coop, "TeardownSession");
+            var exit = Find(host, "TrySavePrivateOwner");
+            Assert(Calls(exit, "GetMenuStopTarget") && Calls(exit, "TryRunMenuStop") &&
+                !Calls(exit, "TryBeginMenuStopScope") && !Calls(exit, "EndMenuStopScope"),
+                "the private adapter lends its exact candidate to the normal stop controller");
+            Assert(Calls(entry, "StartDedicatedClientSessionCore") && !Calls(entry, "Connect") &&
+                Calls(common, "CanInvokePrivateQaCanonicalConnect") && Calls(common, "Connect") &&
+                Calls(reset, "TryHoldExactPrivateQaCandidateDuringCanonicalReset") && Calls(reset, "Stop") &&
+                Calls(reset, "TryCancelPrivateUnityQaOwner") &&
+                !Calls(Find(host, "Stop"), "TryHoldExactPrivateQaCandidateDuringCanonicalReset"),
+                "only the private ordinary entry can pass one exact reset hold; public Stop is never held");
+            var driver = Find(coop, "TryStartPrivateOwnerSession");
+            Assert(Calls(driver, "TryStartPrivateUnityQaCanonicalConnect") &&
+                Calls(driver, "TryPreparePrivateUnityQaAccess") && Calls(driver, "TryCancelPrivateUnityQaOwner") &&
+                Calls(entry, "RollbackPrivateOwnerConnect") && Calls(reset, "ForgetPrivateOwnerJoin") &&
+                Calls(Find(coop, "TryPublishPrivateOwnerJoin"), "HasPrivateUnityQaMatchingCanonicalOffers") &&
+                !plugin.MainModule.Types.SelectMany(t => t.Methods).Where(m => m.HasBody).Any(
+                    m => Calls(m, "TryStartPrivateOwnerSession") ||
+                        (m != driver && Calls(m, "TryStartPrivateUnityQaCanonicalConnect"))),
+                "only explicit private driver owns canonical connect, cleanup and paired live grant");
+        }
 
-        int stepRetired = 0;
-        object acrossStep = Start(original, () => { stepRetired++; }, () => now);
-        Assert(Call(acrossStep, "CanAdvance", original), "exact lease permits a synchronous step");
-        now += 10;
-        Assert(!Call(acrossStep, "CanAdvance", replacement) && Result(acrossStep) == "Pending" && stepRetired == 0,
-            "stale synchronous callback cannot consume a live-at-expiry lease");
-        Assert(!Call(acrossStep, "CanAdvance", original) && Result(acrossStep) == "TimedOut" && stepRetired == 1,
-            "post-step cutoff cannot publish retention after expiry");
+        WithRuntimeAssembly(assembly =>
+        {
+            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            var type = assembly.GetType("SailwindCoop.Runtime.EmbeddedUnityWholeAttempt");
+            Assert(type != null, "select the private EmbeddedOwnerFixture=true SailwindCoop.dll");
+            object Start(object owner, Action teardown, Func<long> clock, long window = 10L) =>
+                Activator.CreateInstance(type, hidden, null, new object[] { owner, teardown, clock, window }, null);
+            bool Call(object attempt, string method, object owner) =>
+                (bool)type.GetMethod(method, hidden).Invoke(attempt, new[] { owner });
+            string Result(object attempt) => type.GetProperty("Result", hidden).GetValue(attempt).ToString();
 
-        object second = Start(replacement, () => { retired++; }, () => now);
-        Assert(!Call(second, "TryCancel", original) && Call(second, "TryComplete", replacement) &&
-            Result(second) == "Completed" && retired == 2, "stale cancellation cannot retire replacement");
-        Assert(!Call(second, "TryComplete", replacement) && retired == 2, "completion remains one-shot");
+            long now = 100L;
+            int retired = 0;
+            var original = new object();
+            var replacement = new object();
+            object first = null;
+            first = Start(original, () =>
+            {
+                retired++;
+                Assert(!Call(first, "TryCancel", original), "reentrant teardown cannot retire twice");
+            }, () => now);
+            Assert(!Call(first, "TryCancel", replacement) && retired == 0, "wrong preparation cannot cancel");
+            now = 109L;
+            Assert(Call(first, "CanAdvance", original), "deadline not reached");
+            now = 110L;
+            Assert(!Call(first, "TryComplete", original) && Result(first) == "TimedOut" && retired == 1,
+                "exact deadline wins over completion and retires once");
+            Assert(!Call(first, "CanAdvance", original) && !Call(first, "TryCancel", original) && retired == 1,
+                "timeout is sticky");
 
-        object regressed = Start(original, () => { retired++; }, () => now);
-        now--;
-        Assert(!Call(regressed, "CanAdvance", original) && Result(regressed) == "ClockFault" && retired == 3,
-            "clock regression fails closed");
-        object unreadable = Start(original, () => { retired++; }, () => throw new InvalidOperationException());
-        Assert(!Call(unreadable, "CanAdvance", original) && Result(unreadable) == "ClockFault" && retired == 4,
-            "initial clock failure has one terminal retirement");
+            int stepRetired = 0;
+            object acrossStep = Start(original, () => { stepRetired++; }, () => now);
+            Assert(Call(acrossStep, "CanAdvance", original), "exact lease permits a synchronous step");
+            now += 10;
+            Assert(!Call(acrossStep, "CanAdvance", replacement) && Result(acrossStep) == "Pending" && stepRetired == 0,
+                "stale synchronous callback cannot consume a live-at-expiry lease");
+            Assert(!Call(acrossStep, "CanAdvance", original) && Result(acrossStep) == "TimedOut" && stepRetired == 1,
+                "post-step cutoff cannot publish retention after expiry");
 
-        object stopped = Start(original, () => { retired++; }, () => now);
-        type.GetMethod("DetachForOwnerRetirement", hidden).Invoke(stopped, new[] { original });
-        Assert(Result(stopped) == "Cancelled" && !Call(stopped, "TryCancel", original) && retired == 4,
-            "external exact owner stop remains sole teardown");
-        object throwing = Start(original, () => { retired++; throw new InvalidOperationException("test cleanup"); }, () => now);
-        try { Call(throwing, "TryCancel", original); throw new Exception("expected teardown fault"); }
-        catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException) { }
-        Assert(Result(throwing) == "Cancelled" && !Call(throwing, "TryCancel", original) && retired == 5,
-            "teardown failure must not un-latch or repeat");
-    });
+            object second = Start(replacement, () => { retired++; }, () => now);
+            Assert(!Call(second, "TryCancel", original) && Call(second, "TryComplete", replacement) &&
+                Result(second) == "Completed" && retired == 2, "stale cancellation cannot retire replacement");
+            Assert(!Call(second, "TryComplete", replacement) && retired == 2, "completion remains one-shot");
+
+            object regressed = Start(original, () => { retired++; }, () => now);
+            now--;
+            Assert(!Call(regressed, "CanAdvance", original) && Result(regressed) == "ClockFault" && retired == 3,
+                "clock regression fails closed");
+            object unreadable = Start(original, () => { retired++; }, () => throw new InvalidOperationException());
+            Assert(!Call(unreadable, "CanAdvance", original) && Result(unreadable) == "ClockFault" && retired == 4,
+                "initial clock failure has one terminal retirement");
+
+            object stopped = Start(original, () => { retired++; }, () => now);
+            type.GetMethod("DetachForOwnerRetirement", hidden).Invoke(stopped, new[] { original });
+            Assert(Result(stopped) == "Cancelled" && !Call(stopped, "TryCancel", original) && retired == 4,
+                "external exact owner stop remains sole teardown");
+            object throwing = Start(original, () => { retired++; throw new InvalidOperationException("test cleanup"); }, () => now);
+            try { Call(throwing, "TryCancel", original); throw new Exception("expected teardown fault"); }
+            catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException) { }
+            Assert(Result(throwing) == "Cancelled" && !Call(throwing, "TryCancel", original) && retired == 5,
+                "teardown failure must not un-latch or repeat");
+
+            object live = Start(original, () => { retired++; }, () => now);
+            Assert(!Call(live, "TryRetainPublished", replacement) && Call(live, "TryRetainPublished", original) &&
+                !Call(live, "TryRetainPublished", original), "only the exact attempt can publish once");
+            now += 100;
+            Assert(Call(live, "CanAdvance", original) && Call(live, "TryCancel", original) && retired == 6,
+                "published owner survives the startup deadline and retires once");
+            object late = Start(original, () => { retired++; }, () => now);
+            now += 10;
+            Assert(!Call(late, "TryRetainPublished", original) && Result(late) == "TimedOut" && retired == 7,
+                "late Playing never revives a timed-out owner");
+
+            var gateType = assembly.GetType("SailwindCoop.Runtime.EmbeddedUnityQaConnectOnce", true);
+            object gate = Activator.CreateInstance(gateType, hidden, null, new object[] { original, 71L }, null);
+            bool Gate(string method, object owner, long ticket) =>
+                (bool)gateType.GetMethod(method, hidden).Invoke(gate, new[] { owner, (object)ticket });
+            Assert(!Gate("TryBegin", replacement, 70L) && !Gate("TryBegin", original, 69L) &&
+                Gate("TryBegin", original, 70L) && !Gate("CanInvoke", original, 70L),
+                "no wrong link or previous ticket, and no connect until actual exact reset hold");
+            Assert(!Gate("TryHoldReset", replacement, 70L) && Gate("TryHoldReset", original, 70L) &&
+                !Gate("TryHoldReset", original, 70L) && Gate("CanInvoke", original, 70L) &&
+                !Gate("CanInvoke", original, 71L),
+                "the hold is one-shot and only the single expected next ordinary attempt may be invoked");
+            gateType.GetMethod("End", hidden).Invoke(gate, new[] { replacement });
+            Assert(Gate("CanInvoke", original, 70L), "stale exit cannot clear the retained attempt");
+            gateType.GetMethod("End", hidden).Invoke(gate, new[] { original });
+            Assert(!Gate("CanInvoke", original, 70L) && !Gate("TryBegin", original, 70L),
+                "exact exit removes the hold and forbids duplicate ordinary invocation");
+        });
+    }
 }

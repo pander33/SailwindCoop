@@ -13,9 +13,7 @@ namespace SailwindCoop.Runtime
             return ReferenceEquals(_unityQaWholeAttempt, attempt) && IsCurrentUnityQaOwner(preparation);
         }
 
-        // Dormant; no menu/startup/update callers. The lifetime is claimed at
-        // read-only preparation, before opening, catalog, bind or pump. A future
-        // driver must still explicitly end on disconnect and terminal completion.
+        // Claim the deadline before opening, catalog, bind or pump.
         internal bool TryPreparePrivateUnityQaOrdinary(DedicatedClientSession client, PlayableWorldSelection selection,
             out UnityOwnerPreparation preparation, out EmbeddedUnityWholeAttempt attempt)
         {
@@ -36,6 +34,12 @@ namespace SailwindCoop.Runtime
                 if (!retained) TryCancelPrivateUnityQaOwner(exact);
             }
         }
+
+        internal bool TryPreparePrivateUnityQaAccess(UnityOwnerPreparation preparation, EmbeddedUnityWholeAttempt attempt) =>
+            CanAdvancePrivateUnityQaOrdinary(preparation, attempt) &&
+            preparation.Client.TryLoadPrivateOwnerIdentity(preparation.Pin) &&
+            CanAdvancePrivateUnityQaOrdinary(preparation, attempt) &&
+            _startCandidates.TryPrepareUnityQaAccess(preparation.Candidate, preparation.Pin);
 
         internal bool TryOpenPrivateUnityQaOrdinary(UnityOwnerPreparation preparation, EmbeddedUnityWholeAttempt attempt) =>
             CanAdvancePrivateUnityQaOrdinary(preparation, attempt) &&

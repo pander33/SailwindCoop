@@ -22,6 +22,7 @@ namespace SailwindCoop.Sync
     public static class SavePatches
     {
         private static FieldInfo _saveOwner, _saveBusy;
+        private static readonly NativeSaveBusyOwners SaveBusyOwners = new NativeSaveBusyOwners();
         private static bool _requestCargoCheckpoint;
         private static object _cargoCheckpointIterator;
         private static int _cargoCheckpointSlot;
@@ -42,9 +43,31 @@ namespace SailwindCoop.Sync
 
         internal sealed class MenuWorldSave
         {
-            internal readonly int Slot = SaveSlots.currentSlot;
-            internal bool Bound, Written, Finished;
+            internal readonly int Slot;
+            private Func<bool> _canWrite;
+            internal bool Bound, Written, Finished, Cancelled;
             internal string Failure = "";
+
+            internal MenuWorldSave(int slot, Func<bool> canWrite)
+            {
+                Slot = slot;
+                _canWrite = canWrite ?? throw new ArgumentNullException(nameof(canWrite));
+            }
+
+            internal bool OwnsSlotRecovery(int slot) => Slot == slot && _canWrite?.Invoke() == true;
+            internal void ReleaseApproval() => _canWrite = null;
+
+            internal void EnsureWriteAllowed(int slot)
+            {
+                if (!OwnsSlotRecovery(slot))
+                    throw new StaleMenuWorldSaveException();
+            }
+        }
+
+        private sealed class StaleMenuWorldSaveException : InvalidOperationException
+        {
+            internal const string Detail = "The selected world, slot or session changed before writing.";
+            internal StaleMenuWorldSaveException() : base(Detail) { }
         }
 
         private static readonly ConditionalWeakTable<object, MenuWorldSave> MenuWorldSaves =
@@ -53,11 +76,11 @@ namespace SailwindCoop.Sync
 
         // Bind this request to the exact native iterator. A prior save, an unrelated
         // autosave and an aborted coroutine cannot authorize tearing down a host.
-        internal static MenuWorldSave StartMenuWorldSave()
+        internal static MenuWorldSave StartMenuWorldSave(Func<bool> canWrite)
         {
             if (!CargoSaveReady || WorldSaveBusy || SaveLoadManager.instance == null)
                 return null;
-            var ticket = new MenuWorldSave();
+            var ticket = new MenuWorldSave(SaveSlots.currentSlot, canWrite);
             _nextMenuWorldSave = ticket;
             try { SaveLoadManager.instance.SaveGame(compressed: true); }
             finally { _nextMenuWorldSave = null; }
@@ -69,6 +92,7 @@ namespace SailwindCoop.Sync
             public bool CargoCheckpoint;
             public EmbeddedNativeSave Embedded;
             public MenuWorldSave MenuSave;
+            public bool SkipRetiredStep;
         }
 
         private static readonly ConditionalWeakTable<object, EmbeddedNativeSave> EmbeddedNativeSaves =
@@ -195,13 +219,14 @@ namespace SailwindCoop.Sync
             }, message => Plugin.Logger.LogWarning("[SavePatches] " + message));
         }
 
-        private static void BindSaveIterator(IEnumerator __result)
+        private static void BindSaveIterator(SaveLoadManager __instance, IEnumerator __result)
         {
             try
             {
                 var permission = _nextEmbeddedNativeSave;
                 _nextEmbeddedNativeSave = null;
                 if (__result == null) return;
+                SaveBusyOwners.Bind(__result, __instance);
                 if (permission != null) EmbeddedNativeSaves.Add(__result, permission);
                 var menuSave = _nextMenuWorldSave;
                 _nextMenuWorldSave = null;
@@ -217,7 +242,7 @@ namespace SailwindCoop.Sync
             catch { }
         }
 
-        private static void BeginSaveStep(object __instance, out SaveStepState __state)
+        private static bool BeginSaveStep(object __instance, ref bool __result, out SaveStepState __state)
         {
             __state = new SaveStepState
             {
@@ -228,6 +253,31 @@ namespace SailwindCoop.Sync
             _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
             EmbeddedNativeSaves.TryGetValue(__instance, out _activeEmbeddedNativeSave);
             MenuWorldSaves.TryGetValue(__instance, out _activeMenuWorldSave);
+
+            var menuSave = _activeMenuWorldSave;
+            // Keep the weak menu ticket after closure so an unexpectedly late
+            // MoveNext cannot take the ordinary (unapproved) save path.
+            if (menuSave?.Finished == true)
+            {
+                __state.SkipRetiredStep = true;
+                __result = false;
+                return false;
+            }
+            if (!SaveBusyOwners.IsBound(__instance))
+                SaveBusyOwners.Bind(__instance, _saveOwner.GetValue(__instance) as SaveLoadManager);
+            if (menuSave != null && (!menuSave.OwnsSlotRecovery(SaveSlots.currentSlot) || !SaveBusyOwners.Start(__instance)))
+            {
+                menuSave.Cancelled = true;
+                __result = false;
+                return false;
+            }
+            if (menuSave == null && !SaveBusyOwners.Start(__instance) && SaveBusyOwners.HasManager(__instance))
+            {
+                __state.SkipRetiredStep = true;
+                __result = false;
+                return false;
+            }
+            return true;
         }
 
         private static IEnumerable<CodeInstruction> StageWorldSave(IEnumerable<CodeInstruction> instructions)
@@ -261,6 +311,9 @@ namespace SailwindCoop.Sync
 
         private static void WriteWorld(object data)
         {
+            int slot = SaveSlots.currentSlot;
+            var menuSave = _activeMenuWorldSave;
+            menuSave?.EnsureWriteAllowed(slot);
             var coopSave = CoopBehaviour.Instance;
             bool embeddedWorld = coopSave != null && coopSave.IsInOwnHostedBubbleWorld;
             if (embeddedWorld || _activeEmbeddedNativeSave != null)
@@ -282,10 +335,6 @@ namespace SailwindCoop.Sync
 
             ItemSync.Instance?.ValidateClassicCarrierSave(data as SaveContainer);
             ShipyardSync.Instance?.ValidateClassicRentalSave(data as SaveContainer);
-            int slot = SaveSlots.currentSlot;
-            var menuSave = _activeMenuWorldSave;
-            if (menuSave != null && menuSave.Slot != slot)
-                throw new InvalidOperationException("The selected save slot changed before writing.");
             var formatter = new BinaryFormatter();
             string primary = ResolveSlotSavePath(slot);
             if (_writingCargoCheckpoint)
@@ -330,26 +379,40 @@ namespace SailwindCoop.Sync
             var menuSave = _activeMenuWorldSave;
             _activeEmbeddedNativeSave = __state.Embedded;
             _activeMenuWorldSave = __state.MenuSave;
+            if (__state.SkipRetiredStep)
+            {
+                if (checkpoint) _cargoCheckpointIterator = null;
+                __result = false;
+                return null;
+            }
+            bool menuFinished = menuSave != null && (__exception != null || !__result);
             if (__exception != null || !__result)
             {
                 EmbeddedNativeSaves.Remove(__instance);
                 if (menuSave != null)
                 {
-                    menuSave.Failure = __exception?.Message ?? "";
+                    menuSave.Failure = __exception?.Message ??
+                        (menuSave.Cancelled ? StaleMenuWorldSaveException.Detail : "");
                     menuSave.Finished = true;
-                    MenuWorldSaves.Remove(__instance);
+                    // Keep the weak terminal record, but not its live approval callback.
                 }
             }
             if (checkpoint && (__exception != null || !__result)) _cargoCheckpointIterator = null;
+            var busyOwner = __exception != null || !__result ? SaveBusyOwners.Retire(__instance) as SaveLoadManager : null;
             try
             {
+                if (menuSave?.Cancelled == true || __exception is StaleMenuWorldSaveException)
+                {
+                    if (busyOwner != null) _saveBusy.SetValue(busyOwner, false);
+                    __result = false;
+                    return null; // Expected stale approval: retire only its iterator.
+                }
                 if (__exception != null)
                 {
                     int slot = SaveSlots.currentSlot;
-                    if (!checkpoint) FailedSlots.Add(slot);
-                    // Act on the manager that owned this iterator, even if the singleton changed.
-                    var owner = _saveOwner.GetValue(__instance) as SaveLoadManager;
-                    if (owner != null) _saveBusy.SetValue(owner, false);
+                    if (!checkpoint && (menuSave == null || menuSave.OwnsSlotRecovery(slot))) FailedSlots.Add(slot);
+                    // A reused manager may already belong to a newer save iterator.
+                    if (busyOwner != null) _saveBusy.SetValue(busyOwner, false);
                     if (__exception is EmbeddedHostedOnlySaveException)
                     {
                         __result = false;
@@ -362,10 +425,12 @@ namespace SailwindCoop.Sync
                 }
                 else if (!__result && !checkpoint)
                 {
-                    FailedSlots.Remove(SaveSlots.currentSlot);
+                    int slot = SaveSlots.currentSlot;
+                    if (menuSave == null || menuSave.OwnsSlotRecovery(slot)) FailedSlots.Remove(slot);
                 }
             }
             catch (Exception e) { Plugin.Logger.LogError("[SavePatches] Save recovery failed: " + e); }
+            finally { if (menuFinished) menuSave.ReleaseApproval(); }
             return __exception;
         }
 

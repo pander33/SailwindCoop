@@ -4,12 +4,28 @@ using System.Text;
 
 namespace SailwindCoop.WorldServer
 {
-    // Intended server-private checkpoint shape, not a credential or evidence
-    // that a connection authenticated. The namespace is not enforced by this
-    // detached codec. Reserve it at the storage boundary before wiring any I/O.
+    // Server-private provenance. Authentication and operator grants are separate.
     internal sealed class EmbeddedWorldOrigin
     {
         internal const string SidecarKey = "embedded:origin:v1";
+        internal static bool IsReserved(string key) =>
+            key != null && key.StartsWith("embedded:", StringComparison.OrdinalIgnoreCase);
+
+        internal static void RecordNew(WorldDatabase database, Guid playerId, string publicKey)
+        {
+            if (database == null || database.Sidecars.ContainsKey(SidecarKey) ||
+                !TryCreate(database.WorldId, database.WorldEpoch, playerId, publicKey, out var origin))
+                throw new InvalidDataException("Cannot record the Embedded world's original owner.");
+            database.Sidecars.Add(SidecarKey, origin.Encode());
+        }
+
+        internal static void RequireExisting(WorldDatabase database, Guid playerId, string publicKey)
+        {
+            if (database == null || !database.Sidecars.TryGetValue(SidecarKey, out var bytes) ||
+                !TryDecode(bytes, out var origin) ||
+                !origin.Matches(database.WorldId, database.WorldEpoch, playerId, publicKey))
+                throw new InvalidDataException("The selected world does not have a matching Embedded origin.");
+        }
         private const uint Magic = 0x4749524f; // ORIG
         private const byte Version = 1;
         private const byte FreshEmbeddedWorld = 1;

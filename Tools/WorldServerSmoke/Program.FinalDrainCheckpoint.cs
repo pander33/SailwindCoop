@@ -80,10 +80,156 @@ internal static partial class Program
                manifest.Generation == oldGeneration, "persistent failure must preserve the previous checkpoint");
     }
 
+    private static void TestExactEmbeddedFinalSample(string root)
+    {
+        const uint sid = 73;
+        var wire = new CapturingTransport();
+        var cfg = new ServerConfig { WorldId = "embedded-exact-sample", Port = 0, UseRealStarterWorld = false,
+            RequireScopedAuthorityV1 = true, PauseWhenEmpty = false };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        host.Tick(50);
+        var ship = host.Database.AddStarterVessel(101, new Vector3(10, 0, 10));
+        var second = host.Database.AddStarterVessel(101, new Vector3(14, 0, 10));
+        var join = ScopedBegin(host, cfg, wire, sid, ship.RealPos, ship);
+        ScopedSceneReady(host, join);
+        ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, join)));
+        host.Tick(100);
+        var peer = host.Sessions.ById[sid];
+        host.EmbeddedOwnerPlayerId = peer.PlayerId;
+        var leases = ScopedSent(wire, sid, ScopedAuthorityOp.LeasePrepare).Select(e =>
+        {
+            Assert(ScopedAuthorityWire.TryLease(e, out var l), "fixture returned a real lease offer");
+            return l;
+        }).ToArray();
+        Assert(leases.Any(l => l.Vessel == ship.VesselId) && leases.Any(l => l.Vessel == second.VesselId),
+            "both boats in the authenticated owner's bubble");
+        foreach (var lease in leases) ScopedSend(host, sid, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
+        var bubble = host.Clusterer.CurrentBubbles[peer.Routing.BubbleId];
+        Assert(leases.Length == bubble.SimulatedBoatIndices.Count && leases.All(l => host.CanPublishScopedVessel(peer, l.Boat)),
+            "fixture has every current vessel lease");
+        var deck = new ItemRecord { ItemId = 99111, PrefabIndex = 5, Placement = ItemPlacementKind.VesselDeck,
+            VesselId = ship.VesselId, ItemRevision = 4, NativeConsumeRevision = 4, Health = 16f, Amount = 2f };
+        var belt = new ItemRecord { ItemId = 99112, Placement = ItemPlacementKind.PlayerBelt, HolderPlayerId = peer.PlayerId };
+        var nested = new ItemRecord { ItemId = 99113, Placement = ItemPlacementKind.Container, ParentItemId = 99000 };
+        var socket = new ItemRecord { ItemId = 99114, Placement = ItemPlacementKind.Fixture, ParentItemId = 98999 };
+        foreach (var i in new[] { deck, belt, nested, socket }) host.Database.Items[i.ItemId] = i;
+
+        long tick = Math.Max(10000L, leases.Max(l => l.SampleTick) + 10);
+        BubbleCheckpointMsg Capture() => new BubbleCheckpointMsg
+        {
+            BubbleId = bubble.BubbleId, BubbleEpoch = bubble.BubbleEpoch, Tick = tick,
+            Vessels = leases.Select(l => new VesselCheckpointDto { BoatIndex = l.Boat, VesselId = l.Vessel, Generation = l.Generation,
+                RealPos = new Vector3(l.Boat + 90, 0, 10), Rot = Quaternion.identity, RudderInput = .25f,
+                RopeLengths = new[] { .75f } }).ToArray(),
+            ScopedStamps = leases.Select(l => new ScopedPoseStamp(l)).ToArray(),
+            SettledItems = new[] { new SettledItemPoseDto { ItemId = deck.ItemId, VesselId = ship.VesselId, ItemRevision = 4,
+                LocalPos = new Vector3(2, 1, -3), LocalRot = Quaternion.identity, Health = 80f, Amount = 11f } }
+        };
+        var needs = new PlayerCharacterStateMsg { Food = 71f };
+        bool Apply(BubbleCheckpointMsg cp) => host.ApplyDirectEmbeddedClientFlush(peer.PlayerId, cp, needs, sid);
+        var player = host.Database.Players[peer.PlayerId];
+        var firstPos = ship.RealPos;
+        var noDeck = Capture();
+        noDeck.SettledItems = Array.Empty<SettledItemPoseDto>();
+        Assert(!Apply(null) && !Apply(noDeck) && player.Food != 71f && ship.RealPos.Equals(firstPos),
+            "missing vessel or required deck sample is reversible before any writer runs");
+        var missing = Capture();
+        missing.Vessels = missing.Vessels.Take(1).ToArray();
+        missing.ScopedStamps = missing.ScopedStamps.Take(1).ToArray();
+        Assert(!Apply(missing), "a valid subset of the leased boats is insufficient");
+        var dup = Capture();
+        dup.Vessels[1] = dup.Vessels[0]; dup.ScopedStamps[1] = dup.ScopedStamps[0];
+        Assert(!Apply(dup), "repeated vessel cannot count in place of another");
+        var wrongItem = Capture();
+        wrongItem.SettledItems[0].VesselId = second.VesselId;
+        Assert(!Apply(wrongItem), "an unrelated body-local frame cannot confirm a required deck item");
+        var duplicateItem = Capture();
+        duplicateItem.SettledItems = new[] { duplicateItem.SettledItems[0], duplicateItem.SettledItems[0] };
+        Assert(!Apply(duplicateItem), "a duplicate deck item fails the entire cut");
+        var old = Capture();
+        old.SettledItems[0].ItemRevision--;
+        Assert(!Apply(old), "stale item revision cannot acknowledge missing current data");
+        old = Capture(); old.Vessels[0].Generation++;
+        Assert(!Apply(old), "old berth or changed vessel generation cannot publish");
+        old = Capture(); old.BubbleEpoch++;
+        Assert(!Apply(old) && !host.ApplyDirectEmbeddedClientFlush(peer.PlayerId, Capture(), needs, sid + 1),
+            "stale bubble or replaced session cannot publish");
+        var superseded = Capture();
+        var held = leases[0];
+        superseded.ScopedStamps[0] = new ScopedPoseStamp(new ScopedLease(held.Holder, held.Vessel, held.Boat,
+            held.Generation, held.Bubble, held.Epoch, held.Transfer + 1, held.SampleTick));
+        Assert(!Apply(superseded), "same session, epoch and vessel generation do not excuse a different lease transfer");
+        Assert(!host.ApplyDirectEmbeddedClientFlush(peer.PlayerId, Capture(),
+                new PlayerCharacterStateMsg { RecoveryEpoch = 444 }, sid) && ship.RealPos.Equals(firstPos),
+            "rejected character proof leaves a preflighted vessel write set untouched");
+
+        var incompleteHeartbeat = Capture();
+        incompleteHeartbeat.Tick = tick - 1;
+        incompleteHeartbeat.SettledItems = Array.Empty<SettledItemPoseDto>();
+        ScopedSend(host, sid, incompleteHeartbeat, stamps: incompleteHeartbeat.ScopedStamps);
+        host.GetEmbeddedClientFlushCounters(peer.PlayerId, out long cpCount, out _);
+        Assert(cpCount > 0 && !Apply(noDeck) && player.Food != 71f,
+            "a real periodic checkpoint counter increase cannot confirm the exact final sample");
+        var full = Capture();
+        full.SettledItems = full.SettledItems.Concat(new[] { belt, nested, socket }.Select(i =>
+            new SettledItemPoseDto { ItemId = i.ItemId, VesselId = ship.VesselId })).ToArray();
+        Assert(Apply(full) && player.Food == 71f && deck.LocalPos.Equals(new Vector3(2, 1, -3)) &&
+            deck.Health == 16f && deck.Amount == 2f && belt.Placement == ItemPlacementKind.PlayerBelt &&
+            nested.ParentItemId == 99000 && socket.ParentItemId == 98999,
+            "all owned poses applied; native consumption and other owners are not replayed");
+        host.ExecuteAdminCommand("pause on");
+        Assert(host.IsPaused && Apply(Capture()),
+            "a fresh exact character capture can confirm unchanged ship and item state while the server is paused");
+        var conflict = Capture(); conflict.Vessels[0].RudderInput = -.5f;
+        Assert(!Apply(conflict), "conflicting details cannot overwrite the same committed tick");
+        var itemConflict = Capture(); itemConflict.SettledItems[0].LocalPos = Vector3.zero;
+        Assert(!Apply(itemConflict) && !deck.LocalPos.Equals(Vector3.zero), "same-tick deck conflict cannot overwrite");
+    }
+
+    private sealed class ThrowingOwnedMenuTransport : MainMenuExitTransport, IDisposable
+    {
+        internal int DisposeCalls;
+        public void Dispose() { DisposeCalls++; throw new IOException("injected owned transport dispose"); }
+    }
+
+    private static void TestOwnedMenuDispose(string root)
+    {
+        var cfg = new ServerConfig { WorldId = "embedded-owned-dispose", UseRealStarterWorld = false };
+        string world = Path.Combine(root, cfg.WorldId);
+        var transport = new ThrowingOwnedMenuTransport();
+        var host = new WorldServerHost(world, transport, cfg);
+        try { host.Dispose(); throw new Exception("injected dispose fault was swallowed"); }
+        catch (IOException e) when (e.Message == "injected owned transport dispose") { }
+        host.Dispose();
+        Assert(transport.DisposeCalls == 1, "failed transport disposal is never retried");
+        using var reopened = new WorldServerHost(world, new MainMenuExitTransport(), cfg);
+        Assert(reopened.Database.WorldId == cfg.WorldId, "the world lock was released even when transport disposal failed");
+    }
+
     private static void TestEmbeddedMainMenuExitSaveBeforeDrain(string tempRoot)
     {
+        TestExactEmbeddedFinalSample(tempRoot);
+        TestOwnedMenuDispose(tempRoot);
         string world = Path.Combine(tempRoot, "embedded-menu-exit");
         var cfg = new ServerConfig { WorldId = "embedded-menu-exit", UseRealStarterWorld = false, PauseWhenEmpty = false };
+        var admission = new MainMenuExitTransport();
+        using (var preparing = new WorldServerHost(world + "-admission", admission, cfg))
+        {
+            preparing.OnPeerConnected(1, "existing");
+            Assert(preparing.TryPrepareMenuStop() && !preparing.TryPrepareMenuStop() && !preparing.IsDraining,
+                "one reversible stop may own the final exchange");
+            preparing.OnPeerConnected(2, "127.0.0.1:7777");
+            Assert(preparing.ConnectedPeerCount == 1 && admission.Disconnects == 1,
+                "a new loopback peer cannot enter during a stop");
+            preparing.CancelMenuStop();
+            preparing.OnPeerConnected(3, "new");
+            Assert(!preparing.PreparingStop && preparing.ConnectedPeerCount == 2,
+                "reversible failure reopens admission and retains the original connection");
+            preparing.SetSessionLocked(true);
+            Assert(preparing.TryPrepareMenuStop(), "a locked world can also be saved");
+            preparing.CancelMenuStop();
+            Assert(preparing.IsSessionLocked, "cancelling the stop cannot unlock an operator lock");
+        }
         string slots = Directory.CreateDirectory(Path.Combine(tempRoot, "embedded-menu-test-slots")).FullName;
         string slotPath = Path.Combine(slots, "slot7.save");
         byte[] CompressedSlot(byte seed)
@@ -335,7 +481,7 @@ internal static partial class Program
             "a restart never refunds the already resolved round twice");
     }
 
-    private sealed class MainMenuExitTransport : IWorldServerTransport
+    private class MainMenuExitTransport : IWorldServerTransport
     {
         public int Disconnects;
         public Action OnDisconnect;

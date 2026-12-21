@@ -498,7 +498,7 @@ namespace SailwindCoop.Runtime
         {
             if (!CanManageClientProfile || !GameState.playing || !_inHostWorldCopy)
                 return;
-            if (!TryReturnToMainMenu(CurrentMainMenuExitMode, out string error))
+            if (!TryReturnToMainMenu(CaptureMainMenuExitApproval(), out string error))
                 Notice(error);
         }
 
@@ -1009,12 +1009,81 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        // Bind before Connect. Even an invalid endpoint can synchronously end this
+        // attempt. A later retry can reuse both the client and the same address.
+        private void BindDedicatedJoinCallbacks(DedicatedClientSession client, JoinTarget target)
+        {
+            long ticket = client.NextJoinTicket;
+            bool Joining() => OwnsDedicatedAttempt(client, target, ticket) && client.IsCurrentJoin(ticket);
+            bool CheckingMods() => Joining() && client.IsConnected && client.State == DedicatedClientState.CheckingMods;
+            client.OnWorldLoadRequested = (slot, grant) =>
+            {
+                if (Joining()) StartDedicatedWorldLoad(slot, client, target);
+            };
+            client.OnJoinFinished = result =>
+            {
+                if (result.Ticket == ticket && OwnsDedicatedAttempt(client, target, ticket))
+                    HandleDedicatedJoinFinished(result);
+            };
+            client.OnDisconnected = reason =>
+            {
+                if (OwnsDedicatedSession(client, target, ticket)) HandleDedicatedDisconnected(reason);
+            };
+            client.OnInPlaceReconnectCompleted = source =>
+            {
+                if (ReferenceEquals(client, source) && OwnsDedicatedSession(client, target, ticket) &&
+                    client.HasPublishedWorldSession) HandleDedicatedInPlaceReconnectCompleted(client);
+            };
+            client.OnModManifestReceived = manifest =>
+            {
+                if (!CheckingMods()) return;
+                string hostLabel = !string.IsNullOrWhiteSpace(JoinDestination)
+                    ? JoinDestination : client.Host + ":" + client.Port;
+#if EMBEDDED_OWNER_UNITY_QA
+                var peer = client.PrivateQaIncomingManifestPeer;
+                var offer = EmbeddedHost?.CapturePrivateUnityQaIncomingOffer(client, ticket, peer, manifest);
+#endif
+                Mods.OnDedicatedManifest(manifest, hostLabel, CheckingMods,
+                    result => { if (CheckingMods()) client.Send(result); }
+#if !THUNDERSTORE
+                    , request => { if (CheckingMods()) client.Send(request); }
+#endif
+                );
+#if EMBEDDED_OWNER_UNITY_QA
+                if (CheckingMods() && Mods.TakeCleanDedicatedQaCompare())
+                    client.ObservePrivateQaCleanManifest(ticket, peer, offer);
+#endif
+            };
+#if !THUNDERSTORE
+            client.OnModFileChunkReceived = chunk => { if (CheckingMods()) Mods.OnFileChunk(chunk); };
+            client.OnModFileEndReceived = end => { if (CheckingMods()) Mods.OnFileEnd(end); };
+#endif
+        }
+
+        private bool OwnsDedicatedAttempt(DedicatedClientSession client, JoinTarget target, long ticket) =>
+            _sessionIsDedicated && ReferenceEquals(Dedicated, client) && client.JoinTicket == ticket &&
+            ReferenceEquals(_activeJoinTarget, target);
+
+        private bool OwnsDedicatedSession(DedicatedClientSession client, JoinTarget target, long ticket) =>
+            _sessionIsDedicated && ReferenceEquals(Dedicated, client) && client.JoinTicket == ticket &&
+            ReferenceEquals(_sessionJoinTarget, target);
+
         private void HandleDedicatedJoinFinished(DedicatedJoinResult result)
         {
             if (Dedicated == null || result.Ticket != Dedicated.JoinTicket) return;
             switch (result.Outcome)
             {
                 case DedicatedJoinOutcome.Ready:
+#if EMBEDDED_OWNER_UNITY_QA
+                    var owner = _privateOwnerJoin;
+                    if (owner != null)
+                    {
+                        bool published = false;
+                        try { published = TryPublishPrivateOwnerJoin(owner); }
+                        finally { if (!published) AbortPrivateOwnerSession(owner); }
+                        if (!published) return;
+                    }
+#endif
                     CompleteDedicatedJoin();
                     break;
                 case DedicatedJoinOutcome.Failed:
@@ -1070,6 +1139,15 @@ namespace SailwindCoop.Runtime
             Reconnect.Cancel();
             _clientProfileRevision++;
             if (_menuUI != null) _menuUI.Visible = false;
+#if EMBEDDED_OWNER_UNITY_QA
+            // The one-use port must never become a bookmark or reconnect target.
+            if (IsPrivateOwnerTarget(joinedDed))
+            {
+                _loadedDedicatedTarget = null;
+                _dedicatedPasscode = "";
+                return;
+            }
+#endif
             if (!IsBubbleHosting)
                 Guarded("Recording the joined server", () =>
                 {
@@ -1088,6 +1166,10 @@ namespace SailwindCoop.Runtime
                 (_dedicatedSlotSaved || _loadingDedicatedStagedWorld);
             bool hadActiveAttempt = _activeJoinTarget != null;
             JoinTarget lostTarget = _sessionJoinTarget;
+#if EMBEDDED_OWNER_UNITY_QA
+            bool privateOwner = _privateOwnerJoin != null;
+            if (IsPrivateOwnerTarget(lostTarget)) lostTarget = null;
+#endif
             if (wasInWorld && !wasBubbleHost && _inHostWorldCopy && Dedicated != null)
             {
                 if (!string.IsNullOrEmpty(Dedicated.WorldId))
@@ -1106,7 +1188,13 @@ namespace SailwindCoop.Runtime
             }
             _activeJoinTarget = null;
             if (incompleteColdScene) _discardDedicatedWorldOnLoadEnd = true;
-            TeardownSession("dedicated-disconnected", saveClientProfile: false, preserveDedicatedFailure: true);
+            TeardownSession("dedicated-disconnected", saveClientProfile: false, preserveDedicatedFailure:
+#if EMBEDDED_OWNER_UNITY_QA
+                !privateOwner
+#else
+                true
+#endif
+            );
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();
             bool wasRejected = Dedicated != null && Dedicated.LastRejectReason != RejectReason.None;
@@ -1151,7 +1239,11 @@ namespace SailwindCoop.Runtime
         public void StartDedicatedClientSession(string host, int port, string passcode = "")
             => StartDedicatedClientSessionCore(host, port, passcode, preserveReconnect: false);
 
-        private void StartDedicatedClientSessionCore(string host, int port, string passcode, bool preserveReconnect)
+        private void StartDedicatedClientSessionCore(string host, int port, string passcode, bool preserveReconnect
+#if EMBEDDED_OWNER_UNITY_QA
+            , EmbeddedHostController.PrivateQaOwnerLink privateQaLink = null
+#endif
+            )
         {
             void CannotStart(string detail)
             {
@@ -1213,11 +1305,22 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-            LanSearch?.WatchEndpoint(trimmedHost, port);
+#if EMBEDDED_OWNER_UNITY_QA
+            if (privateQaLink == null)
+#endif
+                LanSearch?.WatchEndpoint(trimmedHost, port);
             var target = new JoinTarget(JoinTransport.Lan, trimmedHost, port, LocalPlayerName, knownHostName, isDedicated: true);
             if (!preserveReconnect && AlreadyJoiningDedicated(target)) return;
             if (!preserveReconnect) Reconnect.Cancel();
             bool fastInPlace = CanFastReconnectTo(target);
+#if EMBEDDED_OWNER_UNITY_QA
+            // Never queue an ordinary retry that outlives the one-use owner link.
+            if (privateQaLink != null)
+            {
+                if (GameState.playing || GameState.currentlyLoading || fastInPlace) return;
+            }
+            else
+#endif
             if (!preserveReconnect && RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
             if (preserveReconnect && !fastInPlace && GameState.playing && _inHostWorldCopy)
             {
@@ -1226,7 +1329,20 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated", saveClientProfile: true);
+            TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated", saveClientProfile: true
+#if EMBEDDED_OWNER_UNITY_QA
+                , privateQaLink: privateQaLink
+#endif
+                );
+#if EMBEDDED_OWNER_UNITY_QA
+            if (privateQaLink != null)
+            {
+                if (_privateOwnerJoin != null ||
+                    EmbeddedHost?.CanInvokePrivateQaCanonicalConnect(privateQaLink, Dedicated) != true) return;
+                privateQaLink.Target = target;
+                _privateOwnerJoin = privateQaLink;
+            }
+#endif
             Mods?.BeginClient();
             _discardDedicatedWorldOnLoadEnd = false;
             _fastReconnectInFlight = fastInPlace;
@@ -1253,8 +1369,17 @@ namespace SailwindCoop.Runtime
                 Dedicated.IsLocalEmbeddedOwner = false;
             }
 
-            bool started = Dedicated != null &&
-                Dedicated.Connect(target.Address, target.Port, LocalPlayerName, avatar, coopSlot, _dedicatedPasscode);
+#if EMBEDDED_OWNER_UNITY_QA
+            if (privateQaLink != null &&
+                (EmbeddedHost?.CanInvokePrivateQaCanonicalConnect(privateQaLink, Dedicated) != true ||
+                 !IsolatedUnityQa.IsNumericFixtureEndpoint(target.Address) || target.Port != privateQaLink.Port))
+                return;
+#endif
+            var client = Dedicated;
+            if (client != null) BindDedicatedJoinCallbacks(client, target);
+            bool started = client != null &&
+                client.Connect(target.Address, target.Port, LocalPlayerName, avatar, coopSlot, _dedicatedPasscode);
+            if (!ReferenceEquals(client, Dedicated) || !ReferenceEquals(target, _activeJoinTarget)) return;
             if (started && fastInPlace)
             {
                 Dedicated.ArmInPlaceReconnect(_loadedDedicatedWorldId, _loadedDedicatedPlayerId,
@@ -1374,16 +1499,14 @@ namespace SailwindCoop.Runtime
             return Dedicated.SendAdminCommand(subType, arg, token);
         }
 
-        internal void StartDedicatedWorldLoad(int slot, SpawnGrantMsg grant)
+        private void StartDedicatedWorldLoad(int slot, DedicatedClientSession session, JoinTarget target)
         {
-            var session = Dedicated;
-            if (session != null)
-                StartCoroutine(LoadDedicatedBootstrapWorld(slot, session, session.JoinTicket));
+            StartCoroutine(LoadDedicatedBootstrapWorld(slot, session, target, session.JoinTicket));
         }
 
-        private IEnumerator LoadDedicatedBootstrapWorld(int slot, DedicatedClientSession session, long ticket)
+        private IEnumerator LoadDedicatedBootstrapWorld(int slot, DedicatedClientSession session, JoinTarget target, long ticket)
         {
-            if (!session.IsCurrentJoin(ticket)) yield break;
+            if (!OwnsDedicatedAttempt(session, target, ticket) || !session.IsCurrentJoin(ticket)) yield break;
             bool preserveOwnWorld = _bubbleStayInOwnWorld || session.SkipDiskStageForLocalHost;
             if (!GameState.playing || GameState.currentlyLoading)
             {
@@ -1405,7 +1528,7 @@ namespace SailwindCoop.Runtime
             // only reports Unity progress for this ticket and never changes
             // retry state or promotes the staged scene.
             bool requested = false;
-            while (session.IsCurrentJoin(ticket))
+            while (OwnsDedicatedAttempt(session, target, ticket) && session.IsCurrentJoin(ticket))
             {
                 if (GameState.playing && !GameState.currentlyLoading)
                 {
@@ -1418,7 +1541,8 @@ namespace SailwindCoop.Runtime
                 else if (!requested)
                 {
                     requested = TryStartDedicatedScene(slot);
-                    if (GameState.currentlyLoading) session.NotifyWorldSceneStarted(ticket);
+                    if (OwnsDedicatedAttempt(session, target, ticket) && GameState.currentlyLoading)
+                        session.NotifyWorldSceneStarted(ticket);
                 }
                 yield return null;
             }
@@ -1526,7 +1650,7 @@ namespace SailwindCoop.Runtime
             StartCoroutine(LeaveWorld(join));
         }
 
-        private IEnumerator LeaveWorld(System.Action join)
+        private IEnumerator LeaveWorld(System.Action join, MainMenuExitApproval approved = null)
         {
             bool returningToMenu = join == null;
             StartMenu previousMenu = UnityEngine.Object.FindObjectOfType<StartMenu>();
@@ -1534,11 +1658,15 @@ namespace SailwindCoop.Runtime
             // save coroutine; abort before touching the world if it cannot finish.
             for (float t = 0f; t < 10f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime)
                 yield return null;
+            if (approved != null && !CanContinueApprovedMainMenuExit(approved,
+                stoppedEmbedded: approved.Mode == MainMenuExitMode.EmbeddedHost)) yield break;
             if (SaveTransferSync.HostSaveBusy())
             {
                 AbortLeaveWorld("A save is still running. Your world has not been closed.", returningToMenu);
                 yield break;
             }
+
+            if (approved != null) CommitBoundMainMenuDeparture();
 
             // Returning to title already confirmed its save. A join that must unload this
             // borrowed scene needs the same guarantee, before stopping the old session.
@@ -1577,6 +1705,8 @@ namespace SailwindCoop.Runtime
             _leavingWorld = false;
             _returningToMainMenu = _mainMenuExitCommitted = false;
             _mainMenuNativeSave = null;
+            _activeMainMenuExitApproval = null;
+            if (approved != null) ForgetSteamJoinRequests();
             Plugin.Logger.LogInfo("[Coop] Back on the title screen");
             ClearNotice();
             if (join != null) Guarded("Join after leaving the world", join);
@@ -1890,24 +2020,6 @@ namespace SailwindCoop.Runtime
             TeardownSession("disconnect:" + reason, saveClientProfile: true);
         }
 
-        private void TryAutoSyncEmbeddedWorldBeforeStop(string reason, bool notifyOnError)
-        {
-            if (EmbeddedHost == null ||
-                !EmbeddedHost.IsRunning ||
-                !EmbeddedHost.HasSourceSave ||
-                EmbeddedHost.IsStandaloneNewWorld ||
-                string.Equals(reason, "rehost-embedded", System.StringComparison.Ordinal))
-                return;
-
-            DedicatedClientSession liveOwner = (IsInOwnHostedBubbleWorld && GameState.playing && !GameState.currentlyLoading) ? Dedicated : null;
-            if (!EmbeddedHost.TryAutoSyncWorldToSaveOnShutdown(liveOwner, out string syncErr) &&
-                !string.IsNullOrEmpty(syncErr) &&
-                notifyOnError)
-            {
-                Notice("Auto-sync to vanilla save failed: " + syncErr);
-            }
-        }
-
         private void ResetClientSession()
         {
             Net?.StopTransport();
@@ -1916,14 +2028,21 @@ namespace SailwindCoop.Runtime
             SessionClock.Reset();
         }
 
-        private void TeardownSession(string reason, bool saveClientProfile, bool preserveDedicatedFailure = false)
+        private void TeardownSession(string reason, bool saveClientProfile, bool preserveDedicatedFailure = false
+#if EMBEDDED_OWNER_UNITY_QA
+            , EmbeddedHostController.PrivateQaOwnerLink privateQaLink = null
+#endif
+            )
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            if (privateQaLink == null && _privateOwnerJoin != null)
+                ForgetPrivateOwnerJoin(_privateOwnerJoin);
+#endif
             bool dedicatedNativeLoad = _dedicatedSlotSaved || _loadingDedicatedStagedWorld ||
                 (_sessionIsDedicated && GameState.currentlyLoading);
             bool unfinishedDedicatedScene = _sessionIsDedicated && !_clientCoopWorldLoaded &&
                 !_bubbleStayInOwnWorld && dedicatedNativeLoad;
             CoopKeybinds.CancelCapture(playSound: false);
-            TryAutoSyncEmbeddedWorldBeforeStop(reason, notifyOnError: !string.Equals(reason, "destroy", System.StringComparison.Ordinal));
             if (saveClientProfile && !IsInOwnHostedBubbleWorld)
                 SaveClientProfileBeforeStop(reason);
             _bubbleStayInOwnWorld = false;
@@ -1968,7 +2087,14 @@ namespace SailwindCoop.Runtime
                 _loadingDedicatedStagedWorld = false;
                 Dedicated?.Bootstrap?.ClearStagedLoadFile();
             }
+#if EMBEDDED_OWNER_UNITY_QA
+            if (privateQaLink == null)
+                EmbeddedHost?.Stop();
+            else if (EmbeddedHost?.TryHoldExactPrivateQaCandidateDuringCanonicalReset(privateQaLink, Dedicated) != true)
+                EmbeddedHost?.TryCancelPrivateUnityQaOwner(privateQaLink.Preparation);
+#else
             EmbeddedHost?.Stop();
+#endif
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();
             ResetClientSession();

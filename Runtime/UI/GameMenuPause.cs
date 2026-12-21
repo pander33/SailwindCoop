@@ -14,6 +14,7 @@ namespace SailwindCoop.Runtime
         private static StartMenu _openMenu;
         private static bool _ownsClock;
         private static bool _savingOwnWorld;
+        private static object _ownSaveHoldOwner;
         private static float _resumeScale;
         private static bool _resumeAutoSync;
 
@@ -176,25 +177,35 @@ namespace SailwindCoop.Runtime
 
         /// <summary>Temporarily releases a solo Escape-menu pause so the game can save before joining,
         /// while keeping movement suppressed until the save completes or aborts.</summary>
-        internal static void BeginOwnSaveHold()
+        internal static bool BeginOwnSaveHold(object owner = null)
         {
+            if (_savingOwnWorld) return false;
             _savingOwnWorld = true;
+            _ownSaveHoldOwner = owner;
             if (_ownsClock)
             {
                 Time.timeScale = _resumeScale > 0f ? _resumeScale : 1f;
                 Physics.autoSyncTransforms = true;
                 _ownsClock = false;
             }
+            return true;
         }
 
         /// <summary>Ends the pre-join save hold, restoring the solo Escape-menu pause if the world stays open.</summary>
-        internal static void EndOwnSaveHold(bool restorePause)
+        internal static void EndOwnSaveHold(bool restorePause, object owner = null)
         {
-            if (!_savingOwnWorld) return;
-            _savingOwnWorld = false;
+            if (!ReleaseOwnSaveHold(owner)) return;
             if (restorePause && _openMenu != null && !_ownsClock && !InSession &&
                 GameState.playing && GameState.inCursorMenu)
                 TakeClock(0f);
+        }
+
+        private static bool ReleaseOwnSaveHold(object owner)
+        {
+            if (!_savingOwnWorld || !ReferenceEquals(_ownSaveHoldOwner, owner)) return false;
+            _savingOwnWorld = false;
+            _ownSaveHoldOwner = null;
+            return true;
         }
 
         /// <summary>Clears static Escape-menu pause state across a full scene reload.</summary>
@@ -203,6 +214,7 @@ namespace SailwindCoop.Runtime
             _openMenu = null;
             _ownsClock = false;
             _savingOwnWorld = false;
+            _ownSaveHoldOwner = null;
             _resumeScale = 1f;
             _resumeAutoSync = true;
             Physics.autoSyncTransforms = true;

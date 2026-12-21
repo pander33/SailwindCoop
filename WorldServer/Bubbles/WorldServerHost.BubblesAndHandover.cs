@@ -87,31 +87,6 @@ namespace SailwindCoop.WorldServer
             ApplyFinalCharacterState(session, snapshot, departing: true);
         }
 
-        internal bool ApplyDirectEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint, PlayerCharacterStateMsg charState)
-        {
-            if (_disposed || playerId == Guid.Empty) return false;
-            WorldClientSession target = null;
-            foreach (WorldClientSession sess in _sessionsById.Values)
-            {
-                if (sess != null && sess.PlayerId == playerId && sess.Stage == PeerJoinStage.Playing)
-                {
-                    target = sess;
-                    break;
-                }
-            }
-            if (target == null) return false;
-
-            bool anyApplied = false;
-            if (checkpoint != null && VerifyScopedCheckpoint(target, checkpoint, checkpoint.ScopedStamps))
-            {
-                HandleBubbleCheckpoint(target, checkpoint);
-                anyApplied = true;
-            }
-            if (charState != null && ApplyFinalCharacterState(target, charState, departing: false))
-                anyApplied = true;
-            return anyApplied;
-        }
-
         private void HandleBubbleCheckpoint(WorldClientSession session, BubbleCheckpointMsg cp)
         {
             if (session.Stage != PeerJoinStage.Playing ||
@@ -190,23 +165,30 @@ namespace SailwindCoop.WorldServer
                 uint revision = Math.Max(1u, waterFence ? ir.ItemRevision : si.ItemRevision);
                 bool sameStream = ir.LastLoosePose.Matches(cp.BubbleId, cp.BubbleEpoch, session.NetId, revision);
                 if (sameStream && cp.Tick < ir.LastLoosePose.SampleTick) continue;
-                ApplyDeckPose(ir, effectiveVesselId, si.LocalPos, si.LocalRot, revision);
-                if (cp.Tick > 0 && (!sameStream || cp.Tick > ir.LastLoosePose.SampleTick))
-                    ir.LastLoosePose = new ItemRecord.LoosePoseClock
-                    {
-                        BubbleId = cp.BubbleId, Epoch = cp.BubbleEpoch, Leader = session.NetId,
-                        Revision = revision, SampleTick = cp.Tick,
-                        Attached = sameStream && ir.LastLoosePose.Attached
-                    };
-                ir.Nailed = si.Nailed;
-                // A settled pose may confirm placement at the exact commit
-                // revision, but it does not author a newer consumption scalar.
-                if (!waterFence && (ir.NativeConsumeRevision == 0 || si.ItemRevision > ir.NativeConsumeRevision))
+                ApplySettledCheckpointPose(session, cp, si, ir, effectiveVesselId, waterFence, revision, sameStream);
+            }
+        }
+
+        // Shared by ordinary (partial) heartbeats and the preflighted final capture.
+        private void ApplySettledCheckpointPose(WorldClientSession session, BubbleCheckpointMsg cp,
+            SettledItemPoseDto si, ItemRecord ir, Guid effectiveVesselId, bool waterFence, uint revision, bool sameStream)
+        {
+            ApplyDeckPose(ir, effectiveVesselId, si.LocalPos, si.LocalRot, revision);
+            if (cp.Tick > 0 && (!sameStream || cp.Tick > ir.LastLoosePose.SampleTick))
+                ir.LastLoosePose = new ItemRecord.LoosePoseClock
                 {
-                    ir.Health = si.Health;
-                    if (!IsManagedConsumablePrefab(session, ir.PrefabIndex))
-                        ir.Amount = CaulkStackAmountObservation(session, si.ItemId, ir.PrefabIndex, cp.Tick, si.ItemRevision, si.Amount);
-                }
+                    BubbleId = cp.BubbleId, Epoch = cp.BubbleEpoch, Leader = session.NetId,
+                    Revision = revision, SampleTick = cp.Tick,
+                    Attached = sameStream && ir.LastLoosePose.Attached
+                };
+            ir.Nailed = si.Nailed;
+            // A settled pose may confirm placement at the exact commit
+            // revision, but it does not author a newer consumption scalar.
+            if (!waterFence && (ir.NativeConsumeRevision == 0 || si.ItemRevision > ir.NativeConsumeRevision))
+            {
+                ir.Health = si.Health;
+                if (!IsManagedConsumablePrefab(session, ir.PrefabIndex))
+                    ir.Amount = CaulkStackAmountObservation(session, si.ItemId, ir.PrefabIndex, cp.Tick, si.ItemRevision, si.Amount);
             }
         }
 

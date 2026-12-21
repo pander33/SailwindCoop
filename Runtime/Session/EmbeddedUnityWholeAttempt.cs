@@ -15,6 +15,7 @@ namespace SailwindCoop.Runtime
         private readonly long _window, _started;
         private long _last;
         private Action _retire;
+        private bool _published;
         internal Outcome Result { get; private set; }
 
         internal EmbeddedUnityWholeAttempt(object preparation, Action retire)
@@ -41,7 +42,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 long now = _clock();
-                return MatchesPending(preparation) && now >= _last && now - _started < _window;
+                return MatchesPending(preparation) && now >= _last && (_published || now - _started < _window);
             }
             catch (Exception) { return false; }
         }
@@ -68,11 +69,20 @@ namespace SailwindCoop.Runtime
                 return false;
             }
             _last = now;
-            if (now - _started >= _window)
+            if (!_published && now - _started >= _window)
             {
                 End(Outcome.TimedOut, invokeRetirement: true);
                 return false;
             }
+            return true;
+        }
+
+        // Only the matched live server/client pair may switch from the join
+        // deadline to session lifetime. Cancellation and clock faults still apply.
+        internal bool TryRetainPublished(object preparation)
+        {
+            if (_published || !CanAdvance(preparation)) return false;
+            _published = true;
             return true;
         }
 
@@ -104,8 +114,7 @@ namespace SailwindCoop.Runtime
     {
         private EmbeddedUnityWholeAttempt _unityQaWholeAttempt;
 
-        // Explicit and dormant. A future caller must obtain the exact attempt
-        // before any open/bind/drive and own terminal handling.
+        // Obtain the exact attempt before any open, bind or network pump.
         private bool TryBeginPrivateUnityWholeAttempt(UnityOwnerPreparation preparation,
             out EmbeddedUnityWholeAttempt attempt)
         {

@@ -246,7 +246,7 @@ internal static partial class Program
             var departure = new NetDataReader(CharacterDepartureWire.Write(updated));
             Assert(CharacterDepartureWire.TryRead(departure, out var departing) && departing.ReputationGeneration == 0,
                 "fixed terminal snapshot remains backward compatible");
-            Assert(host.ApplyDirectEmbeddedClientFlush(leader.PlayerId, null, updated) &&
+            Assert(host.ApplyFinalCharacterState(leaderSession, updated, departing: false) &&
                 leader.Food == 76f && leader.Reputation[2] == 5,
                 "native changes after accepting the absolute projection are honored");
             host.HandlePlayerCharacterStateExternal(leaderSession, stale, host.ClockMs + 20000L, wall + 10000L);

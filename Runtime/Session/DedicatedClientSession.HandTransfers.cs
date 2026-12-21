@@ -19,8 +19,7 @@ namespace SailwindCoop.Runtime
         private HandTransferWire.Control? _acceptedHandTerms;
         private int _handStatusChecks;
         private float _nextHandStatus;
-        private bool HandTransferLive => SupportsHandTransfers && IsConnected && _joinCommitted &&
-            State == DedicatedClientState.Playing && (!SupportsScopedAuthorityV1 || _scopedLiveReceived);
+        private bool HandTransferLive => SupportsHandTransfers && IsConnected && HasPublishedWorldSession;
         private const float HandStatusDelay = 4f;
         private const int HandStatusLimit = 3;
 
@@ -42,12 +41,27 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
+        private bool TryReadHandTransferMessage(BubbleControlEnvelopeMsg env, NetPeer peer, byte channel,
+            DeliveryMethod method, out HandTransferWire.Control control)
+        {
+            control = default;
+            if (!HandTransferLive || !IsServerPeer(peer) || channel != PeerExt.MarketChannel ||
+                method != DeliveryMethod.ReliableOrdered || !HandTransferWire.TryRead(env, true, out control) ||
+                control.Epoch != WorldEpoch) return false;
+
+            // This exact server result ends in-flight work even if local journal
+            // cleanup fails. Unknown does not imply the old transfer was refused.
+            if (control.Action == HandTransferWire.Kind.Result &&
+                (control.Status == HandTransferWire.Outcome.Committed || control.Status == HandTransferWire.Outcome.Refused ||
+                 control.Status == HandTransferWire.Outcome.Unknown))
+                ObserveEmbeddedMutationSettled(ref _embeddedHandMutation, control.Ticket);
+            return true;
+        }
+
         private bool HandleHandTransferPacket(INetMessage msg, NetPeer peer, byte channel, DeliveryMethod method)
         {
             if (!(msg is BubbleControlEnvelopeMsg env) || env.SubType != HandTransferWire.Subtype) return false;
-            if (!HandTransferLive || !IsServerPeer(peer) || channel != PeerExt.MarketChannel ||
-                method != DeliveryMethod.ReliableOrdered || !HandTransferWire.TryRead(env, true, out var control) ||
-                control.Epoch != WorldEpoch) return true;
+            if (!TryReadHandTransferMessage(env, peer, channel, method, out var control)) return true;
             ReadHandJournal();
             if (control.Action == HandTransferWire.Kind.Authorize)
             {
@@ -124,7 +138,8 @@ namespace SailwindCoop.Runtime
             _nextHandStatus = Time.realtimeSinceStartup + HandStatusDelay;
             _handStatusChecks = 0;
             wallet.RetireConfirmedHandOffer();
-            SendHandMessage(control.Confirm().Encode()); // never automatically repeat a payment
+            if (SendHandMessage(control.Confirm().Encode())) // never automatically repeat a payment
+                ObserveEmbeddedMutationQueued(ref _embeddedHandMutation, control.Ticket);
         }
 
         private void CompleteHandStatus(string notice)
@@ -225,6 +240,7 @@ namespace SailwindCoop.Runtime
         {
             SupportsHandTransfers = _offeredHandTransfers = _handJournalRead = _handJournalBlocked = false;
             _pendingHandTicket = Guid.Empty;
+            _embeddedHandMutation = default;
             _acceptedHandTerms = null;
             _handJournalPath = null;
             _handStatusChecks = 0;

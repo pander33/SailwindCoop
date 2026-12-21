@@ -314,7 +314,7 @@ namespace SailwindCoop.Runtime
         public bool MenuTypingText => InternalMenuTypingText || ModApi.ModApiRuntime.AnyModTypingText;
         internal bool IsMoneyHandOffering => _moneyHand != null && _moneyHand.IsOffering;
         internal bool IsDedicatedActive => Dedicated != null && Dedicated.IsActive;
-        internal bool IsDedicatedPlaying => Dedicated != null && Dedicated.State == DedicatedClientState.Playing;
+        internal bool IsDedicatedPlaying => Dedicated?.HasPublishedWorldSession == true;
         internal bool IsBubbleHosting => EmbeddedHost != null && EmbeddedHost.IsRunning;
         internal bool IsInOwnHostedBubbleWorld => IsBubbleHosting && _bubbleStayInOwnWorld;
         internal int BubbleHostPort => EmbeddedHost != null ? EmbeddedHost.BoundPort : 0;
@@ -528,40 +528,6 @@ namespace SailwindCoop.Runtime
             Dedicated = new DedicatedClientSession(Authority, Boats, CrestWater, SessionClock)
             {
                 OnGameMessage = DispatchDedicatedMessage,
-                OnWorldLoadRequested = StartDedicatedWorldLoad,
-                OnInPlaceReconnectCompleted = HandleDedicatedInPlaceReconnectCompleted,
-                OnDisconnected = HandleDedicatedDisconnected,
-                OnJoinFinished = HandleDedicatedJoinFinished,
-                OnModManifestReceived = manifest =>
-                {
-                    string hostLabel = !string.IsNullOrWhiteSpace(JoinDestination)
-                        ? JoinDestination
-                        : (Dedicated != null ? (Dedicated.Host + ":" + Dedicated.Port) : "dedicated server");
-#if EMBEDDED_OWNER_UNITY_QA
-                    var qaClient = Dedicated;
-                    long qaTicket = qaClient?.JoinTicket ?? 0L;
-                    var qaIncomingPeer = qaClient?.PrivateQaIncomingManifestPeer;
-                    var qaIncomingOffer = EmbeddedHost?.CapturePrivateUnityQaIncomingOffer(
-                        qaClient, qaTicket, qaIncomingPeer, manifest);
-#endif
-                    Mods.OnDedicatedManifest(
-                        manifest,
-                        hostLabel,
-                        () => Dedicated != null && Dedicated.IsConnected && Dedicated.State == DedicatedClientState.CheckingMods,
-                        res => Dedicated?.Send(res, LiteNetLib.DeliveryMethod.ReliableOrdered)
-#if !THUNDERSTORE
-                        , req => Dedicated?.Send(req, LiteNetLib.DeliveryMethod.ReliableOrdered)
-#endif
-                    );
-#if EMBEDDED_OWNER_UNITY_QA
-                    if (Mods.TakeCleanDedicatedQaCompare() && ReferenceEquals(Dedicated, qaClient))
-                        qaClient?.ObservePrivateQaCleanManifest(qaTicket, qaIncomingPeer, qaIncomingOffer);
-#endif
-                },
-#if !THUNDERSTORE
-                OnModFileChunkReceived = chunk => Mods.OnFileChunk(chunk),
-                OnModFileEndReceived = end => Mods.OnFileEnd(end),
-#endif
             };
             Dedicated.Bubbles.OnMemberDeparted = netId =>
             {
@@ -1074,6 +1040,14 @@ namespace SailwindCoop.Runtime
 
             Sync.AvatarBodyEffects.RestoreAllEyePoses();
 
+            var pollingHost = EmbeddedHost;
+            var pollingClient = Dedicated;
+            long pollingTicket = pollingClient?.JoinTicket ?? 0L;
+            int pollingGeneration = _sessionGen;
+            bool hosted = IsBubbleHosting;
+#if EMBEDDED_OWNER_UNITY_QA
+            hosted |= _privateOwnerJoin != null;
+#endif
             try
             {
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -1082,8 +1056,12 @@ namespace SailwindCoop.Runtime
                     try
                     {
                         SteamLink.Tick();
+#if EMBEDDED_OWNER_UNITY_QA
+                        PumpPrivateOwnerServer();
+#endif
                         EmbeddedHost?.TickRealtime();
-                        Dedicated?.PollAndTick(Time.unscaledDeltaTime);
+                        if (!hosted || pollingHost?.RecoveryRequired != true)
+                            Dedicated?.PollAndTick(Time.unscaledDeltaTime);
                     }
                     finally { Items.EndReceiveBatch(); }
                 }
@@ -1091,6 +1069,13 @@ namespace SailwindCoop.Runtime
             catch (System.Exception e)
             {
                 Plugin.Logger.ReportError("[Coop] Session poll failed", e, ref _pollFailures);
+            }
+            if (hosted && pollingHost?.RecoveryRequired == true && ReferenceEquals(EmbeddedHost, pollingHost) &&
+                pollingGeneration == _sessionGen && ReferenceEquals(pollingClient, Dedicated) &&
+                pollingTicket == (Dedicated?.JoinTicket ?? 0L))
+            {
+                LeaveFailedEmbeddedWorld(pollingHost.RecoveryMessage);
+                return;
             }
 
             // The search of the local network (and unicast ping of bookmarked remote servers) runs while the join screen is open.
@@ -1379,7 +1364,6 @@ namespace SailwindCoop.Runtime
         private void OnApplicationQuit()
         {
             AvatarCatalog.FlushPending();
-            TryAutoSyncEmbeddedWorldBeforeStop("quit", notifyOnError: false);
             if (!IsInOwnHostedBubbleWorld)
                 SaveClientProfileBeforeStop("quit");
             SaveProfileAfterSession("quit");

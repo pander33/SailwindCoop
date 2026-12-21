@@ -14,6 +14,9 @@ namespace SailwindCoop.Runtime
             internal readonly EmbeddedUnityWholeAttempt Attempt;
             internal readonly int Port;
             internal readonly long Ticket;
+            internal readonly EmbeddedUnityQaConnectOnce CanonicalConnect;
+            internal JoinTarget Target;
+            internal bool Published;
 
             internal PrivateQaOwnerLink(UnityOwnerPreparation preparation, EmbeddedUnityWholeAttempt attempt,
                 int port, long ticket)
@@ -22,6 +25,7 @@ namespace SailwindCoop.Runtime
                 Attempt = attempt;
                 Port = port;
                 Ticket = ticket;
+                CanonicalConnect = new EmbeddedUnityQaConnectOnce(this, ticket);
             }
         }
 

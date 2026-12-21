@@ -58,13 +58,16 @@ namespace SailwindCoop.Runtime
             RestoreBootstrapMushroom();
             _lastScopedRun = Guid.Empty;
             ReportJoinResult(ready);
-            if (ticket != JoinTicket || State != DedicatedClientState.Playing) return;
+            if (!IsPublishedJoin(ticket)) return;
+            CoopBehaviour.Instance?.Items?.FlushDeferredDedicatedBeltConsumes();
             if (wasInPlace)
                 OnInPlaceReconnectCompleted?.Invoke(this);
+            if (!IsPublishedJoin(ticket)) return;
             Plugin.Logger?.LogInfo("[Dedicated] Scene and catch-up applied; CatchUpAck sent (NetId=" + AssignedNetId + ")");
             // The projector seeded these already, before replaying removals and
             // replacements. Reapplying the old baseline would resurrect them.
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, bootstrap: null);
+            if (!IsPublishedJoin(ticket)) return;
             Modules.NotifyWorldLoaded();
         }
 
@@ -87,7 +90,6 @@ namespace SailwindCoop.Runtime
             if (coop != null && coop.Items != null)
             {
                 coop.Items.QueueColdBootstrapMemberships(Bootstrap.LastBootstrap, Bootstrap.TakeDeferredSceneItems());
-                coop.Items.FlushDeferredDedicatedBeltConsumes();
             }
             Guid bootstrapCrewId = LatestCrewRoster != null
                 ? LatestCrewRoster.CrewId
