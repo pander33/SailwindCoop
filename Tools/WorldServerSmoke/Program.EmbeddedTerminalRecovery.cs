@@ -1,15 +1,106 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Server.Contracts;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
 internal static partial class Program
 {
+    // Exercise the common server's real menu checkpoint and independently
+    // reopened primary on scratch storage. No transport, Unity or owner
+    // publication is manufactured by these filesystem boundary tests.
+    private static void TestEmbeddedStopKnownPrimaryRetry(string root)
+    {
+        if (!OperatingSystem.IsWindows()) return; // Windows sharing denial is the deterministic refusal here.
+        string world = Path.Combine(root, "embedded-stop-known-primary");
+        string pointer = Path.Combine(world, "current.manifest");
+        var cfg = new ServerConfig { WorldId = "embedded-stop-known-primary", UseRealStarterWorld = false,
+            PauseWhenEmpty = false };
+        var transport = new MainMenuExitTransport();
+        long savedGeneration;
+        using (var host = new WorldServerHost(world, transport, cfg))
+        {
+            host.EmbeddedOwnerPlayerId = Guid.NewGuid();
+            host.OnPeerConnected(1, "stop pointer fixture");
+            long oldGeneration = host.WriteEmbeddedCheckpoint().Generation;
+            byte[] old = File.ReadAllBytes(pointer);
+            int writes = 0;
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = () => writes++;
+            Assert(host.TryPrepareMenuStop(), "own the actual menu save preparation");
+            using (var denyReplacement = new FileStream(pointer, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Assert(!host.TrySaveAndDrainEmbeddedForMenu(null, out _) && !host.RequiresStorageRecovery &&
+                    !host.IsDraining && host.ConnectedPeerCount == 1 && transport.Disconnects == 0 &&
+                    host.Checkpoints.CurrentGeneration == oldGeneration && writes == 1 &&
+                    File.ReadAllBytes(pointer).SequenceEqual(old),
+                    "a real denied rename with the exact prior pointer intact is retryable without disconnecting");
+            }
+            host.CancelMenuStop();
+            Assert(!host.PreparingStop && host.TryPrepareMenuStop() && host.TrySaveAndDrainEmbeddedForMenu(null, out _) &&
+                host.HasSavedFinalDrain && host.IsDraining && transport.Disconnects == 1 && writes == 2,
+                "after releasing the sharing lease, an explicit retry saves then drains once");
+            savedGeneration = host.Checkpoints.CurrentGeneration;
+            Assert(savedGeneration > oldGeneration && host.TryFinalizeShutdown(out _) && writes == 2,
+                "the successful stop cannot trigger a second checkpoint on cleanup");
+        }
+        using var reopened = new WorldServerHost(world, new NullTransport(), cfg);
+        Assert(reopened.Checkpoints.CurrentGeneration == savedGeneration &&
+            CheckpointWriter.TryLoadCurrentValidReadOnly(world, out _, out _, out var current) &&
+            current.Generation == savedGeneration,
+            "a new writer opens the exact confirmed primary, not a backup or a staged failed generation");
+    }
+
+    private static void TestEmbeddedStopUncertainPrimaryFence(string root)
+    {
+        const string failure = "simulated lost acknowledgement after a real scratch pointer rename";
+        string world = Path.Combine(root, "embedded-stop-uncertain-primary");
+        string pointer = Path.Combine(world, "current.manifest");
+        var cfg = new ServerConfig { WorldId = "embedded-stop-uncertain-primary", UseRealStarterWorld = false };
+        var transport = new MainMenuExitTransport();
+        long stagedGeneration;
+        using (var host = new WorldServerHost(world, transport, cfg))
+        {
+            host.EmbeddedOwnerPlayerId = Guid.NewGuid();
+            host.OnPeerConnected(1, "stop pointer fixture");
+            long oldGeneration = host.WriteEmbeddedCheckpoint().Generation;
+            stagedGeneration = oldGeneration + 1;
+            int attempts = 0;
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = () =>
+            {
+                attempts++;
+                string staged = Path.Combine(world, "generations", stagedGeneration.ToString("D6", CultureInfo.InvariantCulture),
+                    "manifest.json");
+                // The old primary is no longer visible when this I/O failure
+                // reaches the writer. This simulates losing the result, not a
+                // physical power failure or an unsigned/forged world source.
+                byte[] ready = File.ReadAllBytes(staged);
+                AtomicSaveFile.Write(pointer, s => s.Write(ready, 0, ready.Length));
+                throw new IOException(failure);
+            };
+            Assert(host.TryPrepareMenuStop() && !host.TrySaveAndDrainEmbeddedForMenu(null, out string error) &&
+                error.Contains("publication", StringComparison.OrdinalIgnoreCase) && host.HasTerminalDrainFailure &&
+                host.Wal.RecoveryFailure == WalRecoveryFailure.CheckpointPublicationUncertain &&
+                host.Checkpoints.CurrentGeneration == oldGeneration && transport.Disconnects == 0 && attempts == 1,
+                "advancing the actual pointer without confirmation fences the writer despite an unchanged in-memory generation");
+            host.CancelMenuStop();
+            Assert(host.PreparingStop && host.IsDraining &&
+                !host.TryPrepareMenuStop() && !host.TrySaveAndDrainEmbeddedForMenu(null, out _) &&
+                !host.TryFinalizeShutdown(out _) && attempts == 1,
+                "an uncertain stop never unlocks the gate or republishes on retry/disposal");
+        }
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(world, out _, out _, out var visible) &&
+            visible.Generation == stagedGeneration, "terminal disposal preserves the visible verified cut");
+        using var reopened = new WorldServerHost(world, new NullTransport(), cfg);
+        Assert(reopened.Checkpoints.CurrentGeneration == stagedGeneration && !reopened.RequiresStorageRecovery,
+            "explicit reopen reauthenticates the verified primary and acquires the old lock");
+    }
+
     private static void TestEmbeddedTerminalRecoveryReleasesOwnership(string root)
     {
         const string failure = "injected peer-close failure after publication";

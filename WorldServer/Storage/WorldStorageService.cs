@@ -70,16 +70,17 @@ namespace SailwindCoop.WorldServer
         }
 
         internal GenerationManifest WriteAndPruneCheckpoint(ServerConfig config, ModStateStore modApi,
-            Action beforeWriteCallback, bool adminBaseline, Action<WorldDatabase> prepareSnapshot)
+            Action beforeWriteCallback, bool adminBaseline, Action<WorldDatabase> prepareSnapshot,
+            bool verifyEmbeddedStop = false)
         {
             // Snapshot, receipt cut, publication and WAL retention must observe one writer order.
             // Avoid a second lock around publish: some validated callers already hold the writer lock.
             lock (_snapshotSync)
-                return CaptureAndPublish(config, modApi, beforeWriteCallback, adminBaseline, prepareSnapshot);
+                return CaptureAndPublish(config, modApi, beforeWriteCallback, adminBaseline, prepareSnapshot, verifyEmbeddedStop);
         }
 
         private GenerationManifest CaptureAndPublish(ServerConfig config, ModStateStore modApi,
-            Action beforeWriteCallback, bool adminBaseline, Action<WorldDatabase> prepareSnapshot)
+            Action beforeWriteCallback, bool adminBaseline, Action<WorldDatabase> prepareSnapshot, bool verifyEmbeddedStop)
         {
             if (Database == null || Checkpoints == null || _disposed) return null;
             Wal?.EnsureCheckpointable();
@@ -98,9 +99,9 @@ namespace SailwindCoop.WorldServer
             GenerationManifest manifest;
             try
             {
-                manifest = adminBaseline
-                    ? Checkpoints.WriteAdminBaseline(snapshot, receipts)
-                    : Checkpoints.WriteCheckpoint(snapshot, receipts);
+                manifest = adminBaseline ? Checkpoints.WriteAdminBaseline(snapshot, receipts) :
+                    verifyEmbeddedStop ? Checkpoints.WriteEmbeddedMenuStopCheckpoint(snapshot, receipts) :
+                    Checkpoints.WriteCheckpoint(snapshot, receipts);
             }
             catch (CheckpointPublicationUncertainException error) when (Wal != null)
             {

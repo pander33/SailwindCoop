@@ -355,7 +355,8 @@ namespace SailwindCoop.Sync
             RetryIo(() => CommitOnce(stagedPath, path, preserveBackup, replace));
         }
 
-        private static void CommitOnce(string stagedPath, string path, bool preserveBackup, bool replaceExisting)
+        // A caller that cannot safely retry must first prove the exact old pointer.
+        internal static void CommitOnce(string stagedPath, string path, bool preserveBackup, bool replaceExisting)
         {
             if (replaceExisting)
                 File.Replace(stagedPath, path, preserveBackup ? null : path + ".bak", ignoreMetadataErrors: true);

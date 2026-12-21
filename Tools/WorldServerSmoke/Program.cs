@@ -558,6 +558,9 @@ internal static partial class Program
             {
                 Test("Embedded main menu exit verifies persistence before disconnecting any peer", () => TestEmbeddedMainMenuExitSaveBeforeDrain(tempRoot));
                 Test("Embedded terminal recovery holds the writer through unsubscribe and releases it once", () => TestEmbeddedTerminalRecoveryReleasesOwnership(tempRoot));
+                if (OperatingSystem.IsWindows())
+                    Test("Embedded final save retries only after a real denied rename leaves the exact old primary", () => TestEmbeddedStopKnownPrimaryRetry(tempRoot));
+                Test("Embedded final save fences a visible but unconfirmed primary instead of retrying", () => TestEmbeddedStopUncertainPrimaryFence(tempRoot));
                 Console.WriteLine("Embedded main menu exit: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }

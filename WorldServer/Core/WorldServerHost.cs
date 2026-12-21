@@ -861,7 +861,8 @@ namespace SailwindCoop.WorldServer
                     GenerationManifest parked = null;
                     if (slot == null || HasVesselsToPark())
                     {
-                        parked = WriteAndPruneCheckpoint(prepareSnapshot: db => PrepareMenuParkedSnapshot(db, stopUtcMs)) ??
+                        parked = WriteAndPruneCheckpoint(prepareSnapshot: db => PrepareMenuParkedSnapshot(db, stopUtcMs),
+                            verifyEmbeddedStop: stageVanilla == null) ??
                             throw new IOException("The hosted world stop checkpoint was not written.");
                     }
 
@@ -894,7 +895,7 @@ namespace SailwindCoop.WorldServer
                 // A notification or retention hook can fail after the stop
                 // generation has become current. Never resume that live world
                 // or replace the published generation during disposal.
-                if (stageVanilla == null && Checkpoints.CurrentGeneration != initialGeneration)
+                if (stageVanilla == null && (RequiresStorageRecovery || Checkpoints.CurrentGeneration != initialGeneration))
                 {
                     _shutdownResultHandled = _draining = true;
                     _finalDrainCleanupError = e;
@@ -1073,10 +1074,11 @@ namespace SailwindCoop.WorldServer
         internal GenerationManifest WriteEmbeddedCheckpoint()
             => WriteAndPruneCheckpoint();
 
-        private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false, Action<WorldDatabase> prepareSnapshot = null)
+        private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false,
+            Action<WorldDatabase> prepareSnapshot = null, bool verifyEmbeddedStop = false)
         {
             GenerationManifest manifest = Storage.WriteAndPruneCheckpoint(Config, ModApi, SaveEphemeralWorldSidecar,
-                adminBaseline, prepareSnapshot);
+                adminBaseline, prepareSnapshot, verifyEmbeddedStop);
             if (manifest != null && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.CheckpointWrittenEvent>())
             {
                 Events.Publish(new SailwindCoop.Server.Contracts.CheckpointWrittenEvent

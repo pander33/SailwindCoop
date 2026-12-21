@@ -91,6 +91,7 @@ namespace SailwindCoop.WorldServer
         private byte[] _templateBytes = Array.Empty<byte>();
         private string _templateSha256 = "";
         private bool _disposed;
+        // Shared by catalog publication and the verified Embedded end-of-session cut.
         private CheckpointPublicationUncertainException _catalogPublicationFailure;
         private readonly Dictionary<long, VerifiedRetainedGeneration> _verifiedRetainedGenerations = new Dictionary<long, VerifiedRetainedGeneration>();
 
@@ -375,10 +376,20 @@ namespace SailwindCoop.WorldServer
         internal Action AfterCatalogCurrentManifestRenameForTest { get; set; }
         internal Action BeforePreviousManifestPublishForTest { get; set; }
 
-        public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
+        public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts) =>
+            WriteCheckpointCore(snapshot, receipts, verifyEmbeddedStop: false);
+
+        internal GenerationManifest WriteEmbeddedMenuStopCheckpoint(WorldDatabase snapshot,
+            IReadOnlyList<OperationReceiptRecord> receipts) =>
+            WriteCheckpointCore(snapshot, receipts, verifyEmbeddedStop: true);
+
+        private GenerationManifest WriteCheckpointCore(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
+            bool verifyEmbeddedStop)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
+            if (verifyEmbeddedStop && (_lockStream == null || _soloGenesis != null))
+                throw new InvalidOperationException("The final hosted checkpoint requires its running world's writer.");
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
             // An earlier constructor cannot authorize writes after the
             // directory acquires an offline World Pack fence.
@@ -471,38 +482,65 @@ namespace SailwindCoop.WorldServer
 
             GenerationManifest oldCurrent = null, oldPrevious = null;
             bool primaryWasGood = false, previousWasGood = false;
+            byte[] stoppedBefore = null;
             if (_soloGenesis == null)
             {
+                if (verifyEmbeddedStop)
+                {
+                    try { stoppedBefore = ReadCurrentPointerOrMissing(); }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
+                    { throw LatchPointerUncertainty(manifest, ex); }
+                }
                 primaryWasGood = TryReadVerifiedRecoveryPointer(_currentManifestPath, verifiedTemplateHash, out oldCurrent);
-                if (!primaryWasGood)
+                if (verifyEmbeddedStop)
+                {
+                    // A legacy empty world may not yet have a current pointer.
+                    // Otherwise only this writer's exact verified primary is
+                    // a reversible rollback point; a backup is not that cut.
+                    bool known = stoppedBefore == null ? CurrentGeneration == 0 :
+                        primaryWasGood && oldCurrent.Generation == CurrentGeneration &&
+                        oldCurrent.WorldId == manifest.WorldId && oldCurrent.LastOperationId <= manifest.LastOperationId;
+                    if (!known || !CurrentPointerStillMatches(stoppedBefore))
+                        throw LatchPointerUncertainty(manifest, new IOException("The previous hosted current pointer did not verify."));
+                }
+                else if (!primaryWasGood)
                     TryReadVerifiedRecoveryPointer(_currentManifestPath + ".bak", verifiedTemplateHash, out oldCurrent);
                 previousWasGood = TryReadVerifiedRecoveryPointer(_previousManifestPath, verifiedTemplateHash, out oldPrevious);
             }
 
             // Do not collapse two independent pointers before the new current is durable.
             // AtomicSaveFile keeps the verified former primary as current.manifest.bak.
-            BeforeCurrentManifestPublishForTest?.Invoke();
-            if (requiresCatalogCut)
+            try
             {
-                AtomicCatalogCheckpoint.VerifyPacks(_worldDir, verifiedWorld);
-                // File contents were flushed. On Linux, also make every
-                // directory entry reachable after a crash, bottom-up, before
-                // publishing a pointer that relies on these names.
-                SyncCatalogDirectory(sidecarDir);
-                SyncCatalogDirectory(genDir);
-                SyncCatalogDirectory(_generationsDir);
-                SyncCatalogDirectory(Path.Combine(_worldDir, AtomicCatalogPackStore.ContentDirectoryName));
-                SyncCatalogDirectory(_worldDir);
+                BeforeCurrentManifestPublishForTest?.Invoke();
+                if (requiresCatalogCut)
+                {
+                    AtomicCatalogCheckpoint.VerifyPacks(_worldDir, verifiedWorld);
+                    // File contents were flushed. On Linux, also make every
+                    // directory entry reachable after a crash, bottom-up, before
+                    // publishing a pointer that relies on these names.
+                    SyncCatalogDirectory(sidecarDir);
+                    SyncCatalogDirectory(genDir);
+                    SyncCatalogDirectory(_generationsDir);
+                    SyncCatalogDirectory(Path.Combine(_worldDir, AtomicCatalogPackStore.ContentDirectoryName));
+                    SyncCatalogDirectory(_worldDir);
+                }
+                VerificationTicks += System.Diagnostics.Stopwatch.GetTimestamp() - verifyStart;
+                if (_soloGenesis != null)
+                    AtomicSaveFile.WriteNew(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
+                        () => RequireSoloGenesisMutation(snapshot));
+                else if (requiresCatalogCut || verifyEmbeddedStop)
+                    PublishVerifiedCurrentPointer(manifest, jsonBytes, !primaryWasGood, requiresCatalogCut,
+                        verifyEmbeddedStop, stoppedBefore);
+                else
+                    AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
+                        preserveBackup: !primaryWasGood);
             }
-            VerificationTicks += System.Diagnostics.Stopwatch.GetTimestamp() - verifyStart;
-            if (_soloGenesis != null)
-                AtomicSaveFile.WriteNew(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
-                    () => RequireSoloGenesisMutation(snapshot));
-            else if (requiresCatalogCut)
-                PublishCatalogPointer(manifest, jsonBytes, preserveBackup: !primaryWasGood);
-            else
-                AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
-                    preserveBackup: !primaryWasGood);
+            catch (Exception ex) when (verifyEmbeddedStop && !(ex is CheckpointPublicationUncertainException) &&
+                !CurrentPointerStillMatches(stoppedBefore))
+            {
+                throw LatchPointerUncertainty(manifest, ex);
+            }
             _nextGeneration = gen + 1;
             _observedAtomicContentCheckpointPin = stagedAtomicContentPin;
 
@@ -523,31 +561,47 @@ namespace SailwindCoop.WorldServer
             return manifest;
         }
 
-        private void PublishCatalogPointer(GenerationManifest manifest, byte[] bytes, bool preserveBackup)
+        private CheckpointPublicationUncertainException LatchPointerUncertainty(GenerationManifest manifest, Exception cause) =>
+            _catalogPublicationFailure ??= new CheckpointPublicationUncertainException(manifest, cause);
+
+        private void PublishVerifiedCurrentPointer(GenerationManifest manifest, byte[] bytes, bool preserveBackup,
+            bool catalog, bool verifyEmbeddedStop, byte[] stoppedBefore)
         {
-            // Staging/flushing the new pointer precedes the rename callback. A
-            // failure there cannot affect the current pointer or fence the host.
+            // The common staged file is flushed before the single rename
+            // boundary. A stopped Embedded world cannot retry an unknown rename.
             AtomicSaveFile.WriteStaged(_currentManifestPath, s => s.Write(bytes, 0, bytes.Length), staged =>
             {
-                byte[] original = ReadCurrentPointerOrMissing();
-                try { AtomicSaveFile.Commit(staged, _currentManifestPath, preserveBackup); }
+                byte[] original = verifyEmbeddedStop ? stoppedBefore : ReadCurrentPointerOrMissing();
+                if (verifyEmbeddedStop && !CurrentPointerStillMatches(original))
+                    throw LatchPointerUncertainty(manifest, new IOException("The hosted current pointer changed before publication."));
+                try
+                {
+                    if (verifyEmbeddedStop)
+                        AtomicSaveFile.CommitOnce(staged, _currentManifestPath, preserveBackup, replaceExisting: original != null);
+                    else
+                        AtomicSaveFile.Commit(staged, _currentManifestPath, preserveBackup);
+                }
                 catch (Exception ex)
                 {
                     if (CurrentPointerStillMatches(original)) throw;
-                    throw _catalogPublicationFailure ??= new CheckpointPublicationUncertainException(manifest, ex);
+                    throw LatchPointerUncertainty(manifest, ex);
                 }
 
                 try
                 {
-                    AfterCatalogCurrentManifestRenameForTest?.Invoke();
-                    // A directory fsync before the rename cannot make the new
-                    // name durable. Do not advance the cut or rotate fallback
-                    // pointers until this post-rename sync is confirmed.
-                    SyncStorageDirectory(_worldDir);
+                    if (catalog)
+                    {
+                        AfterCatalogCurrentManifestRenameForTest?.Invoke();
+                        // Catalog durability requires a separate directory
+                        // sync after publication and before rotating fallback.
+                        SyncStorageDirectory(_worldDir);
+                    }
+                    if (verifyEmbeddedStop && !CurrentPointerStillMatches(bytes))
+                        throw new IOException("The published hosted current pointer did not read back exactly.");
                 }
                 catch (Exception ex)
                 {
-                    throw _catalogPublicationFailure ??= new CheckpointPublicationUncertainException(manifest, ex);
+                    throw LatchPointerUncertainty(manifest, ex);
                 }
             });
         }
