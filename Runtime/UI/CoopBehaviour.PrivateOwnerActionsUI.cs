@@ -30,16 +30,19 @@ namespace SailwindCoop.Runtime
                 _privateOwnerView = ReadPrivateOwnerActionProof();
             }
             var displayed = _privateOwnerView;
+            ForgetStalePrivateOwnerWorldPick(displayed);
             string blocked = ReadPrivateOwnerActionBlock() ?? displayed.Block;
             bool ready = blocked == null && displayed.Ready;
 
             const float margin = 12f;
             float width = Mathf.Min(424f, Screen.width - margin * 2f);
-            var box = new Rect(Screen.width - width - margin, margin, width, 213f);
+            bool showWorldBrowser = Screen.height >= 410;
+            var box = new Rect(Screen.width - width - margin, margin, width, showWorldBrowser ? 370f : 213f);
             GUI.Box(box, "Private Embedded QA");
             bool wasEnabled = GUI.enabled;
             EmbeddedPrivateOwnerAction action = default;
-            Guid requested = Guid.Empty;
+            Guid requested = Guid.Empty, chosen = Guid.Empty;
+            bool refresh = false;
             GUILayout.BeginArea(new Rect(box.x + 10f, box.y + 24f, width - 20f, box.height - 30f));
             try
             {
@@ -72,6 +75,7 @@ namespace SailwindCoop.Runtime
                 if (!ready) GUILayout.Label(blocked ?? "Checking the private owner controls.", _privateOwnerActionLabel);
                 else if (!hasWorldId) GUILayout.Label("Enter the ID of an existing stopped world to continue.", _privateOwnerActionLabel);
                 if (!string.IsNullOrEmpty(_privateOwnerActionMessage)) GUILayout.Label(_privateOwnerActionMessage, _privateOwnerActionLabel);
+                if (showWorldBrowser) DrawPrivateOwnerSavedWorlds(ready, displayed, out refresh, out chosen);
             }
             finally
             {
@@ -79,6 +83,8 @@ namespace SailwindCoop.Runtime
                 GUILayout.EndArea();
             }
 
+            if (refresh) { RefreshPrivateOwnerWorldList(displayed); return; }
+            if (chosen != Guid.Empty) { ChoosePrivateOwnerSavedWorld(displayed, chosen); return; }
             if (action == default) return;
             // Do not change the world while a GUI layout group is open.
             Guid attempted = Guid.Empty;

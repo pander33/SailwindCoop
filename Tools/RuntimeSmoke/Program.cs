@@ -268,6 +268,20 @@ internal static partial class Program
             Console.WriteLine("Embedded Unity owner offer: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--embedded-private-owner-world-list-only"))
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sw-private-world-list-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                Test("Private world browser reaches only explicit read and UUID selection", VerifyEmbeddedPrivateOwnerWorldListControls);
+                Test("Private world browser lists only bounded stopped owned checkpoints without writes",
+                    () => VerifyEmbeddedPrivateOwnerWorldListStorage(root));
+            }
+            finally { Directory.Delete(root, true); }
+            Console.WriteLine("Private owner saved worlds: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-private-owner-actions-only"))
         {
             Test("Private owner buttons follow exact explicit dispatch and refusal", VerifyEmbeddedPrivateOwnerActions);

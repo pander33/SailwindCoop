@@ -71,8 +71,10 @@ internal static partial class Program
                     manifest = Activator.CreateInstance(type);
                     type.GetField("Generation", all).SetValue(manifest, 5L);
                 }
-                var owned = New(Storage("EmbeddedOwnedWorld"), "fixture", id.ToString("N"), "fixture.key",
-                    player, pub, 2UL, manifest);
+                // The pure dispatch fixture supplies fixed UUIDs and no stopped
+                // world. Real slot/key and checkpoint selection are tested separately.
+                var localOwner = New(Storage("EmbeddedLocalOwnerPin"), "fixture.key", player, pub);
+                var owned = New(Storage("EmbeddedOwnedWorld"), "fixture", id.ToString("N"), localOwner, 2UL, manifest);
                 return Storage("PlayableWorldSelection").GetMethod("ForOwnedWorld", all).Invoke(null, new[] { owned });
             }
 
