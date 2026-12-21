@@ -230,6 +230,8 @@ internal static partial class Program
         {
             Test("Private B guest slot proof stays out of release and cannot join or read a key", VerifyEmbeddedGuestSlotProofBoundary);
             Test("Private B follows the held paired profile; ordinary builds have no proof source", VerifyEmbeddedGuestSlotProofFromHeldProfile);
+            Test("Cold B public inspection is explicit, private and separate from cached handoff proof", VerifyEmbeddedQaGuestPublicProfileBoundary);
+            Test("Cold B can inspect its exact existing primary without opening a session or creating a key", VerifyEmbeddedQaGuestPublicProfileFixture);
             Console.WriteLine("Embedded QA guest slot proof: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }

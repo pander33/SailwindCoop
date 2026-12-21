@@ -1268,6 +1268,7 @@ namespace SailwindCoop.Runtime
                     _overlay.Draw();
 #if EMBEDDED_OWNER_UNITY_QA
                     DrawPrivateOwnerActions();
+                    DrawPrivateGuestPublicProfile();
 #endif
                 }
                 _debugPanel.Draw();

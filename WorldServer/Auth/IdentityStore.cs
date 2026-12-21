@@ -82,6 +82,34 @@ namespace SailwindCoop.WorldServer
         }
 
 #if EMBEDDED_OWNER_UNITY_QA
+        // Explicit QA inspection only. Keep the existing decoder and the
+        // transient identity here, never return signing material or try a backup.
+        internal static bool TryReadExistingPrimaryPublicProfile(string path, Func<FileStream, bool> verify,
+            out Guid playerId, out string publicKey)
+        {
+            playerId = Guid.Empty;
+            publicKey = null;
+            if (verify == null || string.IsNullOrWhiteSpace(path)) return false;
+
+            using (var stream = File.OpenRead(path))
+            {
+                if (!verify(stream)) return false;
+                var loaded = ReadKeyFileStream(stream);
+                try
+                {
+                    if (stream.Position != stream.Length || !verify(stream) ||
+                        loaded.PlayerId == Guid.Empty || loaded.PublicKey?.Length != 32) return false;
+                    publicKey = ToHex(loaded.PublicKey);
+                    playerId = loaded.PlayerId;
+                    return true;
+                }
+                finally
+                {
+                    Array.Clear(loaded.PrivateKey, 0, loaded.PrivateKey.Length);
+                }
+            }
+        }
+
         public static ClientIdentity LoadOrCreateKeyFile(string path)
             => LoadOrCreateKeyFileObserved(path, null, out _);
 

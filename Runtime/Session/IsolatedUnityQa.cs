@@ -24,6 +24,7 @@ namespace SailwindCoop.Runtime
         private static VerifiedGuestProfile _verifiedGuestProfile;
         private static VerifiedOwnerPair _verifiedOwnerPair;
         internal static bool HasVerifiedOwnerRun => _verifiedOwnerConfig != null && _verifiedOwnerRunRoot != null;
+        internal static bool HasVerifiedGuestRun => _verifiedGuestProfile != null;
 #endif
         private static string _lockRoot;
         internal static string VerifiedRunId { get; private set; }
@@ -141,6 +142,9 @@ namespace SailwindCoop.Runtime
             internal VerifiedGuestProfile(string config, string lockRoot, EmbeddedUnityQaStagePin stage)
             { Config = config; LockRoot = lockRoot; Stage = stage; }
 
+            internal string PrimaryIdentityPath(int slot) => Path.Combine(Config, "SailwindCoop",
+                LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot));
+
             internal bool MatchesSlotPaths(int slot, string lockPath, object heldLease, string loadedIdentityPath)
             {
                 try
@@ -149,9 +153,8 @@ namespace SailwindCoop.Runtime
                         !(heldLease is LocalInstanceSlot.Lease active) ||
                         !active.MatchesPrivateQaLockHandle(Path.Combine(LockRoot, "slot-" + slot + ".lock")))
                         return false;
-                    string localKeys = Path.Combine(Config, "SailwindCoop");
-                    string expected = Path.Combine(localKeys, LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot));
-                    return HasNoPathAliases(localKeys) && SamePath(loadedIdentityPath, expected) &&
+                    string expected = PrimaryIdentityPath(slot);
+                    return HasNoPathAliases(Path.GetDirectoryName(expected)) && SamePath(loadedIdentityPath, expected) &&
                         TryVerifyExistingKeyFile(expected, out bool primary) && primary &&
                         TryVerifyExistingKeyFile(expected + ".bak", out _);
                 }

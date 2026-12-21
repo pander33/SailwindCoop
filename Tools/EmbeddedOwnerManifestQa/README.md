@@ -38,6 +38,12 @@ connection.
 No reviewed A/B process supervisor is implemented here. The package check
 above cannot attest a running process or live slot lease, and the A-only
 observer does not launch a second copy. No file or IPC message can supply an
-observation. A cold B has no cached identity to observe; ordinary identity
-loading, the signed Hello, scoped access rules and live two-copy acceptance
-are separate requirements.
+observation. A cold B has no cached identity to observe. In the verified
+disposable B copy, open **Show Status** at the idle title screen and choose
+**Inspect Existing Guest Profile** to check the selected slot's existing
+primary and see its public player ID. Viewing the panel does not read the
+profile. The explicit check does not create, repair or load a signing
+identity into the client and never falls back to a backup. It is not a
+handoff observation, a permission to join, or evidence that two copies work
+together. Ordinary identity loading, the signed Hello, scoped access rules
+and live two-copy acceptance are still separate requirements.
