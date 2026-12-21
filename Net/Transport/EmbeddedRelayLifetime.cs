@@ -131,6 +131,13 @@ namespace SailwindCoop.Net
             byte[] datagram, int length) =>
             CurrentWorld(attempt)?.Adapter?.FromSteam(binding, sender, datagram, length) == true;
 
+        internal bool FromGuest(Attempt attempt, EmbeddedRelayAdapter.Binding binding, IEmbeddedRelayPeer sender,
+            IntPtr borrowed, int length) =>
+            CurrentWorld(attempt)?.Adapter?.FromSteam(binding, sender, borrowed, length) == true;
+
+        internal bool IsGuestCurrent(Attempt attempt, EmbeddedRelayAdapter.Binding binding) =>
+            CurrentWorld(attempt)?.Adapter?.IsCurrent(binding) == true;
+
         internal bool RetireGuest(Attempt attempt, EmbeddedRelayAdapter.Binding binding) =>
             CurrentWorld(attempt)?.Adapter?.Retire(binding) == true;
 

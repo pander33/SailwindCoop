@@ -90,6 +90,7 @@ internal static class EmbeddedRelayLifetimeTests
 
     internal static void Run(Action<string, Action> test)
     {
+        EmbeddedRelayGuestRouteTests.Run(test);
         test("M6 lifetime: staging is lazy and only a published owner enables guest offers", Pending);
         test("M6 lifetime: owner reconnect preserves lease on existing guests and rejects stale permits", OwnerRefresh);
         test("M6 lifetime: lock and per-connection policy do not open ports or close current guests", Policy);

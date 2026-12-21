@@ -4,46 +4,38 @@ using Steamworks.Data;
 
 namespace SailwindCoop.Net
 {
-    // Dormant Facepunch boundary derived from a75d338e. This object borrows an already-connected
-    // handle, and captures exactly one callback lifetime. It never accepts a connection, starts
-    // Steam, publishes a lobby, grants a role, or closes an independently owned/reused native ID.
-    internal sealed class FacepunchRelayDatagrams : IEmbeddedRelayPeer
+    // Dormant Facepunch boundary. Borrow an already-connected handle for one callback lifetime.
+    // No listener, publication, role assignment or native close belongs here.
+    internal sealed class FacepunchRelayDatagrams
     {
-        private readonly EmbeddedRelayAdapter _host;
-        private readonly Connection _connection;
-        internal EmbeddedRelayAdapter.Binding Binding { get; private set; }
-        public ulong Account { get; }
-        public uint Handle => _connection.Id;
+        private readonly EmbeddedRelayGuestRoute _route;
+        internal EmbeddedRelayAdapter.Binding Binding => _route.Binding;
 
-        private FacepunchRelayDatagrams(EmbeddedRelayAdapter host, Connection connection, ulong account)
-        {
-            _host = host;
-            _connection = connection;
-            Account = account;
-        }
+        private FacepunchRelayDatagrams(EmbeddedRelayGuestRoute route) { _route = route; }
 
-        // remote must be the transport's verified peer on this exact connection, not a join-link or
-        // a self-reported player ID. The controller registers the returned object for this generation.
-        internal static bool TryBind(EmbeddedRelayAdapter host, Connection connection, NetIdentity remote,
-            long generation, EmbeddedRelayAdapter.Binding expectedOld, out FacepunchRelayDatagrams bound)
+        // remote must be the transport's verified peer on this exact connection, not a join link or
+        // a caller-supplied player ID. The controller supplies an exact current OwnerPermit and a
+        // separate per-connection transport policy observation. WorldServer still admits the player.
+        internal static bool TryBind(EmbeddedRelayLifetime lifetime, EmbeddedRelayLifetime.OwnerPermit permit,
+            Connection connection, NetIdentity remote, FacepunchRelayDatagrams previous, Func<bool> mayAcceptTransport,
+            out FacepunchRelayDatagrams bound)
         {
             bound = null;
-            if (host == null || !host.RunningOnOwner || connection.Id == 0 || !TryAccount(remote, out ulong account)) return false;
-            var peer = new FacepunchRelayDatagrams(host, connection, account);
-            if (!host.TryBind(peer, generation, expectedOld, out var key)) return false;
-            peer.Binding = key;
-            bound = peer;
+            if (lifetime == null || connection.Id == 0 || mayAcceptTransport == null ||
+                !lifetime.MayAdvertise(permit) || !TryAccount(remote, out ulong account)) return false;
+            if (!EmbeddedRelayGuestRoute.TryRegister(lifetime, permit, account, connection.Id, previous?._route,
+                mayAcceptTransport, datagram => Send(connection, datagram), out var route)) return false;
+            bound = new FacepunchRelayDatagrams(route);
             return true;
         }
 
-        // Use the object captured at registration (including on delayed callbacks), never resolve a
-        // new object from a raw handle. Accept owns/copies the bytes before the SDK releases memory.
+        // Capture this object in callbacks. Even the same numeric handle can name a successor.
         internal bool OnMessage(Connection connection, NetIdentity sender, IntPtr data, int length) =>
-            _host.IsCurrent(Binding) && connection.Id == Handle && data != IntPtr.Zero && length > 0 &&
-            length <= DatagramTunnel.MaxDatagram && TryAccount(sender, out ulong account) && account == Account &&
-            _host.FromSteam(Binding, this, data, length);
+            connection.Id == _route.Handle && data != IntPtr.Zero && length > 0 &&
+            length <= DatagramTunnel.MaxDatagram && _route.IsCurrent &&
+            TryAccount(sender, out ulong account) && _route.OnBorrowedDatagram(connection.Id, account, data, length);
 
-        internal bool OnClosed() => _host.Retire(Binding);
+        internal bool OnClosed() => _route.OnClosed();
 
         private static bool TryAccount(NetIdentity sender, out ulong account)
         {
@@ -53,12 +45,16 @@ namespace SailwindCoop.Net
             return account != 0;
         }
 
-        bool IEmbeddedRelayPeer.TrySendUnreliable(byte[] bytes)
+        private static EmbeddedRelaySendResult Send(Connection connection, byte[] bytes)
         {
-            if (!_host.IsCurrent(Binding)) return false;
-            try { return _connection.SendMessage(bytes, 0, bytes.Length,
-                SendType.Unreliable | SendType.NoNagle | SendType.NoDelay) == Result.OK; }
-            catch (Exception e) when (Unavailable(e)) { _host.Retire(Binding); return false; }
+            try
+            {
+                var result = connection.SendMessage(bytes, 0, bytes.Length,
+                    SendType.Unreliable | SendType.NoNagle | SendType.NoDelay);
+                if (result == Result.OK) return EmbeddedRelaySendResult.Sent;
+                return result == Result.NoConnection ? EmbeddedRelaySendResult.ConnectionLost : EmbeddedRelaySendResult.Dropped;
+            }
+            catch (Exception e) when (Unavailable(e)) { return EmbeddedRelaySendResult.ConnectionLost; }
         }
 
         private static bool Unavailable(Exception e) => e is DllNotFoundException || e is EntryPointNotFoundException ||
