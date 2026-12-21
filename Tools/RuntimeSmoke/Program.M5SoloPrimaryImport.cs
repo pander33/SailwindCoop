@@ -315,7 +315,7 @@ internal static partial class Program
             M5SoloRefuses(() => collision.Deliver(copy), "no-overwrite World Pack transition");
         Assert(File.ReadAllBytes(competitor).SequenceEqual(note) && Directory.GetFileSystemEntries(cut.Destination).Length == 1 &&
             M5SoloSameFiles(cut.Stage, stage) && File.Exists(Path.Combine(
-                Directory.EnumerateDirectories(cut.Root, ".world-pack-stage-*").Single(), ".world-pack-stage")),
+                Directory.EnumerateDirectories(cut.Root, ".world-pack-stage-*").Single(), ".world-pack-staged")),
             "A late collision never replaces the final name or clears the mirror's physical fence.");
         collision.AssertOriginals();
 
