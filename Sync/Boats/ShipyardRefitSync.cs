@@ -50,8 +50,7 @@ namespace SailwindCoop.Sync
         public Action<ushort> RebuildHull;
         public Action<MsgType, INetMessage, NetPeer> Dispatch;
         private bool Connected => SessionGateway.IsConnected();
-        private bool RefitWorldReady => Connected && GameState.playing && !GameState.currentlyLoading &&
-            (CoopNet.IsP2PHost(_net) || SessionGateway.IsDedicatedPlaying || _guestWorldLoaded());
+        private bool RefitWorldReady => Connected && GameState.playing && !GameState.currentlyLoading;
         internal static bool Suspended(ushort id) => Instance != null && Instance._hulls.TryGetValue(id, out var hull) &&
             (hull.Editing || Time.frameCount < hull.ReadyFrame);
 
@@ -307,7 +306,8 @@ namespace SailwindCoop.Sync
                 request.CleanedSurfaces = cleanedSurfaces.ToArray();
                 if (++_nextRefit == 0) ++_nextRefit;
                 hull.Gate.Begin(_nextRefit); request.RequestId = _nextRefit;
-                if (!SessionGateway.IsDedicatedPlaying && (_net.HostModFeatures & ModFeatures.ShipyardExpansion) == 0) request.ModRig = "";
+                if (!SessionGateway.IsDedicatedPlaying && ((ClassicTransport?.HostModFeatures ?? ModFeatures.None) & ModFeatures.ShipyardExpansion) == 0)
+                    request.ModRig = "";
                 SessionGateway.Send(request, DeliveryMethod.ReliableOrdered);
             }
             Plugin.Logger.LogInfo("[Shipyard] committed boat=" + hull.Id + " request=" + _nextRefit + " repair=" + repair + " clean=" + clean);
@@ -334,12 +334,13 @@ namespace SailwindCoop.Sync
         private void BroadcastRefit(RefitStateMsg state)
         {
             if (SessionGateway.IsDedicatedPlaying || string.IsNullOrEmpty(state.ModRig)) SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
-            else _net.BroadcastForFeature(ModFeatures.ShipyardExpansion, state, WithoutModRig(state));
+            else ClassicHost?.BroadcastForFeature(ModFeatures.ShipyardExpansion, state, WithoutModRig(state));
         }
 
         private void SendRefit(NetPeer peer, RefitStateMsg state)
         {
-            if (!SessionGateway.IsDedicatedPlaying && !string.IsNullOrEmpty(state.ModRig) && (_net.FeaturesOf(peer) & ModFeatures.ShipyardExpansion) == 0)
+            if (!SessionGateway.IsDedicatedPlaying && !string.IsNullOrEmpty(state.ModRig) &&
+                ((ClassicTransport?.FeaturesOf(peer) ?? ModFeatures.None) & ModFeatures.ShipyardExpansion) == 0)
                 state = WithoutModRig(state);
             SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
         }
@@ -704,9 +705,15 @@ namespace SailwindCoop.Sync
                         {
                             OnRefitRequest((RefitRequestMsg)current.Message, current.Peer);
                         }
-                        if (SessionGateway.IsDedicatedPlaying && current.EnvelopeSenderNetId != 0)
-                            CoopBehaviour.Instance.Dedicated.Bubbles.RunWithEnvelopeSender(current.EnvelopeSenderNetId, ApplyPacket);
-                        else
+                        var coop = CoopBehaviour.Instance;
+                        if (current.EnvelopeSenderNetId != 0)
+                        {
+                            // Do not reclassify queued WorldServer work as local or Classic
+                            // when its original server connection has stopped owning this scene.
+                            if (coop?.IsDedicatedPlaying != true || !coop.IsCurrentDedicatedDispatch(current.Peer)) return;
+                            coop.Dedicated.Bubbles.RunWithEnvelopeSender(current.EnvelopeSenderNetId, ApplyPacket);
+                        }
+                        else if (coop?.HasDedicatedSceneOrTransition != true)
                             ApplyPacket();
                     }, e => Report("queued refit " + current.Type, e));
                 }
@@ -747,7 +754,7 @@ namespace SailwindCoop.Sync
         }
         public void SendBaseline(NetPeer peer)
         {
-            if (!CoopNet.IsP2PHost(_net)) return;
+            if (peer == null || ClassicHost == null) return;
             var objects = SaveLoadManager.instance != null ? SaveLoadManager.instance.GetCurrentObjects() : null;
             if (objects != null)
             {

@@ -61,7 +61,8 @@ namespace SailwindCoop.Sync
             NewBeginningsCompat.Guid,
         };
 
-        private readonly CoopNet _net;
+        // Only explicitly constructed Classic sessions own this adapter.
+        private readonly CoopNet _classicNet;
 
         /// <summary>Host: the client answered — start its world transfer.</summary>
         public Action<NetPeer, uint> HostProceed;
@@ -122,11 +123,12 @@ namespace SailwindCoop.Sync
         private bool AwaitingAnswer => _phase == Phase.Deciding;
         private bool CanAnswer => _phase == Phase.Deciding;
 #endif
-        private string ActiveHostLabel => _dedicatedClientActive && !string.IsNullOrEmpty(_dedicatedHostLabel)
+        private string ActiveHostLabel => _dedicatedClientActive
             ? _dedicatedHostLabel
-            : (_net.HostLabel ?? "");
+            : (_classicNet?.HostLabel ?? "");
 
-        public ModSync(CoopNet net) { _net = net; }
+        internal ModSync() { }
+        public ModSync(CoopNet net) { _classicNet = net; }
 
         private static string PluginsRoot => BepInEx.Paths.PluginPath;
 
@@ -190,7 +192,7 @@ namespace SailwindCoop.Sync
             _simulationChecked = false;
             _diffs = new List<ModDiff>();
             _settingDiffs = new List<ModSettingDiff>(); _economyOnlyHere = false;
-            _net.HostModFeatures = ModFeatures.None;
+            if (_classicNet != null) _classicNet.HostModFeatures = ModFeatures.None;
             _localOnly = new List<string>();
             if (!KeepsPhase) { _phase = Phase.Idle; _message = ""; }
         }
@@ -209,9 +211,10 @@ namespace SailwindCoop.Sync
         /// starts when the client answers.</summary>
         public void OnClientReady(PeerSession session)
         {
+            if (_classicNet == null) return;
             if (_hostSimulationProblem != null)
             {
-                _net.DisconnectPlayer(session.PlayerNetId, _hostSimulationProblem, kicked: false);
+                _classicNet.DisconnectPlayer(session.PlayerNetId, _hostSimulationProblem, kicked: false);
                 return;
             }
             try
@@ -219,16 +222,16 @@ namespace SailwindCoop.Sync
                 var features = LocalFeatures | ModFeatures.ClassicExactMoneyOffers;
                 if (session.SteamId != 0)
                 {
-                    if (ItemSync.AdvertiseClassicCarrier(_net)) features |= ClassicCarrierMessage.Feature;
-                    if (ItemSync.AdvertiseClassicPersonalRecovery(_net)) features |= ClassicCarrierMessage.PersonalRecovery;
-                    if (ItemSync.AdvertiseClassicPersonalCheckout(_net)) features |= ClassicCarrierMessage.PersonalCheckout;
+                    if (ItemSync.AdvertiseClassicCarrier(_classicNet)) features |= ClassicCarrierMessage.Feature;
+                    if (ItemSync.AdvertiseClassicPersonalRecovery(_classicNet)) features |= ClassicCarrierMessage.PersonalRecovery;
+                    if (ItemSync.AdvertiseClassicPersonalCheckout(_classicNet)) features |= ClassicCarrierMessage.PersonalCheckout;
                 }
-                if (ItemSync.AdvertiseLanCartRecovery(_net))
+                if (ItemSync.AdvertiseLanCartRecovery(_classicNet))
                 {
                     features |= ModFeatures.ClassicLanCarrierRecovery;
-                    if (ItemSync.AdvertiseLanCartCheckout(_net)) features |= ModFeatures.ClassicLanCarrierCheckout;
+                    if (ItemSync.AdvertiseLanCartCheckout(_classicNet)) features |= ModFeatures.ClassicLanCarrierCheckout;
                 }
-                if (session.SteamId != 0 && ShipyardSync.AdvertiseClassicRental(_net))
+                if (session.SteamId != 0 && ShipyardSync.AdvertiseClassicRental(_classicNet))
                     features |= ClassicRentalMessage.Feature;
                 if (_requiresClassicEconomy)
                 {
@@ -243,7 +246,7 @@ namespace SailwindCoop.Sync
                 session.Peer.Send(new ModManifestMsg { Mods = _hostMods, Settings = _hostSettings, Features = features, HostModApis = ModApiRuntime.BuildHandshakeRecords() }, DeliveryMethod.ReliableOrdered);
 #endif
                 _awaiting.Add(session.PlayerNetId);
-                _net.SetMemberState(session.PlayerNetId, MemberJoinState.CheckingMods);
+                _classicNet.SetMemberState(session.PlayerNetId, MemberJoinState.CheckingMods);
             }
             catch (Exception e)
             {
@@ -253,7 +256,7 @@ namespace SailwindCoop.Sync
                 if (_requiresClassicEconomy || (LocalFeatures & RequiredSimulationFeatures) != 0 ||
                     HasRequiredModApi(ModApiRuntime.BuildHandshakeRecords()))
                 {
-                    _net.DisconnectPlayer(session.PlayerNetId, "The host could not send its required mod list.", kicked: false);
+                    _classicNet.DisconnectPlayer(session.PlayerNetId, "The host could not send its required mod list.", kicked: false);
                     return;
                 }
                 HostProceed?.Invoke(session.Peer, session.PlayerNetId);
@@ -262,8 +265,8 @@ namespace SailwindCoop.Sync
 
         public void OnResult(ModSyncResultMsg msg, NetPeer peer)
         {
-            if (_net.Role != Role.Host) return;
-            uint netId = _net.PlayerNetIdForPeer(peer);
+            if (_classicNet?.Role != Role.Host) return;
+            uint netId = _classicNet.PlayerNetIdForPeer(peer);
             // One answer per join: a repeated Proceed must not start a second world transfer.
             if (netId == 0 || !_awaiting.Remove(netId)) return;
             ClearRemoteActor(netId);
@@ -274,7 +277,7 @@ namespace SailwindCoop.Sync
             }
             if (((msg.Features ^ LocalFeatures) & RequiredSimulationFeatures) != 0)
             {
-                _net.DisconnectPlayer(netId, "Required simulation mods must match on the host and guest.", kicked: false);
+                _classicNet.DisconnectPlayer(netId, "Required simulation mods must match on the host and guest.", kicked: false);
                 return;
             }
             if (_requiresClassicEconomy)
@@ -282,30 +285,30 @@ namespace SailwindCoop.Sync
                 if (!ModCatalog.CanAcceptClassicEconomyGuest(msg.Features) ||
                     ((LocalFeatures ^ msg.Features) & ModFeatures.EconomyCargoCondition124) != 0)
                 {
-                    _net.DisconnectPlayer(netId, "Economy Overhaul 1.2.4 needs matching settings and updated Sailwind Co-op on both machines.", kicked: false);
+                    _classicNet.DisconnectPlayer(netId, "Economy Overhaul 1.2.4 needs matching settings and updated Sailwind Co-op on both machines.", kicked: false);
                     return;
                 }
                 string settingsProblem = ModCatalog.ClassicEconomySettingsProblem(_hostSettings, ReadSettings("Host", classicEconomy: true));
                 if (settingsProblem != null)
                 {
-                    _net.DisconnectPlayer(netId, "The host changed or could not read Economy Overhaul settings. Restart the co-op session.", kicked: false);
+                    _classicNet.DisconnectPlayer(netId, "The host changed or could not read Economy Overhaul settings. Restart the co-op session.", kicked: false);
                     return;
                 }
             }
             string modApiProblem = ValidateP2PModApis(msg.ClientModApis, ModApiRuntime.BuildHandshakeRecords(), remoteIsHost: false);
             if (modApiProblem != null)
             {
-                _net.DisconnectPlayer(netId, modApiProblem, kicked: false);
+                _classicNet.DisconnectPlayer(netId, modApiProblem, kicked: false);
                 return;
             }
-            Guid guestPlayerId = Guid.TryParse(_net.GetPlayerGuid(netId), out Guid parsedGuestGuid) ? parsedGuestGuid : Guid.Empty;
+            Guid guestPlayerId = Guid.TryParse(_classicNet.GetPlayerGuid(netId), out Guid parsedGuestGuid) ? parsedGuestGuid : Guid.Empty;
             ModApiRuntime.OnP2PPeerValidated(netId, guestPlayerId, msg.ClientModApis);
-            _net.SetPeerFeatures(peer, msg.Features);
+            _classicNet.SetPeerFeatures(peer, msg.Features);
             if (msg.Missing > 0 || msg.Different > 0)
             {
                 Plugin.Logger.LogWarning("[Mods] role=Host NetId=" + netId + " joins without " + msg.Missing +
                                          " of the host's mods, " + msg.Different + " differ");
-                CoopBehaviour.Notice(_net.GetPlayerName(netId) + " joined with a different mod set (" + msg.Missing +
+                CoopBehaviour.Notice(_classicNet.GetPlayerName(netId) + " joined with a different mod set (" + msg.Missing +
                                      " missing, " + msg.Different + " different). Some things may not match.");
             }
             HostProceed?.Invoke(peer, netId);
@@ -317,26 +320,27 @@ namespace SailwindCoop.Sync
         {
 #if !THUNDERSTORE
             TickTransfers();
+            if (TickPendingCheck()) CheckStall();
+#else
+            TickPendingCheck();
 #endif
+        }
 
-            if (AwaitingAnswer)
-            {
-                bool linkAlive = _dedicatedClientActive
-                        ? (_dedicatedIsConnected != null && _dedicatedIsConnected())
-                        : (_net.Role == Role.Client && _net.State == LinkState.Connected);
-                if (!linkAlive)
-                {
+        // A live decision needs its own route, not a lingering Classic peer.
+        private bool TickPendingCheck()
+        {
+            if (!AwaitingAnswer) return false;
+            bool linkAlive = _dedicatedClientActive
+                ? (_dedicatedIsConnected != null && _dedicatedIsConnected())
+                : (_classicNet?.Role == Role.Client && _classicNet.State == LinkState.Connected);
+            if (linkAlive) return true;
 #if !THUNDERSTORE
-                    DropDownload();
+            DropDownload();
 #endif
-                    ClearDedicatedContext();
-                    _phase = Phase.Idle;
-                    _message = "The connection ended before the mod check finished.";
-                }
-#if !THUNDERSTORE
-                else CheckStall();
-#endif
-            }
+            ClearDedicatedContext();
+            _phase = Phase.Idle;
+            _message = "The connection ended before the mod check finished.";
+            return false;
         }
 
         // Client
@@ -355,19 +359,19 @@ namespace SailwindCoop.Sync
         /// <summary>Client: the host's mod list arrived. Answers at once when nothing differs.</summary>
         public void OnManifest(ModManifestMsg msg)
         {
-            if (_net.Role != Role.Client) return;
+            if (_classicNet?.Role != Role.Client) return;
             ClearDedicatedContext();
             _simulationChecked = false;
             _clientSimulationProblem = null;
             _remoteSettings = msg.Settings;
-            _net.HostModFeatures = msg.Features;
+            _classicNet.HostModFeatures = msg.Features;
             _validatedClassicEconomy = false;
             bool localClassicEconomy = TryGetClassicEconomy(out var economy);
             bool hostListsClassicEconomy = ModCatalog.ManifestHasClassicEconomy(msg.Mods);
             bool checkClassicEconomy = localClassicEconomy || hostListsClassicEconomy ||
                 (msg.Features & ModFeatures.ClassicEconomyOverhaul124) != 0;
             if (!PostalExpansionCompat.MatchesHost(msg.Mods))
-                _net.HostModFeatures &= ~ModFeatures.PostalExpansion;
+                _classicNet.HostModFeatures &= ~ModFeatures.PostalExpansion;
             try
             {
                 var mods = new List<ModEntry>(msg.Mods);
@@ -654,26 +658,30 @@ namespace SailwindCoop.Sync
 
         private bool SendResult(ModSyncDecision decision)
         {
+            if (!_dedicatedClientActive && _classicNet == null) return false;
             Count(out int missing, out int different);
             try
             {
-                var features = LocalFeatures & (_net.HostModFeatures | ~ModFeatures.PostalExpansion);
+                // Dedicated sends this pre-admission reply before HelloExtAck publishes effective features.
+                var features = _dedicatedClientActive
+                    ? DedicatedAdmissionFeatures(LocalFeatures)
+                    : LocalFeatures & (_classicNet.HostModFeatures | ~ModFeatures.PostalExpansion);
                 if (!_dedicatedClientActive)
                 {
-                    features |= _net.HostModFeatures & ModFeatures.ClassicExactMoneyOffers;
-                    if (_net.OverSteam)
+                    features |= _classicNet.HostModFeatures & ModFeatures.ClassicExactMoneyOffers;
+                    if (_classicNet.OverSteam)
                     {
-                        features |= _net.HostModFeatures & ClassicCarrierMessage.PersonalRecovery;
+                        features |= _classicNet.HostModFeatures & ClassicCarrierMessage.PersonalRecovery;
                         if (PaidCartNativeHooks.ClassicReady)
-                            features |= _net.HostModFeatures & ClassicCarrierMessage.SteamCheckout;
+                            features |= _classicNet.HostModFeatures & ClassicCarrierMessage.SteamCheckout;
                         if (EconomyOverhaulCompat.ClassicRentalReady)
-                            features |= _net.HostModFeatures & ClassicRentalMessage.Feature;
+                            features |= _classicNet.HostModFeatures & ClassicRentalMessage.Feature;
                     }
                     else if (Plugin.LanCartPair != null)
                     {
-                        features |= _net.HostModFeatures & ModFeatures.ClassicLanCarrierRecovery;
+                        features |= _classicNet.HostModFeatures & ModFeatures.ClassicLanCarrierRecovery;
                         if (PaidCartNativeHooks.ClassicReady && EconomyOverhaulCompat.ClassicCarrierGuardReady)
-                            features |= _net.HostModFeatures & ModFeatures.ClassicLanCarrierCheckout;
+                            features |= _classicNet.HostModFeatures & ModFeatures.ClassicLanCarrierCheckout;
                     }
                 }
                 if (!_dedicatedClientActive && _validatedClassicEconomy && decision == ModSyncDecision.Proceed)
@@ -688,9 +696,9 @@ namespace SailwindCoop.Sync
                     }
                     features |= ModFeatures.ClassicEconomyOverhaul124;
                     if (EconomyOverhaulCompat.ClassicBatchReady)
-                        features |= _net.HostModFeatures & ModFeatures.ClassicEconomyBatch;
+                        features |= _classicNet.HostModFeatures & ModFeatures.ClassicEconomyBatch;
                     if (EconomyOverhaulCompat.ClassicPersonalRepReady)
-                        features |= _net.HostModFeatures & ModFeatures.ClassicEconomyPersonalFees;
+                        features |= _classicNet.HostModFeatures & ModFeatures.ClassicEconomyPersonalFees;
                 }
                 var resultMsg = new ModSyncResultMsg
                 {
@@ -705,7 +713,7 @@ namespace SailwindCoop.Sync
                     _dedicatedSendResult?.Invoke(resultMsg);
                     return true;
                 }
-                _net.Broadcast(resultMsg, DeliveryMethod.ReliableOrdered);
+                _classicNet.Broadcast(resultMsg, DeliveryMethod.ReliableOrdered);
                 return true;
             }
             catch (Exception e)
@@ -714,6 +722,9 @@ namespace SailwindCoop.Sync
                 return false;
             }
         }
+
+        private static ModFeatures DedicatedAdmissionFeatures(ModFeatures localFeatures) =>
+            localFeatures & ~ModFeatures.PostalExpansion;
 
         private void Count(out int missing, out int different)
         {
@@ -734,7 +745,7 @@ namespace SailwindCoop.Sync
 #else
             var view = new ModSyncView { Text = _message ?? "" };
 #endif
-            if (_net.Role == Role.Host)
+            if (!_dedicatedClientActive && _classicNet?.Role == Role.Host)
             {
 #if !THUNDERSTORE
                 view.Text = _hostMods.Length == 0 ? "No mods to tell joining players about."

@@ -126,7 +126,8 @@ namespace SailwindCoop.Sync
                 return true;
             }
         }
-        private readonly CoopNet _net;
+        private readonly CoopNet _classic;
+        private readonly NetClock _clock;
         private readonly Dictionary<uint, RemoteAvatar> _remotes = new Dictionary<uint, RemoteAvatar>();
         // netId -> NPC appearance wire key the remote player chose (default = npc:auto).
         private readonly Dictionary<uint, string> _remoteAvatarFile = new Dictionary<uint, string>();
@@ -236,8 +237,7 @@ namespace SailwindCoop.Sync
         public void NotifyAvatarOverlay(uint netId, byte overlayKind)
         {
             float now = Time.unscaledTime;
-            var ded = CoopBehaviour.Instance?.Dedicated;
-            uint localId = (ded != null && ded.State == DedicatedClientState.Playing) ? ded.AssignedNetId : _net.MyNetId;
+            uint localId = SessionGateway.LocalNetId();
             if (netId == 0u || (localId != 0u && netId == localId))
             {
                 _localActionOverlays.Notify(overlayKind, 0, 0, now);
@@ -637,10 +637,27 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        public PlayerSync(CoopNet net)
+        public PlayerSync(NetClock clock) : this(clock, null) { }
+
+        internal PlayerSync(NetClock clock, CoopNet classic)
         {
-            _net = net;
+            _classic = classic;
+            _clock = clock ?? throw new System.ArgumentNullException(nameof(clock));
             _poseRecipientFilter = ShouldRelayPoseToRecipient;
+        }
+
+        private CoopNet ClassicPoseRoute(bool dedicatedActive) =>
+            !dedicatedActive && _classic?.State == LinkState.Connected ? _classic : null;
+
+        private static uint LocalPoseNetId(bool dedicatedActive, CoopNet classic) =>
+            dedicatedActive ? SessionGateway.LocalNetId() : (classic?.MyNetId ?? 0u);
+
+        private bool TryGetOutboundPoseRoute(DedicatedClientSession session, out bool dedicatedPlaying,
+            out CoopNet classic)
+        {
+            dedicatedPlaying = session?.State == DedicatedClientState.Playing;
+            classic = ClassicPoseRoute(session?.IsActive == true);
+            return dedicatedPlaying || classic != null;
         }
 
         private bool IsLocalCrouching()

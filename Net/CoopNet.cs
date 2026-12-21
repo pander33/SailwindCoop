@@ -57,6 +57,10 @@ namespace SailwindCoop.Net
             net != null && net.Role == Role.Host && net.State == LinkState.Connected &&
             !Sync.SessionGateway.IsDedicatedActive;
 
+        internal static bool IsP2PClient(CoopNet net) =>
+            net != null && net.Role == Role.Client && net.State == LinkState.Connected &&
+            !Sync.SessionGateway.IsDedicatedActive;
+
         // Connection key gates wrong builds out at the LiteNetLib layer too.
         private static string ConnKey => Protocol.P2PConnectionKeyPrefix + Protocol.ClassicP2PVersion;
 

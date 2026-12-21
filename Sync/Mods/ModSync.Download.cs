@@ -60,8 +60,8 @@ namespace SailwindCoop.Sync
 
         public void OnFileRequest(ModFileRequestMsg msg, NetPeer peer)
         {
-            if (_net.Role != Role.Host) return;
-            uint netId = _net.PlayerNetIdForPeer(peer);
+            if (_classicNet?.Role != Role.Host) return;
+            uint netId = _classicNet.PlayerNetIdForPeer(peer);
             if (netId == 0) return;
             if (_uploads.TryGetValue(netId, out Upload previous))
             {
@@ -213,7 +213,7 @@ namespace SailwindCoop.Sync
                 _dedicatedSendFileRequest?.Invoke(msg);
                 return;
             }
-            _net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
+            _classicNet?.Broadcast(msg, DeliveryMethod.ReliableOrdered);
         }
 
         private void Fail(string reason)

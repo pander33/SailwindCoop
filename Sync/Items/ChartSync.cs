@@ -14,7 +14,8 @@ namespace SailwindCoop.Sync
     public sealed partial class ChartSync
     {
         public static ChartSync Instance { get; private set; }
-        private readonly CoopNet _net;
+        private readonly CoopNet _classicTransport;
+        private readonly NetClock _clock;
         private sealed class Document
         {
             internal MapChart Map;
@@ -113,7 +114,11 @@ namespace SailwindCoop.Sync
         public string LastAction { get; private set; } = "—";
         private bool IsConnectedSession => SessionGateway.IsGameplayConnected();
 
-        public ChartSync(CoopNet net) { _net = net; Instance = this; }
+        public ChartSync(NetClock clock) : this(null, clock) { }
+        public ChartSync(CoopNet net, NetClock clock) { _classicTransport = net; _clock = clock; Instance = this; }
+
+        private CoopNet ClassicHost => CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true &&
+            CoopNet.IsP2PHost(_classicTransport) ? _classicTransport : null;
         internal bool Prepare(MapChart map) {
             if (!IsConnectedSession) return true;
             var doc=Bind(map);
@@ -208,7 +213,7 @@ namespace SailwindCoop.Sync
         private bool CanPublishRetainedChart(Document doc)
         {
             if (!doc.LocallyAuthored || !SessionGateway.IsBubbleLeader()) return false;
-            if (!SessionGateway.IsDedicatedActive) return CoopNet.IsP2PHost(_net);
+            if (!SessionGateway.IsDedicatedActive) return ClassicHost != null;
             var coop = CoopBehaviour.Instance;
             var authority = coop?.Authority;
             return doc.AuthorSession != 0 && doc.AuthorSession == coop?.Dedicated?.SessionId &&
@@ -452,24 +457,25 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private bool AcceptCursorIngress(ChartCursorMsg msg, NetPeer peer)
+        {
+            // WorldServer already relays within the current bubble; never relay a second time.
+            if (SessionGateway.IsFromServer(peer)) return true;
+            var classic = ClassicHost;
+            if (classic == null) return false;
+            uint actor = classic.PlayerNetIdForPeer(peer);
+            if (actor == 0) return false;
+            msg.ActorNetId = actor;
+            DeliveryMethod relayMode = (msg.Flags & ChartCursorMsg.Active) == 0
+                ? DeliveryMethod.ReliableOrdered
+                : DeliveryMethod.Unreliable;
+            classic.RelayExcept(msg, peer, relayMode);
+            return true;
+        }
+
         public void OnCursor(ChartCursorMsg msg, NetPeer peer)
         {
-            if (msg == null || !IsConnectedSession) return;
-            // Dedicated relays ChartCursorMsg within each bubble on WorldServerHost; keep host relay P2P-only.
-            if (CoopNet.IsP2PHost(_net))
-            {
-                uint actor = _net.PlayerNetIdForPeer(peer);
-                if (actor == 0) return;
-                msg.ActorNetId = actor;
-                DeliveryMethod relayMode = (msg.Flags & ChartCursorMsg.Active) == 0
-                    ? DeliveryMethod.ReliableOrdered
-                    : DeliveryMethod.Unreliable;
-                _net.RelayExcept(msg, peer, relayMode);
-            }
-            else if (!SessionGateway.IsFromServer(peer))
-            {
-                return;
-            }
+            if (msg == null || !IsConnectedSession || !AcceptCursorIngress(msg, peer)) return;
 
             if (DeckMode && (msg.DeckScope==null || !_documents.TryGetValue(msg.InstanceId,out var target) || !LocalDeck(target,out var basis) || !LocalWitness(basis,msg.DeckScope) || target.Deck?.Accepted?.Witness(msg.DeckScope)!=true)) return;
             if (msg.ActorNetId == 0 || msg.ActorNetId == SessionGateway.LocalNetId()) return;
@@ -506,8 +512,8 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
-                    double halfRtt = _net.Clock.HasSample ? _net.Clock.RttMs * 0.5 : 25.0;
-                    sampleTick = _net.Clock.ServerTimeMs - halfRtt;
+                    double halfRtt = _clock.HasSample ? _clock.RttMs * 0.5 : 25.0;
+                    sampleTick = _clock.ServerTimeMs - halfRtt;
                 }
                 PushCursorSample(cursor, sampleTick, pos, cursor.StartPos, (msg.Flags & ChartCursorMsg.DrawingPreview) != 0);
                 if (!cursor.HasSmoothed)
@@ -590,7 +596,7 @@ namespace SailwindCoop.Sync
             if (players != null && players.TryGetAvatarPlaybackTick(actorNetId, out double avatarTick))
                 evalTick = avatarTick;
             else
-                evalTick = _net.Clock.ServerTimeMs - 90.0;
+                evalTick = _clock.ServerTimeMs - 90.0;
 
             int oldestIdx = (c.SampleHead - c.SampleCount + CursorHistoryCap) % CursorHistoryCap;
             int newestIdx = (c.SampleHead - 1 + CursorHistoryCap) % CursorHistoryCap;

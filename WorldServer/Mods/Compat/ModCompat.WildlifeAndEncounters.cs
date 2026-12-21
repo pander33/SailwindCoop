@@ -285,7 +285,37 @@ namespace SailwindCoop.WorldServer
                 }
 
                 case LeopardEventKind.CarriageMove:
+                {
+                    if (!sender.IsBubbleLeader) return false;
+                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
+                    if (state.Snapshot == null)
+                        state.Snapshot = new LeopardStateMsg { Kind = LeopardEventKind.Snapshot };
+                    if (msg.Index < 64)
+                    {
+                        ulong bit = 1UL << msg.Index;
+                        if (msg.Flag) state.Snapshot.ReadyMask |= bit;
+                        else state.Snapshot.ReadyMask &= ~bit;
+                    }
+                    _latestLeopardBubbleId = sender.BubbleId;
+                    SaveLeopard();
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
+                    return true;
+                }
+
                 case LeopardEventKind.CannonFired:
+                {
+                    if (!sender.IsBubbleLeader) return false;
+                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
+                    if (state.Snapshot != null && msg.Index < 64)
+                    {
+                        state.Snapshot.ReadyMask &= ~(1UL << msg.Index);
+                        _latestLeopardBubbleId = sender.BubbleId;
+                        SaveLeopard();
+                    }
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
+                    return true;
+                }
+
                 case LeopardEventKind.OarState:
                     if (!sender.IsBubbleLeader) return false;
                     BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
@@ -298,7 +328,7 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleClimate(ClimateStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.Climate) == 0)
+            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.Climate) == 0)
                 return false;
             if (msg.Day < 0 || msg.Cells == null || msg.PressureSystems == null ||
                 msg.Cells.Length > byte.MaxValue || msg.PressureSystems.Length > byte.MaxValue)
@@ -404,9 +434,8 @@ namespace SailwindCoop.WorldServer
                     return false;
             }
 
-            _fishingBoats = CloneFishingBoats(msg);
-            _fishingBoatsBubbleId = sender.BubbleId;
-            SaveFishingBoats();
+            if (sender.BubbleId != 0u)
+                _fishingBoatsByBubble[sender.BubbleId] = CloneFishingBoats(msg);
             BroadcastInBubble(transport, peers, sender, ModFeatures.BetterNpcBoats, msg, DeliveryMethod.Unreliable);
             return true;
         }
@@ -628,34 +657,31 @@ namespace SailwindCoop.WorldServer
         });
 
 
-        private void SaveFishingBoats() => WriteSidecar(SidecarFishingBoats, w =>
+        private void SaveFishingBoats()
         {
-            var msg = _fishingBoats ?? new FishingBoatStateMsg();
-            var writer = new NetDataWriter();
-            msg.Serialize(writer);
-            w.Write(writer.Length);
-            w.Write(writer.Data, 0, writer.Length);
-        });
+            // Fishing boats are live ephemeral per-bubble poses; do not write sidecars at 5 Hz or leak stale boats after restart.
+            _db?.Sidecars.Remove(SidecarFishingBoats);
+        }
 
-        private void LoadFishingBoats() => ReadSidecar(SidecarFishingBoats, r =>
+        private void LoadFishingBoats()
         {
-            int len = ReadBoundedCount(r, 128 * 1024);
-            byte[] bytes = r.ReadBytes(len);
-            var msg = new FishingBoatStateMsg();
-            msg.Deserialize(new NetDataReader(bytes));
-            _fishingBoats = msg;
-        });
+            _fishingBoatsByBubble.Clear();
+            _db?.Sidecars.Remove(SidecarFishingBoats);
+        }
+
+        private const int PetSidecarV2Marker = -2;
 
         private void SavePet() => WriteSidecar(SidecarPet, w =>
         {
-            byte[] data = null;
-            if (!TryGetBubbleOrFallback(_petWorldByBubble, _latestPetBubbleId, out data))
+            w.Write(PetSidecarV2Marker);
+            w.Write(_petWorldByBubble.Count);
+            foreach (var kv in _petWorldByBubble)
             {
-                foreach (var v in _petWorldByBubble.Values) { data = v; break; }
+                w.Write(kv.Key);
+                byte[] bData = kv.Value ?? Array.Empty<byte>();
+                w.Write(bData.Length);
+                if (bData.Length > 0) w.Write(bData);
             }
-            data = data ?? Array.Empty<byte>();
-            w.Write(data.Length);
-            if (data.Length > 0) w.Write(data);
             byte[] dogWorld = _petDogPurchaseWorldData ?? Array.Empty<byte>();
             w.Write(dogWorld.Length);
             if (dogWorld.Length > 0) w.Write(dogWorld);
@@ -663,8 +689,26 @@ namespace SailwindCoop.WorldServer
 
         private void LoadPet() => ReadSidecar(SidecarPet, r =>
         {
-            int len = ReadBoundedCount(r, PetMessage.MaxBytes);
-            if (len > 0) _petWorldByBubble[0u] = r.ReadBytes(len);
+            int firstInt = r.ReadInt32();
+            if (firstInt == PetSidecarV2Marker)
+            {
+                int count = ReadBoundedCount(r, 256);
+                for (int i = 0; i < count; i++)
+                {
+                    uint bId = r.ReadUInt32();
+                    int len = ReadBoundedCount(r, PetMessage.MaxBytes);
+                    if (len > 0)
+                    {
+                        byte[] payload = r.ReadBytes(len);
+                        _petWorldByBubble[bId] = payload;
+                        if (bId != 0u) _latestPetBubbleId = bId;
+                    }
+                }
+            }
+            else if (firstInt > 0 && firstInt <= PetMessage.MaxBytes)
+            {
+                _petWorldByBubble[0u] = r.ReadBytes(firstInt);
+            }
             if (r.BaseStream.Position + 4 <= r.BaseStream.Length)
             {
                 int dogLen = ReadBoundedCount(r, PetMessage.MaxBytes);

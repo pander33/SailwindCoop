@@ -2,7 +2,7 @@
 
 **Development direction.** We are prioritizing the core and vanilla multiplayer. Existing integrations remain available. Once the core work is complete, we plan to expand the shared API. Mod authors will implement synchronization, validation and persistence for their own mechanics using these common services. The examples below describe the current API.
 
-`SailwindCoop.ModApi` ([current SDK and wire versions](mod-api/VERSIONS.md), wire `MsgType 223..228`) gives third-party Sailwind mod authors a first-class, deterministic, topology-agnostic networking and persistent-state SDK in **Solo** and **Dedicated `SailwindCoop.Server` (`.NET 10`)** sessions. Legacy peer and embedded enum values remain for source compatibility; the current client does not start or join those modes.
+`SailwindCoop.ModApi` ([current SDK and wire versions](mod-api/VERSIONS.md), [Dedicated migration quickstart](../Tools/ModApiSdk/README-SDK-PACKAGE.md#migrating-an-existing-mod-to-dedicated), wire `MsgType 223..228`) gives third-party Sailwind mod authors a first-class, deterministic, topology-agnostic networking and persistent-state SDK in **Solo** and **Dedicated `SailwindCoop.Server` (`.NET 10`)** sessions. Legacy peer and embedded enum values remain for source compatibility; the current client does not start or join those modes.
 
 Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) expose the **exact same public `SailwindCoop.ModApi` API surface and wire protocol**. Only state, lifecycle events, and verified non-executable media streams travel over the network — mods are never transferred between peers.
 

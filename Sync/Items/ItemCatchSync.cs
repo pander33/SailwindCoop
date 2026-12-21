@@ -50,7 +50,6 @@ namespace SailwindCoop.Sync
             catch { return null; }
         }
 
-        private readonly CoopNet _net;
         private readonly List<ShipItem> _loose = new List<ShipItem>();
         private readonly Dictionary<ShipItem, Track> _tracks = new Dictionary<ShipItem, Track>();
         private readonly List<ShipItem> _stale = new List<ShipItem>();
@@ -66,11 +65,6 @@ namespace SailwindCoop.Sync
         private int _lastTrackFrame = -1;
         private int _lastEvalFrame = -1;
         private float _lastReachAt;
-
-        public ItemCatchSync(CoopNet net)
-        {
-            _net = net;
-        }
 
         public void Tick()
         {
@@ -494,7 +488,7 @@ namespace SailwindCoop.Sync
 
         private bool CanCatchNow(CoopBehaviour coop)
         {
-            if (coop == null || !coop.PlayingCoop || !CoordSpace.Ready)
+            if (coop == null || !SessionGateway.IsGameplayConnected() || !coop.PlayingCoop || !CoordSpace.Ready)
                 return false;
             if (Refs.charController == null || GameState.inCursorMenu || GameState.inBed != null ||
                 GameState.sleeping || GameState.recovering || GameState.currentShipyard != null || BoatCamera.on)

@@ -132,9 +132,12 @@ internal static partial class Program
         Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
         RunDedicatedJoinAttemptTests();
+        Test("Dedicated dispatch verifies its exact source before legacy state", TestDedicatedWorldDispatchGuards);
         RunAtomicCheckoutTests(dir);
         DedicatedLinkProbeTests.Run(Test, Assert);
+        Test("Dedicated mod check survives and ends on the actual session route without Classic transport", VerifyM2ModSessionRoute);
         RunNativeWallWitnessTests(ResolveGameRootDir(FindRepoRoot()));
+        Test("Anchor and mooring pose streams use the exact current session clock", TestAnchorageSessionClock);
         Test("Dedicated cold and in-place joins reconcile only unchanged own belt items", TestDedicatedColdBeltRepair);
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);
         Test("Dedicated client session and vessel handover guardrails", VerifyDedicatedClientParity);
@@ -142,12 +145,31 @@ internal static partial class Program
         Test("Portable owner copy: loaded DTO roundtrip; unverified live scene authoring refused", () =>
             WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, dir)));
         Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);
+        Test("Profile availability and save-transfer reset do not require a Classic transport", VerifyM2ProfileSaveRoute);
+        Test("Mod API exposes only a sampled published WorldServer clock", VerifyModNetworkTime);
+        Test("Mod API permissions distinguish Solo and retained WorldServer without Classic", VerifyM2ModApiContext);
+        Test("Native interactions, orb carry and Crest prewarm share the WorldServer session clock", VerifyM2WorldInteractionClocks);
+        Test("Distant boat activity uses the current WorldServer pose route", VerifyM2BoatAuthorityRoute);
+        Test("Shipyard composition keeps refits and paid ownership on the WorldServer route", VerifyM2ShipyardComposition);
+        Test("Tarps and offline reference capture use their separate WorldServer and Solo routes", VerifyM2CompatibilityRoutes);
+        Test("Normal client root and Dedicated join labels do not require Classic", VerifyM2RootWithoutClassic);
+        Test("M2 auxiliary projections use session dependencies without a Classic transport", VerifyM2AuxiliarySessionInputs);
+        Test("M2 native and F8 menus use only WorldServer snapshots and session diagnostics", VerifyM2MenuSessionInputs);
         Test("Dedicated world epoch guards in-place reconnect and Steam lobby version", () => VerifyDedicatedWorldEpoch(dir));
         Test("Embedded owner start and flush guardrails", () => VerifyEmbeddedStartAndFlush(dir));
         Test("Dedicated UI review: admin reply matching and Steam friend routing", TestDedicatedUiReview);
+        Test("M2 vessel and player sync consume the client session clock and registry", VerifyM2VesselPlayerDependencies);
+        Test("Client lifecycle keeps exclusively Dedicated stages separate from Solo without a Classic object", TestWorldServerClientLifecycleWithoutClassic);
+        Test("WorldServer sleep acknowledgement and pause locks ignore provisional routes", TestWorldServerSleepAndPause);
         RunDedicatedSteamInviteTests();
         Test("Native shelf checkout suppresses local debit and persists status-only recovery", () => VerifyNativeShelfCheckoutClient(dir));
         RunConsumableBridgeTests();
+        Test("M2 player actions keep native visuals but reject staged network routes", VerifyM2PlayerActions);
+        Test("M2 belt visuals use the admitted session without a Classic carrier", VerifyM2PlayerBeltRoute);
+        Test("M2 NPC horizon follows the current bubble without a Classic carrier", VerifyM2NpcHorizonRoute);
+        Test("M2 forage diagnostics and relay use their distinct session routes", VerifyM2ForageRoute);
+        Test("M2 ordered frame and Solo gates use real steps without a Classic object", VerifyM2OrderedFrameWithoutClassic);
+        Test("Name settings and money hand UI work without a Classic transport", VerifyM2MenuNamesWithoutClassic);
         RunAuthoritativeCargoTests(dir);
         Test("Dedicated cargo journals isolate world epochs and Classic profile", () => VerifyDedicatedTradeProfile(dir));
         Test("Managed carrier client journals only the exact approved item and quote", () => VerifyManagedCarrierIntent(dir));
@@ -348,6 +370,7 @@ internal static partial class Program
                 return _failed == 0 ? 0 : 1;
             }
             Test("Crest fallback phase matches the direct solution", AuditCrestFallback);
+            Test("World timing uses the explicit session clock", TestWorldTimingUsesSessionClock);
             Test("Crest prewarm projects both clock directions across origin changes", TestCrestClockProjection);
             Test("Crest expired projection reacquires ordinary phases along bounded arcs", TestCrestLegacyReacquisition);
             if (args.Contains("--crest-clock-only"))
@@ -1968,6 +1991,13 @@ internal static partial class Program
                 Assert(AutoReconnectController.ShouldAutoReconnect(true, true, false, false, "", "Disconnected: Timeout"),
                     "transient Timeout should allow reconnect");
             });
+            Test("Chart and light sync use the composed session clock", VerifyM2ChartLightClock);
+            Test("Chart and environment bind the real session route without a Classic carrier", VerifyM2ChartEnvironmentRoute);
+            Test("Shop and wallet select WorldServer replay, snapshot and receipt first", VerifyM2ShopWalletRoutes);
+            Test("M2 wallet uses canonical balance and exact offers without a Classic carrier", VerifyM2WalletComposition);
+            Test("Markets use the WorldServer economy without a mandatory Classic carrier", VerifyM2MarketRoute);
+            Test("NPC and pet adapters use the composed clock and retain their wire routes", VerifyM2CompatSessionClock);
+            Test("World interactions retain current door routes and fail closed for detached decks", VerifyM2WorldInteractions);
             Test("NetClock warmup snaps offset and RTT immediately to lowest RTT sample", () => {
                 var clock = new NetClock();
                 clock.OnReply(clientSendTick: 100, serverTick: 1000, now: 800); // rtt=700ms, offset=(1000+350)-800=550ms
@@ -3805,12 +3835,24 @@ internal static partial class Program
                 "CoopMenuUI.SetPlayerName must block edits during Dedicated and Bubble Host sessions");
 
             var settingsUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.GameCoopSettingsUI");
+            var profileOwner = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            bool CallsNamed(MethodDefinition method, TypeDefinition owner, string name) =>
+                method.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == owner.FullName && mr.Name == name);
+            var manage = profileOwner.Methods.Single(x => x.Name == "get_CanManageClientProfile");
+            Assert(CallsNamed(manage, profileOwner, "get_IsDedicatedActive") &&
+                   CallsNamed(manage, profileOwner, "get_IsBubbleHosting"),
+                "the shared profile guard must block name edits during Dedicated and Bubble Host sessions");
+            var draft = settingsUi.Methods.Single(x => x.Name == "CanCommitNameDraft");
+            Assert(CallsNamed(draft, profileOwner, "get_CanManageClientProfile") &&
+                   CallsNamed(draft, profileOwner, "get_ClientProfileRevision"),
+                "even an already-open draft must recheck the session and profile before committing");
             foreach (string mName in new[] { "OnPlayerNamePressed", "CommitNameDraft", "RefreshGeneral" })
             {
                 var m = settingsUi.Methods.Single(x => x.Name == mName);
-                Assert(m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsDedicatedActive") &&
-                       m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsBubbleHosting"),
-                    "GameCoopSettingsUI." + mName + " must guard player name edits during Dedicated and Bubble Host sessions");
+                Assert(CallsNamed(m, profileOwner, "get_CanManageClientProfile") ||
+                       CallsNamed(m, settingsUi, "CanCommitNameDraft"),
+                    "GameCoopSettingsUI." + mName + " must enforce the same guard, directly or through the exact draft");
             }
 
             var inputScope = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.InputScopePatches");
@@ -5336,9 +5378,11 @@ internal static partial class Program
                 "CustomPaintingsCompat must support Embedded Bubble-Host via IsEffectiveHost/SeedEmbeddedHostPaintings and gate RequestImageFromPeer on IsGameplayConnected");
 
             var nand = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.NandCommandCompat");
-            Assert(nand.Methods.Single(m => m.Name == "BeforeSharedCommand").Body.Instructions.Any(i =>
-                    i.Operand is MethodReference mr && mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsHostOrBubbleLeader"),
-                "NandCommandCompat.BeforeSharedCommand must permit Embedded Bubble-Host and Dedicated BubbleLeader");
+            var nandBefore = nand.Methods.Single(m => m.Name == "BeforeSharedCommand").Body.Instructions;
+            Assert(nandBefore.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsBubbleHosting") &&
+                   nandBefore.Any(i => i.Operand is FieldReference fr && fr.Name == "ViewerIsAdmin") &&
+                   !nandBefore.Any(i => i.Operand is MethodReference mr && mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsHostOrBubbleLeader"),
+                "NandCommandCompat.BeforeSharedCommand must gate Dedicated shared commands on IsBubbleHosting or ViewerIsAdmin rather than BubbleLeader");
 
             var furst = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.FurstMateCompat");
             Assert(furst.Methods.Single(m => m.Name == "get_GuestWorld").Body.Instructions.Any(i =>

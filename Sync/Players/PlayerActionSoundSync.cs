@@ -17,7 +17,7 @@ namespace SailwindCoop.Sync
 
         public static PlayerActionSoundSync Instance { get; private set; }
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classic;
         private readonly float[] _lastSentAt = new float[32];
         private bool _wasPipeInhaling;
         private bool _wasPipeSparking;
@@ -37,9 +37,11 @@ namespace SailwindCoop.Sync
         internal bool WasRecentlyHeldLocally(ShipItem item, float maxAgeSec = 5f)
             => item != null && ReferenceEquals(item, _lastHeldItem) && Time.unscaledTime - _lastHeldItemAt <= maxAgeSec;
 
-        public PlayerActionSoundSync(CoopNet net)
+        public PlayerActionSoundSync() : this(null) { }
+
+        internal PlayerActionSoundSync(CoopNet classic)
         {
-            _net = net;
+            _classic = classic;
             Instance = this;
             ResetCooldowns();
         }
@@ -47,8 +49,9 @@ namespace SailwindCoop.Sync
         public void NotifyLocal(PlayerSoundKind kind, byte flags = 0, byte param = 0)
         {
             if (kind == PlayerSoundKind.None) return;
-            CoopBehaviour.Instance?.Players?.NotifyLocalActionVisual(kind, flags, param);
-            if (_net == null || CoopBehaviour.Instance?.PlayingCoop != true) return;
+            var coop = CoopBehaviour.Instance;
+            coop?.Players?.NotifyLocalActionVisual(kind, flags, param);
+            if (!TryGetLocalNetworkActor(coop, out uint actor)) return;
 
             int idx = (int)kind;
             if ((uint)idx >= (uint)_lastSentAt.Length) return;
@@ -62,7 +65,7 @@ namespace SailwindCoop.Sync
             _lastSentAt[idx] = now;
             var msg = new PlayerSoundMsg
             {
-                ActorNetId = SessionGateway.LocalNetId(),
+                ActorNetId = actor,
                 Kind = kind,
                 Flags = flags,
                 Param = param,
@@ -70,24 +73,38 @@ namespace SailwindCoop.Sync
             SessionGateway.Send(msg, isLoop ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
 
-        public void OnMessage(PlayerSoundMsg msg, NetPeer fromPeer)
+        private static bool TryGetLocalNetworkActor(CoopBehaviour coop, out uint actor)
         {
-            if (msg == null || _net == null) return;
+            actor = 0u;
+            if (!SessionGateway.IsGameplayConnected() || coop?.PlayingCoop != true) return false;
+            actor = SessionGateway.LocalNetId();
+            return actor != 0u;
+        }
 
-            if (CoopNet.IsP2PHost(_net))
+        private bool TryPrepareIncoming(PlayerSoundMsg msg, NetPeer fromPeer)
+        {
+            if (msg == null) return false;
+
+            var classic = _classic;
+            if (CoopNet.IsP2PHost(classic))
             {
-                uint actor = _net.PlayerNetIdForPeer(fromPeer);
-                if (actor == 0) return;
+                uint actor = classic.PlayerNetIdForPeer(fromPeer);
+                if (actor == 0) return false;
                 msg.ActorNetId = actor;
                 DeliveryMethod method = IsLoop(msg.Kind) ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable;
-                _net.RelayExcept(msg, fromPeer, method);
+                classic.RelayExcept(msg, fromPeer, method);
             }
-            else if (!SessionGateway.IsFromServer(fromPeer))
+            else if (!SessionGateway.IsGameplayConnected() || !SessionGateway.IsFromServer(fromPeer))
             {
-                return;
+                return false;
             }
 
-            if (msg.ActorNetId != SessionGateway.LocalNetId())
+            return msg.ActorNetId != 0u && msg.ActorNetId != SessionGateway.LocalNetId();
+        }
+
+        public void OnMessage(PlayerSoundMsg msg, NetPeer fromPeer)
+        {
+            if (TryPrepareIncoming(msg, fromPeer))
                 CoopBehaviour.Instance?.Players?.PlayRemoteActionSound(msg);
         }
 

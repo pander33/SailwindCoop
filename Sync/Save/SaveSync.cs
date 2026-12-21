@@ -152,6 +152,9 @@ namespace SailwindCoop.Sync
         internal static FileStream OpenCurrentWorldRead()
             => OpenVanillaSlotRead(ResolveSlotSavePath(SaveSlots.currentSlot), FileMode.Open);
 
+        internal static FileStream OpenPinnedWorldRead(int saveSlot)
+            => OpenVanillaSlotRead(ResolveSlotSavePath(saveSlot), FileMode.Open);
+
         private static FileStream OpenVanillaSlotRead(string primary, FileMode mode)
             => AtomicSaveFile.OpenVanillaSlotRead(primary, mode,
                 error => Plugin.Logger?.LogWarning("[SavePatches] Co-op checkpoint lookup: " + error.Message));

@@ -387,7 +387,7 @@ namespace SailwindCoop.Sync
             SetPuppet(entry, false);
             RestoreInteractableLayer(entry.Item);
             SetRootCollider(entry.Item, true);
-            var state = BuildState(entry, _net.Clock.ServerTick);
+            var state = BuildState(entry, _clock.ServerTick);
             SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
         }
 
@@ -408,7 +408,7 @@ namespace SailwindCoop.Sync
                     FoldableState.Capture(entry.Item), entry.Item.health, entry.Item.sold, entry.Item.nailed, held: false);
             ClearStaleHangFlags(entry.Item);
             EnterFreeDynamic(entry.Item, frame, Vector3.zero, "host clothesline missing #" + entry.Index);
-            var state = BuildState(entry, _net.Clock.ServerTick);
+            var state = BuildState(entry, _clock.ServerTick);
             state.HolderNetId = 0;
             state.Attached = false;
             SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);

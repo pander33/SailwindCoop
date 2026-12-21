@@ -36,22 +36,23 @@ namespace SailwindCoop.Sync
             Payload = bytes
         };
 
-        private ClassicCarrierAccount PairedHost => !_net.OverSteam && _lanHost != null &&
-            _net.IsHostPeer(_lanHost.Peer) && _lanHost.Session.World == _tradeWorld ? _lanHost.Account : default;
+        private ClassicCarrierAccount PairedHost => LegacyTransport is CoopNet legacy && !legacy.OverSteam && _lanHost != null &&
+            legacy.IsHostPeer(_lanHost.Peer) && _lanHost.Session.World == _tradeWorld ? _lanHost.Account : default;
 
         private void BeginLanCart(NetPeer peer)
         {
+            var legacy = LegacyTransport;
             var pair = Plugin.LanCartPair;
-            if (_net.OverSteam || SessionGateway.IsDedicatedActive || !IsClientSession ||
-                pair == null || !_net.IsHostPeer(peer) ||
-                (_net.HostModFeatures & ModFeatures.ClassicLanCarrierRecovery) == 0) return;
+            if (legacy == null || legacy.OverSteam || !IsClientSession ||
+                pair == null || !legacy.IsHostPeer(peer) ||
+                (legacy.HostModFeatures & ModFeatures.ClassicLanCarrierRecovery) == 0) return;
             if (_lanHost != null && _lanHost.MatchesProfile(pair) &&
                 _lanHost.Peer == peer && _lanHost.Session.World == _tradeWorld) return;
             _lanHost?.Dispose();
             _lanHost = null;
             _classicCarrierClient = null;
             _lanPendingHost = peer;
-            if (!_net.CanSendClassicLanCart(peer)) return;
+            if (!legacy.CanSendClassicLanCart(peer)) return;
             try
             {
                 if (!pair.Start(CoopProfile.LanCartKeyPath, _tradeWorld, null, out var session, out var hello)) return;
@@ -68,17 +69,18 @@ namespace SailwindCoop.Sync
 
         internal void OnClassicLanCart(WorldAdminEnvelopeMsg envelope, NetPeer peer)
         {
+            var legacy = LegacyTransport;
             var pair = Plugin.LanCartPair;
-            if (_net == null || _net.OverSteam || SessionGateway.IsDedicatedActive || pair == null ||
+            if (legacy == null || legacy.OverSteam || pair == null ||
                 envelope?.SubType != (ushort)WorldAdminSubType.ClassicLanCarrier || envelope.Payload == null) return;
             try
             {
                 byte[] bytes = envelope.Payload;
-                if (CoopNet.IsP2PHost(_net))
+                if (CoopNet.IsP2PHost(legacy))
                 {
-                    if (!AdvertiseLanCartRecovery(_net) || !_net.CanPeerExchangeItems(peer) ||
-                        (_net.FeaturesOf(peer) & ModFeatures.ClassicLanCarrierRecovery) == 0) return;
-                    uint actor = _net.PlayerNetIdForPeer(peer);
+                    if (!AdvertiseLanCartRecovery(legacy) || !legacy.CanPeerExchangeItems(peer) ||
+                        (legacy.FeaturesOf(peer) & ModFeatures.ClassicLanCarrierRecovery) == 0) return;
+                    uint actor = legacy.PlayerNetIdForPeer(peer);
                     if (actor == 0) return;
                     if (!_lanGuests.TryGetValue(actor, out var link) ||
                         !link.MatchesProfile(pair) || link.Peer != peer || link.Session.World != HostTradeWorld())
@@ -108,13 +110,13 @@ namespace SailwindCoop.Sync
                     }
                     if (!link.Session.TryOpen(bytes, out var order)) return;
                     if ((order.Step == ClassicCarrierStep.Quote || order.Step == ClassicCarrierStep.Confirm) &&
-                        ((_net.FeaturesOf(peer) & ModFeatures.ClassicLanCarrierCheckout) == 0 ||
-                         !AdvertiseLanCartCheckout(_net))) return;
+                        ((legacy.FeaturesOf(peer) & ModFeatures.ClassicLanCarrierCheckout) == 0 ||
+                         !AdvertiseLanCartCheckout(legacy))) return;
                     ReceiveClassicCarrierOrder(order, actor, link.Account, peer);
                 }
-                else if (IsClientSession && _net.IsHostPeer(peer) && _lanHost?.Peer == peer &&
+                else if (IsClientSession && legacy.IsHostPeer(peer) && _lanHost?.Peer == peer &&
                     _lanHost.MatchesProfile(pair) && _lanHost.Session.World == _tradeWorld &&
-                    (_net.HostModFeatures & ModFeatures.ClassicLanCarrierRecovery) != 0)
+                    (legacy.HostModFeatures & ModFeatures.ClassicLanCarrierRecovery) != 0)
                 {
                     var auth = _lanHost.Session;
                     if (auth.Authenticated)
@@ -142,7 +144,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_net.TrySendClassicLanCart(peer, LanPacket(payload))) return true;
+                if (LegacyTransport?.TrySendClassicLanCart(peer, LanPacket(payload)) == true) return true;
                 session.Dispose();
                 return false;
             }
@@ -156,12 +158,12 @@ namespace SailwindCoop.Sync
         private void SendLanCart(LanCartLink link, ClassicCarrierMessage message)
         {
             if (link == null || !link.MatchesProfile(Plugin.LanCartPair) ||
-                SessionGateway.IsDedicatedActive || !_net.CanSendClassicLanCart(link.Peer)) return;
+                LegacyTransport?.CanSendClassicLanCart(link.Peer) != true) return;
             try
             {
                 // Both directions use an explicit connection, not Broadcast,
                 // and recheck eligibility immediately before enqueueing.
-                link.Session.TrySend(message, payload => _net.TrySendClassicLanCart(link.Peer, LanPacket(payload)));
+                link.Session.TrySend(message, payload => LegacyTransport?.TrySendClassicLanCart(link.Peer, LanPacket(payload)) == true);
             }
             catch (Exception error)
             {

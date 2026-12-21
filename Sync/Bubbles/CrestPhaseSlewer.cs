@@ -11,6 +11,12 @@ namespace SailwindCoop.Sync
     /// </summary>
     public sealed class CrestPhaseSlewer
     {
+        private readonly NetClock _clock;
+        private NetClock Clock => _clock ?? Runtime.CoopBehaviour.Instance?.SessionClock;
+
+        public CrestPhaseSlewer() { }
+        internal CrestPhaseSlewer(NetClock clock) { _clock = clock; }
+
         public const float MaxWeightSlewPerSec = 0.15f;
         private const float MaxPrewarmSec = 30f;
 
@@ -96,10 +102,10 @@ namespace SailwindCoop.Sync
             if (_hasTargetCycleTime)
             {
                 float age = _cyclePrewarmElapsed;
-                var net = Runtime.CoopBehaviour.Instance?.Net;
-                if (net != null && _targetCycleTick > 0L)
+                var clock = Clock;
+                if (clock != null && _targetCycleTick > 0L)
                 {
-                    float netAge = (float)((net.Clock.ServerTimeMs - _targetCycleTick) * 0.001);
+                    float netAge = (float)((clock.ServerTimeMs - _targetCycleTick) * 0.001);
                     if (netAge >= 0f && netAge <= 30f)
                         age = netAge;
                 }
@@ -293,9 +299,9 @@ namespace SailwindCoop.Sync
                 return RejectVisualTarget(follower);
             }
 
-            var net = coop.Net;
-            float age = net != null ? (float)((net.Clock.ServerTimeMs - msg.ServerTick) * .001) : -1f;
-            if (net != null && net.Clock.HasSample && (age > 3.5f || age < -0.5f))
+            var clock = Clock;
+            float age = clock != null ? (float)((clock.ServerTimeMs - msg.ServerTick) * .001) : -1f;
+            if (clock != null && clock.HasSample && (age > 3.5f || age < -0.5f))
                 return RejectVisualTarget(follower);
             if (!(age >= 0f && age <= 3.5f)) age = Mathf.Clamp(Time.unscaledTime - received, 0f, 3.5f);
             float step = Mathf.Min(.1f, Time.deltaTime);

@@ -24,7 +24,7 @@ namespace SailwindCoop.Sync
         /// by a round trip, so <see cref="TryApplyItemState"/> takes only the world's values from it.</summary>
         private void SendHolderReport(ItemEntry entry)
         {
-            var request = BuildRequest(entry, ItemAction.State, _net.Clock.ServerTick);
+            var request = BuildRequest(entry, ItemAction.State, _clock.ServerTick);
             request.IsInteraction = false;
             entry.HolderReport = request.RequestId;
             SessionGateway.Send(request, LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -165,7 +165,7 @@ namespace SailwindCoop.Sync
             RefreshItems(force: true);
             var result = new Dictionary<ShipItem, ItemStateMsg>();
             foreach (var e in _items)
-                if (e.Item != null && (SessionGateway.IsBubbleLeader() || _hostIds.Contains(e.InstanceId))) result[e.Item] = BuildState(e, _net.Clock.ServerTick);
+                if (e.Item != null && (SessionGateway.IsBubbleLeader() || _hostIds.Contains(e.InstanceId))) result[e.Item] = BuildState(e, _clock.ServerTick);
             return result;
         }
         internal Dictionary<ShipItem, ItemStateMsg> CaptureOperationParticipants(ShipItem first, ShipItem second)
@@ -185,14 +185,14 @@ namespace SailwindCoop.Sync
                 if (!_byItem.TryGetValue(item, out entry)) return;
             }
             if (SessionGateway.IsBubbleLeader() || _hostIds.Contains(entry.InstanceId))
-                into[item] = BuildState(entry, _net.Clock.ServerTick);
+                into[item] = BuildState(entry, _clock.ServerTick);
         }
 
         internal ItemStateMsg CaptureOperationItem(ShipItem item)
         {
             ItemEntry e;
             if (!_byItem.TryGetValue(item, out e)) e = new ItemEntry { Item = item, InstanceId = InstanceIdOf(item), PrefabIndex = PrefabIndexOf(item) };
-            return BuildState(e, _net.Clock.ServerTick);
+            return BuildState(e, _clock.ServerTick);
         }
         internal void SendOperation(Dictionary<ShipItem, ItemStateMsg> before, HashSet<int> consumed,
             HashSet<int> originalObjects, List<DamageRequestMsg> damage, string label, byte worldEffects, float totemAttraction,
@@ -350,7 +350,7 @@ namespace SailwindCoop.Sync
                 { var state = BoatDamageSync.Instance?.OperationState(request.BoatIndex); if (state != null) hull.Add(state); }
                 SessionGateway.Send(new ItemOperationResultMsg {
                     Actor = myNetId, OperationId = operation, WorldEffects = worldEffects, TotemAttraction = totemAttraction,
-                    WeatherRevision = WeatherStormSync.Instance?.CaptureAttraction() ?? 0, WorldTick = _net.Clock.ServerTick,
+                    WeatherRevision = WeatherStormSync.Instance?.CaptureAttraction() ?? 0, WorldTick = _clock.ServerTick,
                     Hull = hull.ToArray(), Changed = changed.ToArray(),
                     Created = created.ToArray(), Consumed = dead
                 }, LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -521,7 +521,7 @@ namespace SailwindCoop.Sync
                         {
                             RefreshItems(force: true);
                             var createdEntry = _byItem[item];
-                            var state = BuildState(createdEntry, _net.Clock.ServerTick);
+                            var state = BuildState(createdEntry, _clock.ServerTick);
                             ZeroInactiveStateVelocity(createdEntry, state);
                             RecordHostSentPose(createdEntry, state, clearDeferredFar: true);
                             created.Add(new CreatedItemState { LocalId = creation.LocalId, State = state });
@@ -550,7 +550,7 @@ namespace SailwindCoop.Sync
                     if ((msg.WorldEffects & 2) != 0)
                     {
                         WeatherStorms.totemAttraction = msg.TotemAttraction;
-                        result.TotemAttraction = msg.TotemAttraction; result.WorldTick = _net.Clock.ServerTick;
+                        result.TotemAttraction = msg.TotemAttraction; result.WorldTick = _clock.ServerTick;
                         result.WeatherRevision = WeatherStormSync.Instance?.CaptureAttraction() ?? 0;
                         result.WorldEffects |= 2;
                     }
@@ -580,7 +580,7 @@ namespace SailwindCoop.Sync
             entry.AckRequester = actor;
             entry.AckRequest = operationId;
             uint oldRevision = entry.Revision;
-            var updated = BuildState(entry, _net.Clock.ServerTick);
+            var updated = BuildState(entry, _clock.ServerTick);
             if (strictContent && updated.Revision == oldRevision)
             {
                 // Advance even for a no-op so a pre-receipt Drop cannot invent the
@@ -610,7 +610,7 @@ namespace SailwindCoop.Sync
         {
             var item = entry.Item;
             float previousWater = item is ShipItemSoup prevSoup ? prevSoup.currentWater : 0f;
-            var state = BuildState(entry, _net.Clock.ServerTick);
+            var state = BuildState(entry, _clock.ServerTick);
             change.Merge(state);
             if (change.SaltTargetId != 0)
             {
@@ -622,7 +622,7 @@ namespace SailwindCoop.Sync
                 state.Amount = item.amount - spent;
                 if (spent > 0f)
                 {
-                    var targetState = BuildState(target, _net.Clock.ServerTick);
+                    var targetState = BuildState(target, _clock.ServerTick);
                     targetState.Details.Salted = spent / required;
                     ItemComponents.ApplyOperation(target.Item, targetState.Details,
                         new ItemOperationChange { Fields = ItemOperationFields.Salted });
@@ -682,7 +682,7 @@ namespace SailwindCoop.Sync
                     nails.Item.amount = remaining;
                     nails.AckRequester = msg.Actor;
                     nails.AckRequest = msg.OperationId;
-                    var nailState = BuildState(nails, _net.Clock.ServerTick);
+                    var nailState = BuildState(nails, _clock.ServerTick);
                     ZeroInactiveStateVelocity(nails, nailState);
                     RecordHostSentPose(nails, nailState, clearDeferredFar: true);
                     RecordContentEpoch(nails, nailState, msg.Actor);
@@ -747,7 +747,7 @@ namespace SailwindCoop.Sync
                     EnsureBoatParentState(item, creation.State.BoatIndex);
                 RefreshItems(force: true);
                 var sealedEntry = _byItem[item];
-                var sealedState = BuildState(sealedEntry, _net.Clock.ServerTick);
+                var sealedState = BuildState(sealedEntry, _clock.ServerTick);
                 ZeroInactiveStateVelocity(sealedEntry, sealedState);
                 RecordHostSentPose(sealedEntry, sealedState, clearDeferredFar: true);
                 return new CreatedItemState { LocalId = creation.LocalId, State = sealedState };
@@ -836,7 +836,7 @@ namespace SailwindCoop.Sync
             ItemOperationWaiting.RemoveActor(_waitingOperations, actor);
             int dropped = previous - _waitingOperations.Count;
             if (dropped != 0)
-                Plugin.Logger.LogInfo("[ItemSync] role=" + _net.Role + " dropped " + dropped + " waiting operation(s) of player " + actor);
+                Plugin.Logger.LogInfo("[ItemSync] dropped " + dropped + " waiting operation(s) of player " + actor);
         }
         private ShipItem CreateOperationItem(ItemStateMsg state, bool stageCrateItem = false, bool register = true)
         {

@@ -483,7 +483,7 @@ internal static class DedicatedItemTests
             bool Calls(string method, string target) => items.Methods.Single(m => m.Name == method)
                 .Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == target);
             Check(Calls("CanLocalControlItem", "CanControlUnassigned") &&
-                  Calls("CanLocalControlItem", "get_IsDedicatedActive"), "missing control gate");
+                  Calls("CanLocalControlItem", "get_HasWorldServerItemContext"), "missing control gate for active or detached WorldServer scenes");
             Check(Calls("TickCargoTrades", "get_IsDedicatedActive") &&
                   Calls("TickCargoTrades", "SaveCargoCheckpoint") &&
                   Calls("OnTradePurchase", "AwaitingPersistence") &&

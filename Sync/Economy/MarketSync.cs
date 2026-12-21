@@ -21,13 +21,27 @@ namespace SailwindCoop.Sync
         private const float ScanSecs = 1f;
         private const float FullSecs = 20f;
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classicTransport;
         private Runtime.CoopLog.Repeat _failures;
+
+        internal MarketSync() : this(null) { }
 
         public MarketSync(CoopNet net)
         {
-            _net = net;
+            _classicTransport = net;
             Instance = this;
+        }
+
+        private CoopNet ClassicTransport => Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true &&
+            _classicTransport?.State == LinkState.Connected ? _classicTransport : null;
+
+        private CoopNet ClassicHost
+        {
+            get
+            {
+                var classic = ClassicTransport;
+                return CoopNet.IsP2PHost(classic) ? classic : null;
+            }
         }
 
         /// <summary>Client: the host shares its markets, so this machine's own market simulation stays off.</summary>
@@ -36,7 +50,7 @@ namespace SailwindCoop.Sync
             (_nativeContinuationPending != null && SessionGateway.IsDedicatedPlaying) ||
             ((SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
              SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124) &&
-             (EconomyOverhaulCompat.AwaitingFleetSeed(_net) || !EconomyOverhaulCompat.BoundMarketSettingsReady || !SessionGateway.IsEconomyAuthority() ||
+             (EconomyOverhaulCompat.AwaitingFleetSeed() || !EconomyOverhaulCompat.BoundMarketSettingsReady || !SessionGateway.IsEconomyAuthority() ||
               _unappliedPorts.Count != 0));
         internal bool MirrorsVanilla => Mirrors && !EconomyOverhaulCompat.MarketsOn;
         internal bool TradeInProgress => _tradeDepth != 0;
@@ -235,12 +249,15 @@ namespace SailwindCoop.Sync
         private void TickHost()
         {
             if (!GameState.playing || GameState.currentlyLoading) return;
+            bool dedicated = SessionGateway.IsDedicatedPlaying;
+            var classic = dedicated ? null : ClassicHost;
+            if (!dedicated && classic == null) return;
             float now = Time.unscaledTime;
             if (now < _scanAt && _owesAck.Count == 0) return;
             _scanAt = now + ScanSecs;
 
             bool vanilla = !EconomyOverhaulCompat.MarketsOn;
-            if (SessionGateway.IsDedicatedPlaying)
+            if (dedicated)
             {
                 RetryUnloadedMarkets();
                 if (_pending.Count != 0) return; // Local trades publish deltas and wait for their canonical acknowledgement.
@@ -363,7 +380,7 @@ namespace SailwindCoop.Sync
                 }
                 if (native)
                 {
-                    if (!continuation.IsValid(dedMsg) || !CoversAllClocks(continuation, dedMsg.Ports) || !EconomyOverhaulCompat.TryPairTraderFleet(_net, dedMsg))
+                    if (!continuation.IsValid(dedMsg) || !CoversAllClocks(continuation, dedMsg.Ports) || !EconomyOverhaulCompat.TryPairTraderFleet(dedMsg))
                     {
                         _dedicatedView.Ports.Clear();
                         return;
@@ -382,7 +399,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            uint[] ready = vanilla ? _net.ReadyClientIds(ModFeatures.None) : _net.ReadyClientIds(ModFeatures.SharedMarkets);
+            uint[] ready = vanilla ? classic.ReadyClientIds(ModFeatures.None) : classic.ReadyClientIds(ModFeatures.SharedMarkets);
             // A client that left takes its view and its acknowledgement along: one that comes back
             // starts with everything and a fresh count.
             _gonePeers.Clear();
@@ -442,7 +459,7 @@ namespace SailwindCoop.Sync
                     view.Fx = fx;
                 }
                 if (demandChanged) { msg.HasDemand = true; msg.Events = events; view.Demand = demandView; }
-                _net.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
+                classic.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
             }
             _owesAck.Clear();
         }
@@ -725,7 +742,7 @@ namespace SailwindCoop.Sync
                 // accepted observation comes back. Record canonical stock but do not
                 // repaint it over newer local arrivals. A CAS rebase revokes us first.
                 bool writer = SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority() &&
-                    EconomyOverhaulCompat.HasFleetWriter(_net);
+                    EconomyOverhaulCompat.HasFleetWriter();
                 bool pairedAck = writer && msg.NativeContinuation != null;
                 var arrivals = writer && !pairedAck && !PauseNativeMarketProgress && msg.Ports.Length != 0
                     ? CaptureUnpublishedStock(msg.Ports) : null;
@@ -1003,7 +1020,7 @@ namespace SailwindCoop.Sync
 
         internal void ResendClassicSnapshot(uint id)
         {
-            if (!CoopNet.IsP2PHost(_net) || id == 0) return;
+            if (ClassicHost == null || id == 0) return;
             if (_peers.TryGetValue(id, out var view)) view.FullAt = 0f;
             _scanAt = 0f;
         }
@@ -1041,7 +1058,7 @@ namespace SailwindCoop.Sync
                 SessionGateway.Send(deltaMsg, DeliveryMethod.ReliableOrdered);
                 return;
             }
-            if (CoopNet.IsP2PHost(_net))
+            if (ClassicHost != null)
                 _scanAt = 0f;
         }
 
@@ -1055,7 +1072,7 @@ namespace SailwindCoop.Sync
 
         internal void NotifyHostTradeCompleted()
         {
-            if (CoopNet.IsP2PHost(_net))
+            if (ClassicHost != null)
                 _scanAt = 0f;
         }
 

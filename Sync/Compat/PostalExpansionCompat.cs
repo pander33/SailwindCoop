@@ -143,6 +143,9 @@ namespace SailwindCoop.Sync
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         internal static bool GuestBoard => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
             SessionGateway.IsBubbleMember() && SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion);
+        internal static bool PostalSessionActive => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
+            (SessionGateway.IsBubbleMember() || SessionGateway.IsDedicatedPlaying) &&
+            SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion);
         private static PostalBoardRequestMsg _pendingBoard;
         private sealed class PendingLetter
         {
@@ -255,6 +258,8 @@ namespace SailwindCoop.Sync
             _pendingBoard = null;
             PendingLetters.Clear();
         }
+
+        internal static void OnAuthorityChanged() => Reset();
 
         internal static void RefreshGuestBoard()
         {

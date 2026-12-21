@@ -89,7 +89,9 @@ namespace SailwindCoop.Sync
         private const int SamplesBeforeEngage = 2;
 
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classic;
+        private readonly NetClock _clock;
+        private readonly NetRegistry _registry;
         private readonly Dictionary<ushort, HostBoat> _hostBoats = new Dictionary<ushort, HostBoat>();
         private readonly Dictionary<ushort, ClientBoat> _clientBoats = new Dictionary<ushort, ClientBoat>();
         private readonly HashSet<ushort> _refreshSeen = new HashSet<ushort>();
@@ -133,8 +135,10 @@ namespace SailwindCoop.Sync
         public int BoatCount => IsAuthoringAny ? _hostBoats.Count : _clientBoats.Count;
 
         private IAuthorityContext Auth => Runtime.CoopBehaviour.Instance?.Authority;
-        private bool IsAuthoringAny => Auth != null && Auth.HasBubbleAssignment ? Auth.IsBubbleLeader : _net.Role == Role.Host;
-        private bool CanSimulateBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.SimulatesBoat(index) : _net.Role == Role.Host;
+        private bool ClassicHost => !SessionGateway.IsDedicatedActive && _classic?.Role == Role.Host;
+        private bool ClassicGuest => !SessionGateway.IsDedicatedActive && _classic?.Role == Role.Client;
+        private bool IsAuthoringAny => Auth != null && Auth.HasBubbleAssignment ? Auth.IsBubbleLeader : ClassicHost;
+        private bool CanSimulateBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.SimulatesBoat(index) : ClassicHost;
         public static bool IsHandoverAwaitingSnapshot(ushort boatIndex)
         {
             var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
@@ -142,22 +146,29 @@ namespace SailwindCoop.Sync
             return (ded.Bubbles != null && ded.Bubbles.IsHandoverAwaitingSnapshot(boatIndex)) ||
                    (ded.Handovers != null && ded.Handovers.IsHandoverAwaitingSnapshot(boatIndex));
         }
-        private bool ShouldSlaveBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.DrivesRemoteBoat(index) : _net.Role == Role.Client;
+        private bool ShouldSlaveBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.DrivesRemoteBoat(index) : ClassicGuest;
         private bool HoldsScopedNearBoat(ushort index) => (Auth as CoopSessionContext)?.IsScopedLeasePending(index) == true;
-        private bool SessionConnected =>
-            (_net != null && _net.State == LinkState.Connected) ||
-            (Runtime.CoopBehaviour.Instance?.IsDedicatedPlaying == true);
+        private bool SessionConnected => SessionGateway.IsDedicatedActive
+            ? SessionGateway.IsDedicatedPlaying
+            : _classic?.State == LinkState.Connected;
 
         private void EmitBoatState(BoatStateMsg msg, LiteNetLib.DeliveryMethod method)
         {
             var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
             if (ded != null && ded.IsConnected)
                 ded.Send(msg, method);
-            else
-                _net.Broadcast(msg, method);
+            else if (ded?.IsActive != true)
+                _classic?.Broadcast(msg, method);
         }
 
-        public BoatSync(CoopNet net) { _net = net; }
+        public BoatSync(NetClock clock, NetRegistry registry) : this(clock, registry, null) { }
+
+        internal BoatSync(NetClock clock, NetRegistry registry, CoopNet classic)
+        {
+            _classic = classic;
+            _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+            _registry = registry ?? throw new ArgumentNullException(nameof(registry));
+        }
 
         // Host: author all embarkable boats
 
@@ -186,7 +197,7 @@ namespace SailwindCoop.Sync
                 Quaternion pauseRot = hb.Boat.rotation;
                 _outboundMsg.NetId = hb.NetId;
                 _outboundMsg.BoatIndex = hb.Index;
-                _outboundMsg.Tick = _net.Clock.ServerTick;
+                _outboundMsg.Tick = _clock.ServerTick;
                 _outboundMsg.RealPos = pauseReal;
                 _outboundMsg.Rot = pauseRot;
                 _outboundMsg.RealVel = Vector3.zero;
@@ -195,7 +206,7 @@ namespace SailwindCoop.Sync
                 _hasPublishedPauseSnapshots = sent = true;
 
                 hb.LastRealPos = pauseReal;
-                hb.LastRealTimeMs = _net.Clock.LocalTimeMs;
+                hb.LastRealTimeMs = _clock.LocalTimeMs;
                 hb.HaveLast = true;
                 hb.LastSentPos = pauseReal;
                 hb.LastSentRot = pauseRot;
@@ -240,8 +251,8 @@ namespace SailwindCoop.Sync
             if (_sendTimer < interval) return;
             _sendTimer %= interval;
 
-            long tick = _net.Clock.ServerTick;
-            double nowMs = _net.Clock.LocalTimeMs;
+            long tick = _clock.ServerTick;
+            double nowMs = _clock.LocalTimeMs;
             float unscaledNow = Time.unscaledTime;
             Transform hostBoat = LocalBoatProvider != null ? LocalBoatProvider() : null;
             Transform hostPlayer = LocalPlayerProvider != null ? LocalPlayerProvider() : null;
@@ -341,8 +352,8 @@ namespace SailwindCoop.Sync
             }
 
             var cb = EnsureClientBoat(msg.BoatIndex, msg.NetId, boat);
-            double localNow = _net.Clock.LocalTimeMs;
-            double serverNow = localNow + _net.Clock.OffsetMs;
+            double localNow = _clock.LocalTimeMs;
+            double serverNow = localNow + _clock.OffsetMs;
             if (msg.Tick > cb.LastRecvTick)
             {
                 cb.RemotePose.Receive(msg.Tick);
@@ -388,8 +399,8 @@ namespace SailwindCoop.Sync
             }
             if (Time.timeScale <= 0.0001f && hostPause?.Frozen != true) return;
 
-            double localNow = _net.Clock.LocalTimeMs;
-            double serverNow = localNow + _net.Clock.OffsetMs;
+            double localNow = _clock.LocalTimeMs;
+            double serverNow = localNow + _clock.OffsetMs;
             foreach (var cb in _clientBoats.Values)
             {
                 if (!ShouldSlaveBoat(cb.Index) || cb.Boat == null || ShipyardSync.Suspended(cb.Index)) continue;
@@ -592,9 +603,9 @@ namespace SailwindCoop.Sync
 
         public Transform GetBoatByIndex(ushort index)
         {
-            if ((_net.Role == Role.Client || ShouldSlaveBoat(index)) && _clientBoats.TryGetValue(index, out var cb) && cb.Boat != null)
+            if ((ClassicGuest || ShouldSlaveBoat(index)) && _clientBoats.TryGetValue(index, out var cb) && cb.Boat != null)
                 return cb.Boat;
-            if ((_net.Role == Role.Host || IsAuthoringAny) && _hostBoats.TryGetValue(index, out var hb) && hb.Boat != null)
+            if ((ClassicHost || IsAuthoringAny) && _hostBoats.TryGetValue(index, out var hb) && hb.Boat != null)
                 return hb.Boat;
             return BoatLocator.FindByIndex(index);
         }
@@ -625,11 +636,11 @@ namespace SailwindCoop.Sync
                     hb = new HostBoat
                     {
                         Index = idx,
-                        NetId = _net.Registry.AllocateId(),
+                        NetId = _registry.AllocateId(),
                         Boat = boat,
                     };
                     _hostBoats[idx] = hb;
-                    _net.Registry.Register(hb.NetId, NetObjKind.Boat, NetRegistry.HostAuthority, boat);
+                    _registry.Register(hb.NetId, NetObjKind.Boat, NetRegistry.HostAuthority, boat);
                     if (_firstBoatNetId == 0) _firstBoatNetId = hb.NetId;
                     Plugin.Logger.LogInfo("[BoatSync] Boat #" + idx + " registered NetId=" + hb.NetId +
                                           " ('" + BoatLocator.PathOf(boat) + "')");
@@ -640,7 +651,7 @@ namespace SailwindCoop.Sync
                     hb.Rb = null;
                     hb.PauseSnapshot = default;
                     hb.HaveLast = hb.HaveSent = false;
-                    _net.Registry.Register(hb.NetId, NetObjKind.Boat, NetRegistry.HostAuthority, boat);
+                    _registry.Register(hb.NetId, NetObjKind.Boat, NetRegistry.HostAuthority, boat);
                     Plugin.Logger.LogInfo("[BoatSync] Boat #" + idx + " rebound ('" + BoatLocator.PathOf(boat) + "')");
                 }
             }
@@ -651,7 +662,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _refreshRemove.Count; i++)
             {
                 ushort idx = _refreshRemove[i];
-                _net.Registry.Remove(_hostBoats[idx].NetId);
+                _registry.Remove(_hostBoats[idx].NetId);
                 _hostBoats.Remove(idx);
             }
             _refreshSeen.Clear();
@@ -681,7 +692,7 @@ namespace SailwindCoop.Sync
             // deferred to EngageSlave once the stream is worth acting on.
             cb = new ClientBoat { Index = index, Boat = boat };
             _clientBoats[index] = cb;
-            _net.Registry.Register(netId, NetObjKind.Boat, NetRegistry.HostAuthority, boat);
+            _registry.Register(netId, NetObjKind.Boat, NetRegistry.HostAuthority, boat);
             if (_firstBoatNetId == 0) _firstBoatNetId = netId;
 
             Plugin.Logger.LogInfo("[BoatSync] Client boat #" + index + " tracked: NetId=" + netId +
@@ -1133,11 +1144,11 @@ namespace SailwindCoop.Sync
             cb.Engaged = true;
             if (scoped) PinScopedNearBody(cb);
 
-            if (_net != null && CoordSpace.Ready)
+            if (CoordSpace.Ready)
             {
-                long seedTick = _net.Clock.ServerTick;
-                double localNow = _net.Clock.LocalTimeMs;
-                double serverNow = localNow + _net.Clock.OffsetMs;
+                long seedTick = _clock.ServerTick;
+                double localNow = _clock.LocalTimeMs;
+                double serverNow = localNow + _clock.OffsetMs;
                 Vector3 hullRealPos = CoordSpace.LocalToReal(boat.position);
                 Quaternion hullRot = boat.rotation;
                 Vector3 hullRealVel = linVel * Mathf.Max(0f, Time.timeScale);

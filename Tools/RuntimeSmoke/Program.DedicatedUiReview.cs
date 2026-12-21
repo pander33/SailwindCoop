@@ -335,7 +335,7 @@ internal static partial class Program
                     .Any(m => m.HasBody && m != cameraEffect && m.Body.Instructions
                         .Any(i => i.Operand is FieldReference f && f.FullName == tiltPreference.FullName)),
                 "the accessibility preference may change only the local rendering of a knockdown");
-            Assert(Calls(Find("PlayerKnockdown", "Tick"), "SessionGateway", "IsConnected") &&
+            Assert(Calls(Find("PlayerKnockdown", "Tick"), "SessionGateway", "IsGameplayConnected") &&
                 Calls(Find("ItemCatchSync", "CanCatchNow"), "CoopBehaviour", "get_PlayingCoop"),
                 "falling and catching must stay in the existing connected gameplay path");
             Assert(Calls(Find("WalletSync", "OnWalletState"), "WalletSync", "ApplyDedicatedSnapshot") &&

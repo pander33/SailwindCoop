@@ -32,8 +32,6 @@ namespace SailwindCoop.Sync
 
         private static Material ReadDirtMaterial(CleanableObject target)
             => CleanableDirtMaterialRef != null ? CleanableDirtMaterialRef(target) : ItemComponents.Read<Material>(target, "dirtMaterial");
-        private readonly CoopNet _net;
-        private readonly Func<bool> _guestWorldLoaded;
         private sealed class Result { internal DirtOutcome Outcome = DirtOutcome.Fault; }
         private sealed class Surface
         {
@@ -65,11 +63,10 @@ namespace SailwindCoop.Sync
         private uint _nextRequest;
         private float _scanTimer;
         public string LastAction { get; private set; } = "—";
-        public DirtSync(CoopNet net, Func<bool> guestWorldLoaded)
-        { _net = net; _guestWorldLoaded = guestWorldLoaded; Instance = this; }
+        public DirtSync() { Instance = this; }
+        public DirtSync(CoopNet net, Func<bool> guestWorldLoaded) : this() { }
         internal bool Connected => SessionGateway.IsConnected();
-        private bool WorldReady => Connected && GameState.playing && !GameState.currentlyLoading &&
-            (CoopNet.IsP2PHost(_net) || SessionGateway.IsDedicatedPlaying || _guestWorldLoaded());
+        private bool WorldReady => Connected && GameState.playing && !GameState.currentlyLoading;
         internal bool IsClient => SessionGateway.IsBubbleMember() && WorldReady;
         private static long SurfaceKey(int sceneIndex, int surfaceIndex) => ((long)sceneIndex << 32) | (uint)surfaceIndex;
         internal static CleanableObject[] ExtraSurfaces(SaveableObject saveable)

@@ -71,7 +71,7 @@ namespace SailwindCoop.Sync
             // unlike a generic wall placement it is not a loose body.
             ClearClientHeldPose(e);
             e.WasActive = false;
-            var state = BuildState(e, _net.Clock.ServerTick);
+            var state = BuildState(e, _clock.ServerTick);
             state.HolderNetId = 0;
             state.Attached = true;
             state.Frame = frame;
@@ -128,7 +128,7 @@ namespace SailwindCoop.Sync
             ResetItemPose(entry);
             var frame = lamp.currentActualBoat != null ? CoordFrame.Boat : CoordFrame.World;
             EnterFreeDynamic(lamp, frame, Vector3.zero, "legacy hook removed");
-            var state = BuildState(entry, _net.Clock.ServerTick);
+            var state = BuildState(entry, _clock.ServerTick);
             RecordHostSentPose(entry, state, clearDeferredFar: true);
             SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }

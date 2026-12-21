@@ -39,9 +39,9 @@ namespace SailwindCoop.Sync
         }
 
         internal bool ClassicBatchHost => !SessionGateway.IsDedicatedActive && EconomyOverhaulCompat.ClassicBatchReady &&
-            (_net.HostModFeatures & ModFeatures.ClassicEconomyBatch) != 0;
+            (LegacyHostFeatures & ModFeatures.ClassicEconomyBatch) != 0;
         private bool HostCargoTrade => ClassicBatchHost || SessionGateway.IsDedicatedPlaying ||
-            (_net.HostModFeatures & ModFeatures.VirtualCrewTrade) != 0;
+            (LegacyHostFeatures & ModFeatures.VirtualCrewTrade) != 0;
         internal bool CanQueueCargoTrade => !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo &&
             IsClientSession && TradeProfileReady() && _tradeWorld != Guid.Empty && HostCargoTrade;
         internal IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches =>
@@ -50,7 +50,7 @@ namespace SailwindCoop.Sync
 
         internal bool PendingCargoTrade(TradePurchaseMsg trade) => TradeProfileReady() && trade.World == _tradeWorld &&
             CanDispatchCargoTrade(trade.ClassicCurrency, ClassicBatchHost,
-                SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.VirtualCrewTrade) != 0);
+                SessionGateway.IsDedicatedPlaying || (LegacyHostFeatures & ModFeatures.VirtualCrewTrade) != 0);
 
         internal static bool CanDispatchCargoTrade(int currency, bool classic, bool legacy)
         {
@@ -143,7 +143,7 @@ namespace SailwindCoop.Sync
                 if (SessionGateway.IsDedicatedPlaying)
                     SessionGateway.Send(trade, DeliveryMethod.ReliableOrdered);
                 else
-                    _net.SendMod(trade, trade.ClassicCurrency >= 0 ? ModFeatures.ClassicEconomyBatch :
+                    LegacyTransport?.SendMod(trade, trade.ClassicCurrency >= 0 ? ModFeatures.ClassicEconomyBatch :
                         ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
                 break; // Preserve purchase/sale order across reconnects and technical waits.
             }
@@ -191,8 +191,8 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsBubbleLeader() || actor == 0 ||
                 (trade.ClassicCurrency >= 0
                     ? SessionGateway.IsDedicatedActive || !EconomyOverhaulCompat.ClassicBatchReady ||
-                        (_net.FeaturesOf(peer) & ModFeatures.ClassicEconomyBatch) == 0
-                    : !SessionGateway.IsDedicatedPlaying && (_net.FeaturesOf(peer) & ModFeatures.VirtualCrewTrade) == 0) ||
+                        (LegacyPeerFeatures(peer) & ModFeatures.ClassicEconomyBatch) == 0
+                    : !SessionGateway.IsDedicatedPlaying && (LegacyPeerFeatures(peer) & ModFeatures.VirtualCrewTrade) == 0) ||
                 trade.Trade == Guid.Empty || trade.World == Guid.Empty || trade.World != HostTradeWorld()) return;
 
             if (TradeSaleJournal.IsCargoCommitted(GameState.modData, trade.World, trade.Trade))
@@ -207,7 +207,7 @@ namespace SailwindCoop.Sync
                 (trade.Purchases.Length == 0 && trade.Sales.Length == 0) ||
                 (trade.BetterTradeBook && !BetterTradeBookCompat.Ready) ||
                 (trade.ClassicCart >= 0 && BlocksClassicNativeCartBulk &&
-                 (_net.FeaturesOf(peer) & ClassicCarrierMessage.AnyCheckout) != 0) ||
+                 (LegacyPeerFeatures(peer) & ClassicCarrierMessage.AnyCheckout) != 0) ||
                 (trade.Overhaul != null && !EconomyOverhaulCompat.MarketsOn))
             {
                 RejectCargoTrade(trade);
@@ -280,7 +280,7 @@ namespace SailwindCoop.Sync
                 {
                     if (!EconomyOverhaulCompat.ClassicQuoteReady()) return;
                     byte[] quoteLevels = EconomyOverhaulCompat.ClassicPersonalRepReady &&
-                        (_net.FeaturesOf(peer) & ModFeatures.ClassicEconomyPersonalFees) != 0
+                        (LegacyPeerFeatures(peer) & ModFeatures.ClassicEconomyPersonalFees) != 0
                         ? MarketSync.Instance.ClassicPersonalFeeLevels(actor)
                         : null; // older Classic peer receives and uses the legacy host-wide levels
                     if (inputs.Any(input => input.Item != null && _byItem.TryGetValue(input.Item, out var live) && live.HolderNetId != 0))
@@ -500,9 +500,9 @@ namespace SailwindCoop.Sync
             }, DeliveryMethod.ReliableOrdered);
             if (!SessionGateway.IsDedicatedPlaying)
                 MarketSync.Instance?.SendCargoTradeMarkets(trade.Market);
-            if (trade.ClassicCurrency >= 0 && status == CargoTradeReceipt.Rejected)
+            if (trade.ClassicCurrency >= 0 && status == CargoTradeReceipt.Rejected && LegacyTransport is CoopNet legacy)
             {
-                MarketSync.Instance?.ResendClassicSnapshot(_net.PlayerNetIdForPeer(peer));
+                MarketSync.Instance?.ResendClassicSnapshot(legacy.PlayerNetIdForPeer(peer));
                 MarketSync.Instance?.RefreshClassicFeeLevels();
             }
         }

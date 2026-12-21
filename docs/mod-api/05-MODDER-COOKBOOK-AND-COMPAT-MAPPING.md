@@ -72,8 +72,8 @@ public sealed class CustomPaintNetSync
 
 ---
 
-### Recipe 2. Crafting / Cooking with `Parked` Catch-up & Anti-Dupe WAL CAS (`Vittles` / `BetterStoves` pattern)
-**Goal:** Wort ferments inside a barrel (`Item` scope) while all players sail away (`Parked`); returning catches up the timer via `ElapsedGameHours`, and pouring a mug atomically consumes 1 dose even if two players click simultaneously.
+### Recipe 2. Crafting / Cooking with `Parked` Catch-up & Mod-State CAS (`Vittles` / `BetterStoves` pattern)
+**Goal:** Wort ferments inside a barrel (`Item` scope) while all players sail away (`Parked`); returning catches up the timer via `ElapsedGameHours`, and contenders update the same mod-owned dose counter without overwriting each other.
 
 ```csharp
 using SailwindCoop.ModApi;
@@ -113,7 +113,7 @@ public sealed class BrewBarrelNetSync
         DecodeState(raw, out int litersLeft, out float progress);
         if (litersLeft <= 0) return;
 
-        // Atomic CAS WAL transaction (WalOpKind.ModStateTransaction = 18):
+        // Compare-and-swap on the mod-owned state only:
         // PutCas selects ModWritePolicy.TransactionalCasOnly (any peer can contend on expectedRevision),
         // whereas PutItem enforces BubbleLeaderOnly (non-leaders would get Rejected instead of Conflict).
         byte[] nextBlob = EncodeState(litersLeft - 1, progress);
@@ -137,12 +137,16 @@ public sealed class BrewBarrelNetSync
     private static void RefreshBarrelUiFromCache(uint itemId) { }
 }
 ```
-> **Result:** Dupe-proof optimistic concurrency via `ExpectedRevision` + idempotent `OperationReceipt` caching, plus deterministic `ElapsedGameHours` without simulating Unity on the `.NET 10` server.
+> **Result:** One conditional update of this mod-state value wins per expected revision. An applied receipt can trigger a cosmetic effect; it is not authorization to mint a drink, charge money, or change native inventory. CAS checks the revision, not the meaning of the client-supplied bytes, the player's custody of the barrel, or output creation. A real purchase or item-producing action needs a server-validated intent that commits all domain effects together; this example does not expose such an API.
 
 ---
 
 ### Recipe 3. 20 Hz Pet / Grappling Hook with `NetTransform` & Bubble Link Lease (`FurstMate` / `ThrowingHooks` pattern)
 **Goal:** Smoothly sync an entity moving across a rocking deck (immune to floating origin shifts) and prevent bubble splitting while tethered to another vessel.
+
+Use the direct-DLL API `CoopModApi.TryGetNetworkTimeMs(out long tickMs)` on the game thread to timestamp snapshots. It uses the same WorldServer timeline as `ModNetInterpolator.Sample()`, not wall-clock time. Skip the snapshot when it returns `false`: the current session is not ready or its clock has not synchronized yet. Rebuild older integrations that read `CoopBehaviour.Instance.Net.Clock`; normal WorldServer sessions no longer allocate that Classic transport. Mods targeting an older Co-op DLL must not call this new method unless that DLL provides it.
+
+For mods built without a reference to the Co-op DLL, the source SDK offers the same optional query: `CoopModBridge.TryGetNetworkTimeMs(out tickMs)`. It returns `false` with `tickMs` set to zero if an older runtime does not expose the clock entry. See the [SDK timestamp example](../../Tools/ModApiSdk/README-SDK-PACKAGE.md#timestamping-multiplayer-snapshots).
 
 ```csharp
 using SailwindCoop.ModApi;
@@ -175,7 +179,7 @@ public sealed class TetherOrPetSync
         _mod.Net.RegisterUnreliableHandler(MsgPoseUnreliable, (ctx, r) =>
         {
             ushort boatIdx = r.ReadUShort();
-            long sampleTickMs = r.ReadLong(); // Sender Net.Clock.ServerTick (same timeline as ModNetInterpolator.Sample)
+            long sampleTickMs = r.ReadLong(); // Sender time from CoopModApi.TryGetNetworkTimeMs
             Vector3 localPos = r.ReadVector3();
             Quaternion localRot = r.ReadQuaternion();
             _interp.BindBoat(boatIdx);
@@ -191,14 +195,14 @@ public sealed class TetherOrPetSync
                 _sendTimer += dt;
                 if (_sendTimer >= 0.05f) // 20 Hz
                 {
+                    if (!CoopModApi.TryGetNetworkTimeMs(out long sampleTickMs)) return;
                     _sendTimer = 0f;
                     BoatLocalPose pose = _mod.Coords.ToBoatLocal(hostBoatIdx, petVisualTransform.position, petVisualTransform.rotation);
                     _mod.Net.BroadcastToBoatSimulators(hostBoatIdx, MsgPoseUnreliable, w =>
                     {
                         w.WriteUShort(hostBoatIdx);
-                        // ModNetInterpolator.Sample() compares against ModApiRuntime.CurrentInterpClockMs()
-                        // (Net.Clock.ServerTick), NOT Unix wall clock milliseconds.
-                        w.WriteLong(SailwindCoop.Runtime.CoopBehaviour.Instance.Net.Clock.ServerTick);
+                        // Same session timeline as ModNetInterpolator.Sample(), not UTC.
+                        w.WriteLong(sampleTickMs);
                         w.WriteVector3(pose.LocalPosition);
                         w.WriteQuaternion(pose.LocalRotation);
                     }, reliable: false);

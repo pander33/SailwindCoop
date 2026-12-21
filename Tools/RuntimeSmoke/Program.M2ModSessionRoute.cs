@@ -1,0 +1,82 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using Mono.Cecil;
+
+internal static partial class Program
+{
+    private static void VerifyM2ModSessionRoute()
+    {
+        string path = ItemReliabilityTests.PluginPath();
+        using var plugin = AssemblyDefinition.ReadAssembly(path);
+        var coop = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+        var awake = coop.Methods.Single(m => m.Name == "Awake");
+        var teardown = coop.Methods.Single(m => m.Name == "TeardownSession");
+        var modCtor = awake.Body.Instructions.Select(i => i.Operand as MethodReference)
+            .Single(m => m?.Name == ".ctor" && m.DeclaringType.Name == "ModSync");
+        Assert(modCtor.Parameters.Count == 0, "the running mod check must not receive the Classic transport");
+
+        var teardownCalls = teardown.Body.Instructions.Select(i => i.Operand as MethodReference)
+            .Where(m => m != null).ToList();
+        int modReset = teardownCalls.FindIndex(m => m.Name == "Reset" && m.DeclaringType.Name == "ModSync");
+        int mirrorClear = teardownCalls.FindIndex(m => m.Name == "set_HostModFeatures");
+        int stop = teardownCalls.FindIndex(m => m.Name == "Stop" && m.DeclaringType.Name == "DedicatedClientSession");
+        Assert(modReset >= 0 && mirrorClear > modReset && stop > mirrorClear,
+            "clear the compatibility feature mirror at session teardown, before Dedicated.Stop");
+
+        var mod = plugin.MainModule.Types.Single(t => t.Name == "ModSync");
+        var tickCalls = mod.Methods.Single(m => m.Name == "Tick").Body.Instructions
+            .Select(i => (i.Operand as MethodReference)?.Name).ToList();
+        int tickCheck = tickCalls.IndexOf("TickPendingCheck");
+        Assert(tickCheck >= 0 &&
+            (!mod.Methods.Any(m => m.Name == "CheckStall")
+                ? !tickCalls.Contains("TickTransfers")
+                : tickCalls.IndexOf("TickTransfers") >= 0 && tickCalls.IndexOf("TickTransfers") < tickCheck &&
+                  tickCalls.IndexOf("CheckStall") > tickCheck),
+            "Full keeps transfer processing before the check and stall processing after it; Thunderstore has neither");
+        Assert(mod.Methods.Single(m => m.Name == "SendResult").Body.Instructions
+            .Any(i => i.Operand is MethodReference call && call.Name == "DedicatedAdmissionFeatures"),
+            "the real mod reply uses the transport-independent feature selection");
+
+        Type type = Assembly.LoadFrom(path).GetType("SailwindCoop.Sync.ModSync", throwOnError: true);
+        var featureMask = type.GetMethod("DedicatedAdmissionFeatures", BindingFlags.Static | BindingFlags.NonPublic);
+        Type featureType = featureMask.GetParameters().Single().ParameterType;
+        ulong postal = Convert.ToUInt64(Enum.Parse(featureType, "PostalExpansion"));
+        ulong clothesline = Convert.ToUInt64(Enum.Parse(featureType, "Clothesline"));
+        Assert(Convert.ToUInt64(featureMask.Invoke(null, new[] { Enum.ToObject(featureType, postal | clothesline) })) == clothesline,
+            "the pre-admission reply preserves local adapters but does not invent an acknowledged Postal host feature");
+        object sync = Activator.CreateInstance(type, nonPublic: true);
+        const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var phase = type.GetField("_phase", privateInstance);
+        var active = type.GetField("_dedicatedClientActive", privateInstance);
+        var connection = type.GetField("_dedicatedIsConnected", privateInstance);
+        var tick = type.GetMethod("TickPendingCheck", privateInstance);
+        var reset = type.GetMethod("Reset");
+        var message = type.GetField("_message", privateInstance);
+        bool connected = true;
+        int reads = 0;
+        Action setWaiting = () =>
+        {
+            phase.SetValue(sync, Enum.Parse(phase.FieldType, "Deciding"));
+            active.SetValue(sync, true);
+            connection.SetValue(sync, new Func<bool>(() => { ++reads; return connected; }));
+        };
+        setWaiting();
+        tick.Invoke(sync, null);
+        Assert(reads == 1 && phase.GetValue(sync).ToString() == "Deciding",
+            "the Dedicated route keeps its prompt while the authorized session is checking mods");
+        connected = false;
+        tick.Invoke(sync, null);
+        Assert(reads == 2 && !(bool)active.GetValue(sync) && connection.GetValue(sync) == null &&
+            (string)message.GetValue(sync) == "The connection ended before the mod check finished.",
+            "route end clears the old callback and shows the normal check failure");
+        var view = type.GetMethod("BuildView").Invoke(sync, null);
+        Assert((string)view.GetType().GetField("Text").GetValue(view) == (string)message.GetValue(sync),
+            "view must not attempt to obtain a Classic host on Dedicated disconnect");
+        setWaiting();
+        reset.Invoke(sync, null);
+        tick.Invoke(sync, null);
+        Assert(reads == 2 && phase.GetValue(sync).ToString() == "Idle" &&
+            connection.GetValue(sync) == null, "reset must not keep or invoke the old route on the next session");
+    }
+}

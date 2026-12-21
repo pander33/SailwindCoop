@@ -34,7 +34,6 @@ namespace SailwindCoop.Sync
         private static CoopLog.Repeat _faults;
         internal static bool Enabled { get; private set; }
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool IsGuest => Enabled && (SessionGateway.IsBubbleMember() || SessionGateway.IsDedicatedCatchingUp) &&
             SessionGateway.HasRemoteModFeature(ModFeatures.SeaLife);
 
@@ -80,7 +79,9 @@ namespace SailwindCoop.Sync
 
         internal static void Tick()
         {
-            if (!Enabled || Net == null) return;
+            var coop = CoopBehaviour.Instance;
+            if (!Enabled || coop == null) return;
+            var clock = coop.SessionClock;
             try
             {
                 if (IsGuest)
@@ -94,15 +95,15 @@ namespace SailwindCoop.Sync
                         foreach (var spawn in queued) SpawnGhost(spawn);
                     }
                     foreach (var ghost in Ghosts.Values)
-                        if (ghost.Model != null) ghost.Pose.Apply(ghost.Model.transform, Net.Clock.ServerTimeMs);
+                        if (ghost.Model != null) ghost.Pose.Apply(ghost.Model.transform, clock.ServerTimeMs);
                     return;
                 }
-                if (!SessionGateway.IsHostOrBubbleLeader() || CoopBehaviour.Instance?.PlayingCoop != true || !CoordSpace.Ready ||
+                if (!SessionGateway.IsHostOrBubbleLeader() || !coop.PlayingCoop || !CoordSpace.Ready ||
                     !SessionGateway.HasAnyModPeer(ModFeatures.SeaLife) || Time.unscaledTime < _nextSample) return;
                 _nextSample = Time.unscaledTime + SampleInterval;
 
-                long tick = Net.Clock.ServerTick;
-                Reconcile(tick);
+                long tick = clock.ServerTick;
+                Reconcile(tick, coop.SessionRegistry);
                 Sample.Clear();
                 try
                 {
@@ -127,18 +128,20 @@ namespace SailwindCoop.Sync
 
         internal static void ResyncTo(NetPeer peer)
         {
-            if (!Enabled || !CoopNet.IsP2PHost(Net) || !CoordSpace.Ready || !SessionGateway.HasPeerModFeature(ModFeatures.SeaLife)) return;
+            var coop = CoopBehaviour.Instance;
+            if (!Enabled || coop == null || !CoopNet.IsP2PHost(coop.Net) || !CoordSpace.Ready ||
+                !SessionGateway.HasPeerModFeature(ModFeatures.SeaLife)) return;
             try
             {
-                long tick = Net.Clock.ServerTick;
-                Reconcile(tick, peer);
+                long tick = coop.SessionClock.ServerTick;
+                Reconcile(tick, coop.SessionRegistry);
                 foreach (var animal in HostAnimals.Values)
                     peer.Send(SpawnMessage(animal, tick), DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Warn("resync wildlife", e); }
         }
 
-        private static void Reconcile(long tick, NetPeer except = null)
+        private static void Reconcile(long tick, NetRegistry registry)
         {
             if (_plugin == null || !(_natural.GetValue(_plugin) is IList natural)) return;
             Removed.Clear();
@@ -170,7 +173,7 @@ namespace SailwindCoop.Sync
 
                 var animal = new HostAnimal
                 {
-                    Id = Net.Registry.AllocateId(),
+                    Id = registry.AllocateId(),
                     Model = model,
                     Ai = ai,
                     Prefab = name,

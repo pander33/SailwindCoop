@@ -6,6 +6,8 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class CoopMenuUI
     {
+        private const float KickColumn = 56f;
+
         private void RefreshSteamView()
         {
             if (!Plugin.Cfg.TransportChosen.Value)
@@ -18,8 +20,6 @@ namespace SailwindCoop.Runtime
                 }
             }
             _steamMode = _steamModeWanted;
-            // Snapshotted for the layout: the admission row adds controls to the hosting screen.
-            _hostingOverSteam = _net.Role == Role.Host && _net.OverSteam;
             if (!_steamMode && !PageWantsLanSearch) return;
             // Steam is started only here: on the first frame the menu is shown in Steam mode.
             if (!_steamInitTried)
@@ -32,7 +32,6 @@ namespace SailwindCoop.Runtime
             _steamError = SteamLink.Error;
             if (!_steamReady || Time.realtimeSinceStartup < _friendsRefreshAt) return;
             _friendsRefreshAt = Time.realtimeSinceStartup + 2f;
-            _steamMyId = SteamLink.MyId;
             _steamSelf = SteamLink.MyName;
             _friends = System.Array.FindAll(SteamLink.FriendsInGame(), friend => friend.Hosting && friend.IsDedicated);
         }
@@ -119,17 +118,11 @@ namespace SailwindCoop.Runtime
 
         internal void ToggleAccepting()
         {
-            if (_coop.IsBubbleHosting && _coop.EmbeddedHost != null)
-            {
-                bool next = !_coop.EmbeddedHost.AcceptingClients;
-                _coop.EmbeddedHost.SetAcceptingClients(next);
-                _status = next ? "Session open" : "Session locked";
-                return;
-            }
-            _net.SetAcceptingClients(!_net.AcceptingClients);
-            _status = _net.AcceptingClients ? "Session open" : "Session locked";
+            if (!_coop.IsBubbleHosting || _coop.EmbeddedHost == null) return;
+            bool next = !_coop.EmbeddedHost.AcceptingClients;
+            _coop.EmbeddedHost.SetAcceptingClients(next);
+            _status = next ? "Session open" : "Session locked";
         }
-
         internal void EndSession(string status)
         {
             _coop.DisconnectSession("menu");
@@ -152,8 +145,6 @@ namespace SailwindCoop.Runtime
                 }
                 return;
             }
-            if (_hostingOverSteam) { GUIUtility.systemCopyBuffer = _steamMyId.ToString(); _status = "Your Steam ID is in the clipboard"; }
-            else { GUIUtility.systemCopyBuffer = JoinPreferences.EndpointOf(_viewHostAddress); _status = "LAN address copied"; }
         }
 
         internal void ConfirmJoin()
@@ -165,7 +156,7 @@ namespace SailwindCoop.Runtime
         internal string PlayerNameField => _playerName;
         internal void SetPlayerName(string name)
         {
-            if (_net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
+            if (_coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
             ApplyPlayerName(name, forcePersist: true);
         }
         internal void ClearStatus() => _status = "";
@@ -179,23 +170,6 @@ namespace SailwindCoop.Runtime
                 Plugin.Cfg.TransportChosen.Value = true;
             }
             if (steam) _steamInitTried = false;
-        }
-
-        /// <summary>
-        /// Our own Steam ID with a copy button. Drawn before hosting and during it: a guest who is
-        /// not a friend joins by this number.
-        /// </summary>
-        private void DrawSteamSelf()
-        {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("You: " + _steamSelf + " (" + _steamMyId + ")", _muted);
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Copy Steam ID", _smallButton, GUILayout.Width(110f), GUILayout.Height(22f)))
-            {
-                GUIUtility.systemCopyBuffer = _steamMyId.ToString();
-                _status = "Your Steam ID is in the clipboard";
-            }
-            GUILayout.EndHorizontal();
         }
 
         private void DrawSteam(bool canJoin)

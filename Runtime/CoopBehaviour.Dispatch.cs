@@ -10,7 +10,16 @@ namespace SailwindCoop.Runtime
         private int _gateExpiries, _oversizedPackets;
 
         internal void DispatchDedicatedMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
-            => OnGameMessage(type, msg, fromPeer);
+        {
+            if (IsCurrentDedicatedDispatch(fromPeer))
+                OnGameMessage(type, msg, fromPeer);
+        }
+
+        internal bool IsCurrentDedicatedDispatch(LiteNetLib.NetPeer peer)
+        {
+            var client = Dedicated;
+            return client != null && client.IsActive && client.IsServerPeer(peer);
+        }
 
         private static ModFeatures RequiredP2PSenderFeature(MsgType type)
         {
@@ -27,16 +36,22 @@ namespace SailwindCoop.Runtime
 
         private void OnGameMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
         {
+            // Refit replay carries the original peer; a replacement connection can't authorize it.
+            bool dedicated = HasDedicatedSceneOrTransition;
+            if (dedicated && !IsCurrentDedicatedDispatch(fromPeer)) return;
+            var legacyTransport = dedicated ? null : Net;
+            if (!dedicated && (legacyTransport == null || legacyTransport.Role == Role.None)) return;
+
             // Pause control stays live through other subsystems' buffering windows.
             if (type == MsgType.PauseRequest)
             {
-                if (Net.Role == Role.Host && CanUseWorldPause && Net.CanPeerExchangeItems(fromPeer))
+                if (legacyTransport?.Role == Role.Host && CanUseWorldPause && legacyTransport.CanPeerExchangeItems(fromPeer))
                     Pause.SetManual(((PauseRequestMsg)msg).Paused);
                 return;
             }
             if (type == MsgType.PauseState)
             {
-                if ((Net.Role == Role.Client && !ClientAwaitingWorldSync) || IsDedicatedPlaying)
+                if (dedicated ? IsDedicatedPlaying && SessionGateway.IsServerPushInDedicated(fromPeer) : legacyTransport.Role == Role.Client && !ClientAwaitingWorldSync)
                 {
                     var state = (PauseStateMsg)msg;
                     HostPause.OnState(state);
@@ -44,7 +59,7 @@ namespace SailwindCoop.Runtime
                 }
                 return;
             }
-            if (Net.Role == Role.Host && !Net.CanPeerExchangeItems(fromPeer))
+            if (legacyTransport?.Role == Role.Host && !legacyTransport.CanPeerExchangeItems(fromPeer))
             {
                 switch (type)
                 {
@@ -60,9 +75,9 @@ namespace SailwindCoop.Runtime
                         HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
                         return;
                     case MsgType.ClientWorldLoaded:
-                        uint abortedNetId = Net.PlayerNetIdForPeer(fromPeer);
+                        uint abortedNetId = legacyTransport.PlayerNetIdForPeer(fromPeer);
                         Plugin.Logger.LogInfo("[Coop] Client NetId=" + abortedNetId + " aborted before world sync");
-                        Net.SetMemberState(abortedNetId, MemberJoinState.Failed);
+                        legacyTransport.SetMemberState(abortedNetId, MemberJoinState.Failed);
                         Pause.Release(abortedNetId);
                         return;
                     default:
@@ -72,7 +87,7 @@ namespace SailwindCoop.Runtime
             // A warm rejoin is still provisional here. Allow only the current
             // Dedicated peer's accepted catch-up replay through; a late packet
             // from the old attempt or classic transport must stay gated.
-            if (ClientAwaitingWorldSync && Dedicated?.IsApplyingJoinCatchUp(fromPeer) != true)
+            if (ClientAwaitingWorldSync && !(dedicated && Dedicated.IsApplyingJoinCatchUp(fromPeer)))
             {
                 switch (type)
                 {
@@ -127,7 +142,7 @@ namespace SailwindCoop.Runtime
                 SailwindCoop.ModApi.ModApiRuntime.OnOperationReceipt((OperationReceiptMsg)msg);
                 return;
             }
-            if (CoopNet.IsP2PHost(Net))
+            if (!dedicated && CoopNet.IsP2PHost(legacyTransport))
             {
                 ModFeatures required = RequiredP2PSenderFeature(type);
                 if (required != ModFeatures.None && !SessionGateway.HasPeerModFeature(required))
@@ -397,18 +412,24 @@ namespace SailwindCoop.Runtime
                 case MsgType.WorldAdminEnvelope:
                     var admin = (WorldAdminEnvelopeMsg)msg;
                     if (admin.SubType == (ushort)WorldAdminSubType.ClassicCarrierTransactions)
-                        Items?.OnClassicCarrier(admin, fromPeer);
+                    {
+                        if (!dedicated) Items?.OnClassicCarrier(admin, fromPeer);
+                    }
                     else if (admin.SubType == (ushort)WorldAdminSubType.ClassicLanCarrier)
-                        Items?.OnClassicLanCart(admin, fromPeer);
+                    {
+                        if (!dedicated) Items?.OnClassicLanCart(admin, fromPeer);
+                    }
                     else if (admin.SubType == (ushort)WorldAdminSubType.ClassicNativeRental)
-                        Shipyard?.OnClassicRental(admin, fromPeer);
+                    {
+                        if (!dedicated) Shipyard?.OnClassicRental(admin, fromPeer);
+                    }
                     else Offices?.ReceivePayWages(admin, fromPeer);
                     break;
                 case MsgType.EoTraderVisual:
-                    EconomyOverhaulCompat.ReceiveTraderVisuals(Net, (EoTraderVisualMsg)msg, fromPeer);
+                    EconomyOverhaulCompat.ReceiveTraderVisuals(legacyTransport, (EoTraderVisualMsg)msg, fromPeer);
                     break;
                 case MsgType.EoTraderFleet:
-                    EconomyOverhaulCompat.ReceiveTraderFleet(Net, (EoTraderFleetMsg)msg, fromPeer);
+                    EconomyOverhaulCompat.ReceiveTraderFleet(legacyTransport, (EoTraderFleetMsg)msg, fromPeer);
                     break;
                 case MsgType.OfficeState:
                     Offices.Receive((OfficeStateMsg)msg);
@@ -458,7 +479,7 @@ namespace SailwindCoop.Runtime
                                 HouseDoors.Resync();
                                 Interactions.SendInitialHatches();
                                 Items.SendTradeSaleBaseline(fromPeer);
-                                if (CoopNet.IsP2PHost(Net)) EconomicEventsCompat.ResyncTo(fromPeer);
+                                if (!dedicated && CoopNet.IsP2PHost(legacyTransport)) EconomicEventsCompat.ResyncTo(fromPeer);
                                 break;
                         }
                     }
@@ -488,9 +509,10 @@ namespace SailwindCoop.Runtime
                 case MsgType.GameplayNotice:
                 {
                     var notice = (GameplayNoticeMsg)msg;
-                    _notifications?.Add(notice, Net);
+                    if (dedicated) _notifications?.AddWithPlayerNames(notice, SessionGateway.GetPlayerName);
+                    else _notifications?.Add(notice, legacyTransport);
                     Sleep?.OnNotice(notice);
-                    OriginCatchUp.OnNotice(notice, Net);
+                    OriginCatchUp.OnNotice(notice, legacyTransport);
                     break;
                 }
                 case MsgType.SaveSnapshotBegin:
@@ -503,13 +525,13 @@ namespace SailwindCoop.Runtime
                     SaveTransfer.OnEnd((SaveSnapshotEndMsg)msg);
                     break;
                 case MsgType.ClientWorldLoaded:
-                    if (Net.Role == Role.Host)
+                    if (legacyTransport?.Role == Role.Host)
                     {
-                        uint netId = Net.PlayerNetIdForPeer(fromPeer);
-                        bool ok = ((ClientWorldLoadedMsg)msg).Ok && Net.CanPeerExchangeItems(fromPeer);
+                        uint netId = legacyTransport.PlayerNetIdForPeer(fromPeer);
+                        bool ok = ((ClientWorldLoadedMsg)msg).Ok && legacyTransport.CanPeerExchangeItems(fromPeer);
                         Plugin.Logger.LogInfo("[Coop] Client NetId=" + netId + " loaded world: " +
                                               (ok ? "ok" : "with error"));
-                        Net.SetMemberState(netId, ok
+                        legacyTransport.SetMemberState(netId, ok
                             ? MemberJoinState.Ready
                             : MemberJoinState.Failed);
                         if (ok && netId != 0)
@@ -517,8 +539,8 @@ namespace SailwindCoop.Runtime
                             Shipyard.SendBaseline(fromPeer);
                             NpcBoats.QueueClassicBaseline(fromPeer);
                             FinancedCargo.SendBaseline(fromPeer);
-                            EconomyOverhaulCompat.SendTraderVisualBaseline(Net, fromPeer);
-                            EconomyOverhaulCompat.SendTraderFleetBaseline(Net, fromPeer);
+                            EconomyOverhaulCompat.SendTraderVisualBaseline(legacyTransport, fromPeer);
+                            EconomyOverhaulCompat.SendTraderFleetBaseline(legacyTransport, fromPeer);
                             Items.SendTradeSaleBaseline(fromPeer);
                             HooksHangMoreCompat.ResyncTo(fromPeer);
                             SailDamageCompat.ResyncTo(fromPeer);
@@ -546,11 +568,11 @@ namespace SailwindCoop.Runtime
                             Dice.SendBaseline(netId);
                             SailwindCoop.ModApi.ModApiRuntime.OnP2PClientReady(netId, fromPeer);
                             ResendBoatState();
-                            Net.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);
+                            legacyTransport.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);
                         }
                         Pause.Release(netId);
                         if (ok && netId != 0)
-                            Net.SendToPlayer(netId, CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                            legacyTransport.SendToPlayer(netId, CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
                     break;
             }

@@ -994,9 +994,9 @@ namespace SailwindCoop.WorldServer
         {
             switch (type)
             {
-                case MsgType.VittlesPourRequest:
                 case MsgType.VittlesAction:
                     return ModFeatures.VittlesSoup;
+                case MsgType.VittlesPourRequest:
                 case MsgType.OvenDoorRequest:
                 case MsgType.SoupMugState:
                     return ModFeatures.BetterStoves | ModFeatures.VittlesSoup;

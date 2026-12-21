@@ -102,7 +102,7 @@ namespace SailwindCoop.Sync
                 QueueDeferredManifest(peer);
                 return;
             }
-            var state = BuildState(e, _net.Clock.ServerTick);
+            var state = BuildState(e, _clock.ServerTick);
             CoordFrame frame = state.Frame; ushort boatIndex = state.BoatIndex;
             Vector3 pos = state.Pos, vel = state.Vel; Quaternion rot = state.Rot;
             var msg = new SpawnObjectMsg
@@ -152,7 +152,7 @@ namespace SailwindCoop.Sync
             {
                 ItemOwnership.Forget((uint)e.InstanceId);
             }
-            _net.Registry.Remove(e.NetId);
+            _registry.Remove(e.NetId);
             if (e.Item != null)
             {
                 _localHeld.Remove(e.Item);
@@ -273,7 +273,7 @@ namespace SailwindCoop.Sync
         {
             if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision) || BlocksNativeLampLegacyItem(msg.InstanceId) ||
                 BlocksNativeLampLegacyItem(msg.CrateId)) return;
-            if (ItemDedicatedBridge.IsDedicatedServerRestorePush(_net, msg, fromPeer))
+            if (ItemDedicatedBridge.IsDedicatedServerRestorePush(msg, fromPeer))
             {
                 if (!ItemDedicatedBridge.TryAcceptServerRestore(msg))
                     return;
@@ -522,7 +522,7 @@ namespace SailwindCoop.Sync
                     if (claimed.InInstrumentEntries) { claimed.InInstrumentEntries = false; RemoveInstrumentEntrySwapBack(claimed); }
                     _byInstanceId.Remove(msg.InstanceId);
                     InvalidateLooseCache();
-                    _net.Registry.Remove(claimed.NetId);
+                    _registry.Remove(claimed.NetId);
                     if (claimed.Item != null)
                     {
                         _byItem.Remove(claimed.Item);
@@ -631,7 +631,7 @@ namespace SailwindCoop.Sync
         {
             var item = e.Item;
             if (item != null) ItemComponents.RemoveBindings(item);
-            _net.Registry.Remove(e.NetId);
+            _registry.Remove(e.NetId);
             _items.Remove(e);
             if (e.InHeldEntries) { e.InHeldEntries = false; RemoveHeldEntrySwapBack(e); }
             if (e.InInstrumentEntries) { e.InInstrumentEntries = false; RemoveInstrumentEntrySwapBack(e); }
@@ -1103,7 +1103,7 @@ namespace SailwindCoop.Sync
                 if (materialized && SessionGateway.IsDedicatedActive &&
                     (restoredLegacyCargo || ItemOwnership.HasMissionAttribution(instanceId)))
                     RefreshMissionBinding(instanceId);
-                _net.Registry.RegisterFixed(e.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
+                _registry.RegisterFixed(e.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
                 if (isNew)
                 {
                     if (isLeader && _baselineReady && !InPersonalInventory(item)) newlyAdded.Add(e);
@@ -1357,7 +1357,7 @@ namespace SailwindCoop.Sync
                         if (LocalPlayerBoat(resolveNow: true) == null)
                             EnsureWorldParentState(fr.Item);
                         if (placedAttach) SetProxyAttached(fr.Item, true);
-                        var dropMsg = BuildRequest(fr, ItemAction.Drop, _net.Clock.ServerTick);
+                        var dropMsg = BuildRequest(fr, ItemAction.Drop, _clock.ServerTick);
                         dropMsg.Attached = placedAttach;
                         if (placedAttach) dropMsg.Vel = Vector3.zero;
                         SessionGateway.Send(dropMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -1426,7 +1426,7 @@ namespace SailwindCoop.Sync
                     _byItem.Add(item, entry);
                     _byInstanceId.Add(id, entry);
                     if (restoredLegacyCargo && SessionGateway.IsDedicatedActive) RefreshMissionBinding(id);
-                    _net.Registry.RegisterFixed(entry.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
+                    _registry.RegisterFixed(entry.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
                     _nextPendingStateRetry = 0f;
                     _clientIndexDirty = true;
                     return entry;
@@ -1468,7 +1468,7 @@ namespace SailwindCoop.Sync
                 _byInstanceId.Remove(oldId);
                 InvalidateLooseCache();
                 if (old.Item != null) _byItem.Remove(old.Item);
-                _net.Registry.Remove(old.NetId);
+                _registry.Remove(old.NetId);
             }
         }
 
@@ -1547,7 +1547,7 @@ namespace SailwindCoop.Sync
                 {
                     var peer = peers[i];
                     if (peer == null || peer.ConnectionState != LiteNetLib.ConnectionState.Connected) continue;
-                    if (!_net.CanPeerExchangeItems(peer)) continue;
+                    if (!LegacyPeerCanExchange(peer)) continue;
                     SendManifest(peer);
                 }
             }
@@ -1942,7 +1942,7 @@ namespace SailwindCoop.Sync
         private void Remember(string text)
         {
             _last = text;
-            _lastEventTick = _net.Clock.ServerTick;
+            _lastEventTick = _clock.ServerTick;
             if (text != null &&
                 text.IndexOf("Pose", StringComparison.OrdinalIgnoreCase) < 0 &&
                 text.IndexOf("held ", StringComparison.OrdinalIgnoreCase) < 0)

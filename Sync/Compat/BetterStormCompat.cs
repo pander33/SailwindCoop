@@ -21,7 +21,7 @@ namespace SailwindCoop.Sync
         private static BetterStormCompat _instance;
         internal static bool Ready => _instance != null;
 
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
         private readonly Dictionary<Component, Track> _tracks = new Dictionary<Component, Track>();
         private readonly Track[] _ordered = new Track[StormCount];
         private WanderingStorm[] _storms;
@@ -54,7 +54,7 @@ namespace SailwindCoop.Sync
             };
         }
 
-        internal BetterStormCompat(CoopNet net) { _net = net; }
+        internal BetterStormCompat(NetClock clock) { _clock = clock ?? throw new ArgumentNullException(nameof(clock)); }
 
         internal void InstallPatches(Harmony harmony)
         {
@@ -172,7 +172,7 @@ namespace SailwindCoop.Sync
                     track.Pose.SmoothUnderruns = true;
                     track.Pose.InterpDelayMs = interpolationMs;
                     track.Pose.Push(msg.Tick, position, track.Storm.transform.rotation, vel);
-                    track.Pose.Apply(track.Storm.transform, _net.Clock.ServerTimeMs);
+                    track.Pose.Apply(track.Storm.transform, _clock.ServerTimeMs);
                 }
             }
             catch (Exception e) { Warn(e); }
@@ -183,7 +183,7 @@ namespace SailwindCoop.Sync
         internal void Tick()
         {
             if (!RemoteStateCurrent) return;
-            double timeMs = _net.Clock.ServerTimeMs;
+            double timeMs = _clock.ServerTimeMs;
             foreach (Track track in _ordered)
                 if (track.Storm != null && track.Pose.HasData) track.Pose.Apply(track.Storm.transform, timeMs);
         }

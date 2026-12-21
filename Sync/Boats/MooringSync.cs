@@ -34,7 +34,7 @@ namespace SailwindCoop.Sync
         private uint _layoutHash;
         private readonly BoatContexts<MooringSync> _fleet;
 
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
         private Transform _cachedBoat;
         private BoatMooringRopes _bm;
         private const float RopeSearchSeconds = 1f;
@@ -69,18 +69,18 @@ namespace SailwindCoop.Sync
         private string _lastAction = "—";
         private long _lastActionTick;
 
-        public MooringSync(CoopNet net)
+        public MooringSync(NetClock clock)
         {
-            _net = net;
+            _clock = clock ?? throw new ArgumentNullException(nameof(clock));
             Instance = this;
-            _fleet = new BoatContexts<MooringSync>((boat, id) => new MooringSync(net, boat, id, RecoveryFor(id)), c => c.Clear(),
+            _fleet = new BoatContexts<MooringSync>((boat, id) => new MooringSync(clock, boat, id, RecoveryFor(id)), c => c.Clear(),
                 boat => BoatLayout.Stamp(MooringNodes(boat)));
         }
 
-        private MooringSync(CoopNet net, Transform boat, ushort id, MooringRecovery recovery)
+        private MooringSync(NetClock clock, Transform boat, ushort id, MooringRecovery recovery)
         {
             _pendingHandoverMoorings = recovery;
-            _net = net; _boundBoat = boat; _boatId = id;
+            _clock = clock; _boundBoat = boat; _boatId = id;
             _applyClientMsg = msg => Apply(msg.Index, msg.Kind, msg.DockReal, msg.LengthSq, "in", recordInteraction: msg.IsInteraction, dockId: msg.DockId);
             Tick(0f);
         }
@@ -99,7 +99,7 @@ namespace SailwindCoop.Sync
                 string act = "—";
                 if (_lastActionTick != 0)
                 {
-                    long age = _net.Clock.ServerTick - _lastActionTick;
+                    long age = _clock.ServerTick - _lastActionTick;
                     if (age < 0) age = 0;
                     act = _lastAction + " " + age + "ms";
                 }
@@ -416,7 +416,7 @@ namespace SailwindCoop.Sync
                 Remember("out " + kind + " #" + idx);
                 if (kind == MooringKind.Moor || kind == MooringKind.Unmoor)
                     PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.GearGrab, 0, 1);
-                Plugin.Logger.LogInfo("[MooringSync] Local " + kind + " boat=" + _boatId + " rope #" + idx + " (role " + _net.Role + ") -> sent");
+                Plugin.Logger.LogInfo("[MooringSync] Local " + kind + " boat=" + _boatId + " rope #" + idx + " -> sent");
             }
             catch (Exception e)
             {
@@ -592,7 +592,7 @@ namespace SailwindCoop.Sync
                         {
                             if (SessionGateway.DrivesRemoteBoat(_boatId) && _missingApplyDock.Count == 1)
                                 _nextClientDockRetry = Time.unscaledTime + DockRetrySeconds;
-                            Plugin.Logger.LogWarning("[MooringSync] " + _net.Role + " cannot apply Moor boat=" + _boatId +
+                            Plugin.Logger.LogWarning("[MooringSync] cannot apply Moor boat=" + _boatId +
                                 " rope #" + index + " dockReal=" + dockReal + ": no loaded dock within 3 m" +
                                 "; target deferred, dockId=" + dockId);
                         }
@@ -662,7 +662,7 @@ namespace SailwindCoop.Sync
             catch (Exception e)
             {
                 _missingApplyDock.Remove(index);
-                Plugin.Logger.LogWarning("[MooringSync] " + _net.Role + " Apply " + kind + " boat=" + _boatId + " #" + index + ": " + e.Message);
+                Plugin.Logger.LogWarning("[MooringSync] Apply " + kind + " boat=" + _boatId + " #" + index + ": " + e.Message);
                 return true; // Exceptions are reported, not retried every frame.
             }
             finally { _applying = false; }
@@ -670,7 +670,7 @@ namespace SailwindCoop.Sync
             if (changed && recordInteraction)
             {
                 Remember(tag + " " + kind + " #" + index);
-                Plugin.Logger.LogInfo("[MooringSync] " + _net.Role + " Applied " + kind + " boat=" + _boatId + " rope #" + index);
+                Plugin.Logger.LogInfo("[MooringSync] Applied " + kind + " boat=" + _boatId + " rope #" + index);
             }
             return true;
         }
@@ -809,7 +809,7 @@ namespace SailwindCoop.Sync
         private void Remember(string text)
         {
             _lastAction = text;
-            _lastActionTick = _net.Clock.ServerTick;
+            _lastActionTick = _clock.ServerTick;
         }
 
         public void InvalidateHull(ushort boat)

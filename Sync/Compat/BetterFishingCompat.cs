@@ -72,16 +72,16 @@ namespace SailwindCoop.Sync
         private static MethodInfo _findFish;
         private static PropertyInfo _fishCrateIndex;
         private static PropertyInfo _movementFish;
-        private static PropertyInfo _goPointer;
 
         internal static void Init(Harmony harmony)
         {
             Ready = false;
-            _goPointer = null;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) || plugin.Instance == null) return;
             try
             {
                 var assembly = plugin.Instance.GetType().Assembly;
+                // The Dedicated veto must not depend on the unrelated crate or fish patches.
+                TryInstallLureSwapPatch(harmony, assembly);
                 var sealer = assembly.GetType("BetterFishing.HammerCrateSealer", throwOnError: true);
                 var fishData = assembly.GetType("BetterFishing.FishData", throwOnError: true);
                 var movement = assembly.GetType("BetterFishing.FishMovement", throwOnError: true);
@@ -106,7 +106,6 @@ namespace SailwindCoop.Sync
                 if (preMove != null && Harmony.GetPatchInfo(movementUpdate)?.Prefixes.Any(p => p.PatchMethod == preMove) != true)
                     harmony.Patch(movementUpdate, prefix: new HarmonyMethod(preMove));
                 BetterFishingShopMeshPatch.TryInstall(harmony, plugin);
-                TryInstallLureSwapPatch(harmony, assembly);
                 TryInstallLineTensionGuard(harmony, assembly);
                 Ready = true;
                 Plugin.Logger.LogInfo("[BetterFishingCompat] Ready for Better Fishing " + plugin.Metadata.Version);
@@ -119,80 +118,39 @@ namespace SailwindCoop.Sync
             try
             {
                 var lurePatches = assembly.GetType("BetterFishing.LurePatches");
-                var goType = assembly.GetType("BetterFishing.Go");
                 var swapping = lurePatches != null ? AccessTools.DeclaredMethod(lurePatches, "SwappingLures",
                     new[] { typeof(GameObject), typeof(PickupableItem) }) : null;
-                var pointer = goType != null ? AccessTools.DeclaredProperty(goType, "Pointer") : null;
-                if (swapping == null || swapping.ReturnType != typeof(IEnumerator) || !swapping.IsStatic ||
-                    pointer == null || pointer.PropertyType != typeof(GoPointer) || pointer.GetGetMethod(true)?.IsStatic != true)
+                if (swapping == null || swapping.ReturnType != typeof(IEnumerator) || !swapping.IsStatic || swapping.IsGenericMethod)
                 {
-                    Plugin.Logger.LogWarning("[BetterFishingCompat] Optional lure swap sync was not installed: expected BetterFishing.LurePatches.SwappingLures or Go.Pointer was not found.");
+                    Plugin.Logger.LogWarning("[BetterFishingCompat] Lure swap guard was not installed: expected BetterFishing.LurePatches.SwappingLures was not found.");
                     return;
                 }
                 var preSwap = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreSwappingLures));
                 if (preSwap == null) return;
-                _goPointer = pointer;
-                if (Harmony.GetPatchInfo(swapping)?.Prefixes.Any(p => p.PatchMethod == preSwap) == true) return;
-                harmony.Patch(swapping, prefix: new HarmonyMethod(preSwap));
+                if (Harmony.GetPatchInfo(swapping)?.Prefixes.Any(p => p.PatchMethod == preSwap) != true)
+                    harmony.Patch(swapping, prefix: new HarmonyMethod(preSwap));
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
-        private static bool PreSwappingLures(GameObject __0, PickupableItem __1, ref IEnumerator __result)
+        private static bool PreSwappingLures(ref IEnumerator __result)
         {
-            var items = ItemSync.Instance;
-            if (!Ready || items == null || !items.IsClientSession) return true;
-            if (InteractionContext.Suppressed)
+            // Consume + author are separate legacy sends. WorldServer cannot safely replace a
+            // lure that way: a rejected authoring request would leave the original consumed.
+            // Block before the mod starts any coroutine, including scoped join and teardown.
+            var coop = CoopBehaviour.Instance;
+            if (coop?.HasDedicatedSceneOrTransition == true)
             {
+                if (coop.Dedicated?.HasPublishedWorldSession == true && !InteractionContext.Suppressed)
+                    coop.ShowToast("Swapping lures is not supported on Dedicated servers yet. Your current lure was not changed.");
                 __result = EmptyCoroutine();
                 return false;
             }
-            __result = ClientSwapLures(__0, __1);
-            return false;
+
+            return true;
         }
 
         private static IEnumerator EmptyCoroutine() { yield break; }
-
-        private static IEnumerator ClientSwapLures(GameObject prefab, PickupableItem heldItem)
-        {
-            yield return new WaitForEndOfFrame();
-            if (prefab == null || heldItem == null || prefab.GetComponent<ShipItemFishingHook>() == null) yield break;
-            ShipItem shipItem = null;
-            try
-            {
-                var items = ItemSync.Instance;
-                var consumed = heldItem.GetComponent<ShipItem>();
-                Vector3 heldPos = heldItem.transform.position;
-                Quaternion heldRot = heldItem.transform.rotation;
-                Transform heldParent = heldItem.transform.parent;
-                if (consumed != null)
-                {
-                    // Notify host/leader to destroy the shared lure/hook before destroying our local copy.
-                    items?.NotifyConsume(consumed);
-                    consumed.DestroyItem();
-                }
-                var lure = UnityEngine.Object.Instantiate(prefab, heldPos, heldRot, heldParent);
-                if (lure == null) yield break;
-                lure.GetComponent<SaveablePrefab>()?.RegisterToSave();
-                shipItem = lure.GetComponent<ShipItemFishingHook>();
-                if (shipItem == null) yield break;
-                shipItem.sold = true;
-            }
-            catch (Exception error)
-            {
-                PatchGuard.Fail(Report, error);
-                yield break;
-            }
-            yield return new WaitForEndOfFrame();
-            if (shipItem == null) yield break;
-            try
-            {
-                var pointer = _goPointer != null ? _goPointer.GetValue(null, null) as GoPointer : null;
-                if (pointer != null && pointer.GetHeldItem() == null) pointer.PickUpItem(shipItem);
-                ItemSync.Instance?.NotifyClientAuthored(shipItem);
-            }
-            catch (Exception error) { PatchGuard.Fail(Report, error); }
-        }
 
         // HarmonyX still invokes subsequent prefixes after InstrumentPosePatches.PreFish returns false.
         // Patch Better Fishing's FishingLineTension prefix directly so remote rods never simulate

@@ -12,8 +12,7 @@ namespace SailwindCoop.Sync
         internal void SendLocalPose(float unscaledDt)
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
-            bool dedicatedPlaying = ded != null && ded.State == DedicatedClientState.Playing;
-            if (_net.State != LinkState.Connected && !dedicatedPlaying) return;
+            if (!TryGetOutboundPoseRoute(ded, out bool dedicatedPlaying, out var classic)) return;
             if (GameState.currentlyLoading || (dedicatedPlaying && CoopBehaviour.Instance?.Teleport?.JoiningCrewVessel == true))
             {
                 _haveLast = false;
@@ -29,8 +28,8 @@ namespace SailwindCoop.Sync
             if (_sendTimer < interval) return;
             _sendTimer %= interval;
 
-            double captureTimeMs = _net.Clock.LocalTimeMs;
-            long tick = (long)System.Math.Round(captureTimeMs + _net.Clock.OffsetMs);
+            double captureTimeMs = _clock.LocalTimeMs;
+            long tick = (long)System.Math.Round(captureTimeMs + _clock.OffsetMs);
             Transform pl = _localPlayer;
             Transform embarkedBoat = CurrentBoat();
             Transform boat = embarkedBoat;
@@ -137,7 +136,7 @@ namespace SailwindCoop.Sync
             }
 
             var msg = _outboundPose;
-            msg.NetId = dedicatedPlaying ? ded.AssignedNetId : _net.MyNetId;
+            msg.NetId = LocalPoseNetId(dedicatedPlaying, classic);
             msg.Tick = tick;
             msg.Frame = frame;
             msg.BoatIndex = boatIndex;
@@ -175,10 +174,10 @@ namespace SailwindCoop.Sync
 
             if (dedicatedPlaying)
                 ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
-            else if (_net.Role == Role.Host)
-                SendPoseToClients(msg, excludePeer: null);
+            else if (classic?.Role == Role.Host)
+                SendPoseToClients(classic, msg, excludePeer: null);
             else
-                _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
+                classic?.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         /// <summary>
@@ -395,7 +394,7 @@ namespace SailwindCoop.Sync
                     return;
             }
             _emote = id;
-            _emoteTick = _net.Clock.ServerTick;
+            _emoteTick = _clock.ServerTick;
             if (id == EmoteId.LandHo) EmoteAudio.PlayLandHoLocal();
             else if (id == EmoteId.Clap)
             {

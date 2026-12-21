@@ -1865,4 +1865,88 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             _ctx.SendModPacketToPeer(_targetNetId, _modId, 777, new byte[] { 6 });
         }
     }
+
+    private static void TestSprint2CompatMultiBubbleAndBaselines(string tempRoot)
+    {
+        var db = WorldDatabase.CreateStarterWorld("sprint2-compat", 0);
+        var cfg = new ServerConfig { WorldId = "sprint2-compat" };
+        var coord = new ServerModCompatCoordinator(db, cfg);
+        var transport = new ModApiSmokeTransport();
+
+        // 1. Fresh world with empty SailCustomization / SailDamage sidecars must NOT emit wiping baselines
+        var initialBase = coord.BuildBaselineMessages(ModFeatures.SailCustomization | ModFeatures.SailDamage, Guid.Empty, 1u);
+        Assert(!initialBase.Any(b => b.Message is SailPaintMsg || b.Message is SailDamageMsg),
+            "Empty SailCustomization/SailDamage sidecars must not emit wiping baselines");
+
+        var leaderA = new ModCompatSenderContext
+        {
+            SessionId = 1u, NetId = 10u, PlayerId = Guid.NewGuid(), BubbleId = 1u, IsBubbleLeader = true, IsPlaying = true,
+            ModFeatures = ModFeatures.SailCustomization | ModFeatures.SailDamage | ModFeatures.Climate |
+                          ModFeatures.Leopard | ModFeatures.SailwindRadio | ModFeatures.BetterNpcBoats |
+                          ModFeatures.FurstMate | ModFeatures.TentandPlank | ModFeatures.Clothesline | ModFeatures.BetterStoves,
+        };
+        var leaderB = new ModCompatSenderContext
+        {
+            SessionId = 2u, NetId = 20u, PlayerId = Guid.NewGuid(), BubbleId = 2u, IsBubbleLeader = true, IsPlaying = true,
+            ModFeatures = leaderA.ModFeatures,
+        };
+        var peers = new[] { leaderA, leaderB };
+
+        // Once published, SailPaint & SailDamage baselines DO emit and survive reload
+        Assert(coord.HandleModMessage(new SailPaintMsg { Key = "mast:0", Paint = "blue" }, leaderA, transport, peers), "SailPaint accepted");
+        Assert(coord.HandleModMessage(new SailDamageMsg { Entries = new[] { new SailDamageEntry { Key = "sail:0", Values = Enumerable.Repeat(0.5f, SailDamageEntry.ValueCount).ToArray() } } }, leaderA, transport, peers), "SailDamage accepted");
+        var populatedBase = coord.BuildBaselineMessages(ModFeatures.SailCustomization | ModFeatures.SailDamage, Guid.Empty, 1u);
+        Assert(populatedBase.Any(b => b.Message is SailPaintMsg sp && sp.BaselineEnd) &&
+               populatedBase.Any(b => b.Message is SailDamageMsg sd && sd.ReplaceAll && sd.Entries.Length == 1),
+            "Populated SailPaint/SailDamage must emit baselines");
+
+        // 2. Climate enforces IsEconomyAuthoritySender
+        coord.SetPrimaryEconomyLeader(leaderA.NetId);
+        var climateMsg = new ClimateStateMsg { Day = 2, Tick = 100L, Cells = Array.Empty<ClimateCellState>(), PressureSystems = Array.Empty<Vector3>() };
+        Assert(!coord.HandleModMessage(climateMsg, leaderB, transport, peers), "Non-economy leaderB must not publish Climate");
+        Assert(coord.HandleModMessage(climateMsg, leaderA, transport, peers), "Primary economy leaderA must publish Climate");
+
+        // 3. Leopard CarriageMove/CannonFired updates ReadyMask and survives reload
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CarriageMove, Index = 3, Flag = true }, leaderA, transport, peers), "CarriageMove ready");
+        var leoBase1 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
+        Assert((leoBase1.ReadyMask & (1UL << 3)) != 0UL, "CarriageMove must set ReadyMask bit 3");
+        Assert(coord.HandleModMessage(new LeopardStateMsg { Kind = LeopardEventKind.CannonFired, Index = 3 }, leaderA, transport, peers), "CannonFired");
+        var leoBase2 = coord.BuildBaselineMessages(ModFeatures.Leopard, Guid.Empty, 1u).Select(b => b.Message).OfType<LeopardStateMsg>().Single();
+        Assert((leoBase2.ReadyMask & (1UL << 3)) == 0UL, "CannonFired must clear ReadyMask bit 3");
+
+        // 4. BetterNpcBoats per-bubble isolation + no sidecar persistence
+        Assert(coord.HandleModMessage(new FishingBoatStateMsg { Boats = new[] { new FishingBoatEntry { SceneIndex = 1, RealPos = new Vector3(1, 0, 1) } } }, leaderA, transport, peers), "FishingBoats A");
+        Assert(coord.HandleModMessage(new FishingBoatStateMsg { Boats = new[] { new FishingBoatEntry { SceneIndex = 2, RealPos = new Vector3(9, 0, 9) } } }, leaderB, transport, peers), "FishingBoats B");
+        Assert(!db.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarFishingBoats), "FishingBoats must not write sidecar at 5 Hz");
+        var fbA = coord.BuildBaselineMessages(ModFeatures.BetterNpcBoats, Guid.Empty, 1u).Select(b => b.Message).OfType<FishingBoatStateMsg>().Single();
+        var fbB = coord.BuildBaselineMessages(ModFeatures.BetterNpcBoats, Guid.Empty, 2u).Select(b => b.Message).OfType<FishingBoatStateMsg>().Single();
+        Assert(fbA.Boats[0].SceneIndex == 1 && fbB.Boats[0].SceneIndex == 2, "FishingBoats must isolate per bubble");
+
+        // 5. Multi-bubble Pet, Tarp, Clothesline + ItemDetails (Hammock & OvenDoor) persistence across reload
+        Assert(coord.HandleModMessage(new PetStateMsg { Data = new byte[] { 1, 0xAA, 0x11 } }, leaderA, transport, peers), "Pet A");
+        Assert(coord.HandleModMessage(new PetStateMsg { Data = new byte[] { 1, 0xBB, 0x22 } }, leaderB, transport, peers), "Pet B");
+        Assert(coord.HandleModMessage(new TarpStateMsg { Payload = "tarp-bubble-A" }, leaderA, transport, peers), "Tarp A");
+        Assert(coord.HandleModMessage(new TarpStateMsg { Payload = "tarp-bubble-B" }, leaderB, transport, peers), "Tarp B");
+        Assert(coord.HandleModMessage(new ClotheslineStateMsg { Lines = new[] { new ClotheslineStateMsg.Line { HookA = 10, HookB = 11, Items = Array.Empty<ClotheslineStateMsg.Hung>() } } }, leaderA, transport, peers), "Clothesline A");
+        Assert(coord.HandleModMessage(new ClotheslineStateMsg { Lines = new[] { new ClotheslineStateMsg.Line { HookA = 20, HookB = 21, Items = Array.Empty<ClotheslineStateMsg.Hung>() } } }, leaderB, transport, peers), "Clothesline B");
+
+        db.Items[501u] = new ItemRecord { ItemId = 501u, PrefabIndex = 100, Placement = ItemPlacementKind.WorldShore, LocalPos = new Vector3(5, 1, 5), LocalRot = Quaternion.identity, Health = 1f, Amount = 1f, ItemRevision = 3u };
+        coord.RecordCompatItemDetails(501u, new ItemDetails { Hammock = "hammock:v1:mast", OvenDoor = 2 });
+
+        // Reload coordinator from database sidecars
+        var reloaded = new ServerModCompatCoordinator(db, cfg);
+        var petA = reloaded.BuildBaselineMessages(ModFeatures.FurstMate, Guid.Empty, 1u).Select(b => b.Message).OfType<PetStateMsg>().Single();
+        var petB = reloaded.BuildBaselineMessages(ModFeatures.FurstMate, Guid.Empty, 2u).Select(b => b.Message).OfType<PetStateMsg>().Single();
+        Assert(petA.Data[1] == 0xAA && petB.Data[1] == 0xBB, "Multi-bubble Pet sidecar v2 must survive reload");
+        var tarpA = reloaded.BuildBaselineMessages(ModFeatures.TentandPlank, Guid.Empty, 1u).Select(b => b.Message).OfType<TarpStateMsg>().Single();
+        var tarpB = reloaded.BuildBaselineMessages(ModFeatures.TentandPlank, Guid.Empty, 2u).Select(b => b.Message).OfType<TarpStateMsg>().Single();
+        Assert(tarpA.Payload == "tarp-bubble-A" && tarpB.Payload == "tarp-bubble-B", "Multi-bubble Tarp sidecar v2 must survive reload");
+        var clMerged = reloaded.BuildBaselineMessages(ModFeatures.Clothesline, Guid.Empty, 0u).Select(b => b.Message).OfType<ClotheslineStateMsg>().Single();
+        Assert(clMerged.Lines.Length == 2, "Merged Clothesline sidecar must preserve lines from both bubbles (got " + clMerged.Lines.Length + ")");
+        Assert(!reloaded.BuildBaselineMessages(ModFeatures.BetterNpcBoats, Guid.Empty, 1u).Any(b => b.Message is FishingBoatStateMsg),
+            "FishingBoats must not replay stale boats after reload");
+        var itemDetMsg = reloaded.BuildBaselineMessages(ModFeatures.BetterStoves, Guid.Empty, 1u).Select(b => b.Message).OfType<ItemStateMsg>().Single(m => m.InstanceId == 501);
+        Assert(itemDetMsg.Details.Hammock == "hammock:v1:mast" && itemDetMsg.Details.OvenDoor == 2,
+            "Persisted ItemDetails (Hammock + OvenDoor) must survive reload and emit baseline ItemStateMsg");
+    }
 }

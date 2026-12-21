@@ -22,6 +22,57 @@ Requirements: a .NET SDK, a local copy of Sailwind, and BepInEx 5. On first buil
    The starter shows how to report structured status using TryCreate and GetSessionCapabilities.
    SessionStarted is a lifecycle notification, not permission to change world state.
 
+### Migrating an existing mod to Dedicated
+
+Keep the integration in your own mod. Start with the [optional client starter](ClientStarter/SailwindModStarter.cs):
+include `CoopModBridge.cs` as source, keep the BepInEx soft dependency and load order,
+and register a stable GUID with `CoopModBridge.TryCreate`. Check `GetSessionCapabilities(modGuid)`
+for readiness and a reason you can show players. Do not read private Co-op fields,
+probe a raw network object, or infer permission from a role or a session-start callback.
+
+| If your mod does this | Use this path |
+| --- | --- |
+| Local HUD, menus or cosmetic effects | Use `PolicyClientOptional` for optional display integrations. Keep display safely local if a peer lacks the mod; on an unsupported runtime hide only the integration. A mod marked optional can still be subject to the server's ordinary inventory policy. |
+| Replicates mod data or adds shared prefabs | Use `PolicySessionSymmetric` for paired behavior and `PolicyWorldCritical` when persisted content needs matching support. Keep the GUID, schema, stable content IDs and relevant fingerprints aligned; register the prefab catalog before joining and wait for the applicable capability and baseline before reading or writing shared state. The [LanternCrate example](../ModApiSamples/LanternCrate/README.md) shows the existing World Content v1 path in compatible Dedicated builds, including a pinned catalog and `WorldContentReady`. A server may require matching content to enter the world. |
+| Changes gameplay, native physics or the economy | Send an intent to a **supported server-side handler**, not a client-side state edit. The server must check permission, current ownership/custody and the operation's rules, and commit authoritative effects before clients project them. LanternCrate uses an existing, limited catalog handler; the [server starter](../ServerPluginTemplate/README.md) shows how a Dedicated plugin loads, not a generic atomic-action provider. General-purpose atomic provider APIs are not shipped; mod-state CAS cannot debit, transfer or mint native items atomically. |
+
+When an action is unsupported or the session is not ready, disable just that
+action and show why. Do not apply a local gameplay fallback in a connected
+world. Use `SessionCapabilities.CanRunSolo` only to decide whether true Solo
+behavior is eligible; do not treat an incompatible or still-connecting
+multiplayer session as Solo.
+
+#### Minimum Dedicated test matrix
+
+| Run on a disposable world | Check |
+| --- | --- |
+| Solo with no SailwindCoop; Dedicated with one peer missing your client mod | The bundled source bridge adds no runtime dependency for Solo. Optional UI may stay local; shared content is not spawned or changed when required support is missing. |
+| Matching server and two clients | Both see the same shared data and prefabs. If you send gameplay intents, verify a competing attempt cannot charge, consume or apply the same effect twice. |
+| Late join and reconnect; restart if your mod persists state | The late or returning player sees committed IDs and state after the baseline. A pending action is not silently retried or applied twice. |
+| Older supported runtime without an optional capability | The base mod still starts where supported; the unsupported feature explains why it is unavailable and makes no local authoritative change. Record the exact builds and scenarios you verified. |
+
+### Timestamping multiplayer snapshots
+
+Use the optional, game-thread clock query from your existing snapshot sender:
+
+~~~csharp
+using SailwindCoop.ModBridge;
+
+// Inside your game-thread snapshot update:
+long tickMs;
+if (!CoopModBridge.TryGetNetworkTimeMs(out tickMs))
+    return; // No usable multiplayer clock yet; skip this sample.
+// Encode tickMs alongside the pose in your existing snapshot payload.
+~~~
+
+This is the same WorldServer timeline used by Co-op interpolation, not UTC or
+Unity wall-clock time. Missing Co-op, older Co-op runtimes without the clock
+entry, and worlds that are not yet published or synchronized return false and
+zero. Keep Solo behavior separate. A timestamp confers no write authority.
+Follow the client starter’s BepInEx soft dependency and load order. The SDK
+binds once on first use, so do not query before optional Co-op can load or
+assume the SDK will bind again if it loads later.
+
 ## Dedicated server: no repo clone or server runtime needed to build
 
 1. Build with .NET 10: `dotnet build ServerPluginTemplate/MySailwindPlugin.csproj -c Release`.
@@ -50,7 +101,7 @@ any claim about an installed server's supported capabilities or live world state
   restart on copies of saves. Report only combinations you verified.
 - Find the maintained API reference and cookbook at
   [SailwindCoop](https://github.com/pander33/SailwindCoop/blob/develop/docs/MOD_API_GUIDE.md).
-  The [LanternCrate example](Samples/LanternCrate/README.md)
+  The [LanternCrate example](../ModApiSamples/LanternCrate/README.md)
   shows the separate Dedicated-only, world-critical content flow.
 
 ## Packaging (maintainers)

@@ -44,7 +44,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public static bool IsDedicatedServerRestorePush(CoopNet net, SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
+        public static bool IsDedicatedServerRestorePush(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             return msg != null &&
                    msg.IsBaselineItem &&

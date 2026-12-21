@@ -52,6 +52,12 @@ namespace SailwindCoop.Sync
         internal static bool CanControlUnassigned(bool dedicated, bool legacyControl)
             => !dedicated && legacyControl;
 
+        // A ready follower cannot author native contents from a private, provisional,
+        // evicted or replacement crate. Forward only the exact known shared instance.
+        internal static bool CanRequestUnseal(bool baselineReady, bool knownHostId, object crate, object registeredCrate,
+            int id, int prefab) => baselineReady && knownHostId && crate != null &&
+                ReferenceEquals(crate, registeredCrate) && id > 0 && prefab > 0;
+
         internal static bool Superseded(ClientItemLedger ledger, uint id, uint revision, uint tracked)
             => (ledger != null && ledger.TryGet(id, out var state) &&
                 (state.IsTombstone || state.Revision > revision)) || tracked > System.Math.Max(1u, revision);

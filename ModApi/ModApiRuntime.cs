@@ -555,10 +555,7 @@ namespace SailwindCoop.ModApi
             {
                 if (_sessionActiveFlag) return false;
                 var coop = CoopBehaviour.Instance;
-                return coop == null || (!coop.IsDedicatedWorldContext && !coop.IsBubbleHosting &&
-                    !coop.PendingJoinLeavesHostCopy && !coop.HasPendingWorldJoin &&
-                    coop.Reconnect?.Active != true && !coop.ClientAwaitingWorldSync &&
-                    (coop.Net == null || coop.Net.State == LinkState.Idle));
+                return coop == null || !coop.HasModMultiplayerWorldContext;
             }
         }
 
@@ -755,6 +752,26 @@ namespace SailwindCoop.ModApi
             }
             lock (Sync)
                 return Endpoints.TryGetPeerName(netId, out name);
+        }
+
+        internal static bool TryGetNetworkTimeMs(out long tickMs)
+        {
+            var coop = CoopBehaviour.Instance;
+            if (coop == null) // Unity's destroyed-object check also applies to the session owner.
+            {
+                tickMs = 0L;
+                return false;
+            }
+            return TryReadPublishedNetworkTime(coop.Dedicated, coop.SessionClock, out tickMs);
+        }
+
+        private static bool TryReadPublishedNetworkTime(DedicatedClientSession client, NetClock clock, out long tickMs)
+        {
+            tickMs = 0L;
+            if (client?.HasPublishedWorldSession != true || !client.IsConnected || clock?.HasSample != true)
+                return false;
+            tickMs = clock.ServerTick;
+            return true;
         }
 
         internal static double CurrentInterpClockMs()

@@ -98,8 +98,7 @@ namespace SailwindCoop.Sync
                 }
             }
             if (_referenceDirectory == null || !NativeCargoQuotesReady || cartSelected ||
-                CoopBehaviour.Instance == null || CoopBehaviour.Instance.IsDedicatedWorldContext ||
-                CoopBehaviour.Instance.Net?.State != LinkState.Idle || !GameState.playing || GameState.currentlyLoading)
+                CoopBehaviour.Instance?.CanUseSoloWorldFiles != true)
                 return;
             try
             {

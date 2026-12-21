@@ -7,11 +7,8 @@ namespace SailwindCoop.Sync
 {
     public sealed class HostPauseSync
     {
-        private readonly CoopNet _net;
         private bool _restoreControl;
         private CoopLog.Repeat _controlReport;
-
-        public HostPauseSync(CoopNet net) { _net = net; }
 
         public bool Frozen { get; private set; }
         internal WorldPauseReason Reasons { get; private set; }
@@ -26,23 +23,32 @@ namespace SailwindCoop.Sync
             HasState = true;
         }
 
-        internal void Tick(EnvironmentSync env, bool hostManualPause)
+        internal void Tick(bool leaderLocalHold)
         {
-            bool dedicatedPause = SessionGateway.IsDedicatedPlaying && HasState && Reasons != WorldPauseReason.None;
-            bool remotePause = !SessionGateway.IsDedicatedActive && _net.Role == Role.Client && env.HasHostState &&
-                               env.SecondsSinceHostState < SharedSleepTiming.HostSnapshotTimeout &&
-                               env.HostTimeScale <= 0.0001f;
-            Frozen = SessionGateway.IsConnected() && GameState.playing && !GameState.currentlyLoading &&
-                     (remotePause || dedicatedPause || hostManualPause);
+            RefreshFreeze(leaderLocalHold);
             UpdateControl();
+        }
+
+        private void RefreshFreeze(bool leaderLocalHold)
+        {
+            bool serverPause = HasState && Reasons != WorldPauseReason.None;
+            Frozen = SessionGateway.IsGameplayConnected() &&
+                     CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession == true &&
+                     GameState.playing && !GameState.currentlyLoading &&
+                     (serverPause || leaderLocalHold);
         }
 
         public void Clear()
         {
+            ResetState();
+            UpdateControl();
+        }
+
+        private void ResetState()
+        {
             Frozen = HasState = false;
             Reasons = WorldPauseReason.None;
             Revision = 0;
-            UpdateControl();
         }
 
         // A subsystem can release its own lock while both controllers are still held by the pause.

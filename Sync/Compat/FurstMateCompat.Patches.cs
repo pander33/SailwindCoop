@@ -653,7 +653,7 @@ namespace SailwindCoop.Sync
             }
             var purchase = new DogPurchaseJournal.Charge { Purchase = System.Guid.NewGuid(), Currency = charge };
             PendingPurchases.Add(world, purchase);
-            if (!CoopProfile.SaveFromGame())
+            if (!SessionGateway.IsDedicatedPlaying && !CoopProfile.SaveFromGame())
             {
                 PendingPurchases.Remove(world);
                 Refund(charge, WalletSync.WalletForProfile);

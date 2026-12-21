@@ -38,7 +38,7 @@ namespace SailwindCoop.Sync
                 transfer.MarketState + ".";
         }
 
-        internal static string Publish(string approvedDigest, Func<Guid> identity)
+        internal static string Publish(string approvedDigest, Func<Guid> identity, Func<bool> canPublish)
         {
             var transfer = ReadInput();
             Require(transfer.Digest == approvedDigest, "Transfer changed. Preview it again.");
@@ -48,10 +48,11 @@ namespace SailwindCoop.Sync
             Require(data.Length > 0 && data.Length <= ClientBootstrapSynthesizer.MaxTemplateBytes,
                 "Invalid native output length.");
             VerifyNativeCopy(save, data);
-            return PublishNewFile(SafeRoot(), transfer, data);
+            Require(canPublish?.Invoke() == true, "The loaded Solo save changed. Preview the transfer again.");
+            return PublishNewFile(SafeRoot(), transfer, data, canPublish);
         }
 
-        internal static string PublishNewFile(string root, PortableTransferReader transfer, byte[] data)
+        internal static string PublishNewFile(string root, PortableTransferReader transfer, byte[] data, Func<bool> canPublish)
         {
             string stem = (transfer.HasOwner ? "OwnerCopy-" : "WorldOnly-") + transfer.Digest.Substring(0, 16);
             string output = Path.Combine(root, stem + ".save");
@@ -69,6 +70,7 @@ namespace SailwindCoop.Sync
                         Require(stream.Length == data.Length && BitConverter.ToString(hash.ComputeHash(stream)) ==
                             BitConverter.ToString(hash.ComputeHash(data)), "Native save write verification failed.");
                 }
+                Require(canPublish?.Invoke() == true, "The loaded Solo save changed. Preview the transfer again.");
                 File.Move(stage, output); // Same folder; no existing save can be overwritten.
                 created = false;
                 return "Created BepInEx/" + Path.GetFileName(output) + ". No game slot changed.";

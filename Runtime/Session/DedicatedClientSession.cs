@@ -270,7 +270,7 @@ namespace SailwindCoop.Runtime
             Bubbles = new BubbleClientController(_authority, _boats);
             Handovers = new VesselHandoverClient(_authority, _boats, Bubbles);
             FarBoats = new FarBoatRenderer(_authority);
-            WaveSlewer = new CrestPhaseSlewer();
+            WaveSlewer = new CrestPhaseSlewer(clock);
             Modules = new DedicatedModuleRegistry(msg => Plugin.Logger?.LogWarning(msg));
             ItemLedger = new ClientItemLedger();
 

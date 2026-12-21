@@ -316,8 +316,34 @@ internal static class FastReconnectTests
                 GatesAwaitingWorldSync(Method(items, "get_IsClientSession")) &&
                 items.Methods.Where(m => m.Name == "RefreshItems" && m.HasBody).Any(m => Calls(m, "get_ClientAwaitingWorldSync")),
                 "ClientAwaitingWorldSync must gate pre-resume gameplay sync across runtime and ItemSync");
-            Assert(Calls(Method(items, "OnItemRequest"), "CanPeerExchangeItems"),
-                "ItemSync.OnItemRequest must enforce host CanPeerExchangeItems state guard");
+            var request = Method(items, "OnItemRequest");
+            var legacyPeer = Method(items, "LegacyPeerCanExchange");
+            var instructions = request.Body.Instructions;
+            var gate = instructions.Single(i => i.Operand is MethodReference call && call.Name == "LegacyPeerCanExchange");
+            var apply = instructions.Single(i => i.Operand is MethodReference call && call.Name == "ApplyAcceptedItemRequest");
+            var playingGate = instructions.Last(i => i.Offset < gate.Offset &&
+                i.Operand is MethodReference call && call.Name == "get_IsDedicatedPlaying");
+            var legacyTransport = legacyPeer.Body.Instructions.Single(i =>
+                i.Operand is MethodReference call && call.Name == "get_LegacyTransport");
+            var transportBranch = legacyTransport.Next?.Next;
+            Assert(HandoffProductionTests.HasWorldServerLegacyItemFence(items) &&
+                transportBranch != null && (transportBranch.OpCode.Code == Code.Brtrue ||
+                    transportBranch.OpCode.Code == Code.Brtrue_S) &&
+                transportBranch.Next?.OpCode == OpCodes.Pop &&
+                transportBranch.Next.Next?.OpCode == OpCodes.Ldc_I4_0 &&
+                transportBranch.Next.Next.Next?.OpCode == OpCodes.Ret &&
+                transportBranch.Operand is Instruction admitted &&
+                admitted.Next?.Operand is MethodReference peerGuard && peerGuard.DeclaringType.Name == "CoopNet" &&
+                peerGuard.Name == "CanPeerExchangeItems" &&
+                gate.Next?.Operand is Instruction write && write.Offset <= apply.Offset &&
+                gate.Next.Next?.OpCode == OpCodes.Ret &&
+                (gate.Next.OpCode.Code == Code.Brtrue || gate.Next.OpCode.Code == Code.Brtrue_S) &&
+                playingGate.Next?.Operand == write &&
+                (playingGate.Next.OpCode.Code == Code.Brtrue || playingGate.Next.OpCode.Code == Code.Brtrue_S) &&
+                CalledBefore(request, "IsBubbleLeader", "ApplyAcceptedItemRequest") &&
+                CalledBefore(request, "SenderNetId", "ApplyAcceptedItemRequest") &&
+                CalledBefore(request, "LocalNetId", "ApplyAcceptedItemRequest"),
+                "A current WorldServer actor or a verified ready Classic peer must be admitted before host mutation");
             Assert(Method(coop, "CancelReconnect").Body.Instructions.Any(i =>
                 i.Operand is FieldReference f && f.Name == "_fastReconnectFallbackPending"),
                 "CancelReconnect must handle pending fast-reconnect fallback");
@@ -373,9 +399,18 @@ internal static class FastReconnectTests
             Assert(coopNet.Fields.Any(f => f.Name == "SuppressClientGameplaySend") &&
                 Calls(Method(coopNet, "Broadcast"), "ClientGameplaySendSuppressed") &&
                 Calls(Method(coopNet, "SendMod"), "ClientGameplaySendSuppressed") &&
-                Calls(Method(coopNet, "SendUnreliableFiltered"), "ClientGameplaySendSuppressed") &&
-                Method(coop, "Awake").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "SuppressClientGameplaySend"),
-                "CoopNet must suppress client outbound gameplay sends while ClientAwaitingWorldSync");
+                Calls(Method(coopNet, "SendUnreliableFiltered"), "ClientGameplaySendSuppressed"),
+                "the explicit legacy compatibility carrier retains its optional suppression hook");
+            var liveClient = plugin.MainModule.GetType("SailwindCoop.Runtime.DedicatedClientSession");
+            var outboundGate = Method(liveClient, "CanSendScopedMessage");
+            Assert(new[] { "Send", "SendWalletTransfer", "SendMarketEnvelope" }.All(name =>
+                    Calls(Method(liveClient, name), "CanSendScopedMessage")) &&
+                Calls(outboundGate, "AllowedBeforeLive") &&
+                new[] { "_joinCommitted", "_scopedLiveReceived" }.All(name => outboundGate.Body.Instructions.Any(
+                    i => i.Operand is FieldReference f && f.Name == name)) &&
+                !Method(coop, "Awake").Body.Instructions.Any(i =>
+                    i.Operand is FieldReference f && f.Name == "SuppressClientGameplaySend"),
+                "the actual Dedicated transport must fence gameplay sends until the verified live grant, not depend on Classic");
             Assert(Calls(Method(items, "NotifyPickup"), "get_IsConnectedSession") &&
                 Calls(Method(items, "NotifyDrop"), "get_IsConnectedSession") &&
                 Calls(Method(items, "OnLocalInventory"), "get_IsConnectedSession") &&

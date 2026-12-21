@@ -23,7 +23,7 @@ namespace SailwindCoop.Runtime
     /// </summary>
     public sealed class DebugPanel
     {
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
         public bool Visible;
 
         private GUIStyle _box;
@@ -47,7 +47,7 @@ namespace SailwindCoop.Runtime
         private string _viewRepAlankh = "Al'Ankh +100 (lvl -1)";
         private string _viewRepEmerald = "Emerald +100 (lvl -1)";
         private string _viewRepAestrin = "Aestrin +100 (lvl -1)";
-        private string _viewLinkSimState = "off";
+        private string _viewLinkState = "off";
         private bool _viewShowBoatBodies;
         private string _viewBoatBodiesHeader = "- Boat bodies (client) -";
         private string _viewBoatBodiesFooter = "";
@@ -77,7 +77,7 @@ namespace SailwindCoop.Runtime
         private PlayerEmbarkerNew _emb;
         private FieldInfo _fStorms;
 
-        public DebugPanel(CoopNet net) { _net = net; }
+        public DebugPanel(NetClock clock) { _clock = clock ?? throw new ArgumentNullException(nameof(clock)); }
 
         public void Draw()
         {
@@ -133,7 +133,7 @@ namespace SailwindCoop.Runtime
             GUILayout.Space(6);
             DrawIslandTeleport();
             GUILayout.Space(6);
-            DrawLinkSimulation();
+            DrawWorldServerConnection();
             GUILayout.Space(6);
             DrawNetworkTraffic();
             GUILayout.Space(6);
@@ -174,10 +174,6 @@ namespace SailwindCoop.Runtime
                     _viewHeaderRole = "Dedicated (" + (ded != null ? ded.State.ToString() : "Idle") + ")";
                 }
             }
-            else if (_net.State == LinkState.Connected)
-            {
-                _viewHeaderRole = _net.Role.ToString();
-            }
             else
             {
                 _viewHeaderRole = "offline";
@@ -185,38 +181,20 @@ namespace SailwindCoop.Runtime
 
             _viewNeedsReady = GameState.playing && !GameState.currentlyLoading && PlayerNeeds.instance != null;
 
-            if (_net.LinkSimulated)
+            if (coop != null && coop.IsDedicatedActive)
             {
-                _viewLinkSimState = "active: " + LinkSimulation.Forwarded + " passed, " + LinkSimulation.Dropped +
-                                    " lost, RTT " + _net.RttMs.ToString("F0") + " ms";
-            }
-            else if (coop != null && coop.IsBubbleHosting)
-            {
-                _viewLinkSimState = "not on bubble host: enable it on a joining client";
-            }
-            else if (coop != null && coop.IsDedicatedActive)
-            {
-                _viewLinkSimState = "dedicated UDP does not use LagRelay; RTT " +
-                                    (_net.Clock.HasSample ? _net.Clock.RttMs.ToString("0") + " ms" : "—");
-            }
-            else if (_net.State == LinkState.Connected)
-            {
-                _viewLinkSimState = _net.Role == Role.Host
-                    ? "not on a host: enable it on the joining copy"
-                    : "this session joined without it: rejoin to apply";
+                _viewLinkState = "WorldServer UDP latency: " +
+                                    (_clock.HasSample ? _clock.RttMs.ToString("0") + " ms" : "-");
             }
             else
             {
-                _viewLinkSimState = LinkSimulation.Enabled ? "starts with the next LAN Join" : "off";
+                _viewLinkState = "Offline";
             }
 
             var boats = coop != null ? coop.Boats : null;
             bool connected = Sync.SessionGateway.IsConnected();
             bool hasBubble = auth != null && auth.HasBubbleAssignment;
-            _viewShowBoatBodies = boats != null && connected &&
-                                  (Sync.SessionGateway.IsDedicatedPlaying ||
-                                   (coop != null && coop.IsBubbleHosting) ||
-                                   _net.Role == Role.Client);
+            _viewShowBoatBodies = boats != null && connected;
             _viewBoatLines.Clear();
             _viewBoatBodiesFooter = "";
             _viewShowBoatDamageFooter = false;
@@ -1086,19 +1064,12 @@ namespace SailwindCoop.Runtime
             catch { return false; }
         }
 
-        // Link simulation — this machine as a LAN client (delay, jitter and loss below LiteNetLib)
-
-        private void DrawLinkSimulation()
+        private void DrawWorldServerConnection()
         {
-            GUILayout.Label("- Bad link (LAN client) -", _label);
-            bool on = GUILayout.Toggle(LinkSimulation.Enabled, " Simulate on the next Join");
-            if (on != LinkSimulation.Enabled) LinkSimulation.Enabled = on;
-            LinkSimulation.DelayMs = SimSlider("delay", LinkSimulation.DelayMs, 500, " ms each way");
-            LinkSimulation.JitterMs = SimSlider("jitter", LinkSimulation.JitterMs, 200, " ms");
-            LinkSimulation.LossPercent = SimSlider("loss", LinkSimulation.LossPercent, 30, " %");
-            GUILayout.Label(_viewLinkSimState, _label);
+            GUILayout.Label("- WorldServer connection -", _label);
+            GUILayout.Label(_viewLinkState, _label);
+            GUILayout.Label("Classic LAN simulation does not apply to WorldServer UDP.", _label);
         }
-
         // Boat bodies — slaved (client/member) & simulated (bubble leader)
 
         private void DrawBoatBodies()
@@ -1154,16 +1125,6 @@ namespace SailwindCoop.Runtime
             => bytes >= 1024 * 1024 ? (bytes / (1024.0 * 1024.0)).ToString("F2") + " MB"
              : bytes >= 1024 ? (bytes / 1024.0).ToString("F1") + " KB"
              : bytes + " B";
-
-        private int SimSlider(string name, int value, int max, string unit)
-        {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(name, _label, GUILayout.Width(50));
-            int result = Mathf.RoundToInt(GUILayout.HorizontalSlider(value, 0f, max, GUILayout.Width(190)));
-            GUILayout.Label(result + unit, _label);
-            GUILayout.EndHorizontal();
-            return result;
-        }
 
         // 4. Item spawn — host (the new saveable auto-replicates via ItemSync)
 

@@ -20,7 +20,7 @@ namespace SailwindCoop.Sync
         private uint _layoutHash;
         private readonly BoatContexts<BoatDamageSync> _fleet;
 
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
         private Transform _cachedBoat;
         private BoatDamage _damage;
         private BilgePump[] _pumps = System.Array.Empty<BilgePump>();
@@ -72,12 +72,12 @@ namespace SailwindCoop.Sync
 
         public float SnapshotHz = 4f;
 
-        public BoatDamageSync(CoopNet net)
+        public BoatDamageSync(NetClock clock)
         {
-            _net = net;
+            _clock = clock ?? throw new System.ArgumentNullException(nameof(clock));
             Instance = this;
-            _pumpSync = new BilgePumpSync(net);
-            _fleet = new BoatContexts<BoatDamageSync>((boat, id) => new BoatDamageSync(net, boat, id), c => c.Clear(),
+            _pumpSync = new BilgePumpSync();
+            _fleet = new BoatContexts<BoatDamageSync>((boat, id) => new BoatDamageSync(_clock, boat, id), c => c.Clear(),
                 boat =>
                 {
                     BoatDamage damage = FindDamage(boat);
@@ -90,9 +90,9 @@ namespace SailwindCoop.Sync
                 });
         }
 
-        private BoatDamageSync(CoopNet net, Transform boat, ushort id)
+        private BoatDamageSync(NetClock clock, Transform boat, ushort id)
         {
-            _net = net; _boundBoat = boat; _boatId = id;
+            _clock = clock ?? throw new System.ArgumentNullException(nameof(clock)); _boundBoat = boat; _boatId = id;
             RefreshBoat();
         }
 
@@ -106,7 +106,7 @@ namespace SailwindCoop.Sync
                 string repair = "—";
                 if (_lastRepairTick != 0)
                 {
-                    long age = _net.Clock.ServerTick - _lastRepairTick;
+                    long age = _clock.ServerTick - _lastRepairTick;
                     if (age < 0) age = 0;
                     repair = _lastRepair + " " + age + "ms";
                 }
@@ -374,7 +374,7 @@ namespace SailwindCoop.Sync
             if (_damage == null) return null;
             _revision = SessionCounters.NextRevision();
             return new BoatDamageStateMsg {
-                BoatIndex = _boatId, LayoutHash = _layoutHash, Generation = BoatGenerationBook.Session.Get(_boatId), Revision = _revision, Tick = _net.Clock.ServerTick,
+                BoatIndex = _boatId, LayoutHash = _layoutHash, Generation = BoatGenerationBook.Session.Get(_boatId), Revision = _revision, Tick = _clock.ServerTick,
                 WaterLevel = _damage.waterLevel, HullDamage = _damage.hullDamage, Oakum = _damage.oakum,
                 WaterIntakeChunk = _damage.waterIntakeChunk, Sunk = _damage.sunk
             };
@@ -588,7 +588,7 @@ namespace SailwindCoop.Sync
         private void RememberRepair(string text)
         {
             _lastRepair = text;
-            _lastRepairTick = _net.Clock.ServerTick;
+            _lastRepairTick = _clock.ServerTick;
         }
 
         public void InvalidateHull(ushort boat)

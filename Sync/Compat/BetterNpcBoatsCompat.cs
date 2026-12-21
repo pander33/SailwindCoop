@@ -38,7 +38,7 @@ namespace SailwindCoop.Sync
         private const float MinPosDeltaSq = 0.04f;
         private const float MinRotDeltaDeg = 0.5f;
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
+        private static NetClock Clock => CoopBehaviour.Instance?.SessionClock;
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         private static bool ClientActive => SyncEnabled && SessionGateway.CanReceiveModState() &&
             SessionGateway.IsBubbleMember() && SessionGateway.HasRemoteModFeature(ModFeatures.BetterNpcBoats);
@@ -232,6 +232,8 @@ namespace SailwindCoop.Sync
 
         private static void TickHost(float dt)
         {
+            var clock = Clock;
+            if (clock == null) return;
             _sendAccum += dt;
             if (_sendAccum < SendInterval) return;
             _sendAccum = 0f;
@@ -280,7 +282,7 @@ namespace SailwindCoop.Sync
                 if (_sendScratch.Count == 0) return;
                 SessionGateway.SendMod(new FishingBoatStateMsg
                 {
-                    Tick = Net.Clock.ServerTick,
+                    Tick = clock.ServerTick,
                     Boats = _sendScratch.ToArray(),
                 }, ModFeatures.BetterNpcBoats, DeliveryMethod.Unreliable);
             }
@@ -307,8 +309,10 @@ namespace SailwindCoop.Sync
             if (!ClientActive || msg == null || msg.Boats == null || !GameState.playing || GameState.currentlyLoading) return;
             try
             {
-                double localNow = Net.Clock.LocalTimeMs;
-                double serverNow = localNow + Net.Clock.OffsetMs;
+                var clock = Clock;
+                if (clock == null) return;
+                double localNow = clock.LocalTimeMs;
+                double serverNow = localNow + clock.OffsetMs;
                 for (int i = 0; i < msg.Boats.Length; i++)
                 {
                     var e = msg.Boats[i];
@@ -398,8 +402,10 @@ namespace SailwindCoop.Sync
             if (_clientBoats.Count == 0 || Time.timeScale <= 0.0001f) return;
             try
             {
-                double localNow = Net.Clock.LocalTimeMs;
-                double serverNow = localNow + Net.Clock.OffsetMs;
+                var clock = Clock;
+                if (clock == null) return;
+                double localNow = clock.LocalTimeMs;
+                double serverNow = localNow + clock.OffsetMs;
                 float windMag = Wind.currentWind.magnitude;
                 _removeScratch.Clear();
                 foreach (var kv in _clientBoats)

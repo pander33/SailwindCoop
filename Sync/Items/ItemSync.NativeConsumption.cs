@@ -175,7 +175,7 @@ namespace SailwindCoop.Sync
                 !IsCurrentItemEntry(entry) || DeckAuthorityHeld(entry) || _localClaimed.Contains(entry.InstanceId) ||
                 _tombstones.Contains(entry.InstanceId) || ItemDedicatedBridge.IsAuthoritativeLiveItem(entry.InstanceId))
                 return;
-            var held = BuildState(entry, _net.Clock.ServerTick);
+            var held = BuildState(entry, _clock.ServerTick);
             if (held.Frame == CoordFrame.World && held.HolderNetId == session.AssignedNetId &&
                 held.CrateId == 0 && held.CargoPort < 0 && held.InventorySlot < 0 && !held.Attached && !held.Nailed)
                 session.SendNativeCoconutPickup((uint)entry.InstanceId, held.Revision, held.Pos, held.Rot);

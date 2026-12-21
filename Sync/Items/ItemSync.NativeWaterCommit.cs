@@ -60,8 +60,8 @@ namespace SailwindCoop.Sync
                 DeckAuthorityHeld(from) || DeckAuthorityHeld(into)) return false;
             float water = soup != null ? soup.currentWater : kettle.currentWater;
             float capacity = soup != null ? soup.GetCapacity() : kettle.GetCapacity();
-            var fromState = BuildState(from, _net.Clock.ServerTick);
-            var intoState = BuildState(into, _net.Clock.ServerTick);
+            var fromState = BuildState(from, _clock.ServerTick);
+            var intoState = BuildState(into, _clock.ServerTick);
             proposal = new Proposal(intent.Authority, intent.Actor, intent.Operation,
                 new Endpoint(intent.Source, intent.SourcePrefab, fromState.Revision, source.health),
                 new Endpoint(intent.Target, intent.TargetPrefab, intoState.Revision, water),

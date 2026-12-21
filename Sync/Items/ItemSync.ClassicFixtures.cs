@@ -44,7 +44,7 @@ namespace SailwindCoop.Sync
                 // The normal host save persists the native field, not the temporary ticket.
                 entry.Item.nailed = nailed;
                 if (nailed) entry.WasActive = false;
-                var replicated = BuildState(entry, _net.Clock.ServerTick);
+                var replicated = BuildState(entry, _clock.ServerTick);
                 ZeroInactiveStateVelocity(entry, replicated);
                 RecordHostSentPose(entry, replicated);
                 revision = replicated.Revision;
@@ -59,7 +59,7 @@ namespace SailwindCoop.Sync
             entry = null;
             state = null;
             layout = 0;
-            if (!CoopNet.IsP2PHost(_net) || !_baselineReady || _net.State != LinkState.Connected ||
+            if (!CoopNet.IsP2PHost(LegacyTransport) || !_baselineReady || LegacyTransport?.State != LinkState.Connected ||
                 !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading || _operationApplying ||
                 itemId == 0 || itemId > int.MaxValue || !_byInstanceId.TryGetValue((int)itemId, out entry) ||
                 !IsCurrentItemEntry(entry) || !allowed.Contains(entry.PrefabIndex) ||
@@ -72,7 +72,7 @@ namespace SailwindCoop.Sync
             if (entry.Item.held != null || LocalHand(entry.Item) || entry.HolderNetId != 0 ||
                 entry.InventorySlot >= 0 || personalSlot >= 0 || CrateIdOf(entry) != 0 || cargoPort >= 0 ||
                 IsHanging(entry.Item) || IsProxyAttached(entry.Item)) return false;
-            long tick = _net.Clock.ServerTick;
+            long tick = _clock.ServerTick;
             BuildPose(entry.Item, tick, out CoordFrame frame, out ushort boat, out _, out _, out _);
             if (frame != CoordFrame.Boat || boat == 0 || boat == BoatLocator.NoBoat) return false;
             var coop = CoopBehaviour.Instance;

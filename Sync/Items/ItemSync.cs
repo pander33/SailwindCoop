@@ -327,7 +327,15 @@ namespace SailwindCoop.Sync
         // Client: mission goods whose mission slot is not in our journal yet (item id -> slot).
         private readonly Dictionary<int, int> _pendingMissionGoods = new Dictionary<int, int>();
         private bool _hasLegacyMissionHints;
-        private readonly CoopNet _net;
+        private readonly CoopNet _legacyTransport;
+        private static bool HasWorldServerItemContext => Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true;
+        private CoopNet LegacyTransport => !HasWorldServerItemContext &&
+            _legacyTransport != null && _legacyTransport.Role != Role.None ? _legacyTransport : null;
+        private ModFeatures LegacyHostFeatures => LegacyTransport?.HostModFeatures ?? ModFeatures.None;
+        private ModFeatures LegacyPeerFeatures(LiteNetLib.NetPeer peer) => LegacyTransport?.FeaturesOf(peer) ?? ModFeatures.None;
+        private bool LegacyPeerCanExchange(LiteNetLib.NetPeer peer) => LegacyTransport?.CanPeerExchangeItems(peer) == true;
+        private readonly NetClock _clock;
+        private readonly NetRegistry _registry;
         private readonly List<ItemEntry> _items = new List<ItemEntry>();
         private readonly List<ItemEntry> _heldEntries = new List<ItemEntry>(16);
         private readonly List<ItemEntry> _instrumentEntries = new List<ItemEntry>(8);
@@ -405,7 +413,7 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsBubbleLeader() || instanceId == 0) return;
             if (_byInstanceId.TryGetValue(instanceId, out var entry) && entry.Item != null)
             {
-                var state = BuildState(entry, _net.Clock.ServerTick);
+                var state = BuildState(entry, _clock.ServerTick);
                 ZeroInactiveStateVelocity(entry, state);
                 RecordHostSentPose(entry, state, clearDeferredFar: true);
                 SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -619,7 +627,7 @@ namespace SailwindCoop.Sync
                 string last = "—";
                 if (_lastEventTick != 0)
                 {
-                    long age = _net.Clock.ServerTick - _lastEventTick;
+                    long age = _clock.ServerTick - _lastEventTick;
                     if (age < 0) age = 0;
                     last = _last + " " + age + "ms";
                 }
@@ -627,9 +635,13 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public ItemSync(CoopNet net)
+        internal ItemSync(NetClock clock, NetRegistry registry) : this(clock, registry, null) { }
+
+        internal ItemSync(NetClock clock, NetRegistry registry, CoopNet legacyTransport)
         {
-            _net = net;
+            _legacyTransport = legacyTransport;
+            _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+            _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             Instance = this;
         }
 
@@ -996,7 +1008,7 @@ namespace SailwindCoop.Sync
 
         public void PrepareInPlaceRejoin()
         {
-            if (_net.Role != Role.Client && !SessionGateway.IsDedicatedActive) return;
+            if (!SessionGateway.IsDedicatedActive && LegacyTransport?.Role != Role.Client) return;
             ReleaseClientHandsAndControlsForRejoin();
 
             PreserveHostIdsForOfflineRejoin();
@@ -1132,7 +1144,7 @@ namespace SailwindCoop.Sync
             IList<SailwindCoop.WorldServer.VesselRecord> bootstrapVessels = null,
             Guid localPlayerId = default, ushort restoredBoat = 0, bool incremental = false, bool retryDeferred = false)
         {
-            if (!SessionGateway.IsDedicatedActive && _net.Role != Role.Client) return;
+            if (!SessionGateway.IsDedicatedActive && LegacyTransport?.Role != Role.Client) return;
             if (!incremental)
             {
                 PrepareInPlaceRejoin();
@@ -1831,7 +1843,7 @@ namespace SailwindCoop.Sync
             int driftSlice = ++_oceanDriftTick;
             float hostTime = Time.time;
             float unscaledNow = Time.unscaledTime;
-            long tick = _net.Clock.ServerTick;
+            long tick = _clock.ServerTick;
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
@@ -2134,8 +2146,8 @@ namespace SailwindCoop.Sync
             if (!CoordSpace.Ready) return;
             if (Time.timeScale <= 0.0001f) return;
             ItemComponents.RetryBindings();
-            double localNow = _net.Clock.LocalTimeMs;
-            double serverNow = localNow + _net.Clock.OffsetMs;
+            double localNow = _clock.LocalTimeMs;
+            double serverNow = localNow + _clock.OffsetMs;
             if (Time.frameCount % 600 == 0 && _solidCargo.Count > 0) _solidCargo.RemoveWhere(IsNullShipItem);
             Vector3 originOffset = CoordSpace.RealToLocal(Vector3.zero);
             if (CoordSpace.ShiftingThisFrame || (originOffset - _lastOriginOffset).sqrMagnitude > 1e-10f)
@@ -2268,8 +2280,8 @@ namespace SailwindCoop.Sync
         private void ApplyClientHeldOnHost()
         {
             if (!CoordSpace.Ready || Time.timeScale <= 0.0001f) return;
-            double localNow = _net.Clock.LocalTimeMs;
-            double serverNow = localNow + _net.Clock.OffsetMs;
+            double localNow = _clock.LocalTimeMs;
+            double serverNow = localNow + _clock.OffsetMs;
             var coop = Runtime.CoopBehaviour.Instance;
             var boats = coop != null ? coop.Boats : null;
             Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
@@ -2876,7 +2888,7 @@ namespace SailwindCoop.Sync
             {
                 var item = _heldFromBeltScratch[i];
                 if (item == null || !LocalHand(item) || !_byItem.TryGetValue(item, out var e)) continue;
-                var state = BuildState(e, _net.Clock.ServerTick);
+                var state = BuildState(e, _clock.ServerTick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
                 SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("out held from belt #" + e.Index + " '" + item.name + "'");
@@ -2900,7 +2912,7 @@ namespace SailwindCoop.Sync
             _extraCursor = end >= count ? 0 : end;
             // BuildState advances the revision exactly when the item's semantic state differs from the
             // last one built. Unchanged items send nothing; a run of changes ends with one reliable state.
-            long tick = _net.Clock.ServerTick;
+            long tick = _clock.ServerTick;
             for (int i = from; i < end; i++)
             {
                 var e = _items[i];

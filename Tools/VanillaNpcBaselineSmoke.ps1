@@ -26,8 +26,7 @@ public static class VanillaNpcBaselineProbe {
     public static void Run() => new Fixture().Run();
     public class Fixture {
         private class ClockSource { public long ServerTick=123; }
-        private class CoopNet { public ClockSource Clock=new ClockSource(); }
-        private readonly CoopNet _net=new CoopNet();
+        private readonly ClockSource _clock=new ClockSource();
         private readonly List<int> _batch=new List<int>();
         private readonly NetPeer _dedicated=new NetPeer();
         private int Capture(int index,NPCBoatController obj,bool remember=true) {
@@ -51,7 +50,7 @@ public static class VanillaNpcBaselineProbe {
                 throw new Exception("Classic tail of baseline lost entries or producer tick");
             cursor=0; budget=3;
             DrainNpcBaseline(slots,slots.Length,ref cursor,ref budget,null);
-            if(_dedicated.Seen.Count!=3 || _dedicated.Seen[2].Boats[11]!=44)
+            if(_dedicated.Seen.Count!=3 || _dedicated.Seen[2].Boats[11]!=44 || _dedicated.Seen[2].Tick!=123)
                 throw new Exception("Dedicated handoff did not send the full bounded authoritative snapshot");
         }
 "@

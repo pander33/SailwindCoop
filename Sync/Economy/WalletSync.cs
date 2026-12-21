@@ -21,13 +21,15 @@ namespace SailwindCoop.Sync
     {
         public static WalletSync Instance { get; private set; }
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classicNet;
 
         public string WalletText { get; private set; } = "—";
 
+        internal WalletSync() : this(null) { }
+
         public WalletSync(CoopNet net)
         {
-            _net = net;
+            _classicNet = net;
             Instance = this;
         }
 
@@ -76,11 +78,14 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
+                    var classic = ClassicHost;
+                    // A detached WorldServer copy or Solo must never debit through an absent route.
+                    if (classic == null && ClassicClient == null) return "No active session";
                     // Only Classic transfers mutate a local wallet before routing.
                     PlayerGold.currency[currency] -= amount;
-                    if (CoopNet.IsP2PHost(_net))
+                    if (classic != null)
                     {
-                        if (!_net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered))
+                        if (!classic.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered))
                         {
                             PlayerGold.currency[currency] += amount;
                             return SessionGateway.GetPlayerName(toNetId) + " is not in the world yet";
@@ -106,23 +111,23 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (CoopNet.IsP2PHost(_net)) HostRoute(msg, fromPeer);
-                else if (SessionGateway.IsDedicatedPlaying) Receive(msg);
+                if (SessionGateway.IsDedicatedPlaying) Receive(msg);
+                else if (ClassicHost is CoopNet classic) HostRoute(classic, msg, fromPeer);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[Wallet] OnMoneyTransfer: " + e); }
         }
 
-        private void HostRoute(MoneyTransferMsg msg, NetPeer fromPeer)
+        private void HostRoute(CoopNet classic, MoneyTransferMsg msg, NetPeer fromPeer)
         {
-            uint from = _net.PlayerNetIdForPeer(fromPeer);
+            uint from = classic.PlayerNetIdForPeer(fromPeer);
             if (from == 0) return;
             msg.FromNetId = from;   // the giver is whoever sent it
             msg.Returned = false;
-            if (msg.ToNetId == _net.MyNetId)
+            if (msg.ToNetId == classic.MyNetId)
             {
                 if (Credit(msg, false)) return;
             }
-            else if (msg.ToNetId != from && _net.SendToPlayer(msg.ToNetId, msg, DeliveryMethod.ReliableOrdered))
+            else if (msg.ToNetId != from && classic.SendToPlayer(msg.ToNetId, msg, DeliveryMethod.ReliableOrdered))
             {
                 Plugin.Logger.LogInfo("[Wallet] role=Host passed " + msg.Amount + " cur=" + msg.Currency +
                                       " from=" + from + " to=" + msg.ToNetId);
@@ -170,7 +175,7 @@ namespace SailwindCoop.Sync
             if (!returned && UISoundPlayer.instance != null) { try { UISoundPlayer.instance.PlayGoldSound(); } catch { } }
             Remember((returned ? "got back " : "received ") + msg.Amount + " " + unit +
                      (returned ? " (to " + msg.ToNetId + ")" : " from " + SessionGateway.GetPlayerName(msg.FromNetId) + " (" + msg.FromNetId + ")"));
-            if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client) MissionSync.Instance?.SaveGuestProfileNow("money received");
+            if (!SessionGateway.IsDedicatedPlaying && ClassicClient != null) MissionSync.Instance?.SaveGuestProfileNow("money received");
             return true;
         }
 
@@ -197,7 +202,8 @@ namespace SailwindCoop.Sync
         private bool UsesExactOffer() =>
             SessionGateway.IsDedicatedPlaying
                 ? Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsExactMoneyOffers == true
-                : CoopNet.IsP2PHost(_net) || (_net.HostModFeatures & ModFeatures.ClassicExactMoneyOffers) != 0;
+                : ClassicHost != null ||
+                  ((ClassicClient?.HostModFeatures ?? ModFeatures.None) & ModFeatures.ClassicExactMoneyOffers) != 0;
 
         internal MoneyOfferDeliveryState GetOfferDeliveryState(uint target)
         {
@@ -297,7 +303,7 @@ namespace SailwindCoop.Sync
             if (!TryGetOffer(fromNetId, out MoneyOfferTerms current) || !current.Same(shown)) return false;
             _incoming.Remove(fromNetId);
             SendOffer(shown.Generation == Guid.Empty ? MoneyOfferKind.Take : MoneyOfferKind.TakeExact, fromNetId, shown);
-            Plugin.Logger.LogInfo("[Wallet] role=" + _net.Role + " takes the offer of " + fromNetId);
+            Plugin.Logger.LogInfo("[Wallet] role=" + WalletRoleLabel + " takes the offer of " + fromNetId);
             return true;
         }
 
@@ -309,18 +315,20 @@ namespace SailwindCoop.Sync
                 FromNetId = SessionGateway.LocalNetId(), ToNetId = toNetId, Kind = kind,
                 Currency = terms.Currency, Amount = terms.Amount, Generation = terms.Generation,
             };
-            if (CoopNet.IsP2PHost(_net))
+            bool dedicated = SessionGateway.IsDedicatedPlaying;
+            var classic = dedicated ? null : ClassicHost;
+            if (classic != null)
             {
-                if (msg.IsExact && !_net.ReadyPlayerSupports(toNetId, ModFeatures.ClassicExactMoneyOffers))
+                if (msg.IsExact && !classic.ReadyPlayerSupports(toNetId, ModFeatures.ClassicExactMoneyOffers))
                 {
                     if (msg.Kind == MoneyOfferKind.OfferExact)
-                        ObserveOfferStatus(msg.Refusal(ClassicOfferRefusal(toNetId)));
+                        ObserveOfferStatus(msg.Refusal(ClassicOfferRefusal(classic, toNetId)));
                 }
-                else if (!_net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered) &&
+                else if (!classic.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered) &&
                     msg.Kind == MoneyOfferKind.OfferExact)
                     ObserveOfferStatus(msg.Refusal(MoneyOfferKind.UnavailableExact));
             }
-            else if (SessionGateway.IsDedicatedPlaying &&
+            else if (dedicated &&
                 Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsHandTransfers == true)
                 Runtime.CoopBehaviour.Instance.Dedicated.SendHandOffer(msg);
             else SessionGateway.Send(msg, DeliveryMethod.ReliableOrdered);
@@ -339,42 +347,42 @@ namespace SailwindCoop.Sync
             _offerTaken = true;
         }
 
-        private MoneyOfferKind ClassicOfferRefusal(uint target) => _net.ReadyPlayerSupports(target, ModFeatures.None)
+        private static MoneyOfferKind ClassicOfferRefusal(CoopNet classic, uint target) => classic.ReadyPlayerSupports(target, ModFeatures.None)
             ? MoneyOfferKind.UpgradeRequiredExact : MoneyOfferKind.UnavailableExact;
 
         public void OnMoneyOffer(MoneyOfferMsg msg, NetPeer fromPeer)
         {
             try
             {
-                if (CoopNet.IsP2PHost(_net))
+                bool dedicated = SessionGateway.IsDedicatedPlaying;
+                var classic = dedicated ? null : ClassicHost;
+                if (classic != null)
                 {
-                    uint from = _net.PlayerNetIdForPeer(fromPeer);
+                    uint from = classic.PlayerNetIdForPeer(fromPeer);
                     if (from == 0 || msg.IsRelayRefusal || msg.ToNetId == 0 || msg.ToNetId == from) return;
-                    bool senderExact = (_net.FeaturesOf(fromPeer) & ModFeatures.ClassicExactMoneyOffers) != 0;
+                    bool senderExact = (classic.FeaturesOf(fromPeer) & ModFeatures.ClassicExactMoneyOffers) != 0;
                     if (msg.IsExact && !senderExact) return;
                     msg.FromNetId = from;   // the sender is whoever sent it
-                    if (msg.ToNetId != _net.MyNetId)
+                    if (msg.ToNetId != classic.MyNetId)
                     {
-                        bool bothExact = senderExact && _net.ReadyPlayerSupports(msg.ToNetId, ModFeatures.ClassicExactMoneyOffers);
+                        bool bothExact = senderExact && classic.ReadyPlayerSupports(msg.ToNetId, ModFeatures.ClassicExactMoneyOffers);
                         if (msg.IsExact == bothExact)
                         {
-                            if (!_net.SendToPlayer(msg.ToNetId, msg, DeliveryMethod.ReliableOrdered) && msg.Kind == MoneyOfferKind.OfferExact)
+                            if (!classic.SendToPlayer(msg.ToNetId, msg, DeliveryMethod.ReliableOrdered) && msg.Kind == MoneyOfferKind.OfferExact)
                                 fromPeer.Send(msg.Refusal(MoneyOfferKind.UnavailableExact), DeliveryMethod.ReliableOrdered);
                         }
                         else if (msg.Kind == MoneyOfferKind.OfferExact && msg.Terms.IsDisplayable)
                         {
-                            fromPeer.Send(msg.Refusal(ClassicOfferRefusal(msg.ToNetId)), DeliveryMethod.ReliableOrdered);
+                            fromPeer.Send(msg.Refusal(ClassicOfferRefusal(classic, msg.ToNetId)), DeliveryMethod.ReliableOrdered);
                         }
                         return;
                     }
                     if (msg.IsExact != senderExact) return;
                 }
-                else if (!SessionGateway.IsDedicatedPlaying) return;
+                else if (!dedicated) return;
                 else if (msg.IsExact &&
-                    (SessionGateway.IsDedicatedPlaying
-                        ? Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsExactMoneyOffers != true ||
-                            !SessionGateway.IsServerPushInDedicated(fromPeer)
-                        : (_net.FeaturesOf(fromPeer) & ModFeatures.ClassicExactMoneyOffers) == 0)) return;
+                    (Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsExactMoneyOffers != true ||
+                     !SessionGateway.IsServerPushInDedicated(fromPeer))) return;
 
                 if (msg.FromNetId == 0 || msg.FromNetId == msg.ToNetId ||
                     msg.ToNetId != SessionGateway.LocalNetId()) return;
@@ -488,7 +496,7 @@ namespace SailwindCoop.Sync
             {
                 if (!SessionGateway.IsConnected()) return;
                 if (SessionGateway.IsDedicatedPlaying) TickDedicated();
-                else if (_net.Role == Role.Client) TickClient();
+                else if (ClassicClient != null) TickClient();
             }
             catch (Exception e) { Plugin.Logger.ReportError("[Wallet] Tick failed", e, ref _tickFailures); }
         }
@@ -513,7 +521,7 @@ namespace SailwindCoop.Sync
                     }
                     return;
                 }
-                if (_net.Role != Role.Client) return;
+                if (ClassicClient == null) return;
                 if (!msg.Shared)
                 {
                     _waiting = null;
@@ -668,7 +676,7 @@ namespace SailwindCoop.Sync
         internal int[] CaptureCargoTradeDelta(int[] before)
         {
             int[] wallet = PlayerGold.currency;
-            if (_net.Role != Role.Client || _personal == null || before == null || wallet == null ||
+            if (ClassicClient == null || _personal == null || before == null || wallet == null ||
                 _synced == null || before.Length != wallet.Length || _synced.Length != wallet.Length)
                 return Array.Empty<int>();
             var delta = CargoTradeDifference(before);
@@ -703,6 +711,8 @@ namespace SailwindCoop.Sync
         /// <summary>Send the host what the game changed in the wallet since the last look.</summary>
         private void FlushLocal()
         {
+            var classic = ClassicClient;
+            if (classic == null) return;
             int[] wallet = PlayerGold.currency;
             if (Same(wallet, _synced)) return;
             var delta = new int[wallet.Length];
@@ -710,7 +720,7 @@ namespace SailwindCoop.Sync
             _synced = (int[])wallet.Clone();
             _seq++;
             _pending.Add(new KeyValuePair<uint, int[]>(_seq, delta));
-            _net.Broadcast(new WalletDeltaMsg { Seq = _seq, Delta = delta }, DeliveryMethod.ReliableOrdered);
+            classic.Broadcast(new WalletDeltaMsg { Seq = _seq, Delta = delta }, DeliveryMethod.ReliableOrdered);
         }
 
         /// <summary>
@@ -741,7 +751,7 @@ namespace SailwindCoop.Sync
                 }
                 return fee;
             }
-            if (_net.Role != Role.Client || _personal == null || wallet == null || currency < 0 ||
+            if (ClassicClient == null || _personal == null || wallet == null || currency < 0 ||
                 currency >= wallet.Length || currency >= _personal.Length) return taken;
             wallet[currency] += taken;
             int own = Mathf.RoundToInt(_personal[currency] * share);
@@ -786,10 +796,37 @@ namespace SailwindCoop.Sync
             _offerTerms = _publishedOffer = default;
         }
 
+        private static bool InWorldServerScene =>
+            Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true;
+
+        private string WalletRoleLabel => InWorldServerScene
+            ? "WorldServerClient"
+            : (_classicNet?.Role ?? Role.None).ToString();
+
+        private CoopNet ClassicTransport => InWorldServerScene ? null : _classicNet;
+
+        private CoopNet ClassicHost
+        {
+            get
+            {
+                var classic = ClassicTransport;
+                return CoopNet.IsP2PHost(classic) ? classic : null;
+            }
+        }
+
+        private CoopNet ClassicClient
+        {
+            get
+            {
+                var classic = ClassicTransport;
+                return classic?.Role == Role.Client ? classic : null;
+            }
+        }
+
         private void Remember(string text)
         {
             WalletText = text;
-            Plugin.Logger.LogInfo("[Wallet] role=" + _net.Role + " " + text);
+            Plugin.Logger.LogInfo("[Wallet] role=" + WalletRoleLabel + " " + text);
         }
     }
 }

@@ -25,14 +25,16 @@ namespace SailwindCoop.Sync
     {
         public static ShopSync Instance { get; private set; }
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classicNet;
         private string _last = "—";
 
         public string ShopText => _last;
 
+        internal ShopSync() : this(null) { }
+
         public ShopSync(CoopNet net)
         {
-            _net = net;
+            _classicNet = net;
             Instance = this;
         }
 
@@ -141,14 +143,15 @@ namespace SailwindCoop.Sync
             try
             {
                 if (msg.RemainingMs <= 0 || float.IsNaN(msg.Pos.sqrMagnitude) || float.IsInfinity(msg.Pos.sqrMagnitude)) return;
+                bool dedicated = SessionGateway.IsDedicatedActive;
                 bool managed = (msg.PrefabIndex >= ModConsumable.FirstBox && msg.PrefabIndex < ModConsumable.FirstUnit ||
-                    SessionGateway.IsDedicatedActive && ModApi.ModApiRuntime.WorldContentBoxCapacity(msg.PrefabIndex) > 0) &&
+                    dedicated && ModApi.ModApiRuntime.WorldContentBoxCapacity(msg.PrefabIndex) > 0) &&
                     ItemSync.HasConsumableTemplate(msg.PrefabIndex);
-                bool host = CoopNet.IsP2PHost(_net);
+                bool host = !dedicated && CanRestoreClassicShelves;
                 float nativeRemaining = 0f;
                 if (managed && fromPeer != null && host) return;
                 if (managed) _shelfReplay.Record(msg, Time.realtimeSinceStartup);
-                else if (SessionGateway.IsDedicatedActive)
+                else if (dedicated)
                 {
                     // Relative replays can arrive late. In the ordinary path, never let one
                     // push an active shelf deadline later; managed stock uses its own rules.
@@ -163,7 +166,7 @@ namespace SailwindCoop.Sync
                     nativeRemaining = remainingMs / 1000f;
                     if (host) msg.RemainingMs = remainingMs;
                 }
-                if (host) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (host) _classicNet.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 if (!CoordSpace.Ready) return; // the spawner prefix retries when the port is ready
                 ShipItem match = null;
                 ShopArea matchArea = null;
@@ -193,6 +196,9 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopSync] OnShopTaken: " + e.Message); }
         }
 
+        private bool CanRestoreClassicShelves =>
+            Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true && CoopNet.IsP2PHost(_classicNet);
+
         internal bool BeforeShelfUpdate(ShopItemSpawner spawner)
         {
             var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
@@ -207,10 +213,11 @@ namespace SailwindCoop.Sync
                     ClearSpawner(spawner, nativeRemaining: 0f);
                 return false;
             }
-            if (!HasShelfReplay && (_restoredClassicStock || !CoopNet.IsP2PHost(_net)) &&
+            bool restoreClassic = !_restoredClassicStock && CanRestoreClassicShelves;
+            if (!HasShelfReplay && !restoreClassic &&
                 !_classicTimers.TryGetValue(spawner, out _)) return true;
             if (!GameState.playing || GameState.currentlyLoading || spawner.itemPrefab == null || !CoordSpace.Ready) return true;
-            if (!_restoredClassicStock && CoopNet.IsP2PHost(_net))
+            if (restoreClassic)
             {
                 ReplayClassicStock(null);
                 _restoredClassicStock = true;
@@ -292,7 +299,7 @@ namespace SailwindCoop.Sync
 
         public void SendBaseline(LiteNetLib.NetPeer peer)
         {
-            if (_net.Role != Role.Host || peer == null) return;
+            if (!CanRestoreClassicShelves || peer == null) return;
             ReplayClassicStock(peer);
             foreach (var msg in _classicShelves.Pending(Time.time))
                 peer.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);

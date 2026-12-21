@@ -57,10 +57,7 @@ namespace SailwindCoop.ModApi
         {
             // Session readiness is deliberately narrower than "must not run solo".
             // Keep the latter true during reconnect, paused scenes and hosted world copies.
-            var coop = Runtime.CoopBehaviour.Instance;
-            return coop == null || coop.Net == null || (IsInSession() || coop.IsDedicatedWorldContext || coop.PendingJoinLeavesHostCopy ||
-                coop.ClientAwaitingWorldSync || coop.IsBubbleHosting || coop.HasPendingWorldJoin ||
-                coop.Reconnect?.Active == true || coop.Net.State != LinkState.Idle || coop.Net.Role != Role.None);
+            return Runtime.CoopBehaviour.Instance == null || IsInSession() || !ModApiRuntime.IsSoloWorld;
         }
 
         public static bool IsConsumableSessionReady(string modGuid)
@@ -499,6 +496,10 @@ namespace SailwindCoop.ModApi
                 return false;
             return handle.IsPeerCompatible(peerNetId);
         }
+
+        /// <summary>Reads the current sampled WorldServer tick without granting authority.</summary>
+        public static bool TryGetNetworkTimeMs(out long tickMs)
+            => CoopModApi.TryGetNetworkTimeMs(out tickMs);
 
         public static uint GetLocalNetId(string modGuid)
         {

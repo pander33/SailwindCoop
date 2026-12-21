@@ -138,6 +138,15 @@ namespace SailwindCoop.Sync
             _nextPourRetry = 0f;
             _nextPour = 0;
             AppliedPours.Clear();
+            BetterStovesDoorCompat.Reset();
+        }
+
+        internal static void OnAuthorityChanged()
+        {
+            _waitingPours.Clear();
+            _waitingPourScratch.Clear();
+            _nextPourRetry = 0f;
+            _nextPendingPoll = 0f;
         }
 
         internal static void ClearPending(int instanceId) => _pending.Remove(instanceId);
@@ -154,10 +163,7 @@ namespace SailwindCoop.Sync
         {
             if (!Active) return;
             if (Host)
-            {
                 TickWaitingPours(dt);
-                return;
-            }
             if (_pending.Count == 0) return;
             float now = Time.unscaledTime;
             if (now < _nextPendingPoll) return;

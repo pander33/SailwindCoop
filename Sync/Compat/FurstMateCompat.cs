@@ -24,7 +24,15 @@ namespace SailwindCoop.Sync
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
+        private static NetClock Clock => CoopBehaviour.Instance?.SessionClock;
+        private static bool IsClassicHost
+        {
+            get
+            {
+                var coop = CoopBehaviour.Instance;
+                return coop != null && !coop.HasDedicatedSceneOrTransition && CoopNet.IsP2PHost(coop.Net);
+            }
+        }
         private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
             (SessionGateway.IsHostOrBubbleLeader() || SessionGateway.HasRemoteModFeature(ModFeatures.FurstMate));
         private static bool Guest => SyncEnabled &&
@@ -52,6 +60,8 @@ namespace SailwindCoop.Sync
         private static Guid _dogPurchaseWorld;
         private static float _nextPurchaseStatus;
         private static bool _dedicatedDogWorldSent;
+        private static byte[] _pendingWorldPayload;
+        private static float _nextPendingWorldRetry;
         private static Dictionary<Guid, DogPurchaseJournal.Charge> PendingPurchases => CoopProfile.DogPurchases.Pending;
 
         // Reflected FurstMate API
@@ -194,9 +204,11 @@ namespace SailwindCoop.Sync
             public void Apply(Transform target, int generation)
             {
                 if (target.parent == null || generation != _generation) return;
+                var clock = Clock;
+                if (clock == null) return;
                 _parent = target.parent;
                 _motion.InterpDelayMs = Mathf.Max(PetInterpDelayMs, Plugin.Cfg.InterpDelayMs.Value);
-                _motion.Apply(target, Net.Clock.ServerTimeMs);
+                _motion.Apply(target, clock.ServerTimeMs);
             }
         }
 
@@ -488,6 +500,8 @@ namespace SailwindCoop.Sync
             _dogPurchaseWorld = System.Guid.Empty;
             _nextPurchaseStatus = 0f;
             _dedicatedDogWorldSent = false;
+            _pendingWorldPayload = null;
+            _nextPendingWorldRetry = 0f;
             _replaying = false;
             _dogGen = _catGen = _birdGen = NoGen;
             _dogSave = _catSave = null;
@@ -570,23 +584,18 @@ namespace SailwindCoop.Sync
         private static void Send(byte kind, Action<BinaryWriter> body, bool reliable = true)
         {
             if (!Host && !Guest) return;
-            SessionGateway.SendMod(CreateMessage(kind, body), ModFeatures.FurstMate,
+            var clock = Clock;
+            if (clock == null) return;
+            SessionGateway.SendMod(CreateMessage(clock, kind, body), ModFeatures.FurstMate,
                 reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
 
-        private static PetMessage CreateMessage(byte kind, Action<BinaryWriter> body)
+        private static PetMessage CreateMessage(NetClock clock, byte kind, Action<BinaryWriter> body)
         {
-            using (var data = new MemoryStream())
-            using (var writer = new BinaryWriter(data))
-            {
-                writer.Write(kind);
-                writer.Write(Net.Clock.ServerTick);
-                body(writer);
-                writer.Flush();
-                PetMessage message = Host ? (PetMessage)new PetStateMsg() : new PetRequestMsg();
-                message.Data = data.ToArray();
-                return message;
-            }
+            var data = FurstMatePacket.Write(clock, kind, body);
+            PetMessage message = Host ? (PetMessage)new PetStateMsg() : new PetRequestMsg();
+            message.Data = data;
+            return message;
         }
 
         private static void WriteV3(BinaryWriter w, Vector3 v) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
@@ -606,6 +615,19 @@ namespace SailwindCoop.Sync
 
         public static void Tick()
         {
+            if (Guest && _pendingWorldPayload != null && Time.unscaledTime >= _nextPendingWorldRetry)
+            {
+                _nextPendingWorldRetry = Time.unscaledTime + 0.5f;
+                byte[] retryData = _pendingWorldPayload;
+                _pendingWorldPayload = null;
+                try
+                {
+                    using (var ms = new MemoryStream(retryData, writable: false))
+                    using (var reader = new BinaryReader(ms))
+                        OnWorld(reader, retryData);
+                }
+                catch (Exception e) { Plugin.Logger.LogWarning("[FurstMateCompat] Pending world retry failed: " + e.Message); }
+            }
             if (Guest && _dogPurchaseWorld != System.Guid.Empty && Time.unscaledTime >= _nextPurchaseStatus &&
                 PendingPurchases.TryGetValue(_dogPurchaseWorld, out var purchase))
             {
@@ -638,17 +660,36 @@ namespace SailwindCoop.Sync
 
         public static void ResyncTo(NetPeer peer)
         {
-            if (!SyncEnabled || !CoopNet.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(ModFeatures.FurstMate)) return;
+            if (!SyncEnabled || !IsClassicHost || !SessionGateway.HasPeerModFeature(ModFeatures.FurstMate)) return;
+            var clock = Clock;
+            if (clock == null) return;
             var world = HostPurchaseWorld();
-            peer.Send(CreateMessage(MsgDogPurchaseWorld, w => w.Write(world.ToByteArray())), DeliveryMethod.ReliableOrdered);
+            peer.Send(CreateMessage(clock, MsgDogPurchaseWorld, w => w.Write(world.ToByteArray())), DeliveryMethod.ReliableOrdered);
             _nextWorld = 0f;
             _lastWorldHomes = null;
         }
 
         internal static void PrepareHostSave(NetPeer peer)
         {
-            if (SyncEnabled && CoopNet.IsP2PHost(Net) && SessionGateway.HasPeerModFeature(ModFeatures.FurstMate))
+            if (SyncEnabled && IsClassicHost && SessionGateway.HasPeerModFeature(ModFeatures.FurstMate))
                 HostPurchaseWorld();
         }
     }
+
+    internal static class FurstMatePacket
+    {
+        internal static byte[] Write(NetClock clock, byte kind, Action<BinaryWriter> body)
+        {
+            using (var data = new MemoryStream())
+            using (var writer = new BinaryWriter(data))
+            {
+                writer.Write(kind);
+                writer.Write(clock.ServerTick);
+                body(writer);
+                writer.Flush();
+                return data.ToArray();
+            }
+        }
+    }
+
 }

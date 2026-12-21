@@ -22,8 +22,9 @@ namespace SailwindCoop.Sync
             Guid ownerPlayerId = default(Guid))
             => ExportSaveToWorldDirectoryAtEpoch(sourceSaveBytes, targetWorldDir, worldName, ownerPlayerId, 1UL);
 
-        internal static string PublishNewWorldPack(byte[] sourceSaveBytes, string preferredDestination, string worldName)
+        internal static string PublishNewWorldPack(byte[] sourceSaveBytes, string preferredDestination, string worldName, Func<bool> canPublish)
         {
+            if (canPublish == null) throw new ArgumentNullException(nameof(canPublish));
             if (string.IsNullOrWhiteSpace(preferredDestination))
                 throw new ArgumentException("World pack destination must not be empty.", nameof(preferredDestination));
 
@@ -54,15 +55,60 @@ namespace SailwindCoop.Sync
             string destination = PathExists(preferred) ? Path.Combine(parent, baseName + "-" + suffix) : preferred;
             if (PathExists(Path.Combine(stage, "previous.manifest")) || PathExists(Path.Combine(stage, "previous.manifest.bak")))
                 throw new InvalidDataException("A fresh pack cannot contain a prior checkpoint.");
-            try { Directory.Move(stage, destination); }
+            void Promote(string target)
+            {
+                if (!canPublish())
+                {
+                    CleanRefusedStage(parent, "." + baseName + "-staging-" + suffix, stage);
+                    throw new InvalidDataException("The loaded Solo save changed. Reopen the menu to export it.");
+                }
+                Directory.Move(stage, target);
+            }
+            try { Promote(destination); }
             catch (IOException) when (destination == preferred && PathExists(preferred))
             {
                 // A concurrent export won the preferred name. Move only our
                 // already verified directory into a different fresh destination.
                 destination = Path.Combine(parent, baseName + "-" + suffix);
-                Directory.Move(stage, destination);
+                Promote(destination);
             }
             return destination;
+        }
+
+        private static void CleanRefusedStage(string parent, string leaf, string stage)
+        {
+            // Cleanup is optional. If the private staging tree no longer has the
+            // exact generated sibling path or contains any links, leave it parked.
+            try
+            {
+                string expected = Path.GetFullPath(Path.Combine(parent, leaf));
+                string absolute = Path.GetFullPath(stage);
+                if (!string.Equals(absolute, expected, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(absolute))
+                    return;
+
+                var root = new DirectoryInfo(absolute);
+                for (var dir = root; dir != null; dir = dir.Parent)
+                    if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) return;
+
+                string prefix = absolute + Path.DirectorySeparatorChar;
+                var directories = new Stack<DirectoryInfo>();
+                directories.Push(root);
+                while (directories.Count != 0)
+                {
+                    foreach (var entry in directories.Pop().EnumerateFileSystemInfos())
+                    {
+                        if (!Path.GetFullPath(entry.FullName).StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                            (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                            return;
+                        if (entry is DirectoryInfo child) directories.Push(child);
+                    }
+                }
+                Directory.Delete(absolute, recursive: true);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                // Refusing publication is sufficient even when cleanup cannot be verified.
+            }
         }
 
         private static bool PathExists(string path) => File.Exists(path) || Directory.Exists(path);

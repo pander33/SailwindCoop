@@ -444,10 +444,15 @@ namespace SailwindCoop.Sync
             _broadcastQueued = true;
         }
 
+        private static bool CanPublishTarpSnapshot() =>
+            TarpSyncEnabled && Active && SessionGateway.IsGameplayConnected() && (Host || Client) &&
+            CoopBehaviour.Instance?.Dedicated is DedicatedClientSession client && client.IsConnected &&
+            client.HasPublishedWorldSession && SessionGateway.HasAnyModPeer(ModFeatures.TentandPlank);
+
         private static void FlushBroadcast()
         {
             _broadcastQueued = false;
-            if (!TarpSyncEnabled || Net == null) return;
+            if (!CanPublishTarpSnapshot()) return;
             string payload = BuildPayload();
             if (payload == null) return;
             if (!TarpStateMsg.Fits(payload))

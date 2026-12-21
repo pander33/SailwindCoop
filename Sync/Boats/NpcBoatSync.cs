@@ -36,7 +36,8 @@ namespace SailwindCoop.Sync
     {
         public static NpcBoatSync Instance { get; private set; }
 
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
+        private readonly CoopNet _classic;
 
         /// <summary>Частота снапшотов. Корабли ИИ тихоходны, 5 Гц с интерполяцией хватает.</summary>
         public float SendHz = 5f;
@@ -125,9 +126,12 @@ namespace SailwindCoop.Sync
         private Runtime.CoopLog.Repeat _hostReport;
         private Runtime.CoopLog.Repeat _clientReport;
 
-        public NpcBoatSync(CoopNet net)
+        public NpcBoatSync(NetClock clock) : this(clock, null) { }
+
+        internal NpcBoatSync(NetClock clock, CoopNet classic)
         {
-            _net = net;
+            _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+            _classic = classic;
             Instance = this;
         }
 
@@ -227,7 +231,7 @@ namespace SailwindCoop.Sync
             if (count == 0) return;
             var arr = _batchArrays[count] ?? (_batchArrays[count] = new NpcBoatStateMsg.Entry[count]);
             _batch.CopyTo(arr);
-            _outboundNpc.Tick = _net.Clock.ServerTick;
+            _outboundNpc.Tick = _clock.ServerTick;
             _outboundNpc.Boats = arr;
             PublishNpcState(_outboundNpc, DeliveryMethod.Unreliable);
         }
@@ -251,9 +255,11 @@ namespace SailwindCoop.Sync
             else SessionGateway.Send(state, method);
         }
 
+        private bool CanSendClassicBaseline => !SessionGateway.IsDedicatedActive && CoopNet.IsP2PHost(_classic);
+
         internal void QueueClassicBaseline(NetPeer peer)
         {
-            if (peer == null || !CoopNet.IsP2PHost(_net) || !_net.CanPeerExchangeItems(peer)) return;
+            if (peer == null || !CanSendClassicBaseline || !_classic.CanPeerExchangeItems(peer)) return;
             // Keep the queue bounded even in a scene with unavailable native
             // slots where no baseline can yet be drained.
             _classicBaselineKeys.Clear();
@@ -290,12 +296,12 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            if (_pendingClassicBaselines.Count == 0) return;
+            if (!CanSendClassicBaseline || _pendingClassicBaselines.Count == 0) return;
             _classicBaselineKeys.Clear();
             _classicBaselineKeys.AddRange(_pendingClassicBaselines.Keys);
             foreach (var peer in _classicBaselineKeys)
             {
-                if (peer.ConnectionState != ConnectionState.Connected || !_net.CanPeerExchangeItems(peer))
+                if (peer.ConnectionState != ConnectionState.Connected || !_classic.CanPeerExchangeItems(peer))
                 {
                     _pendingClassicBaselines.Remove(peer);
                     continue;
@@ -321,7 +327,7 @@ namespace SailwindCoop.Sync
                     if (boat != null) _batch.Add(Capture(index, boat, remember: false));
                 }
                 if (_batch.Count == 0) continue;
-                var baseline = new NpcBoatStateMsg { Tick = _net.Clock.ServerTick, Boats = _batch.ToArray() };
+                var baseline = new NpcBoatStateMsg { Tick = _clock.ServerTick, Boats = _batch.ToArray() };
                 if (peer != null) peer.Send(baseline, DeliveryMethod.ReliableOrdered);
                 else PublishNpcState(baseline, DeliveryMethod.ReliableOrdered);
                 --budget;
@@ -443,8 +449,8 @@ namespace SailwindCoop.Sync
 
             try
             {
-                double localNow = _net.Clock.LocalTimeMs;
-                double serverNow = localNow + _net.Clock.OffsetMs;
+                double localNow = _clock.LocalTimeMs;
+                double serverNow = localNow + _clock.OffsetMs;
                 for (int i = 0; i < msg.Boats.Length; i++)
                 {
                     var e = msg.Boats[i];
@@ -683,8 +689,8 @@ namespace SailwindCoop.Sync
             }
 
             EnsureAfterPhysicsCoroutine();
-            double localNow = _net.Clock.LocalTimeMs;
-            double serverNow = localNow + _net.Clock.OffsetMs;
+            double localNow = _clock.LocalTimeMs;
+            double serverNow = localNow + _clock.OffsetMs;
             float invScale = 1f / Mathf.Max(Time.timeScale, 0.0001f);
             foreach (var cb in _client.Values)
             {
@@ -875,12 +881,11 @@ namespace SailwindCoop.Sync
                 if (__instance == null || __instance.closeToPlayer) return;
 
                 var coop = Runtime.CoopBehaviour.Instance;
-                if (coop == null || coop.Net == null) return;
-                if (!SessionGateway.IsBubbleLeader() || !SessionGateway.IsConnected()) return;
-                if (coop.Players == null) return;
+                var players = coop?.Players;
+                if (players == null || !SessionGateway.IsBubbleLeader() || !SessionGateway.IsConnected()) return;
 
                 _remotePositions.Clear();
-                coop.Players.CollectRemotePositions(_remotePositions);
+                players.CollectRemotePositions(_remotePositions);
                 if (_remotePositions.Count == 0) return;
 
                 Vector3 at = __instance.transform.position;

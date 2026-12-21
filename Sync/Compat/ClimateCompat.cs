@@ -18,7 +18,7 @@ namespace SailwindCoop.Sync
         private static ClimateCompat _instance;
         internal static bool Ready => _instance != null;
 
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
         private Type _cellType;
         private FieldInfo _cells, _systems;
         private FieldInfo _origin, _velocity, _radius, _intensity, _moistureDelta, _spawnDay, _lifespanDays;
@@ -31,7 +31,7 @@ namespace SailwindCoop.Sync
         private long _lastTick = long.MinValue;
         private ClimateStateMsg _pending;
 
-        internal ClimateCompat(CoopNet net) { _net = net; }
+        internal ClimateCompat(NetClock clock) { _clock = clock ?? throw new ArgumentNullException(nameof(clock)); }
 
         internal void InstallPatches(Harmony harmony)
         {
@@ -82,7 +82,10 @@ namespace SailwindCoop.Sync
             return method;
         }
 
-        private bool GuestWorld => SessionGateway.IsBubbleMember() &&
+        private static bool IsClimateAuthoritative =>
+            CoopNet.IsP2PHost(Runtime.CoopBehaviour.Instance?.Net) || SessionGateway.IsEconomyAuthority();
+
+        private bool GuestWorld => SessionGateway.IsConnected() && !IsClimateAuthoritative &&
             SessionGateway.HasRemoteModFeature(ModFeatures.Climate) && GameState.playing && !GameState.currentlyLoading;
 
         private static bool PreRandomize() => _instance?.GuestWorld != true;
@@ -91,7 +94,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_instance != null && SessionGateway.IsHostOrBubbleLeader()) _instance._dirty = true;
+                if (_instance != null && IsClimateAuthoritative) _instance._dirty = true;
             }
             catch (Exception e) { _instance?.Warn(e); }
         }
@@ -113,15 +116,14 @@ namespace SailwindCoop.Sync
             _instance._dirty = true;
             _instance._daySent = int.MinValue;
             _instance._lastTick = long.MinValue;
-            _instance._pending = null;
         }
 
         internal void Receive(ClimateStateMsg state)
         {
             bool serverPush = SessionGateway.IsServerPushInDedicated();
-            bool memberOrCatchup = SessionGateway.IsBubbleMember() ||
+            bool canReceive = !IsClimateAuthoritative ||
                 SessionGateway.IsDedicatedCatchingUp || serverPush;
-            if (_instance != this || state == null || !memberOrCatchup ||
+            if (_instance != this || state == null || !canReceive ||
                 !SessionGateway.HasRemoteModFeature(ModFeatures.Climate))
                 return;
             if (!serverPush && state.Tick <= _lastTick)
@@ -135,14 +137,20 @@ namespace SailwindCoop.Sync
             if (_instance != this || !SessionGateway.IsConnected() || !GameState.playing || GameState.currentlyLoading) return;
             try
             {
-                if (GuestWorld)
+                if (_pending != null)
                 {
                     // The environment stream owns GameState.day. Wait for it before rebuilding the
                     // grid so Climate's seasonal model uses the same day as the received pressure.
-                    if (_pending == null || _pending.Day > GameState.day) return;
-                    if (Apply(_pending)) _pending = null;
+                    if (_pending.Day > GameState.day) return;
+                    if (Apply(_pending))
+                    {
+                        _pending = null;
+                        _dirty = false;
+                        _daySent = GameState.day;
+                    }
+                    return;
                 }
-                else if (SessionGateway.IsHostOrBubbleLeader() && (_dirty || _daySent != GameState.day))
+                if (IsClimateAuthoritative && (_dirty || _daySent != GameState.day))
                 {
                     var snapshot = Capture();
                     if (snapshot == null) return;
@@ -168,7 +176,7 @@ namespace SailwindCoop.Sync
             var state = new ClimateStateMsg
             {
                 Day = GameState.day,
-                Tick = _net.Clock.ServerTick,
+                Tick = _clock.ServerTick,
                 Cells = new ClimateCellState[cells.Count],
                 PressureSystems = new Vector3[systems.Count],
             };

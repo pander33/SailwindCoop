@@ -100,7 +100,7 @@ namespace SailwindCoop.Sync
         }
         private void CaptureOrb(Carry carry, OrbBody body)
         {
-            body.OrbId = carry.Id; body.ParentId = carry.Parent; body.Tick = _net.Clock.ServerTick;
+            body.OrbId = carry.Id; body.ParentId = carry.Parent; body.Tick = _clock.ServerTick;
             body.Held = Local(carry.Orb) || carry.Holder != 0;
             body.RealPos = CoordSpace.LocalToReal(carry.Orb.transform.position); body.Rot = carry.Orb.transform.rotation;
             body.ParentReal = CoordSpace.LocalToReal(carry.Orb.totem.position); body.ParentRot = carry.Orb.totem.rotation;
@@ -164,8 +164,8 @@ namespace SailwindCoop.Sync
                 }
             }
             bool send = _orbTimer >= 1f / 15f; if (send) _orbTimer = 0;
-            double localNow = _net.Clock.LocalTimeMs;
-            double serverNow = localNow + _net.Clock.OffsetMs;
+            double localNow = _clock.LocalTimeMs;
+            double serverNow = localNow + _clock.OffsetMs;
             bool isLeader = SessionGateway.IsBubbleLeader();
             bool isMember = SessionGateway.IsBubbleMember();
             foreach (var carry in _orbs.Values)

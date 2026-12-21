@@ -17,6 +17,7 @@ namespace SailwindCoop.WorldServer
             if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.SailwindRadio) == 0 || sender.BubbleId == 0u)
                 return false;
 
+            _radioByBubble.Remove(0u);
             _radioByBubble[sender.BubbleId] = CloneRadioState(msg);
             _latestRadioBubbleId = sender.BubbleId;
             BroadcastInBubble(transport, peers, sender, ModFeatures.SailwindRadio, msg);

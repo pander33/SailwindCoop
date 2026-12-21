@@ -144,6 +144,7 @@ namespace SailwindCoop.Runtime
         private bool _open;
         private bool _typingName;
         private string _nameDraft = "";
+        private int _nameDraftProfileRevision;
         private int _typingEndedFrame = -1;
         private float _refreshAt;
         private bool _broken;
@@ -668,7 +669,7 @@ namespace SailwindCoop.Runtime
         private void OnPlayerNamePressed()
         {
             CoopKeybinds.CancelCapture(KeyCaptureSource.GameMenu, playSound: false);
-            if (_coop.Net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting)
+            if (!_coop.CanManageClientProfile)
             {
                 _typingName = false;
                 return;
@@ -680,6 +681,7 @@ namespace SailwindCoop.Runtime
                 Refresh();
                 return;
             }
+            _nameDraftProfileRevision = _coop.ClientProfileRevision;
             _nameDraft = _window.PlayerNameField ?? Plugin.Cfg.PlayerName.Value ?? "Player";
             _typingName = true;
             UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.25f);
@@ -809,9 +811,12 @@ namespace SailwindCoop.Runtime
         private void CommitNameDraft()
         {
             _typingName = false;
-            if (_coop.Net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
+            if (!CanCommitNameDraft()) return;
             _window.SetPlayerName(_nameDraft);
         }
+
+        private bool CanCommitNameDraft() =>
+            _coop.CanManageClientProfile && _nameDraftProfileRevision == _coop.ClientProfileRevision;
 
         private void ReadNameTyping()
         {
@@ -878,8 +883,8 @@ namespace SailwindCoop.Runtime
         private void RefreshGeneral()
         {
             SetPrimaryLayout(narrow: false);
-            bool canEditName = _coop.Net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.IsBubbleHosting;
-            if (!canEditName && _typingName)
+            bool canEditName = _coop.CanManageClientProfile;
+            if (_typingName && !CanCommitNameDraft())
                 _typingName = false;
 
             string playerName = _window.PlayerNameField ?? Plugin.Cfg.PlayerName.Value ?? "Player";

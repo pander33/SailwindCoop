@@ -102,8 +102,25 @@ namespace SailwindCoop.Sync
 
         public static void OnAuthorityChanged()
         {
+            DetachHostTap();
+            DisableGuestSession();
+            _worker?.ResetStreams();
             _lastSentState = null;
             _stateDirty = true;
+            _wasHostPlaying = false;
+            _lastHostActiveRadioId = 0;
+            _guestHasState = false;
+            _guestActiveRadioId = 0;
+            _guestActivePlaying = false;
+            _guestTitle = "";
+            _guestArtist = "";
+            _guestAlbum = "";
+            _guestMetaDirty = false;
+            HostDevicesScratch.Clear();
+            GuestDesired.Clear();
+            GuestDesiredIds.Clear();
+            GuestPendingApply.Clear();
+            PendingGuestKnobs.Clear();
         }
 
         public static void Install(Harmony harmony)

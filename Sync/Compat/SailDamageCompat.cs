@@ -197,7 +197,11 @@ namespace SailwindCoop.Sync
 
         private static void SewPostfix(ShipItem cloth)
         {
-            if (Active && cloth != null) _sewnBolts.Add(cloth);
+            try
+            {
+                if (Active && cloth != null) _sewnBolts.Add(cloth);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[SailDmgCompat] SewPostfix: " + e.Message); }
         }
 
         // Periodic damage sampling

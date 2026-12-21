@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 using SailwindCoop.Sync;
 
 internal static class HandoffProductionTests
@@ -18,6 +19,29 @@ internal static class HandoffProductionTests
     }
 
     private static bool Calls(MethodDefinition m, string name) => m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
+    private static Instruction FindCall(MethodDefinition method, string target, string declaringType = null)
+        => method.Body.Instructions.FirstOrDefault(i => i.Operand is MethodReference call && call.Name == target &&
+            (declaringType == null || call.DeclaringType.Name == declaringType));
+
+    private static bool CallsBefore(MethodDefinition method, string before, string after)
+    {
+        var gate = FindCall(method, before);
+        var use = FindCall(method, after);
+        return gate != null && use != null && gate.Offset < use.Offset;
+    }
+
+    internal static bool HasWorldServerLegacyItemFence(TypeDefinition items)
+    {
+        var legacy = items.Methods.Single(m => m.Name == "get_LegacyTransport");
+        var world = items.Methods.Single(m => m.Name == "get_HasWorldServerItemContext");
+        var check = FindCall(legacy, world.Name, "ItemSync")?.Next;
+        var role = FindCall(legacy, "get_Role", "CoopNet");
+        return Calls(world, "get_HasDedicatedSceneOrTransition") &&
+            check != null && (check.OpCode.Code == Code.Brtrue || check.OpCode.Code == Code.Brtrue_S) &&
+            check.Operand is Instruction denied && denied.OpCode == OpCodes.Ldnull &&
+            denied.Next?.OpCode == OpCodes.Ret && role != null && check.Offset < role.Offset;
+    }
+
     internal static void Run(Action<string, Action> test, Action<bool, string> assert, string gamePath)
     {
         test("Dedicated deck freeze covers manifest and its mutating revision builder until ordered commit", () =>
@@ -197,7 +221,10 @@ internal static class HandoffProductionTests
                 var click = items.Methods.Single(m => m.Name == "HandleClassicCarrierClick");
                 assert(Calls(ingress, "TryOpen") && Calls(ingress, "FinishHost") && Calls(ingress, "FinishActor") &&
                     Calls(ingress, "IsHostPeer") && Calls(ingress, "ReceiveClassicCarrierOrder") &&
-                    Calls(ingress, "ReceiveClassicCarrierReply") && Calls(ingress, "get_IsDedicatedActive") &&
+                    Calls(ingress, "ReceiveClassicCarrierReply") && HasWorldServerLegacyItemFence(items) &&
+                    CallsBefore(ingress, "get_LegacyTransport", "TryOpen") &&
+                    CallsBefore(ingress, "CanPeerExchangeItems", "ReceiveClassicCarrierOrder") &&
+                    CallsBefore(ingress, "IsHostPeer", "ReceiveClassicCarrierReply") &&
                     Calls(items.Methods.Single(m => m.Name == "OnTradeSaleReceipt"), "BeginLanCart"),
                     "handshake or authenticated ingress missing");
                 assert(Calls(hook.Methods.Single(m => m.Name == "BeginInsert"), "HandleClassicCarrierClick") &&
@@ -217,7 +244,10 @@ internal static class HandoffProductionTests
                 var quote = items.Methods.Single(m => m.Name == "TryQuoteClassicCarrier");
                 var receive = items.Methods.Single(m => m.Name == "ReceiveClassicCarrierOrder");
                 var commit = items.Methods.Single(m => m.Name == "CommitClassicCarrier");
-                assert(Calls(ingress, "AuthenticatedClassicSteamId") && Calls(ingress, "get_IsDedicatedActive") &&
+                assert(HasWorldServerLegacyItemFence(items) && CallsBefore(ingress, "get_LegacyTransport", "Decode") &&
+                    CallsBefore(ingress, "CanPeerExchangeItems", "AuthenticatedClassicSteamId") &&
+                    CallsBefore(ingress, "AuthenticatedClassicSteamId", "ReceiveClassicCarrierOrder") &&
+                    CallsBefore(ingress, "IsFromServer", "ReceiveClassicCarrierReply") &&
                     Calls(items.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest"), "AllowsLegacyClassicCarrier") &&
                     Calls(quote, "GetTransportPrice") && Calls(quote, "GetWithdrawPrice") &&
                     Calls(receive, "Find") && Calls(receive, "TryQuoteClassicCarrier") && Calls(receive, "CommitClassicCarrier"),

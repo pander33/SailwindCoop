@@ -8,6 +8,7 @@
   </PropertyGroup>
   <!-- Offline only: source-link the actual components; never load the game or run a mod build target. -->
   <ItemGroup>
+    <Compile Include="../../Net/NetClock.cs" Link="NetClock.cs" />
     <Compile Include="../../Net/NetRegistry.cs" Link="NetRegistry.cs" />
     <Compile Include="../../Sync/Items/LightSync.cs" Link="LightSync.cs" />
     <Compile Include="../../Sync/Items/ShipItemRegistry.cs" Link="ShipItemRegistry.cs" />

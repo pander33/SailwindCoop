@@ -17,7 +17,7 @@ namespace SailwindCoop.Sync
     /// </summary>
     public sealed partial class WindTotemSync
     {
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
         private GoPointer _gp;
         private WindTotemOrb _windOrb;
         private uint _windCarryRequest;
@@ -34,7 +34,8 @@ namespace SailwindCoop.Sync
         private bool IsConnectedSession => SessionGateway.IsGameplayConnected();
         private bool IsClientSession => SessionGateway.IsBubbleMember() && SessionGateway.IsGameplayConnected();
 
-        public WindTotemSync(CoopNet net) { _net = net; Instance = this; }
+        internal WindTotemSync(NetClock clock) { _clock = clock; Instance = this; }
+        public WindTotemSync(CoopNet net) : this(net?.Clock) { }
 
         public void Tick(float dt)
         {

@@ -36,7 +36,7 @@ namespace SailwindCoop.Runtime
         private GUIStyle _plateStyle, _titleStyle, _hintStyle;
 
         /// <param name="allowed">In a session, in a loaded world, outside every menu.</param>
-        public void Update(KeyCode key, bool allowed, CoopNet net, WalletSync wallet, PlayerSync players)
+        public void Update(KeyCode key, bool allowed, WalletSync wallet, PlayerSync players)
         {
             _title = _hint = "";
             _promptFrom = 0;
@@ -68,7 +68,7 @@ namespace SailwindCoop.Runtime
                 {
                     _promptFrom = aimed;
                     _promptTerms = offer;
-                    _title = net.GetPlayerName(aimed) + " holds out " + offer.Amount + " " + PlayerGold.GetCurrencyName(offer.Currency);
+                    _title = CoopBehaviour.ResolveMoneyHandPlayerName(aimed) + " holds out " + offer.Amount + " " + PlayerGold.GetCurrencyName(offer.Currency);
                     _hint = "Press " + keyLabel + " to take it" + (offer.Generation == System.Guid.Empty ? " (legacy offer)" : "");
                     if (Input.GetKeyDown(key))
                     {
@@ -137,13 +137,13 @@ namespace SailwindCoop.Runtime
                     _hint = "No money sent.    " + release;
                     return;
                 case MoneyOfferDeliveryState.Waiting:
-                    _title = "Waiting for " + net.GetPlayerName(_to) + " to receive the offer";
+                    _title = "Waiting for " + CoopBehaviour.ResolveMoneyHandPlayerName(_to) + " to receive the offer";
                     _hint = "No money sent yet.    " + release;
                     return;
             }
 
             players.SustainEmote(EmoteId.Offer);
-            _title = "Holding out " + _amount + " " + PlayerGold.GetCurrencyName(_currency) + " to " + net.GetPlayerName(_to);
+            _title = "Holding out " + _amount + " " + PlayerGold.GetCurrencyName(_currency) + " to " + CoopBehaviour.ResolveMoneyHandPlayerName(_to);
             _hint = (delivery == MoneyOfferDeliveryState.Legacy ? "Legacy offer    " : "") +
                 "Wheel: amount    Middle button: currency    " + release;
         }

@@ -22,7 +22,7 @@ namespace SailwindCoop.Sync
     {
         private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classic;
         private readonly PlayerSync _players;
 
         private PlayerEmbarkerNew _emb;
@@ -49,9 +49,11 @@ namespace SailwindCoop.Sync
         /// <summary>Called once per request: success flag and a line for the menu.</summary>
         public Action<bool, string> Done;
 
+        public BoatTeleport(PlayerSync players) : this(null, players) { }
+
         public BoatTeleport(CoopNet net, PlayerSync players)
         {
-            _net = net;
+            _classic = net;
             _players = players;
         }
 
@@ -385,7 +387,7 @@ namespace SailwindCoop.Sync
             var auth = coop != null ? coop.Authority : null;
             bool bubbleMode = auth != null && auth.HasBubbleAssignment;
 
-            if (coop != null && coop.IsDedicatedActive && !bubbleMode)
+            if (IsWorldServerDeckUnavailable(coop, bubbleMode))
                 return null;
 
             if (bubbleMode)
@@ -393,9 +395,10 @@ namespace SailwindCoop.Sync
 
             if (Usable(_deckBoat, ref tooFar)) return _deckBoat;
 
-            if (_net.Role == Role.Client && _net.State == LinkState.Connected)
+            var classic = coop?.HasDedicatedSceneOrTransition == true ? null : _classic;
+            if (classic?.Role == Role.Client && classic.State == LinkState.Connected)
             {
-                foreach (SessionMemberInfo member in _net.RosterSnapshot)
+                foreach (SessionMemberInfo member in classic.RosterSnapshot)
                 {
                     if (!member.IsHost || member.BoatIndex < 0 || member.BoatIndex >= BoatLocator.NoBoat) continue;
                     Transform boat = BoatLocator.FindByIndex((ushort)member.BoatIndex);
@@ -412,6 +415,9 @@ namespace SailwindCoop.Sync
                 if (Usable(boat, ref tooFar)) return boat;
             return null;
         }
+
+        private static bool IsWorldServerDeckUnavailable(CoopBehaviour coop, bool bubbleMode) =>
+            coop?.HasDedicatedSceneOrTransition == true && (!coop.IsDedicatedActive || !bubbleMode);
 
         private Transform PickBubbleBoat(CoopBehaviour coop, CoopSessionContext auth, ref bool tooFar)
         {

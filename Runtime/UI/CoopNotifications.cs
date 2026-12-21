@@ -36,7 +36,14 @@ namespace SailwindCoop.Runtime
 		public void Add(GameplayNoticeMsg msg, CoopNet net)
 		{
 			if (msg == null) return;
-			string actor = msg.ActorNetId == 0 ? "Player" : net.GetPlayerName(msg.ActorNetId);
+			AddWithPlayerNames(msg, net == null ? null : net.GetPlayerName);
+		}
+
+		internal void AddWithPlayerNames(GameplayNoticeMsg msg, System.Func<uint, string> playerName)
+		{
+			if (msg == null) return;
+						string actor = msg.ActorNetId == 0 ? "Player" :
+				playerName?.Invoke(msg.ActorNetId) ?? "Player " + msg.ActorNetId;
 			string text;
 			switch (msg.Kind)
 			{

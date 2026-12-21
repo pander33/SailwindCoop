@@ -22,11 +22,11 @@ namespace SailwindCoop.Sync
         private bool CanSendTradeSales => !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo &&
             IsClientSession && TradeProfileReady() &&
             _tradeWorld != Guid.Empty && (BetterTradeBookCompat.Ready || (EconomyOverhaulCompat.TradeSalesOn &&
-            (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0)));
+            (SessionGateway.IsDedicatedPlaying || (LegacyHostFeatures & ModFeatures.EconomyTradeSales) != 0)));
 
         private bool PeerTrades(NetPeer peer) => SessionGateway.IsDedicatedPlaying ||
-            (_net.FeaturesOf(peer) & (ModFeatures.VirtualCrewTrade | ClassicCarrierMessage.AnyCheckout | ClassicCarrierMessage.AnyRecovery)) != 0 ||
-            (EconomyOverhaulCompat.TradeSalesOn && (_net.FeaturesOf(peer) & ModFeatures.EconomyTradeSales) != 0);
+            (LegacyPeerFeatures(peer) & (ModFeatures.VirtualCrewTrade | ClassicCarrierMessage.AnyCheckout | ClassicCarrierMessage.AnyRecovery)) != 0 ||
+            (EconomyOverhaulCompat.TradeSalesOn && (LegacyPeerFeatures(peer) & ModFeatures.EconomyTradeSales) != 0);
 
         private static Guid HostTradeWorld()
         {
@@ -235,7 +235,7 @@ namespace SailwindCoop.Sync
                 if (SessionGateway.IsDedicatedPlaying)
                     SessionGateway.Send(saleMsg, DeliveryMethod.ReliableOrdered);
                 else
-                    _net.SendMod(saleMsg, (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0 && EconomyOverhaulCompat.TradeSalesOn
+                    LegacyTransport?.SendMod(saleMsg, (LegacyHostFeatures & ModFeatures.EconomyTradeSales) != 0 && EconomyOverhaulCompat.TradeSalesOn
                         ? ModFeatures.EconomyTradeSales : ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
             }
         }
@@ -281,10 +281,10 @@ namespace SailwindCoop.Sync
         internal void OnTradeSaleReceipt(TradeSaleReceiptMsg msg, NetPeer fromPeer)
         {
             bool allowEconomyOverhaul = EconomyOverhaulCompat.TradeSalesOn &&
-                (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0);
+                (SessionGateway.IsDedicatedPlaying || (LegacyHostFeatures & ModFeatures.EconomyTradeSales) != 0);
             if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsFromServer(fromPeer) ||
                 msg.World == Guid.Empty || (!HostCargoTrade && !allowEconomyOverhaul &&
-                (_net.HostModFeatures & (ClassicCarrierMessage.AnyCheckout | ClassicCarrierMessage.AnyRecovery)) == 0)) return;
+                (LegacyHostFeatures & (ClassicCarrierMessage.AnyCheckout | ClassicCarrierMessage.AnyRecovery)) == 0)) return;
             if (!TradeProfileReady() || (SessionGateway.IsDedicatedActive && msg.World != _tradeWorld)) return;
             if (msg.Sale == Guid.Empty)
             {

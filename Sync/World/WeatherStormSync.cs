@@ -17,7 +17,7 @@ namespace SailwindCoop.Sync
         private float _attraction;
         private bool _haveAttraction;
         private readonly ItemStateGate _gate = new ItemStateGate();
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
         private readonly BetterStormCompat _betterStorm;
         private readonly ClimateCompat _climate;
         private float _sendTimer;
@@ -27,11 +27,11 @@ namespace SailwindCoop.Sync
         /// <summary>Re-anchor rate (Hz). Storms move slowly (~12 m/s by wind), so this is plenty.</summary>
         public float StormHz = 2f;
 
-        public WeatherStormSync(CoopNet net)
+        public WeatherStormSync(NetClock clock)
         {
-            _net = net;
-            _betterStorm = new BetterStormCompat(net);
-            _climate = new ClimateCompat(net);
+            _clock = clock ?? throw new System.ArgumentNullException(nameof(clock));
+            _betterStorm = new BetterStormCompat(_clock);
+            _climate = new ClimateCompat(_clock);
             Instance = this;
         }
 
@@ -68,6 +68,7 @@ namespace SailwindCoop.Sync
             _resyncAsked = false;
             _gate.Clear();
             _lastStormTick = long.MinValue;
+            _betterStorm.Clear();
         }
         /// <summary>Host: a client finished loading and has no world-stream state yet.</summary>
         public void Resync()
@@ -126,7 +127,7 @@ namespace SailwindCoop.Sync
                 Active = new bool[storms.Length],
                 BetterStormEnabled = _betterStorm.CaptureEnabled(storms),
                 Distance = WeatherStorms.currentStormDistance,
-                TotemAttraction = WeatherStorms.totemAttraction, Revision = CaptureAttraction(), Tick = _net.Clock.ServerTick,
+                TotemAttraction = WeatherStorms.totemAttraction, Revision = CaptureAttraction(), Tick = _clock.ServerTick,
             };
             for (int i = 0; i < storms.Length; i++)
             {

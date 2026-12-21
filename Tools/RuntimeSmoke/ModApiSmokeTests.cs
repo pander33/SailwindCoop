@@ -505,6 +505,9 @@ public static class BridgeSmokeProgram
     {
         if (CoopModBridge.IsCoopLoaded) throw new Exception(""Expected IsCoopLoaded=false without SailwindCoop"");
         if (CoopModBridge.IsInSession) throw new Exception(""Expected IsInSession=false offline"");
+        long soloTick = 42L;
+        if (CoopModBridge.TryGetNetworkTimeMs(out soloTick) || soloTick != 0L)
+            throw new Exception(""Missing Co-op must not supply a clock"");
         if (CoopModBridge.Topology != CoopModBridge.TopologyOffline) throw new Exception(""Expected TopologyOffline=0"");
         if (CoopModBridge.TopologyEmbeddedBubble != 2 || CoopModBridge.TopologyDedicated != 3)
             throw new Exception(""Topology constants swapped in CoopModBridge"");
@@ -587,6 +590,34 @@ public static class BridgeSmokeProgram
         bridge.SetInputCapture(CoopModBridge.CaptureNone);
     }
 
+    // The real runtime is loaded but has no Unity world. A modeled delegate verifies C# 5
+    // SDK forwarding independently; native publication is guarded by separate clock tests.
+    private static void VerifyNetworkTimeBridge()
+    {
+        long tick = 42L;
+        if (CoopModBridge.TryGetNetworkTimeMs(out tick) || tick != 0L)
+            throw new Exception(""Loaded runtime without a published, sampled world must not supply a clock"");
+        var binding = typeof(CoopModBridge).GetField(""_tryGetNetworkTimeMs"",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        object actual = binding.GetValue(null);
+        if (actual == null)
+            throw new Exception(""SDK did not bind the optional production clock entry"");
+        try
+        {
+            binding.SetValue(null, null);
+            if (CoopModBridge.TryGetNetworkTimeMs(out tick) || tick != 0L)
+                throw new Exception(""Legacy runtimes without the optional method must not supply a clock"");
+
+            binding.SetValue(null, Delegate.CreateDelegate(binding.FieldType,
+                typeof(BridgeSmokeProgram).GetMethod(""ModeledClock"", BindingFlags.Static | BindingFlags.NonPublic)));
+            if (!CoopModBridge.TryGetNetworkTimeMs(out tick) || tick != 123456L)
+                throw new Exception(""The bridge must return the exact timestamp sent by the clock entry"");
+        }
+        finally { binding.SetValue(null, actual); }
+    }
+
+    private static bool ModeledClock(out long tick) { tick = 123456L; return true; }
+
     private static void VerifyBoundToSailwindCoop(string pluginPath, string managedDir, string bepDir, string libsDir)
     {
         AppDomain.CurrentDomain.AssemblyResolve += (s, args) =>
@@ -603,6 +634,7 @@ public static class BridgeSmokeProgram
         };
 
         Assembly pluginAsm = Assembly.LoadFrom(pluginPath);
+        VerifyNetworkTimeBridge();
 
         if (!CoopModBridge.IsCoopLoaded) throw new Exception(""Expected IsCoopLoaded=true with SailwindCoop loaded"");
         if (CoopModBridge.BridgeApiVersion != 3) throw new Exception(""Expected BridgeApiVersion=3, got "" + CoopModBridge.BridgeApiVersion);

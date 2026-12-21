@@ -36,7 +36,7 @@ namespace SailwindCoop.Sync
         private static readonly List<ActiveBoatHullVolume> _activeBoatHulls = new List<ActiveBoatHullVolume>(8);
         private static int _activeBoatHullsFrame = -1;
 
-        private static bool IsNearUnsyncedBoatHull(CoopNet net, Vector3 worldPos)
+        private static bool IsNearUnsyncedBoatHull(Vector3 worldPos)
         {
             try
             {
@@ -101,9 +101,9 @@ namespace SailwindCoop.Sync
         {
             if (e == null || e.Item == null) return false;
             if (e.RemotePose != null && e.RemotePose.Frame == CoordFrame.Boat) return false;
-            if (IsNearUnsyncedBoatHull(_net, e.Item.transform.position)) return true;
+            if (IsNearUnsyncedBoatHull(e.Item.transform.position)) return true;
             if (e.RemotePose != null && e.RemotePose.Frame == CoordFrame.World && CoordSpace.Ready &&
-                IsNearUnsyncedBoatHull(_net, CoordSpace.RealToLocal(e.RemotePose.Pos)))
+                IsNearUnsyncedBoatHull(CoordSpace.RealToLocal(e.RemotePose.Pos)))
                 return true;
             return false;
         }
@@ -1763,8 +1763,8 @@ namespace SailwindCoop.Sync
             Runtime.CoopBehaviour coop = Runtime.CoopBehaviour.Instance;
             IAuthorityContext auth = coop != null ? coop.Authority : null;
             if (auth == null || !auth.HasBubbleAssignment)
-                return DedicatedItemPolicy.CanControlUnassigned(SessionGateway.IsDedicatedActive,
-                    _net == null || _net.Role == Role.None || _net.Role == Role.Host);
+                return DedicatedItemPolicy.CanControlUnassigned(HasWorldServerItemContext,
+                    LegacyTransport?.Role != Role.Client);
 
             ushort boatIdx = GetTrackedItemSupportBoat(itemId);
             if (boatIdx != BoatLocator.NoBoat)

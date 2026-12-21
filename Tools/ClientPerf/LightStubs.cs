@@ -69,7 +69,6 @@ namespace HarmonyLib
 namespace LiteNetLib { public class NetPeer { } }
 namespace SailwindCoop.Net
 {
-    public class CoopNet { public CoopNet Clock => this; public long ServerTick => 1; }
     public class LightRequestMsg { }
     public class LightStateMsg { }
 }

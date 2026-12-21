@@ -112,11 +112,27 @@ internal static partial class Program
             "Adding a custom rig hid a factory hull.");
         string folder = Path.Combine(tempRoot, "owner-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
-        Call(author, "PublishNewFile", folder, transfer, bytes);
+        Call(author, "PublishNewFile", folder, transfer, bytes, (Func<bool>)(() => true));
+        string refusedFolder = Path.Combine(folder, "stale");
+        Directory.CreateDirectory(refusedFolder);
+        bool staged = false;
+        rejected = false;
+        try
+        {
+            Call(author, "PublishNewFile", refusedFolder, transfer, bytes, (Func<bool>)(() =>
+            {
+                string stage = Directory.GetFiles(refusedFolder, "*.stage-*").Single();
+                staged = new FileInfo(stage).Length == bytes.Length && Directory.GetFiles(refusedFolder, "*.save").Length == 0;
+                return false;
+            }));
+        }
+        catch (TargetInvocationException e) when (e.InnerException is InvalidDataException) { rejected = true; }
+        Assert(staged && rejected && Directory.GetFiles(refusedFolder).Length == 0,
+            "Stale owner/slot approval did not deny the final move or remove its stage.");
         string published = Path.Combine(folder, "OwnerCopy-" + hash.Substring(0, 16) + ".save");
         Assert(File.ReadAllBytes(published).SequenceEqual(bytes), "Published bytes differ.");
         rejected = false;
-        try { Call(author, "PublishNewFile", folder, transfer, bytes); }
+        try { Call(author, "PublishNewFile", folder, transfer, bytes, (Func<bool>)(() => true)); }
         catch (TargetInvocationException e) when (e.InnerException is IOException) { rejected = true; }
         Assert(rejected && Directory.GetFiles(folder).Length == 1 && File.ReadAllBytes(published).SequenceEqual(bytes),
             "Native publication replaced a file or leaked its stage.");

@@ -101,6 +101,10 @@ namespace SailwindCoop.Runtime
         private string _passcodeText = "";
         private int _typingEndedFrame = -1;
         private bool _confirmEndSession;
+        private WorldServer.WorldServerHost _confirmEndServer;
+        private DedicatedClientSession _confirmEndClient;
+        private long _confirmEndJoinTicket;
+        private ulong _confirmEndSessionId;
         private readonly TeamMenu _teams = new TeamMenu();
         private bool _serversSubPageOpen;
         private int _serversPageIndex;
@@ -603,7 +607,7 @@ namespace SailwindCoop.Runtime
             _crewRenameBoatIndex = 0;
             _crewRenameVesselId = Guid.Empty;
             _crewSellConfirmBoatIndex = 0;
-            _confirmEndSession = false;
+            ClearEndSessionConfirm();
             _worldOpenedViaMenuPause = false;
             _window.PageWantsLanSearch = false;
         }
@@ -1000,14 +1004,9 @@ namespace SailwindCoop.Runtime
                     _pauseBody.text = "Hosting Bubble World (port " + bubblePort + ")" +
                                       (_coop.WorldGameplayPaused ? "\nWorld paused" : "");
                 }
-                else if (_coop.Net.Role == Role.Host && _coop.Net.State == LinkState.Connected)
+                else if (_coop.IsDedicatedPlaying)
                 {
-                    _pauseBody.text = "Hosting co-op (" + _coop.Net.PeerCount + "/" + Plugin.Cfg.MaxClients.Value + " guests)" +
-                                      (_coop.WorldGameplayPaused ? "\nWorld paused" : "");
-                }
-                else if ((_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) || _coop.IsDedicatedPlaying)
-                {
-                    _pauseBody.text = "Sailing with " + HostName(_coop.Net) +
+                    _pauseBody.text = "Sailing with " + HostName() +
                                       (_coop.WorldGameplayPaused ? "\nWorld paused" : "");
                 }
                 else
@@ -1213,7 +1212,7 @@ namespace SailwindCoop.Runtime
             _crewRenameBoatIndex = 0;
             _crewRenameVesselId = Guid.Empty;
             _crewSellConfirmBoatIndex = 0;
-            _confirmEndSession = false;
+            ClearEndSessionConfirm();
             _window.ClearStatus();
             _page.SetActive(true);
             UpdateScrollLighting();
@@ -1267,7 +1266,7 @@ namespace SailwindCoop.Runtime
             _crewRenameBoatIndex = 0;
             _crewRenameVesselId = Guid.Empty;
             _crewSellConfirmBoatIndex = 0;
-            _confirmEndSession = false;
+            ClearEndSessionConfirm();
             _window.PageWantsLanSearch = false;
             if (_page != null) _page.SetActive(false);
             PlayUiSound(UISounds.buttonClick);
@@ -1398,18 +1397,57 @@ namespace SailwindCoop.Runtime
             _window.ConfirmJoin();
         }
 
-        private void RequestEndSessionConfirm()
+        private void RequestEndSessionConfirm(bool embedded)
         {
+            ClearEndSessionConfirm();
+            if (embedded)
+            {
+                if (_coop.IsBubbleHosting) _confirmEndServer = _coop.EmbeddedHost?.Host;
+            }
+            else
+            {
+                var session = _coop.Dedicated;
+                if (!_coop.IsBubbleHosting && session?.State == DedicatedClientState.Playing &&
+                    session.IsConnected && session.SessionId != 0UL)
+                {
+                    _confirmEndClient = session;
+                    _confirmEndJoinTicket = session.JoinTicket;
+                    _confirmEndSessionId = session.SessionId;
+                }
+            }
+
+            _confirmEndSession = _confirmEndServer != null || _confirmEndClient != null;
+            if (!_confirmEndSession) return;
             PlayUiSound(UISounds.buttonClick);
-            _confirmEndSession = true;
             Refresh();
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
+        }
+
+        private bool HasCurrentEndSessionTarget()
+        {
+            if (!_confirmEndSession) return false;
+            if (_confirmEndServer != null)
+                return _coop.IsBubbleHosting && ReferenceEquals(_confirmEndServer, _coop.EmbeddedHost?.Host);
+
+            var session = _coop.Dedicated;
+            return !_coop.IsBubbleHosting && session != null && ReferenceEquals(_confirmEndClient, session) &&
+                session.State == DedicatedClientState.Playing && session.IsConnected &&
+                session.JoinTicket == _confirmEndJoinTicket && session.SessionId == _confirmEndSessionId;
+        }
+
+        private void ClearEndSessionConfirm()
+        {
+            _confirmEndSession = false;
+            _confirmEndServer = null;
+            _confirmEndClient = null;
+            _confirmEndJoinTicket = 0L;
+            _confirmEndSessionId = 0UL;
         }
 
         private void CancelEndSessionConfirm()
         {
             PlayUiSound(UISounds.buttonBack);
-            _confirmEndSession = false;
+            ClearEndSessionConfirm();
             Refresh();
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
@@ -1417,10 +1455,17 @@ namespace SailwindCoop.Runtime
         private void ConfirmEndSession()
         {
             PlayUiSound(UISounds.buttonClick);
-            _confirmEndSession = false;
+            bool current = HasCurrentEndSessionTarget();
+            ClearEndSessionConfirm();
+            if (!current)
+            {
+                _window.Status = "The session changed. Open the confirmation again.";
+                Refresh();
+                return;
+            }
+
             _window.EndSession("Session stopped");
         }
-
         private void JoinTyped()
         {
             _typing = false;
@@ -1519,10 +1564,9 @@ namespace SailwindCoop.Runtime
             }
             Entry primary = default(Entry);
             string body;
-            CoopNet net = _coop.Net;
             CoopMenuUI.Mode mode = _window.ViewMode;
-            if (_confirmEndSession && mode != CoopMenuUI.Mode.Hosting && mode != CoopMenuUI.Mode.Joined)
-                _confirmEndSession = false;
+            if (_confirmEndSession && (!HasCurrentEndSessionTarget() || (mode != CoopMenuUI.Mode.Hosting && mode != CoopMenuUI.Mode.Joined)))
+                ClearEndSessionConfirm();
             if (mode != CoopMenuUI.Mode.Offline)
             {
                 _serversSubPageOpen = false;
@@ -1588,23 +1632,12 @@ namespace SailwindCoop.Runtime
             {
                 if (mode == CoopMenuUI.Mode.Hosting)
                 {
-                    if (_window.ViewIsBubbleHosting)
-                    {
-                        body = "Stop this Bubble World Server?\nConnected players will be disconnected and world state will be saved.";
-                        rows.Add(new Entry("Yes, stop server", ConfirmEndSession));
-                    }
-                    else
-                    {
-                        body = "End this co-op session?\n" +
-                               (net.PeerCount > 0
-                                   ? net.PeerCount + (net.PeerCount == 1 ? " guest" : " guests") + " will be disconnected. Your world stays loaded."
-                                   : "You will stop hosting. Your world stays loaded.");
-                        rows.Add(new Entry("Yes, end session", ConfirmEndSession));
-                    }
+                    body = "Stop this Bubble World Server?\nConnected players will be disconnected and world state will be saved.";
+                    rows.Add(new Entry("Yes, stop server", ConfirmEndSession));
                 }
                 else
                 {
-                    body = "Disconnect from " + HostName(net) + "?\nYour progress is saved.";
+                    body = "Disconnect from " + HostName() + "?\nYour progress is saved.";
                     rows.Add(new Entry("Yes, disconnect", ConfirmEndSession));
                 }
                 primary = new Entry("Cancel", CancelEndSessionConfirm);
@@ -1645,12 +1678,12 @@ namespace SailwindCoop.Runtime
                 {
                     body = _window.ViewConnectingText.Length > 0 ? _window.ViewConnectingText
                          : (_coop.JoinProgress.Length > 0 ? _coop.JoinProgress + "..."
-                         : "Connecting to " + (net.OverSteam ? net.HostLabel : _coop.JoinDestination) + "...");
+                         : "Connecting to " + _coop.JoinDestination + "...");
                     primary = new Entry("Cancel", () => _window.EndSession("Connection cancelled"),
                                         !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !_coop.FastReconnectFallbackPending && !GameState.currentlyLoading);
                 }
             }
-            else if (mode == CoopMenuUI.Mode.Hosting) body = Hosting(net, rows, out primary);
+            else if (mode == CoopMenuUI.Mode.Hosting) body = Hosting(rows, out primary);
             else if (mode == CoopMenuUI.Mode.Joined)
             {
                 if (_steamInvites != null)
@@ -1663,20 +1696,13 @@ namespace SailwindCoop.Runtime
                 }
                 else
                 {
-                    if (_window.ViewDedicatedPlaying)
-                    {
-                        body = "Connected to server " + HostName(net) + "." +
-                               (_window.ViewDedicatedSummary.Length > 0 ? "\n" + _window.ViewDedicatedSummary : "");
-                        rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
-                        rows.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
-                    }
-                    else
-                    {
-                        body = "You sail in " + HostName(net) + "'s world." +
-                               (_window.ViewSharedWallet ? "\nThe crew spends the host's money." : "\nWallets are personal; rewards are divided.");
-                    }
+                    body = "Connected to server " + HostName() + "." +
+                           (_window.ViewDedicatedSummary.Length > 0 ? "\n" + _window.ViewDedicatedSummary : "") +
+                           (_window.ViewSharedWallet ? "\nShared crew wallet." : "");
+                    rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
+                    rows.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
                     rows.Add(SettingsEntry());
-                    primary = new Entry("Disconnect", RequestEndSessionConfirm);
+                    primary = new Entry("Disconnect", () => RequestEndSessionConfirm(embedded: false));
                 }
             }
             else body = JoinList(rows, out primary, _place == Place.World);
@@ -2426,58 +2452,44 @@ namespace SailwindCoop.Runtime
             return prefix + clipped + suffix;
         }
 
-        private string Hosting(CoopNet net, List<Entry> rows, out Entry primary)
+        private string Hosting(List<Entry> rows, out Entry primary)
         {
-            if (_window.ViewIsBubbleHosting)
+            if (!_window.ViewIsBubbleHosting)
             {
-                if (_crewSubPageOpen)
-                    return BuildCrewSubPage(rows, out primary);
-                rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
-                bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
-                rows.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
-                rows.Add(new Entry(_window.ViewBubbleAcceptingClients ? "Access: Open" : "Access: Locked", _window.ToggleAccepting));
-                rows.Add(_window.ViewBubbleHasSourceSave
-                    ? new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave())
-                    : new Entry("Save checkpoint", () => _coop.SaveEmbeddedBubbleWorldCheckpoint()));
-                rows.Add(SettingsEntry());
-                primary = new Entry("Stop server", RequestEndSessionConfirm);
-                string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
-                    ? ("Steam: steam:" + _window.ViewBubbleSteamId)
-                    : (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
-                return "Multi-Ship Server on port " + _window.ViewBubbleHostPort +
-                       (_window.ViewBubbleAcceptingClients ? "." : " (locked).") + "\n" + addrLine;
+                primary = default;
+                return "No local WorldServer is running.";
             }
-            rows.Add(new Entry(net.OverSteam ? "Copy my Steam ID" : "Copy address", _window.CopyHostAddress,
-                               net.OverSteam || _window.ViewHostAddress.Length > 0));
-            rows.Add(new Entry(net.AcceptingClients ? "Lock session" : "Open session", _window.ToggleAccepting));
+            if (_crewSubPageOpen)
+                return BuildCrewSubPage(rows, out primary);
+            rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
+            bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
+            rows.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
+            rows.Add(new Entry(_window.ViewBubbleAcceptingClients ? "Access: Open" : "Access: Locked", _window.ToggleAccepting));
+            rows.Add(_window.ViewBubbleHasSourceSave
+                ? new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave())
+                : new Entry("Save checkpoint", () => _coop.SaveEmbeddedBubbleWorldCheckpoint()));
             rows.Add(SettingsEntry());
-            primary = new Entry("End session", RequestEndSessionConfirm);
-            string where = !net.OverSteam ? "Address: " + _window.ViewHostAddress
-                         : net.SteamFriendsOnly ? "Over Steam, friends only." : "Over Steam, and on this network.";
-            return "You are hosting: " + net.PeerCount + " of " + Plugin.Cfg.MaxClients.Value + " guests" +
-                   (net.AcceptingClients ? "." : ", locked.") + "\n" + where;
+            primary = new Entry("Stop server", () => RequestEndSessionConfirm(embedded: true));
+            string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
+                ? ("Steam: steam:" + _window.ViewBubbleSteamId)
+                : (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
+            return "Multi-Ship Server on port " + _window.ViewBubbleHostPort +
+                   (_window.ViewBubbleAcceptingClients ? "." : " (locked).") + "\n" + addrLine;
         }
 
-        // The host by the name it plays under; its address only while the crew list has not come.
-        private string HostName(CoopNet net)
+        private string HostName()
         {
-            if (_window.ViewDedicatedPlaying)
+            if (LocalInstanceSlot.CurrentSlot <= 0)
             {
-                if (LocalInstanceSlot.CurrentSlot <= 0)
-                {
-                    string savedName = Plugin.Cfg.LastJoinPlayerName.Value;
-                    if (!string.IsNullOrWhiteSpace(savedName)) return savedName.Trim();
-                }
-                return _coop.JoinDestination;
+                string savedName = Plugin.Cfg.LastJoinPlayerName.Value;
+                if (!string.IsNullOrWhiteSpace(savedName)) return savedName.Trim();
             }
-            foreach (SessionMemberInfo member in net.RosterSnapshot)
-                if (member.IsHost && !string.IsNullOrEmpty(member.Name)) return member.Name;
-            return net.OverSteam ? net.HostLabel : _coop.JoinDestination;
+            return _coop.JoinDestination;
         }
 
         private Entry Network()
             => new Entry("Network: " + (_window.SteamMode ? "Steam" : "LAN"), () => _window.UseSteam(!_window.SteamMode),
-                         _coop.Net.Role == Role.None && !_coop.IsDedicatedActive);
+                         !_coop.IsDedicatedActive && !_coop.IsBubbleHosting);
 
         private Entry SettingsEntry() => new Entry("Settings", OpenSettings);
 

@@ -89,7 +89,7 @@ namespace SailwindCoop.Sync
                     // Compute a proposal from native state without touching either live object.
                     // A final checkpoint from a revoked simulator can never leak an unaccepted draft.
                     BoatDamageStateMsg hullState = BoatDamageSync.Instance.OperationState(target.Boat);
-                    ItemStateMsg debit = BuildState(entry, _net.Clock.ServerTick);
+                    ItemStateMsg debit = BuildState(entry, _clock.ServerTick);
                     if (!target.NamesHull(hullState) || !target.NamesItem(debit))
                         throw new InvalidOperationException("Caulk identity changed.");
                     debit.Amount = remaining;
@@ -141,7 +141,7 @@ namespace SailwindCoop.Sync
             {
                 Actor = result.Actor, OperationId = result.OperationId, WorldEffects = ItemOperationBody.Caulk,
                 CaulkTarget = target, CaulkLease = result.CaulkLease, Status = ItemOperationBody.CaulkProjected,
-                CaulkProjectionTick = _net.Clock.ServerTick,
+                CaulkProjectionTick = _clock.ServerTick,
                 CaulkHullRevision = result.Hull[0].Revision,
                 CaulkSourceRevision = result.Changed[0].Revision,
             }, DeliveryMethod.ReliableOrdered);

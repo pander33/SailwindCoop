@@ -8,8 +8,6 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class CoopMenuUI
     {
-        private const float StatusColumn = 76f, PingColumn = 58f, BoatColumn = 62f, KickColumn = 56f;
-
         private void DrawCrew()
         {
             if (_viewIsDedicated && _viewDedicatedPlaying && _viewCrewRoster != null)
@@ -24,131 +22,10 @@ namespace SailwindCoop.Runtime
             }
 
             GUILayout.BeginVertical(_card);
-            GUILayout.BeginHorizontal();
             GUILayout.Label("CREW", _caption);
-            GUILayout.FlexibleSpace();
-            GUILayout.Label(_drawRoster.Length == 0 ? "" : _drawRoster.Length + (_drawRoster.Length == 1 ? " player" : " players"), _muted);
-            GUILayout.EndHorizontal();
-
-            if (_drawRoster.Length == 0)
-            {
-                GUILayout.Label(_viewCrewEmptyText, _muted);
-                GUILayout.EndVertical();
-                return;
-            }
-
-            GUILayout.BeginHorizontal(_row);
-            GUILayout.Label("Player", _cellHead, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
-            GUILayout.Label("Status", _cellHead, GUILayout.Width(StatusColumn));
-            GUILayout.Label("Ping", _cellHead, GUILayout.Width(PingColumn));
-            GUILayout.Label("Location", _cellHead, GUILayout.Width(BoatColumn));
-            GUILayout.Label("", _cellHead, GUILayout.Width(KickColumn));
-            GUILayout.EndHorizontal();
-
-            for (int i = 0; i < _drawRoster.Length; i++)
-            {
-                SessionMemberInfo member = _drawRoster[i];
-                GUILayout.BeginVertical(i % 2 == 0 ? _rowAlt : _row);
-                GUILayout.BeginHorizontal();
-                string tag = member.IsHost ? " (host)" : member.NetId == _viewMyNetId ? " (you)" : "";
-                bool speaking = i < _drawVoiceSpeaking.Length && _drawVoiceSpeaking[i];
-                string prefix = speaking ? "* " : "";
-                GUILayout.Label(prefix + member.Name + tag, speaking ? _cellGood : _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
-                GUILayout.Label(MemberStateText(member.State), _cell, GUILayout.Width(StatusColumn));
-                GUILayout.Label(PingText(member), PingStyle(member), GUILayout.Width(PingColumn));
-                GUILayout.Label(BoatText(member.BoatIndex), _cell, GUILayout.Width(BoatColumn));
-
-                bool canKick = _viewIsHost && !member.IsHost;
-                if (canKick)
-                {
-                    bool confirming = _viewKickConfirmNetId == member.NetId;
-                    if (GUILayout.Button(confirming ? "Sure?" : "Kick", confirming ? _dangerButton : _smallButton,
-                                         GUILayout.Width(KickColumn - 4f), GUILayout.Height(20f)))
-                    {
-                        if (!confirming)
-                        {
-                            _kickConfirmNetId = member.NetId;
-                            _kickConfirmUntil = Time.realtimeSinceStartup + 4f;
-                        }
-                        else
-                        {
-                            _net.DisconnectPlayer(member.NetId, "You were removed by the host");
-                            _kickConfirmNetId = 0;
-                            _status = member.Name + " removed";
-                        }
-                    }
-                }
-                else GUILayout.Label("", _cell, GUILayout.Width(KickColumn));
-                GUILayout.EndHorizontal();
-
-                if (member.NetId != 0 && member.NetId != _viewMyNetId)
-                {
-                    bool peerMuted = i < _drawVoiceMuted.Length && _drawVoiceMuted[i];
-                    float peerVol = i < _drawVoicePeerVol.Length ? _drawVoicePeerVol[i] : 1f;
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Space(8f);
-                    GUILayout.Label("Voice", _muted, GUILayout.Width(42f));
-                    if (GUILayout.Button(peerMuted ? "Muted" : "Mute", peerMuted ? _dangerButton : _smallButton,
-                        GUILayout.Width(52f), GUILayout.Height(18f)))
-                    {
-                        _coop.Voice?.SetPeerMuted(member.NetId, !peerMuted);
-                    }
-                    GUILayout.Space(6f);
-                    GUI.enabled = !peerMuted;
-                    if (GUILayout.Button("-", _smallButton, GUILayout.Width(22f), GUILayout.Height(18f)))
-                        _coop.Voice?.SetPeerVolume(member.NetId, CoopSettingsLogic.StepVolume(peerVol, -1, 2f));
-                    GUILayout.Label(CoopSettingsLogic.FormatVolume(peerVol, 2f), _muted, GUILayout.Width(46f));
-                    if (GUILayout.Button("+", _smallButton, GUILayout.Width(22f), GUILayout.Height(18f)))
-                        _coop.Voice?.SetPeerVolume(member.NetId, CoopSettingsLogic.StepVolume(peerVol, +1, 2f));
-                    GUI.enabled = true;
-                    if (speaking)
-                    {
-                        GUILayout.Space(6f);
-                        GUILayout.Label("speaking", _cellGood);
-                    }
-                    GUILayout.FlexibleSpace();
-                    GUILayout.EndHorizontal();
-                }
-                GUILayout.EndVertical();
-            }
-            if (_viewUpdate.Length > 0) GUILayout.Label(_viewUpdate, _muted);
+            GUILayout.Label(_viewCrewEmptyText, _muted);
             GUILayout.EndVertical();
         }
-
-        private GUIStyle PingStyle(SessionMemberInfo member)
-        {
-            if (member.IsHost || member.PingMs < 0) return _cell;
-            return member.PingMs < 90 ? _cellGood : member.PingMs < 200 ? _cellWarn : _cellBad;
-        }
-
-        private static string PingText(SessionMemberInfo member)
-        {
-            if (member.IsHost) return "host";
-            return member.PingMs < 0 ? "—" : member.PingMs + " ms";
-        }
-
-        private static string MemberStateText(MemberJoinState state)
-        {
-            switch (state)
-            {
-                case MemberJoinState.Handshaking: return "Handshake";
-                case MemberJoinState.Queued: return "Waiting";
-                case MemberJoinState.WaitingForResume: return "World paused";
-                case MemberJoinState.ReceivingWorld: return "Receiving";
-                case MemberJoinState.LoadingWorld: return "Loading";
-                case MemberJoinState.Ready: return "Ready";
-                case MemberJoinState.Failed: return "Failed";
-                case MemberJoinState.CheckingMods: return "Mods";
-                default: return "—";
-            }
-        }
-
-        private static string BoatText(int boatIndex)
-        {
-            if (boatIndex < 0 || boatIndex == ushort.MaxValue) return "No boat";
-            return "Boat " + boatIndex;
-        }
-
         private void DrawTeleport()
         {
             GUI.enabled = _viewTeleportAvailable;
@@ -283,26 +160,7 @@ namespace SailwindCoop.Runtime
                 _coop.ToggleDebugPanel();
             GUI.enabled = _viewCanExportWorld;
             if (GUILayout.Button("Export World Pack", _button, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
-            {
-                try
-                {
-                    byte[] raw = SaveTransferSync.ReadHostSaveBytes();
-                    if (raw == null || raw.Length == 0)
-                    {
-                        _status = "No loaded world save to export";
-                    }
-                    else
-                    {
-                        string outDir = System.IO.Path.Combine(BepInEx.Paths.BepInExRootPath, "WorldServerPack");
-                        string published = WorldPackExporter.PublishNewWorldPack(raw, outDir, "Sailwind Co-op World");
-                        _status = "Exported world pack to BepInEx/" + System.IO.Path.GetFileName(published);
-                    }
-                }
-                catch (System.Exception ex)
-                {
-                    _status = "World pack export failed: " + ex.Message;
-                }
-            }
+                ExportCurrentSoloWorldPack();
             GUI.enabled = true;
             GUILayout.EndHorizontal();
 
@@ -316,7 +174,63 @@ namespace SailwindCoop.Runtime
             GUILayout.EndVertical();
         }
 
+        private bool MatchesSoloFileSelection(int saveSlot, int profileSlot, int profileRevision) =>
+            _coop.CanUseSoloWorldFiles &&
+            saveSlot >= CoopSettingsLogic.MinSaveSlot && saveSlot <= CoopSettingsLogic.MaxVanillaSaveSlot &&
+            !CoopSettingsLogic.IsDedicatedCoopSlot(saveSlot) &&
+            SaveSlots.currentSlot == saveSlot && LocalInstanceSlot.CurrentSlot == profileSlot &&
+            _coop.ClientProfileRevision == profileRevision &&
+            !LocalInstanceSlot.ActiveResetRequiresRecovery && !SavePatches.WorldSaveBusy &&
+            !ShipyardSync.RentalRecoveryBlocked;
+
+        private void ExportCurrentSoloWorldPack()
+        {
+            int saveSlot = _viewSoloSaveSlot;
+            int profileSlot = _viewSoloProfileSlot;
+            int profileRevision = _viewSoloProfileRevision;
+            if (!_viewCanExportWorld || !MatchesSoloFileSelection(saveSlot, profileSlot, profileRevision))
+            {
+                _status = "The loaded Solo save changed. Reopen the menu to export it.";
+                return;
+            }
+
+            try
+            {
+                byte[] raw;
+                using (var source = SavePatches.OpenPinnedWorldRead(saveSlot))
+                using (var reader = new System.IO.BinaryReader(source))
+                {
+                    int length = checked((int)source.Length);
+                    raw = reader.ReadBytes(length);
+                    if (raw.Length != length)
+                        throw new System.IO.EndOfStreamException("The selected Solo save ended early.");
+                }
+                if (!MatchesSoloFileSelection(saveSlot, profileSlot, profileRevision))
+                {
+                    _status = "The loaded Solo save changed. Reopen the menu to export it.";
+                    return;
+                }
+                if (raw.Length == 0)
+                {
+                    _status = "No loaded world save to export";
+                    return;
+                }
+
+                string outDir = System.IO.Path.Combine(BepInEx.Paths.BepInExRootPath, "WorldServerPack");
+                // Export the exact bytes pinned at click, not a later revision of this same save slot.
+                string published = WorldPackExporter.PublishNewWorldPack(raw, outDir, "Sailwind Co-op World",
+                    () => MatchesSoloFileSelection(saveSlot, profileSlot, profileRevision));
+                _status = "Exported world pack to BepInEx/" + System.IO.Path.GetFileName(published);
+            }
+            catch (Exception ex)
+            {
+                _status = "World pack export failed: " + ex.Message;
+            }
+        }
+
         private string _transferDigest;
+        private int _transferSaveSlot, _transferProfileSlot, _transferProfileRevision;
+        private Guid _transferOwnerIdentity;
         private string _transferSummary;
         private float _transferUntil;
         private bool _viewTransferLocal, _viewTransferConfirm, _transferOwnerCopy;
@@ -329,10 +243,14 @@ namespace SailwindCoop.Runtime
 
         private void DrawWorldTransfer()
         {
-            bool local = _net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.IsBubbleHosting &&
-                !_coop.LeavingWorld && !_coop.SavingBeforeJoin && GameState.playing && !GameState.currentlyLoading &&
-                !CoopSettingsLogic.IsDedicatedCoopSlot(SaveSlots.currentSlot);
-            if (!local || Time.realtimeSinceStartup >= _transferUntil) _transferDigest = null;
+            int saveSlot = _viewSoloSaveSlot;
+            int profileSlot = _viewSoloProfileSlot;
+            int profileRevision = _viewSoloProfileRevision;
+            bool local = _viewCanExportWorld && MatchesSoloFileSelection(saveSlot, profileSlot, profileRevision);
+            if (!local || saveSlot != _transferSaveSlot || profileSlot != _transferProfileSlot ||
+                profileRevision != _transferProfileRevision ||
+                Time.realtimeSinceStartup >= _transferUntil)
+                _transferDigest = null;
             if (Event.current.type == EventType.Layout)
             {
                 _viewTransferLocal = local;
@@ -351,12 +269,27 @@ namespace SailwindCoop.Runtime
             }
             if (!GUILayout.Button(confirm ? (_transferOwnerCopy ? "Create private .save copy" : "Create partial .save copy") : "Preview BepInEx/WorldTransfer.json",
                 _button, GUILayout.Height(ButtonHeight))) return;
-            if (!local || confirm != (_transferDigest != null)) return;
+            if (!local || !MatchesSoloFileSelection(saveSlot, profileSlot, profileRevision) || confirm != (_transferDigest != null))
+            {
+                _transferDigest = null;
+                _status = "The loaded Solo save changed. Preview the transfer again.";
+                return;
+            }
             try
             {
                 if (!confirm)
                 {
                     _transferSummary = PortableTransferAuthoring.Preview(ExistingTransferIdentity, out _transferDigest, out _transferOwnerCopy);
+                    if (!MatchesSoloFileSelection(saveSlot, profileSlot, profileRevision))
+                    {
+                        _transferDigest = null;
+                        _status = "The loaded Solo save changed. Preview the transfer again.";
+                        return;
+                    }
+                    _transferSaveSlot = saveSlot;
+                    _transferProfileSlot = profileSlot;
+                    _transferProfileRevision = profileRevision;
+                    _transferOwnerIdentity = _transferOwnerCopy ? ExistingTransferIdentity() : Guid.Empty;
                     _transferUntil = Time.realtimeSinceStartup + 45f;
                     _status = "Review the transfer and omissions before creating a copy.";
                 }
@@ -364,7 +297,11 @@ namespace SailwindCoop.Runtime
                 {
                     string approved = _transferDigest;
                     _transferDigest = null;
-                    _status = PortableTransferAuthoring.Publish(approved, ExistingTransferIdentity);
+                    Guid owner = _transferOwnerIdentity;
+                    bool ownerCopy = _transferOwnerCopy;
+                    _status = PortableTransferAuthoring.Publish(approved, ExistingTransferIdentity,
+                        () => MatchesSoloFileSelection(saveSlot, profileSlot, profileRevision) &&
+                            (!ownerCopy || (owner != Guid.Empty && owner == ExistingTransferIdentity())));
                 }
             }
             catch (Exception ex)

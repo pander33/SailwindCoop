@@ -28,16 +28,21 @@ namespace SailwindCoop.Sync
     {
         public static ForageSync Instance { get; private set; }
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classicNet;
         /// <summary>Client: takes received in this session, by spot, until the next save load.</summary>
         private readonly Dictionary<int, float> _receivedTakes = new Dictionary<int, float>();
         private readonly HashSet<int> _hostTakenSpots = new HashSet<int>();
 
+        internal ForageSync() : this(null) { }
+
         public ForageSync(CoopNet net)
         {
-            _net = net;
+            _classicNet = net;
             Instance = this;
         }
+
+        private bool CanUseClassicHost =>
+            CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true && CoopNet.IsP2PHost(_classicNet);
 
         /// <summary>A session is up: forage spots are kept in step.</summary>
         internal bool Active => SessionGateway.IsGameplayConnected();
@@ -48,7 +53,7 @@ namespace SailwindCoop.Sync
         {
             if (!Active) return;
             if (!ForagePatches.TryGetCooldown(spawner, out float cooldown)) return;
-            if (CoopNet.IsP2PHost(_net) || SessionGateway.IsBubbleLeader()) _hostTakenSpots.Add(spawner);
+            if (CanUseClassicHost || SessionGateway.IsBubbleLeader()) _hostTakenSpots.Add(spawner);
             SessionGateway.Send(new ForageTakenMsg { Spawner = spawner, Cooldown = cooldown },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             if (item != null)
@@ -67,11 +72,12 @@ namespace SailwindCoop.Sync
             try
             {
                 if (SessionGateway.IsBubbleLeader()) _hostTakenSpots.Add(msg.Spawner);
-                if (CoopNet.IsP2PHost(_net)) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (CanUseClassicHost) _classicNet.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 if (IsGuest) _receivedTakes[msg.Spawner] = msg.Cooldown;
                 if (!ForagePatches.SetCooldown(msg.Spawner, msg.Cooldown))
                 {
-                    Plugin.Logger.LogInfo("[ForageSync] role=" + _net.Role + " no spot " + msg.Spawner);
+                    string role = CoopBehaviour.Instance?.PacketDiagnosticRole ?? (_classicNet?.Role ?? Role.None).ToString();
+                    Plugin.Logger.LogInfo("[ForageSync] role=" + role + " no spot " + msg.Spawner);
                     return;
                 }
                 string removed = ForagePatches.RemoveSpawned(msg.Spawner);
@@ -98,7 +104,7 @@ namespace SailwindCoop.Sync
 
         public void SendBaseline(LiteNetLib.NetPeer peer)
         {
-            if (_net.Role != Role.Host || peer == null || _hostTakenSpots.Count == 0) return;
+            if (!CanUseClassicHost || peer == null || _hostTakenSpots.Count == 0) return;
             var spots = new List<int>(_hostTakenSpots);
             foreach (int spawner in spots)
             {

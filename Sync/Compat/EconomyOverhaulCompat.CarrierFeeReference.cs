@@ -37,8 +37,7 @@ namespace SailwindCoop.Sync
         private static void CaptureCarrierFeeReference(CargoStorageUI __instance)
         {
             var coop = CoopBehaviour.Instance;
-            if (_carrierReferenceDirectory == null || coop == null || coop.IsDedicatedWorldContext ||
-                coop.Net?.State != LinkState.Idle || !GameState.playing || GameState.currentlyLoading ||
+            if (_carrierReferenceDirectory == null || coop?.CanUseSoloWorldFiles != true ||
                 Application.version != CargoCarrierFeeCatalog.GameVersion || !CoordSpace.Ready || __instance == null ||
                 __instance.UIParent == null || !__instance.UIParent.activeInHierarchy)
                 return;

@@ -31,7 +31,7 @@ namespace SailwindCoop.Sync
         private uint _layoutHash;
         private readonly BoatContexts<ControlsSync> _fleet;
 
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
 
         private Transform _cachedBoat;
         private RopeController[] _ropes = System.Array.Empty<RopeController>();
@@ -136,7 +136,7 @@ namespace SailwindCoop.Sync
 
                 if (_fleet != null) return _fleet.Describe(c => "boat " + c._boatId + ": " + c.LastControlRequestText);
                 if (_lastReqIndex < 0) return "—";
-                long age = _net.Clock.ServerTick - _lastReqTick;
+                long age = _clock.ServerTick - _lastReqTick;
                 if (age < 0) age = 0;
                 string dir = _lastReqIncoming ? "in" : "out";
                 string rot = _lastReqHasWinchRotation ? "+handle" : "no handle";
@@ -144,12 +144,12 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public ControlsSync(CoopNet net)
+        public ControlsSync(NetClock clock)
         {
-            _net = net;
+            _clock = clock ?? throw new System.ArgumentNullException(nameof(clock));
             Instance = this;
 
-            _fleet = new BoatContexts<ControlsSync>((boat, id) => new ControlsSync(net, boat, id) { InterpDelayMs = InterpDelayMs }, c => c.Clear(),
+            _fleet = new BoatContexts<ControlsSync>((boat, id) => new ControlsSync(_clock, boat, id) { InterpDelayMs = InterpDelayMs }, c => c.Clear(),
                 boat =>
                 {
                     long s = BoatLayout.BeginStamp();
@@ -161,9 +161,9 @@ namespace SailwindCoop.Sync
                 });
         }
 
-        private ControlsSync(CoopNet net, Transform boat, ushort id)
+        private ControlsSync(NetClock clock, Transform boat, ushort id)
         {
-            _net = net; _boundBoat = boat; _boatId = id;
+            _clock = clock ?? throw new System.ArgumentNullException(nameof(clock)); _boundBoat = boat; _boatId = id;
             RefreshNodes();
         }
 
@@ -267,7 +267,7 @@ namespace SailwindCoop.Sync
             var ropeEpochs = state.RopeEpochs; var wheelEpochs = state.WheelEpochs;
             for (int i = 0; i < ropeEpochs.Length; i++) ropeEpochs[i] = _ropeTracks[i].Capture(lens[i]);
             for (int i = 0; i < wheelEpochs.Length; i++) { locks[i] = _wheels[i] != null && Locked(_wheels[i]); wheelEpochs[i] = _wheelTracks[i].Capture(inputs[i], locks[i]); }
-            state.BoatIndex = _boatId; state.LayoutHash = _layoutHash; state.Generation = 0; state.Tick = _net.Clock.ServerTick; state.Reconcile = reconcile;
+            state.BoatIndex = _boatId; state.LayoutHash = _layoutHash; state.Generation = 0; state.Tick = _clock.ServerTick; state.Reconcile = reconcile;
             if (peer != null) { SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered); return; }
 
             float unscaledNow = Time.unscaledTime;
@@ -467,8 +467,8 @@ namespace SailwindCoop.Sync
             {
                 // Every moving hinge (booms + rudder) and unheld rope follows the host's timeline —
                 // including the rudder of a wheel the local player is holding, so they see the real steering result.
-                double localNow = _net.Clock.LocalTimeMs;
-                double serverNow = localNow + _net.Clock.OffsetMs;
+                double localNow = _clock.LocalTimeMs;
+                double serverNow = localNow + _clock.OffsetMs;
                 double renderTick = serverNow - InterpDelayMs;
                 var boats = Runtime.CoopBehaviour.Instance?.Boats;
                 if (boats != null && boats.TryGetRenderTick(_boatId, out double hullTick))
@@ -1409,7 +1409,7 @@ namespace SailwindCoop.Sync
             _lastReqLength = length;
             _lastReqHasWinchRotation = hasWinchRotation;
             _lastReqIncoming = incoming;
-            _lastReqTick = _net.Clock.ServerTick;
+            _lastReqTick = _clock.ServerTick;
         }
 
         public void InvalidateHull(ushort id) => _fleet?.Invalidate(id);

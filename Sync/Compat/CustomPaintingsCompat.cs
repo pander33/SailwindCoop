@@ -37,12 +37,11 @@ namespace SailwindCoop.Sync
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => CoopNet.IsP2PHost(Net);
-        private static bool IsEffectiveHost => Host ||
-            (SessionGateway.IsDedicatedPlaying && CoopBehaviour.Instance?.IsInOwnHostedBubbleWorld == true);
+        private static bool IsEffectiveHost => Host || SessionGateway.IsBubbleLeader();
         private static bool Active => Ready && CoopBehaviour.Instance?.PlayingCoop == true &&
             (Host || SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings));
         private static bool IsGuestWorld => Ready &&
-            SessionGateway.IsGuestWorld() &&
+            SessionGateway.IsBubbleMember() &&
             SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings);
         private static bool CanReceive => Active ||
             (Ready && SessionGateway.IsDedicatedCatchingUp && SessionGateway.HasRemoteModFeature(ModFeatures.CustomPaintings));
@@ -837,6 +836,8 @@ namespace SailwindCoop.Sync
             if (!Host && !CanReceive)
                 return;
             if (!SessionGateway.IsGameplayConnected())
+                return;
+            if (SessionGateway.IsDedicatedActive && CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession != true)
                 return;
             float now = Time.unscaledTime;
             if (InboundTransfers.ContainsKey(hex)) return;

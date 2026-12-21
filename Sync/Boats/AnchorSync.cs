@@ -11,7 +11,7 @@ namespace SailwindCoop.Sync
     public sealed class AnchorSync
     {
         public static AnchorSync Instance { get; private set; }
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
         private readonly BoatContexts<AnchorSync> _fleet;
         private readonly Transform _boat;
         private readonly ushort _boatId = BoatLocator.NoBoat;
@@ -38,11 +38,11 @@ namespace SailwindCoop.Sync
         public float SnapshotHz = 18f;
         private const float DeployedLength = 0.5f;
 
-        public AnchorSync(CoopNet net)
+        public AnchorSync(NetClock clock)
         {
-            _net = net;
+            _clock = clock ?? throw new ArgumentNullException(nameof(clock));
             Instance = this;
-            _fleet = new BoatContexts<AnchorSync>((boat, id) => new AnchorSync(net, boat, id), c => c.Clear(),
+            _fleet = new BoatContexts<AnchorSync>((boat, id) => new AnchorSync(clock, boat, id), c => c.Clear(),
                 BindingStamp);
         }
 
@@ -65,9 +65,9 @@ namespace SailwindCoop.Sync
             return s;
         }
 
-        private AnchorSync(CoopNet net, Transform boat, ushort id)
+        private AnchorSync(NetClock clock, Transform boat, ushort id)
         {
-            _net = net; _boat = boat; _boatId = id;
+            _clock = clock; _boat = boat; _boatId = id;
             _slave.InterpDelayMs = SessionGateway.SimulatesBoat(id) ? 0f : 100f;
             _rope = boat.GetComponentInChildren<RopeControllerAnchor>(true);
             _anchor = _rope != null && _rope.joint != null ? _rope.joint.GetComponent<Anchor>() : null;
@@ -177,7 +177,7 @@ namespace SailwindCoop.Sync
             }
             if (!SessionGateway.SimulatesBoat(_boatId)) SendRequest(true, true);
             else SendState(reliable: true);
-            Plugin.Logger.LogInfo("[AnchorSync] pickup role=" + _net.Role + " boat=" + _boatId);
+            Plugin.Logger.LogInfo("[AnchorSync] pickup boat=" + _boatId);
         }
 
         /// <param name="throwVelocity">World-space velocity a mod's throw is about to give the anchor
@@ -203,7 +203,7 @@ namespace SailwindCoop.Sync
                 if (_body != null) _body.isKinematic = _anchor.IsSet() || HooksHangMoreCompat.IsAttached(_anchor);
                 SendState(reliable: true);
             }
-            Plugin.Logger.LogInfo("[AnchorSync] drop role=" + _net.Role + " boat=" + _boatId);
+            Plugin.Logger.LogInfo("[AnchorSync] drop boat=" + _boatId);
         }
 
         private AnchorSync ForAnchor(Anchor anchor)
@@ -441,7 +441,7 @@ namespace SailwindCoop.Sync
                 _gate.ObserveHolder(0, 0);
                 _gate.Begin(request);
             }
-            long tick = _net.Clock.ServerTick;
+            long tick = _clock.ServerTick;
             bool onDeck = held && GameState.currentBoat == _boat;
             CoordFrame frame = onDeck ? CoordFrame.Boat : CoordFrame.World;
             Vector3 pos = onDeck ? _boat.InverseTransformPoint(_anchor.transform.position) : CoordSpace.LocalToReal(_anchor.transform.position);
@@ -597,7 +597,7 @@ namespace SailwindCoop.Sync
 
         private void CaptureStateInto(AnchorStateMsg state, bool assignRevision)
         {
-            long tick = _net.Clock.ServerTick;
+            long tick = _clock.ServerTick;
             uint myNetId = SessionGateway.LocalNetId();
             uint holder = LocalHeld ? myNetId : _holder;
             state.BoatIndex = _boatId;
@@ -799,8 +799,8 @@ namespace SailwindCoop.Sync
             if (simulates && _holder == 0) return;
             _slave.InterpDelayMs = simulates ? 0f : 100f;
             EnsureSlaved(_holder != 0);
-            double localNow = _net.Clock.LocalTimeMs;
-            PlayerSync.ApplyCarriedPose(_slave, _anchor.transform, _holder, localNow, localNow + _net.Clock.OffsetMs);
+            double localNow = _clock.LocalTimeMs;
+            PlayerSync.ApplyCarriedPose(_slave, _anchor.transform, _holder, localNow, localNow + _clock.OffsetMs);
         }
 
         private void EnsureSlaved(bool held)

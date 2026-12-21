@@ -13,6 +13,8 @@ namespace SailwindCoop.Runtime
     public sealed partial class CoopBehaviour : MonoBehaviour
     {
         public static CoopBehaviour Instance { get; private set; }
+        // Legacy adapter identity remains available to explicitly composed compatibility paths until M7.
+        // A normal client always composes its WorldServer session without this carrier.
         public CoopNet Net { get; private set; }
         internal NetClock SessionClock { get; } = new NetClock();
         internal NetRegistry SessionRegistry { get; } = new NetRegistry();
@@ -74,19 +76,28 @@ namespace SailwindCoop.Runtime
         /// <summary>In-process multi-ship bubble WorldServer host.</summary>
         public EmbeddedHostController EmbeddedHost { get; private set; }
 
-        private WorldPauseReason WorldPauseReasons => IsDedicatedPlaying
-            ? HostPause.Reasons | (Pause.Reasons & WorldPauseReason.Settling)
-            : Net.Role == Role.Host ? Pause.Reasons : HostPause.Reasons;
+        private WorldPauseReason WorldPauseReasons
+        {
+            get
+            {
+                var remote = HostPause?.Reasons ?? WorldPauseReason.None;
+                var local = Pause?.Reasons ?? WorldPauseReason.None;
+                if (IsDedicatedPlaying) return remote | (local & WorldPauseReason.Settling);
+                if (HasDedicatedSceneOrTransition) return WorldPauseReason.None;
+                return Net?.Role == Role.Host ? local : remote;
+            }
+        }
         internal bool ManualWorldPaused =>
             IsBubbleHosting
-                ? (EmbeddedHost?.Host?.IsPaused == true || (HostPause.Reasons & WorldPauseReason.Manual) != 0)
+                ? (EmbeddedHost?.Host?.IsPaused == true || ((HostPause?.Reasons ?? WorldPauseReason.None) & WorldPauseReason.Manual) != 0)
                 : ((WorldPauseReasons & WorldPauseReason.Manual) != 0);
         internal bool CanUseWorldPause => GameState.playing && !GameState.currentlyLoading &&
             (IsDedicatedActive
                 ? IsDedicatedPlaying && Dedicated.IsConnected &&
                   (IsBubbleHosting || Dedicated.LatestCrewRoster?.ViewerIsAdmin == true ||
                    !string.IsNullOrWhiteSpace(Dedicated.EnteredAdminToken))
-                : Net.State == LinkState.Connected && (Net.Role == Role.Host || (ClientJoined && HostPause.HasState)));
+                : !HasDedicatedSceneOrTransition && Net?.State == LinkState.Connected &&
+                  (Net.Role == Role.Host || (ClientJoined && HostPause?.HasState == true)));
         internal string WorldPauseLabel => ManualWorldPaused ? "Resume world" : "Pause world";
         internal bool DedicatedAdminCommandPending => IsDedicatedPlaying && Dedicated.AdminReplies.CommandPending;
         internal string DedicatedAdminStatus(bool pauseMenu = false) => IsDedicatedPlaying
@@ -202,7 +213,44 @@ namespace SailwindCoop.Runtime
         public bool PendingJoinReplacesOwnSave =>
             !_inHostWorldCopy && SaveSlots.currentSlot == CoopSettingsLogic.DedicatedCoopSaveSlot;
         public bool ClientJoined =>
-            _clientCoopWorldLoaded && Net.Role == Role.Client && Net.State == LinkState.Connected && Net.IsMemberReady(Net.MyNetId);
+            _clientCoopWorldLoaded && TryGetClassicClient(out var classic) &&
+            classic.State == LinkState.Connected && classic.IsMemberReady(classic.MyNetId);
+
+        private bool TryGetClassicClient(out CoopNet classic)
+        {
+            classic = HasDedicatedSceneOrTransition ? null : Net;
+            return classic?.Role == Role.Client;
+        }
+
+        // A disconnected or cancelled Dedicated load can still own the staged scene.
+        // Idle recovery may restore controls there, but it does not make the scene Solo.
+        internal bool HasDedicatedSceneOrTransition =>
+            _sessionIsDedicated || IsDedicatedWorldContext || _loadedDedicatedWorldCopy || _loadingDedicatedStagedWorld ||
+            _dedicatedSlotSaved || _discardDedicatedWorldOnLoadEnd;
+
+        // Mod permissions also cover uncommitted and retained copies, not just Playing.
+        internal bool HasModMultiplayerWorldContext => HasDedicatedSceneOrTransition ||
+            PendingJoinLeavesHostCopy || ClientAwaitingWorldSync || IsBubbleHosting || HasPendingWorldJoin ||
+            Reconnect?.Active == true || !ClassicTransportIdle;
+
+        private bool CanTickSoloScene =>
+            GameState.playing && !GameState.currentlyLoading && !HasDedicatedSceneOrTransition &&
+            !_leavingWorld && !_returningToMainMenu && !_waitingForOwnSave &&
+            !_fastReconnectInFlight && !_fastReconnectFallbackPending && Reconnect?.Active != true &&
+            _pendingWorldJoin == null && _activeJoinTarget == null;
+
+        internal int ClientProfileRevision => _clientProfileRevision;
+
+        internal bool CanUseSoloWorldFiles => CanTickSoloScene && ClassicTransportIdle &&
+            !_inHostWorldCopy && !IsBubbleHosting;
+
+        internal string PacketDiagnosticRole =>
+            IsBubbleHosting ? "EmbeddedHost" :
+            (IsDedicatedActive || _sessionIsDedicated) ? "WorldServerClient" :
+            (Net?.Role ?? Role.None).ToString();
+
+        private bool ClassicTransportIdle =>
+            Net == null || (Net.State == LinkState.Idle && Net.Role == Role.None);
         public bool HasPendingWorldJoin => _pendingWorldJoin != null;
         public string JoinProgress
         {
@@ -216,6 +264,7 @@ namespace SailwindCoop.Runtime
                     {
                         case DedicatedClientState.Connecting: return "Connecting to dedicated server";
                         case DedicatedClientState.Handshaking: return "Handshaking with dedicated server";
+                        case DedicatedClientState.CheckingMods: return "Checking compatibility: review the mod differences";
                         case DedicatedClientState.FetchingTemplate: return "Caching dedicated world template";
                         case DedicatedClientState.WaitingSpawnSelection: return "Choose starting location";
                         case DedicatedClientState.LoadingBootstrap: return "Synthesizing dedicated world";
@@ -224,16 +273,17 @@ namespace SailwindCoop.Runtime
                         case DedicatedClientState.Playing: return "Joined dedicated server";
                     }
                 }
-                if (SaveTransfer.Receiving) return "Receiving world (" + Mathf.RoundToInt(SaveTransfer.Progress * 100f) + "%)";
-                if (GameState.currentlyLoading && Net.Role == Role.Client) return "Loading world";
-                if (_inHostWorldCopy && Net.Role == Role.Client && Net.State == LinkState.Connected) return ClientJoined ? "Joined" : "Preparing session";
-                if (Mods.BuildView().Deciding) return "Checking compatibility: review the mod differences";
-                if (Net.State == LinkState.Handshaking) return "Checking compatibility";
-                if (Net.State == LinkState.Connecting) return "Connecting";
-                if (Net.Role == Role.Client && Net.State == LinkState.Connected)
+                if (!TryGetClassicClient(out var classic)) return "";
+                if (SaveTransfer?.Receiving == true) return "Receiving world (" + Mathf.RoundToInt(SaveTransfer.Progress * 100f) + "%)";
+                if (GameState.currentlyLoading) return "Loading world";
+                if (_inHostWorldCopy && classic.State == LinkState.Connected) return ClientJoined ? "Joined" : "Preparing session";
+                if (Mods?.BuildView().Deciding == true) return "Checking compatibility: review the mod differences";
+                if (classic.State == LinkState.Handshaking) return "Checking compatibility";
+                if (classic.State == LinkState.Connecting) return "Connecting";
+                if (classic.State == LinkState.Connected)
                 {
-                    foreach (var member in Net.RosterRaw)
-                        if (member.NetId == Net.MyNetId && member.State == MemberJoinState.WaitingForResume)
+                    foreach (var member in classic.RosterRaw)
+                        if (member.NetId == classic.MyNetId && member.State == MemberJoinState.WaitingForResume)
                             return "Waiting for the crew to resume the world";
                     return "Checking compatibility / waiting for the host world";
                 }
@@ -257,7 +307,7 @@ namespace SailwindCoop.Runtime
                     return IsDedicatedPlaying && Dedicated.IsConnected &&
                            ((IsBubbleHosting && Dedicated.IsLocalEmbeddedOwner) ||
                             Dedicated.LatestCrewRoster?.ViewerIsAdmin == true);
-                return !IsDedicatedWorldContext && !_inHostWorldCopy && Net != null && Net.Role != Role.Client;
+                return !HasDedicatedSceneOrTransition && !_inHostWorldCopy && !TryGetClassicClient(out _);
             }
         }
         internal bool InternalMenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
@@ -345,36 +395,18 @@ namespace SailwindCoop.Runtime
             Instance = this;
             LocalPlayerName = ResolveCurrentSlotPlayerName();
             LocalProfileGuid = CoopIdentity.Load(CoopConfigSubDir).ToString("N");
-            Net = new CoopNet(m => Plugin.Logger.LogInfo(m), SessionClock, SessionRegistry)
-            {
-                ModVersion = Plugin.Version,
-                GameBuild = Application.version,
-                // Host always exposes an empty world id in ValidateHello; the guest uses Hello.WorldId
-                // exclusively when requesting a fast in-place reconnect against the live world token.
-                WorldIdProvider = () => _fastReconnectInFlight && Net != null && Net.Role == Role.Client
-                    ? (_loadedHostWorldToken ?? "")
-                    : "",
-                SuppressClientGameplaySend = () => ClientAwaitingWorldSync,
-                FallbackNameResolver = netId => Dedicated != null ? Dedicated.ResolveOnlinePlayerName(netId) : null,
-                MaxClients = Plugin.Cfg.MaxClients.Value,
-                DisconnectTimeoutMs = Plugin.Cfg.DisconnectTimeoutMs.Value,
-                UpdateTimeMs = Plugin.Cfg.UpdateTimeMs.Value,
-                PingIntervalMs = Plugin.Cfg.PingIntervalMs.Value,
-                ConnectAttempts = Plugin.Cfg.ConnectAttempts.Value,
-                ReconnectDelayMs = Plugin.Cfg.ReconnectDelayMs.Value,
-            };
 
-            Players = new PlayerSync(Net)
+            Players = new PlayerSync(SessionClock)
             {
                 InterpDelayMs = Plugin.Cfg.InterpDelayMs.Value,
                 SnapshotHz = Plugin.Cfg.SnapshotHz.Value,
             };
 
             Authority = new CoopSessionContext();
-            Dice = new DiceSync(Net);
-            Knockdown = new PlayerKnockdown(Net);
-            ItemCatch = new ItemCatchSync(Net);
-            PlayerSounds = new PlayerActionSoundSync(Net);
+            Dice = new DiceSync(SessionClock, SessionRegistry);
+            Knockdown = new PlayerKnockdown();
+            ItemCatch = new ItemCatchSync();
+            PlayerSounds = new PlayerActionSoundSync();
             Sit = new PlayerSit();
             Voice = new VoiceSync(Players);
             Bookmarks = new HostBookmarks(m => Plugin.Logger?.LogWarning(m));
@@ -384,7 +416,7 @@ namespace SailwindCoop.Runtime
             UpdateChecker.StartIfEnabled(Plugin.Cfg.CheckForUpdates.Value, Plugin.Version);
 #endif
 
-            Boats = new BoatSync(Net)
+            Boats = new BoatSync(SessionClock, SessionRegistry)
             {
                 InterpDelayMs = Plugin.Cfg.InterpDelayMs.Value,
                 SnapshotHz = Plugin.Cfg.SnapshotHz.Value,
@@ -401,23 +433,23 @@ namespace SailwindCoop.Runtime
                 ResolveLocalBoatProvider = () => Players.ResolveLocalBoatNow(),
             };
 
-            NpcBoats = new NpcBoatSync(Net);
-            Env = new EnvironmentSync(Net);
-            CrestWater = new CrestWaterSync();
+            NpcBoats = new NpcBoatSync(SessionClock);
+            Env = new EnvironmentSync(SessionClock);
+            CrestWater = new CrestWaterSync(SessionClock);
             Env.Crest = CrestWater;
-            Controls = new ControlsSync(Net) { InterpDelayMs = Plugin.Cfg.InterpDelayMs.Value };
-            new BoatAuthority(Net);
-            Anchor = new AnchorSync(Net);
-            Mooring = new MooringSync(Net);
-            Damage = new BoatDamageSync(Net);
-            Lights = new LightSync(Net);
-            Items = new ItemSync(Net) { InterpDelayMs = Plugin.Cfg.InterpDelayMs.Value };
-            Charts = new ChartSync(Net);
-            Dirt = new DirtSync(Net, () => _clientCoopWorldLoaded);
-            Interactions = new InteractionSync(Net);
-            WindTotem = new WindTotemSync(Net);
-            HouseDoors = new HouseDoorSync(Net);
-            Teleport = new BoatTeleport(Net, Players)
+            Controls = new ControlsSync(SessionClock) { InterpDelayMs = Plugin.Cfg.InterpDelayMs.Value };
+            new BoatAuthority();
+            Anchor = new AnchorSync(SessionClock);
+            Mooring = new MooringSync(SessionClock);
+            Damage = new BoatDamageSync(SessionClock);
+            Lights = new LightSync(SessionClock);
+            Items = new ItemSync(SessionClock, SessionRegistry) { InterpDelayMs = Plugin.Cfg.InterpDelayMs.Value };
+            Charts = new ChartSync(SessionClock);
+            Dirt = new DirtSync();
+            Interactions = new InteractionSync(SessionClock);
+            WindTotem = new WindTotemSync(SessionClock);
+            HouseDoors = new HouseDoorSync();
+            Teleport = new BoatTeleport(Players)
             {
                 Done = (ok, text) =>
                 {
@@ -430,25 +462,25 @@ namespace SailwindCoop.Runtime
                         ShowToast(text, 4f);
                 },
             };
-            Shop = new ShopSync(Net);
-            Forage = new ForageSync(Net);
-            Belts = new PlayerBelt(Net, Players);
-            Storms = new WeatherStormSync(Net);
-            Sleep = new SleepSync(Net);
-            Missions = new MissionSync(Net);
-            Wallet = new WalletSync(Net);
-            Markets = new MarketSync(Net);
-            FinancedCargo = new FinancedCargoSync(Net);
+            Shop = new ShopSync();
+            Forage = new ForageSync();
+            Belts = new PlayerBelt(Players);
+            Storms = new WeatherStormSync(SessionClock);
+            Sleep = new SleepSync();
+            Missions = new MissionSync();
+            Wallet = new WalletSync();
+            Markets = new MarketSync();
+            FinancedCargo = new FinancedCargoSync();
             Offices = new OfficeStateSync();
-            Shipyard = new ShipyardSync(Net, () => _clientCoopWorldLoaded);
+            Shipyard = new ShipyardSync();
             Shipyard.Dispatch = OnGameMessage;
             Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); Dice.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); WorldAudioOcclusion.Clear(); };
-            SaveTransfer = new SaveTransferSync(Net) { CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot };
-            SaveTransfer.OnSendCompleted += doneNetId => Net.SetMemberState(doneNetId, MemberJoinState.LoadingWorld);
+            SaveTransfer = new SaveTransferSync() { CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot };
+            SaveTransfer.OnSendCompleted += doneNetId => Net?.SetMemberState(doneNetId, MemberJoinState.LoadingWorld);
             SaveTransfer.OnSendFailed += failedNetId =>
             {
                 Pause.Release(failedNetId);
-                Net.SetMemberState(failedNetId, MemberJoinState.Failed);
+                Net?.SetMemberState(failedNetId, MemberJoinState.Failed);
             };
             // Two facts, not one: the loaded world is a host's copy whenever the load finished, and
             // the guest is in that host's session only if the session outlived the load.
@@ -472,7 +504,7 @@ namespace SailwindCoop.Runtime
             SaveTransfer.OnFastResumeCompleted = HandleFastResumeCompleted;
             SaveTransfer.OnFastReconnectFallbackRequired = HandleFastReconnectFallbackRequired;
             SaveTransfer.CanCompleteFastResume = () => _fastReconnectInFlight && _activeJoinTarget != null && CanFastReconnectTo(_activeJoinTarget);
-            Mods = new ModSync(Net)
+            Mods = new ModSync()
             {
                 // Stream the host's world (or issue an instant in-place resume token match) once the
                 // client answered the mod check.
@@ -485,7 +517,7 @@ namespace SailwindCoop.Runtime
                 },
             };
             Pause = new JoinPause();
-            HostPause = new HostPauseSync(Net);
+            HostPause = new HostPauseSync();
             Pause.Changed += () =>
             {
                 // Dedicated leaders can settle their own bubble, not pause the entire server.
@@ -544,6 +576,9 @@ namespace SailwindCoop.Runtime
                 if (!Dedicated.SupportsScopedItemStreams) WindTotem?.OnBubbleAuthorityChanged(isLeader);
                 ThrowingHooksCompat.OnAuthorityChanged();
                 ClimateCompat.OnAuthorityChanged();
+                Storms?.ResetClientResync();
+                BetterStovesCompat.OnAuthorityChanged();
+                PostalExpansionCompat.OnAuthorityChanged();
                 SailDamageCompat.OnAuthorityChanged();
                 RandomEncountersCompat.OnAuthorityChanged();
                 SeaLifeCompat.OnAuthorityChanged();
@@ -597,7 +632,7 @@ namespace SailwindCoop.Runtime
             PeerExt.Oversized = (type, bytes) =>
             {
                 if (Plugin.Logger.ShouldReport(ref _oversizedPackets))
-                    Plugin.Logger.LogWarning("[Coop] role=" + Net.Role + " " + type + " is " + bytes +
+                    Plugin.Logger.LogWarning("[Coop] role=" + PacketDiagnosticRole + " " + type + " is " + bytes +
                         " bytes, above one unreliable datagram; sent reliably (occurrence #" + _oversizedPackets + ")");
             };
             // One set per call: a game update that removes a type faults only the set that names it.
@@ -713,16 +748,16 @@ namespace SailwindCoop.Runtime
                 }
             };
 
-            _overlay = new DebugOverlay(Net);
+            _overlay = new DebugOverlay(SessionClock, SessionRegistry);
             // Always created (lightweight). Availability is gated live by EnableDebugPanel so it can be
             // toggled in-game (e.g. via BepInEx.ConfigurationManager) without a restart.
-            _debugPanel = new DebugPanel(Net);
+            _debugPanel = new DebugPanel(SessionClock);
             _avatarUI = new AvatarSelectUI(AvatarCatalog.CurrentSelection, Players.ResolveLocalPreview, CloseAvatarMenu);
-            _menuUI = new CoopMenuUI(this, Net);
+            _menuUI = new CoopMenuUI(this);
             _gameMenu = new GameMenuUI(this, _menuUI);
             _menuUI.PageOpen = () => _gameMenu.Open;
 
-            BuildSteps();
+            BuildSteps(includeOptionalMods: true);
             gameObject.AddComponent<LocalAvatarUpdater>().Owner = this;
             gameObject.AddComponent<AvatarSnapshotSender>().Owner = this;
             StartCoroutine(AfterPhysicsSteps());
@@ -792,7 +827,7 @@ namespace SailwindCoop.Runtime
                 bool manual = leader && (HostPause.Reasons & WorldPauseReason.Manual) != 0;
                 if (Pause.Manual != manual) Pause.SetManual(manual);
             }
-            HostPause.Tick(Env, (Net.Role == Role.Host || leader) && Pause.Active);
+            HostPause.Tick(leader && Pause.Active);
         }
 
         private float _rosterTimer;
@@ -816,7 +851,7 @@ namespace SailwindCoop.Runtime
         /// not "every subsystem after it stopped running this frame" — which is what a bare list of
         /// calls did, with remote avatars failing most visibly.
         /// </summary>
-        private void BuildSteps()
+        private void BuildSteps(bool includeOptionalMods)
         {
             var steps = new System.Collections.Generic.List<SyncStep>(42)
             {
@@ -838,13 +873,17 @@ namespace SailwindCoop.Runtime
                 // Local settle revisions are not comparable to the server's pause sequence.
                 new SyncStep("Env.Tick", () => Env.Tick(_dt, IsDedicatedPlaying ? HostPause.Revision : Pause.Revision)),
             };
-            if (EconomicEventsCompat.Ready) steps.Add(new SyncStep("EconomicEvents.Tick", EconomicEventsCompat.Tick));
-            if (VirtualCrewCompat.IsInstalled) steps.Add(new SyncStep("VirtualCrew.Tick", VirtualCrewCompat.Tick));
+            if (includeOptionalMods && EconomicEventsCompat.Ready) steps.Add(new SyncStep("EconomicEvents.Tick", EconomicEventsCompat.Tick));
+            if (includeOptionalMods && VirtualCrewCompat.IsInstalled) steps.Add(new SyncStep("VirtualCrew.Tick", VirtualCrewCompat.Tick));
             steps.Add(new SyncStep("CrestWater.TickHost", () =>
             {
-                if (Net.Role == Role.Host) CrestWater.TickHost(Net);
-                else if (IsDedicatedPlaying && Authority != null && Authority.HasBubbleAssignment && Authority.IsBubbleLeader)
-                    CrestWater.TickHost(Net, (msg, m) => Dedicated?.Send(msg, m));
+                if (IsDedicatedWorldContext)
+                {
+                    if (IsDedicatedPlaying && Authority?.HasBubbleAssignment == true && Authority.IsBubbleLeader)
+                        CrestWater.TickHost((msg, m) => Dedicated?.Send(msg, m));
+                }
+                else if (Net?.Role == Role.Host)
+                    CrestWater.TickHost(Net.State == LinkState.Connected ? Net.Broadcast : null);
             }));
             // Замер воды нужен только для WaterDump (Debug-панель) в активной сессии.
             steps.Add(new SyncStep("CrestWater.TickProbe", () =>
@@ -876,24 +915,26 @@ namespace SailwindCoop.Runtime
             steps.Add(new SyncStep("Items.Tick", () => Items.Tick(_dt)));
             steps.Add(new SyncStep("Items.ApplyRemote", () => Items.ApplyRemote()));
             steps.Add(new SyncStep("Items.ApplyRemoteInstruments", () => Items.ApplyRemoteInstruments()));
-            if (CrewMusic.SyncEnabled) steps.Add(new SyncStep("CrewMusic.Tick", CrewMusic.Tick));
-            if (HooksHangMoreCompat.SyncEnabled) steps.Add(new SyncStep("HooksHangMore.Tick", HooksHangMoreCompat.Tick));
-            if (SailDamageCompat.SyncEnabled) steps.Add(new SyncStep("SailDamage.Tick", SailDamageCompat.Tick));
-            if (FurstMateCompat.SyncEnabled) steps.Add(new SyncStep("FurstMate.Tick", FurstMateCompat.Tick));
-            if (BetterStovesCompat.SyncEnabled) steps.Add(new SyncStep("BetterStoves.Tick", () => BetterStovesCompat.Tick(_dt)));
-            if (VittlesCompat.Ready) steps.Add(new SyncStep("Vittles.Tick", () => VittlesCompat.Tick(_dt)));
-            if (BetterPortsDockSync.Ready) steps.Add(new SyncStep("BetterPortsDock.Tick", BetterPortsDockSync.Tick));
-            if (ClotheslineCompat.Ready) steps.Add(new SyncStep("Clothesline.Tick", ClotheslineCompat.Tick));
-            if (TentandPlankCompat.SyncEnabled) steps.Add(new SyncStep("TentandPlank.Tick", TentandPlankCompat.Tick));
-            if (ThrowingHooksCompat.Ready) steps.Add(new SyncStep("ThrowingHooks.Tick", ThrowingHooksCompat.Tick));
-            if (SailCustomizationCompat.Ready) steps.Add(new SyncStep("SailCustomization.Tick", SailCustomizationCompat.Tick));
-            if (RadioCompat.Ready) steps.Add(new SyncStep("Radio.Tick", () => RadioCompat.Tick(_dt)));
-            if (CustomPaintingsCompat.Ready) steps.Add(new SyncStep("CustomPaintings.Tick", CustomPaintingsCompat.Tick));
-            if (NewBeginningsCompat.Ready) steps.Add(new SyncStep("NewBeginnings.Tick", NewBeginningsCompat.Tick));
-            if (PlayerHomeCompat.SyncEnabled) steps.Add(new SyncStep("PlayerHome.Tick", PlayerHomeCompat.Tick));
-            if (BetterNpcBoatsCompat.SyncEnabled) steps.Add(new SyncStep("BetterNpcBoats.Tick", () => BetterNpcBoatsCompat.Tick(_dt)));
-            if (RandomEncountersCompat.SyncEnabled) steps.Add(new SyncStep("RandomEncounters.Tick", RandomEncountersCompat.Tick));
-            if (SeaLifeCompat.Enabled) steps.Add(new SyncStep("SeaLife.Tick", SeaLifeCompat.Tick));
+            if (includeOptionalMods && CrewMusic.SyncEnabled) steps.Add(new SyncStep("CrewMusic.Tick", CrewMusic.Tick));
+            if (includeOptionalMods && HooksHangMoreCompat.SyncEnabled) steps.Add(new SyncStep("HooksHangMore.Tick", HooksHangMoreCompat.Tick));
+            if (includeOptionalMods && SailDamageCompat.SyncEnabled) steps.Add(new SyncStep("SailDamage.Tick", SailDamageCompat.Tick));
+            if (includeOptionalMods && FurstMateCompat.SyncEnabled) steps.Add(new SyncStep("FurstMate.Tick", FurstMateCompat.Tick));
+            if (includeOptionalMods && BetterStovesCompat.SyncEnabled) steps.Add(new SyncStep("BetterStoves.Tick", () => BetterStovesCompat.Tick(_dt)));
+            if (includeOptionalMods && VittlesCompat.Ready) steps.Add(new SyncStep("Vittles.Tick", () => VittlesCompat.Tick(_dt)));
+            if (includeOptionalMods && BetterPortsDockSync.Ready) steps.Add(new SyncStep("BetterPortsDock.Tick", BetterPortsDockSync.Tick));
+            if (includeOptionalMods && ClotheslineCompat.Ready) steps.Add(new SyncStep("Clothesline.Tick", ClotheslineCompat.Tick));
+            if (includeOptionalMods && TentandPlankCompat.SyncEnabled) steps.Add(new SyncStep("TentandPlank.Tick", TentandPlankCompat.Tick));
+            if (includeOptionalMods && ThrowingHooksCompat.Ready) steps.Add(new SyncStep("ThrowingHooks.Tick", ThrowingHooksCompat.Tick));
+            if (includeOptionalMods && SailCustomizationCompat.Ready) steps.Add(new SyncStep("SailCustomization.Tick", SailCustomizationCompat.Tick));
+            if (includeOptionalMods && BoatColorsCompat.SyncEnabled) steps.Add(new SyncStep("BoatColors.Tick", BoatColorsCompat.Tick));
+            if (includeOptionalMods && SailorsKeepsakesCompat.SyncEnabled) steps.Add(new SyncStep("SailorsKeepsakes.Tick", SailorsKeepsakesCompat.Tick));
+            if (includeOptionalMods && RadioCompat.Ready) steps.Add(new SyncStep("Radio.Tick", () => RadioCompat.Tick(_dt)));
+            if (includeOptionalMods && CustomPaintingsCompat.Ready) steps.Add(new SyncStep("CustomPaintings.Tick", CustomPaintingsCompat.Tick));
+            if (includeOptionalMods && NewBeginningsCompat.Ready) steps.Add(new SyncStep("NewBeginnings.Tick", NewBeginningsCompat.Tick));
+            if (includeOptionalMods && PlayerHomeCompat.SyncEnabled) steps.Add(new SyncStep("PlayerHome.Tick", PlayerHomeCompat.Tick));
+            if (includeOptionalMods && BetterNpcBoatsCompat.SyncEnabled) steps.Add(new SyncStep("BetterNpcBoats.Tick", () => BetterNpcBoatsCompat.Tick(_dt)));
+            if (includeOptionalMods && RandomEncountersCompat.SyncEnabled) steps.Add(new SyncStep("RandomEncounters.Tick", RandomEncountersCompat.Tick));
+            if (includeOptionalMods && SeaLifeCompat.Enabled) steps.Add(new SyncStep("SeaLife.Tick", SeaLifeCompat.Tick));
             steps.Add(new SyncStep("ModApi.Tick", () => SailwindCoop.ModApi.ModApiRuntime.Tick(_dt)));
             steps.Add(new SyncStep("Charts.Tick", () => Charts.Tick(_dt)));
             steps.Add(new SyncStep("Dirt.Tick", () => Dirt.Tick(_dt)));
@@ -959,7 +1000,7 @@ namespace SailwindCoop.Runtime
                 try { DynamicBoatCloneManager.CaptureAllVanillaStockRigsIfNeeded(); } catch { }
             }
 
-            EconomyOverhaulCompat.TickTraderFleet(Net);
+            EconomyOverhaulCompat.TickTraderFleet();
 
             try
             {
@@ -1002,7 +1043,7 @@ namespace SailwindCoop.Runtime
             {
                 bool handAllowed = EmoteWheelAllowed() && !_emoteWheel.IsOpen && Players.RemoteCount > 0 &&
                                    (!Wallet.Shared || (IsDedicatedPlaying && Dedicated?.LatestCrewRoster?.CrewMode == 0));
-                _moneyHand.Update(Plugin.Cfg.GiveKey.Value, handAllowed, Net, Wallet, Players);
+                _moneyHand.Update(Plugin.Cfg.GiveKey.Value, handAllowed, Wallet, Players);
                 if (handAllowed && !Wallet.Shared && WalletSync.Ready && Plugin.Cfg.GiveKey.Value != KeyCode.None && !Plugin.Cfg.GiveHintShown.Value && _notifications != null)
                 {
                     _notifications.Add("Look at a crewmate next to you and hold " + CoopKeybinds.FormatKey(Plugin.Cfg.GiveKey.Value) + " to hand them money", 10f);
@@ -1056,7 +1097,7 @@ namespace SailwindCoop.Runtime
 
             // Connection lost in the host's world: save the guest profile while that world is loaded.
             bool dedicatedActive = Dedicated != null && Dedicated.IsActive;
-            if (_clientCoopWorldLoaded && Net.State != LinkState.Connected && !dedicatedActive)
+            if (_clientCoopWorldLoaded && TryGetClassicClient(out var lostClassic) && lostClassic.State != LinkState.Connected)
             {
                 MarkHostWorldDisconnected();
                 SaveClientProfileBeforeStop("connection lost");
@@ -1069,7 +1110,7 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger.ReportError("[Coop] Closing a lost session failed", e, ref _joinFlowFailures);
             }
 
-            if (Net.State == LinkState.Idle && Net.Role == Role.None && !dedicatedActive && !Reconnect.Active && !_clientCoopWorldLoaded)
+            if (!dedicatedActive && ClassicTransportIdle && Reconnect?.Active != true && !_clientCoopWorldLoaded)
             {
                 if (_linkHealth.Issue != LinkIssueKind.None) _linkHealth.Reset();
                 if (HostPause != null && HostPause.HasPendingRestore)
@@ -1082,7 +1123,7 @@ namespace SailwindCoop.Runtime
                     try { Sleep.TickPendingCleanup(); }
                     catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Cleaning up idle sleep state failed", e, ref _idleCleanupFailures); }
                 }
-                if (GameState.playing && !GameState.currentlyLoading)
+                if (CanTickSoloScene)
                 {
                     if (Teleport != null)
                     {
@@ -1097,7 +1138,7 @@ namespace SailwindCoop.Runtime
                     try { SailwindCoop.ModApi.ModApiRuntime.Tick(Time.unscaledDeltaTime); }
                     catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Solo ModApi tick failed", e, ref _idleCleanupFailures); }
                 }
-                if (CustomPaintingsCompat.Ready && GameState.playing && !GameState.currentlyLoading)
+                if (CustomPaintingsCompat.Ready && CanTickSoloScene)
                 {
                     try { CustomPaintingsCompat.TickIdle(); }
                     catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Idle custom paintings tick failed", e, ref _paintingsIdleFailures); }
@@ -1106,7 +1147,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            if (Net.Role == Role.Host && Net.State == LinkState.Connected)
+            if (!HasDedicatedSceneOrTransition && CoopNet.IsP2PHost(Net))
             {
                 _rosterTimer += Time.unscaledDeltaTime;
                 if (_rosterTimer >= 2f)
@@ -1125,15 +1166,22 @@ namespace SailwindCoop.Runtime
                 _linkHealth.AdvanceDedicated(Time.realtimeSinceStartup, true, rttMs, Dedicated.SilenceMs,
                     loadingOrPaused, _linkPeerLabel, Dedicated.LinkProbeStatus);
             }
-            else
+            else if (!HasDedicatedSceneOrTransition && Net is CoopNet classic && classic.Role != Role.None)
             {
-                bool linkActive = Net.State == LinkState.Connected &&
-                    (Net.Role == Role.Client ? ClientJoined : Net.ReadyPeerCount > 0);
-                double rttMs = Net.WorstRttMs;
-                float silenceMs = Net.WorstSilenceMs(out _linkPeerLabel);
-                Net.SampleTrafficStats(out long sentPkts, out long lostPkts, out int peerSetKey);
+                bool linkActive = classic.State == LinkState.Connected &&
+                    (classic.Role == Role.Client ? ClientJoined : classic.ReadyPeerCount > 0);
+                double rttMs = classic.WorstRttMs;
+                float silenceMs = classic.WorstSilenceMs(out _linkPeerLabel);
+                classic.SampleTrafficStats(out long sentPkts, out long lostPkts, out int peerSetKey);
                 _linkHealth.Advance(Time.realtimeSinceStartup, linkActive, rttMs, silenceMs,
                     sentPkts, lostPkts, loadingOrPaused, _linkPeerLabel, peerSetKey);
+            }
+            else
+            {
+                _linkPeerLabel = "";
+                // Suspend evidence while no route can be sampled, preserving the per-session toast cooldown.
+                _linkHealth.AdvanceDedicated(Time.realtimeSinceStartup, false, 0, 0, loadingOrPaused,
+                    _linkPeerLabel, default);
             }
             if (_linkHealth.TryTakeToast(out string linkToast) && Plugin.Cfg.ConnectionIndicator.Value)
                 _notifications?.Add(linkToast, 4f);
@@ -1177,6 +1225,15 @@ namespace SailwindCoop.Runtime
         private CoopLog.Repeat _emoteFailures;
         private readonly EmoteWheelUI _emoteWheel = new EmoteWheelUI();
         private CoopLog.Repeat _moneyHandFailures;
+        internal static string ResolveMoneyHandPlayerName(uint netId)
+        {
+            var coop = Instance;
+            var classic = coop?.Net;
+            if (classic != null && !coop.HasDedicatedSceneOrTransition && classic.Role != Role.None)
+                return classic.GetPlayerName(netId);
+            return SessionGateway.GetPlayerName(netId);
+        }
+
         private readonly MoneyHandUI _moneyHand = new MoneyHandUI();
 
         /// <summary>
@@ -1345,14 +1402,18 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        // A retired host copy is never a Solo or another slot's character source.
+        private bool CanSaveDetachedClassicProfile =>
+            !HasDedicatedSceneOrTransition && !_clientCoopWorldLoaded &&
+            Net is CoopNet classic && classic.Role != Role.Host && CanSaveActiveClientProfile;
+
         /// <summary>The profile was written when the session ended; what the guest did in the host's
         /// world after that is added here, before that world is left.</summary>
         private void SaveProfileAfterSession(string reason)
         {
             try
             {
-                if (!_inHostWorldCopy || _clientCoopWorldLoaded || IsDedicatedWorldContext || Net.Role == Role.Host) return;
-                if (_loadedHostWorldProfileSlot != LocalInstanceSlot.CurrentSlot) return;
+                if (!CanSaveDetachedClassicProfile) return;
                 if (!GameState.playing || GameState.currentlyLoading) return;
                 if (CoopProfile.SaveCompleteFromGame())
                     Plugin.Logger.LogInfo("[Coop] Client profile saved after the session: " + reason);

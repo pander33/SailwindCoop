@@ -101,6 +101,7 @@ namespace SailwindCoop.ModBridge
         private delegate bool RegisterStreamHandlerDel(string modGuid, byte mediaKind, Action<uint, uint, byte, byte[]> handler);
         private delegate bool IsPeerCompatibleDel(string modGuid, uint peerNetId);
         private delegate uint GetLocalNetIdDel(string modGuid);
+        private delegate bool TryGetNetworkTimeMsDel(out long tickMs);
         private delegate bool IsWorldAuthorityDel(string modGuid);
         private delegate bool TryGetPlayerRealPosDel(string modGuid, uint netId, out Vector3 realPos, out bool isAvatarPlaced);
         private delegate bool TryGetPlayerNameDel(string modGuid, uint netId, out string playerName);
@@ -172,6 +173,7 @@ namespace SailwindCoop.ModBridge
         private static Action<string, Action> _runGuarded;
         private static IsPeerCompatibleDel _isPeerCompatible;
         private static GetLocalNetIdDel _getLocalNetId;
+        private static TryGetNetworkTimeMsDel _tryGetNetworkTimeMs;
         private static IsWorldAuthorityDel _isWorldAuthority;
         private static TryGetPlayerRealPosDel _tryGetPlayerRealPos;
         private static TryGetPlayerNameDel _tryGetPlayerName;
@@ -703,6 +705,18 @@ namespace SailwindCoop.ModBridge
             return peerNetId != 0u && EnsureBound() && _isPeerCompatible != null && _isPeerCompatible(ModGuid, peerNetId);
         }
 
+        /// <summary>Game-thread query for the current sampled WorldServer tick in milliseconds.
+        /// Returns false and zero in Solo, on older runtimes, or before the current clock is ready.</summary>
+        public static bool TryGetNetworkTimeMs(out long tickMs)
+        {
+            tickMs = 0L;
+            long longSample;
+            if (!EnsureBound() || _tryGetNetworkTimeMs == null || !_tryGetNetworkTimeMs(out longSample))
+                return false;
+            tickMs = longSample;
+            return true;
+        }
+
         public uint GetLocalNetId()
         {
             return EnsureBound() && _getLocalNetId != null ? _getLocalNetId(ModGuid) : 0u;
@@ -897,6 +911,7 @@ namespace SailwindCoop.ModBridge
 
                     _bindFailure = "MissingCapability";
                     _sessionCapabilities = TryBindOptional<SessionCapabilitiesDel>(entryType, "GetSessionCapabilities");
+                    _tryGetNetworkTimeMs = TryBindOptional<TryGetNetworkTimeMsDel>(entryType, "TryGetNetworkTimeMs");
                     _vesselItemIntentScope = TryBindOptional<VesselItemIntentScopeDel>(entryType, "TryGetVesselItemIntentScope");
                     _declareClassicItemFixtures = TryBindOptional<Func<string, uint, int[], bool>>(entryType, "DeclareClassicItemFixtures");
                     _openClassicFixture = TryBindOptional<OpenClassicFixtureDel>(entryType, "TryOpenClassicItemFixture");

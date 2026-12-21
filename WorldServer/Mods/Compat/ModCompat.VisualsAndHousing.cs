@@ -38,6 +38,7 @@ namespace SailwindCoop.WorldServer
                 return false;
 
             _sailPaint[msg.Key] = msg.Paint;
+            _hasSailPaintBaseline = true;
             SaveSailPaint();
             Broadcast(transport, peers, sender.NetId, ModFeatures.SailCustomization, msg);
             return true;
@@ -282,6 +283,7 @@ namespace SailwindCoop.WorldServer
                 if (!_sailDamage.ContainsKey(e.Key) && _sailDamage.Count >= MaxEntriesPerMap) break;
                 _sailDamage[e.Key] = (float[])e.Values.Clone();
             }
+            _hasSailDamageBaseline = true;
             SaveSailDamage();
             uint extraExcept = 0u;
             if (!msg.ReplaceAll && _lastSailRepairAckNetByBubble.TryGetValue(sender.BubbleId, out uint ackNet))
@@ -340,9 +342,15 @@ namespace SailwindCoop.WorldServer
             if (!TarpStateMsg.Fits(msg.Payload))
                 return false;
 
-            _tarpPayload = msg.Payload;
+            uint bubbleKey = sender.BubbleId;
+            _tarpPayloadByBubble.Remove(0u);
+            _tarpPayloadByBubble[bubbleKey] = msg.Payload;
+            _latestTarpBubbleId = bubbleKey;
             SaveTarps();
-            Broadcast(transport, peers, sender.NetId, ModFeatures.TentandPlank, msg);
+            if (bubbleKey != 0u)
+                BroadcastInBubble(transport, peers, sender, ModFeatures.TentandPlank, msg);
+            else
+                Broadcast(transport, peers, sender.NetId, ModFeatures.TentandPlank, msg);
             return true;
         }
 
@@ -492,6 +500,7 @@ namespace SailwindCoop.WorldServer
                 string val = r.ReadString();
                 if (!string.IsNullOrEmpty(key)) _sailPaint[key] = val;
             }
+            if (_sailPaint.Count > 0) _hasSailPaintBaseline = true;
         });
 
         private void SaveKeepsakes() => WriteSidecar(SidecarKeepsakes, w =>
@@ -627,6 +636,7 @@ namespace SailwindCoop.WorldServer
                 }
                 if (valid) _sailDamage[key] = vals;
             }
+            if (_sailDamage.Count > 0) _hasSailDamageBaseline = true;
         });
 
         private void SavePlayerHomes() => WriteSidecar(SidecarPlayerHome, w =>
@@ -647,15 +657,40 @@ namespace SailwindCoop.WorldServer
             }
         });
 
+        private const string TarpSidecarV2Magic = "__TARP_V2__";
+
         private void SaveTarps() => WriteSidecar(SidecarTarps, w =>
         {
-            w.Write(_tarpPayload ?? "");
+            w.Write(TarpSidecarV2Magic);
+            w.Write(_tarpPayloadByBubble.Count);
+            foreach (var kv in _tarpPayloadByBubble)
+            {
+                w.Write(kv.Key);
+                w.Write(kv.Value ?? "");
+            }
         });
 
         private void LoadTarps() => ReadSidecar(SidecarTarps, r =>
         {
-            string s = r.ReadString();
-            if (!string.IsNullOrEmpty(s) && TarpStateMsg.Fits(s)) _tarpPayload = s;
+            string first = r.ReadString();
+            if (string.Equals(first, TarpSidecarV2Magic, StringComparison.Ordinal))
+            {
+                int count = ReadBoundedCount(r, 256);
+                for (int i = 0; i < count; i++)
+                {
+                    uint bId = r.ReadUInt32();
+                    string s = r.ReadString();
+                    if (!string.IsNullOrEmpty(s) && TarpStateMsg.Fits(s))
+                    {
+                        _tarpPayloadByBubble[bId] = s;
+                        if (bId != 0u) _latestTarpBubbleId = bId;
+                    }
+                }
+            }
+            else if (!string.IsNullOrEmpty(first) && TarpStateMsg.Fits(first))
+            {
+                _tarpPayloadByBubble[0u] = first;
+            }
         });
 
         private void SaveAlarmClocks() => WriteSidecar(SidecarAlarmClock, w =>
@@ -694,12 +729,26 @@ namespace SailwindCoop.WorldServer
 
         private void SaveClothesline() => WriteSidecar(SidecarClothesline, w =>
         {
-            ClotheslineStateMsg msg = null;
-            if (!TryGetBubbleOrFallback(_clotheslineByBubble, _latestClotheslineBubbleId, out msg))
+            // Merge lines across all bubbles deduplicated by unordered (HookA, HookB) pair so
+            // separate bubbles never clobber each other's clotheslines across checkpoints/restarts.
+            var merged = new Dictionary<ulong, ClotheslineStateMsg.Line>();
+            foreach (var kv in _clotheslineByBubble)
             {
-                foreach (var v in _clotheslineByBubble.Values) { msg = v; break; }
+                var lines = kv.Value?.Lines;
+                if (lines == null) continue;
+                for (int i = 0; i < lines.Length && merged.Count < 2048; i++)
+                {
+                    var line = lines[i];
+                    if (line == null) continue;
+                    uint a = unchecked((uint)Math.Min(line.HookA, line.HookB));
+                    uint b = unchecked((uint)Math.Max(line.HookA, line.HookB));
+                    ulong pairKey = ((ulong)a << 32) | b;
+                    merged[pairKey] = line;
+                }
             }
-            msg = msg ?? new ClotheslineStateMsg();
+            var arr = new ClotheslineStateMsg.Line[merged.Count];
+            merged.Values.CopyTo(arr, 0);
+            var msg = new ClotheslineStateMsg { Lines = arr };
             var writer = new NetDataWriter();
             msg.Serialize(writer);
             w.Write(writer.Length);
@@ -746,6 +795,48 @@ namespace SailwindCoop.WorldServer
                 if (m.InstanceId != 0 && IsFinite(m.FoodPerUnit) && IsFinite(m.VitPerUnit) &&
                     IsFinite(m.ProtPerUnit) && IsFinite(m.Heat) && IsFinite(m.Spoil))
                     _soupMugs[m.InstanceId] = m;
+            }
+        });
+
+        private void SaveCompatItemDetails() => WriteSidecar(SidecarItemDetails, w =>
+        {
+            var live = new List<KeyValuePair<uint, PersistedCompatItemDetails>>(_compatItemDetails.Count);
+            foreach (var kv in _compatItemDetails)
+            {
+                if (kv.Value == null || (string.IsNullOrEmpty(kv.Value.Hammock) && kv.Value.OvenDoor == 0))
+                    continue;
+                if (_db != null && _db.Items.TryGetValue(kv.Key, out ItemRecord rec) && rec.Placement == ItemPlacementKind.Tombstone)
+                    continue;
+                live.Add(kv);
+            }
+            w.Write(live.Count);
+            for (int i = 0; i < live.Count; i++)
+            {
+                w.Write(live[i].Key);
+                w.Write(live[i].Value.Hammock ?? "");
+                w.Write(live[i].Value.OvenDoor);
+            }
+        });
+
+        private void LoadCompatItemDetails() => ReadSidecar(SidecarItemDetails, r =>
+        {
+            int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < count; i++)
+            {
+                uint itemId = r.ReadUInt32();
+                string hammock = r.ReadString();
+                byte ovenDoor = r.ReadByte();
+                if (itemId == 0u) continue;
+                if (hammock.Length > ItemDetails.MaxHammockLength) continue;
+                if (ovenDoor > 2) ovenDoor = 0;
+                if (string.IsNullOrEmpty(hammock) && ovenDoor == 0) continue;
+                if (_db != null && _db.Items.TryGetValue(itemId, out ItemRecord rec) && rec.Placement == ItemPlacementKind.Tombstone)
+                    continue;
+                _compatItemDetails[itemId] = new PersistedCompatItemDetails
+                {
+                    Hammock = string.IsNullOrEmpty(hammock) ? null : hammock,
+                    OvenDoor = ovenDoor,
+                };
             }
         });
 

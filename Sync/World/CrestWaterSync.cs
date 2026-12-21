@@ -130,7 +130,12 @@ namespace SailwindCoop.Sync
         private OceanRenderer _windInitOcean;
 
         /// <summary>Нужен только ради <c>Clock.ServerTick</c> — см. поправку на возраст снапшота.</summary>
-        private Net.CoopNet _net;
+        private readonly NetClock _clock;
+
+        public CrestWaterSync(NetClock clock)
+        {
+            _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+        }
 
         private Runtime.CoopLog.Repeat _installReport;
         private Runtime.CoopLog.Repeat _removeReport;
@@ -498,10 +503,10 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Клиент: принять снапшот.</summary>
-        public void ApplyRemote(Net.CoopNet net, Net.EnvStateMsg msg)
+        public void ApplyRemote(Net.EnvStateMsg msg)
         {
             if (msg == null || !Finite(msg.HostTimeScale) || msg.HostTimeScale < 0f) return;
-            _net = net;
+
             if (!msg.HasCrest) { _hostTimeScale = msg.HostTimeScale; return; }
             if (!msg.CrestInputsFinite()) return;
 
@@ -512,7 +517,7 @@ namespace SailwindCoop.Sync
             // снапшота по сетевым часам (msg.Tick снят хостом в том же кадре), и цель становится
             // «время хоста СЕЙЧАС». Это поправка только к цели — ни на монотонность, ни на скорость
             // подтягивания она не влияет.
-            float age = (_net != null ? (float)((_net.Clock.ServerTimeMs - msg.Tick) * 0.001) : 0f);
+            float age = (float)((_clock.ServerTimeMs - msg.Tick) * 0.001);
             if (age < 0f) age = 0f;
             if (age > 1f) age = 1f;   // разрыв связи не должен разгонять воду
             float targetTime = msg.CrestOceanTime + age * msg.HostTimeScale;
@@ -688,11 +693,11 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Хост / BubbleLeader, раз в кадр: переотправить фазы, если пора.</summary>
-        public void TickHost(Net.CoopNet net, Action<Net.INetMessage, LiteNetLib.DeliveryMethod> sendOverride = null)
+        public void TickHost(Action<Net.INetMessage, LiteNetLib.DeliveryMethod> send)
         {
             if (_autonomousTime && _installed)
                 AdvanceAutonomousClock();
-            if (sendOverride == null && (net == null || net.State != Net.LinkState.Connected)) return;
+            if (send == null) return;
             if (Time.unscaledTime - _phaseSendStamp < PhaseResendSec) return;
             var updater = Updater();
             if (updater == null) return;
@@ -704,10 +709,7 @@ namespace SailwindCoop.Sync
                 var msg = new Net.WavePhasesMsg { Sets = new float[sets.Length][] };
                 for (int i = 0; i < sets.Length; i++)
                     msg.Sets[i] = sets[i] != null ? sets[i]._phases : null;
-                if (sendOverride != null)
-                    sendOverride(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                else
-                    net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e)
             {

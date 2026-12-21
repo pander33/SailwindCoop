@@ -158,7 +158,7 @@ namespace SailwindCoop.Sync
             }
             return pending.Session == 0 && pending.Bubble == 0 &&
                 pending.Peer?.ConnectionState == LiteNetLib.ConnectionState.Connected &&
-                _net.CanPeerExchangeItems(pending.Peer) && _net.PlayerNetIdForPeer(pending.Peer) == pending.Actor;
+                LegacyPeerCanExchange(pending.Peer) && LegacyTransport?.PlayerNetIdForPeer(pending.Peer) == pending.Actor;
         }
 
         private bool CrateSubjectCurrent(PendingCrateRequest pending)
@@ -181,7 +181,7 @@ namespace SailwindCoop.Sync
             // Corrections don't advance the host's acknowledged action, which
             // may already belong to a newer request from this or another actor.
             if (pending.Message.RequestId == 0) return;
-            var state = BuildState(pending.Entry, _net.Clock.ServerTick);
+            var state = BuildState(pending.Entry, _clock.ServerTick);
             state.Requester = pending.Actor;
             state.RequestId = pending.Message.RequestId;
             SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -236,7 +236,7 @@ namespace SailwindCoop.Sync
                 entry.AckRequester = actor;
                 entry.AckRequest = request.RequestId;
             }
-            var state = BuildState(entry, _net.Clock.ServerTick);
+            var state = BuildState(entry, _clock.ServerTick);
             state.Requester = actor;
             state.RequestId = request.RequestId;
             RecordHostSentPose(entry, state, clearDeferredFar: true);
@@ -440,7 +440,7 @@ namespace SailwindCoop.Sync
             if (!_byItem.TryGetValue(target, out var e)) return;
             bool isMember = SessionGateway.IsBubbleMember();
             if (isMember && !_hostIds.Contains(e.InstanceId)) return;
-            long tick = _net.Clock.ServerTick;
+            long tick = _clock.ServerTick;
             if (isMember)
             {
                 var msg = BuildRequest(e, ItemAction.Nail, tick);
@@ -474,7 +474,7 @@ namespace SailwindCoop.Sync
             if (!_byItem.TryGetValue(rod, out var e)) return;
             bool isMember = SessionGateway.IsBubbleMember();
             if (isMember && !_hostIds.Contains(e.InstanceId)) return;
-            long tick = _net.Clock.ServerTick;
+            long tick = _clock.ServerTick;
             if (isMember)
             {
                 // Ваниль уже уничтожила локальную копию крючка; пусть хост убьёт общую (как еда/продажа).
@@ -520,7 +520,7 @@ namespace SailwindCoop.Sync
             if (!_byItem.TryGetValue(item, out var e)) return;
             bool isMember = SessionGateway.IsBubbleMember();
             if (isMember && !_hostIds.Contains(e.InstanceId)) return;
-            long tick = _net.Clock.ServerTick;
+            long tick = _clock.ServerTick;
             if (isMember)
             {
                 SessionGateway.Send(BuildRequest(e, ItemAction.Crate, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -536,13 +536,25 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private bool TryGetCanonicalUnsealIdentity(ShipItemCrate crate, out int id, out int prefab)
+        {
+            id = prefab = 0;
+            if (!_byItem.TryGetValue(crate, out var entry) || !IsCurrentItemEntry(entry)) return false;
+            if (!DedicatedItemPolicy.CanRequestUnseal(_baselineReady, _hostIds.Contains(entry.InstanceId),
+                crate, entry.Item, entry.InstanceId, entry.PrefabIndex)) return false;
+            id = entry.InstanceId;
+            prefab = entry.PrefabIndex;
+            return true;
+        }
+
         /// <summary>Client: forward an unseal so the host authors the crate's contents (host-only creation).</summary>
         public bool ForwardUnseal(ShipItemCrate crate)
         {
             if (InteractionContext.Suppressed || crate == null) return false;
             if (!SessionGateway.IsBubbleMember())
             {
-                if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client && !IsClientSession)
+                if ((HasWorldServerItemContext && (!SessionGateway.IsGameplayConnected() || !SessionGateway.IsBubbleLeader())) ||
+                    LegacyTransport?.Role == Role.Client)
                 {
                     Remember("hold unseal crate (awaiting world sync)");
                     return true;
@@ -554,9 +566,7 @@ namespace SailwindCoop.Sync
                 Remember("hold unseal crate (awaiting world sync)");
                 return true;
             }
-            var sv = crate.GetComponent<SaveablePrefab>();
-            if (sv == null || sv.instanceId <= 0) return false;
-            if (!_hostIds.Contains(sv.instanceId))
+            if (!TryGetCanonicalUnsealIdentity(crate, out int id, out int prefab))
             {
                 // The host does not know this crate under its id yet (a crate this client just
                 // bought waits for its host id). A vanilla unseal here would author the contents
@@ -564,16 +574,16 @@ namespace SailwindCoop.Sync
                 // crate the host has never seen. Skip the unseal; it works once the id has arrived.
                 if (Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsNativeConsumption == true)
                     Runtime.DedicatedClientSession.NotifyConsumption("Waiting for this crate to sync. Try again shortly.");
-                Remember("hold unseal crate id=" + sv.instanceId + " (no host id yet)");
+                Remember("hold unseal crate (awaiting exact shared identity)");
                 return true;
             }
             SessionGateway.Send(new ItemRequestMsg
             {
                 Action = ItemAction.Unseal,
-                InstanceId = sv.instanceId,
-                PrefabIndex = sv.prefabIndex,
+                InstanceId = id,
+                PrefabIndex = prefab,
             }, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            Remember("out unseal crate id=" + sv.instanceId);
+            Remember("out unseal crate id=" + id);
             QueueUnsealedCrate(crate, (int)crate.amount);
             try { UISoundPlayer.instance.PlayUISound(UISounds.crateSealBreak, 1f, 1f); } catch { }
             return true;
@@ -624,7 +634,7 @@ namespace SailwindCoop.Sync
                 // от «парковки+10 м» — пере-захватываем к руке (та же болячка, что у клиента).
                 ResetPointerBigItemCapture(item);
             }
-            long tick = _net.Clock.ServerTick;
+            long tick = _clock.ServerTick;
             if (isMember)
                 SessionGateway.Send(BuildRequest(e, ItemAction.Cargo, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
             else
@@ -792,7 +802,7 @@ namespace SailwindCoop.Sync
                 e.Revision = Math.Max(e.Revision, GetTrackedRevision(id));
                 if (slot >= 0 && !wasTracked)
                     BroadcastSpawn(e, snapshot: true);
-                var state = BuildState(e, _net.Clock.ServerTick);
+                var state = BuildState(e, _clock.ServerTick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
                 SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 if (slot < 0)
@@ -844,7 +854,7 @@ namespace SailwindCoop.Sync
 
             if (SessionGateway.IsBubbleLeader())
             {
-                var msg = BuildRequest(e, ItemAction.AltActivate, _net.Clock.ServerTick);
+                var msg = BuildRequest(e, ItemAction.AltActivate, _clock.ServerTick);
                 SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("broom(host) #" + e.Index + " '" + broom.name + "'");
             }
@@ -888,7 +898,7 @@ namespace SailwindCoop.Sync
             SnapHangableToHook(item, hook);
             MoveProxyToItem(item, kinematic: true, Vector3.zero);
             SetProxyAttached(item, true);
-            var msg = BuildRequest(e, ItemAction.LampHook, _net.Clock.ServerTick);
+            var msg = BuildRequest(e, ItemAction.LampHook, _clock.ServerTick);
             if (exactLegacyHook)
             {
                 msg.Frame = supportFrame;
@@ -936,7 +946,7 @@ namespace SailwindCoop.Sync
             if (isMember && IsGuestOnlyPrefab(e.PrefabIndex)) return;
             if (SessionGateway.IsBubbleLeader())
             {
-                var state = BuildState(e, _net.Clock.ServerTick);
+                var state = BuildState(e, _clock.ServerTick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
                 SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("state(host) #" + e.Index + " '" + item.name + "' " + reason);
@@ -1204,7 +1214,7 @@ namespace SailwindCoop.Sync
         {
             bool held = LocalHand(item);
             if (held) LocalPlayerBoat(resolveNow: true);
-            BuildPose(item, _net.Clock.ServerTick, out CoordFrame frame, out ushort boatIndex,
+            BuildPose(item, _clock.ServerTick, out CoordFrame frame, out ushort boatIndex,
                       out Vector3 pos, out Quaternion rot, out _);
             return new FishCatchMsg
             {

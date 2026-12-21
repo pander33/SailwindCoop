@@ -13,7 +13,8 @@ namespace SailwindCoop.Sync
     /// </summary>
     public sealed class EnvironmentSync
     {
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
+        private readonly CoopNet _legacyTransport;
         private float _sendStamp = float.NegativeInfinity;
         private float _receivedStamp = float.NegativeInfinity;
         private uint _pauseRevision;
@@ -52,7 +53,11 @@ namespace SailwindCoop.Sync
         /// <summary>Environment snapshot rate (Hz). Slow — env changes gradually.</summary>
         public float EnvHz = 4f;
 
-        public EnvironmentSync(CoopNet net) { _net = net; }
+        public EnvironmentSync(NetClock clock, CoopNet legacyTransport = null)
+        {
+            _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+            _legacyTransport = legacyTransport;
+        }
 
         internal static void PatchSun(Harmony harmony)
         {
@@ -92,22 +97,23 @@ namespace SailwindCoop.Sync
         private static bool IsDedicatedSlave()
         {
             var coop = Runtime.CoopBehaviour.Instance;
-            return coop != null && coop.IsDedicatedPlaying &&
+            return coop?.IsDedicatedPlaying == true &&
                    (coop.Authority == null || !coop.Authority.HasBubbleAssignment || !coop.Authority.IsBubbleLeader);
         }
 
         private static bool IsDedicatedLeader()
         {
             var coop = Runtime.CoopBehaviour.Instance;
-            return coop != null && coop.IsDedicatedPlaying &&
+            return coop?.IsDedicatedPlaying == true &&
                    coop.Authority != null && coop.Authority.HasBubbleAssignment && coop.Authority.IsBubbleLeader;
         }
 
         public void Tick(float dt, uint pauseRevision)
         {
-            if (_net.Role == Role.Client || IsDedicatedSlave()) { SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
+            if (ReceivesEnvironment()) { SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
             bool dedicatedLeader = IsDedicatedLeader();
-            if (!dedicatedLeader && (_net.Role != Role.Host || _net.State != LinkState.Connected)) return;
+            var classic = dedicatedLeader ? null : ClassicTransport;
+            if (!dedicatedLeader && (classic?.Role != Role.Host || classic.State != LinkState.Connected)) return;
 
             if (dedicatedLeader)
             {
@@ -140,7 +146,7 @@ namespace SailwindCoop.Sync
             _sendStamp = Time.unscaledTime;
 
             var msg = _outboundMsg;
-            msg.Tick = _net.Clock.ServerTick;
+            msg.Tick = _clock.ServerTick;
             msg.PauseRevision = pauseRevision;
             msg.Wind = global::Wind.currentWind;
             msg.BaseWind = global::Wind.currentBaseWind;
@@ -216,10 +222,13 @@ namespace SailwindCoop.Sync
             else msg.ResetCrestSample();
 
             var ded = coopInst != null ? coopInst.Dedicated : null;
-            if (IsDedicatedLeader() && ded != null && ded.IsConnected)
-                ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
-            else
-                _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            if (dedicatedLeader)
+            {
+                if (IsDedicatedLeader() && ded != null && ded.IsConnected)
+                    ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            }
+            else if (ReferenceEquals(classic, ClassicTransport))
+                classic.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         private float _lastNormalGlobalTime, _lastNormalLocalTime, _lastNormalStamp, _sunRate;
@@ -234,9 +243,16 @@ namespace SailwindCoop.Sync
 
         // Client: apply
 
+        private static bool InWorldServerScene => Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true;
+        private CoopNet ClassicTransport => InWorldServerScene ? null : _legacyTransport;
+
+        // A loading or retained WorldServer copy must not inherit a Classic transport role.
+        private bool ReceivesEnvironment() => InWorldServerScene
+            ? IsDedicatedSlave() : ClassicTransport?.Role == Role.Client;
+
         public void OnEnvState(EnvStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if ((_net.Role != Role.Client && !IsDedicatedSlave()) || msg.PauseRevision < _pauseRevision ||
+            if (!ReceivesEnvironment() || msg.PauseRevision < _pauseRevision ||
                 msg.Tick <= _snapshotTick) return;
             _pauseRevision = msg.PauseRevision;
             _snapshotTick = msg.Tick;
@@ -329,7 +345,7 @@ namespace SailwindCoop.Sync
             HostTimeScale = msg.HostTimeScale;
             HasHostState = true;
             _receivedStamp = Time.unscaledTime;
-            if (Crest != null) Crest.ApplyRemote(_net, msg);
+            if (Crest != null) Crest.ApplyRemote(msg);
 
         }
 

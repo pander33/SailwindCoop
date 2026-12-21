@@ -121,7 +121,7 @@ namespace SailwindCoop.Sync
             catch { ctrl = null; }
             if (ctrl == null) { _localAvatarHaveYaw = false; return 0f; }
 
-            double nowMs = _net != null ? _net.Clock.LocalTimeMs : Time.realtimeSinceStartup * 1000.0;
+            double nowMs = _clock.LocalTimeMs;
             float yaw = ctrl.localEulerAngles.y;
             float rate = 0f;
             if (_localAvatarHaveYaw)
@@ -345,7 +345,7 @@ namespace SailwindCoop.Sync
             catch { }
             a.Drunk = drunk;
 
-            long nowTick = _net != null ? _net.Clock.ServerTick : (long)(Time.unscaledTime * 1000f);
+            long nowTick = _clock.ServerTick;
             byte localStepBits = StepSounds.SampleLocal();
             bool localGrounded = IsLocalGroundedForEmote(sitting, lying, localStepBits);
             if (_emote != EmoteId.None)

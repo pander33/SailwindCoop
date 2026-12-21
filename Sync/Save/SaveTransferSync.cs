@@ -56,7 +56,7 @@ namespace SailwindCoop.Sync
             public string Suffix;
         }
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classicNet;
         private readonly List<OutboundSnapshot> _outboundStreams = new List<OutboundSnapshot>();
         private readonly byte[] _chunkSlice = new byte[ChunkSize];
         private readonly SaveSnapshotChunkMsg _outboundChunkMsg = new SaveSnapshotChunkMsg();
@@ -128,7 +128,9 @@ namespace SailwindCoop.Sync
             _pendingLoadedWorldToken = "";
         }
 
-        public SaveTransferSync(CoopNet net) { _net = net; }
+        // Keep local save-slot bookkeeping available to the runtime without a Classic wire route.
+        internal SaveTransferSync() { }
+        public SaveTransferSync(CoopNet net) { _classicNet = net; }
 
         // Host: serialize + stream the current save file.
 
@@ -157,10 +159,14 @@ namespace SailwindCoop.Sync
 
         /// <summary>Streams the given serialized SaveContainer bytes to one client.</summary>
         public void SendSaveTo(NetPeer peer, byte[] bytes, byte[] worldCompatibility)
-            => SendSaveTo(peer, 0, bytes, SaveCompression.Pack(bytes), worldCompatibility);
+        {
+            if (_classicNet == null) return;
+            SendSaveTo(peer, 0, bytes, SaveCompression.Pack(bytes), worldCompatibility);
+        }
 
         internal void SendSaveTo(NetPeer peer, uint netId, byte[] bytes, byte[] packed, byte[] worldCompatibility)
         {
+            if (_classicNet == null) return;
             if (peer == null || bytes == null || bytes.Length == 0)
             {
                 Plugin.Logger.LogWarning("[SaveTransfer] Nothing to send to client (empty save)");
@@ -198,7 +204,7 @@ namespace SailwindCoop.Sync
                 Bytes = bytes,
                 Count = count,
                 NextIndex = 0,
-                LastProgressTick = _net.Clock.LocalTick,
+                LastProgressTick = _classicNet.Clock.LocalTick,
                 Suffix = packed != null ? " (gzip of " + rawLength + ")" : "",
             });
             TickSend();
@@ -206,7 +212,7 @@ namespace SailwindCoop.Sync
 
         public void SendFastResumeTo(NetPeer peer, uint netId, byte[] worldCompatibility)
         {
-            if (_net.Role != Role.Host || peer == null) return;
+            if (_classicNet?.Role != Role.Host || peer == null) return;
             peer.Send(new SaveSnapshotBeginMsg
             {
                 TotalBytes = 0,
@@ -225,7 +231,7 @@ namespace SailwindCoop.Sync
 
         public void SendFastResumeRejectTo(NetPeer peer, uint netId)
         {
-            if (_net.Role != Role.Host || peer == null) return;
+            if (_classicNet?.Role != Role.Host || peer == null) return;
             peer.Send(new SaveSnapshotBeginMsg
             {
                 TotalBytes = 0,
@@ -246,7 +252,7 @@ namespace SailwindCoop.Sync
 
         public void TickSend()
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected || _outboundStreams.Count == 0) return;
+            if (_classicNet?.Role != Role.Host || _classicNet.State != LinkState.Connected || _outboundStreams.Count == 0) return;
             for (int s = _outboundStreams.Count - 1; s >= 0; s--)
             {
                 var stream = _outboundStreams[s];
@@ -282,9 +288,9 @@ namespace SailwindCoop.Sync
                     sentThisTick++;
                 }
                 if (sentThisTick > 0)
-                    stream.LastProgressTick = _net.Clock.LocalTick;
+                    stream.LastProgressTick = _classicNet.Clock.LocalTick;
                 else if (stream.NextIndex < stream.Count &&
-                         _net.Clock.LocalTick - stream.LastProgressTick > OutboundStallTimeoutMs)
+                         _classicNet.Clock.LocalTick - stream.LastProgressTick > OutboundStallTimeoutMs)
                 {
                     Plugin.Logger.LogWarning("[SaveTransfer] Aborting stalled save transfer for NetId=" + stream.NetId);
                     _outboundStreams.RemoveAt(s);
@@ -371,7 +377,7 @@ namespace SailwindCoop.Sync
 
         public void OnBegin(SaveSnapshotBeginMsg msg)
         {
-            if (_net.Role != Role.Client || Failed) return;
+            if (_classicNet?.Role != Role.Client || Failed) return;
             if (msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == FastResumeRawSentinel)
             {
                 HandleFastResumeBegin(msg);
@@ -437,7 +443,7 @@ namespace SailwindCoop.Sync
 
         public void OnChunk(SaveSnapshotChunkMsg msg)
         {
-            if (_net.Role != Role.Client || !_receiving) return;
+            if (_classicNet?.Role != Role.Client || !_receiving) return;
             if (_assembled == null || _receivedMask == null || msg.Index < 0 || msg.Index >= _expectedChunks) return;
             // Check against the length this exact index MUST have, not just an upper bound. Capping at
             // ChunkSize alone still let a sender advertise a small TotalBytes and then push full-size
@@ -464,7 +470,7 @@ namespace SailwindCoop.Sync
 
         public void OnEnd(SaveSnapshotEndMsg msg)
         {
-            if (_net.Role != Role.Client || !_receiving) return;
+            if (_classicNet?.Role != Role.Client || !_receiving) return;
             _receiving = false;
 
             try
@@ -509,7 +515,7 @@ namespace SailwindCoop.Sync
         private void NotifyHostLoaded(bool ok)
         {
             if (!ok) Failed = true;
-            try { _net.Broadcast(new ClientWorldLoadedMsg { Ok = ok }, DeliveryMethod.ReliableOrdered); }
+            try { _classicNet?.Broadcast(new ClientWorldLoadedMsg { Ok = ok }, DeliveryMethod.ReliableOrdered); }
             catch (Exception e) { Plugin.Logger.LogWarning("[SaveTransfer] ClientWorldLoaded not sent: " + e.Message); }
         }
 
@@ -648,7 +654,7 @@ namespace SailwindCoop.Sync
             float deadline = Time.realtimeSinceStartup + RegistryWaitSeconds;
             try
             {
-                while (epoch == _loadEpoch && _net.Role == Role.Client && _net.State == LinkState.Connected)
+                while (epoch == _loadEpoch && _classicNet?.Role == Role.Client && _classicNet.State == LinkState.Connected)
                 {
                     if (TryApplyVerifiedWorld(host, manifest, Time.realtimeSinceStartup >= deadline)) yield break;
                     yield return null;

@@ -64,6 +64,39 @@ namespace SailwindCoop.Sync
         /// The mod's own local grace is 0.4 s; network ordering between channels needs more.
         /// </summary>
         private const float RemoteHeldGrace = 1.5f;
+        private static readonly PendingItemStateQueue<KeepsakeStateMsg> _pendingStates =
+            new PendingItemStateQueue<KeepsakeStateMsg>(256, 15f);
+        private static float _nextPendingPoll;
+
+        public static void Tick()
+        {
+            if (!Active || _pendingStates.Count == 0) return;
+            float now = Time.unscaledTime;
+            if (now < _nextPendingPoll) return;
+            _nextPendingPoll = now + 0.25f;
+            _pendingStates.Drain(now, TryApplyPendingState);
+        }
+
+        private static bool TryApplyPendingState(KeepsakeStateMsg msg)
+        {
+            var items = ItemSync.Instance;
+            if (items == null) return false;
+            var holder = items.FindByInstanceId(msg.HolderInstanceId);
+            if (holder == null) return false;
+            if (msg.Kind == KeepsakeKind.RackAttach && items.FindByInstanceId(msg.ItemInstanceId) == null)
+                return false;
+            _applying = true;
+            try
+            {
+                ApplyHolderState(msg, holder, items);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Tick apply: " + e.Message);
+            }
+            finally { _applying = false; }
+            return true;
+        }
 
         public static void Init()
         {
@@ -206,6 +239,8 @@ namespace SailwindCoop.Sync
         public static void Reset()
         {
             _applying = false;
+            _pendingStates.Clear();
+            _nextPendingPoll = 0f;
             _netAttached.Clear();
             _espBufferPool.Clear();
             _espSujetarArgs[0] = null;
@@ -716,8 +751,20 @@ namespace SailwindCoop.Sync
                     else
                     {
                         var holder = items?.FindByInstanceId(msg.HolderInstanceId);
-                        if (holder == null) return;
-                        ApplyHolderState(msg, holder, items);
+                        bool missingItem = msg.Kind == KeepsakeKind.RackAttach &&
+                            (items == null || items.FindByInstanceId(msg.ItemInstanceId) == null);
+                        if (holder == null || missingItem)
+                        {
+                            int key = msg.Kind == KeepsakeKind.IncenseToggle
+                                ? msg.HolderInstanceId
+                                : unchecked((msg.HolderInstanceId * 397) ^ ((int)msg.Slot << 20) ^ msg.ItemInstanceId);
+                            _pendingStates.Receive(key, msg, Time.unscaledTime, TryApplyPendingState);
+                            _nextPendingPoll = 0f;
+                        }
+                        else
+                        {
+                            ApplyHolderState(msg, holder, items);
+                        }
                     }
                 }
                 finally { _applying = false; }

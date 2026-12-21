@@ -58,6 +58,16 @@ try {
         $dst = Join-Path $stage $path
         [IO.Directory]::CreateDirectory((Split-Path -Parent $dst)) | Out-Null
         $text = [IO.File]::ReadAllText((Join-Path $repo $files[$path])) -replace "\r\n", [string][char]10
+        if ($path -ceq 'README.md') {
+            # The author README is also browsed in the source tree. Translate its
+            # local links from the source paths to the allowlisted bundle paths.
+            foreach ($target in @('Samples/LanternCrate/README.md', 'ServerPluginTemplate/README.md')) {
+                $sourcePath = $files[$target].Substring('Tools/'.Length)
+                $sourceLink = "](../$sourcePath)"
+                if (!$text.Contains($sourceLink)) { throw "SDK README source link is missing: $sourcePath" }
+                $text = $text.Replace($sourceLink, "]($target)")
+            }
+        }
         [IO.File]::WriteAllText($dst, $text, $utf8)
     }
 

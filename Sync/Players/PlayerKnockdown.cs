@@ -34,7 +34,6 @@ namespace SailwindCoop.Sync
 
         private static readonly FieldInfo ThrowPower = AccessTools.Field(typeof(GoPointer), "currentThrowPower");
 
-        private readonly CoopNet _net;
         private readonly List<ShipItem> _loose = new List<ShipItem>();
         private readonly Dictionary<ShipItem, Track> _tracks = new Dictionary<ShipItem, Track>();
         private readonly List<ShipItem> _stale = new List<ShipItem>();
@@ -57,8 +56,6 @@ namespace SailwindCoop.Sync
 
         public bool Down => _body != null;
 
-        public PlayerKnockdown(CoopNet net) { _net = net; }
-
         public void Tick()
         {
             PutBack(_movedCamera);   // a camera that was culled and never drawn
@@ -66,7 +63,7 @@ namespace SailwindCoop.Sync
             if (_bodyMaterial != null) ReleaseBodyMaterial(); // body disappeared with its parent
             var coop = CoopBehaviour.Instance;
             Transform player = coop?.Players?.LocalPlayer;
-            if (!SessionGateway.IsConnected() || !CoordSpace.Ready || !GameState.playing ||
+            if (!SessionGateway.IsGameplayConnected() || !CoordSpace.Ready || !GameState.playing ||
                 GameState.currentlyLoading || player == null || coop.Items == null)
             {
                 _tracks.Clear(); _held = null;

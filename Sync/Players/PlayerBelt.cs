@@ -31,7 +31,7 @@ namespace SailwindCoop.Sync
         /// leaves the ±90..105 deg arm-hang corridor clear so bulky casks do not clip hanging arms.</summary>
         private static readonly float[] SlotAngles = { -135f, -68f, 68f, 135f, 180f };
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classicNet;
         private readonly PlayerSync _players;
 
         private readonly int[] _sentPrefabs = new int[BeltStateMsg.Slots];
@@ -71,9 +71,11 @@ namespace SailwindCoop.Sync
         private readonly int[] _scanPrefabs = new int[BeltStateMsg.Slots];
         private readonly BeltStateMsg _outboundMsg = new BeltStateMsg();
 
+        internal PlayerBelt(PlayerSync players) : this(null, players) { }
+
         public PlayerBelt(CoopNet net, PlayerSync players)
         {
-            _net = net;
+            _classicNet = net;
             _players = players;
             Instance = this;
         }
@@ -197,21 +199,21 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (CoopNet.IsP2PHost(_net))
+                if (CoopNet.IsP2PHost(_classicNet))
                 {
-                    uint sender = _net.PlayerNetIdForPeer(fromPeer);
+                    uint sender = _classicNet.PlayerNetIdForPeer(fromPeer);
                     if (sender == 0) return;
                     msg.NetId = sender;
-                    _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    _classicNet.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
                 else if (!SessionGateway.IsFromServer(fromPeer))
                 {
                     return;
                 }
                 if (msg.NetId == 0 || msg.NetId == SessionGateway.LocalNetId() || msg.Prefabs == null) return;
-                if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client)
+                if (!SessionGateway.IsDedicatedActive && _classicNet?.Role == Role.Client)
                 {
-                    var roster = _net.RosterRaw;
+                    var roster = _classicNet.RosterRaw;
                     if (roster.Length > 0)
                     {
                         bool inRoster = false;

@@ -366,6 +366,12 @@ internal static class ItemReliabilityTests
         test("guest-only items bypass co-op hand physics and the host belt is excluded from prefab requirements", VerifyLocalPrefabPaths);
         test("production consumed cleanup retries past tombstone instead of falsely completing", VerifyConsumedCleanup);
         test("trade sale journal bounds stored authors and receipts while reading legacy entries", VerifyTradeSaleJournalBounds);
+        test("production item sync uses the injected session clock and registry", VerifyItemSessionDependencies);
+        test("ItemSync only reads Classic transport outside a WorldServer world", VerifyOptionalItemTransport);
+        test("detached WorldServer item replica never becomes Solo after its world ID is cleared", Program.VerifyDetachedWorldServerItemContext);
+        test("without Classic transport item receipts replay once and only end the addressed actor's state", Program.VerifyItemRoutesWithoutTransport);
+        test("unseal needs a ready baseline and exact canonical crate", VerifyUnsealIdentity);
+        test("Better Fishing blocks non-atomic lure swaps on WorldServer without starting the vendor coroutine", VerifyDedicatedLureSwapGuard);
         test("production item sync reliability and cleanup paths are wired", VerifyItemSyncFixes);
         test("installed HarmonyX honors Priority.First prefixes and suppresses patched mod callbacks", VerifyHarmonyModCompatBehavior);
         DedicatedItemTests.Run(test);
@@ -376,6 +382,87 @@ internal static class ItemReliabilityTests
             .First(value => ((AssemblyMetadataAttribute)value).Key == "GameDir");
         return metadata.Value;
     }
+
+    private static void VerifyItemSessionDependencies()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(PluginPath());
+        var type = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+        var constructor = type.Methods.Single(method => method.IsConstructor && !method.IsStatic &&
+            method.Parameters.Count == 3 && method.Parameters[2].ParameterType.Name == "CoopNet");
+        var production = type.Methods.Single(method => method.IsConstructor && !method.IsStatic && method.Parameters.Count == 2);
+        Assert(production.Parameters[0].ParameterType.Name == "NetClock" &&
+            production.Parameters[1].ParameterType.Name == "NetRegistry" &&
+            production.Body.Instructions.Any(i => i.Operand is MethodReference delegation &&
+                delegation.FullName == constructor.FullName && i.Previous?.OpCode == Mono.Cecil.Cil.OpCodes.Ldnull),
+            "Production ItemSync must accept the client-owned clock and registry with no Classic transport");
+        var composition = plugin.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
+        var calls = Methods(composition).Where(method => method.HasBody).SelectMany(method => method.Body.Instructions)
+            .Select(op => op.Operand as MethodReference).Where(target => target?.DeclaringType.FullName == type.FullName &&
+                target.Name == ".ctor").ToArray();
+        Assert(calls.Length == 1 && calls[0].FullName == production.FullName,
+            "The live composition must use the explicit ItemSync constructor");
+        var fields = Methods(type).Where(method => method.HasBody)
+            .SelectMany(method => method.Body.Instructions.Where(op => op.Operand is FieldReference)
+                .Select(op => new { Method = method, Field = (FieldReference)op.Operand })).ToArray();
+        foreach (var name in new[] { "Clock", "Registry" })
+        {
+            var legacy = fields.Where(x => x.Field.DeclaringType.Name == "CoopNet" && x.Field.Name == name).ToArray();
+            Assert(legacy.Length == 0,
+                "ItemSync runtime still reads a session dependency from Classic networking: " + name);
+            string injected = name == "Clock" ? "_clock" : "_registry";
+            Assert(fields.Any(x => x.Method == constructor && x.Field.Name == injected) &&
+                fields.Any(x => !x.Method.IsConstructor && x.Field.Name == injected),
+                "ItemSync must store and consume injected " + name);
+        }
+    }
+
+    private static void VerifyOptionalItemTransport()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(PluginPath());
+        var type = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+        var gate = Method(type, "get_LegacyTransport");
+        var access = Methods(type).Where(method => method.HasBody)
+            .SelectMany(method => method.Body.Instructions.Where(op => op.Operand is FieldReference field &&
+                field.DeclaringType.FullName == type.FullName && field.Name == "_legacyTransport").Select(op => method))
+            .Distinct().ToArray();
+        Assert(access.Length == 2 && access.Contains(gate) && access.Count(method => method.IsConstructor) == 1 &&
+            Calls(gate, "get_HasWorldServerItemContext") && Calls(gate, "get_Role"),
+            "Classic item routing must use the single WorldServer-context and explicit legacy-role boundary");
+        var bridge = plugin.MainModule.GetType("SailwindCoop.Sync.ItemDedicatedBridge");
+        Assert(Method(bridge, "IsDedicatedServerRestorePush").Parameters.All(p => p.ParameterType.Name != "CoopNet") &&
+            Method(type, "IsNearUnsyncedBoatHull").Parameters.All(p => p.ParameterType.Name != "CoopNet"),
+            "Dedicated restore and ordinary hull safety must not depend on Classic transport");
+        Assert(Calls(Method(type, "ForwardUnseal"), "get_HasWorldServerItemContext") &&
+            Calls(Method(type, "ForwardUnseal"), "IsGameplayConnected"),
+            "Connecting or detached WorldServer scenes must not run native unseal as Solo");
+        Assert(Calls(Method(type, "BeginLanCart"), "get_LegacyTransport") &&
+            Calls(Method(type, "TickClassicCarrier"), "get_LegacyTransport"),
+            "A WorldServer receipt or ordinary item tick must not awaken old cart traffic");
+    }
+
+    private static void VerifyUnsealIdentity()
+    {
+        object original = new object(), replacement = new object();
+        Assert(DedicatedItemPolicy.CanRequestUnseal(true, true, original, original, 91, 48) &&
+            !DedicatedItemPolicy.CanRequestUnseal(false, true, original, original, 91, 48) &&
+            !DedicatedItemPolicy.CanRequestUnseal(true, false, original, original, 91, 48) &&
+            !DedicatedItemPolicy.CanRequestUnseal(true, true, null, null, 91, 48) &&
+            !DedicatedItemPolicy.CanRequestUnseal(true, true, original, replacement, 91, 48) &&
+            !DedicatedItemPolicy.CanRequestUnseal(true, true, original, original, 0, 48) &&
+            !DedicatedItemPolicy.CanRequestUnseal(true, true, original, original, 91, 0),
+            "only a current host-known crate with a real identity can be forwarded once ready");
+        using var plugin = AssemblyDefinition.ReadAssembly(PluginPath());
+        var type = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+        var operations = Method(type, "ForwardUnseal").Body.Instructions.ToList();
+        int guarded = operations.FindIndex(i => i.Operand is MethodReference call && call.Name == "TryGetCanonicalUnsealIdentity");
+        int send = operations.FindIndex(i => i.Operand is MethodReference call && call.Name == "Send");
+        Assert(guarded >= 0 && send > guarded + 1 &&
+            operations[guarded + 1].OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
+            Calls(Method(type, "TryGetCanonicalUnsealIdentity"), "IsCurrentItemEntry") &&
+            Calls(Method(type, "TryGetCanonicalUnsealIdentity"), "CanRequestUnseal"),
+            "the ready follower must check exact shared identity before dispatch");
+    }
+
     internal static string PluginPath()
     {
         string candidate = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_PLUGIN");
@@ -691,6 +778,36 @@ internal static class ItemReliabilityTests
         Assert(TradeSaleJournal.IsComplete(data, world, receipts[receipts.Count - 1]), "newest receipt lost");
     }
 
+    private static void VerifyDedicatedLureSwapGuard()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(PluginPath());
+        var type = plugin.MainModule.GetType("SailwindCoop.Sync.BetterFishingCompat");
+        var prefix = Method(type, "PreSwappingLures");
+        var il = prefix.Body.Instructions.ToList();
+        int CallIndex(string name) => il.FindIndex(i => i.Operand is MethodReference call && call.Name == name);
+        int worldScope = CallIndex("get_HasDedicatedSceneOrTransition");
+        int published = CallIndex("get_HasPublishedWorldSession");
+        int feedback = CallIndex("ShowToast");
+        int empty = CallIndex("EmptyCoroutine");
+        int suppressed = CallIndex("get_Suppressed");
+        Assert(worldScope >= 0 && worldScope < published && published < suppressed &&
+            suppressed < feedback && feedback < empty,
+            "The Dedicated guard must gate HUD feedback on published, unsuppressed local play");
+        Assert(!Methods(type).Any(method => method.Name == "ClientSwapLures") &&
+            il.Take(empty).Any(op =>
+                op.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
+                op.Operand is Mono.Cecil.Cil.Instruction target &&
+                target.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_1 &&
+                target.Next?.OpCode.Code == Mono.Cecil.Cil.Code.Ret),
+            "Solo must delegate to the vendor, not a local replacement coroutine");
+        Assert(il.Skip(empty + 1).Take(3).Select(i => i.OpCode.Code).SequenceEqual(new[]
+            {
+                Mono.Cecil.Cil.Code.Stind_Ref, Mono.Cecil.Cil.Code.Ldc_I4_0, Mono.Cecil.Cil.Code.Ret,
+            }),
+            "The Dedicated branch must produce a no-op iterator and skip the vendor method, not run any vendor code");
+    }
+
+
     private static void VerifyItemSyncFixes()
     {
         var resolver = new DefaultAssemblyResolver();
@@ -769,16 +886,14 @@ internal static class ItemReliabilityTests
                    Methods(simPatches).Any(m => m.Name == "FinalBoatMassUpdateMass"),
                 "ItemSimulationPatches must guard BoatMass.UpdateMass");
 
-            // BetterFishingCompat: shop shared-mesh fix, client lure swap sync, direct FishingLineTension guard.
+            // BetterFishingCompat: shop shared-mesh fix, Dedicated lure swap guard, direct FishingLineTension guard.
             var bfCompat = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.BetterFishingCompat");
             var bfInit = Method(bfCompat, "Init");
             Assert(Calls(bfInit, "TryInstall") && Calls(bfInit, "TryInstallLureSwapPatch") &&
                    Calls(bfInit, "TryInstallLineTensionGuard"),
-                "BetterFishingCompat.Init must wire shop shared-mesh fix, client lure swap sync, and line tension guard");
+                "BetterFishingCompat.Init must wire shop shared-mesh fix, Dedicated lure swap guard, and line tension guard");
             Assert(Calls(Method(bfCompat, "PreFishingLineTension"), "SuppressInstrumentSimulation"),
                 "BetterFishingCompat.PreFishingLineTension must route through SuppressInstrumentSimulation");
-            Assert(Methods(bfCompat).Any(m => m.Name == "MoveNext" && Calls(m, "NotifyConsume") && Calls(m, "NotifyClientAuthored")),
-                "BetterFishingCompat.ClientSwapLures must notify consume and author swapped lure");
             Assert(Calls(Method(items, "NotifyConsume"), "MarkSoldBeforeBind"),
                 "ItemSync.NotifyConsume must mark pending client-authored items before checking host ids");
 
@@ -787,6 +902,14 @@ internal static class ItemReliabilityTests
             {
                 using (var bfAsm = AssemblyDefinition.ReadAssembly(bfDll))
                 {
+                    var lurePatches = bfAsm.MainModule.GetType("BetterFishing.LurePatches");
+                    Assert(lurePatches != null && lurePatches.Methods.Count(m =>
+                        m.Name == "SwappingLures" && m.IsStatic && !m.HasGenericParameters &&
+                        m.ReturnType.FullName == "System.Collections.IEnumerator" &&
+                        m.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(
+                            new[] { "UnityEngine.GameObject", "PickupableItem" })) == 1,
+                        "BetterFishing must expose exactly one supported static, nongeneric lure-swapping method");
+
                     var bfRodType = bfAsm.MainModule.GetType("BetterFishing.FishingPatches/FishingRodFishPatches");
                     var tension = bfRodType?.Methods.FirstOrDefault(m => m.Name == "FishingLineTension" && m.IsStatic);
                     Assert(tension != null && tension.ReturnType.Name == "Boolean" && tension.Parameters.Count >= 3 &&

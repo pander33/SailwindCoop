@@ -16,7 +16,7 @@ namespace SailwindCoop.Sync
     {
         public static LightSync Instance { get; private set; }
 
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
         private readonly List<ShipItemLight> _lights = new List<ShipItemLight>();
         private readonly List<ShipItem> _sceneBuffer = new List<ShipItem>();
         private const float RefreshInterval = 4f;
@@ -159,7 +159,7 @@ namespace SailwindCoop.Sync
                 string last = "—";
                 if (_lastTick != 0)
                 {
-                    long age = _net.Clock.ServerTick - _lastTick;
+                    long age = _clock.ServerTick - _lastTick;
                     if (age < 0) age = 0;
                     last = _last + " " + age + "ms";
                 }
@@ -167,9 +167,9 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public LightSync(CoopNet net)
+        public LightSync(NetClock clock)
         {
-            _net = net;
+            _clock = clock;
             Instance = this;
         }
 
@@ -267,7 +267,7 @@ namespace SailwindCoop.Sync
         private void Remember(string text)
         {
             _last = text;
-            _lastTick = _net.Clock.ServerTick;
+            _lastTick = _clock.ServerTick;
         }
 
         public void Clear()

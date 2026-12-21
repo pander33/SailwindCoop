@@ -69,6 +69,7 @@ namespace SailwindCoop.WorldServer
         public const string SidecarFishingBoats = "compat:fishingboats";
         public const string SidecarPet = "compat:pet";
         public const string SidecarPaintings = "compat:paintings";
+        public const string SidecarItemDetails = "compat:itemdetails";
 
         private const uint SidecarMagic = 0x534D4331u; // "SMC1"
         private const uint SidecarPinnedCapsMagicV2 = 0x534D4332u; // "SMC2"
@@ -230,9 +231,12 @@ namespace SailwindCoop.WorldServer
         }
         private readonly Dictionary<short, MarketPort> _marketPorts = new Dictionary<short, MarketPort>();
         private readonly Dictionary<string, float[]> _sailDamage = new Dictionary<string, float[]>(StringComparer.Ordinal);
+        private bool _hasSailPaintBaseline;
+        private bool _hasSailDamageBaseline;
         private readonly HashSet<string> _playerHomes = new HashSet<string>(StringComparer.Ordinal);
         private bool _hasPlayerHomeBaseline;
-        private string _tarpPayload;
+        private readonly Dictionary<uint, string> _tarpPayloadByBubble = new Dictionary<uint, string>();
+        private uint _latestTarpBubbleId;
         private readonly Dictionary<int, AlarmClockStateMsg> _alarmClocks = new Dictionary<int, AlarmClockStateMsg>();
         private readonly Dictionary<uint, ClotheslineStateMsg> _clotheslineByBubble = new Dictionary<uint, ClotheslineStateMsg>();
         private uint _latestClotheslineBubbleId;
@@ -246,8 +250,8 @@ namespace SailwindCoop.WorldServer
         private ulong _marketRevision;
         private readonly Dictionary<uint, EncounterBubbleState> _encountersByBubble = new Dictionary<uint, EncounterBubbleState>();
         private readonly List<EncounterStoredEntry> _encounterSpawns = new List<EncounterStoredEntry>();
-        private FishingBoatStateMsg _fishingBoats;
-        private uint _fishingBoatsBubbleId;
+        private readonly Dictionary<uint, FishingBoatStateMsg> _fishingBoatsByBubble = new Dictionary<uint, FishingBoatStateMsg>();
+        private readonly Dictionary<uint, PersistedCompatItemDetails> _compatItemDetails = new Dictionary<uint, PersistedCompatItemDetails>();
         private readonly Dictionary<uint, byte[]> _petWorldByBubble = new Dictionary<uint, byte[]>();
         private uint _latestPetBubbleId;
         private byte[] _petDogPurchaseWorldData;
@@ -370,6 +374,71 @@ namespace SailwindCoop.WorldServer
             sender != null && sender.IsBubbleLeader && (_primaryEconomyNetId == 0u
                 ? !RequiresEconomyOverhaulAdapter(_config)
                 : sender.NetId == _primaryEconomyNetId);
+
+        private sealed class PersistedCompatItemDetails
+        {
+            public string Hammock;
+            public byte OvenDoor;
+        }
+
+        internal void RecordCompatItemDetails(uint itemId, ItemDetails details)
+        {
+            if (itemId == 0u || details == null) return;
+            bool hasHammock = details.Hammock != null;
+            bool hasOvenDoor = details.OvenDoor == 1 || details.OvenDoor == 2;
+            if (!hasHammock && !hasOvenDoor) return;
+
+            bool changed = false;
+            if (!_compatItemDetails.TryGetValue(itemId, out PersistedCompatItemDetails entry))
+            {
+                if (_compatItemDetails.Count >= MaxEntriesPerMap) return;
+                entry = new PersistedCompatItemDetails();
+                _compatItemDetails[itemId] = entry;
+                changed = true;
+            }
+            if (hasHammock)
+            {
+                string nextHammock = details.Hammock.Length > ItemDetails.MaxHammockLength
+                    ? details.Hammock.Substring(0, ItemDetails.MaxHammockLength)
+                    : details.Hammock;
+                if (!string.Equals(entry.Hammock, nextHammock, StringComparison.Ordinal))
+                {
+                    entry.Hammock = nextHammock;
+                    changed = true;
+                }
+            }
+            if (hasOvenDoor && entry.OvenDoor != details.OvenDoor)
+            {
+                entry.OvenDoor = details.OvenDoor;
+                changed = true;
+            }
+            if (string.IsNullOrEmpty(entry.Hammock) && entry.OvenDoor == 0)
+            {
+                if (_compatItemDetails.Remove(itemId))
+                    changed = true;
+            }
+            if (changed)
+                SaveCompatItemDetails();
+        }
+
+        internal void RemoveCompatItemDetails(uint itemId)
+        {
+            if (itemId != 0u && _compatItemDetails.Remove(itemId))
+                SaveCompatItemDetails();
+        }
+
+        internal bool TryGetCompatItemDetails(uint itemId, out string hammock, out byte ovenDoor)
+        {
+            if (_compatItemDetails.TryGetValue(itemId, out PersistedCompatItemDetails entry))
+            {
+                hammock = entry.Hammock;
+                ovenDoor = entry.OvenDoor;
+                return !string.IsNullOrEmpty(hammock) || ovenDoor != 0;
+            }
+            hammock = null;
+            ovenDoor = 0;
+            return false;
+        }
 
         private sealed class KeepsakeRackEntry
         {
@@ -687,12 +756,14 @@ namespace SailwindCoop.WorldServer
         {
             SweepPendingPaintings(transport);
             PruneBubbleScopedMap(_clotheslineByBubble, _latestClotheslineBubbleId, activeBubbleIds);
+            PruneBubbleScopedMap(_tarpPayloadByBubble, _latestTarpBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_leopardByBubble, _latestLeopardBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_petWorldByBubble, _latestPetBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_radioByBubble, _latestRadioBubbleId, activeBubbleIds);
             if (activeBubbleIds != null)
             {
                 PruneSimpleBubbleMap(_encountersByBubble, activeBubbleIds);
+                PruneSimpleBubbleMap(_fishingBoatsByBubble, activeBubbleIds);
                 _encounterSpawns.RemoveAll(e => e.BubbleId != 0u && !activeBubbleIds.Contains(e.BubbleId));
                 Dictionary<uint, uint> activeBubbleByLeader = null;
                 if (leaderByBubbleId != null)
@@ -759,11 +830,6 @@ namespace SailwindCoop.WorldServer
                         transport,
                         activePeers,
                         prevBubbleByNetId);
-                }
-                if (_fishingBoatsBubbleId != 0u && !activeBubbleIds.Contains(_fishingBoatsBubbleId))
-                {
-                    _fishingBoats = null;
-                    _fishingBoatsBubbleId = 0u;
                 }
             }
         }
@@ -1147,6 +1213,7 @@ namespace SailwindCoop.WorldServer
             LoadFishingBoats();
             LoadPet();
             LoadPaintings();
+            LoadCompatItemDetails();
             LoadRegisteredModules();
         }
 
@@ -1195,7 +1262,6 @@ namespace SailwindCoop.WorldServer
             _sailDamage.Clear();
             _playerHomes.Clear();
             _hasPlayerHomeBaseline = false;
-            _tarpPayload = null;
             _alarmClocks.Clear();
             _clotheslineByBubble.Clear();
             _latestClotheslineBubbleId = 0u;
@@ -1208,8 +1274,12 @@ namespace SailwindCoop.WorldServer
             _compatEconomyRevision++;
             _encountersByBubble.Clear();
             _encounterSpawns.Clear();
-            _fishingBoats = null;
-            _fishingBoatsBubbleId = 0u;
+            _fishingBoatsByBubble.Clear();
+            _tarpPayloadByBubble.Clear();
+            _latestTarpBubbleId = 0u;
+            _compatItemDetails.Clear();
+            _hasSailPaintBaseline = false;
+            _hasSailDamageBaseline = false;
             _petWorldByBubble.Clear();
             _latestPetBubbleId = 0u;
             _petDogPurchaseWorldData = null;

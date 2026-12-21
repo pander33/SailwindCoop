@@ -32,6 +32,38 @@ namespace SailwindCoop.Sync
         private static MethodInfo _resetColor;
         private static FieldInfo _boatMats;
         private static bool _applying;
+        private static readonly System.Collections.Generic.Dictionary<string, BoatColorStateMsg> _pendingColors =
+            new System.Collections.Generic.Dictionary<string, BoatColorStateMsg>(StringComparer.Ordinal);
+        private static float _nextPendingPoll;
+
+        public static void Tick()
+        {
+            if (!Active || _pendingColors.Count == 0) return;
+            float now = Time.unscaledTime;
+            if (now < _nextPendingPoll) return;
+            _nextPendingPoll = now + 0.5f;
+            try
+            {
+                var dict = _boatMats?.GetValue(null) as IDictionary;
+                if (dict == null || dict.Count == 0) return;
+                var applied = new System.Collections.Generic.List<string>();
+                foreach (var kv in _pendingColors)
+                {
+                    if (!dict.Contains(kv.Key)) continue;
+                    var msg = kv.Value;
+                    _applying = true;
+                    try { _updateColor.Invoke(null, new object[] { msg.Key, new Color(msg.R, msg.G, msg.B, msg.A) }); }
+                    finally { _applying = false; }
+                    applied.Add(kv.Key);
+                }
+                for (int i = 0; i < applied.Count; i++)
+                    _pendingColors.Remove(applied[i]);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[BoatColorsCompat] Tick: " + e.Message);
+            }
+        }
 
         public static void Init()
         {
@@ -87,6 +119,8 @@ namespace SailwindCoop.Sync
         public static void Reset()
         {
             _applying = false;
+            _pendingColors.Clear();
+            _nextPendingPoll = 0f;
         }
 
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
@@ -168,12 +202,23 @@ namespace SailwindCoop.Sync
             if (!IsFinite(msg.R) || !IsFinite(msg.G) || !IsFinite(msg.B) || !IsFinite(msg.A)) return;
             try
             {
-                _applying = true;
-                try
+                var dict = _boatMats?.GetValue(null) as IDictionary;
+                if (dict == null || !dict.Contains(msg.Key))
                 {
-                    _updateColor.Invoke(null, new object[] { msg.Key, new Color(msg.R, msg.G, msg.B, msg.A) });
+                    if (_pendingColors.Count < 256 || _pendingColors.ContainsKey(msg.Key))
+                        _pendingColors[msg.Key] = msg;
+                    _nextPendingPoll = 0f;
                 }
-                finally { _applying = false; }
+                else
+                {
+                    _pendingColors.Remove(msg.Key);
+                    _applying = true;
+                    try
+                    {
+                        _updateColor.Invoke(null, new object[] { msg.Key, new Color(msg.R, msg.G, msg.B, msg.A) });
+                    }
+                    finally { _applying = false; }
+                }
 
                 if (Host)
                     SessionGateway.SendMod(msg, ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered);

@@ -29,7 +29,7 @@ internal static class Program
         typeof(ShipItemRegistry).GetProperty("Ready", BindingFlags.Static | BindingFlags.NonPublic)
             .SetValue(null, true);
         int loaded = 0;
-        var lights = new LightSync(new CoopNet());
+        var lights = new LightSync(new NetClock());
         foreach (int n in new[] { 100, 500, 1000 })
         {
             MeasureRegistration(n, false);

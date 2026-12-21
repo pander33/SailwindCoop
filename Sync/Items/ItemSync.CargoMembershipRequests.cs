@@ -104,7 +104,7 @@ namespace SailwindCoop.Sync
                     auth.ActiveBubbleEpoch == pending.Epoch && coop.Dedicated.Bubbles.HasMember(pending.Actor);
             }
             return pending.Bubble == 0 && pending.Peer?.ConnectionState == ConnectionState.Connected &&
-                _net.CanPeerExchangeItems(pending.Peer) && _net.PlayerNetIdForPeer(pending.Peer) == pending.Actor;
+                LegacyPeerCanExchange(pending.Peer) && LegacyTransport?.PlayerNetIdForPeer(pending.Peer) == pending.Actor;
         }
 
         private void RetryCargoRequests()
@@ -154,7 +154,7 @@ namespace SailwindCoop.Sync
                 ApplyWirePose(entry.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
                     FoldableState.Capture(entry.Item), entry.Item.health, entry.Item.sold, entry.Item.nailed, held: true);
             }
-            var state = BuildState(entry, _net.Clock.ServerTick);
+            var state = BuildState(entry, _clock.ServerTick);
             RecordHostSentPose(entry, state, clearDeferredFar: true);
             entry.WasActive = false;
             SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
@@ -214,7 +214,7 @@ namespace SailwindCoop.Sync
                 if (TryApplyCargoMembership(entry.Item, pending.OriginalPort, reportFault: false) != ItemApplyStatus.Applied) return;
             }
             else if (!CargoMembershipMatches(entry.Item, pending.OriginalPort)) return;
-            var state = BuildState(entry, _net.Clock.ServerTick);
+            var state = BuildState(entry, _clock.ServerTick);
             state.Requester = pending.Actor;
             state.RequestId = lastRequest.RequestId;
             SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);

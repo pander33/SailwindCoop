@@ -4,6 +4,42 @@ using SailwindCoop.Sync;
 
 internal static partial class Program
 {
+    private static void TestWorldTimingUsesSessionClock()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var module = plugin.MainModule;
+        TypeDefinition Find(string name) => module.Types.Single(t => t.Name == name);
+        bool Calls(MethodDefinition method, string type, string name) =>
+            method.HasBody && method.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                call.DeclaringType.Name == type && call.Name == name);
+        var timingTypes = new[] { "EnvironmentSync", "CrestWaterSync", "WeatherStormSync", "BetterStormCompat", "ClimateCompat" };
+        foreach (string typeName in timingTypes)
+        {
+            var type = Find(typeName);
+            Assert(type.Methods.Single(m => m.IsConstructor && !m.IsStatic).Parameters[0].ParameterType.Name == "NetClock" &&
+                type.Fields.Any(f => f.IsInitOnly && f.FieldType.Name == "NetClock"),
+                typeName + " must keep the explicit session clock");
+            Assert(!type.Methods.Any(m => Calls(m, "CoopNet", "get_Clock") || Calls(m, "NetClock", "Reset")),
+                typeName + " must not read or reset clock state through the old transport");
+        }
+        foreach (string name in timingTypes.Skip(1))
+        {
+            var type = Find(name);
+            Assert(!type.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
+                !type.Methods.Any(m => m.Parameters.Any(p => p.ParameterType.Name == "CoopNet")),
+                name + " must not rely on any legacy transport object");
+        }
+        var env = Find("EnvironmentSync");
+        var receives = env.Methods.Single(m => m.Name == "ReceivesEnvironment");
+        Assert(Calls(receives, "EnvironmentSync", "get_InWorldServerScene") &&
+            Calls(env.Methods.Single(m => m.Name == "get_InWorldServerScene"), "CoopBehaviour", "get_HasDedicatedSceneOrTransition") &&
+            Calls(receives, "EnvironmentSync", "IsDedicatedSlave"),
+            "Dedicated loading/rejoin uses its world context, not legacy role");
+        Assert(Calls(env.Methods.Single(m => m.Name == "Tick"), "EnvironmentSync", "ReceivesEnvironment") &&
+            Calls(env.Methods.Single(m => m.Name == "OnEnvState"), "EnvironmentSync", "ReceivesEnvironment"),
+            "both smoothing and receive must use the same authority gate");
+    }
+
     private static void TestCrestClockProjection()
     {
         float[] lengths = { 8.7f, 19.42f, 44.6f };

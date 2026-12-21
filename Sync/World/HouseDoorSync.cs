@@ -24,17 +24,22 @@ namespace SailwindCoop.Sync
 
         private const float RescanSeconds = 2f;
 
-        private readonly CoopNet _net;
+        private readonly CoopNet _classic;
         private readonly Dictionary<ushort, bool> _targets = new Dictionary<ushort, bool>();
         private readonly Dictionary<ushort, GPButtonHouseDoor> _doors = new Dictionary<ushort, GPButtonHouseDoor>();
         private readonly Dictionary<GPButtonHouseDoor, ushort> _keys = new Dictionary<GPButtonHouseDoor, ushort>();
         private float _scannedAt = float.NegativeInfinity;
 
+        public HouseDoorSync() : this(null) { }
+
         public HouseDoorSync(CoopNet net)
         {
-            _net = net;
+            _classic = net;
             Instance = this;
         }
+
+        private CoopNet ClassicHost => CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true &&
+            CoopNet.IsP2PHost(_classic) ? _classic : null;
 
         private bool Connected => SessionGateway.IsGameplayConnected();
 
@@ -66,24 +71,26 @@ namespace SailwindCoop.Sync
             }
             _targets[key] = open;
             SessionGateway.Send(new HouseDoorMsg { Door = key, Open = open }, DeliveryMethod.ReliableOrdered);
-            Plugin.Logger.LogInfo("[HouseDoorSync] role=" + _net.Role + " out door=" + key + " open=" + open);
+            Plugin.Logger.LogInfo("[HouseDoorSync] role=WorldServerClient out door=" + key + " open=" + open);
         }
 
         public void OnHouseDoor(HouseDoorMsg msg, NetPeer fromPeer)
         {
-            if (CoopNet.IsP2PHost(_net))
+            if (SessionGateway.IsFromServer(fromPeer))
             {
-                if (_net.PlayerNetIdForPeer(fromPeer) == 0) return;
                 _targets[msg.Door] = msg.Open;
-                _net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
+                return;
             }
-            else if (SessionGateway.IsFromServer(fromPeer)) _targets[msg.Door] = msg.Open;
+            var classic = ClassicHost;
+            if (classic == null || classic.PlayerNetIdForPeer(fromPeer) == 0) return;
+            _targets[msg.Door] = msg.Open;
+            classic.Broadcast(msg, DeliveryMethod.ReliableOrdered);
         }
 
         /// <summary>Host: current open/closed state of every scanned door so fresh joins and fast reconnects converge.</summary>
         public void SendBaseline(NetPeer peer)
         {
-            if (!CoopNet.IsP2PHost(_net) || peer == null) return;
+            if (ClassicHost == null || peer == null) return;
             Scan();
             foreach (var pair in _doors)
             {
@@ -95,7 +102,7 @@ namespace SailwindCoop.Sync
 
         public void Resync()
         {
-            if (!CoopNet.IsP2PHost(_net)) return;
+            if (ClassicHost == null) return;
             Scan();
             foreach (var pair in _targets)
                 SessionGateway.Send(new HouseDoorMsg { Door = pair.Key, Open = pair.Value }, DeliveryMethod.ReliableOrdered);

@@ -96,7 +96,7 @@ namespace SailwindCoop.Sync
             else if (SessionGateway.SimulatesBoat(_boatId)) SendCarryState(carry, true);
             Remember("out " + (held ? "pickup" : "drop") + " #" + carry.Index + (carry.Part == 0 ? " rope" : " adjuster"));
             Plugin.Logger.LogInfo("[MooringSync] Local carry " + (held ? "pickup" : "drop") + " boat=" + _boatId + " rope #" + carry.Index +
-                (carry.Part == 0 ? " end" : " coil") + " (role " + _net.Role + ")");
+                (carry.Part == 0 ? " end" : " coil"));
         }
         private void CaptureCarry(Carry carry, MooringCarryBody msg)
         {
@@ -108,7 +108,7 @@ namespace SailwindCoop.Sync
             // A free endpoint remains in the boat frame until MoorTo reparents it to a dock.
             if (carry.Holder == 0 && !throwingLocal) onDeck = carry.Part == 1 || !_bm.ropes[carry.Index].IsMoored();
             msg.BoatIndex = _boatId; msg.LayoutHash = _layoutHash; msg.Index = carry.Index; msg.Part = carry.Part;
-            msg.Frame = onDeck ? CoordFrame.Boat : CoordFrame.World; msg.Tick = _net.Clock.ServerTick;
+            msg.Frame = onDeck ? CoordFrame.Boat : CoordFrame.World; msg.Tick = _clock.ServerTick;
             msg.Pos = onDeck ? _boundBoat.InverseTransformPoint(carry.Item.transform.position) : CoordSpace.LocalToReal(carry.Item.transform.position);
             msg.Rot = onDeck ? Quaternion.Inverse(_boundBoat.rotation) * carry.Item.transform.rotation : carry.Item.transform.rotation;
             msg.HolderNetId = (local || throwingLocal) ? SessionGateway.LocalNetId() : carry.Holder; msg.Held = msg.HolderNetId != 0;
@@ -271,8 +271,8 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsConnected() || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready || _bm?.ropes == null) return;
             const float carryInterval = 1f / 18f;
             _carryTimer += dt; bool send = _carryTimer >= carryInterval; if (send) _carryTimer %= carryInterval;
-            double localNow = _net.Clock.LocalTimeMs;
-            double serverNow = localNow + _net.Clock.OffsetMs;
+            double localNow = _clock.LocalTimeMs;
+            double serverNow = localNow + _clock.OffsetMs;
             bool simulates = SessionGateway.SimulatesBoat(_boatId);
             bool remote = SessionGateway.DrivesRemoteBoat(_boatId);
             for (ushort i = 0; i < _bm.ropes.Length; i++) for (byte part = 0; part < 2; part++)

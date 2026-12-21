@@ -799,6 +799,14 @@ namespace SailwindCoop.ModApi
         public static bool IsInSession => ModApiRuntime.IsInSession;
         public static SessionTopology Topology => ModApiRuntime.CurrentTopology;
 
+        /// <summary>
+        /// Gets the current WorldServer time in milliseconds on the ModNetInterpolator timeline.
+        /// Call on the game thread. Returns false (and zero) until the session is published and
+        /// the shared clock has a sample, or once the connection is gone. This is not UTC.
+        /// </summary>
+        public static bool TryGetNetworkTimeMs(out long tickMs)
+            => ModApiRuntime.TryGetNetworkTimeMs(out tickMs);
+
         public static ModSessionCapabilities GetSessionCapabilities(string modGuid)
             => ModApiRuntime.GetSessionCapabilities(modGuid);
 

@@ -25,7 +25,8 @@ namespace SailwindCoop.Sync
         private readonly BoatContexts<InteractionSync> _fleet;
         private readonly HatchPreview _hatchPreview;
 
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
+        private readonly CoopNet _classicNet;
 
         private Transform _cachedBoat;
         private GoPointerButton[] _buttons = Array.Empty<GoPointerButton>();
@@ -61,12 +62,12 @@ namespace SailwindCoop.Sync
 
                 if (_fleet != null) return _fleet.Describe(c => "boat " + c._boatId + ": " + c.LastEventText);
                 if (_lastEventTick == 0) return "—";
-                long age = _net.Clock.ServerTick - _lastEventTick;
+                long age = _clock.ServerTick - _lastEventTick;
                 if (age < 0) age = 0;
                 string push = "—";
                 if (_lastPushTick != 0)
                 {
-                    long pushAge = _net.Clock.ServerTick - _lastPushTick;
+                    long pushAge = _clock.ServerTick - _lastPushTick;
                     if (pushAge < 0) pushAge = 0;
                     push = _lastPush + " " + pushAge + "ms";
                 }
@@ -75,19 +76,23 @@ namespace SailwindCoop.Sync
         }
         public int ButtonCount { get { if (_fleet == null) return _buttons.Length; int n = 0; foreach (var c in _fleet.Values) n += c.ButtonCount; return n; } }
 
-        public InteractionSync(CoopNet net)
+        internal InteractionSync(NetClock clock) : this(clock, null) { }
+        public InteractionSync(CoopNet net) : this(net?.Clock, net) { }
+
+        private InteractionSync(NetClock clock, CoopNet classicNet)
         {
-            _net = net;
+            _clock = clock;
+            _classicNet = classicNet;
             Instance = this;
             _hatchPreview = new HatchPreview();
             _forces = new DeckForcePlayback();
-            _fleet = new BoatContexts<InteractionSync>((boat, id) => new InteractionSync(net, boat, id), c => c.Clear(),
+            _fleet = new BoatContexts<InteractionSync>((boat, id) => new InteractionSync(_clock, boat, id), c => c.Clear(),
                 SharedButtonsStamp);
         }
 
-        private InteractionSync(CoopNet net, Transform boat, ushort id)
+        private InteractionSync(NetClock clock, Transform boat, ushort id)
         {
-            _net = net; _boundBoat = boat; _boatId = id;
+            _clock = clock; _boundBoat = boat; _boatId = id;
             RefreshButtons();
         }
 
@@ -107,7 +112,7 @@ namespace SailwindCoop.Sync
             // immediately. The outer input fence cannot see the new target yet.
             if (DedicatedBoatAccess.BlocksLocalHatch(btn)) return true;
             var context = self._fleet != null ? self.ForButton(btn) : self;
-            if (context != null ? SessionGateway.SimulatesBoat(context._boatId) : CoopNet.IsP2PHost(self._net)) return false;
+            if (context != null ? SessionGateway.SimulatesBoat(context._boatId) : CoopNet.IsP2PHost(self._classicNet)) return false;
             // The real hatch awaits the host; the click postfix starts a visual preview.
             // Harmony still runs the postfix when this prefix skips the original method.
             // A hatch outside the owned fleet has no host replay, so it stays a local toggle.
@@ -530,7 +535,7 @@ namespace SailwindCoop.Sync
 
         internal void ApplyForces(float dt)
         {
-            if (!SessionGateway.IsConnected() || (!CoopNet.IsP2PHost(_net) && !SessionGateway.IsBubbleLeader()) || !GameState.playing || GameState.currentlyLoading) return;
+            if (!SessionGateway.IsConnected() || (!CoopNet.IsP2PHost(_classicNet) && !SessionGateway.IsBubbleLeader()) || !GameState.playing || GameState.currentlyLoading) return;
             _forces.Apply(dt);
         }
 
@@ -689,13 +694,13 @@ namespace SailwindCoop.Sync
         private void Remember(string text)
         {
             _lastEvent = text;
-            _lastEventTick = _net.Clock.ServerTick;
+            _lastEventTick = _clock.ServerTick;
         }
 
         private void RememberPush(string text)
         {
             _lastPush = text;
-            _lastPushTick = _net.Clock.ServerTick;
+            _lastPushTick = _clock.ServerTick;
         }
 
         public void InvalidateHull(ushort id) { _forces?.RemoveBoat(id); _fleet?.Invalidate(id); }
@@ -782,7 +787,7 @@ namespace SailwindCoop.Sync
         private static void ReportPatch(int site, string name, GoPointerButton btn, Exception error)
         {
             Plugin.Logger?.ReportError("[InteractionPatches] " + name,
-                "role=" + CoopBehaviour.Instance?.Net?.Role + " type=" +
+                "role=" + CoopBehaviour.Instance?.PacketDiagnosticRole + " type=" +
                 (ReferenceEquals(btn, null) ? "null" : btn.GetType().Name) + " reason=" + error,
                 ref Errors[site]);
         }

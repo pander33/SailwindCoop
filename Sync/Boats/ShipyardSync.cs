@@ -21,14 +21,17 @@ namespace SailwindCoop.Sync
         public static ShipyardSync Instance { get; private set; }
 
         private readonly CoopNet _net;
-        private readonly System.Func<bool> _guestWorldLoaded;
+        public ShipyardSync() : this(null, null) { }
 
+        // Retained for the explicit Classic adapter; WorldServer does not supply a carrier.
         public ShipyardSync(CoopNet net, System.Func<bool> guestWorldLoaded)
         {
             _net = net;
-            _guestWorldLoaded = guestWorldLoaded;
             Instance = this;
         }
+
+        private CoopNet ClassicTransport => Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true ? null : _net;
+        private CoopNet ClassicHost => CoopNet.IsP2PHost(ClassicTransport) ? ClassicTransport : null;
 
         private uint _nextPurchaseRequestId = 1u;
         private readonly HashSet<uint> _pendingDedicatedPurchaseRequests = new HashSet<uint>();
@@ -115,8 +118,9 @@ namespace SailwindCoop.Sync
                 _ownership[msg.SceneIndex] = true;
 
                 // Host relays a client's purchase to any other clients (2-player needs nothing more).
-                if (CoopNet.IsP2PHost(_net))
-                    _net.Broadcast(new BoatPurchaseMsg { SceneIndex = msg.SceneIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                var classic = ClassicHost;
+                if (classic != null)
+                    classic.Broadcast(new BoatPurchaseMsg { SceneIndex = msg.SceneIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] OnBoatPurchase: " + e.Message); }
         }

@@ -181,7 +181,7 @@ namespace SailwindCoop.Sync
             grantedId = 0;
             remaining = 0;
             reason = "The shared world is not ready.";
-            if (!CoopNet.IsP2PHost(_net) || !_baselineReady || !GameState.playing || GameState.currentlyLoading ||
+            if (!CoopNet.IsP2PHost(LegacyTransport) || !_baselineReady || !GameState.playing || GameState.currentlyLoading ||
                 _operationApplying || !ModConsumable.TryValidate(request, out var portId, out _) ||
                 !HasConsumableTemplate(request.PrefabIndex)) return false;
             var players = Runtime.CoopBehaviour.Instance?.Players;

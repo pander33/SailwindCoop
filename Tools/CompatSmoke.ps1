@@ -179,9 +179,9 @@ namespace SailwindCoop.Sync {
  public readonly CoopSessionContext Scoped = new CoopSessionContext();
  private object Auth => Scoped;
  private const float IdlePosEpsilon=0.02f, IdleRotEpsilonDeg=0.15f;
- private CoopNet _net;private HashSet<ushort> _warnedUnknown=new HashSet<ushort>();
+ private CoopNet _net; private readonly CoopNet.ClockStub _clock;private HashSet<ushort> _warnedUnknown=new HashSet<ushort>();
  private Dictionary<ushort,ClientBoat> _clientBoats=new Dictionary<ushort,ClientBoat>();
- public BoatSync(CoopNet net){_net=net;} private bool ShouldSlaveBoat(ushort id)=>_net.Role==Role.Client; private bool InWorld()=>true;public int Tracked=>_clientBoats.Count;
+ public BoatSync(CoopNet net, CoopNet.ClockStub clock){_net=net;_clock=clock;} private bool ShouldSlaveBoat(ushort id)=>_net.Role==Role.Client; private bool InWorld()=>true;public int Tracked=>_clientBoats.Count;
  public class PoseSpy { public void Observe(long a,double b,double c){} public void ObserveIdle(long a,double b,double c){} public void Push(long a,Vector3 b,Quaternion c,Vector3 d){} }
  public struct RemotePoseStub { public void Receive(long tick){} }
  public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy();public RemotePoseStub RemotePose;public Vector3 LastRecvPos;public Quaternion LastRecvRot;public long LastRecvTick;public bool HaveRecvPose; }
@@ -202,9 +202,11 @@ namespace SailwindCoop.Sync {
  internal static class DedicatedCargoTradeModule { internal static bool PayoffModifier; }
 }
 namespace SailwindCoop.Runtime {
- internal sealed class CoopBehaviour {
+ internal sealed partial class CoopBehaviour {
   internal static CoopBehaviour Instance;
   internal CoopNet Net;
+  internal bool _sessionIsDedicated, IsDedicatedWorldContext, _loadedDedicatedWorldCopy,
+    _loadingDedicatedStagedWorld, _dedicatedSlotSaved, _discardDedicatedWorldOnLoadEnd;
   internal DedicatedCargoPilotStub Dedicated;
   internal sealed class DedicatedCargoPilotStub {
    internal bool SupportsCargoPriceGrid, SupportsNativeCargoQuotes, SupportsCreditPayoff;
@@ -295,9 +297,9 @@ namespace SailwindCoop.Sync {
  public static bool NativeOrdinaryMarketQuotes=true, BoundMarketSettingsReady=true;
  public static bool WaitingForFleet, FleetWriter;
  public static object NativeFleetWorld;
- public static bool HasFleetWriter(CoopNet net)=>FleetWriter;
- public static bool AwaitingFleetSeed(CoopNet net)=>WaitingForFleet;
- public static bool TryPairTraderFleet(CoopNet net,EconomyStateMsg message){message.NativeFleet=new object();return !WaitingForFleet;}
+ public static bool HasFleetWriter()=>FleetWriter;
+ public static bool AwaitingFleetSeed()=>WaitingForFleet;
+ public static bool TryPairTraderFleet(EconomyStateMsg message){message.NativeFleet=new object();return !WaitingForFleet;}
  public static int NativeOrdinaryMarketCurrency(IslandMarket market)=>market.GetPortRegion();
  public static bool NativeOrdinaryPurchaseAllowed(IslandMarket market,int good)=>true;
  public static int NativeOrdinaryMarketUnit(IslandMarket market,int good,float stock,int currency,bool buy)=>
@@ -483,6 +485,18 @@ public static class CompatChecks {
  EconomyOverhaulCompat.Loans=new int[0];finance.Tick(true);Check(hostNet.Sent.Count==2,"closing the last loan publishes an empty snapshot");
  var peer=new NetPeer();EconomyOverhaulCompat.Loans=new[]{42};finance.SendBaseline(peer);
  Check(((FinancedCargoMsg)peer.Sent.Single()).InstanceIds.SequenceEqual(new[]{42}),"joining guest receives fresh loan ids independently of scan timer");
+ var previousCoop = CoopBehaviour.Instance;
+ try
+ {
+   CoopBehaviour.Instance = new CoopBehaviour { _loadedDedicatedWorldCopy = true };
+   int baselineScans = EconomyOverhaulCompat.LoanScans, baselineSends = hostNet.Sent.Count;
+   var staleJoin = new NetPeer();
+   finance.Tick(true);
+   finance.SendBaseline(staleJoin);
+   Check(staleJoin.Sent.Count==0 && hostNet.Sent.Count==baselineSends && EconomyOverhaulCompat.LoanScans==baselineScans,
+     "a detached WorldServer copy cannot scan or send through an explicitly supplied Classic adapter");
+ }
+ finally { CoopBehaviour.Instance = previousCoop; }
  var quietNet=new CoopNet{Role=Role.Host,PeerFeatures=ModFeatures.None};var quietFinance=new FinancedCargoSync(quietNet);
  var quietMarket=new MarketSync(quietNet);var quietPeer=new NetPeer();
  int loanScans=EconomyOverhaulCompat.LoanScans,fxScans=EconomyOverhaulCompat.FxScans;
@@ -532,7 +546,7 @@ public static class CompatChecks {
  // Vanilla live economy on Dedicated: both economy authority and non-authority send trades as deltas and receive canonical stock.
  SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=true;
  var vDedNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
- var vDed=new MarketSync(vDedNet);
+ var vDed=new MarketSync();
  Port.ports[0].Market.currentSupply[0]=20f;
  vDed.BeginTrade();
  Port.ports[0].Market.currentSupply[0]-=3f;
@@ -550,7 +564,7 @@ public static class CompatChecks {
  // Non-authority immediately mirrors on EconomyAuthority=false before first snapshot and refreshes EconomyUI once per multi-port snapshot.
  SessionGateway.DedicatedEconomyAuthority=false;
  var vFollowerNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
- var vFollower=new MarketSync(vFollowerNet);
+ var vFollower=new MarketSync();
  vFollower.OnEconomyAuthorityChanged(false);
  Check(vFollower.Mirrors && vFollower.MirrorsVanilla,
        "dedicated non-authority mirrors vanilla markets immediately on initial EconomyAuthority=false");
@@ -631,7 +645,7 @@ public static class CompatChecks {
  CurrencyMarket.instance=null;CurrencyExchangeUI.instance=null;EconomyUI.instance=null;
  EconomyOverhaulCompat.Present=true;EconomyOverhaulCompat.MarketsOn=true;
  SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=true;
- net=new CoopNet{Role=Role.Client};sync=new MarketSync(net);finance=new FinancedCargoSync(net);
+ net=new CoopNet{Role=Role.Client};sync=new MarketSync();finance=new FinancedCargoSync();
  EconomyOverhaulCompat.Loans=new[]{99};item.Save.instanceId=99;
  Check(!finance.Blocks(item),"dedicated economy leader retains its native loan handling");
  Port.ports=new[]{new Port{Market=new IslandMarket{currentSupply=new[]{20f}}}};
@@ -671,7 +685,7 @@ public static class CompatChecks {
  EconomyOverhaulCompat.CargoPressure[0]=5;Time.unscaledTime+=2;sync.Tick();
  Check(EconomyOverhaulCompat.CargoPressure[0]==5,"later market ticks do not replay a processed grant");
  SessionGateway.DedicatedEconomyAuthority=false;
- finance=new FinancedCargoSync(net);
+ finance=new FinancedCargoSync();
  EconomyOverhaulCompat.Loans=Array.Empty<int>();
  finance.Receive(new FinancedCargoMsg{Enabled=true,InstanceIds=new[]{99}});
  net.Sent.Clear();
@@ -684,7 +698,7 @@ public static class CompatChecks {
  EconomyOverhaulCompat.Loans=new[]{99,100};finance.Tick(true);
  Check(!finance.Blocks(item),"native loan handling resumes once the inherited loan record is present");
  net.HostModFeatures |= ModFeatures.DedicatedFinancedCargo124;
- finance=new FinancedCargoSync(net);
+ finance=new FinancedCargoSync();
  net.Sent.Clear();
  var local=new CargoLoanTerms{Id=99,Principal=10};
  EconomyOverhaulCompat.LocalTerms=local;
@@ -712,7 +726,7 @@ public static class CompatChecks {
  Check(!finance.CanSettle(99) && !finance.Blocks(item),"stale ACK cannot reintroduce a loan");
  // An open may be sent just before losing authority. An owner-filtered
  // view with no row is not a close and must not edit EO's own loan state.
- finance=new FinancedCargoSync(net);
+ finance=new FinancedCargoSync();
  net.Sent.Clear();
  nativeRow.loan=true;
  EconomyOverhaulCompat.Loans=new[]{99};
@@ -778,7 +792,7 @@ public static class CompatChecks {
  finance.Clear();
  net.HostModFeatures &= ~ModFeatures.DedicatedFinancedCargo124;
  SessionGateway.AtomicCargoCredit=true;
- finance=new FinancedCargoSync(net);
+ finance=new FinancedCargoSync();
  net.Sent.Clear();
  nativeRow.loan=true;
  Check(finance.Blocks(item), "atomic collateral is protected until the first server view");
@@ -807,6 +821,20 @@ public static class CompatChecks {
  var shopPeer=new NetPeer();
  var spawner=new ShopItemSpawner{itemPrefab=new ShipItem{Save=new SaveablePrefab{prefabIndex=3}}};
  spawner.transform.position=shelfPos;
+ // A retained Dedicated scene with an invalidated ID cannot restore Classic stock.
+ var staleShop=new ShopSync(shopHostNet);
+ var restoredClassic=typeof(ShopSync).GetField("_restoredClassicStock",BindingFlags.Instance|BindingFlags.NonPublic);
+ CoopBehaviour.Instance=new CoopBehaviour{Net=shopHostNet,_loadedDedicatedWorldCopy=true};
+ Check(staleShop.BeforeShelfUpdate(spawner) && !(bool)restoredClassic.GetValue(staleShop),
+    "a detached Dedicated copy cannot restore stock through a stale Classic host carrier");
+ CoopBehaviour.Instance._loadedDedicatedWorldCopy=false;
+ CoopBehaviour.Instance._loadingDedicatedStagedWorld=true;
+ Check(staleShop.BeforeShelfUpdate(spawner) && !(bool)restoredClassic.GetValue(staleShop),
+    "Dedicated staging remains separated from Classic stock restoration");
+ CoopBehaviour.Instance._loadingDedicatedStagedWorld=false;
+ Check(staleShop.BeforeShelfUpdate(spawner) && (bool)restoredClassic.GetValue(staleShop),
+    "explicit Classic host compatibility still restores stock outside a Dedicated scene");
+ CoopBehaviour.Instance=null;
  int shopDay=GameState.day;
  Time.time=50; Time.realtimeSinceStartup=100;
  shopHost.OnShelfBought(3,shelfPos);
@@ -814,6 +842,13 @@ public static class CompatChecks {
  Check(!shopHost.BeforeShelfUpdate(spawner) && !bought.Destroyed && spawner.Empty && spawner.Timer==120,
     "Classic buyer keeps the purchased object and holds the shelf without waiting for a relay");
  Time.time=140; Time.realtimeSinceStartup=300; GameState.day++;
+ CoopBehaviour.Instance=new CoopBehaviour{Net=shopHostNet,_loadedDedicatedWorldCopy=true};
+ shopHost.SendBaseline(shopPeer);
+ CoopBehaviour.Instance._loadedDedicatedWorldCopy=false;
+ CoopBehaviour.Instance._loadingDedicatedStagedWorld=true;
+ shopHost.SendBaseline(shopPeer);
+ Check(shopPeer.Sent.Count==0,"a real pending Classic sale cannot be sent from a detached or staging WorldServer copy");
+ CoopBehaviour.Instance=null;
  shopHost.SendBaseline(shopPeer);
  var saleAt90=shopPeer.Sent.Cast<ShopTakenMsg>().Single();
  Check(saleAt90.RemainingMs==30000 && ((ShopTakenMsg)shopHostNet.Sent.Single()).RemainingMs==120000,
@@ -892,8 +927,16 @@ public static class CompatChecks {
  tradeSync.IsClientSession=false;
  SessionGateway.IsDedicatedPlaying=true;
  SessionGateway.Current=shopClientNet;
- shopClient.Clear();
+ shopClient=new ShopSync();
  spawner.itemPrefab.Save.prefabIndex=3;
+ CoopBehaviour.Instance=new CoopBehaviour{Net=shopHostNet,_sessionIsDedicated=true};
+ int legacyShelfSends=shopHostNet.Sent.Count;
+ Time.realtimeSinceStartup=70;
+ var serverShelfReceipt=new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000};
+ staleShop.OnShopTaken(serverShelfReceipt,shopPeer);
+ Check(serverShelfReceipt.RemainingMs==30000 && shopHostNet.Sent.Count==legacyShelfSends && !staleShop.BeforeShelfUpdate(spawner),
+    "a playing WorldServer applies its shelf cooldown without restamping or relaying through Classic");
+ CoopBehaviour.Instance=null;
  Time.realtimeSinceStartup=100;
  shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
  Time.realtimeSinceStartup=127;
@@ -1000,7 +1043,7 @@ public static class CompatChecks {
  Check(late.Market.currentSupply[0]==11f,"remote purchase applies once without dropping an unpublished native delivery");
  EconomyOverhaulCompat.FleetWriter=false;
  var seedNet=new CoopNet{Role=Role.Client,HostModFeatures=clockNet.HostModFeatures};
- var seedSync=new MarketSync(seedNet);
+ var seedSync=new MarketSync();
  Port.ports=new[]{late,new Port()};
  clocks.Clocks=new[]{new EoMarketContinuation.Clock{Port=0},new EoMarketContinuation.Clock{Port=1}};
  Time.unscaledTime+=2;seedSync.Tick();
@@ -1015,7 +1058,7 @@ public static class CompatChecks {
  Check(seedSync.CanAdvanceLiveMarket(late.Market),"newly seeded stock stays bound when paired ACK skips repaint");
  EconomyOverhaulCompat.FleetWriter=false;
  EconomyOverhaulCompat.Continuation=null;SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
- var boatNet=new CoopNet{Role=Role.Client};var boats=new BoatSync(boatNet);
+ var boatNet=new CoopNet{Role=Role.Client};var boats=new BoatSync(boatNet,boatNet.Clock);
  var save=new SaveableObject{extraSetting=true};var root=new Transform{Purchase=new PurchasableBoat{Save=save}};BoatLocator.Boat=root;
  var pose=new BoatStateMsg{BoatIndex=10,NetId=12,Tick=1};boats.OnBoatState(pose,null);
  Check(boats.Tracked==1,"owned hull enters the client pose stream");
@@ -1052,6 +1095,10 @@ function Get-ProductionMethod([string]$source, [string]$signature) {
 }
 $shop = Get-Content (Join-Path $repo 'Sync/Economy/ShopSync.cs') -Raw
 $sources += 'namespace SailwindCoop.Sync {' + (Get-ProductionMethod $shop 'public sealed class ShopSync') + '}'
+$coop = Get-Content (Join-Path $repo 'Runtime/CoopBehaviour.cs') -Raw
+$shelfScope = [regex]::Match($coop, 'internal bool HasDedicatedSceneOrTransition\s*=>[^;]+;')
+if (!$shelfScope.Success) { throw 'Missing production shelf scope classifier' }
+$sources += 'namespace SailwindCoop.Runtime { internal sealed partial class CoopBehaviour {' + $shelfScope.Value + '}}'
 $guards = foreach ($signature in @('private static bool RefuseFinancedUnseal(', 'private static bool RefuseFinancedSacrifice(', 'private static void RefuseFinancedSale(', 'private static bool RefuseFinancedUse(', 'private static bool TradeBegin(', 'internal static void OnGuestWorldLoaded(', 'internal static void ClearSettledLoans(')) {
     Get-ProductionMethod $compat $signature
 }

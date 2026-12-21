@@ -26,8 +26,9 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private void SendPoseToClients(PlayerStateMsg msg, LiteNetLib.NetPeer excludePeer)
+        private void SendPoseToClients(CoopNet classic, PlayerStateMsg msg, LiteNetLib.NetPeer excludePeer)
         {
+            if (classic?.Role != Role.Host || classic.State != LinkState.Connected) return;
             float unscaledNow = Time.unscaledTime;
             uint senderId = msg.NetId;
             _senderRelayState.TryGetValue(senderId, out var prev);
@@ -57,7 +58,7 @@ namespace SailwindCoop.Sync
             _filterSubjectBoat = msg.BoatIndex;
             _filterNow = unscaledNow;
             _filterHasRealPos = TryGetPoseRealPos(msg.Frame, msg.BoatIndex, msg.Pos, out _filterSubjectRealPos);
-            _net.SendUnreliableFiltered(msg, excludePeer, _poseRecipientFilter);
+            classic.SendUnreliableFiltered(msg, excludePeer, _poseRecipientFilter);
         }
 
         private bool ShouldRelayPoseToRecipient(uint recipientNetId)
@@ -97,7 +98,7 @@ namespace SailwindCoop.Sync
 
         private double EstimateRelayThrottleMs(in PlayerPoseSample sample)
         {
-            if (SessionGateway.IsDedicatedPlaying || _net.Role != Role.Client) return 0.0;
+            if (ClassicPoseRoute(SessionGateway.IsDedicatedActive)?.Role != Role.Client) return 0.0;
             Transform localBody = LocalPlayerBody ?? _localPlayer;
             if (localBody == null || !CoordSpace.Ready) return 0.0;
             if (sample.Frame == CoordFrame.Boat)
@@ -116,17 +117,19 @@ namespace SailwindCoop.Sync
 
         public void OnPlayerState(PlayerStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            // Host relays a client's pose to the other clients (skip the sender).
-            if (_net.Role == Role.Host)
+            bool dedicatedActive = SessionGateway.IsDedicatedActive;
+            var classic = ClassicPoseRoute(dedicatedActive);
+            if (!dedicatedActive && classic == null) return;
+            bool classicHost = classic?.Role == Role.Host;
+            // Legacy host relay is never an alternate route for a WorldServer session.
+            if (classicHost)
             {
-                if (_net.PlayerNetIdForPeer(fromPeer) != msg.NetId) return;
-                SendPoseToClients(msg, fromPeer);
+                if (classic.PlayerNetIdForPeer(fromPeer) != msg.NetId) return;
+                SendPoseToClients(classic, msg, fromPeer);
             }
 
             // Never render ourselves.
-            uint myNetId = CoopBehaviour.Instance?.Dedicated?.IsActive == true
-                ? CoopBehaviour.Instance.Dedicated.AssignedNetId
-                : _net.MyNetId;
+            uint myNetId = LocalPoseNetId(dedicatedActive, classic);
             if (msg.NetId == 0 || msg.NetId == myNetId) return;
             // In Dedicated mode, drop packets not coming from server/host or targeting actors outside
             // the current bubble so late Unreliable poses after bubble splits never leave frozen zombies.
@@ -152,10 +155,10 @@ namespace SailwindCoop.Sync
             }
             if (SessionGateway.IsBubbleLeader())
                 BoatAuthority.Instance?.Record(msg, fromPeer);
-            if (_net.Role == Role.Host)
-                _net.SetMemberBoat(msg.NetId, msg.Frame == CoordFrame.Boat ? msg.BoatIndex : BoatLocator.NoBoat);
-            double localNow = _net.Clock.LocalTimeMs;
-            double serverNow = localNow + _net.Clock.OffsetMs;
+            if (classicHost)
+                classic.SetMemberBoat(msg.NetId, msg.Frame == CoordFrame.Boat ? msg.BoatIndex : BoatLocator.NoBoat);
+            double localNow = _clock.LocalTimeMs;
+            double serverNow = localNow + _clock.OffsetMs;
             bool stationaryKeepalive = a.HasLastRecvSample &&
                 PlayerPoseSample.IsStationaryKeepalive(in a.LastRecvSample, (byte)a.Emote, a.EmoteTick, in sample, msg.Emote, msg.EmoteTick);
             if (stationaryKeepalive)
@@ -267,8 +270,8 @@ namespace SailwindCoop.Sync
         public void ApplyRemotes()
         {
             if (!CoordSpace.Ready) return;
-            double localNow = _net.Clock.LocalTimeMs;
-            double now = localNow + _net.Clock.OffsetMs;
+            double localNow = _clock.LocalTimeMs;
+            double now = localNow + _clock.OffsetMs;
             foreach (var a in _remotes.Values)
             {
                 if (a.Go == null || a.Poses.Count == 0) continue;
@@ -553,9 +556,9 @@ namespace SailwindCoop.Sync
         internal bool TryGetAvatarPlaybackTick(uint netId, out double renderTick)
         {
             renderTick = 0.0;
-            if (_net == null || !_remotes.TryGetValue(netId, out var a) || a.WaitingForFirstPose)
+            if (!_remotes.TryGetValue(netId, out var a) || a.WaitingForFirstPose)
                 return false;
-            return a.Playback.TryPeekTick(_net.Clock.LocalTimeMs, out renderTick);
+            return a.Playback.TryPeekTick(_clock.LocalTimeMs, out renderTick);
         }
 
         private static void ObserveRemoteHeldProp(RemoteAvatar avatar, ShipItem held)
@@ -1155,7 +1158,7 @@ namespace SailwindCoop.Sync
 
                 // Жест берёт только те руки, которыми пользуется; вторая остаётся на предмете.
                 EmotePose pose;
-                long serverTickMs = _net.Clock.ServerTick;
+                long serverTickMs = _clock.ServerTick;
                 long emoteAgeMs = serverTickMs - a.EmoteTick;
                 // Absorb minor ±TimeSync clock jitter on fresh remote emotes without snapping to idle.
                 float emoteElapsedSec = emoteAgeMs < 0L && emoteAgeMs >= -250L ? 0f : emoteAgeMs / 1000f;

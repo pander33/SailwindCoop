@@ -15,7 +15,8 @@ namespace SailwindCoop.Runtime
         private const float SampleIntervalSec = 0.2f;
         private static readonly string TitleText = "Sailwind Co-op " + Plugin.Version + " (" + Plugin.Edition + ")";
 
-        private readonly CoopNet _net;
+        private readonly NetClock _clock;
+        private readonly NetRegistry _registry;
         private readonly StringBuilder _sb = new StringBuilder(128);
         private GUIStyle _box;
         private GUIStyle _label;
@@ -50,7 +51,11 @@ namespace SailwindCoop.Runtime
         private bool _viewShowError;
         private string _viewError = "";
 
-        public DebugOverlay(CoopNet net) { _net = net; }
+        public DebugOverlay(NetClock clock, NetRegistry registry)
+        {
+            _clock = clock ?? throw new System.ArgumentNullException(nameof(clock));
+            _registry = registry ?? throw new System.ArgumentNullException(nameof(registry));
+        }
 
         public void Draw()
         {
@@ -122,8 +127,6 @@ namespace SailwindCoop.Runtime
 
             int modeKey = (isBubbleHost ? 1 : 0)
                         | (isDed ? 2 : 0)
-                        | ((int)_net.Role << 2)
-                        | ((int)_net.State << 5)
                         | (ded != null ? ((int)ded.State << 8) : 0)
                         | (hasBubble ? (1 << 12) : 0)
                         | (connected ? (1 << 13) : 0)
@@ -143,10 +146,6 @@ namespace SailwindCoop.Runtime
                 _viewMode = "Embedded Bubble Host";
             else if (isDed)
                 _viewMode = "Dedicated Client";
-            else if (_net.Role == Role.Host)
-                _viewMode = "Host";
-            else if (_net.Role == Role.Client)
-                _viewMode = "Client";
             else
                 _viewMode = "Offline";
 
@@ -170,7 +169,7 @@ namespace SailwindCoop.Runtime
             }
             else
             {
-                _viewState = StateText(_net.State);
+                _viewState = DedicatedStateText(ded?.State ?? DedicatedClientState.Idle);
             }
 
             _viewShowBubble = connected || isBubbleHost || isDed || hasBubble;
@@ -188,34 +187,23 @@ namespace SailwindCoop.Runtime
                        .Append(", leader ").Append(auth.LeaderNetId).Append(')');
                     _viewAuthority = _sb.ToString();
                 }
-                else if (isBubbleHost || isDed)
+                else
                 {
                     _viewBubble = "pending";
                     _viewAuthority = "—";
                 }
-                else
-                {
-                    _viewBubble = "P2P (legacy)";
-                    _viewAuthority = _net.Role == Role.Host ? "Leader" : (_net.Role == Role.Client ? "Member" : "—");
-                }
 
-                _viewBoats = BoatsText(coop, auth, hasBubble);
+                _viewBoats = BoatsText(coop, hasBubble);
             }
 
-            _viewShowLatency = connected || _net.Role == Role.Client || (coop != null && coop.IsDedicatedActive);
+            _viewShowLatency = connected || isDed;
             if (_viewShowLatency)
             {
-                _viewRtt = _net.Clock.HasSample ? _net.Clock.RttMs.ToString("0") + " ms" : "—";
-                _viewClockOffset = _net.Clock.HasSample ? _net.Clock.OffsetMs.ToString("0") + " ms" : "—";
+                _viewRtt = _clock.HasSample ? _clock.RttMs.ToString("0") + " ms" : "—";
+                _viewClockOffset = _clock.HasSample ? _clock.OffsetMs.ToString("0") + " ms" : "—";
             }
 
-            if (_net.Role == Role.Host && !isBubbleHost && !isDed)
-            {
-                _viewShowClients = true;
-                _viewClientsLabel = "Clients:";
-                _viewClientsVal = _net.PeerCount.ToString();
-            }
-            else if (isBubbleHost)
+            if (isBubbleHost)
             {
                 _viewShowClients = true;
                 _viewClientsLabel = "Server / Bubble:";
@@ -258,9 +246,7 @@ namespace SailwindCoop.Runtime
                 _viewShowControlReq = false;
             }
 
-            string err = !string.IsNullOrEmpty(_net.LastError)
-                ? _net.LastError
-                : (ded != null && ded.State == DedicatedClientState.Failed ? ded.LastError : null);
+            string err = ded != null && ded.State == DedicatedClientState.Failed ? ded.LastError : null;
             _viewShowError = !string.IsNullOrEmpty(err);
             _viewError = err ?? "";
         }
@@ -272,7 +258,7 @@ namespace SailwindCoop.Runtime
             return _sb.ToString();
         }
 
-        private string BoatsText(CoopBehaviour coop, CoopSessionContext auth, bool hasBubble)
+        private string BoatsText(CoopBehaviour coop, bool hasBubble)
         {
             int sim = 0;
             int slaved = 0;
@@ -290,14 +276,6 @@ namespace SailwindCoop.Runtime
                         if (SessionGateway.SimulatesBoat(idx)) sim++;
                         else if (SessionGateway.DrivesRemoteBoat(idx)) slaved++;
                     }
-                }
-                else if (CoopNet.IsP2PHost(_net))
-                {
-                    sim = BoatLocator.FindBoats().Count;
-                }
-                else if (_net.Role == Role.Client && _net.State == LinkState.Connected)
-                {
-                    slaved = coop?.Boats != null ? coop.Boats.BoatCount : 0;
                 }
             }
 
@@ -431,22 +409,8 @@ namespace SailwindCoop.Runtime
         private int CountAll()
         {
             int n = 0;
-            foreach (var _ in _net.Registry.All) n++;
+            foreach (var _ in _registry.All) n++;
             return n;
-        }
-
-        private static string StateText(LinkState s)
-        {
-            switch (s)
-            {
-                case LinkState.Idle: return "idle";
-                case LinkState.Connecting: return "connecting...";
-                case LinkState.Handshaking: return "handshaking...";
-                case LinkState.Connected: return "connected";
-                case LinkState.Rejected: return "rejected by host";
-                case LinkState.Failed: return "failed";
-                default: return s.ToString();
-            }
         }
 
         private void Line(string label, string val)

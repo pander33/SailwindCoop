@@ -390,21 +390,21 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static bool LogicalDedicated(CoopNet net) => SessionGateway.IsDedicatedPlaying &&
+        private static bool LogicalDedicated() => SessionGateway.IsDedicatedPlaying &&
             SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124) &&
             CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid != true;
 
-        internal static bool HasFleetWriter(CoopNet net) => LogicalDedicated(net) &&
+        internal static bool HasFleetWriter() => LogicalDedicated() &&
             LogicalFleet.Writer != System.Guid.Empty && ReferenceEquals(LogicalFleet.AppliedSeedTo, LogicalFleet.State.GetValue(null));
 
-        internal static bool AwaitingFleetSeed(CoopNet net) => TraderFleetReady && LogicalDedicated(net) &&
+        internal static bool AwaitingFleetSeed() => TraderFleetReady && LogicalDedicated() &&
             SessionGateway.IsEconomyAuthority() && (LogicalFleet.Writer == System.Guid.Empty ||
             !ReferenceEquals(LogicalFleet.AppliedSeedTo, LogicalFleet.State.GetValue(null)));
 
-        internal static bool TryPairTraderFleet(CoopNet net, EconomyStateMsg observation)
+        internal static bool TryPairTraderFleet(EconomyStateMsg observation)
         {
-            if (!LogicalDedicated(net)) return true;
-            if (!TraderFleetReady || !SessionGateway.IsEconomyAuthority() || AwaitingFleetSeed(net) ||
+            if (!LogicalDedicated()) return true;
+            if (!TraderFleetReady || !SessionGateway.IsEconomyAuthority() || AwaitingFleetSeed() ||
                 observation.NativeContinuation == null || MarketSync.Instance?.PauseNativeMarketProgress != false) return false;
             try
             {
@@ -430,10 +430,10 @@ namespace SailwindCoop.Sync
             if (SessionGateway.IsDedicatedCatchingUp &&
                 SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124)) return false;
             if (!SessionGateway.IsGameplayConnected()) return true;
-            if (LogicalDedicated(net))
+            if (LogicalDedicated())
             {
                 if (SessionGateway.IsEconomyAuthority())
-                    return !AwaitingFleetSeed(net) && MarketSync.Instance?.PauseNativeMarketProgress == false;
+                    return !AwaitingFleetSeed() && MarketSync.Instance?.PauseNativeMarketProgress == false;
             }
             else if (CoopNet.IsP2PHost(net) || SessionGateway.IsDedicatedActive ||
                 !SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature)) return true;
@@ -499,12 +499,12 @@ namespace SailwindCoop.Sync
             catch (Exception ex) { Fault("logical trader fleet receipt", ex); }
         }
 
-        internal static void TickTraderFleet(CoopNet net)
+        internal static void TickTraderFleet()
         {
             if (!TraderFleetReady || !SessionGateway.IsGameplayConnected()) return;
             try
             {
-                bool dedicated = LogicalDedicated(net);
+                bool dedicated = LogicalDedicated();
                 bool authority = dedicated && SessionGateway.IsEconomyAuthority();
                 if (dedicated && Time.unscaledTime >= LogicalFleet.NextQuery &&
                     (authority ? LogicalFleet.Writer == System.Guid.Empty && LogicalFleet.Seed == null : LogicalFleet.View == null))
@@ -557,7 +557,7 @@ namespace SailwindCoop.Sync
                     LogicalFleet.ViewPending = false;
                 }
 
-                bool classic = CoopNet.IsP2PHost(net) && SessionGateway.HasAnyModPeer(EoTraderFleetMsg.Feature);
+                bool classic = CoopNet.IsP2PHost(CoopBehaviour.Instance?.Net) && SessionGateway.HasAnyModPeer(EoTraderFleetMsg.Feature);
                 if (!classic || Time.unscaledTime < LogicalFleet.NextPublish) return;
                 LogicalFleet.NextPublish = Time.unscaledTime + 2.5f;
                 var data = LogicalFleet.Capture(world).Encode();

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using LiteNetLib;
 using SailwindCoop.Net;
+using SailwindCoop.Runtime;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -10,7 +11,7 @@ namespace SailwindCoop.Sync
     public sealed class FinancedCargoSync
     {
         public static FinancedCargoSync Instance { get; private set; }
-        private readonly CoopNet _net;
+        private readonly CoopNet _classicNet;
         private readonly HashSet<int> _ids = new HashSet<int>();
         private readonly HashSet<int> _scanned = new HashSet<int>();
         private readonly HashSet<int> _inherited = new HashSet<int>();
@@ -147,7 +148,11 @@ namespace SailwindCoop.Sync
             foreach (var t in msg.Owned) _mine.Add(t.Id, t);
             _pending = null; // Only the packet is obsolete; unsettled evidence survives.
         }
-        public FinancedCargoSync(CoopNet net) { _net = net; Instance = this; }
+        internal FinancedCargoSync() : this(null) { }
+        public FinancedCargoSync(CoopNet net) { _classicNet = net; Instance = this; }
+
+        private CoopNet ClassicHost => CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true &&
+            CoopNet.IsP2PHost(_classicNet) ? _classicNet : null;
 
         internal bool Blocks(ShipItem item)
         {
@@ -195,26 +200,29 @@ namespace SailwindCoop.Sync
                 SessionGateway.SendMod(Snapshot(), ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
                 return;
             }
-            var ready = _net.ReadyClientIds(ModFeatures.EconomyOverhaul);
+            var classic = ClassicHost;
+            if (classic == null) return;
+            var ready = classic.ReadyClientIds(ModFeatures.EconomyOverhaul);
             if (ready.Length == 0) return;
             if (!EconomyOverhaulCompat.ReadFinanced(_scanned)) return;
             if (!RememberScan()) return;
             var msg = Snapshot();
-            foreach (uint id in ready) _net.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
+            foreach (uint id in ready) classic.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
         }
 
         public void SendBaseline(NetPeer peer)
         {
-            if (!CoopNet.IsP2PHost(_net) || !EconomyOverhaulCompat.Present ||
+            var classic = ClassicHost;
+            if (classic == null || !EconomyOverhaulCompat.Present ||
                 !SessionGateway.HasPeerModFeature(ModFeatures.EconomyOverhaul) ||
                 !EconomyOverhaulCompat.ReadFinanced(_scanned)) return;
             var msg = Snapshot();
             peer.Send(msg, DeliveryMethod.ReliableOrdered);
             // Keep the joining peer and existing peers on the same change-only base.
             if (!RememberScan()) return;
-            uint joining = _net.PlayerNetIdForPeer(peer);
-            foreach (uint id in _net.ReadyClientIds(ModFeatures.EconomyOverhaul))
-                if (id != joining) _net.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
+            uint joining = classic.PlayerNetIdForPeer(peer);
+            foreach (uint id in classic.ReadyClientIds(ModFeatures.EconomyOverhaul))
+                if (id != joining) classic.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
         }
 
         private bool RememberScan()

@@ -22,7 +22,10 @@ namespace SailwindCoop.Sync
 
 	public sealed class DiceSync
 	{
-		private readonly CoopNet net;
+		private readonly CoopNet legacyTransport;
+		private readonly NetClock sessionClock;
+		private readonly NetRegistry sessionRegistry;
+		private bool IsLegacyHost => legacyTransport != null && CoopNet.IsP2PHost(legacyTransport);
 		private readonly Dictionary<uint, DiceTable> tables = new Dictionary<uint, DiceTable>();
 		private readonly DiceRequestLedger ledger = new DiceRequestLedger();
 		private readonly System.Random random = new System.Random();
@@ -43,9 +46,11 @@ namespace SailwindCoop.Sync
 		public Dictionary<uint, DiceTable>.ValueCollection Tables => tables.Values;
 		public int TableCount => tables.Count;
 		public DiceTableInput Input { get; }
-		public DiceSync(CoopNet net)
+		public DiceSync(NetClock sessionClock, NetRegistry sessionRegistry, CoopNet legacyTransport = null)
 		{
-			this.net = net;
+			this.sessionClock = sessionClock ?? throw new ArgumentNullException(nameof(sessionClock));
+			this.sessionRegistry = sessionRegistry ?? throw new ArgumentNullException(nameof(sessionRegistry));
+			this.legacyTransport = legacyTransport;
 			Input = new DiceTableInput(this);
 		}
 		public void Clear()
@@ -54,7 +59,7 @@ namespace SailwindCoop.Sync
 			foreach (var table in tables.Values) table.View?.Dispose();
 			tables.Clear(); ledger.Clear(); identities.Clear(); Input.Clear(); worldLoaded = false;
 			_dedicatedBaselineAsked = false;
-			clock.Running = false; clock.ElapsedAtAnchorMs = 0; clock.AnchorServerTick = net.Clock.ServerTick; clock.Epoch = Guid.NewGuid();
+			clock.Running = false; clock.ElapsedAtAnchorMs = 0; clock.AnchorServerTick = sessionClock.ServerTick; clock.Epoch = Guid.NewGuid();
 			journal = null; journalPath = ""; JournalText = NoHistory;
 			journalDirty = journalFailed = false; nextJournalRetry = 0;
 		}
@@ -73,8 +78,8 @@ namespace SailwindCoop.Sync
 				_dedicatedBaselineAsked = true;
 				SessionGateway.Send(new DiceRequestMsg { Action = DiceAction.RequestBaseline }, DeliveryMethod.ReliableOrdered);
 			}
-			long tick = net.Clock.ServerTick;
-			if (CoopNet.IsP2PHost(net))
+			long tick = sessionClock.ServerTick;
+			if (IsLegacyHost)
 			{
 				EnsureJournal();
 				if (journalDirty && Time.realtimeSinceStartup >= nextJournalRetry) SaveJournal();
@@ -100,7 +105,7 @@ namespace SailwindCoop.Sync
 				{
 					table.View?.Dispose(); table.View = null; continue;
 				}
-				if (table.Boat != null && table.Boat != boat && CoopNet.IsP2PHost(net))
+				if (table.Boat != null && table.Boat != boat && IsLegacyHost)
 				{
 					table.Game.Phase = DicePhase.Cancelled; table.Game.Fold(clock.Elapsed(tick)); Publish(table);
 				}
@@ -129,8 +134,8 @@ namespace SailwindCoop.Sync
 			var table = new DiceTable
 			{
 				Owner = place.Owner,
-				State = new DiceStateMsg { TableId = net.Registry.AllocateId(), Epoch = ++revision, OwnerNetId = ownerNetId, BoatIndex = place.Boat, X = place.X, Y = place.Y, Z = place.Z, Yaw = place.Yaw },
-				Game = new DiceGame { PresentationAtMs = clock.Elapsed(net.Clock.ServerTick) }
+				State = new DiceStateMsg { TableId = sessionRegistry.AllocateId(), Epoch = ++revision, OwnerNetId = ownerNetId, BoatIndex = place.Boat, X = place.X, Y = place.Y, Z = place.Z, Yaw = place.Yaw },
+				Game = new DiceGame { PresentationAtMs = clock.Elapsed(sessionClock.ServerTick) }
 			};
 			tables.Add(table.State.TableId, table); Publish(table);
 			return table;
@@ -174,15 +179,15 @@ namespace SailwindCoop.Sync
 		}
 		public void InvalidateHull(ushort boat)
 		{
-			if (!CoopNet.IsP2PHost(net)) return;
+			if (!IsLegacyHost) return;
 			foreach (var table in tables.Values.Where(t => t.State.BoatIndex == boat))
 			{
-				table.Game.Phase = DicePhase.Cancelled; table.Game.Fold(clock.Elapsed(net.Clock.ServerTick)); Publish(table);
+				table.Game.Phase = DicePhase.Cancelled; table.Game.Fold(clock.Elapsed(sessionClock.ServerTick)); Publish(table);
 			}
 		}
 		public void PlayerLeft(uint id)
 		{
-			if (!CoopNet.IsP2PHost(net)) return;
+			if (!IsLegacyHost) return;
 			identities.Remove(id);
 			foreach (var table in tables.Values.ToArray())
 			{
@@ -201,15 +206,15 @@ namespace SailwindCoop.Sync
 		private Guid IdentityOf(uint id)
 		{
 			if (identities.TryGetValue(id, out Guid identity)) return identity;
-			string text = net.GetPlayerGuid(id);
-			if (!Guid.TryParse(text, out identity) || identity == Guid.Empty || net.SharesPlayerGuid(id))
+			string text = legacyTransport.GetPlayerGuid(id);
+			if (!Guid.TryParse(text, out identity) || identity == Guid.Empty || legacyTransport.SharesPlayerGuid(id))
 				using (var hash = MD5.Create()) identity = new Guid(hash.ComputeHash(Encoding.UTF8.GetBytes(text + ":" + id)));
 			identities[id] = identity;
 			return identity;
 		}
 		public void SendBaseline(uint id)
 		{
-			if (!CoopNet.IsP2PHost(net)) return;
+			if (!IsLegacyHost) return;
 			Guid identity = IdentityOf(id);
 			foreach (var table in tables.Values)
 			{
@@ -217,12 +222,12 @@ namespace SailwindCoop.Sync
 				if (seat != null && !seat.Connected) { seat.NetId = id; seat.Connected = true; Publish(table); }
 				SendState(table, id);
 			}
-			net.SendToPlayer(id, new DiceBaselineMsg { Revision = revision, Tables = tables.Keys.ToArray() }, DeliveryMethod.ReliableOrdered);
-			net.SendToPlayer(id, new DiceJournalMsg { Text = JournalText }, DeliveryMethod.ReliableOrdered);
+			legacyTransport.SendToPlayer(id, new DiceBaselineMsg { Revision = revision, Tables = tables.Keys.ToArray() }, DeliveryMethod.ReliableOrdered);
+			legacyTransport.SendToPlayer(id, new DiceJournalMsg { Text = JournalText }, DeliveryMethod.ReliableOrdered);
 		}
 		public void Receive(INetMessage message, NetPeer peer)
 		{
-			if (CoopNet.IsP2PHost(net) && message is DiceRequestMsg request) { ApplyRequest(request, net.PlayerNetIdForPeer(peer)); return; }
+			if (IsLegacyHost && message is DiceRequestMsg request) { ApplyRequest(request, legacyTransport.PlayerNetIdForPeer(peer)); return; }
 			if (!SessionGateway.IsDedicatedPlaying) return;
 			if (message is DiceStateMsg state)
 			{
@@ -256,7 +261,7 @@ namespace SailwindCoop.Sync
 				MatchId = state?.MatchId ?? "", Mask = mask, Flag = flag, BoatIndex = boat,
 				X = position.x, Y = position.y, Z = position.z, Yaw = yaw, Stake = stake
 			};
-			if (CoopNet.IsP2PHost(net)) ApplyRequest(request, SessionGateway.LocalNetId());
+			if (IsLegacyHost) ApplyRequest(request, SessionGateway.LocalNetId());
 			else SessionGateway.Send(request, DeliveryMethod.ReliableOrdered);
 		}
 		private void ApplyRequest(DiceRequestMsg request, uint actor)
@@ -293,7 +298,7 @@ namespace SailwindCoop.Sync
 				switch (request.Action)
 				{
 					case DiceAction.Join:
-						changed = game.Join(identity, actor, net.GetPlayerName(actor));
+						changed = game.Join(identity, actor, legacyTransport.GetPlayerName(actor));
 						if (!changed) result.Detail = "Could not join: the table is full or the party has already started.";
 						break;
 					case DiceAction.Leave:
@@ -315,14 +320,14 @@ namespace SailwindCoop.Sync
 					case DiceAction.LiarNext: changed = game.LiarNext(RollFace); break;
 					case DiceAction.Roll:
 						if (game.Phase == DicePhase.AwaitRoll || game.Phase == DicePhase.Selecting && !game.Rerolled && game.HeldMask != 7)
-							changed = game.Roll(new[] { (byte) random.Next(1, 7), (byte) random.Next(1, 7), (byte) random.Next(1, 7) }, clock.Elapsed(net.Clock.ServerTick));
+							changed = game.Roll(new[] { (byte) random.Next(1, 7), (byte) random.Next(1, 7), (byte) random.Next(1, 7) }, clock.Elapsed(sessionClock.ServerTick));
 						break;
 					case DiceAction.SetHeldMask: changed = game.SetHeld(request.Mask); break;
 					case DiceAction.Bank: changed = game.Bank(); break;
 					case DiceAction.Pause: changed = game.Pause(); break;
 					case DiceAction.ResumeReady: changed = game.SetResumeReady(seat, request.Flag); break;
 					case DiceAction.CancelVote: changed = game.VoteCancel(seat); break;
-					case DiceAction.Remove: changed = game.Fold(clock.Elapsed(net.Clock.ServerTick)); break;
+					case DiceAction.Remove: changed = game.Fold(clock.Elapsed(sessionClock.ServerTick)); break;
 					case DiceAction.Rematch: changed = game.Rematch(); break;
 					case DiceAction.Presence: if (!request.Flag) changed = game.Pause(); break;
 					case DiceAction.SetStake:
@@ -333,8 +338,8 @@ namespace SailwindCoop.Sync
 				if (changed) { Publish(table); result.Result = DiceResultKind.Applied; }
 			}
 			result.Revision = table?.State.Revision ?? revision;
-			if (actor == net.MyNetId) { if (result.Detail != "") CoopBehaviour.Notice(result.Detail); }
-			else { net.SendToPlayer(actor, result, DeliveryMethod.ReliableOrdered); if (table != null) SendState(table, actor); }
+			if (actor == legacyTransport.MyNetId) { if (result.Detail != "") CoopBehaviour.Notice(result.Detail); }
+			else { legacyTransport.SendToPlayer(actor, result, DeliveryMethod.ReliableOrdered); if (table != null) SendState(table, actor); }
 		}
 		private byte RollFace() => (byte) random.Next(1, 7);
 		private void SendState(DiceTable table, uint viewer)
@@ -342,7 +347,7 @@ namespace SailwindCoop.Sync
 			// Every send path (publish, baseline, stale request and reconnect) uses this projection.
 			var state = table.State;
 			if (state.Mode == 1) state = state.WithHands(table.Game.Liar.VisibleHands(table.Game.Seats.FindIndex(p => p.NetId == viewer)));
-			net.SendToPlayer(viewer, state, DeliveryMethod.ReliableOrdered);
+			legacyTransport.SendToPlayer(viewer, state, DeliveryMethod.ReliableOrdered);
 		}
 		private void Publish(DiceTable table)
 		{
@@ -363,7 +368,7 @@ namespace SailwindCoop.Sync
 			state.LiarSeat = (byte) Math.Max(0, game.Liar.BidSeat); state.LiarLoser = game.Liar.Loser < 0 ? (byte) 255 : (byte) game.Liar.Loser;
 			state.LiarActual = (byte) game.Liar.Actual; state.LiarRound = game.Liar.Round; state.LiarRevealed = game.Liar.Revealed;
 			state.DiceLeft = new byte[5]; Array.Copy(game.Liar.DiceLeft, state.DiceLeft, game.Liar.DiceLeft.Length);
-			state.LiarHands = game.Liar.VisibleHands(game.Seats.FindIndex(p => p.NetId == net.MyNetId));
+			state.LiarHands = game.Liar.VisibleHands(game.Seats.FindIndex(p => p.NetId == legacyTransport.MyNetId));
 			state.StakesAllowed = WalletSync.Instance == null || !WalletSync.Instance.Shared;
 			state.ClockEpoch = clock.Epoch.ToString("N"); state.ClockRevision = clock.Revision;
 			state.AnchorTick = clock.AnchorServerTick; state.ElapsedMs = clock.ElapsedAtAnchorMs; state.Running = clock.Running;
@@ -374,7 +379,7 @@ namespace SailwindCoop.Sync
 				Scores = (int[]) p.Scores.Clone(), Scored = (bool[]) p.Scored.Clone()
 			}).ToArray();
 			table.View?.ObservePresentation(state);
-			foreach (uint id in net.ReadyClientIds()) SendState(table, id);
+			foreach (uint id in legacyTransport.ReadyClientIds()) SendState(table, id);
 			if (completed) Settle(state);
 		}
 		// A loser pays the stake itself, from its own wallet, when it sees the party end. A state that
@@ -396,7 +401,7 @@ namespace SailwindCoop.Sync
 		}
 		private void Broadcast(INetMessage message)
 		{
-			foreach (uint id in net.ReadyClientIds()) net.SendToPlayer(id, message, DeliveryMethod.ReliableOrdered);
+			foreach (uint id in legacyTransport.ReadyClientIds()) legacyTransport.SendToPlayer(id, message, DeliveryMethod.ReliableOrdered);
 		}
 	}
 }

@@ -216,13 +216,13 @@ internal static partial class Program
             Type pack = plugin.GetType("SailwindCoop.Sync.WorldPackExporter", true);
             var publish = pack.GetMethod("PublishNewWorldPack", BindingFlags.Static | BindingFlags.NonPublic);
             string preferred = Path.Combine(tempRoot, "WorldServerPack");
-            string first = (string)publish.Invoke(null, new object[] { bytes, preferred, "Fresh Export" });
+            string first = (string)publish.Invoke(null, new object[] { bytes, preferred, "Fresh Export", (Func<bool>)(() => true) });
             Assert(first == preferred, "First pack should use the preferred available destination");
             string oldMarker = Path.Combine(first, "owner-notes.txt");
             File.WriteAllText(oldMarker, "Leave earlier exports alone");
             byte[] oldTemplate = File.ReadAllBytes(Path.Combine(first, "template.save"));
             byte[] oldManifest = File.ReadAllBytes(Path.Combine(first, "current.manifest"));
-            string second = (string)publish.Invoke(null, new object[] { bytes, preferred, "Fresh Export" });
+            string second = (string)publish.Invoke(null, new object[] { bytes, preferred, "Fresh Export", (Func<bool>)(() => true) });
             bool refused = false;
             try
             {
@@ -254,6 +254,30 @@ internal static partial class Program
                    (ulong)db.GetField("WorldEpoch").GetValue(firstState) == 1UL &&
                    (ulong)db.GetField("WorldEpoch").GetValue(secondState) == 1UL,
                 "Distinct packages must have distinct world IDs and their own initial epoch");
+            string racedDestination = Path.Combine(tempRoot, "GuardedWorldServerPack");
+            int promotionChecks = 0;
+            bool approveFirstThenRefuseRetry()
+            {
+                promotionChecks++;
+                if (promotionChecks != 1) return false;
+                Assert(Directory.GetDirectories(tempRoot, ".GuardedWorldServerPack-staging-*").Length == 1,
+                    "Approval must see a real verified stage before trying the first promote");
+                Directory.CreateDirectory(racedDestination);
+                File.WriteAllText(Path.Combine(racedDestination, "external.txt"), "Do not touch");
+                return true; // Simulate another exporter winning the preferred destination just before Move.
+            }
+            bool staleRefused = false;
+            try
+            {
+                publish.Invoke(null, new object[] { bytes, racedDestination, "Stale Export", (Func<bool>)approveFirstThenRefuseRetry });
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException) { staleRefused = true; }
+            Assert(staleRefused && promotionChecks == 2 &&
+                   Directory.GetDirectories(tempRoot, "GuardedWorldServerPack-*").Length == 0 &&
+                   Directory.GetDirectories(tempRoot, ".GuardedWorldServerPack-staging-*").Length == 0 &&
+                   File.ReadAllText(Path.Combine(racedDestination, "external.txt")) == "Do not touch" &&
+                   !File.Exists(Path.Combine(racedDestination, "current.manifest")),
+                "A refused retry must not publish the validated stage or touch the competing destination");
             var pending = (System.Collections.IDictionary)db.GetField("Sidecars").GetValue(secondState);
             var pendingBelt = (System.Collections.IDictionary)db.GetField("Items").GetValue(secondState);
             Assert(pending.Contains("vanilla_owner") && pendingBelt.Contains(721u) &&

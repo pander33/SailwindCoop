@@ -50,7 +50,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            if ((peerFeatures & ModFeatures.SailCustomization) != 0)
+            if ((peerFeatures & ModFeatures.SailCustomization) != 0 && (_hasSailPaintBaseline || _sailPaint.Count > 0))
             {
                 foreach (var kv in _sailPaint)
                 {
@@ -104,7 +104,7 @@ namespace SailwindCoop.WorldServer
             if ((peerFeatures & ModFeatures.HooksHangMore) != 0)
                 AppendHookBaseline(list);
 
-            if ((peerFeatures & ModFeatures.SailDamage) != 0)
+            if ((peerFeatures & ModFeatures.SailDamage) != 0 && (_hasSailDamageBaseline || _sailDamage.Count > 0))
             {
                 var entries = new SailDamageEntry[_sailDamage.Count];
                 int idx = 0;
@@ -130,9 +130,6 @@ namespace SailwindCoop.WorldServer
                 }
                 AddBaseline(list, new PlayerHomeStateMsg { ReplaceAll = true, OwnedIds = ids });
             }
-
-            if ((peerFeatures & ModFeatures.TentandPlank) != 0 && !string.IsNullOrEmpty(_tarpPayload))
-                AddBaseline(list, new TarpStateMsg { Payload = _tarpPayload });
 
             if ((peerFeatures & ModFeatures.BetterPorts) != 0)
                 AddBaseline(list, new BetterPortsDockMsg { Closed = _betterPortsClosed });
@@ -291,9 +288,21 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            if ((peerFeatures & ModFeatures.BetterNpcBoats) != 0 && _fishingBoats != null && _fishingBoats.Boats.Length > 0 &&
-                (bubbleId == 0u || _fishingBoatsBubbleId == 0u || _fishingBoatsBubbleId == bubbleId))
-                AddBaseline(list, CloneFishingBoats(_fishingBoats));
+            if ((peerFeatures & ModFeatures.TentandPlank) != 0 &&
+                TryGetBubbleOrFallback(_tarpPayloadByBubble, bubbleId, out string tarpPayload) &&
+                !string.IsNullOrEmpty(tarpPayload))
+            {
+                AddBaseline(list, new TarpStateMsg { Payload = tarpPayload });
+            }
+
+            if ((peerFeatures & ModFeatures.BetterNpcBoats) != 0 && bubbleId != 0u &&
+                _fishingBoatsByBubble.TryGetValue(bubbleId, out FishingBoatStateMsg fb) &&
+                fb != null && fb.Boats.Length > 0)
+            {
+                AddBaseline(list, CloneFishingBoats(fb));
+            }
+
+            AppendCompatItemDetailsBaseline(list, peerFeatures);
 
             if ((peerFeatures & ModFeatures.FurstMate) != 0 &&
                 TryGetBubbleOrFallback(_petWorldByBubble, bubbleId, out byte[] petWorldData) &&
@@ -307,6 +316,61 @@ namespace SailwindCoop.WorldServer
                 radioState != null)
             {
                 AddBaseline(list, CloneRadioState(radioState));
+            }
+        }
+
+        private void AppendCompatItemDetailsBaseline(List<ModCompatBaselineItem> list, ModFeatures peerFeatures)
+        {
+            if (_compatItemDetails.Count == 0 || _db == null) return;
+            bool allowOvenDoor = (peerFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0;
+            foreach (var kv in _compatItemDetails)
+            {
+                PersistedCompatItemDetails entry = kv.Value;
+                if (entry == null) continue;
+                string hammock = !string.IsNullOrEmpty(entry.Hammock) ? entry.Hammock : null;
+                byte ovenDoor = allowOvenDoor ? entry.OvenDoor : (byte)0;
+                if (hammock == null && ovenDoor == 0) continue;
+
+                if (!_db.Items.TryGetValue(kv.Key, out ItemRecord rec) || rec == null ||
+                    rec.Placement == ItemPlacementKind.Tombstone)
+                    continue;
+
+                CoordFrame frame = CoordFrame.World;
+                ushort boatIndex = 0;
+                Vector3 pos = rec.LocalPos;
+                Quaternion rot = rec.LocalRot;
+                if (rec.Placement == ItemPlacementKind.VesselDeck && rec.VesselId != Guid.Empty &&
+                    _db.Vessels.TryGetValue(rec.VesselId, out VesselRecord vr) && vr != null && vr.BoatIndex != 0)
+                {
+                    frame = CoordFrame.Boat;
+                    boatIndex = vr.BoatIndex;
+                    WorldPortCatalog.ConvertBodyLocalToHullLocal(vr.PrefabIndex, rec.LocalPos, rec.LocalRot, out pos, out rot);
+                }
+                else if (rec.Placement != ItemPlacementKind.WorldShore && rec.Placement != ItemPlacementKind.Fixture)
+                {
+                    continue;
+                }
+
+                AddBaseline(list, new ItemStateMsg
+                {
+                    InstanceId = unchecked((int)rec.ItemId),
+                    PrefabIndex = rec.PrefabIndex,
+                    Frame = frame,
+                    BoatIndex = boatIndex,
+                    Pos = pos,
+                    Rot = rot,
+                    Amount = rec.Amount,
+                    Health = rec.Health,
+                    Sold = rec.IsSold,
+                    Nailed = rec.Nailed,
+                    Attached = rec.Nailed || rec.Placement == ItemPlacementKind.Fixture,
+                    Revision = rec.ItemRevision,
+                    Details = new ItemDetails
+                    {
+                        Hammock = hammock,
+                        OvenDoor = ovenDoor,
+                    },
+                });
             }
         }
 

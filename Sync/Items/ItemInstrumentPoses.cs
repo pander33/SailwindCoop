@@ -310,7 +310,7 @@ namespace SailwindCoop.Sync
         private void CaptureInstrument(ItemEntry entry, Instrument child, InstrumentBody msg)
         {
             ResetInstrumentOptionalFields(msg);
-            msg.InstanceId = entry.InstanceId; msg.PrefabIndex = entry.PrefabIndex; msg.RequestId = entry.LastLocalRequest; msg.Tick = _net.Clock.ServerTick;
+            msg.InstanceId = entry.InstanceId; msg.PrefabIndex = entry.PrefabIndex; msg.RequestId = entry.LastLocalRequest; msg.Tick = _clock.ServerTick;
             msg.ParentRevision = SessionGateway.IsBubbleLeader() ? entry.Revision : entry.Gate.Version;
             msg.RealPos = CoordSpace.LocalToReal(child.Joint.transform.position); msg.Rot = child.Joint.transform.rotation;
             msg.Velocity = child.Body.velocity; msg.Kinematic = child.Body.isKinematic;
@@ -531,8 +531,8 @@ namespace SailwindCoop.Sync
                 }
                 return;
             }
-            double localNow = _net.Clock.LocalTimeMs;
-            double serverNow = localNow + _net.Clock.OffsetMs;
+            double localNow = _clock.LocalTimeMs;
+            double serverNow = localNow + _clock.OffsetMs;
             var players = CoopBehaviour.Instance?.Players;
             foreach (var pair in _instruments)
             {
@@ -579,7 +579,7 @@ namespace SailwindCoop.Sync
             uint actor = SessionGateway.SenderNetId(); if (actor == 0) return;
             var entry = HostLookup(msg.InstanceId, msg.PrefabIndex); var child = BindInstrument(entry);
             if (child == null || !entry.Requests.Accept(actor, msg.RequestId, true)) return;
-            uint parentRevision = BuildState(entry, _net.Clock.ServerTick).Revision;
+            uint parentRevision = BuildState(entry, _clock.ServerTick).Revision;
             // A preceding handoff's child stream cannot cross a later root action. A final
             // drop may still carry the pre-ack revision when it names that exact root request.
             if (!entry.InstrumentEpoch.Accept(msg.ParentRevision, parentRevision, actor, msg.RequestId)) return;
@@ -652,8 +652,8 @@ namespace SailwindCoop.Sync
             child.SampleHolder = holder;
             child.Latest = msg;
             child.SettledAtTick = long.MinValue;
-            double localNow = _net.Clock.LocalTimeMs;
-            child.Playback.Observe(msg.Tick, localNow + _net.Clock.OffsetMs, localNow);
+            double localNow = _clock.LocalTimeMs;
+            child.Playback.Observe(msg.Tick, localNow + _clock.OffsetMs, localNow);
             child.Pose.Push(msg.Tick, msg.RealPos, msg.Rot, msg.Velocity);
             child.Rotator.Push(msg.Tick, msg.RotatorPos, msg.RotatorRot);
             child.Visuals.Push(msg);

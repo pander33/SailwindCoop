@@ -113,7 +113,7 @@ namespace SailwindCoop.Sync
 
             // Remove only the local binding. Keep ownership, identity and save
             // membership; vanilla may simply have packed the object into a cache.
-            _net.Registry.Remove(entry.NetId);
+            _registry.Remove(entry.NetId);
             if ((entry.Item != null && cause != ItemDisappearance.RangeEviction) ||
                 _tombstones.Contains(entry.InstanceId) || _localClaimed.Contains(entry.InstanceId) ||
                 (cause != ItemDisappearance.RangeEviction && cause != ItemDisappearance.Unknown))

@@ -701,6 +701,7 @@ namespace SailwindCoop.WorldServer
                 RefreshExactFreightProjection(author.CrewId);
             }
             SaveItemDetails(rec, sp.Details);
+            ModCompat?.RecordCompatItemDetails(rec.ItemId, sp.Details);
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
             if (rec.Placement != ItemPlacementKind.PlayerHand || rec.HolderPlayerId != previousHand)
                 ForgetPublicHandSample(previousHand, iid);
@@ -947,6 +948,7 @@ namespace SailwindCoop.WorldServer
                         rec.ExtraValues[i] = st.Extras[i];
                 }
                 SaveItemDetails(rec, st.Details);
+                ModCompat?.RecordCompatItemDetails(rec.ItemId, st.Details);
             }
 
             // Convert hull-local wire poses (CoordFrame.Boat) to canonical body-local coordinates

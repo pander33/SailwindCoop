@@ -32,12 +32,9 @@ namespace SailwindCoop.Sync
 
         private const float SendInterval = 0.05f;
         private static readonly FieldInfo PumpAudioField = AccessTools.Field(typeof(BilgePump), "audio");
-        private readonly CoopNet _net;
         private readonly Dictionary<ushort, Hull> _hulls = new Dictionary<ushort, Hull>();
         private readonly Dictionary<BilgePump, Pump> _bindings = new Dictionary<BilgePump, Pump>();
         private float _sendTimer;
-
-        internal BilgePumpSync(CoopNet net) { _net = net; }
 
         internal void Record(BilgePump handle, float input)
         {

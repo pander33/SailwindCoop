@@ -42,7 +42,13 @@ namespace SailwindCoop.Sync
 			internal float Sleep, Debt, Food, FoodDebt, Water, Protein, Vitamins;
 		}
 
-		private readonly CoopNet _net;
+		// Compatibility only; the WorldServer composition never supplies a Classic transport.
+		private readonly CoopNet _legacyNet;
+		private static bool DedicatedSceneOrTransition =>
+			CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true;
+		private CoopNet ClassicTransport => DedicatedSceneOrTransition ? null : _legacyNet;
+		private bool IsClassicHost => CoopNet.IsP2PHost(ClassicTransport);
+		private bool IsClassicClient => ClassicTransport?.Role == Role.Client;
 		private readonly SleepTransitionState _order = new SleepTransitionState();
 		private readonly SharedSleepTiming _timing = new SharedSleepTiming();
 		private readonly Dictionary<string, SleepAddress> _entrances = new Dictionary<string, SleepAddress>();
@@ -85,14 +91,17 @@ namespace SailwindCoop.Sync
 			SessionGateway.IsDedicatedPlaying, _personal, GameState.recovering, _personalAge);
 		/// <summary>Seconds since the shared sleep changed phase; for diagnostics.</summary>
 		internal float PhaseAge => _timing.Age;
-		internal bool Connected => SessionGateway.IsGameplayConnected();
+		internal bool Connected => SessionGateway.IsGameplayConnected() &&
+			CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession == true;
 		internal bool OwnsSleep => _blackout || _personal || _order.Active;
 		internal bool Applying => _applying;
 		public string SleepText => _order.Active ? "shared " + _order.Phase : _personal ? "personal" : "awake";
 
-		public SleepSync(CoopNet net)
+		public SleepSync() : this(null) { }
+
+		public SleepSync(CoopNet legacyNet)
 		{
-			_net = net;
+			_legacyNet = legacyNet;
 			Instance = this;
 		}
 
@@ -153,13 +162,13 @@ namespace SailwindCoop.Sync
 				return;
 			}
 
-			if (CoopNet.IsP2PHost(_net)) HostEnd(SleepPhase.Wake, "boat emergency");
+			if (IsClassicHost) HostEnd(SleepPhase.Wake, "boat emergency");
 		}
 
 		internal void WakeFromClockAlarm(uint cycle, bool remote)
 		{
 			if (!Connected || _applying || GameState.sleepingInTavern || GameState.recovering) return;
-			if (CoopNet.IsP2PHost(_net) && cycle != 0 && cycle == SharedSleepCycle)
+			if (IsClassicHost && cycle != 0 && cycle == SharedSleepCycle)
 				HostEnd(SleepPhase.Wake, "alarm clock");
 			else if (_personal && (!remote || SessionGateway.IsDedicatedPlaying))
 			{
@@ -175,7 +184,7 @@ namespace SailwindCoop.Sync
 			if (coop != null && coop.Dedicated != null)
 				coop.Dedicated.FlushCharacterState(force: true);
 			_leftShared = true;
-			if (CoopNet.IsP2PHost(_net)) HostEnd(SleepPhase.Cancel, why);
+			if (IsClassicHost) HostEnd(SleepPhase.Cancel, why);
 			else
 			{
 				// Tell the host immediately, including when its world is paused.
@@ -194,7 +203,7 @@ namespace SailwindCoop.Sync
 		}
 
 		private void Log(string text)
-			=> Plugin.Logger.LogInfo("[SleepSync] role=" + _net.Role + " " + text + " | sleep=" + PlayerNeeds.sleep.ToString("F1") +
+			=> Plugin.Logger.LogInfo("[SleepSync] " + text + " | sleep=" + PlayerNeeds.sleep.ToString("F1") +
 			                         " debt=" + PlayerNeeds.sleepDebt.ToString("F1") + " water=" + PlayerNeeds.water.ToString("F1") +
 			                         " food=" + PlayerNeeds.food.ToString("F1") + " foodDebt=" + PlayerNeeds.foodDebt.ToString("F1") +
 			                         " vit=" + PlayerNeeds.vitamins.ToString("F1") + " prot=" + PlayerNeeds.protein.ToString("F1") +
@@ -208,8 +217,9 @@ namespace SailwindCoop.Sync
 		/// <param name="damaged">The transform of the boat's BoatDamage: the parent of its hulls.</param>
 		internal void BoatAlarm(Transform damaged)
 		{
-			bool canBroadcast = CoopNet.IsP2PHost(_net) ||
-			                    (SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader());
+			var classic = ClassicTransport;
+			bool worldServer = SessionGateway.IsDedicatedPlaying;
+			bool canBroadcast = worldServer ? SessionGateway.IsBubbleLeader() : CoopNet.IsP2PHost(classic);
 			if (!Connected || !canBroadcast || _order.Active || damaged == null) return;
 			float now = Time.realtimeSinceStartup;
 			int key = damaged.GetInstanceID();
@@ -221,7 +231,7 @@ namespace SailwindCoop.Sync
 				if (hull != null && hull.IsChildOf(damaged))
 				{
 					string detail = BoatLocator.IndexOf(hull).ToString();
-					if (SessionGateway.IsDedicatedActive)
+					if (worldServer)
 					{
 						var notice = new GameplayNoticeMsg
 						{
@@ -234,7 +244,7 @@ namespace SailwindCoop.Sync
 					}
 					else
 					{
-						_net.BroadcastNotice(GameplayNoticeKind.BoatAlarm, 0, detail);
+						classic.BroadcastNotice(GameplayNoticeKind.BoatAlarm, 0, detail);
 					}
 				}
 			}
@@ -281,9 +291,10 @@ namespace SailwindCoop.Sync
 				RequestId = NextRequest(), Phase = SleepPhase.Awake,
 				Address = AddressFor(entrance.transform, SleepSource.Onsen)
 			};
-			if (CoopNet.IsP2PHost(_net))
+			var classic = ClassicTransport;
+			if (CoopNet.IsP2PHost(classic))
 			{
-				ProcessEntrance(request, _net.MyNetId, null);
+				ProcessEntrance(request, classic.MyNetId, null, classic);
 				return;
 			}
 
@@ -310,8 +321,9 @@ namespace SailwindCoop.Sync
 
 		public void OnSleepRequest(SleepRequestMsg request, NetPeer peer)
 		{
-			if (!CoopNet.IsP2PHost(_net) || !Connected) return;
-			uint actor = _net.PlayerNetIdForPeer(peer);
+			var classic = ClassicTransport;
+			if (!CoopNet.IsP2PHost(classic) || !Connected) return;
+			uint actor = classic.PlayerNetIdForPeer(peer);
 			if (actor == 0) return;
 			if (request.Baseline)
 			{
@@ -321,10 +333,10 @@ namespace SailwindCoop.Sync
 
 			// Only the host moves the shared sleep; a client's request carries an onsen entrance.
 			if (request.Phase == SleepPhase.Awake && request.Address.Source == SleepSource.Onsen)
-				ProcessEntrance(request, actor, peer);
+				ProcessEntrance(request, actor, peer, classic);
 		}
 
-		private void ProcessEntrance(SleepRequestMsg request, uint actor, NetPeer peer)
+		private void ProcessEntrance(SleepRequestMsg request, uint actor, NetPeer peer, CoopNet classic)
 		{
 			if (request?.Address == null || request.Address.Source != SleepSource.Onsen ||
 				string.IsNullOrEmpty(request.Address.Path))
@@ -349,17 +361,18 @@ namespace SailwindCoop.Sync
 				_deferredEntrances[request.Address.Path] = request.Address;
 
 			_order.Touch();
-			_net.Broadcast(State(actor, request.RequestId, SleepReply.Applied, request.Address),
+			classic.Broadcast(State(actor, request.RequestId, SleepReply.Applied, request.Address),
 				DeliveryMethod.ReliableOrdered);
 
-			if (actor != _net.MyNetId)
+			if (actor != classic.MyNetId)
 				NotifyRemoteEntranceOpened(actor, worldPos, hasPos);
 		}
 
 		public void OnSleepPresence(SleepPresenceMsg msg, NetPeer peer)
 		{
-			if (!CoopNet.IsP2PHost(_net) || !Connected) return;
-			uint actor = _net.PlayerNetIdForPeer(peer);
+			var classic = ClassicTransport;
+			if (!CoopNet.IsP2PHost(classic) || !Connected) return;
+			uint actor = classic.PlayerNetIdForPeer(peer);
 			if (actor != 0) _presence[actor] = msg.Flags;
 		}
 
@@ -374,8 +387,10 @@ namespace SailwindCoop.Sync
 
 		public void SendBaseline(NetPeer peer)
 		{
-			uint actor = _net.PlayerNetIdForPeer(peer);
-			if (!CoopNet.IsP2PHost(_net) || actor == 0) return;
+			var classic = ClassicTransport;
+			if (!CoopNet.IsP2PHost(classic)) return;
+			uint actor = classic.PlayerNetIdForPeer(peer);
+			if (actor == 0) return;
 			ScanOpenEntrances();
 			// A player who just loaded in is awake: end an active shared sleep cleanly instead of
 			// handing him Sleeping only to cancel it on the next presence tick.
@@ -390,19 +405,32 @@ namespace SailwindCoop.Sync
 				peer.Send(State(entrance: entrance), DeliveryMethod.ReliableOrdered);
 		}
 
+		private static bool TryGetWorldServerSleepActor(NetPeer peer, out uint actor)
+		{
+			actor = 0;
+			var client = CoopBehaviour.Instance?.Dedicated;
+			if (client == null || !client.IsServerPeer(peer) || !SessionGateway.IsServerPushInDedicated(peer) ||
+				(!(client.HasPublishedWorldSession && SessionGateway.IsGameplayConnected()) && !client.IsApplyingJoinCatchUp(peer)))
+				return false;
+			actor = SessionGateway.LocalNetId();
+			return actor != 0;
+		}
+
 		public void OnSleepState(SleepStateMsg state, NetPeer peer)
 		{
-			bool dedicated = SessionGateway.IsDedicatedActive;
+			if (state == null) return;
+			bool dedicated = DedicatedSceneOrTransition;
+			uint myNetId;
 			if (dedicated)
 			{
-				if (state == null || !SessionGateway.IsServerPushInDedicated(peer)) return;
+				if (!TryGetWorldServerSleepActor(peer, out myNetId)) return;
 			}
-			else if (_net.Role != Role.Client || !_net.IsHostPeer(peer))
+			else
 			{
-				return;
+				var classic = ClassicTransport;
+				if (classic?.Role != Role.Client || !classic.IsHostPeer(peer)) return;
+				myNetId = classic.MyNetId;
 			}
-
-			uint myNetId = SessionGateway.LocalNetId();
 			if (state.EntranceCommitted && state.Entrance != null && state.Entrance.Source == SleepSource.Onsen &&
 				!string.IsNullOrEmpty(state.Entrance.Path))
 			{
@@ -424,10 +452,10 @@ namespace SailwindCoop.Sync
 				}
 				return;
 			}
-			bool fresh = _order.Receive(state.Revision, state.Requester, state.RequestId, _net.MyNetId, out _);
+			bool fresh = _order.Receive(state.Revision, state.Requester, state.RequestId, myNetId, out _);
 			if (entranceAck)
 			{
-				_order.ReceiveEntrance(state.Requester, state.RequestId, _net.MyNetId);
+				_order.ReceiveEntrance(state.Requester, state.RequestId, myNetId);
 				_pendingEntrance = null;
 			}
 
@@ -449,25 +477,28 @@ namespace SailwindCoop.Sync
 		/// <summary>Host: the whole crew is in bed and someone wants to sleep.</summary>
 		private void HostBegin(SleepAddress address)
 		{
+			var classic = ClassicTransport;
+			if (!CoopNet.IsP2PHost(classic)) return;
 			uint cycle = NextRequest();
-			_order.Transition(_net.MyNetId, cycle, SleepPhase.Begin, 0, 0);
-			_order.Transition(_net.MyNetId, cycle, SleepPhase.Sleeping, _net.MyNetId, cycle);
+			_order.Transition(classic.MyNetId, cycle, SleepPhase.Begin, 0, 0);
+			_order.Transition(classic.MyNetId, cycle, SleepPhase.Sleeping, classic.MyNetId, cycle);
 			_address = address;
 			_timing.Reset();
 			_preWarpTimeScale = Time.timeScale;
 			Log("shared sleep starts: source=" + address.Source + " timeskip=" + address.Timeskip);
 			ApplyPhase();
-			_net.Broadcast(State(), DeliveryMethod.ReliableOrdered);
-			_net.BroadcastNotice(GameplayNoticeKind.SleepStarted, 0);
+			classic.Broadcast(State(), DeliveryMethod.ReliableOrdered);
+			classic.BroadcastNotice(GameplayNoticeKind.SleepStarted, 0);
 		}
 
 		/// <param name="phase">Wake: everyone gets up. Cancel: somebody is no longer asleep, so
 		/// time stops running fast and the others sleep on, each by himself.</param>
 		private void HostEnd(SleepPhase phase, string why)
 		{
-			if (!_order.Active) return;
+			var classic = ClassicTransport;
+			if (!CoopNet.IsP2PHost(classic) || !_order.Active) return;
 			Log("shared sleep ends: " + phase + ", " + why + ", slept=" + _timing.Hours.ToString("F2") + " real=" + _timing.Age.ToString("F1") + "s");
-			_order.Transition(_net.MyNetId, NextRequest(), phase, _order.CycleActor, _order.CycleId);
+			_order.Transition(classic.MyNetId, NextRequest(), phase, _order.CycleActor, _order.CycleId);
 			_timing.Reset();
 			// Everyone is put out of bed; until the clients report that, their old "in bed" must
 			// not start the next sleep.
@@ -475,8 +506,8 @@ namespace SailwindCoop.Sync
 			try { ApplyPhase(); }
 			finally
 			{
-				_net.Broadcast(State(), DeliveryMethod.ReliableOrdered);
-				if (phase != SleepPhase.Cancel) _net.BroadcastNotice(GameplayNoticeKind.SleepEnded, 0);
+				classic.Broadcast(State(), DeliveryMethod.ReliableOrdered);
+				if (phase != SleepPhase.Cancel) classic.BroadcastNotice(GameplayNoticeKind.SleepEnded, 0);
 			}
 		}
 
@@ -511,7 +542,7 @@ namespace SailwindCoop.Sync
 
 			if (_leftShared) return;
 			// A late-joining client who never lay down must not be pulled into an active shared sleep.
-			if (!SessionGateway.IsDedicatedActive && _net.Role == Role.Client && !_personal && !_blackout && GameState.inBed == null)
+			if (IsClassicClient && !_personal && !_blackout && GameState.inBed == null)
 			{
 				_leftShared = true;
 				global::Sleep.timeskipSleep = false;
@@ -663,9 +694,9 @@ namespace SailwindCoop.Sync
 			     OVRInput.GetDown(OVRInput.Button.SecondaryIndexTrigger)) && WakeFromInput()) return;
 
 			// Network liveness still matters when the last snapshot reported a pause.
-			if (!SessionGateway.IsDedicatedActive && _net.Role == Role.Client && _timing.LostHostClock(CoopBehaviour.Instance.Env.SecondsSinceHostState))
+			if (IsClassicClient && _timing.LostHostClock(CoopBehaviour.Instance.Env.SecondsSinceHostState))
 			{
-				Plugin.Logger.LogWarning("[SleepSync] role=" + _net.Role + " cycle=" + _order.CycleActor + "/" +
+				Plugin.Logger.LogWarning("[SleepSync] Classic cycle=" + _order.CycleActor + "/" +
 				                         _order.CycleId + " stopped receiving the host clock");
 				_order.Expire();
 				if (_blackout) WakeLocal("host clock snapshots timed out");
@@ -687,7 +718,7 @@ namespace SailwindCoop.Sync
 				return;
 			}
 
-			if (!CoopNet.IsP2PHost(_net)) return;
+			if (!IsClassicHost) return;
 			if (!_worldWarp && Time.timeScale > 0f)
 			{
 				StartWarp();
@@ -725,7 +756,7 @@ namespace SailwindCoop.Sync
 
 			_recoveryAge += dt;
 			if (_recoveryAge < MaxRecoverySeconds) return;
-			Plugin.Logger.LogWarning("[SleepSync] role=" + _net.Role + " the game's recovery did not finish in " +
+			Plugin.Logger.LogWarning("[SleepSync] The game's recovery did not finish in " +
 			                         MaxRecoverySeconds + " s, ending it here");
 			_recoveryAge = 0f;
 			// What is left of the game's coroutines must not run later: it would take the fee and
@@ -811,17 +842,18 @@ namespace SailwindCoop.Sync
 				SendPresence(mine);
 				return;
 			}
-			if (_net.Role == Role.Client)
+			var classic = ClassicTransport;
+			if (classic?.Role == Role.Client)
 			{
 				if (mine == _sentPresence && _presenceResendAt < PresenceResend) return;
 				SendPresence(mine);
 				return;
 			}
 
-			if (!CoopNet.IsP2PHost(_net) || _order.Phase == SleepPhase.Begin) return;
+			if (!CoopNet.IsP2PHost(classic) || _order.Phase == SleepPhase.Begin) return;
 			bool allInBed = Ready(mine), allTimeskip = Has(mine, SleepPresenceMsg.Timeskip);
 			bool allRested = Has(mine, SleepPresenceMsg.Rested), tavern = Has(mine, SleepPresenceMsg.Tavern);
-			foreach (var member in _net.RosterRaw)
+			foreach (var member in classic.RosterRaw)
 			{
 				if (member.IsHost || member.State != MemberJoinState.Ready) continue;
 				_presence.TryGetValue(member.NetId, out byte flags);
@@ -895,8 +927,9 @@ namespace SailwindCoop.Sync
 
 		private bool CrewRested()
 		{
-			if (!Has(LocalPresence(), SleepPresenceMsg.Rested)) return false;
-			foreach (var member in _net.RosterRaw)
+			var classic = ClassicTransport;
+			if (classic == null || !Has(LocalPresence(), SleepPresenceMsg.Rested)) return false;
+			foreach (var member in classic.RosterRaw)
 			{
 				if (member.IsHost || member.State != MemberJoinState.Ready) continue;
 				if (!_presence.TryGetValue(member.NetId, out byte flags) || !Has(flags, SleepPresenceMsg.Rested))
@@ -921,7 +954,7 @@ namespace SailwindCoop.Sync
 						return 0f;
 				}
 				if (sleep == null || !sleep._blackout) return Time.deltaTime;
-				if (!SessionGateway.IsDedicatedActive && sleep._net.Role == Role.Client)
+				if (sleep.IsClassicClient)
 					return env != null && env.HasRecentHostState ? Time.unscaledDeltaTime * env.HostTimeScale : 0f;
 				return Time.timeScale > 0f ? Time.deltaTime : 0f;
 			}
@@ -1189,7 +1222,7 @@ namespace SailwindCoop.Sync
 			=> GameState.playing && !GameState.currentlyLoading && !GameState.justStarted;
 
 		private bool Paused()
-			=> PauseHolds() || HostPauseHolds() || (CoopNet.IsP2PHost(_net) && Time.timeScale <= 0f) ||
+			=> PauseHolds() || HostPauseHolds() || (IsClassicHost && Time.timeScale <= 0f) ||
 			   GameMenuHolds();
 
 		private void Fade(bool sleeping)

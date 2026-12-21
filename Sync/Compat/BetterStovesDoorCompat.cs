@@ -98,9 +98,15 @@ namespace SailwindCoop.Sync
             return 1;
         }
 
+        internal static void Reset() => _swingTargets.Clear();
+
         internal static void Apply(ShipItem item, byte state)
         {
-            if (state == 0 || !SessionGateway.IsBubbleMember()) return;
+            if (state == 0) return;
+            if (!SessionGateway.IsBubbleMember() &&
+                !SessionGateway.IsDedicatedCatchingUp &&
+                !SessionGateway.IsServerPushInDedicated())
+                return;
             var doors = Doors(item);
             if (doors == null || doors.Length == 0) return;
             bool open = state == 2;

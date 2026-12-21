@@ -45,8 +45,9 @@ namespace SailwindCoop.Sync
 
         private static int RuntimeHelpersHash(object o) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(o) | 1;
 
-        private static void OnWorld(BinaryReader r)
+        private static void OnWorld(BinaryReader r, byte[] rawPayload = null)
         {
+            long startPos = r.BaseStream.CanSeek ? r.BaseStream.Position : -1;
             string homes = r.ReadString();
             string dogSave = r.ReadString(); string dogGen = r.ReadString();
             float dogFood = r.ReadSingle(); int bought = r.ReadInt32();
@@ -58,6 +59,7 @@ namespace SailwindCoop.Sync
             var plugin = PluginInst;
             var keeper = CatKeeperInst;
             var bk = BirdKeeperInst;
+            bool missingBoat = false;
 
             if (homes != _lastWorldHomes)
             {
@@ -90,8 +92,8 @@ namespace SailwindCoop.Sync
                             Call(_pSpawn, plugin, boat, (Vector3?)pos, command, (Vector3?)fwd);
                             _dogGen = gen;
                             _dogSave = dogSave;
-
                         }
+                        else missingBoat = true;
                     }
                 }
             }
@@ -120,8 +122,8 @@ namespace SailwindCoop.Sync
                             Call(_kSpawn, keeper, boat, (Vector3?)pos, (Vector3?)fwd);
                             _catGen = gen;
                             _catSave = catSave;
-
                         }
+                        else missingBoat = true;
                     }
                 }
                 _kSunk.SetValue(keeper, sunk);
@@ -142,8 +144,34 @@ namespace SailwindCoop.Sync
                     }
                     _birdGen = 0;
                     _birdPose = null;
-                    if (birdGen != 0 && BuildBirdPuppet(bk, ResolveBoat(birdIdx), birdSize)) _birdGen = birdGen;
+                    var birdBoat = ResolveBoat(birdIdx);
+                    if (birdGen != 0)
+                    {
+                        if (birdBoat != null && BuildBirdPuppet(bk, birdBoat, birdSize)) _birdGen = birdGen;
+                        else if (birdBoat == null && birdIdx >= 0) missingBoat = true;
+                    }
                 }
+            }
+
+            if (missingBoat)
+            {
+                if (rawPayload != null)
+                    _pendingWorldPayload = rawPayload;
+                else if (startPos >= 0 && r.BaseStream is MemoryStream ms)
+                {
+                    int len = (int)(r.BaseStream.Position - startPos);
+                    if (len > 0 && startPos + len <= ms.Length)
+                    {
+                        var copy = new byte[len];
+                        Buffer.BlockCopy(ms.GetBuffer(), (int)startPos, copy, 0, len);
+                        _pendingWorldPayload = copy;
+                    }
+                }
+                _nextPendingWorldRetry = Time.unscaledTime + 0.5f;
+            }
+            else
+            {
+                _pendingWorldPayload = null;
             }
         }
 
@@ -345,12 +373,14 @@ namespace SailwindCoop.Sync
             if (!success && charge.Currency.Length > 0 && wallet == null) return;
             if (!success) Refund(charge.Currency, wallet);
             PendingPurchases.Remove(world);
-            if (!CoopProfile.SaveFromGame())
+            if (!SessionGateway.IsDedicatedPlaying && !CoopProfile.SaveFromGame())
             {
                 PendingPurchases.Add(world, charge);
                 if (!success) Refund(charge.Currency, wallet, -1);
                 return;
             }
+            if (SessionGateway.IsDedicatedPlaying)
+                CoopBehaviour.Instance?.Dedicated?.FlushCharacterState(force: true);
             Note(message);
         }
 
@@ -369,10 +399,14 @@ namespace SailwindCoop.Sync
         }
 
         private static void ReplyDogPurchase(NetPeer sender, Guid world, Guid purchase, string result)
-            => SessionGateway.Send(CreateMessage(MsgDogPurchase, w =>
+        {
+            var clock = Clock;
+            if (clock == null) return;
+            SessionGateway.Send(CreateMessage(clock, MsgDogPurchase, w =>
             {
                 WritePurchaseId(w, world, purchase); w.Write(result[0] == '1'); w.Write(result.Substring(1));
             }), DeliveryMethod.ReliableOrdered);
+        }
 
         private static void QueryDogPurchase(BinaryReader reader, NetPeer sender)
         {
