@@ -1130,7 +1130,7 @@ namespace SailwindCoop.WorldServer
             return created;
         }
 
-        private static ServerConfig ReadRequiredPrimaryConfig(string path, bool canonicalDedicated, out string digest)
+        internal static ServerConfig ReadRequiredPrimaryConfig(string path, bool canonicalDedicated, out string digest)
         {
             try
             {
@@ -1159,7 +1159,7 @@ namespace SailwindCoop.WorldServer
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException ||
                 ex is FormatException || ex is ArgumentException)
             {
-                throw new InvalidDataException("The selected Embedded world requires a valid primary server configuration. Restore it explicitly before hosting.", ex);
+                throw new InvalidDataException("The selected world requires a valid primary server configuration. Restore it explicitly before hosting.", ex);
             }
         }
 

@@ -8,22 +8,20 @@ namespace SailwindCoop.WorldServer
     // The controller must pin the current slot and prove possession on the ordinary route.
     internal sealed class EmbeddedOwnedWorld
     {
-        private readonly string _identityPath, _ownerPublicKey, _fingerprint;
-        private readonly Guid _ownerId;
+        private readonly EmbeddedLocalOwnerPin _owner;
+        private readonly string _fingerprint;
         private readonly ulong _epoch;
         internal string WorldDirectory { get; }
         internal string WorldId { get; }
         internal long Generation { get; }
         internal bool IsNew => _fingerprint == null;
 
-        private EmbeddedOwnedWorld(string directory, string worldId, string identityPath,
-            Guid ownerId, string ownerPublicKey, ulong epoch = 0, GenerationManifest manifest = null)
+        private EmbeddedOwnedWorld(string directory, string worldId, EmbeddedLocalOwnerPin owner,
+            ulong epoch = 0, GenerationManifest manifest = null)
         {
             WorldDirectory = directory;
             WorldId = worldId;
-            _identityPath = identityPath;
-            _ownerId = ownerId;
-            _ownerPublicKey = ownerPublicKey;
+            _owner = owner;
             _epoch = epoch;
             Generation = manifest?.Generation ?? 0;
             _fingerprint = manifest?.DurableFingerprint();
@@ -34,43 +32,29 @@ namespace SailwindCoop.WorldServer
             Guid id = Guid.NewGuid();
             string worldId = id.ToString("N");
             string directory = ResolveDirectory(privateRoot, id, allowMissing: true);
-            string keyPath = Path.GetFullPath(selectedLocalIdentityPath);
-            ReadLocalIdentity(keyPath, out var owner, out var key);
-            return new EmbeddedOwnedWorld(directory, worldId, keyPath, owner, key);
+            return new EmbeddedOwnedWorld(directory, worldId, EmbeddedLocalOwnerPin.ReadExisting(selectedLocalIdentityPath));
         }
 
         internal static EmbeddedOwnedWorld SelectCurrent(string privateRoot, Guid selectedWorldId, string selectedLocalIdentityPath)
         {
             string worldId = selectedWorldId.ToString("N");
             string directory = ResolveDirectory(privateRoot, selectedWorldId, allowMissing: false);
-            string keyPath = Path.GetFullPath(selectedLocalIdentityPath);
-            ReadLocalIdentity(keyPath, out var owner, out var key);
+            var owner = EmbeddedLocalOwnerPin.ReadExisting(selectedLocalIdentityPath);
             using var stopped = CheckpointWriter.OpenExistingStoppedWorld(directory);
             stopped.ReadStoppedEmbeddedCurrent(out var db, out var current, verifyTemplate: true);
             if (!string.Equals(db.WorldId, worldId, StringComparison.Ordinal))
                 throw new InvalidDataException("The selected directory does not contain its registered Embedded world.");
-            EmbeddedWorldOrigin.RequireExisting(db, owner, key);
-            return new EmbeddedOwnedWorld(directory, worldId, keyPath, owner, key, db.WorldEpoch, current);
+            owner.RequireExistingOrigin(db);
+            return new EmbeddedOwnedWorld(directory, worldId, owner, db.WorldEpoch, current);
         }
 
-        private static StringComparison PathComparison =>
-            Path.DirectorySeparatorChar == (char)92 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-        // Binds the runtime's current local-slot choice to the same selection.
-        // This is a comparison only, not a proof of possession or grant.
-        internal bool MatchesSelectedIdentity(string path, Guid playerId, string publicKey)
-        {
-            if (string.IsNullOrWhiteSpace(path) || playerId != _ownerId ||
-                !string.Equals(publicKey, _ownerPublicKey, StringComparison.Ordinal)) return false;
-            try { return string.Equals(Path.GetFullPath(path), _identityPath, PathComparison); }
-            catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
-            { return false; }
-        }
+        internal bool MatchesSelectedIdentity(string path, Guid playerId, string publicKey) =>
+            _owner.MatchesSelection(path, playerId, publicKey);
 
         internal void VerifyLocation(string worldDirectory)
         {
             if (!string.Equals(WorldDirectory, Path.GetFullPath(worldDirectory)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), PathComparison))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), EmbeddedLocalOwnerPin.PathComparison))
                 throw new InvalidDataException("The Embedded world was redirected outside its selected directory.");
             RequireUnlinkedDirectory(WorldDirectory, allowMissing: IsNew);
         }
@@ -92,52 +76,27 @@ namespace SailwindCoop.WorldServer
         internal void VerifyNewBeforeOpening()
         {
             if (!IsNew) return;
-            RequireSameLocalIdentity();
+            _owner.RequireUnchanged();
             if (DedicatedWorldProfile.IsInitializedOrIncomplete(WorldDirectory))
                 throw new InvalidDataException("This New selection is no longer an empty Embedded directory.");
         }
 
         internal void VerifyLoaded(WorldDatabase db, GenerationManifest current)
         {
-            RequireSameLocalIdentity();
+            _owner.RequireUnchanged();
             if (IsNew && db == null && current == null) return;
             if (IsNew || db == null || current == null || db.WorldId != WorldId || db.WorldEpoch != _epoch ||
                 current.Generation != Generation || current.DurableFingerprint() != _fingerprint)
                 throw new InvalidDataException("The Embedded world changed. Select the current checkpoint again before hosting.");
-            EmbeddedWorldOrigin.RequireExisting(db, _ownerId, _ownerPublicKey);
+            _owner.RequireExistingOrigin(db);
         }
 
         internal void RecordReadyGenesis(WorldDatabase database)
         {
             if (!IsNew || database.WorldId != WorldId)
                 throw new InvalidOperationException("An Embedded origin can only be recorded for the selected new world.");
-            RequireSameLocalIdentity();
-            EmbeddedWorldOrigin.RecordNew(database, _ownerId, _ownerPublicKey);
-        }
-
-        private void RequireSameLocalIdentity()
-        {
-            ReadLocalIdentity(_identityPath, out var actor, out var key);
-            if (actor != _ownerId || !string.Equals(key, _ownerPublicKey, StringComparison.Ordinal))
-                throw new InvalidDataException("The selected local profile changed. Select the Embedded world again.");
-        }
-
-        private static void ReadLocalIdentity(string existingPath, out Guid playerId, out string publicKey)
-        {
-            ClientIdentity identity = null;
-            try
-            {
-                identity = IdentityCrypto.ReadExistingKeyFile(existingPath);
-                if (identity == null || identity.PlayerId == Guid.Empty || identity.PublicKey?.Length != 32)
-                    throw new InvalidDataException("The selected profile does not have a usable local identity.");
-                playerId = identity.PlayerId;
-                publicKey = IdentityCrypto.ToHex(identity.PublicKey);
-            }
-            finally
-            {
-                // Storage retains a comparison, never a signing key or a credential.
-                if (identity?.PrivateKey != null) Array.Clear(identity.PrivateKey, 0, identity.PrivateKey.Length);
-            }
+            _owner.RequireUnchanged();
+            EmbeddedWorldOrigin.RecordNew(database, _owner.PlayerId, _owner.PublicKey);
         }
 
         private static string ResolveDirectory(string root, Guid id, bool allowMissing)

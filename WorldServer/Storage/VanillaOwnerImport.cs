@@ -46,10 +46,28 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // A transfer can preserve an already-recorded recipient, never choose
+        // one. A present but unbound carrier is not the same as no remainder.
+        internal static Guid? ReadPendingPrivateRecipientForTransfer(WorldDatabase db)
+        {
+            if (!HasPending(db)) return null;
+            var pending = Read(db);
+            if (pending == null || !pending.PrivateWallet || pending.Profile.PlayerId == Guid.Empty)
+                throw new InvalidDataException("The private import has no verified checkpoint recipient. Confirm its binding before transfer.");
+            return pending.Profile.PlayerId;
+        }
+
         private static Pending Read(WorldDatabase db, PlayerRecord owner, CrewRecord crew)
         {
-            if (owner == null || owner.PlayerId == Guid.Empty || crew == null ||
-                !db.Sidecars.TryGetValue(Key, out byte[] bytes) ||
+            if (owner == null || owner.PlayerId == Guid.Empty || crew == null) return null;
+            var pending = Read(db);
+            return pending != null && (pending.Profile.PlayerId == Guid.Empty || pending.Profile.PlayerId == owner.PlayerId)
+                ? pending : null;
+        }
+
+        private static Pending Read(WorldDatabase db)
+        {
+            if (!db.Sidecars.TryGetValue(Key, out byte[] bytes) ||
                 bytes == null || bytes.Length == 0 || bytes.Length > 4096)
                 return null;
 
@@ -67,8 +85,6 @@ namespace SailwindCoop.WorldServer
                     };
                     if (pending.PrivateWallet) pending.PendingAssetCrewId = new Guid(reader.ReadBytes(16));
                     pending.Profile = WorldDatabase.ReadPlayer(reader, version: 5);
-                    if (pending.Profile.PlayerId != Guid.Empty && pending.Profile.PlayerId != owner.PlayerId)
-                        return null;
                     int count = reader.ReadByte();
                     if (count > 5) return null;
                     for (int i = 0; i < count; i++)

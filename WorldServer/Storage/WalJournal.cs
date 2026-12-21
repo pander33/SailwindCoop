@@ -505,7 +505,8 @@ namespace SailwindCoop.WorldServer
             return allValid;
         }
 
-        internal static List<WalRecord> ScanReadOnlyForTransfer(string worldDir, ulong checkpointLastOpId)
+        internal static List<WalRecord> ScanReadOnlyForTransfer(string worldDir, ulong checkpointLastOpId,
+            bool requireRegularPaths = false)
         {
             var replay = new List<WalRecord>();
             string operationsDir = Path.Combine(worldDir, "operations");
@@ -517,7 +518,7 @@ namespace SailwindCoop.WorldServer
             long remainingBytes = maximumScanBytes;
             ulong previous = 0, through = checkpointLastOpId;
             int previousSegment = 0;
-            foreach (var segment in DiscoverSegments(operationsDir))
+            foreach (var segment in DiscoverSegments(operationsDir, requireRegularPaths))
             {
                 if (segment.Key <= previousSegment)
                     throw new InvalidDataException("Operation journal segments are duplicated, missing or unordered.");

@@ -27,7 +27,7 @@ namespace SailwindCoop.WorldServer
         }
 
         internal static Snapshot ReadSnapshotLocked(CheckpointWriter stopped, ServerConfig config,
-            bool includeCatalogEvidence, string expectedManifestFingerprint = null)
+            bool includeCatalogEvidence, string expectedManifestFingerprint = null, bool requireRegularWalPaths = false)
         {
             string worldDir = stopped.RequireStoppedWorldLease();
             if (!CheckpointWriter.TryLoadCurrentValidReadOnly(worldDir, out var db, out var savedReceipts, out var manifest))
@@ -57,7 +57,8 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Template checksum does not match the current checkpoint.");
             }
 
-            var replay = WalJournal.ScanReadOnlyForTransfer(worldDir, manifest.LastOperationId);
+            var replay = WalJournal.ScanReadOnlyForTransfer(worldDir, manifest.LastOperationId,
+                requireRegularPaths: requireRegularWalPaths);
             var receipts = new ReceiptCache(cfg.ReceiptRetentionCount, cfg.ReceiptRetentionHours);
             foreach (var receipt in savedReceipts) receipts.Add(receipt);
             var economy = new EconomyEngine(db, receipts, cfg.IsSingleCrewMode, readOnlyMode: true);
