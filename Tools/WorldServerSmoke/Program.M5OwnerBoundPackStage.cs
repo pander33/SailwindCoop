@@ -6,6 +6,7 @@ internal static partial class Program
 {
     private static void RunM5OwnedPackStageTests(string root)
     {
+        RunM5StoppedPackPreparationTests(root);
         Test("M5 owner-bound staged cut carries the same origin and unpaid import remainder in either direction",
             () => M5OwnedPackBothDirections(root));
         Test("M5 neither an operator nor an import recipient can adopt a world or redirect private remainder",

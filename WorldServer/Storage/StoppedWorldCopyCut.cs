@@ -13,6 +13,8 @@ namespace SailwindCoop.WorldServer
         private readonly CutFacts _sourceCut;
 
         internal string WorldId => _sourceCut.WorldId;
+        internal Guid OwnerPlayerId => _owner.PlayerId;
+        internal string Fingerprint => _sourceCut.Fingerprint;
         internal ulong WorldEpoch => _sourceCut.WorldEpoch;
         internal long Generation => _sourceCut.Generation;
         internal ulong OperationId => _sourceCut.OperationId;
@@ -99,7 +101,7 @@ namespace SailwindCoop.WorldServer
             if (recipient.HasValue && config.ImportOwnerPlayerId != recipient.Value)
                 throw new InvalidDataException("The configured import recipient differs from the private checkpoint record.");
             RequireUnchangedPrimary(configPath, configDigest);
-            return new CutFacts(cut, configDigest, recipient);
+            return new CutFacts(cut, configDigest, recipient, config.EnableServerPlugins);
         }
 
         private static void RequireUnchangedPrimary(string path, string digest)
@@ -115,8 +117,9 @@ namespace SailwindCoop.WorldServer
             internal readonly ulong WorldEpoch, OperationId;
             internal readonly long Generation;
             internal readonly Guid? PendingRecipient;
+            internal readonly bool RequiresStandalonePlugins;
 
-            internal CutFacts(PortableWorldTransfer.Snapshot cut, string configDigest, Guid? recipient)
+            internal CutFacts(PortableWorldTransfer.Snapshot cut, string configDigest, Guid? recipient, bool requiresStandalonePlugins)
             {
                 WorldId = cut.Database.WorldId;
                 WorldEpoch = cut.Database.WorldEpoch;
@@ -125,6 +128,7 @@ namespace SailwindCoop.WorldServer
                 Fingerprint = cut.Manifest.DurableFingerprint();
                 ConfigDigest = configDigest;
                 PendingRecipient = recipient;
+                RequiresStandalonePlugins = requiresStandalonePlugins;
             }
 
             internal bool SameDurableCut(CutFacts other) =>
@@ -140,15 +144,17 @@ namespace SailwindCoop.WorldServer
             private readonly StoppedWorldCopyCut _selected;
             private readonly CheckpointWriter _stage;
             private readonly string _configDigest;
+            internal bool RequiresStandalonePlugins { get; }
 
             internal static PreparedStage Read(StoppedWorldCopyCut selected, CheckpointWriter stage) =>
-                new PreparedStage(selected, stage, selected.ReadPair(stage).ConfigDigest);
+                new PreparedStage(selected, stage, selected.ReadPair(stage));
 
-            private PreparedStage(StoppedWorldCopyCut selected, CheckpointWriter stage, string configDigest)
+            private PreparedStage(StoppedWorldCopyCut selected, CheckpointWriter stage, CutFacts verifiedStage)
             {
                 _selected = selected;
                 _stage = stage;
-                _configDigest = configDigest;
+                _configDigest = verifiedStage.ConfigDigest;
+                RequiresStandalonePlugins = verifiedStage.RequiresStandalonePlugins;
             }
 
             internal void Recheck()
