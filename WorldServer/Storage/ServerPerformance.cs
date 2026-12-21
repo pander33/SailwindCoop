@@ -15,7 +15,35 @@ namespace SailwindCoop.WorldServer
         private readonly double[] _recentMs = new double[TickWindow];
         private readonly double[] _sortedMs = new double[TickWindow];
 
+        private const int ConnectToPlayingWindow = 256;
+        private long _connectToPlayingCount;
+        private double _maxConnectToPlayingMs;
+        private readonly double[] _recentConnectToPlayingMs = new double[ConnectToPlayingWindow];
+        private readonly double[] _sortedConnectToPlayingMs = new double[ConnectToPlayingWindow];
+
+#if HEADLESS_SERVER
+        internal Func<long> ConnectionTimestampForTest { get; set; }
+#endif
+
+        internal long ConnectionTimestamp()
+        {
+#if HEADLESS_SERVER
+            if (ConnectionTimestampForTest != null) return ConnectionTimestampForTest();
+#endif
+            return Stopwatch.GetTimestamp();
+        }
+
         private static double Ms(long elapsedTicks) => elapsedTicks * (1000.0 / Stopwatch.Frequency);
+
+        internal void RecordConnectToPlaying(long connectedTimestamp, long playingTimestamp)
+        {
+            long ticks = unchecked(playingTimestamp - connectedTimestamp);
+            if (playingTimestamp < connectedTimestamp || ticks < 0) return;
+            double elapsed = Ms(ticks);
+            _recentConnectToPlayingMs[(int)(_connectToPlayingCount % ConnectToPlayingWindow)] = elapsed;
+            _connectToPlayingCount++;
+            _maxConnectToPlayingMs = Math.Max(_maxConnectToPlayingMs, elapsed);
+        }
 
         internal void RecordPollGap(long elapsedTicks)
         {
@@ -52,15 +80,30 @@ namespace SailwindCoop.WorldServer
             int count = (int)Math.Min(_tickCount, TickWindow);
             Array.Copy(_recentMs, _sortedMs, count);
             Array.Sort(_sortedMs, 0, count);
-            double Percentile(int p) => count == 0 ? 0d : _sortedMs[(count * p + 99) / 100 - 1];
             var status = LifetimeStatus();
             status["tickWindowCapacity"] = TickWindow;
             status["tickWindowCount"] = count;
-            status["tickP50Ms"] = Percentile(50);
-            status["tickP95Ms"] = Percentile(95);
-            status["tickP99Ms"] = Percentile(99);
+            status["tickP50Ms"] = Percentile(_sortedMs, count, 50);
+            status["tickP95Ms"] = Percentile(_sortedMs, count, 95);
+            status["tickP99Ms"] = Percentile(_sortedMs, count, 99);
+
+            // Only completed transport admissions. No sessions, peer names,
+            // endpoints or partial handshakes are retained in this window.
+            int joins = (int)Math.Min(_connectToPlayingCount, ConnectToPlayingWindow);
+            Array.Copy(_recentConnectToPlayingMs, _sortedConnectToPlayingMs, joins);
+            Array.Sort(_sortedConnectToPlayingMs, 0, joins);
+            status["connectToPlayingCount"] = _connectToPlayingCount;
+            status["connectToPlayingWindowCapacity"] = ConnectToPlayingWindow;
+            status["connectToPlayingWindowCount"] = joins;
+            status["connectToPlayingP50Ms"] = Percentile(_sortedConnectToPlayingMs, joins, 50);
+            status["connectToPlayingP95Ms"] = Percentile(_sortedConnectToPlayingMs, joins, 95);
+            status["connectToPlayingP99Ms"] = Percentile(_sortedConnectToPlayingMs, joins, 99);
+            status["maxConnectToPlayingMs"] = _maxConnectToPlayingMs;
             return status;
         }
+
+        private static double Percentile(double[] sorted, int count, int p) =>
+            count == 0 ? 0d : sorted[(count * p + 99) / 100 - 1];
 
         private Dictionary<string, object> LifetimeStatus() => new Dictionary<string, object>(StringComparer.Ordinal)
         {

@@ -117,9 +117,16 @@ namespace SailwindCoop.WorldServer
         internal void CompleteJoinAdmission(WorldClientSession session, long logicNowMs)
         {
             bool firstAdmission = session.JoinedPlayingAtMs == 0;
+            bool wasPlaying = session.Stage == PeerJoinStage.Playing;
             session.Stage = PeerJoinStage.Playing;
             session.ScopedJoinItems = null;
             session.Routing.IsPlaying = true;
+            if (!wasPlaying && session.PendingTransportConnectedTimestamp is long connected &&
+                _sessionsById.TryGetValue(session.SessionId, out var current) && ReferenceEquals(session, current))
+            {
+                session.PendingTransportConnectedTimestamp = null;
+                Storage.Performance.RecordConnectToPlaying(connected, Storage.Performance.ConnectionTimestamp());
+            }
             RefreshScopedAtomicIntentRoute(session);
             session.JoinedPlayingAtMs = logicNowMs;
             // Stored scene hulls are absent from the bootstrap but present in the Unity scene.

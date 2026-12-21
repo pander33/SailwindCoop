@@ -30,6 +30,8 @@ namespace SailwindCoop.WorldServer
         public byte[] Challenge = Array.Empty<byte>();
         public bool ChallengeIssued;
         public long ConnectedAtMs;
+        // Transport telemetry only, independent of gameplay timeout/clock offsets.
+        internal long? PendingTransportConnectedTimestamp;
 
         public bool TemplateTransferActive;
         public int TemplateNextChunkIndex;
@@ -107,6 +109,9 @@ namespace SailwindCoop.WorldServer
         internal bool SupportsNativeOnsenPurchase;
         internal long NextOfficeWagesRequestMs;
         public readonly Queue<KeyValuePair<byte, INetMessage>> CatchUpQueue = new Queue<KeyValuePair<byte, INetMessage>>();
+
+        // Beginning of the current nonempty interval, even if a send is draining it.
+        internal long? CatchUpBacklogStartedTimestamp;
 
         public int PingMs = 20;
         internal bool HasPingSample;

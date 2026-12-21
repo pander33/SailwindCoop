@@ -205,6 +205,8 @@ internal static partial class Program
         Test("Dedicated atomic Crest clock reaches only current opted-in followers", () => TestAtomicFollowerCrestRouting(tempRoot));
         Test("Scoped instrument streams preserve final delivery across negotiated route changes", () => TestScopedItemStreamRouting(tempRoot));
         Test("Dedicated telemetry retains a bounded tick window independent of lifetime peaks", TestTickWindowTelemetry);
+        Test("Catch-up mailbox telemetry observes pending messages and oldest backlog age without consuming them", TestCatchUpQueueTelemetry);
+        Test("Catch-up enqueue stamps a fresh backlog and its committed status is read only", () => TestRealCatchUpQueueTelemetry(tempRoot));
         Test("Managed carrier fee profile exact native rounding, pin and admission", () => TestCarrierFeeProfile(tempRoot));
         Test("Dedicated carrier ages agree in warm state, cold bootstrap and restart", () => TestCanonicalCargoAge(tempRoot));
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));
@@ -332,6 +334,8 @@ internal static partial class Program
     {
         if (args.Length == 1 && args[0] == "--m4-ordinary-pair-only")
             return RunM4OrdinaryPairOnly();
+        if (args.Length == 1 && args[0] == "--m9-connect-to-playing-only")
+            return RunM4OrdinaryPairOnly(verifyTiming: true);
         if (args.Length == 1 && args[0] == "--m5-activation-runtime-bounds-only")
             return RunM5ActivationRuntimeBoundsOnly();
         if (args.Length == 1 && args[0] == "--m5-owner-bound-pack-stage-only")
@@ -390,6 +394,7 @@ internal static partial class Program
             finally { Directory.Delete(root, true); }
         }
         if (args.Contains("--tick-cadence")) return RunTickCadence(args.Contains("--wall"));
+        if (args.Length == 1 && args[0] == "--catchup-queue-monitor-only") return RunCatchUpQueueMonitorOnly();
         if (args.Contains("--server-perf")) return RunServerPerf();
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
         if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));

@@ -1246,6 +1246,8 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             session.CatchUpQueue.Enqueue(new KeyValuePair<byte, INetMessage>(channel, msg));
+            if (session.CatchUpQueue.Count == 1)
+                session.CatchUpBacklogStartedTimestamp = Stopwatch.GetTimestamp();
         }
 
     }

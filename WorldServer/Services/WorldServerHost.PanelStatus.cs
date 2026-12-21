@@ -87,6 +87,7 @@ namespace SailwindCoop.WorldServer
 #if HEADLESS_SERVER
             var performance = Storage.Performance.ToStatus();
             AppendNpcCacheStatus(performance, CurrentLogicMs());
+            AppendCatchUpQueueStatus(performance, onlineSorted, Stopwatch.GetTimestamp());
             if (_transport is LiteNetLibWorldTransport live)
             {
                 // Transport lifetime totals. These are application messages
@@ -111,6 +112,23 @@ namespace SailwindCoop.WorldServer
             if (pluginSections != null && pluginSections.Count > 0)
                 payload["pluginStatus"] = pluginSections;
             return payload;
+        }
+
+        internal static void AppendCatchUpQueueStatus(Dictionary<string, object> metrics,
+            IReadOnlyList<WorldClientSession> sessions, long nowTimestamp)
+        {
+            long count = 0, oldestAgeTicks = 0;
+            for (int i = 0; i < sessions.Count; i++)
+            {
+                var session = sessions[i];
+                int pending = session.CatchUpQueue.Count;
+                if (pending == 0) continue;
+                count += pending;
+                if (session.CatchUpBacklogStartedTimestamp is long head && head >= 0 && head <= nowTimestamp)
+                    oldestAgeTicks = Math.Max(oldestAgeTicks, nowTimestamp - head);
+            }
+            metrics["catchUpQueuedMessages"] = count;
+            metrics["catchUpOldestBacklogAgeMs"] = oldestAgeTicks * (1000.0 / Stopwatch.Frequency);
         }
 
         public static Dictionary<string, object> InspectWorldOfflineObject(string worldDir, ServerConfig cfg, string serverVersion, Dictionary<string, object> inspection = null)

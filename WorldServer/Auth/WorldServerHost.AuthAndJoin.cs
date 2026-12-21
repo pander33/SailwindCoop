@@ -22,6 +22,7 @@ namespace SailwindCoop.WorldServer
 
         public void OnPeerConnected(uint sessionId, string endpoint)
         {
+            long transportConnectedTimestamp = Storage.Performance.ConnectionTimestamp();
             if (IsDraining || PreparingStop)
             {
                 _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "Server is shutting down.");
@@ -54,6 +55,7 @@ namespace SailwindCoop.WorldServer
                 Endpoint = endpoint ?? "",
                 Challenge = challenge,
                 ConnectedAtMs = CurrentLogicMs(),
+                PendingTransportConnectedTimestamp = transportConnectedTimestamp,
             };
             session.Routing.PeerSessionId = sessionId;
             _sessionsById[sessionId] = session;
