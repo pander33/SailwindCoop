@@ -404,7 +404,8 @@ namespace SailwindCoop.WorldServer
 
             BeforeStagedVerificationForTest?.Invoke(genDir);
             long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (!TryLoadFromManifestPointerCore(_worldDir, candidatePath, out var verifiedWorld, out _, out var candidate) ||
+            if (!TryLoadFromManifestPointerCore(_worldDir, candidatePath, out var verifiedWorld, out _, out var candidate,
+                    allowPointerBackup: !requiresCatalogCut, enforceOfflineBounds: false) ||
                 candidate.Generation != gen || verifiedWorld.LastOperationId != manifest.LastOperationId ||
                 verifiedWorld.WorldId != manifest.WorldId || candidate.SidecarsSha256 != manifest.SidecarsSha256)
                 throw new IOException("Could not verify the staged checkpoint before publication.");
@@ -412,6 +413,12 @@ namespace SailwindCoop.WorldServer
             manifest.VerifiedPro6 = candidate.VerifiedPro6;
             ReadCheckpointTemplate(_worldDir, candidate, out string verifiedTemplateHash);
             if (snapshot.IsDurableCommandWorld) VerifyCommandLayout(_worldDir, verifiedWorld, candidate);
+
+            // Prepare proof before any rename. If the verified staged bytes do
+            // not name the same cut, leave the original primary and pin alone.
+            string stagedAtomicContentPin = FingerprintAtomicContentCheckpoint(manifest);
+            if (stagedAtomicContentPin != null && stagedAtomicContentPin != FingerprintAtomicContentCheckpoint(candidate))
+                throw new InvalidDataException("Staged atomic catalog checkpoint pointer changed before publication.");
 
             bool primaryWasGood = TryReadVerifiedRecoveryPointer(_currentManifestPath, verifiedTemplateHash, out var oldCurrent);
             if (!primaryWasGood)
@@ -440,6 +447,7 @@ namespace SailwindCoop.WorldServer
                 AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
                     preserveBackup: !primaryWasGood);
             _nextGeneration = gen + 1;
+            _observedAtomicContentCheckpointPin = stagedAtomicContentPin;
 
             if (oldCurrent != null && (!previousWasGood || oldPrevious.Generation < oldCurrent.Generation))
             {
@@ -713,15 +721,20 @@ namespace SailwindCoop.WorldServer
             receipts = new List<OperationReceiptRecord>();
             loadedManifest = null;
             LoadedFromPreviousFallback = false;
+            _observedAtomicContentCheckpointPin = null;
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
 
             if (TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out db, out receipts, out loadedManifest,
-                    out InvalidDataException catalogFailure))
+                    out InvalidDataException catalogFailure, out bool fromLiteralPrimary))
             {
                 // A verified, published generation with missing catalog bytes
                 // cannot silently roll back to the previous selection.
                 AtomicCatalogCheckpoint.VerifyPacks(_worldDir, db);
                 _nextGeneration = loadedManifest.Generation + 1;
+                // Recovery may have loaded current.manifest.bak while still
+                // being the "current" path for ordinary storage purposes.
+                if (fromLiteralPrimary)
+                    _observedAtomicContentCheckpointPin = FingerprintAtomicContentCheckpoint(loadedManifest);
                 return true;
             }
 
@@ -811,8 +824,22 @@ namespace SailwindCoop.WorldServer
             out GenerationManifest manifest,
             out InvalidDataException catalogFailure,
             bool allowPointerBackup = true,
+            bool enforceOfflineBounds = true) =>
+            TryLoadFromManifestPointerCore(worldDir, pointerPath, out db, out receipts, out manifest,
+                out catalogFailure, out _, allowPointerBackup, enforceOfflineBounds);
+
+        private static bool TryLoadFromManifestPointerCore(
+            string worldDir,
+            string pointerPath,
+            out WorldDatabase db,
+            out List<OperationReceiptRecord> receipts,
+            out GenerationManifest manifest,
+            out InvalidDataException catalogFailure,
+            out bool fromLiteralPrimary,
+            bool allowPointerBackup = true,
             bool enforceOfflineBounds = true)
         {
+            fromLiteralPrimary = false;
             db = null;
             receipts = new List<OperationReceiptRecord>();
             manifest = null;
@@ -822,8 +849,9 @@ namespace SailwindCoop.WorldServer
 
             try
             {
+                bool parsedPrimary = true;
                 manifest = allowPointerBackup
-                    ? ReadManifestShared(pointerPath)
+                    ? ReadManifestShared(pointerPath, out parsedPrimary)
                     : GenerationManifest.FromJson(Encoding.UTF8.GetString(ReadAllBytesShared(pointerPath, maximumBytes: 64 * 1024)));
                 if (manifest == null || manifest.Generation <= 0) return false;
                 string genDir = Path.Combine(worldDir, "generations", manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
@@ -898,6 +926,7 @@ namespace SailwindCoop.WorldServer
                 if (manifest.RequiredDurableFeatures != loaded.RequiredDurableFeatures) return false;
                 manifest.VerifiedWorldStateVersion = sourceFormatVersion;
                 db = loaded;
+                fromLiteralPrimary = parsedPrimary;
                 return true;
             }
             catch
@@ -906,8 +935,9 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static GenerationManifest ReadManifestShared(string pointerPath)
+        private static GenerationManifest ReadManifestShared(string pointerPath, out bool fromLiteralPrimary)
         {
+            fromLiteralPrimary = false;
             byte[] primary = null;
             if (File.Exists(pointerPath))
             {
@@ -915,7 +945,11 @@ namespace SailwindCoop.WorldServer
                 {
                     primary = ReadAllBytesShared(pointerPath);
                     var m = GenerationManifest.FromJson(Encoding.UTF8.GetString(primary));
-                    if (m != null && m.Generation > 0) return m;
+                    if (m != null && m.Generation > 0)
+                    {
+                        fromLiteralPrimary = true;
+                        return m;
+                    }
                 }
                 catch { }
             }
@@ -927,6 +961,7 @@ namespace SailwindCoop.WorldServer
                 return GenerationManifest.FromJson(Encoding.UTF8.GetString(bak));
             }
 
+            fromLiteralPrimary = primary != null;
             return primary != null ? GenerationManifest.FromJson(Encoding.UTF8.GetString(primary)) : null;
         }
 

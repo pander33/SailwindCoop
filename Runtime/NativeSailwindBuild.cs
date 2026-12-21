@@ -14,6 +14,9 @@ namespace SailwindCoop.Runtime
         private static SailwindBuildCapability _nativeCapabilities;
         private static bool _missionSceneVerified, _recoverySceneVerified, _onsenSceneVerified;
         internal static string CaulkCatalogIdentity { get; private set; } = "";
+        // Only Initialize publishes an exact live-module identity. Structural
+        // fallback contracts do not impersonate a previously surveyed build.
+        internal static SailwindBuildProfile ObservedExactProfile => _profile;
 
         // Called once from the plugin startup, before Harmony. Feature checks
         // never read the native DLL, even when a patch is rebuilt or a peer joins.

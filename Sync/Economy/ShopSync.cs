@@ -75,6 +75,14 @@ namespace SailwindCoop.Sync
         internal static bool NativeShelfReplayFieldsReady => _fShopPos != null && _fShopArea != null &&
             _fSpawnerItem != null && _fSpawnerAvailable != null && _fSpawnerRespawn != null;
 
+        // Only the current native spawner and the item's exact native seller
+        // may identify this body. A replacement at the same coordinate, or an
+        // item left in the list after reparenting, is not that body.
+        internal static bool HasExactNativeShelfMembers(ShipItem item, ShopArea area, ShopItemSpawner spawner) =>
+            item != null && !item.sold && area != null && spawner != null &&
+            item.transform.parent == spawner.transform && area.itemsForSale?.Contains(item) == true &&
+            ReferenceEquals(_fShopArea?.GetValue(item), area) && ReferenceEquals(_fSpawnerItem?.GetValue(spawner), item);
+
         /// <summary>
         /// The shelf place of an item that is for sale, in real space. The place, not where the item is
         /// now: a player may be carrying an unsold item around the shop.

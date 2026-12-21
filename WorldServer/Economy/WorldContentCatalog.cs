@@ -16,6 +16,7 @@ namespace SailwindCoop.WorldServer
     {
         internal const string FileName = "world-content.v1.json";
         internal const string PinKey = "world.content.v1.sha256";
+        internal const int MaxDocumentBytes = 256 * 1024;
         private const int MaxMods = 16, MaxProducts = 128, MaxOffers = 64;
 
         internal enum ProductKind : byte
@@ -141,7 +142,7 @@ namespace SailwindCoop.WorldServer
         internal static WorldContentCatalog Read(string path, ItemCatalogService items)
         {
             var info = new FileInfo(path);
-            if (!info.Exists || info.Length < 2 || info.Length > 256 * 1024 ||
+            if (!info.Exists || info.Length < 2 || info.Length > MaxDocumentBytes ||
                 (info.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("World content catalog is missing, linked or too large.");
             byte[] raw = File.ReadAllBytes(path);

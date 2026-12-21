@@ -140,6 +140,7 @@ namespace SailwindCoop.WorldServer
         internal bool TryGetOffer(string key, out AtomicShelfOfferDefinition offer) => _offers.TryGetValue(key, out offer);
         internal bool TryGetShelfSite(int nativeSite, out AtomicShelfOfferDefinition offer) => _sites.TryGetValue(nativeSite, out offer);
         internal bool TryGetItem(string key, out AtomicItemDefinition item) => _items.TryGetValue(key, out item);
+        internal bool DeclaresNativePrefab(int prefab) => _items.Values.Any(i => i.NativePrefab == prefab);
         internal bool TryGetPriceChain(string offerKey, out IReadOnlyList<AtomicPriceRuleDefinition> chain) =>
             _chains.TryGetValue(offerKey, out chain);
         internal static string Hash(byte[] bytes)

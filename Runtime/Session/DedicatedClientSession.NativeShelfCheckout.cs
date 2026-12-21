@@ -131,22 +131,52 @@ namespace SailwindCoop.Runtime
             prefab = currency = debit = 0;
             if (!NativeShelfCheckoutLive || HoldsNativeRescueWallet || !_authority.HasBubbleAssignment ||
                 !CoordSpace.Ready || !ShopPatches.NativeShelfCheckoutReady ||
-                keeper == null || item == null || item.sold ||
+                !TryReadNativeShelfBody(keeper, item, out var body, out site))
+                return false;
+            prefab = body.Prefab;
+            currency = (int)body.Region.portRegion;
+            debit = keeper.GetLocalPrice(item);
+            return NativeShelfCheckoutWire.ValidTerms(prefab, currency, debit);
+        }
+
+        private readonly struct NativeShelfBody
+        {
+            internal readonly ushort Site;
+            internal readonly int Prefab;
+            internal readonly ShopArea Area;
+            internal readonly Region Region;
+            internal readonly ShopItemSpawner Spawner;
+            internal readonly Vector3 Anchor, SpawnerAnchor;
+
+            internal NativeShelfBody(ushort site, int prefab, ShopArea area, Region region, ShopItemSpawner spawner,
+                Vector3 anchor, Vector3 spawnerAnchor)
+            {
+                Site = site; Prefab = prefab; Area = area; Region = region; Spawner = spawner;
+                Anchor = anchor; SpawnerAnchor = spawnerAnchor;
+            }
+        }
+
+        // Shared physical read. Keep legacy authorization, price and quote
+        // logic in its original caller; the diagnostic cannot run any of it.
+        private static bool TryReadNativeShelfBody(Shopkeeper keeper, ShipItem item, out NativeShelfBody body, out ushort site)
+        {
+            body = default;
+            site = 0;
+            if (keeper == null || item == null || item.sold ||
                 !item.gameObject.activeInHierarchy || !keeper.gameObject.activeInHierarchy ||
                 !(KeeperShop.GetValue(keeper) is ShopArea area) || area.itemsForSale?.Contains(item) != true ||
                 !(ShelfKeeperRegion.GetValue(keeper) is Region region) || item.transform.parent == null ||
                 !(item.transform.parent.GetComponent<ShopItemSpawner>() is ShopItemSpawner spawner) ||
-                !ShopSync.ShelfPlace(item, out var anchor) ||
-                !NativeShelfGeometry.Same(anchor, CoordSpace.LocalToReal(spawner.transform.position)))
+                !ShopSync.ShelfPlace(item, out var anchor))
                 return false;
+            var spawnerAnchor = CoordSpace.LocalToReal(spawner.transform.position);
+            if (!NativeShelfGeometry.Same(anchor, spawnerAnchor)) return false;
             var save = item.GetComponent<SaveablePrefab>();
             if (save == null || !VanillaShelfSites.Resolve(save.prefabIndex, anchor, out site, out _) ||
                 !VanillaShelfSites.IsNativeCheckoutSite(site) || ItemSync.Instance?.CanAuthorSharedPrefab(save.prefabIndex) != true)
                 return false;
-            prefab = save.prefabIndex;
-            currency = (int)region.portRegion;
-            debit = keeper.GetLocalPrice(item);
-            return NativeShelfCheckoutWire.ValidTerms(prefab, currency, debit);
+            body = new NativeShelfBody(site, save.prefabIndex, area, region, spawner, anchor, spawnerAnchor);
+            return true;
         }
 
         private bool IsCurrentNativeShelfClick(NativeShelfClick click)

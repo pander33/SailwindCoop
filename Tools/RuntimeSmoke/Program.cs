@@ -448,6 +448,14 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            if (args.Contains("--m7-shelf-body-contract-only"))
+            {
+                Test("M7 dormant compass matches genuine 1.0.5 metadata but not a different shelf", VerifyM7NativeShelfMetadata);
+                Test("M7 only observes the current native body; stale and absent scope stay closed", VerifyM7NativeShelfObservationFence);
+                Test("Legacy scoped shelf quote and status recovery remain unchanged", () => VerifyNativeShelfCheckoutClient(dir));
+                Console.WriteLine("M7 local shelf body contract: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--anchor-compat-only"))
             {
                 RunAnchorCompatibilityTests(args);

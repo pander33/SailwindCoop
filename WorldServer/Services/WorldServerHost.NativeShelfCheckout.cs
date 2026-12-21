@@ -48,29 +48,36 @@ namespace SailwindCoop.WorldServer
         internal IReadOnlyList<ushort> QualifiedNativeShelfSites { get; set; } = Array.Empty<ushort>();
         partial void ConfigureNativeShelfPilot();
 
-        private bool TryQualifiedNativeShelf(WorldClientSession session, ushort site, out NativeShelfOffer offer)
+        private bool TryQualifiedNativeShelf(WorldClientSession session, ushort site, out NativeShelfOffer offer) =>
+            TryQualifiedNativeShelf(session, site, ResolveQualifiedNativeShelfOffer, out offer);
+
+        private bool TryQualifiedNativeShelf(WorldClientSession session, ushort site,
+            Func<Guid, ushort, NativeShelfOffer> resolver, out NativeShelfOffer offer)
         {
             offer = null;
             if ((session.ModFeatures & NativeShelfCheckoutWire.ConflictingMods) != 0 ||
-                ResolveQualifiedNativeShelfOffer == null ||
+                resolver == null ||
                 !VanillaShelfSites.IsNativeCheckoutSite(site) ||
                 !VanillaShelfSites.TryGet(site, out int prefab, out Vector3 anchor) ||
                 IsManagedConsumablePrefab(session, prefab))
                 return false;
-            offer = ResolveQualifiedNativeShelfOffer(session.PlayerId, site);
+            offer = resolver(session.PlayerId, site);
             return offer != null && offer.IsValid && offer.Site == site && offer.Prefab == prefab &&
                 NativeShelfGeometry.Same(offer.Anchor, anchor) &&
                 Ports != null && !Ports.HasPortOverride(offer.Port) && Ports.TryGetPort(offer.Port, out _);
         }
 
         private bool CanActAtNativeShelf(WorldClientSession session, NativeShelfCheckoutWire.Intent intent,
-            NativeShelfOffer offer)
+            NativeShelfOffer offer) => CanActAtNativeShelf(session, intent, offer, ResolveQualifiedNativeShelfOffer);
+
+        private bool CanActAtNativeShelf(WorldClientSession session, NativeShelfCheckoutWire.Intent intent,
+            NativeShelfOffer offer, Func<Guid, ushort, NativeShelfOffer> resolver)
         {
             if (IsDraining || IsPaused || !session.ScopedGrantSent || session.Stage != PeerJoinStage.Playing ||
                 session.AboardBoatIndex != 0 || session.PendingTeleportVesselId != Guid.Empty ||
                 session.NativeRescue?.HoldingWallet == true || session.NativeRescue?.WaitingForShore == true ||
                 IsSharedCheckoutWalletRecovering(session.PlayerId) ||
-                !TryQualifiedNativeShelf(session, intent.Site, out var current) || !SameShelfTerms(offer, current) ||
+                !TryQualifiedNativeShelf(session, intent.Site, resolver, out var current) || !SameShelfTerms(offer, current) ||
                 !_sessionsById.TryGetValue(session.SessionId, out var live) || !ReferenceEquals(live, session) ||
                 !Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var bubble) ||
                 bubble.BubbleId != intent.Bubble || bubble.BubbleEpoch != intent.Epoch ||
