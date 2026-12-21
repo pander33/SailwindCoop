@@ -80,6 +80,7 @@ namespace SailwindCoop.WorldServer
         }
 
         private static string StockKey(ushort site) => StockPrefix + site.ToString(CultureInfo.InvariantCulture);
+        internal static int NewStockSidecars(WorldDatabase db, ushort site) => db.Sidecars.ContainsKey(StockKey(site)) ? 0 : 1;
         internal static ShelfCut ReadStock(WorldDatabase db, ushort site)
         {
             if (!db.Sidecars.TryGetValue(StockKey(site), out var blob)) return default;
@@ -182,7 +183,7 @@ namespace SailwindCoop.WorldServer
                 facts.Currency < 0 || facts.Currency > 3 || facts.Debit <= 0 || facts.Before < facts.Debit ||
                 playerId == Guid.Empty || !db.Players.TryGetValue(playerId, out var payer) ||
                 !ValidBoughtItem(item, payer, facts.Treasury) || item.ItemId < db.NextItemId || db.Items.ContainsKey(item.ItemId) ||
-                (!db.Sidecars.ContainsKey(StockKey(facts.Site)) && db.Sidecars.Count >= 65_536))
+                (NewStockSidecars(db, facts.Site) != 0 && db.Sidecars.Count >= WorldDatabase.MaxInlineSidecarEntries))
                 throw Invalid();
             var stock = ReadStock(db, facts.Site);
             if (stock.Revision != facts.StockBefore.Revision || stock.ReadyUtcMs != facts.StockBefore.ReadyUtcMs)

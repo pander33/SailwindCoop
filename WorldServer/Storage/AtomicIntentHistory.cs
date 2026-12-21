@@ -66,7 +66,7 @@ namespace SailwindCoop.WorldServer
         internal static WorldDatabase ForkVerifiedHistoricalSnapshot(WorldDatabase source, long generation, ulong verifiedCut)
         {
             if (source == null || (source.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0 ||
-                generation <= 0 || source.LastOperationId != verifiedCut || source.Sidecars.Count >= 65_536) throw AtomicIntentCodec.Bad();
+                generation <= 0 || source.LastOperationId != verifiedCut || source.Sidecars.Count >= WorldDatabase.MaxInlineSidecarEntries) throw AtomicIntentCodec.Bad();
             var history = LineageCuts(source);
             if (history.Count > MaximumParentDepth || !Guid.TryParse(source.WorldId, out var world) || world == Guid.Empty) throw AtomicIntentCodec.Bad();
             var parent = ReadLineage(source);

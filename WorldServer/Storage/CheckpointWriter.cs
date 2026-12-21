@@ -125,6 +125,16 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal const int MaxSidecarEntries = 4096;
+
+        internal static bool HasSidecarRoom(WorldDatabase db, int additional)
+        {
+            if (additional < 0 || additional > MaxSidecarEntries) return false;
+            int free = MaxSidecarEntries - additional - db.Sidecars.Count;
+            // Avoid querying item/player projections on ordinary gameplay cuts.
+            return free >= WorldDatabase.MaxCheckpointMaterializations || free >= 0 && free >= db.MissingCheckpointMaterializations();
+        }
+
         internal const string PendingReplacementMarker = ".embedded-replacement.pending";
         internal const string DurableCommandArchiveMarker = "generations/requires-wst8";
         internal Action AfterDurableLayoutFenceForTest { get; set; }
@@ -327,6 +337,9 @@ namespace SailwindCoop.WorldServer
             byte[] worldBytes = snapshot.SerializeWorldState();
             byte[] profilesBytes = snapshot.SerializeProfiles(receipts);
             byte[] marketsBytes = snapshot.SerializeMarkets();
+            // Serialization can materialize optional state sidecars. Never publish
+            // a generation that the same packed-sidecar reader would reject.
+            if (!HasSidecarRoom(snapshot, 0)) throw new InvalidDataException("Invalid checkpoint sidecar count.");
 
             WriteFileDurable(Path.Combine(genDir, "world-state.bin"), worldBytes);
             WriteFileDurable(Path.Combine(genDir, "profiles.bin"), profilesBytes);
@@ -961,7 +974,7 @@ namespace SailwindCoop.WorldServer
             using (var br = new BinaryReader(ms, Encoding.UTF8, true))
             {
                 int count = br.ReadInt32();
-                if (count < 0 || count > 4096)
+                if (count < 0 || count > MaxSidecarEntries)
                     throw new InvalidDataException("Invalid sidecar count: " + count);
                 string previous = null;
                 for (int i = 0; i < count; i++)

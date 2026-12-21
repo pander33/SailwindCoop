@@ -136,6 +136,23 @@ namespace SailwindCoop.Runtime
             return new W.Frame(W.Tag.Status, run, s.K);
         }
 
+        // Private typed adapters can refuse foreign/uncertain state without falling back
+        // to an unrelated head query. Legacy presenters still use Status() above.
+        internal W.Frame StatusExact(W.Key key, ushort kind, byte[] command)
+        {
+            if (!Current || needsHealthyHead || !journal.TryRead(out var s) || !Active(s, key) ||
+                !s.Stream.Equals(scope) || s.Kind != kind || !SameCommand(s.Command, command)) return null;
+            ForgetQuote();
+            return new W.Frame(W.Tag.Status, run, key);
+        }
+
+        private static bool SameCommand(byte[] saved, byte[] command)
+        {
+            if (command == null || saved.Length != command.Length) return false;
+            for (int i = 0; i < saved.Length; ++i) if (saved[i] != command[i]) return false;
+            return true;
+        }
+
         internal W.Frame ConfirmExplicit(W.Key displayed, byte[] displayedTerms)
         {
             if (!Current || quote == null || !quote.K.Equals(displayed) || !quote.BodyEquals(displayedTerms)) return null;

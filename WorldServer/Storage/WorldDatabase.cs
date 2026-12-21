@@ -77,9 +77,32 @@ namespace SailwindCoop.WorldServer
         public readonly Dictionary<Guid, CrewRecord> Crews = new Dictionary<Guid, CrewRecord>();
         public readonly Dictionary<int, PortMarketRecord> Markets = new Dictionary<int, PortMarketRecord>();
         public readonly Dictionary<Guid, ContractRecord> Contracts = new Dictionary<Guid, ContractRecord>();
+        // Legacy inline world-state/WAL bound. Packed checkpoints have a separate, smaller publication limit.
+        internal const int MaxInlineSidecarEntries = 65_536;
         public readonly Dictionary<string, byte[]> Sidecars = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         public readonly Dictionary<ushort, Guid> OwnedHouses = new Dictionary<ushort, Guid>();
         public readonly Dictionary<ushort, Guid> OwnedHouseOriginalBuyers = new Dictionary<ushort, Guid>();
+        // Keep this projection in step with SerializeWorldState. A slot in
+        // live state can be absent from the sidecar dictionary until serialization.
+        private static readonly KeyValuePair<string, Func<WorldDatabase, bool>>[] CheckpointMaterializations =
+        {
+            new KeyValuePair<string, Func<WorldDatabase, bool>>(SpawnSidecarKey, _ => true),
+            new KeyValuePair<string, Func<WorldDatabase, bool>>(HousesSidecarKey, _ => true),
+            new KeyValuePair<string, Func<WorldDatabase, bool>>(NativeMushroomKey, db => db.HasMushroomRowsForCheckpoint()),
+            new KeyValuePair<string, Func<WorldDatabase, bool>>(CargoStorageCalendar.SidecarKey, CargoStorageCalendar.HasRowsForCheckpoint),
+            new KeyValuePair<string, Func<WorldDatabase, bool>>(EoCargoConditions.SidecarKey, EoCargoConditions.HasRowsForCheckpoint),
+        };
+
+        internal static int MaxCheckpointMaterializations => CheckpointMaterializations.Length;
+
+        internal int MissingCheckpointMaterializations()
+        {
+            int missing = 0;
+            foreach (var projection in CheckpointMaterializations)
+                if (!Sidecars.ContainsKey(projection.Key) && projection.Value(this)) missing++;
+            return missing;
+        }
+
         public CurrencyRatesDto CurrencyRates = new CurrencyRatesDto
         {
             Rates = new[] { 1.0, 0.25, 0.5, 2.0 },
@@ -1078,7 +1101,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Sidecars.Clear();
-                int sCount = ReadCheckedCount(br, 65536, 6);
+                int sCount = ReadCheckedCount(br, MaxInlineSidecarEntries, 6);
                 for (int i = 0; i < sCount; i++)
                 {
                     string key = br.ReadString();

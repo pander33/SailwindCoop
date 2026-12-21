@@ -24,6 +24,7 @@ namespace SailwindCoop.WorldServer
         internal AtomicFrame ClosedAs;
         internal AtomicNoEffect Reason;
         internal byte[] Result = Array.Empty<byte>();
+        internal byte[] ClosedRequest; // absent for all legacy domains and cancel-before-open
         internal AtomicIntentFrame Open;
     }
 
@@ -104,25 +105,36 @@ namespace SailwindCoop.WorldServer
 
         internal static byte[] Row(AtomicStreamRow row) => Encode(w =>
         {
-            w.Write(Version); w.Write(row.LastClosed);
+            w.Write(row.ClosedRequest == null ? Version : (byte)2); w.Write(row.LastClosed);
             if (row.LastClosed != 0)
             {
                 w.Write(row.LastId.ToByteArray()); w.Write(row.ClosedOperation); w.Write(row.ClosedKind);
                 w.Write((byte)row.ClosedAs); w.Write((byte)row.Reason); Blob(w, row.Result, MaxResult);
+                if (row.ClosedRequest != null) Blob(w, row.ClosedRequest, MaxRequest);
             }
             w.Write(row.OpenOperation);
             if (row.OpenOperation != 0) Blob(w, Frame(row.Open), MaxRequest + MaxTerms + 128);
         });
 
         internal static AtomicStreamRow Row(byte[] data, Guid world, ulong epoch, Guid lineage, Guid actor, ulong cut)
-            => Decode(data, MaxRequest + MaxTerms + MaxResult + 256, r =>
         {
+            if (!Fits(data, 2 * MaxRequest + MaxTerms + MaxResult + 256)) throw Bad();
+            using var stream = new MemoryStream(data, false);
+            using var r = new BinaryReader(stream);
+            byte version = r.ReadByte();
+            if (version != Version && version != 2) throw Bad();
             var row = new AtomicStreamRow { LastClosed = r.ReadUInt64() };
+            if (version == 2 && row.LastClosed == 0) throw Bad();
             if (row.LastClosed != 0)
             {
                 row.LastId = new Guid(Bytes(r, 16)); row.ClosedOperation = r.ReadUInt64(); row.ClosedKind = r.ReadUInt16();
                 row.ClosedAs = (AtomicFrame)r.ReadByte(); row.Reason = (AtomicNoEffect)r.ReadByte();
                 row.Result = Blob(r, MaxResult);
+                if (version == 2)
+                {
+                    row.ClosedRequest = Blob(r, MaxRequest);
+                    if (row.ClosedRequest.Length == 0 || row.ClosedKind == 0) throw Bad();
+                }
                 if (row.LastId == Guid.Empty || row.ClosedOperation < row.LastClosed || row.ClosedOperation > cut ||
                     (row.ClosedAs != AtomicFrame.Applied && row.ClosedAs != AtomicFrame.NoEffect) ||
                     (row.ClosedAs == AtomicFrame.Applied && row.ClosedKind == 0) ||
@@ -139,8 +151,8 @@ namespace SailwindCoop.WorldServer
                     k.WorldId != world || k.WorldEpoch != epoch || k.Lineage != lineage || k.Actor != actor ||
                     row.LastClosed == ulong.MaxValue || k.Sequence != row.LastClosed + 1) throw Bad();
             }
-            if (row.Open == null && row.LastClosed == 0) throw Bad();
+            if (row.Open == null && row.LastClosed == 0 || stream.Position != stream.Length) throw Bad();
             return row;
-        });
+        }
     }
 }

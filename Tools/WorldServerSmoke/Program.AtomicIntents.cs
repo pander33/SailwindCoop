@@ -8,6 +8,7 @@ internal static partial class Program
 {
     private static void RunAtomicIntentTests(string root)
     {
+        RunM7ModOperation(root);
         RunAtomicWireBridgeTests(root);
         RunAtomicBoundMissionTests(root);
         Test("Paid intent: one Open per admitted actor, immutable quote, no ticket renewal", () => AtomicOpen(root));
@@ -273,17 +274,17 @@ internal static partial class Program
         var malformed = s.Core.Prepare(s.Actor, k, s.Route, 100, 5000, 1000, 37, new byte[] { 200 }, 0, new byte[] { 7 });
         Assert(malformed.Status == AtomicIntentStatus.Refused && s.Db.LastOperationId == 0 && s.Log.RecoveryFailure == WalRecoveryFailure.None,
             "unknown normalized offer refused before any write, without poisoning the current world");
-        while (s.Db.Sidecars.Count < 65_536) s.Db.Sidecars.Add("limit-" + s.Db.Sidecars.Count, Array.Empty<byte>());
+        while (s.Db.Sidecars.Count < WorldDatabase.MaxInlineSidecarEntries) s.Db.Sidecars.Add("limit-" + s.Db.Sidecars.Count, Array.Empty<byte>());
         Assert(s.Open(k).Status == AtomicIntentStatus.Unavailable && s.Core.CancelOrGetResult(s.Actor, k, s.Route, 6000).Status == AtomicIntentStatus.Unavailable &&
-            s.Log.LastOperationId == 0 && s.Db.Sidecars.Count == 65_536, "new row never exceeds checkpoint capacity");
-        s.Db.Sidecars.Remove("limit-65535");
+            s.Log.LastOperationId == 0 && s.Db.Sidecars.Count == WorldDatabase.MaxInlineSidecarEntries, "new row never exceeds checkpoint capacity");
+        s.Db.Sidecars.Remove("limit-" + (WorldDatabase.MaxInlineSidecarEntries - 1));
         uint saved = s.Db.DomainRevision; s.Db.DomainRevision = uint.MaxValue;
         Assert(s.Open(k).Status == AtomicIntentStatus.Unavailable && s.Log.LastOperationId == 0, "revision overflow refused before WAL");
         s.Db.DomainRevision = saved;
         var q = s.Open(k); var stale = s.Core.Confirm(s.Actor, k, s.Route, q.Ticket, q.Terms, 200, 5100, 0, null);
         Assert(stale.Status == AtomicIntentStatus.Pending && s.Log.LastOperationId == 1 && s.Db.Players[s.Actor].Currencies[0] == 100,
             "stale candidate cannot close living quote, including false requote");
-        Assert(s.Confirm(k, q.Ticket).Status == AtomicIntentStatus.Applied && s.Db.Sidecars.Count == 65_536,
+        Assert(s.Confirm(k, q.Ticket).Status == AtomicIntentStatus.Applied && s.Db.Sidecars.Count == WorldDatabase.MaxInlineSidecarEntries,
             "existing actor update fits a full checkpoint and fresh cut commits");
     }
     private static void AtomicPartialApply(string root)

@@ -149,7 +149,8 @@ Instead of writing manual `Resync` baselines and save patches, mods can store ke
   - `ModStateTransactionBuilder` provides `PutGlobal`, `PutScene` (default `AnyAuthenticatedPeer`), `PutVessel`, `PutItem`, `PutPlayer`, `Delete`, and `PutCas` (`ModWritePolicy.TransactionalCasOnly` across any scope).
   - Atomic multi-op batch (up to `16` ops per transaction).
   - Supports optimistic concurrency (`expectedRevision`) returning `OperationReceiptStatus.Conflict` without partial commits.
-  - Idempotent on `ClientRequestGuid` retry (`OperationReceiptStatus.DuplicateCached`).
+  - The server can return `DuplicateCached` for the same packet while its receipt is cached. Calling `SubmitTransaction` again creates a **new** `ClientRequestGuid`; a timeout or disconnect does not mean the transaction failed. Do not retry a purchase automatically. A mod-state CAS does not atomically debit the game's wallet or grant a vanilla item.
+  - Private, unregistered M7 fixtures rehearse explicit Prepare/Confirm and status-only recovery. One server fixture commits an audited compass, the actual wallet debit and one owner-only mod-state revision in the same journal record, independently of RPC receipts. No production feature or public SDK route is enabled. Do not retry a v4 transaction or RPC merely because an answer was lost, even when a pending operation cannot be found at the current cut.
   - Quotas: up to `65536` total entries (`MaxEntriesTotal`), `64` keys per `(ModId, Entity)`, `2 MB` per `ModId` (configurable via `ModApiMaxBytesPerMod`), `15 MB` total across all mods (`ModApiMaxTotalBytes`, safely inside `WorldDatabase`'s `16 MB` sidecar ceiling).
 
 ---

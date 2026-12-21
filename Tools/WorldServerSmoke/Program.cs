@@ -389,6 +389,7 @@ internal static partial class Program
         if (args.Contains("--server-perf")) return RunServerPerf();
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
         if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));
+        bool modOperationOnly = args.Contains("--m7-mod-operation-only");
         bool atomicIntentOnly = args.Contains("--atomic-intent-only");
         bool atomicBoundMissionOnly = args.Contains("--atomic-bound-mission-only");
         bool vesselPricesOnly = args.Contains("--vessel-prices-only");
@@ -398,7 +399,7 @@ internal static partial class Program
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
-        if (!atomicIntentOnly && !atomicBoundMissionOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly &&
+        if (!modOperationOnly && !atomicIntentOnly && !atomicBoundMissionOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly &&
             !args.Contains("--playable-startup-only") && !args.Contains("--crew-backup-only") &&
             !args.Contains("--mod-bonds-only") && !args.Contains("--atomic-catalog-closure-only") && !args.Contains("--atomic-catalog-promotion-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
@@ -417,6 +418,12 @@ internal static partial class Program
                 Test("Embedded candidate lease releases only its own startup world", () => TestEmbeddedStartCandidate(tempRoot));
                 Test("Private Embedded loopback proves signed owner and manifest without publishing", () => TestEmbeddedSignedOwnerProbe(tempRoot));
                 Test("Private Embedded owner reaches canonical spawn commit without scene readiness", () => TestEmbeddedOwnerSpawnCut(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
+            if (modOperationOnly)
+            {
+                RunM7ModOperation(tempRoot);
+                Console.WriteLine("M7 mod operations: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (atomicBoundMissionOnly)

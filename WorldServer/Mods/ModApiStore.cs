@@ -138,7 +138,7 @@ namespace SailwindCoop.WorldServer
         public uint? ExpectedRevision;
     }
 
-    public sealed class ModStateStore : IServerModStateAccessor, IWalRecordHandler
+    public sealed partial class ModStateStore : IServerModStateAccessor, IWalRecordHandler
     {
         public const string SidecarKey = "modapi:v1";
         public const uint MagicSma1 = 0x534D4131u; // "SMA1"

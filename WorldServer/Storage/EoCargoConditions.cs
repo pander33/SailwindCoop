@@ -9,9 +9,19 @@ namespace SailwindCoop.WorldServer
     // item + prefab; joins use only the already filtered visible items, by opt-in.
     internal static class EoCargoConditions
     {
-        private const string Key = "eo.cargo.conditions.v1";
+        internal const string SidecarKey = "eo.cargo.conditions.v1";
         private const uint Magic = 0x31434F45; // EOC1
         private const int RowSize = 16;
+
+        private static bool RetainsRowForCheckpoint(ItemRecord item) =>
+            item.Placement != ItemPlacementKind.Tombstone && EoCargoCondition.Tagged(item.ExtraValues);
+
+        internal static bool HasRowsForCheckpoint(WorldDatabase db)
+        {
+            foreach (var item in db.Items.Values)
+                if (RetainsRowForCheckpoint(item)) return true;
+            return false;
+        }
 
         internal static void Save(WorldDatabase db, List<ItemRecord> items)
         {
@@ -19,19 +29,19 @@ namespace SailwindCoop.WorldServer
             using (var writer = new BinaryWriter(stream))
             {
                 Write(writer, items);
-                if (stream.Length == 0) db.Sidecars.Remove(Key);
-                else db.Sidecars[Key] = stream.ToArray();
+                if (stream.Length == 0) db.Sidecars.Remove(SidecarKey);
+                else db.Sidecars[SidecarKey] = stream.ToArray();
             }
         }
 
         internal static void Load(WorldDatabase db)
         {
-            if (!db.Sidecars.TryGetValue(Key, out var bytes)) return;
+            if (!db.Sidecars.TryGetValue(SidecarKey, out var bytes)) return;
             using (var stream = new MemoryStream(bytes, false))
             using (var reader = new BinaryReader(stream))
                 Read(reader, db.Items);
             // Never reuse a previous checkpoint's rows after an item is retired.
-            db.Sidecars.Remove(Key);
+            db.Sidecars.Remove(SidecarKey);
         }
 
         internal static void Write(BinaryWriter writer, List<ItemRecord> items)
@@ -39,7 +49,7 @@ namespace SailwindCoop.WorldServer
             int count = 0;
             foreach (var item in items)
             {
-                if (item.Placement == ItemPlacementKind.Tombstone || !EoCargoCondition.Tagged(item.ExtraValues)) continue;
+                if (!RetainsRowForCheckpoint(item)) continue;
                 if (!EoCargoCondition.TryRead(item.ExtraValues, out var row) || item.ItemId == 0 ||
                     item.PrefabIndex <= 0 || item.PrefabIndex > ushort.MaxValue)
                     throw new InvalidDataException("Invalid EO condition in item record.");

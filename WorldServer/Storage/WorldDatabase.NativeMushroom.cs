@@ -21,12 +21,21 @@ namespace SailwindCoop.WorldServer
             else MushroomDoses.Remove(player);
         }
 
+        private bool RetainsMushroomRowForCheckpoint(Guid player) => Players.ContainsKey(player);
+
+        private bool HasMushroomRowsForCheckpoint()
+        {
+            foreach (var player in MushroomDoses.Keys)
+                if (RetainsMushroomRowForCheckpoint(player)) return true;
+            return false;
+        }
+
         private void SaveMushroomDoses()
         {
             if (MushroomDoses.Count == 0) { Sidecars.Remove(NativeMushroomKey); return; }
             if (!RequiresMushroomDelivery) throw new InvalidDataException("Mushroom queue requires the Dedicated layout.");
             var players = new List<Guid>(MushroomDoses.Keys);
-            players.RemoveAll(id => !Players.ContainsKey(id));
+            players.RemoveAll(id => !RetainsMushroomRowForCheckpoint(id));
             if (players.Count == 0) { Sidecars.Remove(NativeMushroomKey); return; }
             players.Sort();
             using (var stream = new MemoryStream())

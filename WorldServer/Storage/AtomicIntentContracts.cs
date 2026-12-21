@@ -39,6 +39,13 @@ namespace SailwindCoop.WorldServer
         internal AtomicNoEffect Reason;
     }
 
+    // Only opt-in domain grammars retain a bounded canonical request at the terminal cut.
+    // Existing domains continue writing and accepting their original checkpoint format.
+    internal interface IAtomicBoundRequestDomain : IAtomicDomainReducer
+    {
+        void ValidateRequest(byte[] canonicalRequest);
+    }
+
     internal sealed class AtomicCommitPlan
     {
         internal readonly byte[] Facts, Result;

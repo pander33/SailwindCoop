@@ -184,7 +184,8 @@ namespace SailwindCoop.WorldServer
     {
         public ushort Kind => AtomicCompassShelf104.Kind;
 
-        private static NativeShelfCheckoutWal.Facts Decode(WorldDatabase db, AtomicIntentKey key, ulong op, long utc,
+        // A composite operation can stage the identical native effect before applying anything.
+        internal static NativeShelfCheckoutWal.Facts ValidateEffect(WorldDatabase db, AtomicIntentKey key, ulong op, long utc,
             byte[] request, byte[] terms, byte[] bytes, byte[] result, out int[] wallet)
         {
             // Historical validation uses only the durable open quote, frame evidence
@@ -211,11 +212,11 @@ namespace SailwindCoop.WorldServer
 
         public void Validate(WorldDatabase db, AtomicIntentKey key, ulong op, long utc, byte[] request, byte[] terms, byte[] facts, byte[] result)
         {
-            Decode(db, key, op, utc, request, terms, facts, result, out _);
+            ValidateEffect(db, key, op, utc, request, terms, facts, result, out _);
         }
         public void Apply(WorldDatabase db, AtomicIntentKey key, ulong op, long utc, byte[] request, byte[] terms, byte[] facts, byte[] result)
         {
-            var f = Decode(db, key, op, utc, request, terms, facts, result, out var wallet);
+            var f = ValidateEffect(db, key, op, utc, request, terms, facts, result, out var wallet);
             NativeShelfCheckoutWal.Apply(db, f, wallet, f.EncodeStock());
         }
     }

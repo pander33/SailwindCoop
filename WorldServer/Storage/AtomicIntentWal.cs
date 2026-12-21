@@ -44,6 +44,9 @@ namespace SailwindCoop.WorldServer
             RegisterDomain(new EconomyEngine.AtomicBoundMissionDeliveryReducer());
         }
 
+        internal bool IsRegistered(IAtomicDomainReducer reducer) => reducer != null &&
+            _domains.TryGetValue(reducer.Kind, out var registered) && ReferenceEquals(reducer, registered);
+
         private void RegisterDomain(IAtomicDomainReducer reducer)
         {
             lock (_tx.SyncRoot)
@@ -59,7 +62,7 @@ namespace SailwindCoop.WorldServer
         internal static void InitializeNewLineage(WorldDatabase db)
         {
             if (db.LastOperationId != 0 || db.IsDurableCommandWorld || db.Sidecars.ContainsKey(DurableWorldLayout.FeatureSidecar) ||
-                db.Sidecars.Count > 65_534 || db.Sidecars.ContainsKey(LineageKey) ||
+                db.Sidecars.Count > WorldDatabase.MaxInlineSidecarEntries - 2 || db.Sidecars.ContainsKey(LineageKey) ||
                 !Guid.TryParse(db.WorldId, out var world) || world == Guid.Empty || db.WorldEpoch == 0)
                 throw AtomicIntentCodec.Bad();
             db.Sidecars.Add(LineageKey, Guid.NewGuid().ToByteArray());
@@ -112,8 +115,15 @@ namespace SailwindCoop.WorldServer
                     reducer.ValidateOpen(row.Open.Key, row.Open.Request, row.Open.Terms);
                     hasOpen |= lineage == active;
                 }
-                if (row.ClosedKind != 0 && !_domains.ContainsKey(row.ClosedKind))
+                _domains.TryGetValue(row.ClosedKind, out var closedDomain);
+                if (row.ClosedKind != 0 && closedDomain == null)
                     throw new InvalidDataException("Required atomic domain schema is unavailable for this checkpoint.");
+                if (closedDomain is IAtomicBoundRequestDomain bound)
+                {
+                    if (row.ClosedRequest == null) throw AtomicIntentCodec.Bad();
+                    bound.ValidateRequest(row.ClosedRequest);
+                }
+                else if (row.ClosedRequest != null) throw AtomicIntentCodec.Bad();
             }
             return hasOpen;
         }
@@ -216,6 +226,31 @@ namespace SailwindCoop.WorldServer
         internal AtomicIntentReply GetStatus(Guid actor, AtomicIntentKey k, Guid route, long now) =>
             ReadAdmitted(actor, k, route, now, readOnlyStatus: true);
 
+        // A registered adapter supplies its own kind/namespace and canonical parameters. Never reveal
+        // a different mod's pending offer, result or identity. Cut/LastClosed are only this actor's watermarks.
+        internal AtomicIntentReply GetBoundStatus(Guid actor, AtomicIntentKey k, Guid route, long now,
+            ushort kind, byte[] request, bool readOnlyStatus)
+        {
+            lock (_tx.SyncRoot)
+            {
+                var error = Admit(actor, k, route);
+                if (error != null) return error;
+                if (!(_domains.TryGetValue(kind, out var domain) && domain is IAtomicBoundRequestDomain) ||
+                    !AtomicIntentCodec.Fits(request, AtomicIntentCodec.MaxRequest) || request.Length == 0)
+                    return Error(AtomicIntentStatus.Refused);
+                var row = ReadRow(k);
+                var seen = Inspect(k, row, route, now, readOnlyStatus);
+                if (seen.Status == AtomicIntentStatus.Pending || seen.Status == AtomicIntentStatus.PendingNoLiveTicket)
+                    return seen.Kind == kind && AtomicIntentCodec.Same(request, row.Open.Request) ? seen : Base(k, row, AtomicIntentStatus.Conflict);
+                if (seen.Status == AtomicIntentStatus.Applied || seen.Status == AtomicIntentStatus.NoEffect)
+                {
+                    if (row.ClosedKind == 0) return Base(k, row, AtomicIntentStatus.Archived); // cancelled before binding
+                    return seen.Kind == kind && AtomicIntentCodec.Same(request, row.ClosedRequest) ? seen : Base(k, row, AtomicIntentStatus.Conflict);
+                }
+                return seen;
+            }
+        }
+
         // Domain planners must see the command's actual conflict, not a recovery-only observation.
         internal AtomicIntentReply GetCommandPreflight(Guid actor, AtomicIntentKey k, Guid route, long now) =>
             ReadAdmitted(actor, k, route, now, readOnlyStatus: false);
@@ -274,6 +309,9 @@ namespace SailwindCoop.WorldServer
                     status.Status = AtomicIntentStatus.Quoted; status.Ticket = original.Ticket; status.RemainingMs = original.Deadline - now;
                     return status;
                 }
+                if (k.Sequence == row.LastClosed && k.IntentId == row.LastId && row.ClosedRequest != null &&
+                    (kind != row.ClosedKind || !AtomicIntentCodec.Same(request, row.ClosedRequest)))
+                    return Base(k, row, AtomicIntentStatus.Conflict);
                 if (status.Status != AtomicIntentStatus.NotOpenAtCut) return status;
                 if (observedCut != Db.LastOperationId) return status; // re-read without a reservation or implicit reprice
                 if (!_domains.TryGetValue(kind, out var reducer) || request.Length == 0 || !AtomicIntentCodec.Fits(terms, AtomicIntentCodec.MaxTerms) || terms.Length == 0)
@@ -358,8 +396,14 @@ namespace SailwindCoop.WorldServer
             return Inspect(k, ReadRow(k), Guid.Empty, 0);
         }
 
+        // Private A11's new producer opts into an exact packed-checkpoint footprint.
+        // Do not impose it on the existing inline command/replay grammar.
+        internal bool HasCapacityForIntentAndEffects(AtomicIntentKey k, int effectSidecars) =>
+            System.Threading.Monitor.IsEntered(_tx.SyncRoot) && effectSidecars >= 0 && effectSidecars <= CheckpointWriter.MaxSidecarEntries &&
+            CheckpointWriter.HasSidecarRoom(Db, effectSidecars + (Db.Sidecars.ContainsKey(RowKey(k)) ? 0 : 1));
+
         private bool CanAppend(AtomicIntentKey k) => Db.LastOperationId != ulong.MaxValue && Db.DomainRevision != uint.MaxValue &&
-            (Db.Sidecars.Count < 65_536 || Db.Sidecars.ContainsKey(RowKey(k)));
+            (Db.Sidecars.Count < WorldDatabase.MaxInlineSidecarEntries || Db.Sidecars.ContainsKey(RowKey(k)));
 
         // Preflight semantic validation before I/O, then apply those same bytes after fsync on the existing writer.
         private void Append(AtomicIntentFrame f, byte[] result, long utcMs)
@@ -408,6 +452,7 @@ namespace SailwindCoop.WorldServer
                 }
                 row.LastClosed = k.Sequence; row.LastId = k.IntentId; row.ClosedOperation = rec.OperationId;
                 row.ClosedKind = f.Kind; row.ClosedAs = f.Frame; row.Reason = f.Reason;
+                row.ClosedRequest = row.Open != null && _domains[f.Kind] is IAtomicBoundRequestDomain ? row.Open.Request : null;
                 row.Result = rec.Receipt; row.Open = null; row.OpenOperation = 0;
             }
             if (apply) Db.Sidecars[RowKey(k)] = AtomicIntentCodec.Row(row);
