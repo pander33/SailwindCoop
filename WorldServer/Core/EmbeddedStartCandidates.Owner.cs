@@ -90,6 +90,9 @@ namespace SailwindCoop.WorldServer
         }
 
         internal bool TryPollOwner(Ticket ticket, Func<bool> ownsAttempt)
+            => TryPollOwner(ticket, ownsAttempt, null);
+
+        internal bool TryPollOwner(Ticket ticket, Func<bool> ownsAttempt, Action<long, long, int, int> onPollSample)
         {
             if (_pollingOwner || ownsAttempt == null) return false;
             var host = _host;
@@ -101,19 +104,34 @@ namespace SailwindCoop.WorldServer
             // In particular, never spend a replacement's cadence or poll it recursively.
             bool Active() => Current() && ownsAttempt() && Current();
             _pollingOwner = true;
+            long startTs = Stopwatch.GetTimestamp();
+            int steps = 0;
+            int executed = 0;
+            int droppedSteps = 0;
+            bool tookCadence = false;
             try
             {
                 if (!Active()) return false;
-                int steps = _ownerCadence.TakeEmbeddedTicks(Stopwatch.GetTimestamp());
+                steps = _ownerCadence.TakeEmbeddedTicks(startTs, out droppedSteps);
+                tookCadence = true;
                 if (steps == 0) host.PollNetwork();
                 for (int i = 0; i < steps; i++)
                 {
                     if (i != 0 && !Active()) return false;
                     host.Tick(host.ClockMs);
+                    executed++;
                 }
                 return Active();
             }
-            finally { _pollingOwner = false; }
+            finally
+            {
+                _pollingOwner = false;
+                if (tookCadence && onPollSample != null)
+                {
+                    int totalDropped = (int)Math.Min(int.MaxValue, (long)droppedSteps + Math.Max(0, steps - executed));
+                    onPollSample(startTs, Stopwatch.GetTimestamp(), executed, totalDropped);
+                }
+            }
         }
     }
 

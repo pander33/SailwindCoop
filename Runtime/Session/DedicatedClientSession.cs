@@ -129,6 +129,7 @@ namespace SailwindCoop.Runtime
         public CrestPhaseSlewer WaveSlewer { get; }
 
         public DedicatedClientState State { get; private set; } = DedicatedClientState.Idle;
+        internal readonly ClientAcceptanceTelemetry Telemetry = new ClientAcceptanceTelemetry();
         public bool IsActive => State != DedicatedClientState.Idle && State != DedicatedClientState.Failed;
         public bool IsConnected => _serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected;
         public bool IsServerPeer(NetPeer peer) => peer != null && ReferenceEquals(peer, _serverPeer);
@@ -253,6 +254,8 @@ namespace SailwindCoop.Runtime
             _inPlaceExpectedTemplateSha = expectedTemplateSha ?? "";
             _inPlaceExpectedWorldEpoch = expectedWorldEpoch;
             _inPlaceDisconnectedAt = disconnectedAt;
+            if (_joinAttempt.Pending)
+                Telemetry.MarkJoinReconnect(JoinTicket);
         }
 
         internal CoopSessionContext AuthorityInternal => _authority;
@@ -371,6 +374,7 @@ namespace SailwindCoop.Runtime
             if (_serverPeer == null)
                 return ConnectFailed("connect-returned-null", "Could not initiate connection to " + Host + ":" + Port + ".");
 
+            Telemetry.BeginJoinAttempt(JoinTicket, IsLocalEmbeddedOwner, InPlaceReconnectMode);
             Plugin.Logger?.LogInfo("[Dedicated] Connecting to " + Host + ":" + Port + " as " + _playerName);
             return true;
         }
@@ -567,6 +571,9 @@ namespace SailwindCoop.Runtime
             if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected ||
                 !CanSendScopedMessage(msg) || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
             if (TrySendScopedItemStream(msg, method) || TrySendNativeRescueSample(msg, method) || TrySendScopedPose(msg, method)) return;
+            if (msg is ModStateWriteMsg modWrite && modWrite.WriteMode == ModStateWriteMode.DurableWalTransaction &&
+                modWrite.ClientRequestGuid != Guid.Empty && modWrite.Ops != null && modWrite.Ops.Length > 0)
+                Telemetry.BeginOperation(modWrite.ClientRequestGuid);
             PeerExt.Send(_serverPeer, msg, method);
 #if EMBEDDED_OWNER_UNITY_QA
             if (method == DeliveryMethod.ReliableOrdered && State == DedicatedClientState.CheckingMods &&
@@ -709,6 +716,8 @@ namespace SailwindCoop.Runtime
                     _net = null;
                 }
                 StopEmbeddedRelayOnSessionTeardown(preserveRelayLoss);
+                Telemetry.AbandonJoinAttempt(JoinTicket);
+                Telemetry.MarkAllActiveOperationsUncertain();
                 ResetNativeRescueClient();
                 ResetHandTransfer();
                 ResetScopedItemStreams();
@@ -952,6 +961,8 @@ namespace SailwindCoop.Runtime
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
+                if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
+                    Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);
                 if (msg is WorldAdminEnvelopeMsg chartMsg && chartMsg.SubType == DeckChartWire.Subtype) { if (DeckCharts && State == DedicatedClientState.Playing && _joinCommitted && channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered && DeckChartWire.Read(chartMsg,out var chart)) ChartSync.Instance?.ReceiveDeckChart(chart); return; }
                 if (msg is WorldAdminEnvelopeMsg water && water.SubType >= NativeWaterCommitWire.IntentSubtype &&
                     water.SubType <= NativeWaterCommitWire.DetachedSubtype)

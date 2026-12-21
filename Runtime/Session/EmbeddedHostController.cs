@@ -395,6 +395,7 @@ namespace SailwindCoop.Runtime
 
                 _realtimeCadence = new FixedTickCadence(Stopwatch.Frequency, cfg.TicksPerSecond,
                     Stopwatch.GetTimestamp(), immediate: false);
+                TickCadence.Reset();
                 _running = true;
                 replacement?.Complete(_host.Database.WorldEpoch);
                 Plugin.Logger?.LogInfo("[EmbeddedHost] Started in '" + targetWorldDir + "' on port " + BoundPort +
@@ -434,6 +435,10 @@ namespace SailwindCoop.Runtime
             _host.Tick(clockMs);
         }
 
+        internal readonly EmbeddedTickCadenceTracker TickCadence = new EmbeddedTickCadenceTracker();
+
+        internal EmbeddedTickCadenceSnapshot ReadTickCadenceSnapshot() => TickCadence.ReadSnapshot();
+
         public void TickRealtime()
         {
             if (!IsRunning)
@@ -441,16 +446,29 @@ namespace SailwindCoop.Runtime
 
             var host = _host;
             long nowClockMs = host.ClockMs;
-            int steps = _realtimeCadence.TakeEmbeddedTicks(Stopwatch.GetTimestamp());
+            long startTs = Stopwatch.GetTimestamp();
+            int steps = _realtimeCadence.TakeEmbeddedTicks(startTs, out int droppedSteps);
+            int executed = 0;
             try
             {
                 if (steps == 0) _host.PollNetwork();
                 else
                     for (int i = 0; i < steps && ReferenceEquals(host, _host) && !host.RequiresStorageRecovery; i++)
+                    {
                         Tick(nowClockMs);
+                        executed++;
+                    }
             }
             catch (WalRecoveryRequiredException) { } // Stop reports and preserves the recovery point.
-            finally { StopFailedHost(host); }
+            finally
+            {
+                long endTs = Stopwatch.GetTimestamp();
+                int totalDropped = (int)Math.Min(int.MaxValue, (long)droppedSteps + Math.Max(0, steps - executed));
+                double frameMs = UnityEngine.Time.unscaledDeltaTime * 1000.0;
+                TickCadence.RecordRealtimeCall(startTs, endTs, executed, totalDropped,
+                    frameMs, GameState.currentlyLoading);
+                StopFailedHost(host);
+            }
         }
 
         internal bool ConnectLocalOwner(DedicatedClientSession localClient, string playerName,

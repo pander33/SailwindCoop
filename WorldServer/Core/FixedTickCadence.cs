@@ -56,8 +56,11 @@ namespace SailwindCoop.WorldServer
 
         // Embedded may catch up at most five steps per rendered frame. Dropping
         // old whole steps still preserves the remaining sub-step phase.
-        internal int TakeEmbeddedTicks(long now)
+        internal int TakeEmbeddedTicks(long now) => TakeEmbeddedTicks(now, out _);
+
+        internal int TakeEmbeddedTicks(long now, out int droppedSteps)
         {
+            droppedSteps = 0;
             if (now < _lastSample)
             {
                 _origin = now;
@@ -66,7 +69,10 @@ namespace SailwindCoop.WorldServer
             _lastSample = now;
             long lastDueStep = StepAt(now);
             if (lastDueStep < _nextStep) return 0;
-            int steps = (int)Math.Min(5, lastDueStep - _nextStep + 1);
+            long dueCount = lastDueStep - _nextStep + 1;
+            int steps = (int)Math.Min(5L, dueCount);
+            if (dueCount > 5L)
+                droppedSteps = (int)Math.Min(int.MaxValue, dueCount - 5L);
             _nextStep = lastDueStep + 1;
             return steps;
         }

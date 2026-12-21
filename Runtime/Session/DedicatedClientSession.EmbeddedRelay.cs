@@ -50,7 +50,7 @@ namespace SailwindCoop.Runtime
             LastRejectReason = RejectReason.None;
             LastDisconnectReason = "";
 
-            if (!PrepareEmbeddedRelayLocalSocket(playerName, avatar, coopSlot, passcode, out var localEndpoint, out var localStillBound))
+            if (!PrepareEmbeddedRelayLocalSocket(playerName, avatar, coopSlot, passcode, isReconnect: false, out var localEndpoint, out var localStillBound))
                 return false;
 
             EmbeddedRelayClient relay;
@@ -218,7 +218,7 @@ namespace SailwindCoop.Runtime
             LastRejectReason = RejectReason.None;
             LastDisconnectReason = "";
 
-            if (!PrepareEmbeddedRelayLocalSocket(name, avatar, slot, passcode, out var localEndpoint, out var localStillBound))
+            if (!PrepareEmbeddedRelayLocalSocket(name, avatar, slot, passcode, isReconnect: true, out var localEndpoint, out var localStillBound))
             {
                 ClearEmbeddedRelayHistory();
                 return false;
@@ -424,7 +424,7 @@ namespace SailwindCoop.Runtime
         }
 
         private bool PrepareEmbeddedRelayLocalSocket(string playerName, string avatar, int coopSlot, string passcode,
-            out IPEndPoint localEndpoint, out Func<bool> localStillBound)
+            bool isReconnect, out IPEndPoint localEndpoint, out Func<bool> localStillBound)
         {
             localEndpoint = null;
             localStillBound = null;
@@ -473,6 +473,7 @@ namespace SailwindCoop.Runtime
             var manager = _net;
             int localPort = manager.LocalPort;
             State = DedicatedClientState.Connecting;
+            Telemetry.BeginJoinAttempt(JoinTicket, IsLocalEmbeddedOwner, isReconnect || InPlaceReconnectMode);
             localEndpoint = new IPEndPoint(IPAddress.Loopback, localPort);
             localStillBound = () => !_disposed && !_stopping && ReferenceEquals(_net, manager) &&
                 manager.IsRunning && manager.LocalPort == localPort;

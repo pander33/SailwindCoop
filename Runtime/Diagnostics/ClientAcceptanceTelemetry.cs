@@ -1,0 +1,811 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+
+namespace SailwindCoop.Runtime
+{
+    /// <summary>
+    /// Wire-aligned operation receipt outcome for self-contained telemetry (matches
+    /// <c>SailwindCoop.Net.OperationReceiptStatus</c> values 0..5).
+    /// </summary>
+    internal enum ClientOperationOutcome : byte
+    {
+        Applied = 0,
+        DuplicateCached = 1,
+        Rejected = 2,
+        Conflict = 3,
+        UnknownOrArchived = 4,
+        Pending = 5,
+    }
+
+    internal readonly struct PublishedJoinSample
+    {
+        public readonly long JoinTicket;
+        public readonly double TotalMs;
+        public readonly double WorldOpenMs;
+        public readonly double HandshakeMs;
+        public readonly double BootstrapMs;
+        public readonly double SceneLoadMs;
+        public readonly double CatchUpMs;
+        public readonly bool IsEmbedded;
+        public readonly bool IsReconnect;
+
+        public PublishedJoinSample(long joinTicket, double totalMs, double worldOpenMs, double handshakeMs,
+            double bootstrapMs, double sceneLoadMs, double catchUpMs, bool isEmbedded, bool isReconnect)
+        {
+            JoinTicket = joinTicket;
+            TotalMs = totalMs;
+            WorldOpenMs = worldOpenMs;
+            HandshakeMs = handshakeMs;
+            BootstrapMs = bootstrapMs;
+            SceneLoadMs = sceneLoadMs;
+            CatchUpMs = catchUpMs;
+            IsEmbedded = isEmbedded;
+            IsReconnect = isReconnect;
+        }
+    }
+
+    internal readonly struct ClientJoinTelemetrySnapshot
+    {
+        public readonly int PublishedCount;
+        public readonly int AbandonedCount;
+        public readonly double LastTotalMs;
+        public readonly double TotalP50Ms;
+        public readonly double TotalP95Ms;
+        public readonly double TotalP99Ms;
+        public readonly double TotalMaxMs;
+        public readonly double WorldOpenP95Ms;
+        public readonly double HandshakeP95Ms;
+        public readonly double BootstrapP95Ms;
+        public readonly double SceneLoadP95Ms;
+        public readonly double CatchUpP95Ms;
+        public readonly PublishedJoinSample[] Samples;
+
+        public ClientJoinTelemetrySnapshot(int publishedCount, int abandonedCount, double lastTotalMs,
+            double totalP50Ms, double totalP95Ms, double totalP99Ms, double totalMaxMs,
+            double worldOpenP95Ms, double handshakeP95Ms, double bootstrapP95Ms, double sceneLoadP95Ms,
+            double catchUpP95Ms, PublishedJoinSample[] samples)
+        {
+            PublishedCount = publishedCount;
+            AbandonedCount = abandonedCount;
+            LastTotalMs = lastTotalMs;
+            TotalP50Ms = totalP50Ms;
+            TotalP95Ms = totalP95Ms;
+            TotalP99Ms = totalP99Ms;
+            TotalMaxMs = totalMaxMs;
+            WorldOpenP95Ms = worldOpenP95Ms;
+            HandshakeP95Ms = handshakeP95Ms;
+            BootstrapP95Ms = bootstrapP95Ms;
+            SceneLoadP95Ms = sceneLoadP95Ms;
+            CatchUpP95Ms = catchUpP95Ms;
+            Samples = samples ?? Array.Empty<PublishedJoinSample>();
+        }
+
+        public string FormatSummary()
+        {
+            return string.Format(CultureInfo.InvariantCulture,
+                "published={0} abandoned={1} totalMs(p50={2:0.##},p95={3:0.##},p99={4:0.##},max={5:0.##}) stagesP95Ms(open={6:0.##},hs={7:0.##},boot={8:0.##},scene={9:0.##},catchup={10:0.##})",
+                PublishedCount, AbandonedCount, TotalP50Ms, TotalP95Ms, TotalP99Ms, TotalMaxMs,
+                WorldOpenP95Ms, HandshakeP95Ms, BootstrapP95Ms, SceneLoadP95Ms, CatchUpP95Ms);
+        }
+    }
+
+    internal readonly struct ClientOperationTelemetrySnapshot
+    {
+        public readonly int SampleCount;
+        public readonly int AppliedCount;
+        public readonly int RecoveredCount;
+        public readonly int ConflictCount;
+        public readonly int RejectedCount;
+        public readonly int LostOrUncertainCount;
+        public readonly double P50Ms;
+        public readonly double P95Ms;
+        public readonly double P99Ms;
+        public readonly double MaxMs;
+        public readonly double RecoveredP95Ms;
+
+        public ClientOperationTelemetrySnapshot(int sampleCount, int appliedCount, int recoveredCount,
+            int conflictCount, int rejectedCount, int lostOrUncertainCount,
+            double p50Ms, double p95Ms, double p99Ms, double maxMs, double recoveredP95Ms)
+        {
+            SampleCount = sampleCount;
+            AppliedCount = appliedCount;
+            RecoveredCount = recoveredCount;
+            ConflictCount = conflictCount;
+            RejectedCount = rejectedCount;
+            LostOrUncertainCount = lostOrUncertainCount;
+            P50Ms = p50Ms;
+            P95Ms = p95Ms;
+            P99Ms = p99Ms;
+            MaxMs = maxMs;
+            RecoveredP95Ms = recoveredP95Ms;
+        }
+
+        public string FormatSummary()
+        {
+            return string.Format(CultureInfo.InvariantCulture,
+                "samples={0} applied={1} recovered={2} conflict={3} rejected={4} uncertain={5} rttMs(p50={6:0.##},p95={7:0.##},p99={8:0.##},max={9:0.##},recP95={10:0.##})",
+                SampleCount, AppliedCount, RecoveredCount, ConflictCount, RejectedCount, LostOrUncertainCount,
+                P50Ms, P95Ms, P99Ms, MaxMs, RecoveredP95Ms);
+        }
+    }
+
+    internal readonly struct EmbeddedTickCadenceSnapshot
+    {
+        public readonly long TickBatches;
+        public readonly long CoreTicksTotal;
+        public readonly long CatchUpBatches;
+        public readonly long SkippedTicks;
+        public readonly long LoadPauseCount;
+        public readonly double CoreDurationP50Ms;
+        public readonly double CoreDurationP95Ms;
+        public readonly double CoreDurationP99Ms;
+        public readonly double CoreDurationMaxMs;
+        public readonly double IntervalP50Ms;
+        public readonly double IntervalP95Ms;
+        public readonly double IntervalP99Ms;
+        public readonly double IntervalMaxMs;
+        public readonly double UnityFrameP50Ms;
+        public readonly double UnityFrameP95Ms;
+        public readonly double UnityFrameP99Ms;
+        public readonly double UnityFrameMaxMs;
+
+        public EmbeddedTickCadenceSnapshot(long tickBatches, long coreTicksTotal, long catchUpBatches,
+            long skippedTicks, long loadPauseCount,
+            double coreDurationP50Ms, double coreDurationP95Ms, double coreDurationP99Ms, double coreDurationMaxMs,
+            double intervalP50Ms, double intervalP95Ms, double intervalP99Ms, double intervalMaxMs,
+            double unityFrameP50Ms, double unityFrameP95Ms, double unityFrameP99Ms, double unityFrameMaxMs)
+        {
+            TickBatches = tickBatches;
+            CoreTicksTotal = coreTicksTotal;
+            CatchUpBatches = catchUpBatches;
+            SkippedTicks = skippedTicks;
+            LoadPauseCount = loadPauseCount;
+            CoreDurationP50Ms = coreDurationP50Ms;
+            CoreDurationP95Ms = coreDurationP95Ms;
+            CoreDurationP99Ms = coreDurationP99Ms;
+            CoreDurationMaxMs = coreDurationMaxMs;
+            IntervalP50Ms = intervalP50Ms;
+            IntervalP95Ms = intervalP95Ms;
+            IntervalP99Ms = intervalP99Ms;
+            IntervalMaxMs = intervalMaxMs;
+            UnityFrameP50Ms = unityFrameP50Ms;
+            UnityFrameP95Ms = unityFrameP95Ms;
+            UnityFrameP99Ms = unityFrameP99Ms;
+            UnityFrameMaxMs = unityFrameMaxMs;
+        }
+
+        public string FormatSummary()
+        {
+            return string.Format(CultureInfo.InvariantCulture,
+                "batches={0} ticks={1} catchUp={2} skipped={3} loadPauses={4} coreMs(p50={5:0.###},p95={6:0.###},p99={7:0.###},max={8:0.###}) intervalMs(p50={9:0.##},p95={10:0.##},p99={11:0.##},max={12:0.##}) frameMs(p50={13:0.##},p95={14:0.##},p99={15:0.##},max={16:0.##})",
+                TickBatches, CoreTicksTotal, CatchUpBatches, SkippedTicks, LoadPauseCount,
+                CoreDurationP50Ms, CoreDurationP95Ms, CoreDurationP99Ms, CoreDurationMaxMs,
+                IntervalP50Ms, IntervalP95Ms, IntervalP99Ms, IntervalMaxMs,
+                UnityFrameP50Ms, UnityFrameP95Ms, UnityFrameP99Ms, UnityFrameMaxMs);
+        }
+    }
+
+    internal static class TelemetryPercentiles
+    {
+        internal static double NearestRank(double[] sorted, int count, int percentile)
+        {
+            if (sorted == null || count <= 0 || sorted.Length == 0) return 0.0;
+            if (count > sorted.Length) count = sorted.Length;
+            long idx = (((long)count * percentile) + 99L) / 100L - 1L;
+            if (idx < 0L) idx = 0L;
+            if (idx >= count) idx = count - 1;
+            return sorted[(int)idx];
+        }
+
+        internal static void Summarize(Queue<double> samples, out double p50, out double p95, out double p99, out double max)
+        {
+            int count = samples != null ? samples.Count : 0;
+            if (count <= 0)
+            {
+                p50 = p95 = p99 = max = 0.0;
+                return;
+            }
+            double[] sorted = samples.ToArray();
+            Array.Sort(sorted);
+            p50 = NearestRank(sorted, count, 50);
+            p95 = NearestRank(sorted, count, 95);
+            p99 = NearestRank(sorted, count, 99);
+            max = sorted[count - 1];
+        }
+
+        internal static void EnqueueBounded<T>(Queue<T> queue, T item, int maxCount)
+        {
+            if (maxCount <= 0) return;
+            while (queue.Count >= maxCount)
+                queue.Dequeue();
+            queue.Enqueue(item);
+        }
+
+        internal static double TicksToMs(long deltaTicks, long frequency)
+        {
+            if (deltaTicks <= 0L || frequency <= 0L) return 0.0;
+            return deltaTicks * 1000.0 / frequency;
+        }
+    }
+
+    /// <summary>
+    /// Monotonic client-side M9 (§4.3) telemetry collector for join-stage durations and
+    /// operation/purchase round-trip latencies (including lost-reply recovery).
+    /// Pure .NET (zero Unity or wire-message dependencies), thread-safe, bounded memory, detached snapshots.
+    /// </summary>
+    internal sealed class ClientAcceptanceTelemetry
+    {
+        internal const int MaxJoinSamples = 64;
+        internal const int MaxOperationSamples = 256;
+        internal const int MaxTrackedOperations = 256;
+
+        private sealed class ActiveJoin
+        {
+            public long Ticket;
+            public bool IsEmbedded;
+            public bool IsReconnect;
+            public double WorldOpenMs;
+            public long ConnectTicks;
+            public bool HasHandshakeAck;
+            public long HandshakeAckTicks;
+            public bool HasBootstrapReady;
+            public long BootstrapReadyTicks;
+            public bool HasSceneLoadStart;
+            public long SceneLoadStartTicks;
+            public bool HasSceneLoaded;
+            public long SceneLoadedTicks;
+            public bool HasCatchUpComplete;
+            public long CatchUpCompleteTicks;
+            public bool Published;
+        }
+
+        private readonly object _sync = new object();
+        private readonly Func<long> _clockTicks;
+        private readonly long _frequency;
+
+        private long _pendingWorldOpenTicket;
+        private double _pendingWorldOpenMs;
+        private ActiveJoin _activeJoin;
+        private long _highestTicket;
+        private readonly Queue<PublishedJoinSample> _joinSamples = new Queue<PublishedJoinSample>(MaxJoinSamples);
+        private int _publishedJoinCount;
+        private int _abandonedJoinCount;
+
+        private readonly Dictionary<Guid, long> _activeOps = new Dictionary<Guid, long>();
+        private readonly LinkedList<Guid> _activeOpOrder = new LinkedList<Guid>();
+        private readonly Dictionary<Guid, LinkedListNode<Guid>> _activeOpNodes = new Dictionary<Guid, LinkedListNode<Guid>>();
+
+        private readonly Dictionary<Guid, long> _uncertainOps = new Dictionary<Guid, long>();
+        private readonly LinkedList<Guid> _uncertainOpOrder = new LinkedList<Guid>();
+        private readonly Dictionary<Guid, LinkedListNode<Guid>> _uncertainOpNodes = new Dictionary<Guid, LinkedListNode<Guid>>();
+
+        private readonly Queue<double> _opLatenciesMs = new Queue<double>(MaxOperationSamples);
+        private readonly Queue<double> _recoveredOpLatenciesMs = new Queue<double>(MaxOperationSamples);
+        private int _appliedOps;
+        private int _recoveredOps;
+        private int _conflictOps;
+        private int _rejectedOps;
+        private int _lostOrUncertainOps;
+
+        public ClientAcceptanceTelemetry()
+            : this(Stopwatch.GetTimestamp, Stopwatch.Frequency)
+        {
+        }
+
+        internal ClientAcceptanceTelemetry(Func<long> clockTicks, long frequency)
+        {
+            _clockTicks = clockTicks ?? Stopwatch.GetTimestamp;
+            _frequency = frequency > 0L ? frequency : Stopwatch.Frequency;
+        }
+
+        internal void RecordPendingWorldOpenMs(long joinTicket, double worldOpenMs)
+        {
+            if (joinTicket <= 0L || double.IsNaN(worldOpenMs) || double.IsInfinity(worldOpenMs) || worldOpenMs < 0.0)
+                return;
+            lock (_sync)
+            {
+                if (joinTicket < _highestTicket || joinTicket < _pendingWorldOpenTicket)
+                    return;
+                if (joinTicket == _highestTicket)
+                {
+                    if (_activeJoin == null || _activeJoin.Ticket != joinTicket || _activeJoin.Published)
+                        return;
+                    _activeJoin.WorldOpenMs = worldOpenMs;
+                    _activeJoin.IsEmbedded = true;
+                    return;
+                }
+                _pendingWorldOpenTicket = joinTicket;
+                _pendingWorldOpenMs = worldOpenMs;
+            }
+        }
+
+        internal void BeginJoinAttempt(long joinTicket, bool isEmbedded, bool isReconnect)
+        {
+            if (joinTicket <= 0L) return;
+            lock (_sync)
+            {
+                if (joinTicket <= _highestTicket) return;
+                long now = _clockTicks();
+                if (_activeJoin != null && !_activeJoin.Published)
+                    _abandonedJoinCount++;
+                _highestTicket = joinTicket;
+                bool matchedPendingOpen = _pendingWorldOpenTicket == joinTicket;
+                double openMs = matchedPendingOpen ? _pendingWorldOpenMs : 0.0;
+                if (_pendingWorldOpenTicket <= joinTicket)
+                {
+                    _pendingWorldOpenTicket = 0L;
+                    _pendingWorldOpenMs = 0.0;
+                }
+                _activeJoin = new ActiveJoin
+                {
+                    Ticket = joinTicket,
+                    IsEmbedded = isEmbedded || matchedPendingOpen,
+                    IsReconnect = isReconnect,
+                    WorldOpenMs = openMs,
+                    ConnectTicks = now,
+                };
+            }
+        }
+
+        internal void MarkJoinReconnect(long joinTicket)
+        {
+            if (joinTicket <= 0L) return;
+            lock (_sync)
+            {
+                if (_activeJoin == null || _activeJoin.Ticket != joinTicket || _activeJoin.Published) return;
+                _activeJoin.IsReconnect = true;
+            }
+        }
+
+        internal void MarkHandshakeAck(long joinTicket)
+        {
+            if (joinTicket <= 0L) return;
+            lock (_sync)
+            {
+                if (_activeJoin == null || _activeJoin.Ticket != joinTicket || _activeJoin.Published) return;
+                if (!_activeJoin.HasHandshakeAck)
+                {
+                    _activeJoin.HasHandshakeAck = true;
+                    _activeJoin.HandshakeAckTicks = _clockTicks();
+                }
+            }
+        }
+
+        internal void MarkBootstrapReady(long joinTicket)
+        {
+            if (joinTicket <= 0L) return;
+            lock (_sync)
+            {
+                if (_activeJoin == null || _activeJoin.Ticket != joinTicket || _activeJoin.Published) return;
+                if (!_activeJoin.HasBootstrapReady)
+                {
+                    _activeJoin.HasBootstrapReady = true;
+                    _activeJoin.BootstrapReadyTicks = _clockTicks();
+                }
+            }
+        }
+
+        internal void MarkSceneLoadStarted(long joinTicket)
+        {
+            if (joinTicket <= 0L) return;
+            lock (_sync)
+            {
+                if (_activeJoin == null || _activeJoin.Ticket != joinTicket || _activeJoin.Published) return;
+                if (!_activeJoin.HasSceneLoadStart)
+                {
+                    _activeJoin.HasSceneLoadStart = true;
+                    _activeJoin.SceneLoadStartTicks = _clockTicks();
+                }
+            }
+        }
+
+        internal void MarkSceneLoaded(long joinTicket)
+        {
+            if (joinTicket <= 0L) return;
+            lock (_sync)
+            {
+                if (_activeJoin == null || _activeJoin.Ticket != joinTicket || _activeJoin.Published) return;
+                if (!_activeJoin.HasSceneLoaded)
+                {
+                    _activeJoin.HasSceneLoaded = true;
+                    _activeJoin.SceneLoadedTicks = _clockTicks();
+                }
+            }
+        }
+
+        internal void MarkCatchUpComplete(long joinTicket)
+        {
+            if (joinTicket <= 0L) return;
+            lock (_sync)
+            {
+                if (_activeJoin == null || _activeJoin.Ticket != joinTicket || _activeJoin.Published) return;
+                if (!_activeJoin.HasCatchUpComplete)
+                {
+                    _activeJoin.HasCatchUpComplete = true;
+                    _activeJoin.CatchUpCompleteTicks = _clockTicks();
+                }
+            }
+        }
+
+        private static long ClampMonotonic(long value, long min, long max)
+        {
+            if (value < min) return min;
+            if (value > max) return max;
+            return value;
+        }
+
+        internal void MarkPublishedPlaying(long joinTicket)
+        {
+            if (joinTicket <= 0L) return;
+            lock (_sync)
+            {
+                if (_activeJoin == null || _activeJoin.Ticket != joinTicket || _activeJoin.Published) return;
+                long now = _clockTicks();
+                _activeJoin.Published = true;
+                long connect = _activeJoin.ConnectTicks;
+                long end = now >= connect ? now : connect;
+
+                // Clamp every stage monotonically within [connect, end] so skipped stages never
+                // inflate earlier stages or cause sum(stages) > totalMs.
+                long hs = _activeJoin.HasHandshakeAck ? ClampMonotonic(_activeJoin.HandshakeAckTicks, connect, end) : connect;
+                long boot = _activeJoin.HasBootstrapReady ? ClampMonotonic(_activeJoin.BootstrapReadyTicks, hs, end) : hs;
+                long sceneStart = _activeJoin.HasSceneLoadStart ? ClampMonotonic(_activeJoin.SceneLoadStartTicks, boot, end) : boot;
+                long sceneEnd = _activeJoin.HasSceneLoaded ? ClampMonotonic(_activeJoin.SceneLoadedTicks, sceneStart, end) : sceneStart;
+                long catchUpEnd = _activeJoin.HasCatchUpComplete ? ClampMonotonic(_activeJoin.CatchUpCompleteTicks, sceneEnd, end) : end;
+
+                double totalMs = TelemetryPercentiles.TicksToMs(end - connect, _frequency);
+                double handshakeMs = TelemetryPercentiles.TicksToMs(hs - connect, _frequency);
+                double bootstrapMs = TelemetryPercentiles.TicksToMs(boot - hs, _frequency);
+                double sceneLoadMs = TelemetryPercentiles.TicksToMs(sceneEnd - sceneStart, _frequency);
+                double catchUpMs = TelemetryPercentiles.TicksToMs(catchUpEnd - sceneEnd, _frequency);
+
+                var sample = new PublishedJoinSample(
+                    joinTicket, totalMs, _activeJoin.WorldOpenMs, handshakeMs, bootstrapMs, sceneLoadMs, catchUpMs,
+                    _activeJoin.IsEmbedded, _activeJoin.IsReconnect);
+                TelemetryPercentiles.EnqueueBounded(_joinSamples, sample, MaxJoinSamples);
+                _publishedJoinCount++;
+            }
+        }
+
+        internal void AbandonJoinAttempt(long joinTicket)
+        {
+            if (joinTicket <= 0L) return;
+            lock (_sync)
+            {
+                if (_pendingWorldOpenTicket == joinTicket)
+                {
+                    _pendingWorldOpenTicket = 0L;
+                    _pendingWorldOpenMs = 0.0;
+                }
+                if (_activeJoin != null && _activeJoin.Ticket == joinTicket && !_activeJoin.Published)
+                {
+                    _abandonedJoinCount++;
+                    _activeJoin = null;
+                }
+            }
+        }
+
+        internal ClientJoinTelemetrySnapshot ReadJoinSnapshot()
+        {
+            lock (_sync)
+            {
+                int count = _joinSamples.Count;
+                if (count == 0)
+                    return new ClientJoinTelemetrySnapshot(_publishedJoinCount, _abandonedJoinCount, 0.0,
+                        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Array.Empty<PublishedJoinSample>());
+
+                PublishedJoinSample[] copy = _joinSamples.ToArray();
+                var totals = new double[count];
+                var opens = new double[count];
+                var handshakes = new double[count];
+                var boots = new double[count];
+                var scenes = new double[count];
+                var catchUps = new double[count];
+                for (int i = 0; i < count; i++)
+                {
+                    totals[i] = copy[i].TotalMs;
+                    opens[i] = copy[i].WorldOpenMs;
+                    handshakes[i] = copy[i].HandshakeMs;
+                    boots[i] = copy[i].BootstrapMs;
+                    scenes[i] = copy[i].SceneLoadMs;
+                    catchUps[i] = copy[i].CatchUpMs;
+                }
+                Array.Sort(totals);
+                Array.Sort(opens);
+                Array.Sort(handshakes);
+                Array.Sort(boots);
+                Array.Sort(scenes);
+                Array.Sort(catchUps);
+
+                return new ClientJoinTelemetrySnapshot(
+                    _publishedJoinCount,
+                    _abandonedJoinCount,
+                    copy[count - 1].TotalMs,
+                    TelemetryPercentiles.NearestRank(totals, count, 50),
+                    TelemetryPercentiles.NearestRank(totals, count, 95),
+                    TelemetryPercentiles.NearestRank(totals, count, 99),
+                    totals[count - 1],
+                    TelemetryPercentiles.NearestRank(opens, count, 95),
+                    TelemetryPercentiles.NearestRank(handshakes, count, 95),
+                    TelemetryPercentiles.NearestRank(boots, count, 95),
+                    TelemetryPercentiles.NearestRank(scenes, count, 95),
+                    TelemetryPercentiles.NearestRank(catchUps, count, 95),
+                    copy);
+            }
+        }
+
+        internal void BeginOperation(Guid requestGuid)
+        {
+            if (requestGuid == Guid.Empty) return;
+            lock (_sync)
+            {
+                // Preserve first-request timestamp across retries and recovery checks.
+                if (_activeOps.ContainsKey(requestGuid) || _uncertainOps.ContainsKey(requestGuid))
+                    return;
+                TrackBounded(_activeOps, _activeOpOrder, _activeOpNodes, requestGuid, _clockTicks(), MaxTrackedOperations);
+            }
+        }
+
+        internal void MarkOperationUncertain(Guid requestGuid)
+        {
+            if (requestGuid == Guid.Empty) return;
+            lock (_sync)
+            {
+                if (!RemoveTracked(_activeOps, _activeOpOrder, _activeOpNodes, requestGuid, out long startedAt))
+                    return;
+                _lostOrUncertainOps++;
+                if (!_uncertainOps.ContainsKey(requestGuid))
+                    TrackBounded(_uncertainOps, _uncertainOpOrder, _uncertainOpNodes, requestGuid, startedAt, MaxTrackedOperations);
+            }
+        }
+
+        internal void MarkAllActiveOperationsUncertain()
+        {
+            lock (_sync)
+            {
+                if (_activeOps.Count == 0) return;
+                for (LinkedListNode<Guid> node = _activeOpOrder.First; node != null; node = node.Next)
+                {
+                    Guid id = node.Value;
+                    if (_activeOps.TryGetValue(id, out long startedAt))
+                    {
+                        _lostOrUncertainOps++;
+                        if (!_uncertainOps.ContainsKey(id))
+                            TrackBounded(_uncertainOps, _uncertainOpOrder, _uncertainOpNodes, id, startedAt, MaxTrackedOperations);
+                    }
+                }
+                _activeOps.Clear();
+                _activeOpOrder.Clear();
+                _activeOpNodes.Clear();
+            }
+        }
+
+        internal void CompleteOperation(Guid requestGuid, byte rawStatus)
+        {
+            ClientOperationOutcome outcome = Enum.IsDefined(typeof(ClientOperationOutcome), rawStatus)
+                ? (ClientOperationOutcome)rawStatus
+                : ClientOperationOutcome.UnknownOrArchived;
+            CompleteOperation(requestGuid, outcome);
+        }
+
+        internal void CompleteOperation(Guid requestGuid, ClientOperationOutcome status)
+        {
+            if (requestGuid == Guid.Empty || status == ClientOperationOutcome.Pending) return;
+            if (!Enum.IsDefined(typeof(ClientOperationOutcome), status))
+                status = ClientOperationOutcome.UnknownOrArchived;
+
+            lock (_sync)
+            {
+                if (status == ClientOperationOutcome.UnknownOrArchived)
+                {
+                    if (RemoveTracked(_activeOps, _activeOpOrder, _activeOpNodes, requestGuid, out long lostStart))
+                    {
+                        _lostOrUncertainOps++;
+                        if (!_uncertainOps.ContainsKey(requestGuid))
+                            TrackBounded(_uncertainOps, _uncertainOpOrder, _uncertainOpNodes, requestGuid, lostStart, MaxTrackedOperations);
+                    }
+                    return;
+                }
+
+                bool wasUncertain = false;
+                if (!RemoveTracked(_activeOps, _activeOpOrder, _activeOpNodes, requestGuid, out long startedAt))
+                {
+                    if (!RemoveTracked(_uncertainOps, _uncertainOpOrder, _uncertainOpNodes, requestGuid, out startedAt))
+                        return;
+                    wasUncertain = true;
+                }
+                else
+                {
+                    RemoveTracked(_uncertainOps, _uncertainOpOrder, _uncertainOpNodes, requestGuid, out _);
+                }
+
+                double elapsedMs = TelemetryPercentiles.TicksToMs(_clockTicks() - startedAt, _frequency);
+                TelemetryPercentiles.EnqueueBounded(_opLatenciesMs, elapsedMs, MaxOperationSamples);
+                switch (status)
+                {
+                    case ClientOperationOutcome.Applied:
+                        if (wasUncertain)
+                        {
+                            _recoveredOps++;
+                            TelemetryPercentiles.EnqueueBounded(_recoveredOpLatenciesMs, elapsedMs, MaxOperationSamples);
+                        }
+                        else
+                        {
+                            _appliedOps++;
+                        }
+                        break;
+                    case ClientOperationOutcome.DuplicateCached:
+                        _recoveredOps++;
+                        TelemetryPercentiles.EnqueueBounded(_recoveredOpLatenciesMs, elapsedMs, MaxOperationSamples);
+                        break;
+                    case ClientOperationOutcome.Conflict:
+                        _conflictOps++;
+                        break;
+                    case ClientOperationOutcome.Rejected:
+                        _rejectedOps++;
+                        break;
+                }
+            }
+        }
+
+        internal ClientOperationTelemetrySnapshot ReadOperationSnapshot()
+        {
+            lock (_sync)
+            {
+                TelemetryPercentiles.Summarize(_opLatenciesMs, out double p50, out double p95, out double p99, out double max);
+                TelemetryPercentiles.Summarize(_recoveredOpLatenciesMs, out _, out double recP95, out _, out _);
+                return new ClientOperationTelemetrySnapshot(
+                    _opLatenciesMs.Count,
+                    _appliedOps,
+                    _recoveredOps,
+                    _conflictOps,
+                    _rejectedOps,
+                    _lostOrUncertainOps,
+                    p50, p95, p99, max, recP95);
+            }
+        }
+
+        private static void TrackBounded(Dictionary<Guid, long> map, LinkedList<Guid> order,
+            Dictionary<Guid, LinkedListNode<Guid>> nodes, Guid id, long value, int maxCount)
+        {
+            if (nodes.TryGetValue(id, out LinkedListNode<Guid> existing))
+            {
+                order.Remove(existing);
+                order.AddLast(existing);
+                map[id] = value;
+                return;
+            }
+            LinkedListNode<Guid> node = order.AddLast(id);
+            nodes[id] = node;
+            map[id] = value;
+            while (map.Count > maxCount && order.First != null)
+            {
+                LinkedListNode<Guid> oldest = order.First;
+                order.RemoveFirst();
+                nodes.Remove(oldest.Value);
+                map.Remove(oldest.Value);
+            }
+        }
+
+        private static bool RemoveTracked(Dictionary<Guid, long> map, LinkedList<Guid> order,
+            Dictionary<Guid, LinkedListNode<Guid>> nodes, Guid id, out long value)
+        {
+            if (!map.TryGetValue(id, out value))
+                return false;
+            map.Remove(id);
+            if (nodes.TryGetValue(id, out LinkedListNode<Guid> node))
+            {
+                order.Remove(node);
+                nodes.Remove(id);
+            }
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Monotonic Embedded Host tick duration, inter-tick interval, catch-up/skip, and
+    /// Unity frame / load-pause telemetry (§4.3).
+    /// </summary>
+    internal sealed class EmbeddedTickCadenceTracker
+    {
+        internal const int MaxSamples = 512;
+        internal const double LoadPauseThresholdMs = 250.0;
+
+        private readonly object _sync = new object();
+        private readonly Func<long> _clockTicks;
+        private readonly long _frequency;
+
+        private bool _hasLastTickBatch;
+        private long _lastTickBatchTimestamp;
+        private long _tickBatches;
+        private long _coreTicksTotal;
+        private long _catchUpBatches;
+        private long _skippedTicks;
+        private long _loadPauseCount;
+
+        private readonly Queue<double> _coreDurationsMs = new Queue<double>(MaxSamples);
+        private readonly Queue<double> _intervalsMs = new Queue<double>(MaxSamples);
+        private readonly Queue<double> _unityFramesMs = new Queue<double>(MaxSamples);
+
+        public EmbeddedTickCadenceTracker()
+            : this(Stopwatch.GetTimestamp, Stopwatch.Frequency)
+        {
+        }
+
+        internal EmbeddedTickCadenceTracker(Func<long> clockTicks, long frequency)
+        {
+            _clockTicks = clockTicks ?? Stopwatch.GetTimestamp;
+            _frequency = frequency > 0L ? frequency : Stopwatch.Frequency;
+        }
+
+        internal void Reset()
+        {
+            lock (_sync)
+            {
+                _hasLastTickBatch = false;
+                _lastTickBatchTimestamp = 0L;
+                _tickBatches = 0L;
+                _coreTicksTotal = 0L;
+                _catchUpBatches = 0L;
+                _skippedTicks = 0L;
+                _loadPauseCount = 0L;
+                _coreDurationsMs.Clear();
+                _intervalsMs.Clear();
+                _unityFramesMs.Clear();
+            }
+        }
+
+        internal void RecordRealtimeCall(long startTimestamp, long endTimestamp, int stepsExecuted,
+            int droppedSteps, double unityFrameMs, bool isLoading)
+        {
+            double coreMs = TelemetryPercentiles.TicksToMs(endTimestamp - startTimestamp, _frequency);
+            bool validFrame = !double.IsNaN(unityFrameMs) && !double.IsInfinity(unityFrameMs) && unityFrameMs >= 0.0;
+            lock (_sync)
+            {
+                if (validFrame)
+                {
+                    TelemetryPercentiles.EnqueueBounded(_unityFramesMs, unityFrameMs, MaxSamples);
+                    if (isLoading && unityFrameMs >= LoadPauseThresholdMs)
+                        _loadPauseCount++;
+                }
+
+                if (droppedSteps > 0)
+                    _skippedTicks += droppedSteps;
+
+                if (stepsExecuted <= 0)
+                    return;
+
+                if (_hasLastTickBatch && startTimestamp > _lastTickBatchTimestamp)
+                {
+                    double intervalMs = TelemetryPercentiles.TicksToMs(startTimestamp - _lastTickBatchTimestamp, _frequency);
+                    TelemetryPercentiles.EnqueueBounded(_intervalsMs, intervalMs, MaxSamples);
+                }
+                _hasLastTickBatch = true;
+                _lastTickBatchTimestamp = startTimestamp;
+
+                _tickBatches++;
+                _coreTicksTotal += stepsExecuted;
+                if (stepsExecuted > 1)
+                    _catchUpBatches++;
+                TelemetryPercentiles.EnqueueBounded(_coreDurationsMs, coreMs, MaxSamples);
+            }
+        }
+
+        internal EmbeddedTickCadenceSnapshot ReadSnapshot()
+        {
+            lock (_sync)
+            {
+                TelemetryPercentiles.Summarize(_coreDurationsMs, out double c50, out double c95, out double c99, out double cMax);
+                TelemetryPercentiles.Summarize(_intervalsMs, out double i50, out double i95, out double i99, out double iMax);
+                TelemetryPercentiles.Summarize(_unityFramesMs, out double f50, out double f95, out double f99, out double fMax);
+                return new EmbeddedTickCadenceSnapshot(
+                    _tickBatches, _coreTicksTotal, _catchUpBatches, _skippedTicks, _loadPauseCount,
+                    c50, c95, c99, cMax,
+                    i50, i95, i99, iMax,
+                    f50, f95, f99, fMax);
+            }
+        }
+    }
+}

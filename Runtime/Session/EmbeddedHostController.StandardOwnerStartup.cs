@@ -97,7 +97,9 @@ namespace SailwindCoop.Runtime
                 if (!IsCurrent(host)) return false;
                 host.PumpSteamRelayToWorld(this);
                 bool ok = host._startCandidates.TryPollOwner(Owner.Candidate,
-                    () => host.CanAdvanceOwnerAttempt(Owner, Attempt) && IsCurrent(host));
+                    () => host.CanAdvanceOwnerAttempt(Owner, Attempt) && IsCurrent(host),
+                    (startTs, endTs, executed, dropped) => host.TickCadence.RecordRealtimeCall(
+                        startTs, endTs, executed, dropped, UnityEngine.Time.unscaledDeltaTime * 1000.0, GameState.currentlyLoading));
                 if (ok && IsCurrent(host)) host.FlushSteamRelayToGuests(this);
                 return ok;
             }

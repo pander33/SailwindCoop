@@ -81,6 +81,7 @@ namespace SailwindCoop.Runtime
             port = 0;
             if (!TryBeginOwnerAttempt(preparation, out var exact)) return false;
             bool retained = false;
+            long openStartTs = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
                 if (!RevalidateOwnerStarting(preparation, exact) || !preparation.PrepareAccess(this, exact) ||
@@ -89,6 +90,10 @@ namespace SailwindCoop.Runtime
                     !preparation.TryBind(this, exact, out int bound) || bound <= 0 ||
                     !CanAdvanceOwnerAttempt(preparation, exact) || !preparation.CanConnectNext(preparation.Client))
                     return false;
+                double openMs = TelemetryPercentiles.TicksToMs(
+                    System.Diagnostics.Stopwatch.GetTimestamp() - openStartTs, System.Diagnostics.Stopwatch.Frequency);
+                TickCadence.Reset();
+                preparation.Client?.Telemetry.RecordPendingWorldOpenMs(preparation.ConnectTicket, openMs);
                 attempt = exact;
                 port = _ownerPort = bound;
                 return retained = true;
@@ -216,6 +221,7 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
+                preparation.Client?.Telemetry.AbandonJoinAttempt(preparation.ConnectTicket);
                 exact?.DetachForOwnerRetirement(preparation);
                 OnOwnerDetached(preparation);
             }

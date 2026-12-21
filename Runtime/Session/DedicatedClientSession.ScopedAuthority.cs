@@ -339,6 +339,8 @@ namespace SailwindCoop.Runtime
 
             var ready = _joinAttempt.End(ticket, DedicatedJoinOutcome.Ready, "");
             if (!ready.HasValue) return;
+            Telemetry.MarkCatchUpComplete(ticket);
+            Telemetry.MarkPublishedPlaying(ticket);
             _lastScopedRun = _scopedJoin.Run;
 #if EMBEDDED_OWNER_UNITY_QA
             ObservePrivateQaPublishedJoin(ticket);

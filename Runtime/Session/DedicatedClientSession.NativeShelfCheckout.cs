@@ -257,6 +257,7 @@ namespace SailwindCoop.Runtime
             if (!_nativeShelfPending.Valid || receipt.ClientRequestGuid != _nativeShelfPending.Id) return;
             if (NativeShelfCheckoutWire.IsArchivedStatus(receipt, _nativeShelfPending.Id, _nativeShelfPending.Site))
             {
+                Telemetry.CompleteOperation(receipt.ClientRequestGuid, ClientOperationOutcome.UnknownOrArchived);
                 ObserveEmbeddedMutationSettled(ref _embeddedShelfMutation, receipt.ClientRequestGuid);
                 if (RetireNativeShelfPending(archiveUnknown: true))
                     ShelfNotice("The old purchase can no longer go through, but its result is unknown. Check your wallet before buying again.");
@@ -264,6 +265,7 @@ namespace SailwindCoop.Runtime
             }
             if (receipt.Status == (byte)OperationReceiptStatus.Rejected && receipt.OperationId == 0)
             {
+                Telemetry.CompleteOperation(receipt.ClientRequestGuid, ClientOperationOutcome.Rejected);
                 ObserveEmbeddedMutationSettled(ref _embeddedShelfMutation, receipt.ClientRequestGuid);
                 if (RetireNativeShelfPending())
                     ShelfNotice("The server declined this purchase. Check your balance and the shelf.");
@@ -276,6 +278,7 @@ namespace SailwindCoop.Runtime
 
             // WalletState, item spawn and current stock each arrive through
             // authoritative server streams. A historical receipt is UI-only.
+            Telemetry.CompleteOperation(receipt.ClientRequestGuid, receipt.Status);
             var boughtClick = _nativeShelfPurchasedPanel;
             ObserveEmbeddedMutationSettled(ref _embeddedShelfMutation, receipt.ClientRequestGuid);
             if (!RetireNativeShelfPending()) return; // do not repeat purchase feedback while a journal is unreadable
@@ -329,7 +332,10 @@ namespace SailwindCoop.Runtime
             // Existing local wallet deltas precede checkout on the same ordered channel.
             WalletSync.Instance?.FlushDedicatedDelta();
             if (SendMarketEnvelope(NativeShelfCheckoutWire.EncodeIntent(request)))
+            {
+                Telemetry.BeginOperation(request.Id);
                 ObserveEmbeddedMutationQueued(ref _embeddedShelfMutation, request.Id);
+            }
             else if (RetireNativeShelfPending())
                 ShelfNotice("Shop connection closed before sending the purchase. Nothing was charged.");
         }

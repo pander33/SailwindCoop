@@ -163,6 +163,18 @@ namespace SailwindCoop.Runtime
 			Put(sb, "patchHealth.details", PatchHealth.Details);
 			Put(sb, "notice", CoopBehaviour.LastNotice);
 			sb.AppendLine();
+			sb.AppendLine("[acceptance telemetry]");
+			Section(sb, "telemetry", () =>
+			{
+				if (coop?.Dedicated != null)
+				{
+					Put(sb, "telemetry.join", coop.Dedicated.Telemetry.ReadJoinSnapshot().FormatSummary());
+					Put(sb, "telemetry.ops", coop.Dedicated.Telemetry.ReadOperationSnapshot().FormatSummary());
+				}
+				if (coop?.EmbeddedHost != null)
+					Put(sb, "telemetry.embeddedTick", coop.EmbeddedHost.ReadTickCadenceSnapshot().FormatSummary());
+			});
+			sb.AppendLine();
 			sb.AppendLine("[network traffic]");
 			Put(sb, "traffic.tx.total", NetTrafficStats.TotalSentPackets + " pkts / " + NetTrafficStats.TotalSentBytes + " bytes");
 			Put(sb, "traffic.rx.total", NetTrafficStats.TotalRecvPackets + " pkts / " + NetTrafficStats.TotalRecvBytes + " bytes");

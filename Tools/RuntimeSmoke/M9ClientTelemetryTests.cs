@@ -1,0 +1,321 @@
+using System;
+using System.Linq;
+using Mono.Cecil;
+using SailwindCoop.Runtime;
+
+internal static class M9ClientTelemetryTests
+{
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
+
+    private static bool Approx(double actual, double expected, double tol = 0.01) =>
+        Math.Abs(actual - expected) <= tol;
+
+    internal static void Run(Action<string, Action> test)
+    {
+        test("M9 client join telemetry tracks monotonic stage breakdown, skipped stages, and ignores abandoned/stale attempts", TestJoinStageTelemetry);
+        test("M9 client join telemetry enforces bounded detached percentile window and NearestRank edge counts", TestJoinBoundedWindowAndPercentiles);
+        test("M9 client operation telemetry tracks Applied, Conflict, Rejected, lost-reply recovery, and bounds", TestOperationTelemetry);
+        test("M9 EmbeddedTickCadenceTracker tracks core duration, interval from t=0, catch-up, dropped ticks, rewind, and Unity load pauses", TestEmbeddedTickCadence);
+        test("M9 compiled plugin wires telemetry into DedicatedClientSession, EmbeddedHostController, EmbeddedStartCandidates, and CoopReport", TestCompiledPluginWiring);
+    }
+
+    private static void TestJoinStageTelemetry()
+    {
+        long clock = 0L; // Start at 0L to prove zero-timestamp sentinel safety (P2-1)
+        var tel = new ClientAcceptanceTelemetry(() => clock, 1000L);
+
+        // NaN / Infinity / negative WorldOpenMs must be ignored
+        tel.RecordPendingWorldOpenMs(1L, double.NaN);
+        tel.RecordPendingWorldOpenMs(1L, double.PositiveInfinity);
+        tel.RecordPendingWorldOpenMs(1L, -5.0);
+
+        // Attempt 1: Canonical Embedded owner (IsLocalEmbeddedOwner == false, inferred Embedded from RecordPendingWorldOpenMs!)
+        tel.RecordPendingWorldOpenMs(1L, 45.0);
+        tel.BeginJoinAttempt(1L, isEmbedded: false, isReconnect: false);
+        clock += 20L; tel.MarkHandshakeAck(1L);
+        clock += 35L; tel.MarkBootstrapReady(1L);
+        clock += 5L;  tel.MarkSceneLoadStarted(1L);
+        clock += 120L; tel.MarkSceneLoaded(1L);
+        clock += 30L; tel.MarkCatchUpComplete(1L);
+        tel.MarkPublishedPlaying(1L);
+        // Duplicate MarkPublishedPlaying and post-publish AbandonJoinAttempt on the same ticket must be no-ops
+        clock += 500L;
+        tel.MarkPublishedPlaying(1L);
+        tel.AbandonJoinAttempt(1L);
+
+        // Stale ticket calls must all be ignored
+        tel.RecordPendingWorldOpenMs(1L, 999.0);
+        tel.BeginJoinAttempt(1L, isEmbedded: false, isReconnect: true);
+
+        // Attempt 2: Embedded startup aborted BEFORE Connect() -> AbandonJoinAttempt clears pending openMs so
+        // next unrelated remote join at ticket 2 does NOT inherit stale embedded WorldOpenMs (P1-1)!
+        tel.RecordPendingWorldOpenMs(2L, 888.0);
+        tel.AbandonJoinAttempt(2L);
+        tel.BeginJoinAttempt(2L, isEmbedded: false, isReconnect: false);
+        tel.MarkJoinReconnect(2L); // fast in-place reconnect armed after BeginJoinAttempt (P1-4)
+        // Skip MarkHandshakeAck + MarkBootstrapReady to verify monotonic clamping (sum(stages) <= TotalMs, P1-2)
+        clock += 40L; tel.MarkSceneLoadStarted(2L);
+        tel.MarkSceneLoaded(2L); // fast in-place reconnect: 0 ms scene load
+        clock += 25L; tel.MarkCatchUpComplete(2L);
+        tel.MarkPublishedPlaying(2L);
+
+        // Attempt 3: fails/abandons during bootstrap -> must increment AbandonedCount, NOT pollute PublishedCount or percentiles
+        tel.RecordPendingWorldOpenMs(3L, 999.0);
+        tel.BeginJoinAttempt(3L, isEmbedded: true, isReconnect: false);
+        clock += 50L; tel.MarkHandshakeAck(3L);
+        clock += 8000L;
+        tel.AbandonJoinAttempt(3L);
+        tel.MarkPublishedPlaying(3L);
+
+        // Attempt 4: superseded mid-flight without explicit Abandon -> implicitly counts as abandoned
+        tel.BeginJoinAttempt(4L, isEmbedded: false, isReconnect: false);
+        clock += 10L;
+        tel.BeginJoinAttempt(5L, isEmbedded: false, isReconnect: true);
+        clock += 15L; tel.MarkHandshakeAck(5L);
+        clock += 25L; tel.MarkBootstrapReady(5L);
+        clock += 10L; tel.MarkSceneLoadStarted(5L);
+        clock += 60L; tel.MarkSceneLoaded(5L);
+        clock += 10L; tel.MarkCatchUpComplete(5L);
+        tel.MarkPublishedPlaying(5L);
+
+        var snap = tel.ReadJoinSnapshot();
+        Assert(snap.PublishedCount == 3, "Expected PublishedCount=3, got " + snap.PublishedCount);
+        Assert(snap.AbandonedCount == 2, "Expected AbandonedCount=2, got " + snap.AbandonedCount);
+        Assert(snap.Samples.Length == 3, "Expected 3 detached samples");
+
+        // Sample 0: inferred IsEmbedded=true from RecordPendingWorldOpenMs
+        Assert(snap.Samples[0].JoinTicket == 1L && snap.Samples[0].IsEmbedded && !snap.Samples[0].IsReconnect, "Sample 0 metadata mismatch");
+        Assert(Approx(snap.Samples[0].WorldOpenMs, 45.0) &&
+               Approx(snap.Samples[0].HandshakeMs, 20.0) &&
+               Approx(snap.Samples[0].BootstrapMs, 35.0) &&
+               Approx(snap.Samples[0].SceneLoadMs, 120.0) &&
+               Approx(snap.Samples[0].CatchUpMs, 30.0) &&
+               Approx(snap.Samples[0].TotalMs, 210.0),
+            "Sample 0 stage timings mismatch: " + snap.FormatSummary());
+
+        // Sample 1: aborted Embedded openMs did NOT leak, IsReconnect=true via MarkJoinReconnect, skipped HandshakeMs==0 and sum(stages) <= TotalMs
+        var s1 = snap.Samples[1];
+        Assert(s1.JoinTicket == 2L && !s1.IsEmbedded && s1.IsReconnect && Approx(s1.WorldOpenMs, 0.0),
+            "Sample 1 must not inherit cancelled WorldOpenMs and must mark IsReconnect");
+        Assert(Approx(s1.HandshakeMs, 0.0) && Approx(s1.BootstrapMs, 0.0) &&
+               Approx(s1.SceneLoadMs, 0.0) && Approx(s1.CatchUpMs, 25.0) && Approx(s1.TotalMs, 65.0) &&
+               s1.HandshakeMs + s1.BootstrapMs + s1.SceneLoadMs + s1.CatchUpMs <= s1.TotalMs + 0.001,
+            "Sample 1 skipped stages must stay monotonically bounded within TotalMs");
+
+        // Sample 2: ticket 5 (120 ms)
+        Assert(snap.Samples[2].JoinTicket == 5L && Approx(snap.Samples[2].TotalMs, 120.0),
+            "Sample 2 timings mismatch");
+
+        // Sorted totals: [65, 120, 210] -> p50=120, p95=210, max=210
+        Assert(Approx(snap.LastTotalMs, 120.0) && Approx(snap.TotalP50Ms, 120.0) &&
+               Approx(snap.TotalP95Ms, 210.0) && Approx(snap.TotalMaxMs, 210.0),
+            "Percentile summary mismatch: " + snap.FormatSummary());
+
+        // Detached snapshot array mutation cannot affect internal telemetry state
+        snap.Samples[0] = default;
+        Assert(tel.ReadJoinSnapshot().Samples[0].JoinTicket == 1L, "Join telemetry snapshot must be detached");
+    }
+
+    private static void TestJoinBoundedWindowAndPercentiles()
+    {
+        // Verify NearestRank exact indexing across counts 1, 2, 10, 64, 256, 512 and TicksToMs negative/zero guards
+        Assert(Approx(TelemetryPercentiles.TicksToMs(-10L, 1000L), 0.0) &&
+               Approx(TelemetryPercentiles.TicksToMs(10L, 0L), 0.0),
+            "TicksToMs must clamp negative delta and non-positive frequency to 0");
+        foreach (int n in new[] { 1, 2, 10, 64, 256, 512 })
+        {
+            var arr = Enumerable.Range(1, n).Select(x => (double)x).ToArray();
+            Assert(Approx(TelemetryPercentiles.NearestRank(arr, n, 50), ((n * 50 + 99) / 100)),
+                "NearestRank p50 mismatch for n=" + n);
+            Assert(Approx(TelemetryPercentiles.NearestRank(arr, n, 95), ((n * 95 + 99) / 100)),
+                "NearestRank p95 mismatch for n=" + n);
+            Assert(Approx(TelemetryPercentiles.NearestRank(arr, n, 99), ((n * 99 + 99) / 100)),
+                "NearestRank p99 mismatch for n=" + n);
+        }
+
+        long clock = 0L;
+        var tel = new ClientAcceptanceTelemetry(() => clock, 1000L);
+        int cap = ClientAcceptanceTelemetry.MaxJoinSamples;
+        for (int i = 1; i <= cap + 10; i++)
+        {
+            tel.BeginJoinAttempt(i, isEmbedded: false, isReconnect: false);
+            clock += i;
+            tel.MarkPublishedPlaying(i);
+        }
+        var snap = tel.ReadJoinSnapshot();
+        Assert(snap.PublishedCount == cap + 10 && snap.Samples.Length == cap,
+            "Expected bounded window of " + cap + " samples, got " + snap.Samples.Length);
+        int p50Expected = 10 + ((cap * 50 + 99) / 100);
+        int p95Expected = 10 + ((cap * 95 + 99) / 100);
+        int p99Expected = 10 + ((cap * 99 + 99) / 100);
+        Assert(Approx(snap.TotalP50Ms, p50Expected) &&
+               Approx(snap.TotalP95Ms, p95Expected) &&
+               Approx(snap.TotalP99Ms, p99Expected) &&
+               Approx(snap.TotalMaxMs, cap + 10),
+            "Bounded nearest-rank percentiles mismatch: " + snap.FormatSummary());
+    }
+
+    private static void TestOperationTelemetry()
+    {
+        long clock = 1000L;
+        var tel = new ClientAcceptanceTelemetry(() => clock, 1000L);
+
+        // 1. Normal Applied operation (25 ms)
+        Guid op1 = Guid.NewGuid();
+        tel.BeginOperation(op1);
+        clock += 25L;
+        tel.CompleteOperation(op1, ClientOperationOutcome.Applied);
+
+        // 2. Conflict (10 ms) and Rejected (5 ms)
+        Guid op2 = Guid.NewGuid();
+        tel.BeginOperation(op2);
+        clock += 10L;
+        tel.CompleteOperation(op2, ClientOperationOutcome.Conflict);
+
+        Guid op3 = Guid.NewGuid();
+        tel.BeginOperation(op3);
+        clock += 5L;
+        tel.CompleteOperation(op3, ClientOperationOutcome.Rejected);
+
+        // 3. Lost reply across disconnect -> later recovered via DuplicateCached: measures from FIRST request!
+        Guid opLost = Guid.NewGuid();
+        tel.BeginOperation(opLost);
+        clock += 100L;
+        tel.MarkAllActiveOperationsUncertain();
+        // Calling UnknownOrArchived on already-uncertain key must NOT double-count LostOrUncertainCount
+        tel.CompleteOperation(opLost, ClientOperationOutcome.UnknownOrArchived);
+        clock += 400L;
+        tel.BeginOperation(opLost); // must preserve first-request start timestamp
+        clock += 50L;
+        tel.CompleteOperation(opLost, ClientOperationOutcome.DuplicateCached);
+        // Second DuplicateCached for already-completed key must be ignored
+        tel.CompleteOperation(opLost, ClientOperationOutcome.DuplicateCached);
+
+        // 4. Uncertain operation later retried and Applied -> counted consistently in RecoveredCount (P1-4)
+        Guid opUncertainApplied = Guid.NewGuid();
+        tel.BeginOperation(opUncertainApplied);
+        clock += 30L;
+        tel.CompleteOperation(opUncertainApplied, ClientOperationOutcome.UnknownOrArchived);
+        clock += 70L;
+        tel.CompleteOperation(opUncertainApplied, ClientOperationOutcome.Applied);
+
+        // 5. Unsolicited / foreign receipt (never begun locally) and out-of-range raw byte must be handled safely
+        tel.CompleteOperation(Guid.NewGuid(), ClientOperationOutcome.Applied);
+        tel.CompleteOperation(Guid.NewGuid(), (byte)99);
+
+        // 6. Pending status must not close the operation
+        Guid opPending = Guid.NewGuid();
+        tel.BeginOperation(opPending);
+        clock += 15L;
+        tel.CompleteOperation(opPending, ClientOperationOutcome.Pending);
+        clock += 20L;
+        tel.CompleteOperation(opPending, ClientOperationOutcome.Applied);
+
+        var snap = tel.ReadOperationSnapshot();
+        Assert(snap.SampleCount == 6 && snap.AppliedCount == 2 && snap.RecoveredCount == 2 &&
+               snap.ConflictCount == 1 && snap.RejectedCount == 1 && snap.LostOrUncertainCount == 2 &&
+               snap.AppliedCount + snap.RecoveredCount + snap.ConflictCount + snap.RejectedCount == snap.SampleCount,
+            "Operation telemetry counts mismatch: " + snap.FormatSummary());
+        // Sorted latencies: [5, 10, 25, 35, 100, 550] -> p50=25, p95=550, max=550, recovered=[100,550] -> recP95=550
+        Assert(Approx(snap.P50Ms, 25.0) && Approx(snap.P95Ms, 550.0) && Approx(snap.MaxMs, 550.0) &&
+               Approx(snap.RecoveredP95Ms, 550.0),
+            "Operation telemetry latency mismatch: " + snap.FormatSummary());
+
+        // 7. Bounded eviction (> MaxTrackedOperations) never grows unbounded
+        for (int i = 0; i < ClientAcceptanceTelemetry.MaxTrackedOperations + 32; i++)
+            tel.BeginOperation(Guid.NewGuid());
+        tel.MarkAllActiveOperationsUncertain();
+        Assert(tel.ReadOperationSnapshot().LostOrUncertainCount == 2 + ClientAcceptanceTelemetry.MaxTrackedOperations,
+            "Active op map must stay bounded at " + ClientAcceptanceTelemetry.MaxTrackedOperations);
+    }
+
+    private static void TestEmbeddedTickCadence()
+    {
+        long clock = 0L;
+        var tracker = new EmbeddedTickCadenceTracker(() => clock, 1000L);
+
+        // NaN/Infinity/negative unityFrameMs must be ignored; zero-step poll still counts droppedSteps and load pauses
+        tracker.RecordRealtimeCall(0L, 1L, stepsExecuted: 0, droppedSteps: 2, unityFrameMs: 300.0, isLoading: true);
+        tracker.RecordRealtimeCall(1L, 2L, stepsExecuted: 0, droppedSteps: 0, unityFrameMs: double.NaN, isLoading: true);
+
+        // First tick batch at timestamp 0L (proves _hasLastTickBatch sentinel works at t=0, P2-1!)
+        tracker.RecordRealtimeCall(0L, 2L, stepsExecuted: 1, droppedSteps: 0, unityFrameMs: 16.0, isLoading: false);
+        tracker.RecordRealtimeCall(50L, 53L, stepsExecuted: 1, droppedSteps: 0, unityFrameMs: 16.5, isLoading: false);
+
+        // Catch-up batch after stall: 5 steps executed, 3 dropped, 150 ms interval, 8 ms core work
+        tracker.RecordRealtimeCall(200L, 208L, stepsExecuted: 5, droppedSteps: 3, unityFrameMs: 150.0, isLoading: false);
+
+        // Clock rewind (startTimestamp < last): skips negative interval without crashing
+        tracker.RecordRealtimeCall(100L, 104L, stepsExecuted: 1, droppedSteps: 0, unityFrameMs: 12.0, isLoading: false);
+
+        var snap = tracker.ReadSnapshot();
+        Assert(snap.TickBatches == 4 && snap.CoreTicksTotal == 8 && snap.CatchUpBatches == 1 &&
+               snap.SkippedTicks == 5 && snap.LoadPauseCount == 1,
+            "Embedded tick counters mismatch: " + snap.FormatSummary());
+        // Core durations: [2, 3, 4, 8] -> p50=3, max=8; Intervals: [50, 150] -> p50=50, max=150; Frames: [12, 16, 16.5, 150, 300]
+        Assert(Approx(snap.CoreDurationP50Ms, 3.0) && Approx(snap.CoreDurationMaxMs, 8.0) &&
+               Approx(snap.IntervalP50Ms, 50.0) && Approx(snap.IntervalMaxMs, 150.0) &&
+               Approx(snap.UnityFrameMaxMs, 300.0),
+            "Embedded tick percentiles mismatch: " + snap.FormatSummary());
+
+        // Bounded 512-sample window eviction
+        for (int i = 0; i < EmbeddedTickCadenceTracker.MaxSamples + 40; i++)
+            tracker.RecordRealtimeCall(300L + i * 50L, 301L + i * 50L, stepsExecuted: 1, droppedSteps: 0, unityFrameMs: 10.0, isLoading: false);
+        Assert(tracker.ReadSnapshot().TickBatches == 4 + EmbeddedTickCadenceTracker.MaxSamples + 40,
+            "TickBatches counter must continue advancing past bounded window");
+
+        tracker.Reset();
+        var afterReset = tracker.ReadSnapshot();
+        Assert(afterReset.TickBatches == 0 && afterReset.CoreTicksTotal == 0 && afterReset.LoadPauseCount == 0 && afterReset.SkippedTicks == 0,
+            "EmbeddedTickCadenceTracker.Reset must clear all counters and windows");
+    }
+
+    private static void TestCompiledPluginWiring()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        bool Calls(MethodDefinition m, string name) =>
+            m != null && m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == name);
+
+        var dcs = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DedicatedClientSession");
+        Assert(Calls(dcs.Methods.Single(m => m.Name == "ConnectCore"), "BeginJoinAttempt") &&
+               Calls(dcs.Methods.Single(m => m.Name == "PrepareEmbeddedRelayLocalSocket"), "BeginJoinAttempt") &&
+               Calls(dcs.Methods.Single(m => m.Name == "ArmInPlaceReconnect"), "MarkJoinReconnect"),
+            "DedicatedClientSession must record BeginJoinAttempt on UDP/Relay connect and MarkJoinReconnect on in-place reconnect");
+        Assert(Calls(dcs.Methods.Single(m => m.Name == "HandleHelloExtAck"), "MarkHandshakeAck") &&
+               Calls(dcs.Methods.Single(m => m.Name == "HandleJoinBootstrapEnd"), "MarkBootstrapReady") &&
+               Calls(dcs.Methods.Single(m => m.Name == "HandleMessage"), "MarkSceneLoadStarted") &&
+               Calls(dcs.Methods.Single(m => m.Name == "NotifyWorldSceneLoaded" && m.Parameters.Count == 1), "MarkSceneLoaded"),
+            "DedicatedClientSession must record HandshakeAck, BootstrapReady, SceneLoadStarted, and SceneLoaded");
+        Assert(Calls(dcs.Methods.Single(m => m.Name == "TryCompleteCatchUp"), "MarkPublishedPlaying") &&
+               Calls(dcs.Methods.Single(m => m.Name == "FinishScopedGrant"), "MarkPublishedPlaying"),
+            "DedicatedClientSession must record MarkPublishedPlaying on both legacy and scoped join publication");
+        Assert(Calls(dcs.Methods.Single(m => m.Name == "StopCore"), "AbandonJoinAttempt") &&
+               Calls(dcs.Methods.Single(m => m.Name == "StopCore"), "MarkAllActiveOperationsUncertain"),
+            "DedicatedClientSession.StopCore must abandon unpublished joins and mark in-flight ops uncertain");
+        Assert(Calls(dcs.Methods.Single(m => m.Name == "Send"), "BeginOperation") &&
+               Calls(dcs.Methods.Single(m => m.Name == "CommitNativeShelfQuote"), "BeginOperation") &&
+               dcs.Methods.Any(m => m.Name.Contains("OnNetworkReceive") && Calls(m, "CompleteOperation")) &&
+               Calls(dcs.Methods.Single(m => m.Name == "ReceiveNativeShelfCheckout"), "CompleteOperation"),
+            "DedicatedClientSession must record BeginOperation and CompleteOperation for ModStateWrite and NativeShelfCheckout");
+
+        var ehc = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController");
+        var stdLink = ehc.NestedTypes.Single(nt => nt.Name == "StandardOwnerLink");
+        var stdLinkMethods = stdLink.Methods.Concat(stdLink.NestedTypes.SelectMany(nt => nt.Methods)).Where(m => m.HasBody).ToArray();
+        Assert(Calls(ehc.Methods.Single(m => m.Name == "TickRealtime"), "RecordRealtimeCall") &&
+               Calls(ehc.Methods.Single(m => m.Name == "TryStartOwnerListener"), "RecordPendingWorldOpenMs") &&
+               Calls(ehc.Methods.Single(m => m.Name == "TryStartOwnerListener"), "Reset") &&
+               Calls(ehc.Methods.Single(m => m.Name == "DetachOwnerAttempt"), "AbandonJoinAttempt") &&
+               stdLinkMethods.Any(m => Calls(m, "RecordRealtimeCall")),
+            "EmbeddedHostController must record TickCadence on both legacy and canonical StandardOwnerLink paths, reset on start, and clear pending WorldOpenMs on detach");
+
+        var report = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopReport");
+        var reportMethods = report.Methods.Concat(report.NestedTypes.SelectMany(nt => nt.Methods)).Where(m => m.HasBody).ToArray();
+        Assert(reportMethods.Any(m => Calls(m, "ReadJoinSnapshot")) &&
+               reportMethods.Any(m => Calls(m, "ReadOperationSnapshot")) &&
+               reportMethods.Any(m => Calls(m, "ReadTickCadenceSnapshot")),
+            "CoopReport must export join, operation, and embedded tick acceptance telemetry");
+    }
+}

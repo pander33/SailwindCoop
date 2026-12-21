@@ -18,7 +18,10 @@ namespace SailwindCoop.Runtime
             if (State != DedicatedClientState.WaitingCatchUp && State != DedicatedClientState.LoadingBootstrap)
                 return;
             if (_joinAttempt.SceneLoaded(ticket))
+            {
+                Telemetry.MarkSceneLoaded(ticket);
                 TryCompleteCatchUp();
+            }
         }
 
         private void TryCompleteCatchUp()
@@ -55,6 +58,8 @@ namespace SailwindCoop.Runtime
             var ready = _joinAttempt.End(ticket, DedicatedJoinOutcome.Ready, "");
             if (!ready.HasValue) return;
             _joinCommitted = true;
+            Telemetry.MarkCatchUpComplete(ticket);
+            Telemetry.MarkPublishedPlaying(ticket);
             RestoreBootstrapMushroom();
             _lastScopedRun = Guid.Empty;
             ReportJoinResult(ready);
@@ -372,6 +377,7 @@ namespace SailwindCoop.Runtime
                         !_joinAttempt.TryRequestScene())
                         break;
                     PendingSpawnGrant = spawnGrant;
+                    Telemetry.MarkSceneLoadStarted(JoinTicket);
                     if (InPlaceReconnectMode)
                     {
                         if (GameState.playing && !GameState.currentlyLoading)
@@ -862,6 +868,7 @@ namespace SailwindCoop.Runtime
             if (StopOnTransferError()) return;
             SailwindCoop.ModApi.ModApiRuntime.OnWorldContentHandshake(ack.EffectiveModApis, ack.ServerFlags);
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedHandshakeAck(ack.EffectiveModApis, AssignedNetId, PlayerId);
+            Telemetry.MarkHandshakeAck(JoinTicket);
             State = Bootstrap.TemplateReady ? DedicatedClientState.LoadingBootstrap : DedicatedClientState.FetchingTemplate;
 
             Send(new TimeSyncMsg
@@ -901,6 +908,7 @@ namespace SailwindCoop.Runtime
                 EndLink("bootstrap-failed", LastError);
                 return;
             }
+            Telemetry.MarkBootstrapReady(JoinTicket);
 
             try
             {
