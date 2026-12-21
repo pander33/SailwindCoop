@@ -1610,19 +1610,22 @@ namespace SailwindCoop.Sync
             PlayerMissions.missions = fixedArr;
         }
 
-        // A receipt can arrive after switching pages/tabs, closing the book or visiting
-        // another port. Redraw only the same port's open board, without reopening it.
-        internal static void RefreshOpenPortBoard(MissionEntry accepted)
+        // Redraw only the same port's open board, without reopening it. Keep
+        // the legacy receipt rendering; a shared journal update is quiet and
+        // must not close the detail panel of a regenerated offer.
+        internal static bool RefreshOpenPortBoard(MissionEntry accepted, bool personalReceipt = true, Func<bool> journalStillCurrent = null)
         {
             try
             {
-                if (!GameState.inPortMissionList) return;
+                if (!GameState.inPortMissionList) return false;
                 var ui = MissionListUI.instance;
-                if (ui == null || !(_fPortBoardDude?.GetValue(ui) is PortDude dude) || dude == null) return;
+                if (ui == null || !(_fPortBoardDude?.GetValue(ui) is PortDude dude) || dude == null) return false;
                 var port = dude.GetPort();
-                if (port == null || port.portIndex != accepted.OriginPort) return;
-                // The player may have reopened a regenerated copy of the old offer before the receipt.
-                var details = MissionDetailsUI.instance;
+                if (port == null || port.portIndex != accepted.OriginPort ||
+                    (!personalReceipt && (journalStillCurrent?.Invoke() != true ||
+                        _fMissionUiActive == null || !(bool)_fMissionUiActive.GetValue(ui))))
+                    return false;
+                var details = personalReceipt ? MissionDetailsUI.instance : null;
                 if (details != null && _fDetailsUi?.GetValue(details) is GameObject panel && panel != null && panel.activeSelf &&
                     _fDetailsCurrentMission?.GetValue(details) is Mission shown && shown.missionIndex < 0 && shown.originPort == port &&
                     shown.destinationPort != null && shown.destinationPort.portIndex == accepted.DestinationPort && shown.goodPrefab != null)
@@ -1632,12 +1635,37 @@ namespace SailwindCoop.Sync
                 }
                 if (_fPortBoardPage == null || _mPortPageCount == null || _mPortPageText == null)
                 {
+                    if (!personalReceipt) return false;
                     ui.ResetPage();
-                    return;
+                    return true;
                 }
-                int page = Math.Max(0, (int)_fPortBoardPage.GetValue(ui));
-                var offers = port.GetMissions(page, ui.worldMissions); // also updates GetMissionCount()
+                int selectedPage = (int)_fPortBoardPage.GetValue(ui);
+                int page = Math.Max(0, selectedPage);
+                bool worldTab = ui.worldMissions;
+                var offers = port.GetMissions(page, worldTab); // also updates GetMissionCount()
                 int lastPage = Math.Max(0, (port.GetMissionCount() - 1) / SlotsPerBoardPage);
+                if (!personalReceipt)
+                {
+                    // The native DisplayMissions/ResetPage also play sounds and
+                    // change the active UI. Update the already-open controls in place.
+                    // Enabling a button can synchronously invoke Unity callbacks.
+                    bool StillOpenBoard() => journalStillCurrent() && GameState.inPortMissionList &&
+                        ReferenceEquals(MissionListUI.instance, ui) && ReferenceEquals(_fPortBoardDude.GetValue(ui), dude) &&
+                        (bool)_fMissionUiActive.GetValue(ui) && (int)_fPortBoardPage.GetValue(ui) == selectedPage &&
+                        ui.worldMissions == worldTab;
+                    if (page > lastPage) offers = port.GetMissions(lastPage, worldTab);
+                    if (!SyncMissionButtons(ui, offers, StillOpenBoard)) return false;
+                    if (page > lastPage)
+                    {
+                        _fPortBoardPage.SetValue(ui, lastPage);
+                        selectedPage = lastPage;
+                    }
+                    if (!StillOpenBoard()) return false;
+                    _mPortPageCount.Invoke(ui, null);
+                    if (!StillOpenBoard()) return false;
+                    _mPortPageText.Invoke(ui, null);
+                    return StillOpenBoard();
+                }
                 if (page > lastPage)
                 {
                     _fPortBoardPage.SetValue(ui, lastPage);
@@ -1646,8 +1674,13 @@ namespace SailwindCoop.Sync
                 _mPortPageCount.Invoke(ui, null);
                 _mPortPageText.Invoke(ui, null);
                 ui.DisplayMissions(offers);
+                return true;
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] Could not redraw open port board: " + e.Message); }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MissionPatches] Could not redraw open port board: " + e.Message);
+                return false;
+            }
         }
 
         private const int SlotsPerBoardPage = 5;
@@ -1669,16 +1702,27 @@ namespace SailwindCoop.Sync
         {
             if (ui == null) return false;
             NormalizePlayerMissionArray();
-            if (PlayerMissions.missions == null ||
-                !(_fMissionButtons?.GetValue(ui) is GPButtonListedMission[] buttons) ||
-                PlayerMissions.missions.Length != buttons.Length)
-                return false;
+            return SyncMissionButtons(ui, PlayerMissions.missions);
+        }
 
+        private static bool SyncMissionButtons(MissionListUI ui, Mission[] missions, Func<bool> viewStillCurrent = null)
+        {
+            if (missions == null ||
+                !(_fMissionButtons?.GetValue(ui) is GPButtonListedMission[] buttons) ||
+                missions.Length != buttons.Length)
+                return false;
+            if (viewStillCurrent != null)
+            {
+                if (buttons.Length == 0) return false;
+                foreach (var button in buttons)
+                    if (button == null || button.text == null) return false;
+            }
             for (int i = 0; i < buttons.Length; i++)
             {
+                if (viewStillCurrent?.Invoke() == false) return false;
                 var btn = buttons[i];
                 if (btn == null) continue;
-                var m = PlayerMissions.missions[i];
+                var m = missions[i];
                 if (m != null)
                 {
                     btn.mission = m;
@@ -1692,7 +1736,7 @@ namespace SailwindCoop.Sync
                     btn.gameObject.SetActive(false);
                 }
             }
-            return true;
+            return viewStillCurrent?.Invoke() != false;
         }
 
         internal static void RefreshOpenPersonalJournal()

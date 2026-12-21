@@ -25,6 +25,7 @@ namespace SailwindCoop.Sync
         private MissionEntry[] _journal;
         private Guid[] _generations;
         private readonly Guid[] _redrawnBoardGenerations = new Guid[CrewMissionStateMsg.MaxMissions];
+        private bool _redrawingAcceptedBoard;
         private uint _journalRevision;
         private int _sends;
         private float _next, _deadline;
@@ -109,7 +110,7 @@ namespace SailwindCoop.Sync
         }
 
         internal void ObserveJournal(uint revision, MissionEntry[] journal, Guid[] generations, Action<Attempt, bool> project,
-            Func<MissionEntry, bool> redrawAcceptedOffer = null)
+            Func<MissionEntry, Func<bool>, bool> redrawAcceptedOffer = null)
         {
             if (_journal != null && unchecked((int)(revision - _journalRevision)) < 0) return;
             _journalRevision = revision;
@@ -121,9 +122,9 @@ namespace SailwindCoop.Sync
             if (redrawAcceptedOffer != null && freight != null) ProjectAcceptedBoardRows(rows, freight, redrawAcceptedOffer);
         }
 
-        private void ProjectAcceptedBoardRows(MissionEntry[] rows, Guid[] freight, Func<MissionEntry, bool> redraw)
+        private void ProjectAcceptedBoardRows(MissionEntry[] rows, Guid[] freight, Func<MissionEntry, Func<bool>, bool> redraw)
         {
-            if (rows.Length > freight.Length) return;
+            if (_redrawingAcceptedBoard || rows.Length > freight.Length) return;
             int slots = 0;
             foreach (var row in rows)
             {
@@ -140,19 +141,25 @@ namespace SailwindCoop.Sync
 
             // This is a shared crew fact, not a result for a local attempt. A rejoin
             // can redraw the port board without inventing a receipt or debiting demand.
-            foreach (var row in rows)
+            bool StillCurrent() => ReferenceEquals(rows, _journal) && ReferenceEquals(freight, _generations);
+            _redrawingAcceptedBoard = true;
+            try
             {
-                if (!ReferenceEquals(rows, _journal) || !ReferenceEquals(freight, _generations)) return;
-                int slot = row.MissionIndex;
-                Guid generation = freight[slot];
-                if (generation == Guid.Empty || _redrawnBoardGenerations[slot] == generation ||
-                    row.PostalKind != 0 || row.ModFlags != 0 || row.DeliveredGoods < 0 ||
-                    row.DeliveredGoods >= row.GoodCount)
-                    continue;
-                if (!redraw(row)) continue;
-                if (!ReferenceEquals(rows, _journal) || !ReferenceEquals(freight, _generations)) return;
-                _redrawnBoardGenerations[slot] = generation;
+                foreach (var row in rows)
+                {
+                    if (!StillCurrent()) return;
+                    int slot = row.MissionIndex;
+                    Guid generation = freight[slot];
+                    if (generation == Guid.Empty || _redrawnBoardGenerations[slot] == generation ||
+                        row.PostalKind != 0 || row.ModFlags != 0 || row.DeliveredGoods < 0 ||
+                        row.DeliveredGoods >= row.GoodCount)
+                        continue;
+                    if (!redraw(row, StillCurrent)) continue;
+                    if (!StillCurrent()) return;
+                    _redrawnBoardGenerations[slot] = generation;
+                }
             }
+            finally { _redrawingAcceptedBoard = false; }
         }
 
         internal void ProjectConfirmed(Action<Attempt, bool> project)
@@ -169,8 +176,6 @@ namespace SailwindCoop.Sync
                 if (matchingSlot && _generations == null) continue;
                 bool active = matchingSlot && _generations[attempt.Slot] == attempt.Freight;
                 _open.RemoveAt(i); // consume before any native/Unity callback
-                // The exact receipt's existing projection also redraws this generation.
-                if (active) _redrawnBoardGenerations[attempt.Slot] = attempt.Freight;
                 try { project(attempt, active); }
                 finally { attempt.Native = null; }
             }

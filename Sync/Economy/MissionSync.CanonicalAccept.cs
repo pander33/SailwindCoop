@@ -28,12 +28,13 @@ namespace SailwindCoop.Sync
                 RedrawAcceptedOfferFromCrewJournal);
         }
 
-        private static bool RedrawAcceptedOfferFromCrewJournal(MissionEntry row)
+        private static bool RedrawAcceptedOfferFromCrewJournal(MissionEntry row, Func<bool> journalStillCurrent)
         {
             // ApplyJournal has already attempted to install this exact native row.
             // If creation failed (e.g. unloaded native port), don't close an unrelated offer.
             var missions = PlayerMissions.missions;
-            if (missions == null || row.MissionIndex >= missions.Length || missions[row.MissionIndex] == null) return false;
+            if (!journalStillCurrent() || missions == null || row.MissionIndex >= missions.Length ||
+                missions[row.MissionIndex] == null) return false;
             try
             {
                 var mirror = missions[row.MissionIndex].PrepareSaveData();
@@ -41,8 +42,7 @@ namespace SailwindCoop.Sync
                     mirror.destinationPort != row.DestinationPort || mirror.goodPrefabIndex != row.GoodPrefabIndex ||
                     mirror.goodCount != row.GoodCount || mirror.deliveredGoods != row.DeliveredGoods)
                     return false;
-                MissionPatches.RefreshOpenPortBoard(row);
-                return true;
+                return MissionPatches.RefreshOpenPortBoard(row, personalReceipt: false, journalStillCurrent: journalStillCurrent);
             }
             catch (Exception) { return false; }
         }

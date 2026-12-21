@@ -193,12 +193,12 @@ internal static partial class Program
                 "the ordinary join sends exact crew facts, not a private accept receipt");
 
             var redrawn = new List<byte>();
-            bool nativeMirrorReady = false;
+            bool nativeMirrorReady = false, boardOpenAtPort = false;
             static void NoPersonalReceipt(CanonicalMissionAccepts<object>.Attempt attempt, bool active) =>
                 throw new Exception("A crew journal cannot stand in for the actor's private receipt");
-            bool Redraw(MissionEntry row)
+            bool Redraw(MissionEntry row, Func<bool> stillCurrent)
             {
-                if (row.MissionIndex == 1 && !nativeMirrorReady) return false;
+                if (!stillCurrent() || !boardOpenAtPort || row.MissionIndex == 1 && !nativeMirrorReady) return false;
                 Assert(row.OriginPort == first.Offer.OriginPort && row.GoodCount > row.DeliveredGoods,
                     "only active accepted port rows are redrawn");
                 redrawn.Add(row.MissionIndex);
@@ -214,6 +214,21 @@ internal static partial class Program
             Observe(snapshot.Revision, snapshot.Missions.Concat(new[] { snapshot.Missions[1] }).ToArray(), snapshot.FreightIds);
             Assert(redrawn.Count == 0, "missing or ambiguous exact evidence does not redraw the board");
 
+            Observe(snapshot.Revision, snapshot.Missions, snapshot.FreightIds);
+            Assert(redrawn.Count == 0, "a closed or different board cannot consume the observed generations");
+            int nestedDraws = 0;
+            board.ObserveJournal(snapshot.Revision, snapshot.Missions, snapshot.FreightIds, NoPersonalReceipt,
+                (row, oldView) =>
+                {
+                    Assert(oldView(), "redraw begins on the exact accepted journal");
+                    board.Clear(); // Menu/route can change synchronously during native UI callbacks.
+                    board.ObserveJournal(snapshot.Revision, snapshot.Missions, snapshot.FreightIds, NoPersonalReceipt,
+                        (next, newView) => { nestedDraws++; return true; });
+                    Assert(!oldView(), "obsolete redraw cannot continue on the replaced journal");
+                    return true; // Even a misleading success can't consume the new view's generation.
+                });
+            Assert(nestedDraws == 0, "replacement does not recursively redraw controls from inside a prior native callback");
+            boardOpenAtPort = true;
             Observe(snapshot.Revision, snapshot.Missions, snapshot.FreightIds);
             Assert(redrawn.OrderBy(x => x).SequenceEqual(new byte[] { 2, 3 }),
                 "other verified crew rows redraw without treating a missing native mirror or an unbound mission as accepted locally");

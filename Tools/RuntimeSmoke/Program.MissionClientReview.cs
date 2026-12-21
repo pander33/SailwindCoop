@@ -27,9 +27,11 @@ internal static partial class Program
             Assert(Calls(Find("MissionSync", "Clear"), "ClearCanonicalMissionState"), "clean old requests on in-process session reuse");
             var journal = Find("MissionSync", "ObserveCanonicalMissionJournal");
             var redraw = Find("MissionSync", "RedrawAcceptedOfferFromCrewJournal");
+            int redrawCall = Index(redraw, "RefreshOpenPortBoard");
             Assert(Calls(journal, "ObserveJournal") && journal.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                 mr.Name == redraw.Name) && Index(redraw, "PrepareSaveData") >= 0 &&
-                Index(redraw, "RefreshOpenPortBoard") > Index(redraw, "PrepareSaveData") &&
+                redrawCall > Index(redraw, "PrepareSaveData") &&
+                redraw.Body.Instructions[redrawCall - 2].OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_0 &&
                 !Calls(redraw, "AcceptMission") && !Calls(redraw, "ReduceDemand") &&
                 !Calls(redraw, "ShowNotification") && !Calls(redraw, "SpawnGoods") && !Calls(redraw, "Send"),
                 "a verified current native mirror may redraw crew offers but cannot project the local receipt's effects");
@@ -47,8 +49,13 @@ internal static partial class Program
                     f.Name == "goodCount" && f.DeclaringType.Name == "Mission"),
                 "Only a journal-confirmed receipt debits native markets, using the immutable grant rather than the refreshed board quantity.");
             var board = Find("MissionPatches", "RefreshOpenPortBoard");
-            Assert(Calls(board, "GetPort") && Calls(board, "DisplayMissions") && Calls(board, "GetMissions"),
-                "redraw uses the open port, page and tab, not the personal mission book");
+            var quietBoard = Find("MissionPatches", "SyncMissionButtons");
+            Assert(board.ReturnType.MetadataType == MetadataType.Boolean && Calls(board, "GetPort") &&
+                Calls(board, "DisplayMissions") && Calls(board, "GetMissions") && Calls(board, quietBoard.Name) &&
+                Calls(Find("MissionPatches", "SyncPersonalMissionButtons"), quietBoard.Name) &&
+                !Calls(quietBoard, "DisplayMissions") && !Calls(quietBoard, "ResetPage") &&
+                projection.Body.Instructions[Index(projection, "RefreshOpenPortBoard") - 2].OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1,
+                "the passive branch shares the quiet in-place renderer; only a personal receipt can use native redraw and close offer details");
         }
     }
 }
