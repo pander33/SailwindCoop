@@ -130,15 +130,15 @@ internal static partial class Program
 
         Assert(Calls(panel, "get_HasVerifiedOwnerRun") && Calls(panel, "ReadEmbeddedHostStatus") &&
             !Calls(panel, "get_CanUseDebugTools") && !Calls(panel, "get_ViewerIsAdmin") &&
-            Calls(panel, "get_SummaryText") && Calls(snapshot, "get_HasVerifiedOwnerRun") && Calls(snapshot, "get_PrivateOwnerPlaying") &&
-            Calls(snapshot, "ReadPrivateOwnerStatus") && Calls(privateRead, "IsCurrentUnityQaOwner") &&
+            Calls(panel, "get_SummaryText") && Calls(snapshot, "get_HasVerifiedOwnerRun") && Calls(snapshot, "get_EmbeddedOwnerPlaying") &&
+            Calls(snapshot, "ReadPrivateOwnerStatus") && Calls(privateRead, "IsCurrentOwnerPreparation") &&
             Calls(privateRead, "IsPrivateUnityQaOfferLinkObservable") && Calls(privateRead, "TryReadPrivateQaOwnerRoute") &&
             Calls(privateRead, "MatchesUnityQaOrdinaryPublishedServerRoute"),
             "the private panel uses the actual published scene and exact ordinary client/server owner pair");
 
-        string[] actions = { "CanAdvancePrivateUnityQaOrdinary", "TryReadPrivateUnityQaRoutePair", "TryStartPrivateOwnerSession",
-            "TryStartPrivateUnityQaCanonicalConnect", "TryPrepareCanonicalStart", "TryOpen", "TryPollPrivateUnityQaOrdinary",
-            "TryCancelPrivateUnityQaOwner", "Send", "Connect", "Stop", "Dispose", "WriteEmbeddedCheckpoint" };
+        string[] actions = { "CanAdvanceOwnerAttempt", "TryReadPrivateUnityQaRoutePair", "TryStartPrivateOwnerSession",
+            "TryStartPreparedOwner", "TryConnectEmbeddedOwner", "TryPrepareCanonicalStart", "TryOpen", "TryPollPrivateUnityQaOrdinary",
+            "TryCancelOwnerPreparation", "Send", "Connect", "Stop", "Dispose", "WriteEmbeddedCheckpoint" };
         Assert(new[] { snapshot, privateRead, Method("EmbeddedHostController", "ReadLocalOwnerStatus") }
                 .All(m => !actions.Any(action => Calls(m, action))),
             "observing the panel never advances a deadline, opens, pumps, sends, saves or retires a world");

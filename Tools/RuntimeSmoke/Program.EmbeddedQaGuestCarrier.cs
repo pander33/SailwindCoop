@@ -33,7 +33,7 @@ internal static partial class Program
         Assert(!window.IsPublic && !World("EmbeddedQaGuestCarrierResult").IsPublic &&
             window.NestedTypes.Single(t => t.Name == "Ticket").Fields.Count == 0,
             "a guest ticket is an opaque reference without settings, keys or endpoint");
-        var bind = Find(carrier, "TryBindUnityQaOrdinaryLoopback");
+        var bind = Find(carrier, "TryBindEmbeddedOwnerLoopback");
         var cap = bind.Body.Instructions.Single(i => i.OpCode.Code == Code.Stfld &&
             i.Operand is FieldReference field && field.Name == "_maxClients");
         Assert(cap.Previous.OpCode.Code == Code.Ldc_I4_1 && Calls(bind, "CreateUnityQaGuestObservation") &&
@@ -63,7 +63,7 @@ internal static partial class Program
             Calls(observe, "TryReadUnityQaGuestCarrierPeer") && Calls(observe, "TryObserveUnityQaGuestPostAuth") &&
             Calls(Find(window, "TryDescribePhase"), "MatchesApprovedWitness") &&
             Calls(Find(candidates, "TryReadUnityQaGuestCarrierPeer"), "TryReadUnityQaGuestMappedPeer") &&
-            Calls(Find(carrier, "TryReadUnityQaGuestMappedPeer"), "MatchesUnityQaOrdinaryMappedPeer"),
+            Calls(Find(carrier, "TryReadUnityQaGuestMappedPeer"), "MatchesEmbeddedLoopbackPeer"),
             "the seam reads the actual ordinary mapped candidate and offered witness, not a phase supplied by the caller");
         string[] disallowed = { "Connect", "Accept", "Start", "DisconnectPeer", "AddWhitelist", "GrantAdmin", "AuthorizeJoin", "WriteCheckpoint" };
         Assert(new[] { reserve, observe, retain, Find(candidates, "TryTrackUnityQaGuestCarrier") }.Concat(window.Methods.Where(m => m.HasBody))

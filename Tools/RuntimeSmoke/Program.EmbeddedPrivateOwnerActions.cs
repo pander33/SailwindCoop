@@ -32,15 +32,15 @@ internal static partial class Program
                 !Calls("ReadPrivateOwnerActionBlock").Contains("get_CanUseDebugTools") &&
                 !Calls("SelectPrivateOwnerActionWorld").Contains("get_PrivateOwnerContinuation"),
                 "the visible owner path uses the verified witness and owned selection, not administrator or a stored continuation");
-            string[] pureOwners = { "ReadPrivateOwnerActionBlock", "ReadPrivateOwnerClientBlock", "IsPrivateOwnerAtIdleTitle",
+            string[] pureOwners = { "ReadPrivateOwnerActionBlock", "ReadPrivateOwnerClientBlock", "IsOwnerAtIdleTitle",
                 "CanSelectPrivateOwner", "TrySelectPrivateOwnedWorld" };
-            string[] sideEffects = { "CanStartPrivateOwner", "SessionBlocked", "RestartPending", "Notice", "set_Visible" };
+            string[] sideEffects = { "CanStartOwner", "SessionBlocked", "RestartPending", "Notice", "set_Visible" };
             Assert(!pureOwners.SelectMany(Calls).Intersect(sideEffects).Any() &&
                 Calls("ReadPrivateOwnerActionBlock").Contains("ReadPrivateOwnerClientBlock") &&
                 Calls("ReadPrivateOwnerClientBlock").Contains("get_ActiveResetRequiresRecovery") &&
                 Calls("ReadPrivateOwnerClientBlock").Contains("get_RestartRequired") &&
                 Calls("TrySelectPrivateOwnedWorld").Contains("CanSelectPrivateOwner") &&
-                Calls("CanStartPrivateOwner").Contains("SessionBlocked") && Calls("CanStartPrivateOwner").Contains("RestartPending"),
+                Calls("CanStartOwner").Contains("SessionBlocked") && Calls("CanStartOwner").Contains("RestartPending"),
                 "view and stopped-world selection cannot emit an ordinary session refusal or open menus; the actual start keeps both gates");
         }
 

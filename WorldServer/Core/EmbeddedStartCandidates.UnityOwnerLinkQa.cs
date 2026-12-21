@@ -9,8 +9,8 @@ namespace SailwindCoop.WorldServer
         internal bool TryDescribeUnityQaOrdinaryPort(Ticket ticket, out int port)
         {
             port = 0;
-            if (!HasUnityQaOrdinaryLifecycle(ticket) || _host?.CanRetainUnityQaOrdinaryPump != true ||
-                _transport?.IsBoundUnityQaOrdinary != true) return false;
+            if (!HasUnityQaOrdinaryLifecycle(ticket) || _host?.CanPumpEmbeddedWorld != true ||
+                _transport?.IsBoundEmbeddedOwnerLoopback != true) return false;
             port = _transport.BoundPort;
             return true;
         }
@@ -51,17 +51,8 @@ namespace SailwindCoop.WorldServer
         {
             if (!TryDescribeUnityQaOrdinaryPort(ticket, out int boundPort) || boundPort != serverPort ||
                 !_ordinaryQaOwner.Matches(pin) || !client.Scope.IsValid || client.Player != pin.PlayerId ||
-                _host.Identity?.HasExclusiveExistingQaAcl(pin.PublicKey) != true ||
-                !_transport.MatchesUnityQaOrdinaryMappedPeer(client.Scope.Session, clientPort) ||
-                !_host.Sessions.ById.TryGetValue(client.Scope.Session, out var server) ||
-                server.Stage != PeerJoinStage.Playing || !server.Routing.IsPlaying || !server.ScopedGrantSent ||
-                server.SessionId != client.Scope.Session || server.SubscriptionId != client.Scope.Subscription ||
-                server.NetId != client.NetId || server.PlayerId != pin.PlayerId ||
-                !string.Equals(server.IdentityPubKeyHex, pin.PublicKey, StringComparison.Ordinal) ||
-                !server.ScopedJoin.Equals(client.Scope) ||
-                _host.Database.WorldEpoch != client.Scope.WorldEpoch ||
-                !string.Equals(_host.Database.WorldId, client.World, StringComparison.Ordinal)) return false;
-            return true;
+                _host.Identity?.HasExclusiveExistingQaAcl(pin.PublicKey) != true) return false;
+            return MatchesOwnerRoute(ticket, serverPort, clientPort, client.Player, client.World, client.NetId, client.Scope);
         }
     }
 }

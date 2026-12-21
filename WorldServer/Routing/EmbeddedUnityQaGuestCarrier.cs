@@ -62,9 +62,9 @@ namespace SailwindCoop.WorldServer
         }
 
         internal bool HasOnlyUnityQaOwnerForNewGuest(Ticket candidate) =>
-            HasUnityQaOrdinaryLifecycle(candidate) && _host?.CanRetainUnityQaOrdinaryPump == true &&
+            HasUnityQaOrdinaryLifecycle(candidate) && _host?.CanPumpEmbeddedWorld == true &&
             _host.PlayingCount == 1 && _host.ConnectedPeerCount == 1 &&
-            _transport?.IsBoundUnityQaOrdinary == true && _transport.PeerCount == 1;
+            _transport?.IsBoundEmbeddedOwnerLoopback == true && _transport.PeerCount == 1;
 
         // Reconcile exactly one issued choice. Count alone is never evidence
         // of B: the carrier must still hold that choice's bound ordinary
@@ -110,7 +110,7 @@ namespace SailwindCoop.WorldServer
         {
             var host = _host;
             return link?.Published == true && link.Preparation != null && selection != null && link.GuestPlan.IsSelected(selection, selection.Owner) &&
-                host?.CanRetainUnityQaOrdinaryPump == true && !host.PreparingStop && !host.IsSessionLocked &&
+                host?.CanPumpEmbeddedWorld == true && !host.PreparingStop && !host.IsSessionLocked &&
                 host.PlayingCount == 1 && host.Identity?.IsBanned(selection.GuestPlayerId, selection.GuestPublicKey) == false &&
                 !host.Identity.IsAdmin(selection.GuestPlayerId, selection.GuestPublicKey) &&
                 HasLiveUnityQaGuestCarrierOwner(link.Preparation.Candidate, link, selection.Owner);
@@ -162,7 +162,7 @@ namespace SailwindCoop.WorldServer
             out NetPeer peer, out WorldClientSession session)
         {
             carrier = _transport; peer = null; session = null;
-            return HasUnityQaOrdinaryLifecycle(candidate) && _host?.CanRetainUnityQaOrdinaryPump == true &&
+            return HasUnityQaOrdinaryLifecycle(candidate) && _host?.CanPumpEmbeddedWorld == true &&
                 carrier != null && carrier.TryReadUnityQaGuestMappedPeer(id, out peer) &&
                 _host.Sessions.ById.TryGetValue(id, out session) && session != null && session.SessionId == id;
         }
@@ -177,8 +177,8 @@ namespace SailwindCoop.WorldServer
         internal bool TryReadUnityQaGuestMappedPeer(uint session, out NetPeer peer)
         {
             peer = null;
-            if (!IsBoundUnityQaOrdinary || _peersById.Count != 2 || !_peersById.TryGetValue(session, out var mapped) ||
-                !MatchesUnityQaOrdinaryMappedPeer(session, mapped.Port) ||
+            if (!IsBoundEmbeddedOwnerLoopback || _peersById.Count != 2 || !_peersById.TryGetValue(session, out var mapped) ||
+                !MatchesEmbeddedLoopbackPeer(session, mapped.Port) ||
                 !_net.TryGetPeerById(mapped.Id, out var current) || !ReferenceEquals(current, mapped)) return false;
             peer = mapped;
             return true;
@@ -191,7 +191,7 @@ namespace SailwindCoop.WorldServer
             ServerModCatalogSnapshot catalog, string witness, out EmbeddedQaGuestCarrierWindow.Ticket reservation)
         {
             reservation = null;
-            return IsBoundUnityQaOrdinary && _peersById.Count == 1 && _unityQaGuestCarrier != null &&
+            return IsBoundEmbeddedOwnerLoopback && _peersById.Count == 1 && _unityQaGuestCarrier != null &&
                 _unityQaGuestCarrier.TryReserve(chosen, owner, initialOwnerOnly, exactScope, currentMembership,
                     ordinaryBoundMembership, catalog, witness, out reservation);
         }

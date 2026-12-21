@@ -11,7 +11,7 @@ namespace SailwindCoop.Runtime
 
         // The shared title test does not check the owner role or access files.
         private bool ShowsPrivateGuestPublicProfile =>
-            _overlayVisible && IsolatedUnityQa.HasVerifiedGuestRun && IsPrivateOwnerAtIdleTitle();
+            _overlayVisible && IsolatedUnityQa.HasVerifiedGuestRun && IsOwnerAtIdleTitle();
 
         private void DrawPrivateGuestPublicProfile()
         {

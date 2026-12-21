@@ -27,14 +27,21 @@ internal static partial class Program
             Assert(Calls(selector, "CanSelectPrivateOwner") && Calls(selector, "get_RecoveryRequired") &&
                 Calls(selector, "TrySelectPrivateOwnedWorldForSlot") &&
                 !Calls(selector, "get_PrivateOwnerContinuation") && !Calls(driver, "get_PrivateOwnerContinuation") &&
-                !Calls(selector, "TryStartPrivateOwnerSession") && !Calls(selector, "TryStartPrivateUnityQaCanonicalConnect") &&
+                !Calls(selector, "TryStartPrivateOwnerSession") && !Calls(selector, "TryConnectEmbeddedOwner") &&
                 Calls(build, "SelectNew") && Calls(build, "SelectCurrent") && Calls(build, "ForOwnedWorld"),
                 "the private selector returns storage only; it cannot start or grant the client");
-            Assert(Calls(driver, "TryPreparePrivateUnityQaOrdinary") && Calls(driver, "TryStartPrivateUnityQaCanonicalConnect") &&
-                Calls(Find(coop, "TryPublishPrivateOwnerJoin"), "HasPrivateUnityQaMatchingCanonicalOffers") &&
+            var start = Find(coop, "TryStartPreparedOwner");
+            Assert(Calls(driver, "TryPreparePrivateUnityQaOwner") && Calls(driver, "TryStartPreparedOwner") &&
+                Calls(start, "TryStartOwnerListener") && Calls(start, "TryConnectEmbeddedOwner") &&
+                Calls(Find(coop, "TryPublishOwnerJoin"), "MatchesApproval") &&
+                Calls(Find(host.NestedTypes.Single(t => t.Name == "PrivateQaOwnerLink"), "MatchesApproval"),
+                    "HasPrivateUnityQaMatchingCanonicalOffers") &&
                 Calls(Find(host, "TryPreparePrivateUnityQaOwner"), "TryResolvePrivateUnityOwnerWorld") &&
                 Calls(Find(host, "TryPreparePrivateUnityQaOwner"), "TryPinPrivateUnityOwnerForSelection") &&
-                new[] { "TryPreparePrivateUnityQaAccess", "TryOpenPrivateUnityQaOwnerCore", "TryBindPrivateUnityQaOrdinary" }.All(
+                Calls(Find(host, "TryOpenOwnerCore"), "Revalidate") &&
+                Calls(Find(host.NestedTypes.Single(t => t.Name == "UnityOwnerPreparation"), "Revalidate"),
+                    "TryRevalidatePrivateUnityOwnerSelection") &&
+                new[] { "TryPreparePrivateUnityQaAccess", "TryBindPrivateUnityQaOrdinary" }.All(
                     m => Calls(Find(host, m), "TryRevalidatePrivateUnityOwnerSelection")),
                 "owned storage runs through the same pinned ordinary start and live admission, not a second connection");
             Assert(Calls(Find(candidates, "TryPrepareUnityQaAccess"), "get_IsNew") &&

@@ -1048,10 +1048,7 @@ namespace SailwindCoop.Runtime
             var pollingClient = Dedicated;
             long pollingTicket = pollingClient?.JoinTicket ?? 0L;
             int pollingGeneration = _sessionGen;
-            bool hosted = IsBubbleHosting;
-#if EMBEDDED_OWNER_UNITY_QA
-            hosted |= _privateOwnerJoin != null;
-#endif
+            bool hosted = IsBubbleHosting || _ownerJoin != null;
             try
             {
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -1060,9 +1057,7 @@ namespace SailwindCoop.Runtime
                     try
                     {
                         SteamLink.Tick();
-#if EMBEDDED_OWNER_UNITY_QA
-                        PumpPrivateOwnerServer();
-#endif
+                        PumpEmbeddedOwnerServer();
                         EmbeddedHost?.TickRealtime();
                         if (!hosted || pollingHost?.RecoveryRequired != true)
                             Dedicated?.PollAndTick(Time.unscaledDeltaTime);

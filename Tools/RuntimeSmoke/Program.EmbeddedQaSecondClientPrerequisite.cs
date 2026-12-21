@@ -80,16 +80,16 @@ internal static partial class Program
             "the existing Show Status overlay actually renders this verified private snapshot");
         Assert(block != null && !diagnostic.IsPublic && Calls(overlay, "StatusNote") &&
             Calls(overlay, "get_HasVerifiedOwnerRun") && Calls(overlay, "ReadEmbeddedHostStatus") &&
-            Calls(snapshot, "ReadPrivateOwnerStatus") && Calls(snapshot, "get_PrivateOwnerPlaying") &&
+            Calls(snapshot, "ReadPrivateOwnerStatus") && Calls(snapshot, "get_EmbeddedOwnerPlaying") &&
             Calls(ownerStatus, "TryReadPrivateQaOwnerRoute") && Calls(ownerStatus, "MatchesUnityQaOrdinaryPublishedServerRoute"),
             "only the verified owner display uses the actual published scene and matched server/client route");
-        var actions = new[] { "TryReadPrivateUnityQaRoutePair", "CanAdvancePrivateUnityQaOrdinary", "TryPrepareUnityQaAccess",
-            "GrantAdmin", "AddWhitelist", "RemoveWhitelist", "TryBindUnityQaOrdinaryLoopback", "Start", "Connect", "Stop", "Send" };
+        var actions = new[] { "TryReadPrivateUnityQaRoutePair", "CanAdvanceOwnerAttempt", "TryPrepareUnityQaAccess",
+            "GrantAdmin", "AddWhitelist", "RemoveWhitelist", "TryBindEmbeddedOwnerLoopback", "Start", "Connect", "Stop", "Send" };
         Assert(new[] { overlay, snapshot, ownerStatus, Method(diagnostic, "StatusNote"), Method(diagnostic, "GetBlock") }
             .All(method => !actions.Any(action => Calls(method, action))),
             "the note never advances the deadline, opens a route, or grants access");
 
-        var bind = Method(ServerType("LiteNetLibWorldTransport"), "TryBindUnityQaOrdinaryLoopback");
+        var bind = Method(ServerType("LiteNetLibWorldTransport"), "TryBindEmbeddedOwnerLoopback");
         var start = ServerType("EmbeddedStartCandidates");
         var policy = Method(start, "HasExistingOrdinaryQaPolicy");
         var ownerPair = Method(start, "MatchesUnityQaOrdinaryPublishedServerRoute");

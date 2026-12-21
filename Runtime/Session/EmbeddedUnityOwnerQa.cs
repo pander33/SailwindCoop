@@ -113,72 +113,49 @@ namespace SailwindCoop.Runtime
 
     public sealed partial class EmbeddedHostController
     {
-        internal sealed class UnityOwnerPreparation
+        internal sealed class UnityOwnerPreparation : OwnerPreparation
         {
-            internal readonly EmbeddedStartCandidates.Ticket Candidate;
-            internal readonly DedicatedClientSession Client;
             internal readonly EmbeddedUnityQaOwnerPin Pin;
+            private readonly string _witness;
 
             internal UnityOwnerPreparation(EmbeddedStartCandidates.Ticket candidate, DedicatedClientSession client,
-                EmbeddedUnityQaOwnerPin pin)
-            { Candidate = candidate; Client = client; Pin = pin; }
+                EmbeddedUnityQaOwnerPin pin, string witness) : base(candidate, client)
+            { Pin = pin; _witness = witness; }
+
+            internal override bool Revalidate() => TryRevalidatePrivateUnityOwnerSelection(this, out _);
+            internal override bool PrepareAccess(EmbeddedHostController host, EmbeddedOwnerAttempt attempt) =>
+                host.TryPreparePrivateUnityQaAccess(this, attempt);
+            internal override bool Preflight(EmbeddedHostController host, EmbeddedOwnerAttempt attempt) =>
+                host.TryPreflightPrivateUnityQaOrdinary(this, attempt, _witness);
+            internal override bool TryBind(EmbeddedHostController host, EmbeddedOwnerAttempt attempt, out int port) =>
+                host.TryBindPrivateUnityQaOrdinary(this, attempt, _witness, out port);
+            internal override OwnerLink StageLink(EmbeddedHostController host, EmbeddedOwnerAttempt attempt,
+                int port, long ticket) => host.StagePrivateUnityQaOwnerLink(this, attempt, port, ticket);
         }
 
-        private UnityOwnerPreparation _unityQaOwner;
-
-        private bool IsCurrentUnityQaOwner(UnityOwnerPreparation preparation) =>
-            !_disposed && preparation != null && ReferenceEquals(_unityQaOwner, preparation) &&
-            _startCandidates.OwnsUnityQaCandidate(preparation.Candidate);
-
-        // Private and dormant: no menu/cmdline caller. Both selection modes
-        // resolve beneath this run's disposable root, never a supplied user save.
         internal bool TryPreparePrivateUnityQaOwner(DedicatedClientSession client, PlayableWorldSelection selection,
-            out UnityOwnerPreparation preparation)
+            string witness, out UnityOwnerPreparation preparation)
         {
             preparation = null;
             if (client == null || !TryResolvePrivateUnityOwnerWorld(selection, out string world) ||
                 !client.TryPinPrivateUnityOwnerForSelection(selection, out var pin) ||
                 !TryPrepareCanonicalCandidate(world, selection, out var ticket))
                 return false;
-            preparation = _unityQaOwner = new UnityOwnerPreparation(ticket, client, pin);
+            preparation = new UnityOwnerPreparation(ticket, client, pin, witness);
+            _ownerPreparation = preparation;
             return true;
         }
 
-        // Stages the exact common host and lock, but never binds/polls/socket
-        // joins or assigns Ready/Playing on behalf of the local Unity client.
         internal bool TryOpenPrivateUnityQaOwner(UnityOwnerPreparation preparation) =>
-            _unityQaWholeAttempt == null && TryOpenPrivateUnityQaOwnerCore(preparation);
+            _ownerAttempt == null && TryOpenOwnerCore(preparation);
 
-        private bool TryOpenPrivateUnityQaOwnerCore(UnityOwnerPreparation preparation, Func<bool> ownsLiveLease = null)
+        partial void OnOwnerDetached(OwnerPreparation preparation)
         {
-            if (!IsCurrentUnityQaOwner(preparation) ||
-                !_startCandidates.CanOpenUnityQaCandidate(preparation.Candidate)) return false;
-            if (!TryRevalidatePrivateUnityOwnerSelection(preparation, out _))
-            {
-                TryCancelPrivateUnityQaOwner(preparation);
-                return false;
-            }
-            if (ownsLiveLease != null && !ownsLiveLease()) return false;
-            try
-            {
-                return ownsLiveLease == null ? TryOpenCanonicalCandidate(preparation.Candidate)
-                    : TryOpenCanonicalCandidateCore(preparation.Candidate);
-            }
-            finally
-            {
-                if (ReferenceEquals(_unityQaOwner, preparation) &&
-                    !_startCandidates.OwnsUnityQaCandidate(preparation.Candidate))
-                {
-                    DetachPrivateUnityWholeAttempt(preparation);
-                    _unityQaOwner = null;
-                }
-            }
-        }
-
-        internal bool TryCancelPrivateUnityQaOwner(UnityOwnerPreparation preparation)
-        {
-            if (preparation == null || !ReferenceEquals(_unityQaOwner, preparation)) return false;
-            return TryCancelCanonicalCandidate(preparation.Candidate);
+            var link = _unityQaOwnerLink;
+            _unityQaOwnerLink = null;
+            link?.GuestObservation.RetireOwner(link);
+            link?.GuestPlan.ForgetOwner(link);
+            preparation.Client?.ClearPrivateQaComparedOffer(link);
         }
     }
 }

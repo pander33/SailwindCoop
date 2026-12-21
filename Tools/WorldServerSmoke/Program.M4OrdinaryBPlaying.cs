@@ -230,12 +230,14 @@ internal static partial class Program
                             "the managed fake client consumes each actual reliable lane marker");
                     }
                     Assert(applied.IsComplete(fence) && peer.Stage == PeerJoinStage.WaitingCatchUpAck &&
-                        !peer.ScopedGrantSent && !peer.Routing.IsPlaying && host.PlayingCount == prior,
+                        !peer.ScopedGrantSent && !peer.Routing.IsPlaying && host.PlayingCount == prior &&
+                        !host.MatchesEmbeddedOwnerSession(identity.PlayerId, publicKey, worldId, peer.NetId, key),
                         "all received prefixes still require the ordinary applied cut");
                     checkA?.Invoke();
                     ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
 
                     Assert(IsPublished(peer, identity.PlayerId, key) && host.PlayingCount == prior + 1 &&
+                        host.MatchesEmbeddedOwnerSession(identity.PlayerId, publicKey, worldId, peer.NetId, key) &&
                         !host.Identity.IsAdmin(identity.PlayerId, publicKey) &&
                         ScopedSent(wire, sid, ScopedAuthorityOp.Resnapshot).Length == 0,
                         "the original handler grants exactly this published member, with no administrator rights");
@@ -249,6 +251,10 @@ internal static partial class Program
                     "the same published A remains while B advances");
                 var joined = Join(M4PlayB, b, "Synthetic B", bKey, CheckA);
                 CheckA();
+                Assert(!host.MatchesEmbeddedOwnerSession(a.PlayerId, bKey, worldId, fixedNetA, first.Join) &&
+                    !host.MatchesEmbeddedOwnerSession(a.PlayerId, aKey, worldId, fixedNetA, joined.Join) &&
+                    !host.MatchesEmbeddedOwnerSession(a.PlayerId, aKey, worldId, joined.Peer.NetId, first.Join),
+                    "a guest key, join or avatar cannot be substituted into the owner session");
                 Assert(host.ConnectedPeerCount == 2 && host.PlayingCount == 2 &&
                     joined.Join.Run == first.Join.Run && joined.Join.WorldEpoch == first.Join.WorldEpoch &&
                     joined.Peer.NetId != fixedNetA && host.Database.Players[b.PlayerId].Reputation[0] == 38,
@@ -265,6 +271,8 @@ internal static partial class Program
                         "ordinary disconnect retires the actor route without dropping its saved profile or A");
                     var returned = Join(M4PlayBReturn, b, "Synthetic B", bKey, CheckA);
                     CheckA();
+                    Assert(!host.MatchesEmbeddedOwnerSession(b.PlayerId, bKey, worldId, retiredNet, joined.Join),
+                        "the disconnected route never becomes current again");
                     Assert(!ReferenceEquals(joined.Peer, returned.Peer) && returned.Peer.NetId != retiredNet &&
                         returned.Join.Run == joined.Join.Run && returned.Join.WorldEpoch == joined.Join.WorldEpoch &&
                         returned.Join.Session == M4PlayBReturn && !returned.Join.Equals(joined.Join) &&

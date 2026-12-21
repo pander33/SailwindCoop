@@ -8,53 +8,56 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class EmbeddedHostController
     {
-        internal sealed class PrivateQaOwnerLink
+        internal sealed class PrivateQaOwnerLink : OwnerLink
         {
-            internal readonly UnityOwnerPreparation Preparation;
-            internal readonly EmbeddedOwnerAttempt Attempt;
-            internal readonly int Port;
-            internal readonly long Ticket;
-            internal readonly EmbeddedUnityQaConnectOnce CanonicalConnect;
+            internal UnityOwnerPreparation Preparation => (UnityOwnerPreparation)Owner;
             internal readonly EmbeddedQaGuestPlanMailbox GuestPlan = new EmbeddedQaGuestPlanMailbox();
             internal readonly EmbeddedQaGuestObservationHandoff GuestObservation;
-            internal JoinTarget Target;
-            internal bool Published;
 
             internal PrivateQaOwnerLink(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt,
-                int port, long ticket)
+                int port, long ticket) : base(preparation, attempt, port, ticket)
             {
-                Preparation = preparation;
-                Attempt = attempt;
-                Port = port;
-                Ticket = ticket;
-                CanonicalConnect = new EmbeddedUnityQaConnectOnce(this, ticket);
                 GuestObservation = new EmbeddedQaGuestObservationHandoff(this, GuestPlan);
+            }
+
+            internal override bool IsCurrent(EmbeddedHostController host) => host.IsPrivateUnityQaOfferLinkObservable(this) &&
+                host._startCandidates.TryDescribeUnityQaOrdinaryPort(Preparation.Candidate, out int bound) && bound == Port;
+            internal override bool HasSelectedIdentity(DedicatedClientSession client) =>
+                client.HasPrivateQaPinnedCachedIdentity(Preparation.Pin);
+            internal override bool MatchesCachedIdentity(DedicatedClientSession client) =>
+                client.MatchesPrivateQaCachedIdentityAndSlot(Preparation.Pin);
+            internal override bool MatchesApproval(EmbeddedHostController host) =>
+                host.HasPrivateUnityQaMatchingCanonicalOffers(this) &&
+                host._startCandidates.HasCurrentUnityQaOwnerPolicy(Preparation.Candidate);
+            internal override bool HasPublishedRoute(EmbeddedHostController host) =>
+                host.HasPrivateUnityQaPublishedRoutePair(this);
+            protected override bool PollCore(EmbeddedHostController host) =>
+                host.TryPollPrivateUnityQaOrdinary(Preparation, Attempt);
+            internal override void AfterPoll(CoopBehaviour coop) => coop.ReconcilePrivateQaGuestPlan(this);
+            internal override void Forget()
+            {
+                GuestObservation.RetireOwner(this);
+                GuestPlan.ForgetOwner(this);
             }
         }
 
         private PrivateQaOwnerLink _unityQaOwnerLink;
 
-        // Reserve an observation of the exact next ordinary join. This does not
-        // start a connection or grant permission to one. The future driver must
-        // independently own initiating that join with the selected local client.
-        internal bool TryStagePrivateUnityQaOwnerLink(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt,
-            out PrivateQaOwnerLink link)
+        // Attach the private observer to the ordinary driver's exact next join.
+        private PrivateQaOwnerLink StagePrivateUnityQaOwnerLink(UnityOwnerPreparation preparation,
+            EmbeddedOwnerAttempt attempt, int port, long ticket)
         {
-            link = null;
-            if (_unityQaOwnerLink != null || !CanAdvancePrivateUnityQaOrdinary(preparation, attempt) ||
-                !_startCandidates.TryDescribeUnityQaOrdinaryPort(preparation.Candidate, out int port) ||
+            if (_unityQaOwnerLink != null || !CanAdvanceOwnerAttempt(preparation, attempt) ||
+                !_startCandidates.TryDescribeUnityQaOrdinaryPort(preparation.Candidate, out int bound) || bound != port ||
                 preparation.Client == null || !preparation.Client.TryPinPrivateUnityOwner(out var pin) || !preparation.Pin.Matches(pin) ||
-                !CanAdvancePrivateUnityQaOrdinary(preparation, attempt)) return false;
-            long previous = preparation.Client.JoinTicket;
-            if (previous < 0L || previous == long.MaxValue) return false;
-            var exact = new PrivateQaOwnerLink(preparation, attempt, port, previous + 1L);
+                !CanAdvanceOwnerAttempt(preparation, attempt)) return null;
+            var exact = new PrivateQaOwnerLink(preparation, attempt, port, ticket);
             bool ObserveOnly() => ReferenceEquals(_unityQaOwnerLink, exact) &&
-                ReferenceEquals(_unityQaWholeAttempt, attempt) && IsCurrentUnityQaOwner(preparation) &&
+                ReferenceEquals(_ownerAttempt, attempt) && IsCurrentOwnerPreparation(preparation) &&
                 attempt.IsObservable(preparation);
             if (!_startCandidates.TryConfigureUnityQaOrdinaryOfferRecorder(preparation.Candidate, ObserveOnly))
-                return false;
-            link = _unityQaOwnerLink = exact;
-            return true;
+                return null;
+            return _unityQaOwnerLink = exact;
         }
 
         // A matched physical route is deliberately NOT approved-offer evidence,
@@ -70,7 +73,7 @@ namespace SailwindCoop.Runtime
             if (!TryReadPrivateUnityQaRoutePair(link, out var clientJoin)) return false;
             var observed = _startCandidates.ReadUnityQaOrdinaryOfferSendReturned(link.Preparation.Candidate, clientJoin);
             if (observed == null || !ReferenceEquals(_unityQaOwnerLink, link) ||
-                !CanAdvancePrivateUnityQaOrdinary(link.Preparation, link.Attempt)) return false;
+                !CanAdvanceOwnerAttempt(link.Preparation, link.Attempt)) return false;
             description = observed.Description; // Local call returned; no enqueue or receipt is implied.
             return true;
         }
@@ -80,13 +83,13 @@ namespace SailwindCoop.Runtime
         {
             clientJoin = default;
             if (link == null || !ReferenceEquals(_unityQaOwnerLink, link) ||
-                !CanAdvancePrivateUnityQaOrdinary(link.Preparation, link.Attempt)) return false;
+                !CanAdvanceOwnerAttempt(link.Preparation, link.Attempt)) return false;
             return link.Preparation.Client.TryReadPrivateQaOwnerRoute(link.Ticket, link.Port, link.Preparation.Pin,
                     out clientJoin, out int localPort) &&
                 _startCandidates.MatchesUnityQaOrdinaryPublishedServerRoute(link.Preparation.Candidate,
                     link.Port, localPort, clientJoin, link.Preparation.Pin) &&
                 ReferenceEquals(_unityQaOwnerLink, link) &&
-                CanAdvancePrivateUnityQaOrdinary(link.Preparation, link.Attempt);
+                CanAdvanceOwnerAttempt(link.Preparation, link.Attempt);
         }
     }
 

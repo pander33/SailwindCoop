@@ -1,29 +1,19 @@
 #if EMBEDDED_OWNER_UNITY_QA
 using System;
-using System.Diagnostics;
 using SailwindCoop.Runtime;
 
 namespace SailwindCoop.WorldServer
 {
-    public sealed partial class WorldServerHost
-    {
-        // The ordinary pump silently ignores disposed/recovery/final-drain
-        // hosts; a private candidate must retire its socket on those cuts.
-        internal bool CanRetainUnityQaOrdinaryPump =>
-            !_disposed && !IsDraining && _finalDrainPhase == FinalDrainPhase.NotStarted;
-    }
-
     internal sealed partial class EmbeddedStartCandidates
     {
         private EmbeddedUnityQaOwnerPin _ordinaryQaOwner;
         private string _ordinaryQaWitness, _preflightQaWitness;
-        private FixedTickCadence _ordinaryCadence;
 
         // Only the isolated New fixture may seed its initially empty list.
         // A Continue must already name this exact key, with no administrator.
         internal bool TryPrepareUnityQaAccess(Ticket ticket, EmbeddedUnityQaOwnerPin pin)
         {
-            if (!CanOpenUnityQaCandidate(ticket) || pin?.PublicKey?.Length != 64) return false;
+            if (!CanOpenCandidate(ticket) || pin?.PublicKey?.Length != 64) return false;
             var config = _prepared.Config;
             if (config.AdminIds.Count != 0 || !string.IsNullOrEmpty(config.AdminToken) ||
                 config.BlacklistIds.Count != 0) return false;
@@ -40,11 +30,14 @@ namespace SailwindCoop.WorldServer
         }
 
         internal bool HasUnityQaOrdinaryLifecycle(Ticket ticket) =>
-            OwnsUnityQaCandidate(ticket) && _ordinaryQaOwner != null;
+            OwnsCandidate(ticket) && _ordinaryQaOwner != null;
+
+        internal bool HasCurrentUnityQaOwnerPolicy(Ticket ticket) =>
+            HasUnityQaOrdinaryLifecycle(ticket) && HasExistingOrdinaryQaPolicy(_ordinaryQaOwner, _ordinaryQaWitness);
 
         private bool HasExistingOrdinaryQaPolicy(EmbeddedUnityQaOwnerPin pin, string witness) =>
             witness != null && string.Equals(witness, _preflightQaWitness, StringComparison.OrdinalIgnoreCase) &&
-            pin != null && _host?.CanRetainUnityQaOrdinaryPump == true &&
+            pin != null && _host?.CanPumpEmbeddedWorld == true &&
             _host.Identity?.HasExclusiveExistingQaAcl(pin.PublicKey) == true &&
             EmbeddedUnityManifestQa.MatchesApprovedWitness(_host.ModSharing?.GetSnapshot(0), witness);
 
@@ -61,13 +54,10 @@ namespace SailwindCoop.WorldServer
             var exactTransport = _transport;
             if (!HasExistingOrdinaryQaPolicy(pin, witness) || !ownsLiveLease() || !CanVerifyUnityQaManifest(ticket) ||
                 !ReferenceEquals(_host, exactHost) || !ReferenceEquals(_transport, exactTransport) ||
-                !exactHost.CanRetainUnityQaOrdinaryPump || !exactTransport.TryBindUnityQaOrdinaryLoopback())
+                !exactHost.CanPumpEmbeddedWorld || !TryBindOwnerLoopback(ticket, pin.PlayerId, pin.PublicKey, out port))
                 return false;
             _ordinaryQaOwner = pin;
             _ordinaryQaWitness = witness;
-            _ordinaryCadence = new FixedTickCadence(Stopwatch.Frequency, exactHost.Config.TicksPerSecond,
-                Stopwatch.GetTimestamp(), immediate: false);
-            port = exactTransport.BoundPort;
             return true;
         }
 
@@ -82,7 +72,7 @@ namespace SailwindCoop.WorldServer
                 HasUnityQaOrdinaryLifecycle(ticket) && ReferenceEquals(_host, exactHost) &&
                 ReferenceEquals(_transport, exactTransport) && ReferenceEquals(_ordinaryQaOwner, exactOwner) &&
                 string.Equals(_ordinaryQaWitness, exactWitness, StringComparison.Ordinal) &&
-                exactHost?.CanRetainUnityQaOrdinaryPump == true && exactTransport?.IsBoundUnityQaOrdinary == true;
+                exactHost?.CanPumpEmbeddedWorld == true && exactTransport?.IsBoundEmbeddedOwnerLoopback == true;
 
             if (!OwnsExactHealthy() || !HasExistingOrdinaryQaPolicy(exactOwner, exactWitness) ||
                 !ownsLiveLease() || !OwnsExactHealthy()) return false;
@@ -90,13 +80,7 @@ namespace SailwindCoop.WorldServer
                 (!OwnsExactHealthy() || !ownsLiveLease() || !OwnsExactHealthy())) return false;
             try
             {
-                int steps = _ordinaryCadence.TakeEmbeddedTicks(Stopwatch.GetTimestamp());
-                if (steps == 0) exactHost.PollNetwork();
-                for (int i = 0; i < steps; i++)
-                {
-                    if (i != 0 && (!OwnsExactHealthy() || !ownsLiveLease() || !OwnsExactHealthy())) return false;
-                    exactHost.Tick(exactHost.ClockMs);
-                }
+                if (!TryPollOwner(ticket, ownsLiveLease)) return false;
             }
             finally { exactTransport.ReconcileUnityQaGuestObservation(); }
             // The pump invokes application callbacks. A callback can retire

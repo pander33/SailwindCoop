@@ -143,7 +143,7 @@ namespace SailwindCoop.WorldServer
             // Not obtainable from a different transport, another pending
             // object with the same endpoint/ID, or A's already published map.
             if (elected == null || !_pendingAcceptTicks.TryGetValue(elected.Id, out long acceptedAt)) return false;
-            bool StillElectedPending() => exactOwnerOnly() && IsBoundUnityQaOrdinary && _peersById.Count == 1 &&
+            bool StillElectedPending() => exactOwnerOnly() && IsBoundEmbeddedOwnerLoopback && _peersById.Count == 1 &&
                 IPAddress.Loopback.Equals(elected.Address) && IsFreshUnityQaGuestAcceptance(acceptedAt) &&
                 _pendingAcceptTicks.TryGetValue(elected.Id, out long currentStamp) && currentStamp == acceptedAt &&
                 !_peerIdsByLiteId.ContainsKey(elected.Id) && _net.TryGetPeerById(elected.Id, out var current) &&

@@ -35,7 +35,7 @@ internal static partial class Program
                 Calls(coop, "ForgetStalePrivateOwnerWorldPick").Contains("HasEmbeddedCandidate"),
                 "the private panel requests a list only from its Refresh action and re-pins any explicit UUID pick");
             string[] writers = { "TryInvokePrivateOwnerHostAction", "TrySelectPrivateOwnedWorld", "TryStartPrivateOwnerSession",
-                "TryStartPrivateUnityQaCanonicalConnect", "AcquireWorldLock", "WriteCheckpoint", "LoadWorldState",
+                "TryStartPreparedOwner", "TryConnectEmbeddedOwner", "AcquireWorldLock", "WriteCheckpoint", "LoadWorldState",
                 "LoadProfiles", "LoadMarkets", "ReadCheckpointTemplate" };
             Assert(!new[] { "DrawPrivateOwnerSavedWorlds", "RefreshPrivateOwnerWorldList", "TryReadPrivateOwnerWorldList",
                 "ChoosePrivateOwnerSavedWorld" }.SelectMany(n => Calls(coop, n)).Intersect(writers).Any() &&

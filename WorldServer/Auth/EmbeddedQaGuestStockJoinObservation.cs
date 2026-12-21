@@ -185,7 +185,7 @@ namespace SailwindCoop.WorldServer
             var identity = Identity;
             var db = Database;
             bool IsExactOrdinaryScope() =>
-                CanRetainUnityQaOrdinaryPump && !PreparingStop && !IsSessionLocked &&
+                CanPumpEmbeddedWorld && !PreparingStop && !IsSessionLocked &&
                 identity?.SupportsPrivateQaLoopbackMembershipObservation == true &&
                 ReferenceEquals(Identity, identity) && ReferenceEquals(Database, db) &&
                 selection.Owner.MatchesStockJoinWorld(_scopedRunId, db.WorldId, db.WorldEpoch) &&

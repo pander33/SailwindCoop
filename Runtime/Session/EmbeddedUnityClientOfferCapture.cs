@@ -31,7 +31,7 @@ namespace SailwindCoop.Runtime
         // close the host or reenter the client while it compares a manifest.
         internal bool IsPrivateUnityQaOfferLinkObservable(PrivateQaOwnerLink link) =>
             link != null && ReferenceEquals(_unityQaOwnerLink, link) &&
-            ReferenceEquals(_unityQaWholeAttempt, link.Attempt) && IsCurrentUnityQaOwner(link.Preparation) &&
+            ReferenceEquals(_ownerAttempt, link.Attempt) && IsCurrentOwnerPreparation(link.Preparation) &&
             link.Attempt.IsObservable(link.Preparation);
 
         internal EmbeddedUnityClientOfferCapture CapturePrivateUnityQaIncomingOffer(DedicatedClientSession client,
@@ -66,7 +66,7 @@ namespace SailwindCoop.Runtime
             var server = _startCandidates.ReadUnityQaOrdinaryOfferSendReturned(link.Preparation.Candidate, published);
             return server != null && local.SameDescription(server.Description) &&
                 ReferenceEquals(_unityQaOwnerLink, link) &&
-                CanAdvancePrivateUnityQaOrdinary(link.Preparation, link.Attempt) &&
+                CanAdvanceOwnerAttempt(link.Preparation, link.Attempt) &&
                 link.Preparation.Client.TryReadPrivateQaComparedOffer(link, published, out var current) &&
                 ReferenceEquals(local, current);
         }

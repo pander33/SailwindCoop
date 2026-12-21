@@ -17,12 +17,12 @@ internal static partial class Program
                 i => i.Operand is MethodReference call && call.Name == name);
             MethodDefinition Controller(string name) => controller.Methods.Single(m => m.Name == name);
             bool ReadsAttempt(MethodDefinition m) => m.Body.Instructions.Any(
-                i => i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference field && field.Name == "_unityQaWholeAttempt");
+                i => i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference field && field.Name == "_ownerAttempt");
             Assert(Calls(client.Methods.Single(m => m.Name == "TryPinPrivateUnityOwner"), "TryReadExisting") &&
                 ReadsAttempt(Controller("TryOpenPrivateUnityQaOwner")) &&
-                Calls(Controller("TryOpenPrivateUnityQaOwner"), "TryOpenPrivateUnityQaOwnerCore") &&
-                Calls(Controller("TryOpenPrivateUnityQaOwnerCore"), "TryCancelPrivateUnityQaOwner") &&
-                Calls(Controller("TryOpenPrivateUnityQaOwnerCore"), "CanOpenUnityQaCandidate"),
+                Calls(Controller("TryOpenPrivateUnityQaOwner"), "TryOpenOwnerCore") &&
+                Calls(Controller("TryOpenOwnerCore"), "TryCancelOwnerPreparation") &&
+                Calls(Controller("TryOpenOwnerCore"), "CanOpenCandidate"),
                 "the independent wrapper routes to the exact existing-key, phase and cancellation core");
             Assert(ReadsAttempt(Controller("TryPreflightPrivateUnityQaManifest")) &&
                 Calls(Controller("TryPreflightPrivateUnityQaManifest"), "TryPreflightPrivateUnityQaManifestCore") &&
@@ -32,7 +32,7 @@ internal static partial class Program
                 "the independent preflight, quarantine and generic canonical opener respect held ordinary leases");
             var candidates = plugin.MainModule.GetType("SailwindCoop.WorldServer.EmbeddedStartCandidates");
             var phase = candidates.Methods.Single(m => m.Name == "CanVerifyUnityQaManifest");
-            Assert(Calls(phase, "OwnsUnityQaCandidate") && Calls(phase, "get_IsIdleUnboundCandidate"),
+            Assert(Calls(phase, "OwnsCandidate") && Calls(phase, "get_IsIdleUnboundCandidate"),
                 "manifest phase uses the exact candidate and the real transport's idle boundary");
             foreach (string entry in new[] { "TryPreflightPrivateUnityQaManifestCore", "TryBindPrivateUnityQaQuarantine" })
             {
@@ -43,7 +43,7 @@ internal static partial class Program
                 Assert(guard.Offset < cleanup.TryStart.Offset &&
                     method.Body.Instructions.Any(i => i.Offset >= cleanup.HandlerStart.Offset &&
                         i.Offset < cleanup.HandlerEnd.Offset && i.Operand is MethodReference call &&
-                        call.Name == "TryCancelPrivateUnityQaOwner"),
+                        call.Name == "TryCancelOwnerPreparation"),
                     entry + " checks phase before entering fail-closed cleanup");
             }
         }
@@ -134,17 +134,17 @@ internal static partial class Program
                     return args[2];
                 }
                 var prepType = controllerType.GetNestedType("UnityOwnerPreparation", BindingFlags.NonPublic);
-                var prepField = controllerType.GetField("_unityQaOwner", hidden);
+                var prepField = controllerType.GetField("_ownerPreparation", hidden);
                 var open = controllerType.GetMethod("TryOpenPrivateUnityQaOwner", hidden);
                 var has = candidates.GetType().GetProperty("HasCandidate", hidden);
                 string retiredWorld = Path.Combine(temp, "retired");
-                var owned = prepType.GetConstructors(hidden).Single().Invoke(new[] { Candidate(retiredWorld), null, healthyPin });
+                var owned = prepType.GetConstructors(hidden).Single().Invoke(new[] { Candidate(retiredWorld), null, healthyPin, "unused" });
                 prepField.SetValue(controller, owned);
                 Assert(!(bool)open.Invoke(controller, new[] { owned }) && !(bool)has.GetValue(candidates) && !Directory.Exists(retiredWorld),
                     "pre-open failed proof retires its own exact candidate without opening a world");
 
                 string replacement = Path.Combine(temp, "replacement");
-                var next = prepType.GetConstructors(hidden).Single().Invoke(new[] { Candidate(replacement), null, healthyPin });
+                var next = prepType.GetConstructors(hidden).Single().Invoke(new[] { Candidate(replacement), null, healthyPin, "unused" });
                 prepField.SetValue(controller, next);
                 Assert(!(bool)open.Invoke(controller, new[] { owned }) && (bool)has.GetValue(candidates) &&
                     ReferenceEquals(prepField.GetValue(controller), next) && !Directory.Exists(replacement),
@@ -159,8 +159,8 @@ internal static partial class Program
                     "pre-open manifest/bind calls fail without exposing outputs, opening a world or retiring its ticket");
 
                 var attemptType = assembly.GetType("SailwindCoop.WorldServer.EmbeddedOwnerAttempt", true);
-                var attemptField = controllerType.GetField("_unityQaWholeAttempt", hidden);
-                var ordinaryOpen = controllerType.GetMethod("TryOpenPrivateUnityQaOrdinary", hidden);
+                var attemptField = controllerType.GetField("_ownerAttempt", hidden);
+                var ordinaryOpen = controllerType.GetMethod("TryOpenOwnerAttempt", hidden);
                 var canonicalOpen = controllerType.GetMethod("TryOpenCanonicalCandidate", hidden);
                 object nextTicket = prepType.GetField("Candidate", hidden).GetValue(next);
                 long tick = 0;
@@ -203,7 +203,7 @@ internal static partial class Program
                     "exact canonical cancel retires owner preparation without creating a world");
 
                 string stoppedWorld = Path.Combine(temp, "stopped-private-owner");
-                var stopped = prepType.GetConstructors(hidden).Single().Invoke(new[] { Candidate(stoppedWorld), null, healthyPin });
+                var stopped = prepType.GetConstructors(hidden).Single().Invoke(new[] { Candidate(stoppedWorld), null, healthyPin, "unused" });
                 prepField.SetValue(controller, stopped);
                 var stop = controllerType.GetMethod("Stop", hidden);
                 stop.Invoke(controller, null);
@@ -213,7 +213,7 @@ internal static partial class Program
                     "repeated Stop clears the exact QA owner and never opens its world");
 
                 string disposedWorld = Path.Combine(temp, "disposed-private-owner");
-                var disposed = prepType.GetConstructors(hidden).Single().Invoke(new[] { Candidate(disposedWorld), null, healthyPin });
+                var disposed = prepType.GetConstructors(hidden).Single().Invoke(new[] { Candidate(disposedWorld), null, healthyPin, "unused" });
                 prepField.SetValue(controller, disposed);
                 ((IDisposable)controller).Dispose();
                 Assert(prepField.GetValue(controller) == null && !(bool)has.GetValue(candidates) &&

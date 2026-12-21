@@ -139,7 +139,7 @@ namespace SailwindCoop.Runtime
                 if (slot != link.Preparation.Pin.Slot || !expected.MatchesHeldSlot(slot, lockPath) ||
                     !IsolatedUnityQa.TryGetVerifiedOwnerPair(out var retained) || !ReferenceEquals(expected, retained))
                     return false;
-                var status = host.ReadPrivateOwnerStatus(link, PrivateOwnerPlaying, out var live);
+                var status = host.ReadPrivateOwnerStatus(link, EmbeddedOwnerPlaying, out var live);
                 return ReferenceEquals(host, EmbeddedHost) && ReferenceEquals(link, _privateOwnerJoin) &&
                     EmbeddedQaGuestOwnerCut.TryCapture(status, link, link.Preparation.Candidate, live.Peer, lease,
                         link.Port, live.Ticket, live.World, live.Scope, live.Player, live.NetId,
@@ -181,7 +181,7 @@ namespace SailwindCoop.Runtime
         internal bool TryForgetPrivateQaGuestPlan(EmbeddedQaGuestPlanMailbox.Selection selection) =>
             _privateOwnerJoin?.GuestPlan.TryForget(selection) == true;
 
-        private void ReconcilePrivateQaGuestPlan(EmbeddedHostController.PrivateQaOwnerLink link)
+        internal void ReconcilePrivateQaGuestPlan(EmbeddedHostController.PrivateQaOwnerLink link)
         {
             if (!link.GuestPlan.HasSelection && !link.GuestObservation.HasPending) return;
             var selected = link.GuestPlan.SelectedForRetention;
@@ -190,9 +190,9 @@ namespace SailwindCoop.Runtime
             link.GuestObservation.Reconcile(initial);
             if (selected == null) return;
             var host = EmbeddedHost;
-            if (!ReferenceEquals(_privateOwnerJoin, link) || !PrivateOwnerPlaying ||
+            if (!ReferenceEquals(_privateOwnerJoin, link) || !EmbeddedOwnerPlaying ||
                 host?.TryRetainPrivateQaGuestPlan(link, selected, initial) != true ||
-                !ReferenceEquals(host, EmbeddedHost) || !ReferenceEquals(_privateOwnerJoin, link) || !PrivateOwnerPlaying)
+                !ReferenceEquals(host, EmbeddedHost) || !ReferenceEquals(_privateOwnerJoin, link) || !EmbeddedOwnerPlaying)
                 link.GuestPlan.TryForget(selected);
         }
     }

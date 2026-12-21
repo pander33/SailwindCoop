@@ -131,7 +131,7 @@ namespace SailwindCoop.Runtime
         {
             published = default;
             var owner = EmbeddedHostStatus.Owner.NotPublished;
-            if (link?.Published == true && ReferenceEquals(_unityQaOwnerLink, link) && IsCurrentUnityQaOwner(link.Preparation))
+            if (link?.Published == true && ReferenceEquals(_unityQaOwnerLink, link) && IsCurrentOwnerPreparation(link.Preparation))
             {
                 owner = EmbeddedHostStatus.Owner.LostPublishedRoute;
                 // Do not call TryReadPrivateUnityQaRoutePair here: that path
@@ -160,7 +160,7 @@ namespace SailwindCoop.Runtime
             if (host == null) return default;
 #if EMBEDDED_OWNER_UNITY_QA
             if (IsolatedUnityQa.HasVerifiedOwnerRun)
-                return host.ReadPrivateOwnerStatus(_privateOwnerJoin, PrivateOwnerPlaying, out _);
+                return host.ReadPrivateOwnerStatus(_privateOwnerJoin, EmbeddedOwnerPlaying, out _);
 #endif
             return host.ReadLocalOwnerStatus(Dedicated, _clientCoopWorldLoaded);
         }
@@ -179,7 +179,7 @@ namespace SailwindCoop.WorldServer
             var host = HasCandidate ? _host : null;
             int port = 0;
 #if EMBEDDED_OWNER_UNITY_QA
-            if (host != null && privateLoopback && _transport?.IsBoundUnityQaOrdinary == true)
+            if (host != null && privateLoopback && _transport?.IsBoundEmbeddedOwnerLoopback == true)
                 port = _transport.BoundPort;
 #endif
             return SailwindCoop.Runtime.EmbeddedHostStatus.Read(host, shell, owner, port, privateLoopback);

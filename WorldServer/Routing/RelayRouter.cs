@@ -311,8 +311,9 @@ namespace SailwindCoop.WorldServer
 
         internal bool StartPaidFixtureLoopback(int port)
         {
+            if (HasOwnerLoopback) return false;
 #if EMBEDDED_OWNER_UNITY_QA
-            if (_unityOwnerQuarantineSelected || _unityOwnerOrdinarySelected) return false;
+            if (_unityOwnerQuarantineSelected) return false;
 #endif
             if (_disposed || _net.IsRunning || _paidFixtureLoopback) return false;
             _maxClients = 2;
@@ -325,8 +326,9 @@ namespace SailwindCoop.WorldServer
 
         public bool Start(string bindAddress, int port, int maxClients)
         {
+            if (HasOwnerLoopback) return false;
 #if EMBEDDED_OWNER_UNITY_QA
-            if (_unityOwnerQuarantineSelected || _unityOwnerOrdinarySelected) return false;
+            if (_unityOwnerQuarantineSelected) return false;
 #endif
             if (_paidFixtureLoopback) return false;
             _maxClients = Math.Max(1, maxClients);

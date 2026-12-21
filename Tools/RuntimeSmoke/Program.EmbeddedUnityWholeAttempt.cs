@@ -17,38 +17,56 @@ internal static partial class Program
             MethodDefinition Find(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
             bool Calls(MethodDefinition method, string target) => method.Body.Instructions.Any(
                 i => i.Operand is MethodReference call && call.Name == target);
-            var entry = Find(coop, "TryStartPrivateUnityQaCanonicalConnect");
+            var entry = Find(coop, "TryConnectEmbeddedOwner");
             var common = Find(coop, "StartDedicatedClientSessionCore");
             var reset = Find(coop, "TeardownSession");
-            var exit = Find(host, "TrySavePrivateOwner");
-            Assert(Calls(exit, "GetMenuStopTarget") && Calls(exit, "TryRunMenuStop") &&
+            var exit = Find(host, "TryStopPublishedOwner");
+            Assert(Calls(Find(host, "TrySaveConnectedOwner"), "TryStopPublishedOwner") && Calls(exit, "GetMenuStopTarget") && Calls(exit, "TryRunMenuStop") &&
                 !Calls(exit, "TryBeginMenuStopScope") && !Calls(exit, "EndMenuStopScope"),
                 "the private adapter lends its exact candidate to the normal stop controller");
             Assert(Calls(entry, "StartDedicatedClientSessionCore") && !Calls(entry, "Connect") &&
-                Calls(common, "CanInvokePrivateQaCanonicalConnect") && Calls(common, "Connect") &&
-                Calls(reset, "TryHoldExactPrivateQaCandidateDuringCanonicalReset") && Calls(reset, "Stop") &&
-                Calls(reset, "TryCancelPrivateUnityQaOwner") &&
-                !Calls(Find(host, "Stop"), "TryHoldExactPrivateQaCandidateDuringCanonicalReset"),
+                Calls(common, "CanInvokeOwnerConnect") && Calls(common, "Connect") &&
+                Calls(reset, "TryHoldOwnerDuringReset") && Calls(reset, "Stop") &&
+                Calls(reset, "TryCancelOwnerPreparation") &&
+                !Calls(Find(host, "Stop"), "TryHoldOwnerDuringReset"),
                 "only the private ordinary entry can pass one exact reset hold; public Stop is never held");
             var commonAttempt = plugin.MainModule.GetType("SailwindCoop.WorldServer.EmbeddedOwnerAttempt");
-            var begin = Find(host, "TryBeginPrivateUnityWholeAttempt");
+            var begin = Find(host, "TryBeginOwnerAttempt");
             Assert(commonAttempt != null && !commonAttempt.IsPublic &&
                 begin.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Newobj &&
                     i.Operand is MethodReference ctor && ctor.DeclaringType.FullName == commonAttempt.FullName) &&
-                Calls(Find(host, "CanAdvancePrivateUnityQaOrdinary"), "CanAdvance") &&
-                Calls(Find(coop, "TryPublishPrivateOwnerJoin"), "TryRetainPublished") &&
-                Calls(Find(host, "DetachPrivateUnityWholeAttempt"), "DetachForOwnerRetirement"),
+                Calls(Find(host, "CanAdvanceOwnerAttempt"), "CanAdvance") &&
+                Calls(Find(coop, "TryPublishOwnerJoin"), "TryPublishOwner") &&
+                Calls(Find(host, "TryPublishOwner"), "TryRetainPublished") &&
+                Calls(Find(host, "TryPublishOwner"), "MatchesOwnerRoute") &&
+                Calls(Find(host, "DetachOwnerAttempt"), "DetachForOwnerRetirement"),
                 "the actual private start, owner acceptance and teardown use the shared attempt; the runner does not admit a player");
             var driver = Find(coop, "TryStartPrivateOwnerSession");
+            var start = Find(coop, "TryStartPreparedOwner");
             var explicitAction = Find(coop, "StartPrivateOwnerFromActions");
+            var listener = Find(host, "TryStartOwnerListener");
+            var adapter = host.NestedTypes.Single(t => t.Name == "UnityOwnerPreparation");
+            Assert(Calls(listener, "TryBeginOwnerAttempt") && Calls(listener, "PrepareAccess") &&
+                Calls(listener, "TryOpenOwnerAttempt") && Calls(listener, "Preflight") && Calls(listener, "TryBind") &&
+                Calls(listener, "TryCancelOwnerPreparation") &&
+                Calls(Find(adapter, "PrepareAccess"), "TryPreparePrivateUnityQaAccess") &&
+                Calls(Find(adapter, "Preflight"), "TryPreflightPrivateUnityQaOrdinary") &&
+                Calls(Find(adapter, "TryBind"), "TryBindPrivateUnityQaOrdinary") &&
+                Calls(Find(host, "DetachOwnerAttempt"), "OnOwnerDetached"),
+                "common listener lifecycle retains the private profile, manifest and bind checks");
             Assert(Calls(explicitAction, "TryStartPrivateOwnerSession") &&
-                Calls(driver, "TryStartPrivateUnityQaCanonicalConnect") &&
-                Calls(driver, "TryPreparePrivateUnityQaAccess") && Calls(driver, "TryCancelPrivateUnityQaOwner") &&
-                Calls(entry, "RollbackPrivateOwnerConnect") && Calls(reset, "ForgetPrivateOwnerJoin") &&
-                Calls(Find(coop, "TryPublishPrivateOwnerJoin"), "HasPrivateUnityQaMatchingCanonicalOffers") &&
+                Calls(driver, "TryStartPreparedOwner") && Calls(driver, "TryCancelOwnerPreparation") &&
+                Calls(start, "TryStartOwnerListener") && Calls(start, "StageLink") &&
+                Calls(start, "TryConnectEmbeddedOwner") && Calls(start, "TryCancelOwnerPreparation") &&
+                Calls(Find(adapter, "StageLink"), "StagePrivateUnityQaOwnerLink") &&
+                Calls(entry, "RollbackOwnerConnect") && Calls(reset, "ForgetOwnerJoin") &&
+                Calls(Find(coop, "TryPublishOwnerJoin"), "MatchesApproval") &&
+                Calls(Find(host.NestedTypes.Single(t => t.Name == "PrivateQaOwnerLink"), "MatchesApproval"),
+                    "HasPrivateUnityQaMatchingCanonicalOffers") &&
                 !plugin.MainModule.Types.SelectMany(t => t.Methods).Where(m => m.HasBody).Any(
                     m => (m != explicitAction && Calls(m, "TryStartPrivateOwnerSession")) ||
-                        (m != driver && Calls(m, "TryStartPrivateUnityQaCanonicalConnect"))),
+                        (m != driver && Calls(m, "TryStartPreparedOwner")) ||
+                        (m != start && Calls(m, "TryConnectEmbeddedOwner"))),
                 "only the explicit private action can enter the staged driver, and only the driver owns canonical connect");
         }
 
@@ -57,7 +75,7 @@ internal static partial class Program
             const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
             var original = new object();
             var replacement = new object();
-            var gateType = assembly.GetType("SailwindCoop.Runtime.EmbeddedUnityQaConnectOnce", true);
+            var gateType = assembly.GetType("SailwindCoop.Runtime.EmbeddedOwnerConnectOnce", true);
             object gate = Activator.CreateInstance(gateType, hidden, null, new object[] { original, 71L }, null);
             bool Gate(string method, object owner, long ticket) =>
                 (bool)gateType.GetMethod(method, hidden).Invoke(gate, new[] { owner, (object)ticket });
@@ -79,6 +97,26 @@ internal static partial class Program
     // Test the same runtime type in QA and in ordinary artifacts, without a Unity player.
     private static void VerifyEmbeddedOwnerAttempt()
     {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var module = plugin.MainModule;
+            var coop = module.GetType("SailwindCoop.Runtime.CoopBehaviour");
+            var host = module.GetType("SailwindCoop.Runtime.EmbeddedHostController");
+            var start = coop.Methods.Single(m => m.Name == "TryStartPreparedOwner");
+            var connect = coop.Methods.Single(m => m.Name == "TryConnectEmbeddedOwner");
+            var listener = host.Methods.Single(m => m.Name == "TryStartOwnerListener");
+            var stop = host.Methods.Single(m => m.Name == "TryStopPublishedOwner");
+            Assert(start.IsPrivate && connect.IsPrivate && !listener.IsPublic && stop.IsPrivate,
+                "all editions contain the same internal owner lifecycle");
+            if (!host.NestedTypes.Any(t => t.Name == "PrivateQaOwnerLink"))
+            {
+                var calls = module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions.Select(i => new { caller = m, target = i.Operand as MethodReference }));
+                Assert(!calls.Any(c => c.target?.FullName == start.FullName ||
+                    (c.caller != start && (c.target?.FullName == connect.FullName || c.target?.FullName == listener.FullName))),
+                    "shipping editions cannot enter the staged owner driver or bypass it");
+            }
+        }
         WithRuntimeAssembly(assembly =>
         {
             const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;

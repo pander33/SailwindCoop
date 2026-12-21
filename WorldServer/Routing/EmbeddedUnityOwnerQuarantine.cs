@@ -104,7 +104,7 @@ namespace SailwindCoop.WorldServer
         {
             token = null;
             port = 0;
-            if (!IsIdleUnboundCandidate || _unityOwnerQuarantineSelected || _unityOwnerOrdinarySelected ||
+            if (!IsIdleUnboundCandidate || _unityOwnerQuarantineSelected || HasOwnerLoopback ||
                 candidate == null || pin == null)
                 return false;
             _unityOwnerQuarantineSelected = true;

@@ -100,25 +100,28 @@ internal static partial class Program
                 Calls(consume, "TrySelect") && Calls(consume, "TryRead") && Calls(offer, "TryRead") &&
                 Calls(Find(source, "TryCreate"), "TryReadPrivateQaGuestSlotProof") &&
                 Calls(observe, "TryGetVerifiedOwnerPair") && Calls(observe, "WithActivePrivateQaLease") &&
-                reads.Any(m => Calls(m, "get_PrivateOwnerPlaying") && Calls(m, route.Name) && Calls(m, "TryCapture") &&
+                reads.Any(m => Calls(m, "get_EmbeddedOwnerPlaying") && Calls(m, route.Name) && Calls(m, "TryCapture") &&
                     Calls(m, "MatchesHeldSlot") && Calls(m, "TryGetVerifiedOwnerPair")) &&
                 Calls(route, "TryReadPrivateQaOwnerRoute") && Calls(route, "MatchesUnityQaOrdinaryPublishedServerRoute") &&
                 Calls(Find(Runtime("EmbeddedQaGuestOwnerCut"), "TryCapture"), "GetBlock"),
                 "the request is tied to current verified A/held slot/exact live server cut and uses the owner-only status");
-            Assert(Calls(Find(host, "DetachPrivateUnityWholeAttempt"), "ForgetOwner") &&
-                Calls(Find(host, "DetachPrivateUnityWholeAttempt"), "RetireOwner") &&
-                Calls(Find(coop, "ForgetPrivateOwnerJoin"), "ForgetOwner") &&
-                Calls(Find(coop, "ForgetPrivateOwnerJoin"), "RetireOwner") &&
-                Calls(Find(coop, "PumpPrivateOwnerServer"), "ReconcilePrivateQaGuestPlan") &&
+            var linkAdapter = host.NestedTypes.Single(t => t.Name == "PrivateQaOwnerLink");
+            Assert(Calls(Find(host, "OnOwnerDetached"), "ForgetOwner") &&
+                Calls(Find(host, "OnOwnerDetached"), "RetireOwner") &&
+                Calls(Find(coop, "ForgetOwnerJoin"), "Forget") &&
+                Calls(Find(linkAdapter, "Forget"), "ForgetOwner") &&
+                Calls(Find(linkAdapter, "Forget"), "RetireOwner") &&
+                Calls(Find(coop, "PumpEmbeddedOwnerServer"), "AfterPoll") &&
+                Calls(Find(linkAdapter, "AfterPoll"), "ReconcilePrivateQaGuestPlan") &&
                 Calls(Find(coop, "ReconcilePrivateQaGuestPlan"), "get_HasPending") &&
                 Calls(Find(coop, "ReconcilePrivateQaGuestPlan"), "TryReadPrivateQaGuestPlanningOwner") &&
                 Calls(Find(coop, "ReconcilePrivateQaGuestPlan"), "TryRetainPrivateQaGuestPlan") &&
                 Calls(Find(coop, "ReconcilePrivateQaGuestPlan"), "TryForget"),
                 "the real owner pump and both exact retirement paths clear the planning observation");
 
-            string[] forbidden = { "Send", "Connect", "Accept", "TryBindUnityQaOrdinaryLoopback",
+            string[] forbidden = { "Send", "Connect", "Accept", "TryBindEmbeddedOwnerLoopback",
                 "TryPrepareUnityQaAccess", "GrantAdmin", "TryAcceptVerifiedIdentity", "LoadOrCreateKeyFile",
-                "ReadExistingKeyFile", "WriteCheckpoint", "TryCancelPrivateUnityQaOwner",
+                "ReadExistingKeyFile", "WriteCheckpoint", "TryCancelOwnerPreparation",
                 "TryReadPrivateUnityQaRoutePair", "GetEnvironmentVariable" };
             Assert(!new[] { stage, request, observe, route, offer, consume, Find(planner, "TrySelect"), Find(source, "TryRead") }.Concat(reads)
                 .Any(m => forbidden.Any(n => Calls(m, n))) &&

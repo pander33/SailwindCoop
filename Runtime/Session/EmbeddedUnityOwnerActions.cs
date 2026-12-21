@@ -93,7 +93,7 @@ namespace SailwindCoop.Runtime
             if (!ShowsPrivateOwnerActions) return "Owner actions are only available in verified QA copy A.";
             var host = EmbeddedHost;
             if (host?.RecoveryRequired == true) return "Recovery required. See the game log before opening another world.";
-            if (host == null || host.RetainsHostedWorld || !IsPrivateOwnerAtIdleTitle())
+            if (host == null || host.RetainsHostedWorld || !IsOwnerAtIdleTitle())
                 return "Return to an idle title menu before hosting a world.";
             return ReadPrivateOwnerClientBlock();
         }

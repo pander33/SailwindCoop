@@ -45,7 +45,7 @@ internal static partial class Program
         int bridge = connected.Body.Instructions.ToList().FindIndex(i =>
             i.Operand is MethodReference m && m.Name == "CompleteUnityQaGuestStockMapping");
         var raw = Find(transport, "OnConnectionRequest");
-        var cap = Find(transport, "TryBindUnityQaOrdinaryLoopback").Body.Instructions.Single(i =>
+        var cap = Find(transport, "TryBindEmbeddedOwnerLoopback").Body.Instructions.Single(i =>
             i.OpCode.Code == Code.Stfld && i.Operand is FieldReference f && f.Name == "_maxClients");
         Assert(map >= 0 && stock > map && bridge > stock && cap.Previous.OpCode.Code == Code.Ldc_I4_1 &&
             !raw.Body.Instructions.Any(i => i.Operand is MethodReference m &&

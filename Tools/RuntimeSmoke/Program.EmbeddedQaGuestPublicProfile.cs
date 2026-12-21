@@ -39,7 +39,7 @@ internal static partial class Program
         var draw = Calls(coop, ui);
         var guard = Calls(coop, "get_ShowsPrivateGuestPublicProfile");
         Assert(Calls(coop, "OnGUI").Contains(ui) && guard.Contains("get_HasVerifiedGuestRun") &&
-            guard.Contains("IsPrivateOwnerAtIdleTitle") && Array.IndexOf(draw, "Button") > 0 &&
+            guard.Contains("IsOwnerAtIdleTitle") && Array.IndexOf(draw, "Button") > 0 &&
             Array.IndexOf(draw, trigger) > Array.IndexOf(draw, "EndArea") &&
             !Calls(Runtime("IsolatedUnityQa"), "get_HasVerifiedGuestRun").Any() &&
             !Calls(client, "get_CanInspectColdPrivateQaGuestProfile").Contains(reader),

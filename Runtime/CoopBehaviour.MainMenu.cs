@@ -25,9 +25,7 @@ namespace SailwindCoop.Runtime
             get
             {
                 // A Dedicated admin or bubble physics leader is not a server host.
-#if EMBEDDED_OWNER_UNITY_QA
-                if (_privateOwnerJoin != null) return MainMenuExitMode.EmbeddedHost;
-#endif
+                if (_ownerJoin != null) return MainMenuExitMode.EmbeddedHost;
                 if (IsBubbleHosting) return MainMenuExitMode.EmbeddedHost;
                 if (IsDedicatedWorldContext || _loadedDedicatedWorldCopy) return MainMenuExitMode.DedicatedGuest;
                 if (Net?.Role == Role.Host) return MainMenuExitMode.ClassicHost;
@@ -53,9 +51,7 @@ namespace SailwindCoop.Runtime
                 ? Dedicated : null;
             var embedded = mode == MainMenuExitMode.EmbeddedHost ? EmbeddedHost : null;
             object hostIdentity = embedded?.Host;
-#if EMBEDDED_OWNER_UNITY_QA
-            if (embedded != null && _privateOwnerJoin != null) hostIdentity = _privateOwnerJoin;
-#endif
+            if (embedded != null && _ownerJoin != null) hostIdentity = _ownerJoin;
             var classic = mode == MainMenuExitMode.ClassicGuest || mode == MainMenuExitMode.ClassicHost ? Net : null;
             return new MainMenuExitApproval(mode, SceneManager.GetActiveScene().handle, SaveSlots.currentSlot,
                 LocalInstanceSlot.CurrentSlot, ClientProfileRevision, LocalProfileGuid, _sessionGen,
@@ -135,18 +131,15 @@ namespace SailwindCoop.Runtime
             {
                 // Menu exit only saves the hosted world. Export is a separate operation.
                 string saveError;
-#if EMBEDDED_OWNER_UNITY_QA
-                if (_privateOwnerJoin != null)
+                if (_ownerJoin != null)
                 {
-                    if (!TrySavePrivateOwnerForMenu(approved, out saveError))
+                    if (!TrySaveOwnerForMenu(approved, out saveError))
                     {
                         HandleEmbeddedMenuFailure(approved, saveError);
                         yield break;
                     }
                 }
-                else
-#endif
-                if (!EmbeddedHost.TrySaveAndStopForMainMenu(
+                else if (!EmbeddedHost.TrySaveAndStopForMainMenu(
                         Dedicated, false, useLiveVanillaScene: false, out saveError))
                 {
                     Plugin.Logger.LogError("[Coop] Return to main menu could not save the embedded world: " + saveError);
@@ -202,9 +195,6 @@ namespace SailwindCoop.Runtime
             _activeMainMenuExitApproval = null;
             _mainMenuNativeSave = null;
             _returningToMainMenu = _mainMenuExitCommitted = false;
-#if EMBEDDED_OWNER_UNITY_QA
-            PrivateOwnerContinuation = null;
-#endif
             try
             {
                 try { TeardownSession("embedded-recovery", saveClientProfile: false); }

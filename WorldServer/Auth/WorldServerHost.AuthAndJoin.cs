@@ -422,6 +422,17 @@ namespace SailwindCoop.WorldServer
             }
 
             string authPubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
+            // This listener belongs to the local owner startup. Even an otherwise
+            // allowed account must not claim the first slot or pin the mod catalog.
+            if ((_transport as LiteNetLibWorldTransport)?.RequiredLoopbackOwner is EmbeddedWorldOrigin requiredOwner &&
+                (!requiredOwner.Matches(Database.WorldId, Database.WorldEpoch, playerId, authPubKeyHex) ||
+                 (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) == 0))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked,
+                    "This connection is reserved for the selected world owner.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
 #if EMBEDDED_OWNER_UNITY_QA
             guestStockJoin?.ObserveOrdinaryResult(session, hello, true, playerId, authPubKeyHex, RejectReason.None);
 #endif

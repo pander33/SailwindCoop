@@ -7,6 +7,29 @@ namespace SailwindCoop.Runtime
     {
         private delegate bool WriteMenuStop(out string error);
 
+        private bool TryStopPublishedOwner(OwnerPreparation preparation, Func<bool> current,
+            Func<bool> poll, out string error)
+        {
+            const string notReady = "The owner state is not ready to save. Wait for synchronization and try again.";
+            error = notReady;
+            long ticket = _publishedOwnerTicket;
+            var scope = _publishedOwnerScope;
+            bool Current() => ticket > 0 && current() && _publishedOwnerTicket == ticket &&
+                MatchesOwnerRoute(preparation, ticket, out var live) && scope.Equals(live);
+            if (!Current()) return false;
+            var candidate = preparation.Candidate;
+            bool WriteStop(out string failure)
+            {
+                failure = notReady;
+                if (!poll() || !MenuStopStillOwned || !Current() ||
+                    !preparation.Client.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character) ||
+                    !Current() || !MenuStopStillOwned) return false;
+                return _startCandidates.TrySaveOwner(candidate, scope, vessels, character, out failure);
+            }
+            return TryRunMenuStop(_startCandidates.GetMenuStopTarget(candidate), candidate.WorldDirectory, WriteStop,
+                () => TryCancelOwnerPreparation(preparation), out error);
+        }
+
         // Both controller entries use the same reversible stop and exact release.
         // The shell still owns its admission evidence and final state capture.
         private bool TryRunMenuStop(EmbeddedMenuStopTarget target, string directory,

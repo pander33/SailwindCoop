@@ -157,10 +157,8 @@ namespace SailwindCoop.Runtime
 
         internal bool TryOpenCanonicalCandidate(EmbeddedStartCandidates.Ticket ticket)
         {
-#if EMBEDDED_OWNER_UNITY_QA
-            if (ticket != null && _unityQaWholeAttempt != null &&
-                ReferenceEquals(_unityQaOwner?.Candidate, ticket)) return false;
-#endif
+            if (ticket != null && _ownerAttempt != null &&
+                ReferenceEquals(_ownerPreparation?.Candidate, ticket)) return false;
             return TryOpenCanonicalCandidateCore(ticket);
         }
 
@@ -174,13 +172,7 @@ namespace SailwindCoop.Runtime
             _releasing = true;
             try
             {
-#if EMBEDDED_OWNER_UNITY_QA
-                if (ReferenceEquals(_unityQaOwner?.Candidate, ticket))
-                {
-                    DetachPrivateUnityWholeAttempt(_unityQaOwner);
-                    _unityQaOwner = null;
-                }
-#endif
+                if (ReferenceEquals(_ownerPreparation?.Candidate, ticket)) DetachOwnerAttempt(_ownerPreparation);
                 return _startCandidates.TryCancel(ticket);
             }
             catch (Exception e)
@@ -642,10 +634,7 @@ namespace SailwindCoop.Runtime
             _releasing = true;
             try
             {
-#if EMBEDDED_OWNER_UNITY_QA
-                DetachPrivateUnityWholeAttempt(_unityQaOwner);
-                _unityQaOwner = null;
-#endif
+                DetachOwnerAttempt(_ownerPreparation);
                 if (_startCandidates.HasCandidate)
                 {
                     try { _startCandidates.TryCancelCurrent(); }

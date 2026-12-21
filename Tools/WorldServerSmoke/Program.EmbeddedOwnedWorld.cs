@@ -2,12 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using LiteNetLib;
+using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 
 internal static partial class Program
 {
     private static void RunEmbeddedOwnedWorldTests(string root)
     {
+        Test("M3 ordinary loopback accepts only the selected owner across New and cold Continue",
+            () => M3OwnerLoopbackRestart(root));
         Test("M4 owned Embedded New and a fresh disk-selected Continue use one writer and no permanent grant",
             () => M4OwnedRestart(root));
         Test("M4 an interrupted New does not advertise an owner-bound Continue",
@@ -22,6 +27,80 @@ internal static partial class Program
             () => M4OwnedWalPaths(root));
         Test("M4 owned Continue rejects numeric WAL aliases but leaves unrelated files alone",
             () => M4OwnedWalNames(root));
+    }
+
+    private static void M3OwnerLoopbackRestart(string root)
+    {
+        string worlds = Path.Combine(root, "owner-loopback");
+        string key = M4LocalOwner(root, out Guid player);
+        var identity = IdentityCrypto.ReadExistingKeyFile(key);
+        string publicKey = IdentityCrypto.ToHex(identity.PublicKey);
+        var choice = EmbeddedOwnedWorld.SelectNew(worlds, key);
+        Guid id = Guid.Parse(choice.WorldId);
+        using var candidates = new EmbeddedStartCandidates();
+        EmbeddedStartCandidates.Ticket previous = null;
+        try
+        {
+            foreach (bool newWorld in new[] { true, false })
+            {
+                if (!newWorld) choice = EmbeddedOwnedWorld.SelectCurrent(worlds, id, key);
+                Assert(candidates.TryPrepare(choice.WorldDirectory, PlayableWorldSelection.ForOwnedWorld(choice),
+                    out var ticket) && candidates.TryOpen(ticket), "open the selected owner world");
+                M4OwnedRefuses(() => candidates.TryBindOwnerLoopback(ticket, Guid.NewGuid(), publicKey, out _),
+                    "matching Embedded origin");
+                Assert(candidates.TryBindOwnerLoopback(ticket, player, publicKey, out int port) && port > 0 &&
+                    !candidates.TryBindOwnerLoopback(ticket, player, publicKey, out _), "one listener per candidate");
+                Assert(!candidates.TryPollOwner(previous, () => throw new Exception("old attempt ran")) &&
+                    !candidates.TryCancel(previous), "an earlier ticket cannot pump or retire the new world");
+                Assert(candidates.TryPollOwner(ticket, () => !candidates.TryPollOwner(ticket, () => true)),
+                    "the network pump cannot nest");
+
+                void Join(ClientIdentity who, bool compareMods, bool accept)
+                {
+                    using var client = new TestUdpClient(who)
+                    {
+                        SupportsInteractiveSpawn = true, PendingGameBuild = "1.0.5",
+                        PendingNativeDomains = NativeDomainContract.All, PendingDeckCharts = true,
+                        PendingCompleteNativeConsumption = true,
+                        AuthRequestedMode = (byte)(1 | (compareMods ? HelloExtMsg.ModeFlagModCheck : 0)),
+                        PendingCoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
+                            HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
+                            HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1
+                    };
+                    Assert(client.Net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, 0), "client loopback");
+                    client.Peer = client.Net.Connect(new IPEndPoint(IPAddress.Loopback, port),
+                        LiteNetLibWorldTransport.ConnectionKey);
+                    void Wait(Func<bool> done)
+                    {
+                        var timer = System.Diagnostics.Stopwatch.StartNew();
+                        while (!done() && !client.WasDisconnected && timer.ElapsedMilliseconds < 5000)
+                        {
+                            Assert(candidates.TryPollOwner(ticket, () => true), "owner world still live");
+                            client.Net.PollEvents();
+                            System.Threading.Thread.Sleep(3);
+                        }
+                        Assert(done() || client.WasDisconnected, "owner UDP handshake timed out");
+                    }
+                    Wait(() => client.Peer.ConnectionState == ConnectionState.Connected);
+                    Assert(!client.WasDisconnected, "ordinary transport should accept before identity check");
+                    client.SendHello(choice.WorldId, "Owner probe", "");
+                    Wait(() => client.AssignedNetId != 0);
+                    Assert(accept ? client.AssignedNetId != 0 && !client.WasDisconnected :
+                        client.WasDisconnected && client.LastRejectReason == RejectReason.SessionLocked &&
+                        client.AssignedNetId == 0, "unexpected owner authentication result: " + client.LastRejectReason);
+                }
+
+                Join(IdentityCrypto.GenerateIdentity(), true, false);
+                Join(identity, false, false);
+                Join(identity, true, true);
+                Assert(!candidates.TryPollOwner(ticket, () => candidates.TryCancel(ticket)) && !candidates.HasCandidate,
+                    "retiring the candidate during a poll must release its socket and writer");
+                previous = ticket;
+            }
+            Assert(EmbeddedOwnedWorld.SelectCurrent(worlds, id, key).Generation > choice.Generation,
+                "reopened world retains the same owner after shutdown");
+        }
+        finally { Array.Clear(identity.PrivateKey, 0, identity.PrivateKey.Length); }
     }
 
     private static void M4OwnedRestart(string root)

@@ -1074,16 +1074,14 @@ namespace SailwindCoop.Runtime
             switch (result.Outcome)
             {
                 case DedicatedJoinOutcome.Ready:
-#if EMBEDDED_OWNER_UNITY_QA
-                    var owner = _privateOwnerJoin;
+                    var owner = _ownerJoin;
                     if (owner != null)
                     {
                         bool published = false;
-                        try { published = TryPublishPrivateOwnerJoin(owner); }
-                        finally { if (!published) AbortPrivateOwnerSession(owner); }
+                        try { published = TryPublishOwnerJoin(owner); }
+                        finally { if (!published) AbortOwnerSession(owner); }
                         if (!published) return;
                     }
-#endif
                     CompleteDedicatedJoin();
                     break;
                 case DedicatedJoinOutcome.Failed:
@@ -1139,15 +1137,13 @@ namespace SailwindCoop.Runtime
             Reconnect.Cancel();
             _clientProfileRevision++;
             if (_menuUI != null) _menuUI.Visible = false;
-#if EMBEDDED_OWNER_UNITY_QA
             // The one-use port must never become a bookmark or reconnect target.
-            if (IsPrivateOwnerTarget(joinedDed))
+            if (IsOwnerTarget(joinedDed))
             {
                 _loadedDedicatedTarget = null;
                 _dedicatedPasscode = "";
                 return;
             }
-#endif
             if (!IsBubbleHosting)
                 Guarded("Recording the joined server", () =>
                 {
@@ -1166,10 +1162,8 @@ namespace SailwindCoop.Runtime
                 (_dedicatedSlotSaved || _loadingDedicatedStagedWorld);
             bool hadActiveAttempt = _activeJoinTarget != null;
             JoinTarget lostTarget = _sessionJoinTarget;
-#if EMBEDDED_OWNER_UNITY_QA
-            bool privateOwner = _privateOwnerJoin != null;
-            if (IsPrivateOwnerTarget(lostTarget)) lostTarget = null;
-#endif
+            bool localOwner = _ownerJoin != null;
+            if (IsOwnerTarget(lostTarget)) lostTarget = null;
             if (wasInWorld && !wasBubbleHost && _inHostWorldCopy && Dedicated != null)
             {
                 if (!string.IsNullOrEmpty(Dedicated.WorldId))
@@ -1188,13 +1182,7 @@ namespace SailwindCoop.Runtime
             }
             _activeJoinTarget = null;
             if (incompleteColdScene) _discardDedicatedWorldOnLoadEnd = true;
-            TeardownSession("dedicated-disconnected", saveClientProfile: false, preserveDedicatedFailure:
-#if EMBEDDED_OWNER_UNITY_QA
-                !privateOwner
-#else
-                true
-#endif
-            );
+            TeardownSession("dedicated-disconnected", saveClientProfile: false, preserveDedicatedFailure: !localOwner);
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();
             bool wasRejected = Dedicated != null && Dedicated.LastRejectReason != RejectReason.None;
@@ -1239,11 +1227,8 @@ namespace SailwindCoop.Runtime
         public void StartDedicatedClientSession(string host, int port, string passcode = "")
             => StartDedicatedClientSessionCore(host, port, passcode, preserveReconnect: false);
 
-        private void StartDedicatedClientSessionCore(string host, int port, string passcode, bool preserveReconnect
-#if EMBEDDED_OWNER_UNITY_QA
-            , EmbeddedHostController.PrivateQaOwnerLink privateQaLink = null
-#endif
-            )
+        private void StartDedicatedClientSessionCore(string host, int port, string passcode, bool preserveReconnect,
+            EmbeddedHostController.OwnerLink ownerLink = null)
         {
             void CannotStart(string detail)
             {
@@ -1279,13 +1264,13 @@ namespace SailwindCoop.Runtime
             PasscodePromptWrongAttempt = false;
 
             string knownHostName = "";
-            if (LanSearch != null &&
+            if (ownerLink == null && LanSearch != null &&
                 LanSearch.TryGetLiveHost(trimmedHost, port, out LanHost liveDedicated) &&
                 !string.IsNullOrWhiteSpace(liveDedicated.HostName))
             {
                 knownHostName = liveDedicated.HostName.Trim();
             }
-            if (knownHostName.Length == 0 && Bookmarks != null)
+            if (ownerLink == null && knownHostName.Length == 0 && Bookmarks != null)
             {
                 SavedHostEntry[] entries = Bookmarks.Snapshot();
                 for (int i = 0; i < entries.Length; i++)
@@ -1305,23 +1290,18 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-#if EMBEDDED_OWNER_UNITY_QA
-            if (privateQaLink == null)
-#endif
+            if (ownerLink == null)
                 LanSearch?.WatchEndpoint(trimmedHost, port);
             var target = new JoinTarget(JoinTransport.Lan, trimmedHost, port, LocalPlayerName, knownHostName, isDedicated: true);
             if (!preserveReconnect && AlreadyJoiningDedicated(target)) return;
             if (!preserveReconnect) Reconnect.Cancel();
             bool fastInPlace = CanFastReconnectTo(target);
-#if EMBEDDED_OWNER_UNITY_QA
             // Never queue an ordinary retry that outlives the one-use owner link.
-            if (privateQaLink != null)
+            if (ownerLink != null)
             {
                 if (GameState.playing || GameState.currentlyLoading || fastInPlace) return;
             }
-            else
-#endif
-            if (!preserveReconnect && RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
+            else if (!preserveReconnect && RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
             if (preserveReconnect && !fastInPlace && GameState.playing && _inHostWorldCopy)
             {
                 long ticket = Reconnect.AttemptTicket;
@@ -1329,33 +1309,28 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated", saveClientProfile: true
-#if EMBEDDED_OWNER_UNITY_QA
-                , privateQaLink: privateQaLink
-#endif
-                );
-#if EMBEDDED_OWNER_UNITY_QA
-            if (privateQaLink != null)
+            TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated", saveClientProfile: true,
+                ownerLink: ownerLink);
+            if (ownerLink != null)
             {
-                if (_privateOwnerJoin != null ||
-                    EmbeddedHost?.CanInvokePrivateQaCanonicalConnect(privateQaLink, Dedicated) != true) return;
-                privateQaLink.Target = target;
-                _privateOwnerJoin = privateQaLink;
+                if (_ownerJoin != null ||
+                    EmbeddedHost?.CanInvokeOwnerConnect(ownerLink, Dedicated) != true) return;
+                ownerLink.Target = target;
+                _ownerJoin = ownerLink;
             }
-#endif
             Mods?.BeginClient();
             _discardDedicatedWorldOnLoadEnd = false;
             _fastReconnectInFlight = fastInPlace;
             _fastReconnectFallbackPending = false;
             if (!fastInPlace)
                 InvalidateLoadedHostWorld();
-            string resolvedPasscode = !string.IsNullOrEmpty(passcode) || _retryJoinTarget == null || !_retryJoinTarget.SameHost(target)
+            string resolvedPasscode = ownerLink != null || !string.IsNullOrEmpty(passcode) || _retryJoinTarget == null || !_retryJoinTarget.SameHost(target)
                 ? (passcode ?? "")
                 : _dedicatedPasscode;
             _activeJoinTarget = target;
-            _retryJoinTarget = target;
+            _retryJoinTarget = ownerLink == null ? target : null;
             _sessionIsDedicated = true;
-            _dedicatedPasscode = resolvedPasscode;
+            _dedicatedPasscode = ownerLink == null ? resolvedPasscode : "";
             JoinFailure = "";
             ClearNotice();
             _clientProfileSavedOnShutdown = false;
@@ -1369,16 +1344,14 @@ namespace SailwindCoop.Runtime
                 Dedicated.IsLocalEmbeddedOwner = false;
             }
 
-#if EMBEDDED_OWNER_UNITY_QA
-            if (privateQaLink != null &&
-                (EmbeddedHost?.CanInvokePrivateQaCanonicalConnect(privateQaLink, Dedicated) != true ||
-                 !IsolatedUnityQa.IsNumericFixtureEndpoint(target.Address) || target.Port != privateQaLink.Port))
+            if (ownerLink != null &&
+                (EmbeddedHost?.CanInvokeOwnerConnect(ownerLink, Dedicated) != true ||
+                 target.Address != "127.0.0.1" || target.Port != ownerLink.Port))
                 return;
-#endif
             var client = Dedicated;
             if (client != null) BindDedicatedJoinCallbacks(client, target);
             bool started = client != null &&
-                client.Connect(target.Address, target.Port, LocalPlayerName, avatar, coopSlot, _dedicatedPasscode);
+                client.Connect(target.Address, target.Port, LocalPlayerName, avatar, coopSlot, resolvedPasscode);
             if (!ReferenceEquals(client, Dedicated) || !ReferenceEquals(target, _activeJoinTarget)) return;
             if (started && fastInPlace)
             {
@@ -2028,16 +2001,11 @@ namespace SailwindCoop.Runtime
             SessionClock.Reset();
         }
 
-        private void TeardownSession(string reason, bool saveClientProfile, bool preserveDedicatedFailure = false
-#if EMBEDDED_OWNER_UNITY_QA
-            , EmbeddedHostController.PrivateQaOwnerLink privateQaLink = null
-#endif
-            )
+        private void TeardownSession(string reason, bool saveClientProfile, bool preserveDedicatedFailure = false,
+            EmbeddedHostController.OwnerLink ownerLink = null)
         {
-#if EMBEDDED_OWNER_UNITY_QA
-            if (privateQaLink == null && _privateOwnerJoin != null)
-                ForgetPrivateOwnerJoin(_privateOwnerJoin);
-#endif
+            if (ownerLink == null && _ownerJoin != null)
+                ForgetOwnerJoin(_ownerJoin);
             bool dedicatedNativeLoad = _dedicatedSlotSaved || _loadingDedicatedStagedWorld ||
                 (_sessionIsDedicated && GameState.currentlyLoading);
             bool unfinishedDedicatedScene = _sessionIsDedicated && !_clientCoopWorldLoaded &&
@@ -2087,14 +2055,10 @@ namespace SailwindCoop.Runtime
                 _loadingDedicatedStagedWorld = false;
                 Dedicated?.Bootstrap?.ClearStagedLoadFile();
             }
-#if EMBEDDED_OWNER_UNITY_QA
-            if (privateQaLink == null)
+            if (ownerLink == null)
                 EmbeddedHost?.Stop();
-            else if (EmbeddedHost?.TryHoldExactPrivateQaCandidateDuringCanonicalReset(privateQaLink, Dedicated) != true)
-                EmbeddedHost?.TryCancelPrivateUnityQaOwner(privateQaLink.Preparation);
-#else
-            EmbeddedHost?.Stop();
-#endif
+            else if (EmbeddedHost?.TryHoldOwnerDuringReset(ownerLink, Dedicated) != true)
+                EmbeddedHost?.TryCancelOwnerPreparation(ownerLink.Owner);
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();
             ResetClientSession();

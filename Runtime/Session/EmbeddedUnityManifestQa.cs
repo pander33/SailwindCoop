@@ -123,7 +123,7 @@ namespace SailwindCoop.Runtime
         {
             token = null;
             port = 0;
-            if (_unityQaWholeAttempt != null || !IsCurrentUnityQaOwner(preparation) ||
+            if (_ownerAttempt != null || !IsCurrentOwnerPreparation(preparation) ||
                 !_startCandidates.CanVerifyUnityQaManifest(preparation.Candidate)) return false;
             bool retained = false;
             try
@@ -136,19 +136,19 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
-                if (!retained) TryCancelPrivateUnityQaOwner(preparation);
+                if (!retained) TryCancelOwnerPreparation(preparation);
             }
         }
 
         // Preflight only. No private connection is created and there is no
         // claim of remote comparison, Proceed, readiness, or Playing.
         internal bool TryPreflightPrivateUnityQaManifest(UnityOwnerPreparation preparation, string pinnedSha256) =>
-            _unityQaWholeAttempt == null && TryPreflightPrivateUnityQaManifestCore(preparation, pinnedSha256);
+            _ownerAttempt == null && TryPreflightPrivateUnityQaManifestCore(preparation, pinnedSha256);
 
         private bool TryPreflightPrivateUnityQaManifestCore(UnityOwnerPreparation preparation, string pinnedSha256,
             Func<bool> ownsLiveLease = null)
         {
-            if (!IsCurrentUnityQaOwner(preparation) ||
+            if (!IsCurrentOwnerPreparation(preparation) ||
                 !_startCandidates.CanVerifyUnityQaManifest(preparation.Candidate)) return false;
             bool verified = false;
             try
@@ -165,7 +165,7 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
-                if (!verified) TryCancelPrivateUnityQaOwner(preparation);
+                if (!verified) TryCancelOwnerPreparation(preparation);
             }
         }
     }

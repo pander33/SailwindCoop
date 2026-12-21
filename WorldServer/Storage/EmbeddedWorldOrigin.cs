@@ -19,12 +19,13 @@ namespace SailwindCoop.WorldServer
             database.Sidecars.Add(SidecarKey, origin.Encode());
         }
 
-        internal static void RequireExisting(WorldDatabase database, Guid playerId, string publicKey)
+        internal static EmbeddedWorldOrigin RequireExisting(WorldDatabase database, Guid playerId, string publicKey)
         {
             if (database == null || !database.Sidecars.TryGetValue(SidecarKey, out var bytes) ||
                 !TryDecode(bytes, out var origin) ||
                 !origin.Matches(database.WorldId, database.WorldEpoch, playerId, publicKey))
                 throw new InvalidDataException("The selected world does not have a matching Embedded origin.");
+            return origin;
         }
         private const uint Magic = 0x4749524f; // ORIG
         private const byte Version = 1;

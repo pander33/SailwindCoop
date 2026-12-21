@@ -6,59 +6,25 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class EmbeddedHostController
     {
-        private bool CanAdvancePrivateUnityQaOrdinary(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt)
-        {
-            if (attempt == null || !ReferenceEquals(_unityQaWholeAttempt, attempt) ||
-                !IsCurrentUnityQaOwner(preparation) || !attempt.CanAdvance(preparation)) return false;
-            return ReferenceEquals(_unityQaWholeAttempt, attempt) && IsCurrentUnityQaOwner(preparation);
-        }
-
-        // Claim the deadline before opening, catalog, bind or pump.
-        internal bool TryPreparePrivateUnityQaOrdinary(DedicatedClientSession client, PlayableWorldSelection selection,
-            out UnityOwnerPreparation preparation, out EmbeddedOwnerAttempt attempt)
-        {
-            preparation = null;
-            attempt = null;
-            if (!TryPreparePrivateUnityQaOwner(client, selection, out var exact)) return false;
-            bool retained = false;
-            try
-            {
-                if (!TryBeginPrivateUnityWholeAttempt(exact, out var lease) ||
-                    !CanAdvancePrivateUnityQaOrdinary(exact, lease)) return false;
-                preparation = exact;
-                attempt = lease;
-                return retained = true;
-            }
-            finally
-            {
-                if (!retained) TryCancelPrivateUnityQaOwner(exact);
-            }
-        }
-
         internal bool TryPreparePrivateUnityQaAccess(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt) =>
-            CanAdvancePrivateUnityQaOrdinary(preparation, attempt) &&
+            CanAdvanceOwnerAttempt(preparation, attempt) &&
             TryRevalidatePrivateUnityOwnerSelection(preparation, out _) &&
             preparation.Client.TryLoadPrivateOwnerIdentity(preparation.Pin) &&
-            CanAdvancePrivateUnityQaOrdinary(preparation, attempt) &&
+            CanAdvanceOwnerAttempt(preparation, attempt) &&
             _startCandidates.TryPrepareUnityQaAccess(preparation.Candidate, preparation.Pin);
-
-        internal bool TryOpenPrivateUnityQaOrdinary(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt) =>
-            CanAdvancePrivateUnityQaOrdinary(preparation, attempt) &&
-            TryOpenPrivateUnityQaOwnerCore(preparation, () => CanAdvancePrivateUnityQaOrdinary(preparation, attempt)) &&
-            CanAdvancePrivateUnityQaOrdinary(preparation, attempt);
 
         internal bool TryPreflightPrivateUnityQaOrdinary(UnityOwnerPreparation preparation,
             EmbeddedOwnerAttempt attempt, string witness) =>
-            CanAdvancePrivateUnityQaOrdinary(preparation, attempt) &&
+            CanAdvanceOwnerAttempt(preparation, attempt) &&
             TryPreflightPrivateUnityQaManifestCore(preparation, witness,
-                () => CanAdvancePrivateUnityQaOrdinary(preparation, attempt)) &&
-            CanAdvancePrivateUnityQaOrdinary(preparation, attempt);
+                () => CanAdvanceOwnerAttempt(preparation, attempt)) &&
+            CanAdvanceOwnerAttempt(preparation, attempt);
 
         internal bool TryBindPrivateUnityQaOrdinary(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt,
             string witness, out int port)
         {
             port = 0;
-            bool OwnsLiveLease() => CanAdvancePrivateUnityQaOrdinary(preparation, attempt);
+            bool OwnsLiveLease() => CanAdvanceOwnerAttempt(preparation, attempt);
             if (!OwnsLiveLease() || !_startCandidates.CanVerifyUnityQaManifest(preparation.Candidate)) return false;
             bool retained = false;
             try
@@ -71,13 +37,13 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
-                if (!retained) TryCancelPrivateUnityQaOwner(preparation);
+                if (!retained) TryCancelOwnerPreparation(preparation);
             }
         }
 
         internal bool TryPollPrivateUnityQaOrdinary(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt)
         {
-            bool OwnsLiveLease() => CanAdvancePrivateUnityQaOrdinary(preparation, attempt);
+            bool OwnsLiveLease() => CanAdvanceOwnerAttempt(preparation, attempt);
             if (!OwnsLiveLease() || !_startCandidates.HasUnityQaOrdinaryLifecycle(preparation.Candidate)) return false;
             bool retained = false;
             try
@@ -87,7 +53,7 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
-                if (!retained) TryCancelPrivateUnityQaOwner(preparation);
+                if (!retained) TryCancelOwnerPreparation(preparation);
             }
         }
         // The existing exact candidate cancel/Stop/Dispose owns socket teardown.

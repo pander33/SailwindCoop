@@ -4,8 +4,8 @@ using System.IO;
 namespace SailwindCoop.WorldServer
 {
     // One instance owned by one EmbeddedHostController, on its serialized pump.
-    // These are unpublished candidates, never a playable host. In particular
-    // this lease does not expose a polling, binding or admission surface.
+    // The ticket spans preparation, opening, owner connection and retirement.
+    // No action on an old ticket may affect a replacement world.
     internal sealed partial class EmbeddedStartCandidates : IDisposable
     {
         internal sealed class Ticket
@@ -85,16 +85,16 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal bool OwnsCandidate(Ticket ticket) => !_disposed && Owns(ticket);
+
+        internal bool CanOpenCandidate(Ticket ticket) =>
+            OwnsCandidate(ticket) && _prepared != null && _host == null;
+
 #if EMBEDDED_OWNER_UNITY_QA
-        internal bool OwnsUnityQaCandidate(Ticket ticket) => !_disposed && Owns(ticket);
-
-        internal bool CanOpenUnityQaCandidate(Ticket ticket) =>
-            OwnsUnityQaCandidate(ticket) && _prepared != null && _host == null;
-
         // A retained (already bound) transport is not eligible for another
         // preflight/bind. Wrong phase is not a failed owner/catalog proof.
         internal bool CanVerifyUnityQaManifest(Ticket ticket) =>
-            OwnsUnityQaCandidate(ticket) && _host != null && _transport != null &&
+            OwnsCandidate(ticket) && _host != null && _transport != null &&
             _transport.IsIdleUnboundCandidate;
 
         internal bool TryBindUnityQaQuarantine(Ticket ticket, SailwindCoop.Runtime.EmbeddedUnityQaOwnerPin pin,
@@ -254,9 +254,8 @@ namespace SailwindCoop.WorldServer
 #endif
             try
             {
-                // The caller has never received the transport or host, and no
-                // APIs here can bind, tick, or publish them. Verify the cut a
-                // second time at disposal before suppressing a redundant save.
+                // Only an untouched Continue with a never-bound transport may
+                // suppress the extra shutdown checkpoint.
                 if (host != null && ticket?.Selection?.IsNew == false &&
                     host.TrySuppressExtraUnpublishedContinueCheckpoint(transport, _openedTick, _openedOpId, _openedGeneration))
                     return;
