@@ -95,7 +95,7 @@ namespace SailwindCoop.WorldServer
             return path;
         }
 
-        internal static void RequireSoloGenesisFiles(string directory, WorldDatabase state)
+        internal static string[] RequireSoloGenesisFiles(string directory, WorldDatabase state)
         {
             string generation = Path.Combine(directory, "generations", "000001");
             string sidecars = Path.Combine(generation, "sidecars");
@@ -108,6 +108,7 @@ namespace SailwindCoop.WorldServer
             };
             foreach (string key in state.Sidecars.Keys)
                 expected.Add(Path.Combine(sidecars, SanitizeFileName(key) + ".bin"));
+            string[] files = expected.Where(p => p != sidecars).Select(p => p.Substring(directory.Length + 1)).ToArray();
             foreach (string entry in Directory.EnumerateFileSystemEntries(generation).Concat(Directory.EnumerateFileSystemEntries(sidecars)))
             {
                 if (!expected.Remove(entry))
@@ -121,6 +122,7 @@ namespace SailwindCoop.WorldServer
             }
             if (expected.Count != 0)
                 throw new InvalidDataException("The Solo genesis checkpoint inventory is incomplete.");
+            return files;
         }
 
         private void WriteCheckpointEntry(string path, byte[] bytes)

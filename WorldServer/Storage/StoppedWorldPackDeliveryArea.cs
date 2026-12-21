@@ -60,15 +60,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("The selected stage and destination must be exact siblings in this owned delivery area.");
                 if (Exists(destination))
                     throw new IOException("The proposed World Pack destination already exists. Nothing was replaced.");
-                string leaf = Path.GetFileName(destination).ToUpperInvariant();
-                string key = CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(leaf));
-                string reservation = Path.Combine(DirectoryPath, ".delivery-target-" + key + ".lease");
-                FileStream elected;
-                try { elected = OpenNewReservation(reservation); }
-                catch (IOException ex) when (Exists(reservation))
-                {
-                    throw new IOException("This exact World Pack destination is already reserved.", ex);
-                }
+                var elected = ReserveExactSibling(DirectoryPath, destination);
 
                 _operationActive = true;
                 try
@@ -81,6 +73,22 @@ namespace SailwindCoop.WorldServer
                     }
                 }
                 finally { _operationActive = false; }
+            }
+        }
+
+        // Also used by the private Solo handoff into its independently
+        // approved owner worlds root. A reservation is never a world lock.
+        internal static FileStream ReserveExactSibling(string verifiedParent, string destination)
+        {
+            if (!string.Equals(Path.GetDirectoryName(destination), verifiedParent, EmbeddedLocalOwnerPin.PathComparison))
+                throw new InvalidDataException("Reserve only the exact sibling World Pack destination.");
+            string leaf = Path.GetFileName(destination).ToUpperInvariant();
+            string key = CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(leaf));
+            string reservation = Path.Combine(verifiedParent, ".delivery-target-" + key + ".lease");
+            try { return OpenNewReservation(reservation); }
+            catch (IOException ex) when (Exists(reservation))
+            {
+                throw new IOException("This exact World Pack destination is already reserved.", ex);
             }
         }
 

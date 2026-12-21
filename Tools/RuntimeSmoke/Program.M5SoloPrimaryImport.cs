@@ -34,6 +34,12 @@ internal static partial class Program
                     M5SoloBindsEmbeddedDestination(Fixture("bound"), Fixture("legacy")));
                 Test("M5 Solo rejects a destination collision before creating or replacing any world data", () =>
                     M5SoloRejectsBoundDestinationCollision(Fixture("target-collision")));
+                Test("M5 Solo delivers the exact closed copy once without reopening the game save", () =>
+                    M5SoloDeliversFenced(Fixture("delivery")));
+                Test("M5 Solo late target collision and lost delivery outcome leave all payloads offline", () =>
+                    M5SoloDeliveryHandlesFaults(Fixture("move-race"), Fixture("move-reply")));
+                Test("M5 Solo delivery rejects an old stage and an unrelated occupied destination", () =>
+                    M5SoloDeliveryRejectsUnsupported(Fixture("old-proof"), Fixture("foreign-target")));
                 Test("M5 Solo refuses an unsupported staged file path before reserving any world", () =>
                     M5SoloCheckStagePathBudget(Fixture("path")));
                 Test("M5 Solo requires exact held canonical native and identity primaries, no backup or hardlink", () =>
@@ -112,6 +118,14 @@ internal static partial class Program
                 .GetMethod("PrepareForEmbedded", M5SoloStatic).Invoke(null, new object[]
                 { Path.GetDirectoryName(Primary), Primary, Slot, ConfigPath, ProfileSlot, Owner, StageRoot, "Fixture Solo",
                     trustedRoot, current ?? (Func<bool>)(() => true) });
+
+        internal IDisposable PrepareDelivery(string stage, string target, Guid world, string digest, Func<bool> current = null) =>
+            (IDisposable)Plugin.GetType("SailwindCoop.Sync.PreparedSoloWorldDelivery", true)
+                .GetMethod("Prepare", M5SoloStatic).Invoke(null, new object[] { stage, target, world, digest, Key,
+                    current ?? (Func<bool>)(() => true) });
+
+        internal string Deliver(IDisposable pending, object intent = null) =>
+            pending.GetType().GetMethod("Deliver", M5SoloInstance).Invoke(pending, new[] { intent ?? Preview(pending) }).ToString();
 
         internal object Preview(IDisposable pending) =>
             pending.GetType().GetProperty("Preview", M5SoloInstance).GetValue(pending, null);
@@ -220,6 +234,131 @@ internal static partial class Program
                 "A competitor after preview is never adopted or modified and the import emits no payload.");
         }
         f.AssertOriginals();
+    }
+
+    private sealed class M5SoloDeliveryFixture
+    {
+        internal readonly string Stage, Root, Destination, Digest;
+        internal readonly Guid World;
+
+        internal M5SoloDeliveryFixture(string stage, string root, Guid world, string digest)
+        {
+            Stage = stage; Root = root; World = world; Digest = digest;
+            Destination = Path.Combine(root, world.ToString("N"));
+        }
+    }
+
+    private static M5SoloDeliveryFixture M5SoloMakeDeliveryStage(M5SoloFixture f, bool oldReceipt = false)
+    {
+        string root = Path.Combine(f.ConfigPath, "SailwindCoop", "embedded-worlds");
+        Directory.CreateDirectory(root);
+        using var prepared = oldReceipt ? f.Prepare() : f.PrepareForEmbedded(root);
+        var intent = f.Preview(prepared);
+        var world = (Guid)M5SoloField(intent, "WorldId");
+        return new M5SoloDeliveryFixture(f.Stage(prepared), root, world, (string)M5SoloField(intent, "SourceDigest"));
+    }
+
+    private static void M5SoloRejectHosting(M5SoloFixture f, string root, Guid world)
+    {
+        string directory = Path.Combine(root, world.ToString("N"));
+        M5SoloRefuses(() => f.Core("EmbeddedOwnedWorld").GetMethod("SelectCurrent", M5SoloStatic)
+            .Invoke(null, new object[] { root, world, f.Key }), "staged offline");
+        M5SoloRefuses(() => f.Core("PlayableWorldStartup").GetMethod("PrepareDedicated", M5SoloStatic)
+            .Invoke(null, new object[] { Path.Combine(directory, "server.config.json"), directory, directory, true }), "staged offline");
+    }
+
+    private static void M5SoloDeliversFenced(M5SoloFixture f)
+    {
+        var cut = M5SoloMakeDeliveryStage(f);
+        var initial = M5SoloSnapshot(cut.Stage);
+        // FileShare.None proves delivery does not reopen the original native
+        // input, while the key and exact prepared stage are still required.
+        using (new FileStream(f.Primary, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            object stale;
+            using (var prior = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest)) stale = f.Preview(prior);
+            using (var fresh = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+                M5SoloRefuses(() => f.Deliver(fresh, stale), "exact staged Solo delivery preview");
+            Assert(!Directory.EnumerateFileSystemEntries(cut.Root).Any(), "Preview and refusal leave the selected root empty.");
+            using (var copy = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+                Assert(f.Deliver(copy) == "Delivered", "The actual first operation moves one verified fenced image.");
+            M5SoloRejectHosting(f, cut.Root, cut.World);
+            var delivered = M5SoloSnapshot(cut.Destination);
+            Assert(delivered.Count == initial.Count && initial.All(p => delivered.TryGetValue(
+                Path.Combine(cut.Destination, p.Key.Substring(cut.Stage.Length + 1)), out string hash) && hash == p.Value),
+                "The full closed staged inventory, not merely the checkpoint, is identical at the exact destination.");
+            using (var reopened = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+                Assert(f.Deliver(reopened) == "AlreadyDelivered", "A later exact stopped verification is a read-only outcome.");
+            Assert(M5SoloSameFiles(cut.Destination, delivered) && M5SoloSameFiles(cut.Stage, initial) &&
+                Directory.GetFileSystemEntries(cut.Root).SequenceEqual(new[] { cut.Destination }),
+                "Replay writes neither world and creates no another mirror or durable reservation.");
+        }
+        f.AssertOriginals();
+    }
+
+    private static void M5SoloDeliveryHandlesFaults(M5SoloFixture collision, M5SoloFixture lost)
+    {
+        var cut = M5SoloMakeDeliveryStage(collision);
+        var stage = M5SoloSnapshot(cut.Stage);
+        var note = new byte[] { 8, 21, 34 };
+        string competitor = Path.Combine(cut.Destination, "competitor.fixture");
+        bool Race()
+        {
+            if (!Directory.Exists(cut.Destination) && Directory.EnumerateDirectories(cut.Root, ".world-pack-stage-*").Any())
+            {
+                Directory.CreateDirectory(cut.Destination);
+                File.WriteAllBytes(competitor, note);
+            }
+            return true;
+        }
+        using (var copy = collision.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, Race))
+            M5SoloRefuses(() => collision.Deliver(copy), "no-overwrite World Pack transition");
+        Assert(File.ReadAllBytes(competitor).SequenceEqual(note) && Directory.GetFileSystemEntries(cut.Destination).Length == 1 &&
+            M5SoloSameFiles(cut.Stage, stage) && File.Exists(Path.Combine(
+                Directory.EnumerateDirectories(cut.Root, ".world-pack-stage-*").Single(), ".world-pack-stage")),
+            "A late collision never replaces the final name or clears the mirror's physical fence.");
+        collision.AssertOriginals();
+
+        cut = M5SoloMakeDeliveryStage(lost);
+        stage = M5SoloSnapshot(cut.Stage);
+        using (var interrupted = lost.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest,
+            () => !Directory.Exists(cut.Destination)))
+            M5SoloRefuses(() => lost.Deliver(interrupted), "could not be verified as the exact fenced Solo delivery");
+        Assert(Directory.Exists(cut.Destination), "The deterministic fault is after the actual rename, not before copying.");
+        M5SoloRejectHosting(lost, cut.Root, cut.World);
+        var delivered = M5SoloSnapshot(cut.Destination);
+        using (var recovery = lost.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+            Assert(lost.Deliver(recovery) == "AlreadyDelivered", "Restart can reconcile, without republishing, the exact fenced outcome.");
+        Assert(M5SoloSameFiles(cut.Destination, delivered) && M5SoloSameFiles(cut.Stage, stage),
+            "No proof or fence changed during the recovery.");
+        lost.AssertOriginals();
+    }
+
+    private static void M5SoloDeliveryRejectsUnsupported(M5SoloFixture legacy, M5SoloFixture foreign)
+    {
+        var cut = M5SoloMakeDeliveryStage(legacy, oldReceipt: true);
+        var stage = M5SoloSnapshot(cut.Stage);
+        M5SoloRefuses(() => { using var denied = legacy.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest); },
+            "not bound to this exact slot");
+        Assert(M5SoloSameFiles(cut.Stage, stage) && !Directory.EnumerateFileSystemEntries(cut.Root).Any(),
+            "Delivery cannot elevate SWSO1 into acceptance of any canonical root.");
+        legacy.AssertOriginals();
+
+        cut = M5SoloMakeDeliveryStage(foreign);
+        string other = Path.Combine(foreign.Root, "other-embedded");
+        Directory.CreateDirectory(other);
+        M5SoloRefuses(() => { using var denied = foreign.PrepareDelivery(cut.Stage, other, cut.World, cut.Digest); },
+            "not bound to this exact slot");
+        Directory.CreateDirectory(cut.Destination);
+        File.WriteAllText(Path.Combine(cut.Destination, "foreign.fixture"), "do not replace");
+        var occupied = M5SoloSnapshot(cut.Destination);
+        using (var pending = foreign.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest))
+            M5SoloRefuses(() => foreign.Deliver(pending), "could not be verified as the exact fenced Solo delivery");
+        Assert(M5SoloSameFiles(cut.Destination, occupied) &&
+            Directory.GetFileSystemEntries(cut.Root).SequenceEqual(new[] { cut.Destination }) &&
+            !Directory.EnumerateFileSystemEntries(other).Any(),
+            "An occupied unrelated target is not a successful retry and is never adopted or modified.");
+        foreign.AssertOriginals();
     }
 
     private static void M5SoloCheckStagePathBudget(M5SoloFixture f)
@@ -631,11 +770,14 @@ internal static partial class Program
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         var methods = plugin.MainModule.Types.SelectMany(t => t.Methods).Where(m => m.HasBody).ToArray();
         var prepared = plugin.MainModule.GetType("SailwindCoop.Sync.PreparedSoloWorldImport");
+        var delivery = plugin.MainModule.GetType("SailwindCoop.Sync.PreparedSoloWorldDelivery");
         bool Calls(MethodDefinition m, Func<MethodReference, bool> predicate) =>
             m.Body.Instructions.Any(i => i.Operand is MethodReference call && predicate(call));
-        Assert(prepared != null && !prepared.IsPublic &&
-            !methods.Any(m => Calls(m, c => c.DeclaringType.FullName == prepared.FullName &&
-                (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded"))),
+        Assert(prepared != null && !prepared.IsPublic && delivery != null && !delivery.IsPublic &&
+            !methods.Any(m => Calls(m, c =>
+                (c.DeclaringType.FullName == prepared.FullName &&
+                    (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded")) ||
+                (c.DeclaringType.FullName == delivery.FullName && (c.Name == "Prepare" || c.Name == "Deliver")))),
             "No ordinary session, direct writer, menu or reverse operation invokes private Solo staging.");
     }
 }

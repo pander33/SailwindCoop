@@ -1,0 +1,258 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using SailwindCoop.Runtime;
+using SailwindCoop.WorldServer;
+
+namespace SailwindCoop.Sync
+{
+    // Private follow-up to SWSO2 staging. Neither Prepare nor retry reads a
+    // native Solo save. Success delivers an inert image, not a PlayableWorldSelection.
+    internal sealed class PreparedSoloWorldDelivery : IDisposable
+    {
+        internal enum Outcome { Delivered = 1, AlreadyDelivered = 2 }
+
+        internal sealed class Intent
+        {
+            internal readonly string StageDirectory, Destination, SourceDigest, Fingerprint;
+            internal readonly Guid WorldId, Owner;
+
+            internal Intent(string stage, string target, string source, string fingerprint, Guid world, Guid owner)
+            {
+                StageDirectory = stage; Destination = target; SourceDigest = source;
+                Fingerprint = fingerprint; WorldId = world; Owner = owner;
+            }
+        }
+
+        private sealed class StagedReceipt
+        {
+            internal readonly byte[] Bytes;
+            internal readonly string SourceDigest, Fingerprint, ConfigDigest;
+            internal readonly Guid World, Owner;
+
+            private StagedReceipt(byte[] bytes, string[] fields, Guid world, Guid owner)
+            {
+                Bytes = bytes; World = world; Owner = owner;
+                SourceDigest = fields[10]; Fingerprint = fields[11]; ConfigDigest = fields[12];
+            }
+
+            internal static StagedReceipt Read(string stage, string identity, SoloImportDestination target,
+                string selectedSourceDigest, Guid selectedOwner)
+            {
+                using var file = PreparedSoloWorldImport.OpenPrimary(Path.Combine(stage, StoppedWorldPackProof.SoloImportReceipt));
+                byte[] bytes = ReadBounded(file);
+                var fields = Encoding.ASCII.GetString(bytes).Split('\n');
+                if (fields.Length != 14 || fields[0] != "SWSO2" || fields[13].Length != 0 ||
+                    !CanonicalSlot(fields[1], out int soloSlot) || soloSlot < CoopSettingsLogic.MinSaveSlot ||
+                    soloSlot > CoopSettingsLogic.MaxVanillaSaveSlot || CoopSettingsLogic.IsDedicatedCoopSlot(soloSlot) ||
+                    !CanonicalSlot(fields[2], out int profileSlot) || !LocalInstanceSlot.IsValidSlot(profileSlot) ||
+                    Path.GetFileName(identity) != LocalInstanceSlot.FormatSlotFileName("coop_identity.key", profileSlot) ||
+                    fields[3] != selectedOwner.ToString("N") || fields[4] != target.WorldId.ToString("N") ||
+                    fields[6] != StoppedWorldPackProof.PathPin(identity) ||
+                    fields[7] != StoppedWorldPackProof.PathPin(stage) ||
+                    fields[8] != StoppedWorldPackProof.PathPin(target.OwnerRoot) ||
+                    fields[9] != StoppedWorldPackProof.PathPin(target.WorldDirectory) ||
+                    fields[10] != selectedSourceDigest)
+                    throw new InvalidDataException("The selected Solo receipt is not bound to this exact slot, stage, source and Embedded destination.");
+                for (int i = 5; i <= 12; ++i)
+                    if (StoppedWorldPackProof.Digest(fields[i]) != fields[i])
+                        throw new InvalidDataException("The selected Solo receipt is not canonical SWSO2 evidence.");
+                return new StagedReceipt(bytes, fields, target.WorldId, selectedOwner);
+            }
+
+            internal void RequireSame(FileStream file)
+            {
+                if (!ReadBounded(file).SequenceEqual(Bytes))
+                    throw new InvalidDataException("The exact destination-bound Solo receipt changed.");
+            }
+
+            private static byte[] ReadBounded(FileStream file)
+            {
+                const int Limit = 768;
+                if (file.Length <= 0 || file.Length > Limit)
+                    throw new InvalidDataException("The staged Solo receipt is outside its expected size.");
+                file.Position = 0;
+                using var reader = new BinaryReader(file, Encoding.ASCII, leaveOpen: true);
+                int length = (int)file.Length;
+                byte[] bytes = reader.ReadBytes(length);
+                if (bytes.Length != length || file.ReadByte() != -1)
+                    throw new InvalidDataException("The staged Solo receipt changed while reading.");
+                return bytes;
+            }
+
+            private static bool CanonicalSlot(string value, out int slot) =>
+                int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out slot) &&
+                value == slot.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private readonly object _gate = new object();
+        private readonly SoloImportDestination _target;
+        private readonly EmbeddedLocalOwnerPin _owner;
+        private readonly Func<bool> _ownerStillSelected;
+        private readonly StagedReceipt _receipt;
+        private readonly StoppedWorldPackCopy.FencedSoloImage _image;
+        private CheckpointWriter _stage;
+        private FileStream _identity;
+        private bool _delivering;
+        internal Intent Preview { get; }
+
+        private PreparedSoloWorldDelivery(CheckpointWriter stage, FileStream identity, SoloImportDestination target,
+            EmbeddedLocalOwnerPin owner, Func<bool> ownerStillSelected, StagedReceipt receipt)
+        {
+            _stage = stage; _identity = identity; _target = target; _owner = owner;
+            _ownerStillSelected = ownerStillSelected; _receipt = receipt;
+            Preview = new Intent(stage.RequireSoloImportStoppedLease(), target.WorldDirectory, receipt.SourceDigest,
+                receipt.Fingerprint, receipt.World, receipt.Owner);
+            _image = ReadExactImage(stage, Preview.StageDirectory);
+        }
+
+        // Get the current root and key from the ordinary held owner profile, not
+        // from the receipt, and keep checking that same profile/slot selection.
+        internal static PreparedSoloWorldDelivery Prepare(string selectedStage, string trustedEmbeddedWorldsRoot,
+            Guid selectedWorldId, string approvedSourceDigest, string selectedLocalIdentityPath, Func<bool> ownerStillSelected)
+        {
+            if (ownerStillSelected == null || !ownerStillSelected())
+                throw new InvalidDataException("Confirm the current local owner before delivering the staged Solo world.");
+            var target = SoloImportDestination.ForDelivery(trustedEmbeddedWorldsRoot, selectedWorldId);
+            string stage = StoppedWorldPackPreparation.ResolveNamedDirectory(selectedStage);
+            if (!string.Equals(stage, selectedStage, EmbeddedLocalOwnerPin.PathComparison) ||
+                Path.GetFileName(stage) != CheckpointWriter.WorldPackStagePrefix + selectedWorldId.ToString("N") ||
+                !StoppedWorldPackProof.SupportsActivationVolume(stage))
+                throw new InvalidDataException("Select the exact checked private Solo stage for this world UUID.");
+            string key = Path.GetFullPath(selectedLocalIdentityPath);
+            if (!string.Equals(key, selectedLocalIdentityPath, EmbeddedLocalOwnerPin.PathComparison))
+                throw new InvalidDataException("Select the exact current local identity primary.");
+
+            CheckpointWriter stopped = null;
+            FileStream identity = null;
+            try
+            {
+                stopped = CheckpointWriter.OpenExistingStoppedWorld(stage);
+                identity = PreparedSoloWorldImport.OpenPrimary(key);
+                var owner = EmbeddedLocalOwnerPin.ReadHeldPrimary(identity);
+                var receipt = StagedReceipt.Read(stopped.RequireSoloImportStoppedLease(), key, target,
+                    StoppedWorldPackProof.Digest(approvedSourceDigest), owner.PlayerId);
+                var preparation = new PreparedSoloWorldDelivery(stopped, identity, target, owner, ownerStillSelected, receipt);
+                preparation.RequireCurrentOwner();
+                return preparation;
+            }
+            catch
+            {
+                try { identity?.Dispose(); }
+                finally { stopped?.Dispose(); }
+                throw;
+            }
+        }
+
+        internal Outcome Deliver(Intent exactPreview)
+        {
+            lock (_gate)
+            {
+                RequireIdle();
+                if (_stage == null || _identity == null) throw new InvalidOperationException("The staged Solo delivery ended.");
+                _delivering = true;
+                try
+                {
+                    if (!ReferenceEquals(exactPreview, Preview))
+                        throw new InvalidDataException("Confirm this exact staged Solo delivery preview.");
+                    Recheck();
+                    if (_target.Exists)
+                    {
+                        VerifyDelivered();
+                        return Outcome.AlreadyDelivered;
+                    }
+                    using var reservation = StoppedWorldPackDeliveryArea.ReserveExactSibling(_target.OwnerRoot, _target.WorldDirectory);
+                    if (_target.Exists)
+                    {
+                        VerifyDelivered();
+                        return Outcome.AlreadyDelivered;
+                    }
+                    string mirror = Path.Combine(_target.OwnerRoot, CheckpointWriter.WorldPackStagePrefix + Guid.NewGuid().ToString("N"));
+                    StoppedWorldPackProof.CreateReservedSoloStageDirectory(mirror);
+                    _image.Mirror(_stage, mirror);
+                    // The separately created mirror may release its provisional
+                    // read lease for the move. The authoritative stage never does.
+                    using (var candidate = CheckpointWriter.OpenExistingStoppedWorld(mirror))
+                        _image.RequireSame(ReadExactImage(candidate, mirror));
+                    Recheck();
+                    _image.VerifyMirror(mirror);
+                    StoppedWorldPackProof.MoveFencedSoloMirror(mirror, _target);
+
+                    VerifyDelivered();
+                    return Outcome.Delivered;
+                }
+                finally
+                {
+                    try { Release(); }
+                    finally { _delivering = false; }
+                }
+            }
+        }
+
+        private void VerifyDelivered()
+        {
+            try
+            {
+                using var delivered = CheckpointWriter.OpenExistingStoppedWorld(_target.WorldDirectory);
+                _image.RequireSame(ReadExactImage(delivered, _target.WorldDirectory));
+                Recheck(); // The authoritative stage and the exact delivered path are both held.
+            }
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
+            {
+                throw new InvalidDataException("The occupied Embedded target could not be verified as the exact fenced Solo delivery. " +
+                    "Nothing was replaced and no activation was attempted.", ex);
+            }
+        }
+
+        private StoppedWorldPackCopy.FencedSoloImage ReadExactImage(CheckpointWriter stopped, string path)
+        {
+            using var receiptFile = PreparedSoloWorldImport.OpenPrimary(Path.Combine(path, StoppedWorldPackProof.SoloImportReceipt));
+            _receipt.RequireSame(receiptFile);
+            var files = PreparedSoloWorldImport.VerifyStoppedGenesis(stopped, path, _receipt.World, _receipt.Owner,
+                _owner, _receipt.Fingerprint, _receipt.ConfigDigest, out _, out _);
+            return StoppedWorldPackCopy.FencedSoloImage.Capture(stopped, files);
+        }
+
+        private void Recheck()
+        {
+            RequireCurrentOwner();
+            _target.RequireParent();
+            _image.RequireSame(ReadExactImage(_stage, Preview.StageDirectory));
+            RequireCurrentOwner();
+        }
+
+        private void RequireCurrentOwner()
+        {
+            if (!_ownerStillSelected() || !WindowsRegularReadHandle.Matches(_identity.SafeFileHandle, _identity.Name))
+                throw new InvalidDataException("The selected local owner changed before the Solo delivery.");
+            _identity.Position = 0;
+            var exact = EmbeddedLocalOwnerPin.ReadHeldPrimary(_identity);
+            if (!_owner.MatchesSelection(_identity.Name, exact.PlayerId, exact.PublicKey))
+                throw new InvalidDataException("The selected local owner changed before the Solo delivery.");
+        }
+
+        private void RequireIdle()
+        {
+            if (_delivering) throw new InvalidOperationException("The staged Solo delivery already has an active operation.");
+        }
+
+        private void Release()
+        {
+            var stage = _stage; var identity = _identity;
+            _stage = null; _identity = null;
+            try { identity?.Dispose(); }
+            finally { stage?.Dispose(); }
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                RequireIdle();
+                Release();
+            }
+        }
+    }
+}

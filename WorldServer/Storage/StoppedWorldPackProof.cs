@@ -263,6 +263,19 @@ namespace SailwindCoop.WorldServer
             });
         }
 
+        internal static void MoveFencedSoloMirror(string mirror, SoloImportDestination target)
+        {
+            string leaf = Path.GetFileName(mirror);
+            string prefix = CheckpointWriter.WorldPackStagePrefix;
+            if (!string.Equals(Path.GetDirectoryName(mirror), target.OwnerRoot, EmbeddedLocalOwnerPin.PathComparison) ||
+                !leaf.StartsWith(prefix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(leaf.Substring(prefix.Length), "N", out var id) || id == Guid.Empty)
+                throw new InvalidDataException("Move only the elected fenced sibling mirror.");
+            target.RequireParent();
+            StoppedWorldPackCopy.RequireKnownFence(mirror, CheckpointWriter.WorldPackStageMarker);
+            MoveProofThrough(mirror, target.WorldDirectory);
+        }
+
         private static void MoveProofThrough(string source, string destination)
         {
             // Callers construct same-directory paths. Request synchronous

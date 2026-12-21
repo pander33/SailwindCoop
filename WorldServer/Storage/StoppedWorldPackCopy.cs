@@ -175,6 +175,96 @@ namespace SailwindCoop.WorldServer
             VerifyDeliveryImage(payload);
         }
 
+        // Solo genesis has no WAL yet. Reuse this copier's no-replace,
+        // flush and exact inventory checks for its separate, known layout.
+        internal sealed class FencedSoloImage
+        {
+            private const long TotalLimit = 512L * 1024 * 1024;
+            private static readonly string Generation = Path.Combine("generations", "000001");
+            private readonly Written[] _files;
+
+            private FencedSoloImage(Written[] files) { _files = files; }
+
+            internal static FencedSoloImage Capture(CheckpointWriter lease, string[] verifiedGenerationFiles)
+            {
+                string root = lease.RequireSoloImportStoppedLease();
+                var names = new[] { CheckpointWriter.WorldPackStageMarker, ConfigName,
+                    CheckpointWriter.DurableCommandArchiveMarker, "template.save", StoppedWorldPackProof.SoloImportReceipt }
+                    .Concat(verifiedGenerationFiles).Concat(new[] { PointerName }).ToArray();
+                RequireExactInventory(root, Directories(root), names);
+                var files = new List<Written>(names.Length);
+                long remaining = TotalLimit;
+                foreach (string name in names)
+                {
+                    var file = ReadExactFile(root, name, Math.Min(PayloadLimit, remaining));
+                    remaining -= file.Length;
+                    files.Add(file);
+                }
+                var generationManifest = files.Single(f => f.Relative == Path.Combine(Generation, "manifest.json"));
+                if (generationManifest.Digest != files[files.Count - 1].Digest)
+                    throw new InvalidDataException("The private Solo stage generation manifest differs from its literal current pointer.");
+                return new FencedSoloImage(files.ToArray());
+            }
+
+            internal void RequireSame(FencedSoloImage other)
+            {
+                if (InventoryPin(_files) != InventoryPin(other._files))
+                    throw new InvalidDataException("The delivered Solo world is not the exact verified staged image.");
+            }
+
+            internal void Mirror(CheckpointWriter original, string reserved)
+            {
+                string source = original.RequireSoloImportStoppedLease();
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(reserved, allowMissing: false);
+                if (Directory.EnumerateFileSystemEntries(reserved).Any())
+                    throw new IOException("The elected Solo mirror was not empty. Nothing was replaced.");
+                var mirror = new StoppedWorldPackCopy(source, reserved);
+                foreach (var file in _files)
+                {
+                    if (file.Relative == PointerName)
+                        for (int i = mirror._directories.Count - 1; i >= 0; --i)
+                            CheckpointWriter.SyncStorageDirectory(mirror._directories[i]);
+                    mirror.CopyFile(file.Relative, file.Length, file.Digest);
+                    if (file.Relative == CheckpointWriter.WorldPackStageMarker)
+                        CheckpointWriter.SyncStorageDirectory(reserved);
+                }
+                // Do not open a new writer here. This independent lock name
+                // is used only after the actual canonical move.
+                using (var marker = new FileStream(Path.Combine(reserved, "world.lock"),
+                    FileMode.CreateNew, FileAccess.Write, FileShare.None)) marker.Flush(true);
+                CheckpointWriter.SyncStorageDirectory(reserved);
+            }
+
+            internal void VerifyMirror(string root)
+            {
+                RequireExactInventory(root, Directories(root), _files.Select(f => f.Relative));
+                for (int i = 1; i < _files.Length; ++i) RequireSameFile(root, _files[i]);
+                // Recheck the barrier last. The authoritative original remains
+                // locked throughout; this disposable mirror has no open child.
+                RequireSameFile(root, _files[0]);
+                RequireKnownFence(root, CheckpointWriter.WorldPackStageMarker);
+            }
+
+            private static string[] Directories(string root) => new[] { Path.Combine(root, "generations"),
+                Path.Combine(root, Generation), Path.Combine(root, Generation, "sidecars") };
+
+            private static void RequireSameFile(string root, Written pinned)
+            {
+                var file = ReadExactFile(root, pinned.Relative, pinned.Length);
+                if (file.Length != pinned.Length || file.Digest != pinned.Digest)
+                    throw new InvalidDataException("An exact Solo mirror entry changed: " + pinned.Relative);
+            }
+
+            private static Written ReadExactFile(string root, string name, long limit)
+            {
+                string path = Path.Combine(root, name);
+                using var file = OpenRegularRead(path);
+                if (!WindowsRegularReadHandle.Matches(file.SafeFileHandle, path) || file.Length > limit)
+                    throw new InvalidDataException("An exact stopped Solo image entry is linked or exceeds its copy limit.");
+                return new Written { Relative = name, Length = file.Length, Digest = Hash(file) };
+            }
+        }
+
         internal void VerifyDeliveryImage(string directory)
         {
             if (!WalJournal.ListClosedTransferSegments(directory).SequenceEqual(_segments))

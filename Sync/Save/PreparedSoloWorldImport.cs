@@ -207,10 +207,16 @@ namespace SailwindCoop.Sync
         }
 
         private void VerifyGenesis(CheckpointWriter stage, string expectedFingerprint, string expectedConfig,
-            out string fingerprint, out string digest, string temporaryReceipt = null)
+            out string fingerprint, out string digest, string temporaryReceipt = null) =>
+            VerifyStoppedGenesis(stage, Preview.StageDirectory, Preview.WorldId, Preview.Recipient, _owner,
+                expectedFingerprint, expectedConfig, out fingerprint, out digest, Preview.WorldName, temporaryReceipt);
+
+        internal static string[] VerifyStoppedGenesis(CheckpointWriter stage, string expectedPath, Guid world, Guid recipient,
+            EmbeddedLocalOwnerPin owner, string expectedFingerprint, string expectedConfig, out string fingerprint,
+            out string digest, string expectedTitle = null, string temporaryReceipt = null)
         {
             string path = stage.RequireSoloImportStoppedLease();
-            if (!string.Equals(path, Preview.StageDirectory, EmbeddedLocalOwnerPin.PathComparison) ||
+            if (!string.Equals(path, expectedPath, EmbeddedLocalOwnerPin.PathComparison) ||
                 !DedicatedWorldProfile.HasCurrentMarker(path))
                 throw new InvalidDataException("Select the checked private Solo import stage.");
             RequireStageEntries(path, temporaryReceipt);
@@ -231,22 +237,24 @@ namespace SailwindCoop.Sync
             var config = ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(path, "server.config.json"),
                 canonicalDedicated: true, out digest);
             DedicatedWorldProfile.RejectRawImport(config);
-            if ((expectedConfig != null && digest != expectedConfig) || config.WorldId != Preview.WorldId.ToString("N") ||
-                config.WorldName != Preview.WorldName || config.WorldDirectory != "." || config.AdminIds.Count != 0 ||
-                config.WhitelistIds.Count != 0 || config.EnableServerPlugins || config.ImportOwnerPlayerId != Preview.Recipient)
+            if ((expectedConfig != null && !string.Equals(digest, expectedConfig, StringComparison.OrdinalIgnoreCase)) ||
+                config.WorldId != world.ToString("N") || (expectedTitle != null && config.WorldName != expectedTitle) ||
+                config.WorldDirectory != "." || config.AdminIds.Count != 0 || config.WhitelistIds.Count != 0 ||
+                config.EnableServerPlugins || config.ImportOwnerPlayerId != recipient)
                 throw new InvalidDataException("The new Solo import configuration is not the expected owner-bound configuration.");
             if (!CheckpointWriter.TryLoadCurrentValidReadOnly(path, out var db, out var receipts, out var current) ||
                 current.Generation != 1L || current.LastOperationId != 0 || db.LastOperationId != 0 ||
                 db.WorldEpoch != 1UL || db.WorldId != config.WorldId || db.IsNewWorld || receipts.Count != 0 ||
-                !VanillaOwnerImport.IsFreshBoundPrivateTransfer(db, Preview.Recipient))
+                !VanillaOwnerImport.IsFreshBoundPrivateTransfer(db, recipient))
                 throw new InvalidDataException("The new Solo import has no verified current genesis for the selected recipient.");
             DedicatedWorldProfile.RequirePlayableCheckpoint(db, current);
-            _owner.RequireExistingOrigin(db);
-            CheckpointWriter.RequireSoloGenesisFiles(path, db);
+            owner.RequireExistingOrigin(db);
+            var files = CheckpointWriter.RequireSoloGenesisFiles(path, db);
             CheckpointWriter.ReadCheckpointTemplate(path, current, out _);
             fingerprint = current.DurableFingerprint();
-            if (expectedFingerprint != null && fingerprint != expectedFingerprint)
+            if (expectedFingerprint != null && !string.Equals(fingerprint, expectedFingerprint, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The verified Solo import cut differs from the exact converted genesis.");
+            return files;
         }
 
         private byte[] Receipt(string fingerprint, string configDigest) =>
@@ -307,7 +315,7 @@ namespace SailwindCoop.Sync
                 throw new InvalidDataException("The newly reserved Solo stage is no longer empty.");
         }
 
-        private static FileStream OpenPrimary(string path)
+        internal static FileStream OpenPrimary(string path)
         {
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(Path.GetDirectoryName(path), allowMissing: false);
             if (!CheckpointWriter.IsRegularCheckpointEntry(path))
