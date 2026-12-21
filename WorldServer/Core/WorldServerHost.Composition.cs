@@ -35,6 +35,9 @@ namespace SailwindCoop.WorldServer
             Ports = new PortCatalogService(_worldDir, EmitLog);
             VesselCatalog = new VesselCatalogService(_worldDir, EmitLog);
             ItemCatalog = new ItemCatalogService(_worldDir, EmitLog);
+            SailCatalog = new SailCatalogService(_worldDir, EmitLog);
+            CatalogOverrides = CatalogOverrideGuard.ValidateAndSummarize(ItemCatalog, VesselCatalog, Ports, SailCatalog, EmitLog);
+            CatalogOverrideGuard.ReconcileWorldPin(Database, CatalogOverrides, EmitLog);
             WalTx = WalTransactionService.CreateStandardReplayRouter(Database, Wal, Receipts, Economy, ModApi, readOnlyMode: false);
             Storage.BindTransactionService(WalTx);
             Economy.Ports = Ports;

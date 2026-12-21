@@ -95,6 +95,8 @@ namespace SailwindCoop.WorldServer
         public PortCatalogService Ports { get; private set; }
         public VesselCatalogService VesselCatalog { get; private set; }
         public ItemCatalogService ItemCatalog { get; private set; }
+        public SailCatalogService SailCatalog { get; private set; }
+        public CatalogOverrideSummary CatalogOverrides { get; private set; }
         public WalTransactionService WalTx { get; private set; }
         public ScopedReplicationService Replication { get; private set; }
 
@@ -149,7 +151,11 @@ namespace SailwindCoop.WorldServer
             bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false,
             Action<string> publishStartupConfig = null, bool qualifyStagedPaidVesselLayoutForTests = false,
             bool qualifyAtomicBoundMissionForTests = false, int atomicBoundMissionClaimLimitForTests = MaximumAtomicMissionClaims,
-            bool qualifyPaidVesselWireForTests = false, PlayableWorldSelection selection = null)
+            bool qualifyPaidVesselWireForTests = false, PlayableWorldSelection selection = null
+#if EMBEDDED_OWNER_UNITY_QA
+            , SailwindCoop.Runtime.EmbeddedUnityQaOwnerPin privateOwner = null
+#endif
+            )
         {
             bool productionWorld = standardStandaloneWorlds && !offlineMaintenanceMode;
             _qualifiedAtomicBoundMissionStage = qualifyAtomicBoundMissionForTests && !standardStandaloneWorlds && !offlineMaintenanceMode;
@@ -256,6 +262,10 @@ namespace SailwindCoop.WorldServer
                         DedicatedWorldProfile.RejectDroppedSave(_worldDir, Config);
                     }
                     selection?.Verify(loadedDb, loadedManifest);
+#if EMBEDDED_OWNER_UNITY_QA
+                    if (privateOwner != null && haveCheckpoint)
+                        EmbeddedWorldOrigin.RequireExisting(loadedDb, privateOwner.PlayerId, privateOwner.PublicKey);
+#endif
                     Config.RevalidateStartupConfig?.Invoke();
                     if (!haveCheckpoint)
                     {
@@ -419,6 +429,10 @@ namespace SailwindCoop.WorldServer
                             : WorldDatabase.CreateDefault(Config.WorldId);
                         if (durable)
                             Database.InitializeDurableCommandWorld(required);
+#if EMBEDDED_OWNER_UNITY_QA
+                        if (privateOwner != null && ReferenceEquals(selection, PlayableWorldSelection.New))
+                            EmbeddedWorldOrigin.RecordNew(Database, privateOwner.PlayerId, privateOwner.PublicKey);
+#endif
                         WorldBootstrapOrigin = "new-world";
                     }
                     if (Config.WorldId != Database.WorldId)
@@ -767,8 +781,11 @@ namespace SailwindCoop.WorldServer
         // Used only by the in-process host's Return to Main Menu action. Unlike an
         // irrevocable process shutdown, a failed write here must leave the session live.
         internal bool TrySaveAndDrainEmbeddedForMenu(Func<AtomicSaveFile.PreparedSlot> stageVanilla, out string error)
+            => TrySaveAndDrainForMenu(EmbeddedOwnerPlayerId != Guid.Empty, stageVanilla, out error);
+
+        private bool TrySaveAndDrainForMenu(bool hasOwner, Func<AtomicSaveFile.PreparedSlot> stageVanilla, out string error)
         {
-            if (EmbeddedOwnerPlayerId == Guid.Empty || _disposed || _finalDrainPhase != FinalDrainPhase.NotStarted)
+            if (!hasOwner || _disposed || _finalDrainPhase != FinalDrainPhase.NotStarted)
             {
                 error = "The embedded world is not available for a fresh checkpoint.";
                 return false;

@@ -2098,4 +2098,96 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                 "SubmitTransaction WAL write must survive server restart");
         }
     }
+
+    private sealed class Sprint4AtomicPlugin : SailwindCoop.Server.Contracts.ServerPluginBase
+    {
+        public SailwindCoop.Server.Contracts.IPluginContext Ctx { get; private set; }
+        private readonly SailwindCoop.Server.Contracts.PluginPermission _perms;
+        public Sprint4AtomicPlugin(SailwindCoop.Server.Contracts.PluginPermission perms) { _perms = perms; }
+        public override SailwindCoop.Server.Contracts.PluginMetadata Metadata => new SailwindCoop.Server.Contracts.PluginMetadata
+        {
+            Guid = "com.smoke.sprint4.atomic",
+            DisplayName = "Sprint4 Atomic",
+            Version = "1.0.0",
+            ApiVersion = 4,
+            RequestedPermissions = _perms,
+        };
+        public override void OnLoad(SailwindCoop.Server.Contracts.IPluginContext context) => Ctx = context;
+    }
+
+    private static void TestSprint4CatalogOverridesAndAtomicRegistrar(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "sprint4_catalog_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(worldDir);
+
+        // 1. sails-catalog.override.json + items-catalog.override.json collision detection & combined pin
+        File.WriteAllText(Path.Combine(worldDir, "items-catalog.override.json"),
+            "{\"items\":[{\"prefabIndex\":25001,\"name\":\"Custom Compass\",\"category\":\"nav\",\"isContainer\":false}]}",
+            Encoding.UTF8);
+        File.WriteAllText(Path.Combine(worldDir, "sails-catalog.override.json"),
+            "{\"sails\":[{\"sailPrefabIndex\":25001,\"name\":\"Colliding Gaff\",\"category\":\"gaff\",\"priceGold\":500,\"region\":0},{\"sailPrefabIndex\":25002,\"name\":\"Clean Gaff\",\"category\":\"gaff\",\"priceGold\":650,\"region\":1}]}",
+            Encoding.UTF8);
+
+        var cfg = new ServerConfig { WorldId = "sprint4-catalog", EnableServerPlugins = true };
+        string pin1;
+        var logs = new List<string>();
+        using (var host = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfg))
+        {
+            Assert(host.SailCatalog != null && host.SailCatalog.Count == 2, "Expected 2 sails from sails-catalog.override.json");
+            Assert(host.SailCatalog.TryGetSail(25002, out var gaff) && gaff.Name == "Clean Gaff" && gaff.PriceGold == 650,
+                "Expected Clean Gaff entry in SailCatalog");
+            Assert(host.CatalogOverrides != null && host.CatalogOverrides.HasAnyOverride &&
+                   !string.IsNullOrEmpty(host.CatalogOverrides.CombinedPinHex) &&
+                   !string.IsNullOrEmpty(host.CatalogOverrides.ItemsDigestHex) &&
+                   !string.IsNullOrEmpty(host.CatalogOverrides.SailsDigestHex),
+                "CatalogOverrides must compute per-catalog and combined SHA-256 digests");
+            Assert(host.CatalogOverrides.Issues.Length == 1 && host.CatalogOverrides.Issues[0].Contains("25001"),
+                "CatalogOverrideGuard must detect sail/item prefab #25001 collision");
+            pin1 = host.CatalogOverrides.CombinedPinHex;
+            Assert(host.Database.Sidecars.TryGetValue(CatalogOverrideGuard.SidecarCatalogOverridesPin, out byte[] storedPin) &&
+                   Encoding.UTF8.GetString(storedPin) == pin1,
+                "Combined catalog override pin must be persisted in world sidecar");
+
+            // 2. IPluginContext.AtomicCatalog permission + provider namespace guard
+            var deniedPlugin = new Sprint4AtomicPlugin(SailwindCoop.Server.Contracts.PluginPermission.WorldRead);
+            host.RegisterServerPluginV4(deniedPlugin);
+            bool threwDenied = false;
+            try
+            {
+                deniedPlugin.Ctx.AtomicCatalog.Submit(new SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack(
+                    "com.smoke.sprint4.atomic", 1, "1.0.5"));
+            }
+            catch (UnauthorizedAccessException) { threwDenied = true; }
+            Assert(threwDenied, "AtomicCatalog.Submit must require PluginPermission.CatalogAuthoring");
+        }
+
+        // Verify valid CatalogAuthoring plugin + foreign ProviderId rejection + override pin change warning
+        File.WriteAllText(Path.Combine(worldDir, "sails-catalog.override.json"),
+            "{\"sails\":[{\"sailPrefabIndex\":25002,\"name\":\"Clean Gaff v2\",\"category\":\"gaff\",\"priceGold\":700,\"region\":1}]}",
+            Encoding.UTF8);
+        using (var host2 = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfg))
+        {
+            Assert(host2.CatalogOverrides.Issues.Length == 0, "Removing colliding sail must yield 0 issues");
+            Assert(host2.CatalogOverrides.CombinedPinHex != pin1, "Changing sails-catalog.override.json must change CombinedPinHex");
+            CatalogOverrideGuard.ReconcileWorldPin(host2.Database, new CatalogOverrideSummary { CombinedPinHex = pin1 }, m => logs.Add(m));
+            Assert(logs.Any(l => l.Contains("pin changed")), "ReconcileWorldPin must warn when override pin changes");
+
+            var okPlugin = new Sprint4AtomicPlugin(SailwindCoop.Server.Contracts.PluginPermission.WorldRead |
+                                                   SailwindCoop.Server.Contracts.PluginPermission.CatalogAuthoring);
+            host2.RegisterServerPluginV4(okPlugin);
+            bool threwSpoof = false;
+            try
+            {
+                okPlugin.Ctx.AtomicCatalog.Submit(new SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack(
+                    "com.other.spoofed", 1, "1.0.5"));
+            }
+            catch (UnauthorizedAccessException) { threwSpoof = true; }
+            Assert(threwSpoof, "AtomicCatalog.Submit must block foreign ProviderId spoofing");
+
+            okPlugin.Ctx.AtomicCatalog.Submit(new SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack(
+                "com.smoke.sprint4.atomic", 1, "1.0.5",
+                items: new[] { new SailwindCoop.Server.Contracts.Atomics.AtomicItemDefinition("com.smoke.sprint4.atomic:compass", 1, 1, 25003, "vanilla.generic") }));
+            Assert(host2.GetSubmittedPluginAtomicPacks().Count == 1, "Submitted atomic pack must be stored on WorldServerHost");
+        }
+    }
 }

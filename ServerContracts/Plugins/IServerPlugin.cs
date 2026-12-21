@@ -22,6 +22,7 @@ namespace SailwindCoop.Server.Contracts
         IPanelExtensionContract Panel { get; }
         ISchedulerContract Scheduler { get; }
         IPluginStorageService Storage { get; }
+        Atomics.IAtomicCatalogRegistrarV1 AtomicCatalog { get; }
     }
 
     /// <summary>

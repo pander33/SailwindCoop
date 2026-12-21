@@ -258,6 +258,7 @@ internal static partial class Program
         public SailwindCoop.Server.Contracts.IPanelExtensionContract Panel => this;
         public SailwindCoop.Server.Contracts.ISchedulerContract Scheduler => this;
         public SailwindCoop.Server.Contracts.IPluginStorageService Storage => this;
+        public SailwindCoop.Server.Contracts.Atomics.IAtomicCatalogRegistrarV1 AtomicCatalog => null;
 
         public long CurrentServerTick { get; set; } = 100;
         public int GameDay { get; set; } = 5;

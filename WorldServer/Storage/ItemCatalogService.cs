@@ -39,6 +39,8 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<int, ItemCatalogEntry> _entries = new Dictionary<int, ItemCatalogEntry>();
         private readonly Action<string> _log;
 
+        public string OverrideDigestHex { get; private set; } = "";
+
         public ItemCatalogService(string worldDir = null, Action<string> log = null)
         {
             _log = log;
@@ -127,8 +129,10 @@ namespace SailwindCoop.WorldServer
                     _log?.Invoke("[ItemCatalog] Refused oversized override (" + info.Length + " bytes): " + overridePath);
                     return;
                 }
-                string json = File.ReadAllText(overridePath, Encoding.UTF8);
+                byte[] rawBytes = File.ReadAllBytes(overridePath);
+                string json = Encoding.UTF8.GetString(rawBytes);
                 int applied = ApplyJson(json, isOverride: true);
+                OverrideDigestHex = CatalogOverrideGuard.ComputeSha256Hex(rawBytes);
                 if (applied > 0)
                     _log?.Invoke("[ItemCatalog] Loaded " + applied + " item override(s) from " + overridePath);
             }

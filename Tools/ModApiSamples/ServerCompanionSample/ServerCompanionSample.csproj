@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <AssemblyName>ServerCompanionSample</AssemblyName>
+    <RootNamespace>ServerCompanionSample</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <ContractsPath Condition="'$(ContractsPath)' == '' And Exists('$(MSBuildProjectDirectory)/../../ref/net10.0/SailwindCoop.Server.Contracts.dll')">$(MSBuildProjectDirectory)/../../ref/net10.0/SailwindCoop.Server.Contracts.dll</ContractsPath>
+    <ContractsProject>../../../ServerContracts/SailwindCoop.Server.Contracts.csproj</ContractsProject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ContractsPath)' != ''">
+    <Reference Include="SailwindCoop.Server.Contracts">
+      <HintPath>$(ContractsPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(ContractsPath)' == '' And Exists('$(ContractsProject)')">
+    <ProjectReference Include="$(ContractsProject)" Private="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="ServerCompanionSample.plugin.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

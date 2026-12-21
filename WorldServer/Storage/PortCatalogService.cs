@@ -28,6 +28,7 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<int, List<VesselSpawnService.PierBerthSpec>> _extraBerthsByPort = new Dictionary<int, List<VesselSpawnService.PierBerthSpec>>();
         private readonly Dictionary<int, VesselSpawnService.AnchorageSpec> _customAnchoragesByPort = new Dictionary<int, VesselSpawnService.AnchorageSpec>();
         private readonly Action<string> _log;
+        public string OverrideDigestHex { get; private set; } = "";
         // Replay in registration order so unloading an override reveals the previous owner.
         private sealed class Registration
         {
@@ -210,8 +211,10 @@ namespace SailwindCoop.WorldServer
                     _log?.Invoke("[PortCatalog] Ignored symlink port-berths.override.json");
                     return;
                 }
-                string json = File.ReadAllText(overridePath, Encoding.UTF8);
+                byte[] rawBytes = File.ReadAllBytes(overridePath);
+                string json = Encoding.UTF8.GetString(rawBytes);
                 Dictionary<string, object> parsed = SimpleJson.ParseObject(json);
+                OverrideDigestHex = CatalogOverrideGuard.ComputeSha256Hex(rawBytes);
                 if (!parsed.TryGetValue("ports", out object portsObj) || !(portsObj is List<object> ports))
                     return;
 

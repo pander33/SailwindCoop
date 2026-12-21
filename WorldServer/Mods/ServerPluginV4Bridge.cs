@@ -53,8 +53,14 @@ namespace SailwindCoop.WorldServer
 
         private readonly List<RegisteredV4Plugin> _v4Plugins = new List<RegisteredV4Plugin>();
         private readonly ServiceContainer _pluginServices = new ServiceContainer();
+        private readonly List<SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack> _submittedAtomicPacks =
+            new List<SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack>();
 
         public int V4PluginCount => _v4Plugins.Count;
+        public IReadOnlyList<SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack> GetSubmittedPluginAtomicPacks()
+        {
+            lock (_submittedAtomicPacks) return _submittedAtomicPacks.ToArray();
+        }
 
         private static bool MeetsMinimumVersion(string actual, string minimum)
         {
@@ -279,6 +285,7 @@ namespace SailwindCoop.WorldServer
             public IPanelExtensionContract Panel { get; }
             public ISchedulerContract Scheduler { get; }
             public IPluginStorageService Storage { get; }
+            public SailwindCoop.Server.Contracts.Atomics.IAtomicCatalogRegistrarV1 AtomicCatalog { get; }
 
             public V4PluginContext(WorldServerHost host, RegisteredV4Plugin entry, ISailwindServerContext legacy)
             {
@@ -302,6 +309,7 @@ namespace SailwindCoop.WorldServer
                 Panel = new PanelExtensionAdapter(host, entry, this);
                 Scheduler = new SchedulerAdapter(host, entry);
                 Storage = new PluginStorageAdapter(host, legacy, entry.Metadata.Guid, this);
+                AtomicCatalog = new AtomicCatalogRegistrarAdapter(host, entry, this);
             }
 
             public void Require(PluginPermission permission, string operation)
@@ -1777,6 +1785,41 @@ namespace SailwindCoop.WorldServer
                 if (string.IsNullOrWhiteSpace(key) || key.Length > 64)
                     throw new ArgumentException("Sidecar key must be 1..64 characters.", nameof(key));
                 return "plugin:" + _guid + ":" + key.Trim();
+            }
+        }
+
+        private sealed class AtomicCatalogRegistrarAdapter : SailwindCoop.Server.Contracts.Atomics.IAtomicCatalogRegistrarV1
+        {
+            private readonly WorldServerHost _host;
+            private readonly RegisteredV4Plugin _entry;
+            private readonly V4PluginContext _ctx;
+
+            public AtomicCatalogRegistrarAdapter(WorldServerHost host, RegisteredV4Plugin entry, V4PluginContext ctx)
+            {
+                _host = host;
+                _entry = entry;
+                _ctx = ctx;
+            }
+
+            public void Submit(SailwindCoop.Server.Contracts.Atomics.AtomicProviderPack pack)
+            {
+                _ctx.Require(PluginPermission.CatalogAuthoring, nameof(Submit));
+                if (pack == null) throw new ArgumentNullException(nameof(pack));
+                string providerId = (pack.ProviderId ?? "").Trim();
+                string pluginGuid = (_entry.Metadata.Guid ?? "").Trim();
+                if (string.IsNullOrEmpty(providerId) ||
+                    (!string.Equals(providerId, pluginGuid, StringComparison.OrdinalIgnoreCase) &&
+                     !providerId.StartsWith(pluginGuid + ".", StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new UnauthorizedAccessException(
+                        "AtomicProviderPack.ProviderId '" + providerId + "' must match plugin GUID '" + pluginGuid + "' or use it as a namespace prefix.");
+                }
+                lock (_host._submittedAtomicPacks)
+                {
+                    if (_host._submittedAtomicPacks.Count >= 64)
+                        throw new InvalidOperationException("Plugin atomic pack limit reached (64).");
+                    _host._submittedAtomicPacks.Add(pack);
+                }
             }
         }
     }

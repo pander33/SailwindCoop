@@ -63,6 +63,8 @@ namespace SailwindCoop.WorldServer
         private readonly HashSet<int> _saleBlocked = new HashSet<int>();
         private readonly Action<string> _log;
 
+        public string OverrideDigestHex { get; private set; } = "";
+
         private int _defaultShipPriceGold = 2500;
         private int _defaultHouseMinPriceGold = 5000;
         private float _defaultSellRefundRatio = 0.5f;
@@ -249,8 +251,10 @@ namespace SailwindCoop.WorldServer
                     _log?.Invoke("[VesselCatalog] Refused oversized override: " + overridePath);
                     return;
                 }
-                string json = File.ReadAllText(overridePath, Encoding.UTF8);
+                byte[] rawBytes = File.ReadAllBytes(overridePath);
+                string json = Encoding.UTF8.GetString(rawBytes);
                 int applied = ApplyJson(json, isOverride: true);
+                OverrideDigestHex = CatalogOverrideGuard.ComputeSha256Hex(rawBytes);
                 _log?.Invoke("[VesselCatalog] Loaded " + applied + " vessel override(s) from " + overridePath);
             }
             catch (Exception ex)

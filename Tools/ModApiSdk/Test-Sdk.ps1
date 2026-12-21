@@ -24,6 +24,7 @@ $required = @(
     'README.md',
     'VERSIONS.md',
     'CoopModBridge.cs',
+    'New-WorldContentManifest.ps1',
     'Test-Sdk.ps1',
     'ClientStarter/SailwindModStarter.cs',
     'ClientStarter/SailwindModStarter.csproj',
@@ -35,6 +36,13 @@ $required = @(
     'Samples/LanternCrate/LanternPlugin.cs',
     'Samples/LanternCrate/README.md',
     'Samples/LanternCrate/world-content.v1.json',
+    'Samples/DeckMechanicSample/DeckMechanicSample.csproj',
+    'Samples/DeckMechanicSample/DeckMechanicPlugin.cs',
+    'Samples/DeckMechanicSample/README.md',
+    'Samples/ServerCompanionSample/ServerCompanionSample.csproj',
+    'Samples/ServerCompanionSample/ServerCompanionPlugin.cs',
+    'Samples/ServerCompanionSample/ServerCompanionSample.plugin.json',
+    'Samples/ServerCompanionSample/README.md',
     'ref/net10.0/SailwindCoop.Server.Contracts.dll'
 )
 if ($manifest) {

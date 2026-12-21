@@ -1,0 +1,121 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$ManifestPath,
+    [switch]$UpdateInPlace,
+    [switch]$EmitCSharp
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Get-Crc32([byte[]]$Bytes) {
+    [uint32]$crc = [uint32]::MaxValue
+    [uint32]$poly = [uint32]0xEDB88320L
+    foreach ($b in $Bytes) {
+        $crc = [uint32]($crc -bxor [uint32]$b)
+        for ($bit = 0; $bit -lt 8; $bit++) {
+            if (($crc -band [uint32]1) -ne 0) {
+                $crc = [uint32](([uint32]($crc -shr 1)) -bxor $poly)
+            } else {
+                $crc = [uint32]($crc -shr 1)
+            }
+        }
+    }
+    [uint32]$result = [uint32]($crc -bxor [uint32]::MaxValue)
+    if ($result -eq 0) { return [uint32]1 }
+    return $result
+}
+
+function Get-RowFingerprint([string[]]$Rows) {
+    $sorted = [string[]]($Rows | Sort-Object { $_ } -CaseSensitive)
+    $text = ($sorted -join "`n") + "`n"
+    $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+    return Get-Crc32 $bytes
+}
+
+$fullPath = (Resolve-Path -LiteralPath $ManifestPath).Path
+$rawText = [IO.File]::ReadAllText($fullPath)
+$doc = $rawText | ConvertFrom-Json
+if ($doc.schema -ne 1) { throw "Unsupported world-content schema '$($doc.schema)'. Expected 1." }
+if (!$doc.mods -or $doc.mods.Count -eq 0) { throw 'Manifest contains no mods.' }
+
+$summary = @()
+foreach ($mod in $doc.mods) {
+    $guid = [string]$mod.guid
+    if ([string]::IsNullOrWhiteSpace($guid)) { throw 'Mod entry is missing guid.' }
+    if (!$mod.products -or $mod.products.Count -eq 0) { throw "Mod '$guid' has no products." }
+    if (!$mod.offers -or $mod.offers.Count -eq 0) { throw "Mod '$guid' has no offers." }
+
+    $productRows = @()
+    $productKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $usedPrefabs = [Collections.Generic.HashSet[int]]::new()
+    foreach ($p in $mod.products) {
+        $key = [string]$p.key
+        $box = [int]$p.boxPrefab
+        $unit = [int]$p.unitPrefab
+        $cap = [int]$p.capacity
+        if ($key -notmatch '^[a-z0-9_-]{1,48}$') { throw "Invalid product key '$key' in '$guid'." }
+        if (!$productKeys.Add($key)) { throw "Duplicate product key '$key' in '$guid'." }
+        if ($box -lt 24560 -or $box -gt 32767 -or $unit -lt 24560 -or $unit -gt 32767 -or $box -eq $unit) {
+            throw "Product '$key' prefabs ($box, $unit) must be distinct and within 24560..32767."
+        }
+        if (!$usedPrefabs.Add($box) -or !$usedPrefabs.Add($unit)) {
+            throw "Duplicate prefab slot in '$guid'."
+        }
+        if ($cap -lt 1 -or $cap -gt 64) { throw "Product '$key' capacity ($cap) must be in 1..64." }
+        $productRows += ('{0}:{1}:{2}:{3}' -f $key, $box, $unit, $cap)
+    }
+
+    $offerRows = @()
+    $offerKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($o in $mod.offers) {
+        $okey = [string]$o.key
+        $pkey = [string]$o.product
+        $port = [int]$o.port
+        $cur = [int]$o.currency
+        $price = [int]$o.price
+        $restock = [int]$o.restockMs
+        if ($okey -notmatch '^[a-z0-9_-]{1,48}$') { throw "Invalid offer key '$okey' in '$guid'." }
+        if (!$offerKeys.Add($okey)) { throw "Duplicate offer key '$okey' in '$guid'." }
+        if (!$productKeys.Contains($pkey)) { throw "Offer '$okey' references unknown product '$pkey'." }
+        if ($cur -lt 0 -or $cur -gt 3) { throw "Offer '$okey' currency ($cur) must be 0..3." }
+        if ($price -lt 1 -or $price -gt 10000000) { throw "Offer '$okey' price ($price) out of range." }
+        if ($restock -lt 1000) { throw "Offer '$okey' restockMs ($restock) must be >= 1000." }
+        $offerRows += ('{0}:{1}:{2}:{3}:{4}:{5}' -f $okey, $pkey, $port, $cur, $price, $restock)
+    }
+
+    $prefabFp = Get-RowFingerprint $productRows
+    $configFp = Get-RowFingerprint $offerRows
+    $prefabHex = $prefabFp.ToString('x8')
+    $configHex = $configFp.ToString('x8')
+
+    if ($UpdateInPlace) {
+        $mod.prefabFingerprint = $prefabHex
+        $mod.configFingerprint = $configHex
+    }
+
+    $summary += [ordered]@{
+        guid = $guid
+        prefabFingerprint = $prefabHex
+        configFingerprint = $configHex
+        prefabMatch = ($mod.prefabFingerprint -ieq $prefabHex)
+        configMatch = ($mod.configFingerprint -ieq $configHex)
+    }
+
+    if ($EmitCSharp) {
+        Write-Output "// $guid"
+        Write-Output "const uint ConfigFingerprint = 0x${configHex}u;"
+        Write-Output "const uint PrefabFingerprint = 0x${prefabHex}u;"
+    }
+}
+
+if ($UpdateInPlace) {
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $updated = ($doc | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"
+    [IO.File]::WriteAllText($fullPath, $updated + "`n", $utf8)
+}
+
+if (!$EmitCSharp) {
+    $summary | ConvertTo-Json -Depth 5
+}

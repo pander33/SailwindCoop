@@ -31,6 +31,7 @@ $files = [ordered]@{
     'README.md' = 'Tools/ModApiSdk/README-SDK-PACKAGE.md'
     'VERSIONS.md' = 'docs/mod-api/VERSIONS.md'
     'CoopModBridge.cs' = 'Tools/ModApiSdk/CoopModBridge.cs'
+    'New-WorldContentManifest.ps1' = 'Tools/ModApiSdk/New-WorldContentManifest.ps1'
     'Test-Sdk.ps1' = 'Tools/ModApiSdk/Test-Sdk.ps1'
     'ClientStarter/SailwindModStarter.cs' = 'Tools/ModApiSdk/ClientStarter/SailwindModStarter.cs'
     'ClientStarter/SailwindModStarter.csproj' = 'Tools/ModApiSdk/ClientStarter/SailwindModStarter.csproj'
@@ -42,6 +43,13 @@ $files = [ordered]@{
     'Samples/LanternCrate/LanternPlugin.cs' = 'Tools/ModApiSamples/LanternCrate/LanternPlugin.cs'
     'Samples/LanternCrate/README.md' = 'Tools/ModApiSamples/LanternCrate/README.md'
     'Samples/LanternCrate/world-content.v1.json' = 'Tools/ModApiSamples/LanternCrate/world-content.v1.json'
+    'Samples/DeckMechanicSample/DeckMechanicSample.csproj' = 'Tools/ModApiSamples/DeckMechanicSample/DeckMechanicSample.csproj'
+    'Samples/DeckMechanicSample/DeckMechanicPlugin.cs' = 'Tools/ModApiSamples/DeckMechanicSample/DeckMechanicPlugin.cs'
+    'Samples/DeckMechanicSample/README.md' = 'Tools/ModApiSamples/DeckMechanicSample/README.md'
+    'Samples/ServerCompanionSample/ServerCompanionSample.csproj' = 'Tools/ModApiSamples/ServerCompanionSample/ServerCompanionSample.csproj'
+    'Samples/ServerCompanionSample/ServerCompanionPlugin.cs' = 'Tools/ModApiSamples/ServerCompanionSample/ServerCompanionPlugin.cs'
+    'Samples/ServerCompanionSample/ServerCompanionSample.plugin.json' = 'Tools/ModApiSamples/ServerCompanionSample/ServerCompanionSample.plugin.json'
+    'Samples/ServerCompanionSample/README.md' = 'Tools/ModApiSamples/ServerCompanionSample/README.md'
 }
 $ref = 'ref/net10.0/SailwindCoop.Server.Contracts.dll'
 $archivePath = $null
@@ -89,13 +97,25 @@ try {
         !(Test-Path -LiteralPath (Join-Path $serverOutput 'MySailwindPlugin.dll'))) {
         throw 'Server starter output must include the plugin but not the Contracts DLL.'
     }
+    Build-Project @((Join-Path $stage 'Samples/ServerCompanionSample/ServerCompanionSample.csproj'), '-c', 'Release', '--nologo')
+    $companionOutput = Join-Path $stage 'Samples/ServerCompanionSample/bin/Release'
+    if ((Test-Path -LiteralPath (Join-Path $companionOutput 'SailwindCoop.Server.Contracts.dll')) -or
+        !(Test-Path -LiteralPath (Join-Path $companionOutput 'ServerCompanionSample.dll'))) {
+        throw 'ServerCompanionSample output must include only its plugin DLL, not Contracts.'
+    }
     if (!$SkipClientBuild) {
         Build-Project @((Join-Path $stage 'ClientStarter/SailwindModStarter.csproj'), '-c', 'Release', '--nologo', "-p:GameDir=$GameDir")
         Build-Project @((Join-Path $stage 'Samples/LanternCrate/LanternCrate.csproj'), '-c', 'Release', '--nologo', "-p:GameDir=$GameDir")
+        Build-Project @((Join-Path $stage 'Samples/DeckMechanicSample/DeckMechanicSample.csproj'), '-c', 'Release', '--nologo', "-p:GameDir=$GameDir")
         $sampleOutput = Join-Path $stage 'Samples/LanternCrate/bin/Release/net46'
         [string[]]$sampleDlls = @(Get-ChildItem -LiteralPath $sampleOutput -Filter '*.dll' -File | Select-Object -ExpandProperty Name)
         if ($sampleDlls.Count -ne 1 -or $sampleDlls[0] -cne 'LanternCrate.dll') {
             throw 'The LanternCrate sample must output only its own DLL.'
+        }
+        $deckOutput = Join-Path $stage 'Samples/DeckMechanicSample/bin/Release/net46'
+        [string[]]$deckDlls = @(Get-ChildItem -LiteralPath $deckOutput -Filter '*.dll' -File | Select-Object -ExpandProperty Name)
+        if ($deckDlls.Count -ne 1 -or $deckDlls[0] -cne 'DeckMechanicSample.dll') {
+            throw 'The DeckMechanicSample must output only its own DLL.'
         }
         $clientOutput = Join-Path $stage 'ClientStarter/bin/Release/net46'
         [string[]]$clientDlls = @(Get-ChildItem -LiteralPath $clientOutput -Filter '*.dll' -File | Select-Object -ExpandProperty Name)

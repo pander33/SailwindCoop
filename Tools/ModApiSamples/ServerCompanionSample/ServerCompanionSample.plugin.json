@@ -1,0 +1,13 @@
+{
+  "guid": "examples.sailwind.servercompanion",
+  "displayName": "Server Companion Sample",
+  "version": "1.0.0",
+  "apiVersion": 4,
+  "permissions": [
+    "WorldRead",
+    "ModNetwork",
+    "ModStateWrite",
+    "CustomCommands",
+    "CatalogAuthoring"
+  ]
+}
