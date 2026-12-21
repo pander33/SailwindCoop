@@ -137,15 +137,26 @@ namespace SailwindCoop.WorldServer
         internal bool TryTrackUnityQaGuestCarrier(Ticket candidate,
             EmbeddedQaGuestCarrierWindow.Ticket reservation, uint assignedSession)
         {
-            return TryReadUnityQaGuestCarrierPeer(candidate, assignedSession, out var carrier, out var peer, out var session) &&
-                carrier.TryTrackUnityQaGuestObservation(reservation, peer, session);
+            var host = _host;
+            if (!TryReadUnityQaGuestCarrierPeer(candidate, assignedSession, out var carrier, out var peer, out var session) ||
+                !carrier.TryTrackUnityQaGuestObservation(reservation, peer, session)) return false;
+
+            carrier.AttachUnityQaGuestStockJoin(reservation, peer, session, host, selection =>
+                selection.Owner.Link is EmbeddedHostController.PrivateQaOwnerLink link &&
+                ReferenceEquals(host, _host) && MatchesRetainedUnityQaSelectedGuestOwner(link, selection) &&
+                TryReadUnityQaGuestCarrierPeer(candidate, assignedSession, out var current, out var exactPeer, out var exactSession) &&
+                ReferenceEquals(carrier, current) && ReferenceEquals(peer, exactPeer) && ReferenceEquals(session, exactSession));
+            return true;
         }
 
         internal bool TryObserveUnityQaGuestCarrierPostAuth(Ticket candidate,
             EmbeddedQaGuestCarrierWindow.Ticket reservation, uint assignedSession)
         {
+            var host = _host;
             return TryReadUnityQaGuestCarrierPeer(candidate, assignedSession, out var carrier, out var peer, out var session) &&
-                carrier.TryObserveUnityQaGuestPostAuth(reservation, peer, session, _ordinaryQaWitness);
+                host.HasCurrentPrivateQaGuestStockOffer(session) &&
+                carrier.TryObserveUnityQaGuestPostAuth(reservation, peer, session, _ordinaryQaWitness) &&
+                ReferenceEquals(host, _host) && host.HasCurrentPrivateQaGuestStockOffer(session);
         }
 
         private bool TryReadUnityQaGuestCarrierPeer(Ticket candidate, uint id, out LiteNetLibWorldTransport carrier,
@@ -201,6 +212,11 @@ namespace SailwindCoop.WorldServer
         internal bool TryTrackUnityQaGuestObservation(EmbeddedQaGuestCarrierWindow.Ticket reservation,
             NetPeer peer, WorldClientSession session) =>
             _unityQaGuestCarrier?.TryTrackMapped(reservation, peer, session) == true;
+
+        internal void AttachUnityQaGuestStockJoin(EmbeddedQaGuestCarrierWindow.Ticket reservation,
+            NetPeer peer, WorldClientSession session, WorldServerHost host,
+            Func<EmbeddedQaGuestPlanMailbox.Selection, bool> currentRoute) =>
+            _unityQaGuestCarrier?.AttachStockJoin(reservation, peer, session, host, currentRoute);
 
         internal bool TryObserveUnityQaGuestPostAuth(EmbeddedQaGuestCarrierWindow.Ticket reservation,
             NetPeer peer, WorldClientSession session, string witness) =>

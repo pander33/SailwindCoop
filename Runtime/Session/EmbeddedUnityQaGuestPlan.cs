@@ -44,6 +44,9 @@ namespace SailwindCoop.Runtime
         }
 
         internal string MemberWorld => _world;
+        internal bool MatchesStockJoinWorld(Guid run, string world, ulong epoch) =>
+            _admission.IsValid && _admission.Run == run && _admission.WorldEpoch == epoch &&
+            string.Equals(world, _world, StringComparison.Ordinal);
         internal bool IsDistinctGuestSession(uint session) => Link != null && session != 0 && session != _admission.Session;
 
         internal bool MatchesLiveCarrierOwner(object link, object candidate, object lease, int port,

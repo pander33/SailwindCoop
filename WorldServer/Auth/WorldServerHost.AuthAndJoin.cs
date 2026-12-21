@@ -95,6 +95,9 @@ namespace SailwindCoop.WorldServer
         {
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
+#if EMBEDDED_OWNER_UNITY_QA
+            ForgetPrivateQaGuestStockJoin(session);
+#endif
             RevokeScopedAtomicIntentRoute(session); // transient authority only; never appends a world mutation
             if (RequiresStorageRecovery) return; // Persistent cleanup needs a healthy authoritative state.
 
@@ -315,6 +318,10 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             session.ChallengeIssued = false;
+#if EMBEDDED_OWNER_UNITY_QA
+            var guestStockJoin = FindPrivateQaGuestStockJoin(session);
+            guestStockJoin?.ObserveConsumedChallenge(session, hello);
+#endif
 
             const HelloExtClientFeatures completeProfileFeatures = HelloExtClientFeatures.NativeConsumptionV1 |
                 HelloExtClientFeatures.ScopedItemStreamsV1 | HelloExtClientFeatures.ExactMoneyOffers |
@@ -401,6 +408,9 @@ namespace SailwindCoop.WorldServer
             hello.SteamTicketOpt = Array.Empty<byte>();
             if (!authorized)
             {
+#if EMBEDDED_OWNER_UNITY_QA
+                guestStockJoin?.ObserveOrdinaryResult(session, hello, false, Guid.Empty, null, rejectReason);
+#endif
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                     (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
                     ": " + SanitizeForLog(authDetail, 120));
@@ -410,6 +420,9 @@ namespace SailwindCoop.WorldServer
             }
 
             string authPubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
+#if EMBEDDED_OWNER_UNITY_QA
+            guestStockJoin?.ObserveOrdinaryResult(session, hello, true, playerId, authPubKeyHex, RejectReason.None);
+#endif
             if (IsSessionLocked && !Identity.IsAdmin(playerId, authPubKeyHex))
             {
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) + ": session is locked by the host.");
@@ -574,8 +587,10 @@ namespace SailwindCoop.WorldServer
                     }
 #if EMBEDDED_OWNER_UNITY_QA
                     ;
+                    var guestStockOffer = guestStockJoin?.CaptureApprovedStockOffer(session, catalog, manifest);
                     using (TryArmPrivateUnityQaSignedOffer(session, authPubKeyHex, catalog, manifest))
                         _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, manifest);
+                    guestStockJoin?.ObserveStockOfferSendReturned(session, catalog, manifest, guestStockOffer);
 #else
                     );
 #endif
@@ -608,6 +623,7 @@ namespace SailwindCoop.WorldServer
             HelloExtMsg hello = session.PendingAuthHello;
             Guid playerId = session.PendingAuthPlayerId;
 #if EMBEDDED_OWNER_UNITY_QA
+            FindPrivateQaGuestStockJoin(session)?.ObserveModSyncBeforeCleanup(session);
             var unityQaOriginalOffer = UnityQaOwnerEvidence != null ? session.OfferedModCatalog : null;
 #endif
             session.PendingAuthHello = null;

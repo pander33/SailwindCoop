@@ -226,6 +226,12 @@ internal static partial class Program
             Console.WriteLine("Embedded QA guest membership: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--embedded-qa-guest-stock-join-only"))
+        {
+            RunEmbeddedQaGuestStockJoinTests();
+            Console.WriteLine("Embedded QA stock guest join: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-qa-guest-plan-only"))
         {
             RunEmbeddedQaGuestPlanTests();

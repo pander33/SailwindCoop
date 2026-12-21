@@ -26,6 +26,7 @@ namespace SailwindCoop.WorldServer
             internal WorldClientSession Candidate;
             internal uint Session;
             internal HelloExtMsg ObservedHello;
+            internal EmbeddedQaGuestStockJoinObservation StockJoin;
             internal bool Reported;
 
             internal Entry(EmbeddedQaGuestPlanMailbox.Selection selection, long start, long end,
@@ -116,6 +117,23 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
             finally { _busy = false; }
+        }
+
+        // Once the ordinary carrier has bound B, it may follow the actual
+        // handler. Do not call membership/policy adapters from a stock hook.
+        internal void AttachStockJoin(Ticket ticket, object peer, WorldClientSession session,
+            WorldServerHost host, Func<EmbeddedQaGuestPlanMailbox.Selection, bool> currentRoute)
+        {
+            var entry = _pending;
+            if (!Owns(ticket, entry) || _busy || !ReferenceEquals(entry.Peer, peer) ||
+                !ReferenceEquals(entry.Candidate, session) || entry.Session != session.SessionId ||
+                entry.StockJoin != null) return;
+
+            bool OwnsMappedReservation() => !_closed && !_busy && ReferenceEquals(_pending, entry) && IsWithin(entry);
+            var observation = host.AttachPrivateQaGuestStockJoin(session, entry.Selection, entry.Catalog, entry.Witness,
+                () => OwnsMappedReservation() && currentRoute(entry.Selection) && OwnsMappedReservation());
+            if (ReferenceEquals(_pending, entry)) entry.StockJoin = observation;
+            else observation?.Revoke();
         }
 
         internal bool TryGetTrackedSession(EmbeddedQaGuestPlanMailbox.Selection selection, out uint id)
@@ -213,19 +231,26 @@ namespace SailwindCoop.WorldServer
 
         internal void ForgetSelection(EmbeddedQaGuestPlanMailbox.Selection selection)
         {
-            if (selection != null && ReferenceEquals(_pending?.Selection, selection)) _pending = null;
+            if (selection != null && ReferenceEquals(_pending?.Selection, selection)) DropPending();
         }
 
         internal void ForgetMapped(object peer, uint session)
         {
             var entry = _pending;
             if (entry != null && peer != null && ReferenceEquals(entry.Peer, peer) && entry.Session == session)
-                _pending = null;
+                DropPending();
         }
 
         internal void Retire()
         {
-            _closed = true; _pending = null; _used = null;
+            _closed = true; DropPending(); _used = null;
+        }
+
+        private void DropPending()
+        {
+            var entry = _pending;
+            _pending = null;
+            entry?.StockJoin?.Revoke();
         }
 
         private bool Owns(Ticket ticket, Entry entry) =>
@@ -236,7 +261,7 @@ namespace SailwindCoop.WorldServer
             if (IsWithin(entry) && ReadCurrent(entry, entry.Peer != null) &&
                 ReferenceEquals(_pending, entry) && !_closed && IsWithin(entry) &&
                 (entry.Candidate == null || entry.Candidate.SessionId == entry.Session)) return true;
-            if (ReferenceEquals(_pending, entry)) _pending = null;
+            if (ReferenceEquals(_pending, entry)) DropPending();
             return false;
         }
 
@@ -257,13 +282,13 @@ namespace SailwindCoop.WorldServer
 
         private void Expire(long now)
         {
-            if (_pending != null && (now < _pending.Start || now >= _pending.End)) _pending = null;
+            if (_pending != null && (now < _pending.Start || now >= _pending.End)) DropPending();
         }
 
         private bool TryNow(out long now)
         {
             now = _clock();
-            if (now < 0 || now < _lastNow) { _pending = null; return false; }
+            if (now < 0 || now < _lastNow) { DropPending(); return false; }
             _lastNow = now;
             return true;
         }

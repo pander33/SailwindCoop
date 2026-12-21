@@ -330,6 +330,8 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--m4-ordinary-pair-only")
+            return RunM4OrdinaryPairOnly();
         if (args.Length == 1 && args[0] == "--m5-activation-runtime-bounds-only")
             return RunM5ActivationRuntimeBoundsOnly();
         if (args.Length == 1 && args[0] == "--m5-owner-bound-pack-stage-only")

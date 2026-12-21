@@ -18,8 +18,9 @@ internal static partial class Program
                 .SelectMany(t => t.Methods).Where(m => m.HasBody).Where(m => m.Body.Instructions.Any(
                     i => i.Operand is MethodReference call && call.DeclaringType.FullName == descriptor.FullName))
                 .Select(m => m.Name).OrderBy(n => n).SequenceEqual(new[] {
-                    "CapturePrivateUnityQaIncomingOffer", "HasPrivateUnityQaMatchingCanonicalOffers",
-                    "ObserveSendReturned", "TryArmUnityQaOrdinaryOffer" }),
+                    "CaptureApprovedStockOffer", "CapturePrivateUnityQaIncomingOffer", "HasCurrentStockOffer",
+                    "HasPrivateUnityQaMatchingCanonicalOffers", "ObserveSendReturned", "ObserveStockOfferSendReturned",
+                    "TryArmUnityQaOrdinaryOffer" }),
                 "offer description is used only by the private ordinary send/compare diagnosis, not admission or startup");
             Assert(gate != null && !host.Methods.Any(m => m.HasBody && m.Body.Instructions.Any(
                 i => i.Operand is MethodReference call && call.DeclaringType.FullName == gate.FullName)),
