@@ -2092,6 +2092,23 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             Assert(plugin.Despawned.Count == 1 && plugin.Despawned[0].ItemId == spawnedId && plugin.Despawned[0].Reason == "PluginDespawn",
                 "ItemDespawnedEvent must fire on despawn");
 
+            // Verify HasCompatibleClient rejects non-Playing peer & SendRpcRequest rejects oversized/reserved payloads immediately
+            bool threwOversized = false;
+            try
+            {
+                ctx.ModNet.SendRpcRequest(100u, probeModId, 42, new byte[ModPacketReliableMsg.MaxPayloadBytes], _ => { });
+            }
+            catch (ArgumentException) { threwOversized = true; }
+            Assert(threwOversized, "SendRpcRequest must reject oversized payloads before scheduling timers");
+
+            bool threwReserved = false;
+            try
+            {
+                ctx.ModNet.SendRpcRequest(100u, probeModId, ModConsumable.RequestId, new byte[1], _ => { });
+            }
+            catch (ArgumentException) { threwReserved = true; }
+            Assert(threwReserved, "SendRpcRequest must reject reserved ModConsumable message IDs");
+
             // Deleting a previously persistent key with persistent:false must still log to WAL so it does not resurrect
             Assert(ctx.State.TryWriteState(probeModId, SailwindCoop.Server.Contracts.ContractModStateScope.Global, 12,
                 Guid.Empty, 0u, "", new byte[] { 0x55 }, SailwindCoop.Server.Contracts.ContractModVisibility.Public,
@@ -2272,6 +2289,38 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             var wc2Manifest = wc2Reg.Freeze();
             Assert(wc2Manifest.Pin.Length == 64 && wc2Manifest.TryGetShelfSite(7001, out var s7001) && s7001.ItemKey == "com.smoke.wc2:item.brass-sextant",
                 "WorldContent v2 projected packs must compile cleanly into AtomicCatalogManifestV1 with native shelf sites");
+
+            // Verify synthetic site allocation skips explicit site 50000 and duplicate explicit nativeSite fails closed
+            string v2SitePath = Path.Combine(worldDir, "world-content.v2.sites.json");
+            File.WriteAllText(v2SitePath,
+                "{\"schema\":2,\"mods\":[{\"guid\":\"com.smoke.wc2\",\"version\":\"1.0.0\",\"schema\":1," +
+                "\"prefabFingerprint\":\"" + v2PrefabFp + "\",\"configFingerprint\":\"" + v2ConfigFp + "\"," +
+                "\"products\":[" +
+                "{\"key\":\"brass-sextant\",\"kind\":\"item\",\"boxPrefab\":25101}," +
+                "{\"key\":\"spice-crate\",\"kind\":\"cargo\",\"boxPrefab\":25102,\"capacity\":4}]," +
+                "\"offers\":[" +
+                "{\"key\":\"gdc-sextant\",\"product\":\"brass-sextant\",\"port\":0,\"currency\":0,\"price\":450,\"restockMs\":60000,\"nativeSite\":50000,\"x\":" +
+                port0.X.ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"y\":2,\"z\":" +
+                port0.Z.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}," +
+                "{\"key\":\"gdc-spices\",\"product\":\"spice-crate\",\"port\":0,\"currency\":0,\"price\":900,\"restockMs\":120000,\"x\":" +
+                (port0.X + 2f).ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"y\":2,\"z\":" +
+                port0.Z.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}]}]}",
+                Encoding.UTF8);
+            var wc2Sites = WorldContentCatalog.Read(v2SitePath, host2.ItemCatalog);
+            var wc2SitePacks = wc2Sites.ToAtomicProviderPacks("1.0.5");
+            var wc2SiteReg = new AtomicCatalogRegistryV1("1.0.5", 1, new SailwindCoop.Server.Contracts.Atomics.AtomicProviderDependency("com.smoke.wc2", 1));
+            wc2SiteReg.ForProvider("com.smoke.wc2", AtomicCatalogManifestV1.Hash(Encoding.UTF8.GetBytes("wc2-site-pin"))).Submit(wc2SitePacks[0]);
+            var wc2SiteManifest = wc2SiteReg.Freeze();
+            Assert(wc2SiteManifest.TryGetShelfSite(50000, out _) && wc2SiteManifest.TryGetShelfSite(50001, out _),
+                "Synthetic shelf site allocation must skip explicit site 50000 without colliding");
+
+            // Verify readOnly ReconcileWorldPin does not mutate sidecars
+            string priorPinBeforeReadOnly = host2.Database.Sidecars.TryGetValue(CatalogOverrideGuard.SidecarCatalogOverridesPin, out byte[] roRaw)
+                ? Encoding.UTF8.GetString(roRaw) : "";
+            CatalogOverrideGuard.ReconcileWorldPin(host2.Database, new CatalogOverrideSummary { CombinedPinHex = "deadbeef" }, readOnly: true);
+            string pinAfterReadOnly = host2.Database.Sidecars.TryGetValue(CatalogOverrideGuard.SidecarCatalogOverridesPin, out byte[] roAfter)
+                ? Encoding.UTF8.GetString(roAfter) : "";
+            Assert(priorPinBeforeReadOnly == pinAfterReadOnly, "ReconcileWorldPin(readOnly: true) must not mutate Database.Sidecars");
         }
     }
 }

@@ -88,6 +88,9 @@ namespace SailwindCoop.WorldServer
         internal List<AtomicProviderPack> ToAtomicProviderPacks(string gameBuild = "1.0.5")
         {
             var packs = new List<AtomicProviderPack>(Mods.Count);
+            var usedSites = new HashSet<int>();
+            for (int i = 0; i < Offers.Count; i++)
+                if (Offers[i].NativeSite >= 0) usedSites.Add(Offers[i].NativeSite);
             int syntheticSiteBase = 50000;
             foreach (ModPackage pkg in Mods.Values)
             {
@@ -118,7 +121,17 @@ namespace SailwindCoop.WorldServer
                 foreach (Offer off in pkg.Offers.Values)
                 {
                     if (!itemKeyByProduct.TryGetValue(off.Product.Key, out string itemKey)) continue;
-                    int site = off.NativeSite >= 0 ? off.NativeSite : syntheticSiteBase++;
+                    int site;
+                    if (off.NativeSite >= 0)
+                    {
+                        site = off.NativeSite;
+                    }
+                    else
+                    {
+                        while (usedSites.Contains(syntheticSiteBase)) syntheticSiteBase++;
+                        site = syntheticSiteBase++;
+                        usedSites.Add(site);
+                    }
                     offers.Add(new AtomicShelfOfferDefinition(
                         owner + ":offer." + off.Key,
                         revision: 1,
@@ -152,6 +165,7 @@ namespace SailwindCoop.WorldServer
             using (var sha = SHA256.Create()) result.Digest = sha.ComputeHash(raw);
             var modRows = SimpleJson.GetObjectList(root, "mods");
             Require(modRows.Count > 0 && modRows.Count <= MaxMods, "invalid mod count");
+            var usedNativeSites = new HashSet<int>();
             foreach (var row in modRows)
             {
                 string guid = SimpleJson.GetString(row, "guid", "");
@@ -243,6 +257,7 @@ namespace SailwindCoop.WorldServer
                     int nativeSite = schema >= 2 && desc.ContainsKey("nativeSite")
                         ? Integer(desc, "nativeSite", 0, int.MaxValue)
                         : -1;
+                    Require(nativeSite < 0 || usedNativeSites.Add(nativeSite), "duplicate nativeSite across world content offers");
                     var offer = new Offer { Key = key, Product = product, Position = pos, Port = portId,
                         Currency = Integer(desc, "currency", 0, 3), Price = Integer(desc, "price", 1, 10_000_000),
                         RestockMs = Integer(desc, "restockMs", 1000, ShopTakenMsg.RespawnMs),

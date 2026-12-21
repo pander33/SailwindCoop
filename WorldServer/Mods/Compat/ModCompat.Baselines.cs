@@ -207,6 +207,8 @@ namespace SailwindCoop.WorldServer
                 foreach (var p in _paintings.Values)
                     AddBaseline(list, ClonePaintingState(p));
             }
+
+            AppendCompatItemDetailsBaseline(list, peerFeatures);
         }
 
         private static bool TryGetBubbleOrFallback<T>(Dictionary<uint, T> map, uint bubbleId, out T value)
@@ -301,8 +303,6 @@ namespace SailwindCoop.WorldServer
             {
                 AddBaseline(list, CloneFishingBoats(fb));
             }
-
-            AppendCompatItemDetailsBaseline(list, peerFeatures);
 
             if ((peerFeatures & ModFeatures.FurstMate) != 0 &&
                 TryGetBubbleOrFallback(_petWorldByBubble, bubbleId, out byte[] petWorldData) &&

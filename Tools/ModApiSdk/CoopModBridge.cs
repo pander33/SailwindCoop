@@ -1355,7 +1355,8 @@ namespace SailwindCoop.ModBridge
                                        _bindInterpolatorBoat != null &&
                                        _disposeInterpolator != null &&
                                        _computeConfigFingerprint != null &&
-                                       _declareWorldContentAuto != null;
+                                       _declareWorldContentAuto != null &&
+                                       _registerNetworkLateTick != null;
                     }
                     _bound = true;
                 }

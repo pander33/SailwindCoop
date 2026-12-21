@@ -90,7 +90,11 @@ namespace SailwindCoop.WorldServer
                 }
                 byte[] bytes = File.ReadAllBytes(overridePath);
                 string json = Encoding.UTF8.GetString(bytes);
-                int applied = ApplyJson(json);
+                if (!TryApplyJson(json, out int applied))
+                {
+                    _log?.Invoke("[SailCatalog] Ignored malformed sail override JSON: " + overridePath);
+                    return;
+                }
                 OverrideDigestHex = CatalogOverrideGuard.ComputeSha256Hex(bytes);
                 if (applied > 0)
                     _log?.Invoke("[SailCatalog] Loaded " + applied + " sail override(s) from " + overridePath);
@@ -101,14 +105,14 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private int ApplyJson(string json)
+        private bool TryApplyJson(string json, out int count)
         {
+            count = 0;
             Dictionary<string, object> root = SimpleJson.ParseObject(json);
-            if (root == null) return 0;
+            if (root == null) return false;
             if (!root.TryGetValue("sails", out object rawSails) || !(rawSails is List<object> list))
-                return 0;
+                return false;
 
-            int count = 0;
             lock (_lock)
             {
                 for (int i = 0; i < list.Count; i++)
@@ -128,7 +132,7 @@ namespace SailwindCoop.WorldServer
                     count++;
                 }
             }
-            return count;
+            return true;
         }
     }
 }

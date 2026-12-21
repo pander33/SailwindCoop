@@ -91,7 +91,7 @@ namespace SailwindCoop.WorldServer
             return summary;
         }
 
-        public static void ReconcileWorldPin(WorldDatabase db, CatalogOverrideSummary summary, Action<string> log = null)
+        public static void ReconcileWorldPin(WorldDatabase db, CatalogOverrideSummary summary, Action<string> log = null, bool readOnly = false)
         {
             if (db == null || summary == null) return;
             string current = summary.CombinedPinHex ?? "";
@@ -106,6 +106,9 @@ namespace SailwindCoop.WorldServer
                     (string.IsNullOrEmpty(current) ? "none" : current.Substring(0, Math.Min(12, current.Length))) +
                     "). Verify clients have matching catalog overrides.");
             }
+
+            if (readOnly)
+                return;
 
             if (string.IsNullOrEmpty(current))
                 db.Sidecars.Remove(SidecarCatalogOverridesPin);

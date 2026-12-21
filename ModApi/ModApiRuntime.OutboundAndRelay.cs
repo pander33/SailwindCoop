@@ -522,6 +522,11 @@ namespace SailwindCoop.ModApi
             uint streamId;
             lock (Sync)
             {
+                if (payloadCopy != null && OutboundStreams.Count >= MaxOutboundStreams)
+                {
+                    Plugin.Logger?.LogWarning("[ModApi][" + owner.ModGuid + "] Too many concurrent outbound streams (max " + MaxOutboundStreams + "); dropped.");
+                    return 0u;
+                }
                 streamId = _nextStreamId++;
                 if (streamId == 0u) streamId = _nextStreamId++;
                 if (payloadCopy != null)
@@ -579,6 +584,7 @@ namespace SailwindCoop.ModApi
         }
 
         private const int OutboundStreamChunksPerTick = 4;
+        private const int MaxOutboundStreams = 32;
 
         private static void PumpOutboundStreams()
         {
@@ -794,6 +800,16 @@ namespace SailwindCoop.ModApi
                 return;
             }
 
+            if (topo == SessionTopology.LegacyP2P && target == ModRoutingTarget.ToWorldServer)
+            {
+                if (onResponse != null)
+                {
+                    lock (Sync)
+                        QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcNoServer#" + messageId, Invoke = () => onResponse(null) });
+                }
+                return;
+            }
+
             byte[] envelope = new byte[5 + reqBody.Length];
             envelope[0] = RpcEnvelopeRequest;
             Buffer.BlockCopy(BitConverter.GetBytes(corrId), 0, envelope, 1, 4);
@@ -808,6 +824,7 @@ namespace SailwindCoop.ModApi
                     {
                         Mod = owner,
                         MessageId = messageId,
+                        ExpectedTarget = target,
                         Callback = onResponse,
                         DeadlineRealtime = SafeRealtime() + safeTimeoutSec,
                     };
@@ -836,7 +853,8 @@ namespace SailwindCoop.ModApi
                 {
                     if (PendingRpcs.TryGetValue(corrId, out PendingRpcEntry found) &&
                         found.Mod.ModId == handle.ModId &&
-                        found.MessageId == msg.MessageId)
+                        found.MessageId == msg.MessageId &&
+                        (found.ExpectedTarget != ModRoutingTarget.ToWorldServer || ctx.SenderNetId == 1u))
                     {
                         PendingRpcs.Remove(corrId);
                         pending = found;

@@ -44,7 +44,7 @@ namespace SailwindCoop.WorldServer
                     throw new IOException("Unable to checkpoint the world content catalog.");
             }
             _worldContent = catalog;
-            EmitLog("[Mods] Pinned World Content v1 catalog loaded.");
+            EmitLog("[Mods] Pinned World Content v" + catalog.SchemaVersion + " catalog loaded.");
         }
 
         internal bool IsWorldContentPrefab(int prefab) =>

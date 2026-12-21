@@ -215,6 +215,7 @@ namespace SailwindCoop.WorldServer
                     _compiledAtomicCatalogPublication = null;
                 }
             }
+            (entry.Context?.ModNet as ModNetworkAdapter)?.ClearPendingRpcs();
             PluginHost?.RemovePluginAndEndpoints(entry.LegacyOwnerShim);
             try { entry.LoaderHandle?.Dispose(); } catch { }
             entry.LoaderHandle = null;
@@ -1382,11 +1383,17 @@ namespace SailwindCoop.WorldServer
             {
                 _ctx.Require(PluginPermission.ModNetwork, nameof(SendRpcRequest));
                 _host.Scheduler.AssertServerThread(nameof(SendRpcRequest));
+                if (targetNetId == 0u || modId == 0u || modId == ModStateStore.SystemPeerDirectoryModId ||
+                    modId == SystemServerEndpointsModId ||
+                    messageId == ModConsumable.RequestId || messageId == ModConsumable.ResponseId)
+                    throw new ArgumentException("Invalid or reserved RPC target/modId/messageId.");
+                byte[] body = requestPayload ?? Array.Empty<byte>();
+                if (body.Length + 5 > ModPacketReliableMsg.MaxPayloadBytes)
+                    throw new ArgumentException("RPC request payload exceeds maximum reliable size (" + (ModPacketReliableMsg.MaxPayloadBytes - 5) + " bytes).", nameof(requestPayload));
                 if (onResponse != null && _pendingRpcs.Count >= MaxPendingRpcCalls)
                     throw new InvalidOperationException("Too many concurrent pending RPC requests (max " + MaxPendingRpcCalls + ").");
                 uint corrId = _nextRpcCorrelationId++;
                 if (_nextRpcCorrelationId == 0u) _nextRpcCorrelationId = 1u;
-                byte[] body = requestPayload ?? Array.Empty<byte>();
                 byte[] envelope = new byte[5 + body.Length];
                 envelope[0] = RpcEnvelopeRequest;
                 Buffer.BlockCopy(BitConverter.GetBytes(corrId), 0, envelope, 1, 4);
@@ -1416,7 +1423,8 @@ namespace SailwindCoop.WorldServer
             {
                 _ctx.Require(PluginPermission.ModNetwork, nameof(HasCompatibleClient));
                 if (peerNetId == 0u || modId == 0u) return false;
-                if (!_host._sessionsByNetId.TryGetValue(peerNetId, out WorldClientSession sess) || sess == null || sess.ModApis == null)
+                if (!_host._sessionsByNetId.TryGetValue(peerNetId, out WorldClientSession sess) ||
+                    sess == null || sess.Stage != PeerJoinStage.Playing || sess.ModApis == null)
                     return false;
                 ushort required = minSchemaVersion == 0 ? (ushort)1 : minSchemaVersion;
                 for (int i = 0; i < sess.ModApis.Length; i++)
@@ -1429,6 +1437,15 @@ namespace SailwindCoop.WorldServer
                     }
                 }
                 return false;
+            }
+
+            internal void ClearPendingRpcs()
+            {
+                foreach (PendingRpcCall pending in _pendingRpcs.Values)
+                {
+                    try { pending.TimeoutHandle?.Dispose(); } catch { }
+                }
+                _pendingRpcs.Clear();
             }
 
             internal bool TryCompletePendingRpc(uint senderNetId, uint modId, ushort messageId, uint corrId, byte[] envelope)

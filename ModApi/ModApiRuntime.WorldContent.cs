@@ -37,6 +37,7 @@ namespace SailwindCoop.ModApi
         {
             internal ContentPackage Owner;
             internal int Unit, Capacity;
+            internal bool IsBox;
             internal GameObject Template;
             internal Type ItemType;
         }
@@ -82,11 +83,17 @@ namespace SailwindCoop.ModApi
             {
                 if (!ModConsumable.IsWorldContentKey(keys[i]) || !seen.Add(keys[i]) ||
                     capacities[i] < 1 || capacities[i] > ModConsumable.MaxWorldContentCapacity) return false;
-                foreach (int id in new[] { boxes[i], units[i] })
+                int boxId = boxes[i];
+                int unitId = units[i];
+                if (boxId < ModConsumable.FirstWorldContentPrefab || boxId > short.MaxValue ||
+                    unitId < ModConsumable.FirstWorldContentPrefab || unitId > short.MaxValue ||
+                    ContentSlots.ContainsKey(boxId) || package.Slots.ContainsKey(boxId))
+                    return false;
+                package.Slots.Add(boxId, new ContentSlot { Owner = package, Unit = unitId, Capacity = capacities[i], IsBox = true });
+                if (unitId != boxId)
                 {
-                    if (id < ModConsumable.FirstWorldContentPrefab || id > short.MaxValue ||
-                        ContentSlots.ContainsKey(id) || package.Slots.ContainsKey(id)) return false;
-                    package.Slots.Add(id, new ContentSlot { Owner = package, Unit = units[i], Capacity = capacities[i] });
+                    if (ContentSlots.ContainsKey(unitId) || package.Slots.ContainsKey(unitId)) return false;
+                    package.Slots.Add(unitId, new ContentSlot { Owner = package, Unit = unitId, Capacity = capacities[i], IsBox = false });
                 }
                 rows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}",
                     keys[i], boxes[i], units[i], capacities[i]));
@@ -112,7 +119,7 @@ namespace SailwindCoop.ModApi
                 int id = go.GetComponent<SaveablePrefab>()?.prefabIndex ?? -1;
                 var item = go.GetComponent<ShipItem>();
                 if (!package.Slots.TryGetValue(id, out var slot) || items.ContainsKey(id) ||
-                    item == null || item.amount != (slot.Unit == id ? 1 : slot.Capacity) ||
+                    item == null || item.amount != (slot.IsBox ? slot.Capacity : 1) ||
                     (slot.Template != null && slot.Template != go) ||
                     (id < directory.directory.Length && directory.directory[id] != null && directory.directory[id] != go) ||
                     (id < directory.shipItems.Length && directory.shipItems[id] != null && directory.shipItems[id] != item))

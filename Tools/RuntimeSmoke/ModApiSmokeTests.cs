@@ -1344,6 +1344,12 @@ public static class BridgeSmokeProgram
         if (lateTickMi == null) throw new Exception(""Missing ModApiRuntime.LateTick"");
         lateTickMi.Invoke(null, new object[] { 0.016f });
         if (lateTicks != 1) throw new Exception(""CoopModBridge.NetworkLateTick did not fire on LateTick (got "" + lateTicks + "")"");
+
+        // Verify WorldContent v2 single-item (boxPrefab == unitPrefab) declares cleanly via DeclareWorldContentAuto
+        CoopModBridge wc2Bridge = new CoopModBridge(""com.smoke.wc2client"", ""WC2 Client"", ""1.0.0"", 1, CoopModBridge.PolicyWorldCritical, 0x12345678u);
+        uint wc2Fp;
+        if (!wc2Bridge.DeclareWorldContentAuto(new[] { ""brass-sextant"" }, new[] { 25201 }, new[] { 25201 }, new[] { 1 }, out wc2Fp) || wc2Fp == 0u)
+            throw new Exception(""DeclareWorldContentAuto must support WorldContent v2 single items (boxPrefab == unitPrefab)"");
     }
 }";
 

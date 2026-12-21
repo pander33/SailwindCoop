@@ -86,6 +86,7 @@ namespace SailwindCoop.ModApi
         {
             public ModHandle Mod;
             public ushort MessageId;
+            public ModRoutingTarget ExpectedTarget;
             public Action<ModPayloadReader> Callback;
             public float DeadlineRealtime;
         }

@@ -124,7 +124,7 @@ namespace SailwindCoop.ModApi
             if (itemId == 0u || go == null) return;
             lock (Sync)
             {
-                if (OrderedHandles.Count == 0) return;
+                if (OrderedHandles.Count == 0 || (!_sessionActiveFlag && !IsSoloWorld)) return;
                 for (int i = 0; i < OrderedHandles.Count; i++)
                 {
                     ModHandle h = OrderedHandles[i];
@@ -134,7 +134,7 @@ namespace SailwindCoop.ModApi
                         {
                             TargetMod = h,
                             Site = "ItemRegistered",
-                            Invoke = () => h.EmitItemRegistered(itemId, prefabIndex, go),
+                            Invoke = () => { if (go != null) h.EmitItemRegistered(itemId, prefabIndex, go); },
                         });
                     }
                 }
@@ -146,7 +146,7 @@ namespace SailwindCoop.ModApi
             if (itemId == 0u) return;
             lock (Sync)
             {
-                if (OrderedHandles.Count == 0) return;
+                if (OrderedHandles.Count == 0 || (!_sessionActiveFlag && !IsSoloWorld)) return;
                 for (int i = 0; i < OrderedHandles.Count; i++)
                 {
                     ModHandle h = OrderedHandles[i];
