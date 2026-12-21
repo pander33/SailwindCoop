@@ -48,6 +48,40 @@ internal static partial class Program
                 Calls(Find(host, "TryPublishOwner"), "TryCancelOwnerPreparation") &&
                 !adapter.Methods.Where(m => m.HasBody).Any(m => Calls(m, "GrantAdmin") || Calls(m, "StartNewOrFromCurrentSaveCore")),
                 "the access/catalog decisions, loopback and exact publication are in the real start path");
+            var candidates = module.GetType("SailwindCoop.WorldServer.EmbeddedStartCandidates");
+            var closedM4 = Find(coop, "TryStartStandardEmbeddedOwnerWithLocalGuests");
+            var prepare = Find(host, "TryPrepareStandardEmbeddedOwner");
+            bool Ordered(MethodDefinition m, params string[] calls)
+            {
+                int next = 0;
+                foreach (var instruction in m.Body.Instructions)
+                    if (next < calls.Length && instruction.Operand is MethodReference call && call.Name == calls[next])
+                        next++;
+                return next == calls.Length;
+            }
+            Assert(!closedM4.IsPublic && !module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                    .Any(m => Calls(m, closedM4.Name)) &&
+                prepare.Parameters.Last().IsOptional && prepare.Parameters.Last().HasConstant &&
+                Convert.ToInt32(prepare.Parameters.Last().Constant) == 0 &&
+                Ordered(closedM4, "TryPrepareStandardEmbeddedOwner", "TryStartPreparedOwner") &&
+                Calls(prepare, "CanPrepareLocalGuests") &&
+                Calls(Find(adapter, "TryBind"), "TryBindOwnerLoopbackWithLocalGuests") &&
+                Ordered(Find(candidates, "TryBindOwnerLoopbackWithLocalGuests"),
+                    "TryBindOwnerLoopback", "TryCreateEmbeddedGuestAdmission"),
+                "only an uncalled explicit choice can install M4 before any loopback poll; default remains owner-only");
+            var ownerLink = host.NestedTypes.Single(t => t.Name == "OwnerLink");
+            Assert(Ordered(Find(coop, "TryConnectEmbeddedOwner"), "StartDedicatedClientSessionCore", "TryArmLocalGuestAdmission") &&
+                Calls(Find(coop, "PumpEmbeddedOwnerServer"), "get_GuestAdmissionReadyToPoll") &&
+                Ordered(Find(ownerLink, "TryArmLocalGuestAdmission"), "TryPinGuestOwnerCarrier", "TryArmOwner") &&
+                Calls(Find(Runtime("DedicatedClientSession"), "TryPinGuestOwnerCarrier"), "get_LocalPort"),
+                "the real ordinary Connect precedes the reserved owner carrier and the single pump waits for that arm");
+            Assert(Ordered(Find(coop, "HandleDedicatedJoinFinished"), "TryPublishOwnerJoin", "CompleteDedicatedJoin") &&
+                Ordered(Find(coop, "CompleteDedicatedJoin"), "CommitStagedLoadFile", "PublishLocalGuestsAfterOwnerScene") &&
+                Calls(Find(coop, "PublishLocalGuestsAfterOwnerScene"), "TryPublishLocalGuestAdmission") &&
+                Calls(Find(ownerLink, "TryPublishLocalGuestAdmission"), "TryPublishOwner") &&
+                Calls(Find(host, "DetachOwnerAttempt"), "RetireLocalGuestAdmission") &&
+                Calls(Find(ownerLink, "RetireLocalGuestAdmission"), "RetireOwner"),
+                "the ordinary scoped owner, staged scene, and exact cancellation continue to own M4 publication and retirement");
             var status = Find(host, "ReadLocalOwnerStatus");
             Assert(Calls(status, "MatchesOwnerRoute") && Calls(status, "IsCurrentOwnerPreparation") &&
                 !Calls(status, "CanAdvanceOwnerAttempt") && !Calls(status, "TryCancelOwnerPreparation") &&

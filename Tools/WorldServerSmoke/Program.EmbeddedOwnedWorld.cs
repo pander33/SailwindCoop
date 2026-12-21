@@ -5,7 +5,9 @@ using System.Linq;
 using System.Net;
 using LiteNetLib;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
+using UnityEngine;
 
 internal static partial class Program
 {
@@ -13,6 +15,8 @@ internal static partial class Program
     {
         Test("M3 ordinary loopback accepts only the selected owner across New and cold Continue",
             () => M3OwnerLoopbackRestart(root));
+        Test("M4 explicit physical loopback shares the ordinary listener only after the scoped owner is published",
+            () => M4EmbeddedGuestLoopback(root));
         Test("M3 prepared owner access and catalog cannot mutate a denied or obsolete world",
             () => M3PreparedOwnerAccessRules(root));
         Test("M4 owned Embedded New and a fresh disk-selected Continue use one writer and no permanent grant",
@@ -119,6 +123,164 @@ internal static partial class Program
                 "reopened world retains the same owner after shutdown");
         }
         finally { Array.Clear(identity.PrivateKey, 0, identity.PrivateKey.Length); }
+    }
+
+    private static void M4EmbeddedGuestLoopback(string root)
+    {
+        const string modId = "com.test.sailwindcoop.loopback-catalog";
+        string aKey = M4LocalOwner(root, out Guid playerA), bKey = M4LocalOwner(root, out Guid playerB);
+        var aIdentity = IdentityCrypto.ReadExistingKeyFile(aKey);
+        var bIdentity = IdentityCrypto.ReadExistingKeyFile(bKey);
+        try
+        {
+            string aPublic = IdentityCrypto.ToHex(aIdentity.PublicKey);
+            string worlds = Path.Combine(root, "pair");
+            Guid world = Guid.NewGuid();
+            string worldId = world.ToString("N"), directory = Path.Combine(worlds, worldId);
+            var db = WorldDatabase.CreateDefault(worldId);
+            db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+            EmbeddedWorldOrigin.RecordNew(db, playerA, aPublic);
+            foreach (Guid actor in new[] { playerA, playerB })
+            {
+                var profile = db.GetOrCreatePlayer(actor, "Loopback sailor", "npc:auto|scoped");
+                profile.SupportKind = SupportAnchorKind.Shore;
+                profile.SupportPos = Vector3.zero;
+                profile.HasCompletedInitialSpawn = true;
+            }
+            using (var writer = new CheckpointWriter(directory))
+            {
+                writer.AcquireWorldLock();
+                writer.CreateFreshDurableCommandLayout(db.RequiredDurableFeatures);
+                writer.EnsureTemplate();
+                writer.WriteAdminBaseline(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+            }
+            var cfg = new ServerConfig { WorldId = worldId, WorldDirectory = ".", Port = 0, MaxClients = 2,
+                RequireScopedAuthorityV1 = true, Passcode = "synthetic-pair", ShareMods = false };
+            cfg.WhitelistIds.Add(aPublic);
+            cfg.WhitelistIds.Add(IdentityCrypto.ToHex(bIdentity.PublicKey));
+            File.WriteAllText(Path.Combine(directory, "server.config.json"), cfg.ToJson());
+
+            string plugins = Path.Combine(root, "pair-plugins");
+            Directory.CreateDirectory(plugins);
+            string inert = Path.Combine(plugins, "Fixture.dll");
+            File.WriteAllText(inert, "Inert fixture catalog data; never loaded.");
+            using var candidate = new EmbeddedStartCandidates();
+            var owned = EmbeddedOwnedWorld.SelectCurrent(worlds, world, aKey);
+            Assert(candidate.TryPrepare(directory, PlayableWorldSelection.ForOwnedWorld(owned), out var ticket) &&
+                candidate.CanPrepareLocalGuests(ticket) && candidate.CanUseSelectedOwnerAccess(ticket, aKey, playerA, aPublic) &&
+                candidate.TryOpen(ticket), "open exactly the approved two-seat owned world");
+            Assert(candidate.TryPrepareOwnerCatalog(ticket, catalog => catalog.ConfigureExplicitHostPlugins(plugins,
+                () => new List<LoadedPlugin> { new LoadedPlugin { Guid = modId, Version = "1.0", Name = "Inert fixture", Location = inert } },
+                () => Array.Empty<string>(), () => false)), "prepare the same normal catalog for both ordinary clients");
+            Assert(candidate.TryBindOwnerLoopbackWithLocalGuests(ticket, playerA, aPublic, out int port, out var admission) && port > 0,
+                "bind one real ephemeral IPv4 loopback listener with the explicitly selected admission policy");
+
+            TestUdpClient LocalClient(ClientIdentity identity) => new TestUdpClient(identity)
+            {
+                SupportsInteractiveSpawn = true, PendingGameBuild = "1.0.5",
+                PendingNativeDomains = NativeDomainContract.All, PendingDeckCharts = true, PendingCompleteNativeConsumption = true,
+                PendingPasscode = cfg.Passcode, AuthRequestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck),
+                PendingCoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
+                    HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
+                    HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1
+            };
+            void Open(TestUdpClient client)
+            {
+                client.Net.IPv6Enabled = false;
+                Assert(client.Net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, 0), "bind only the local test client");
+                client.Peer = client.Net.Connect(new IPEndPoint(IPAddress.Loopback, port), LiteNetLibWorldTransport.ConnectionKey);
+                Assert(client.Peer != null, "begin the stock local connection");
+            }
+            void Wait(TestUdpClient client, Func<bool> done, string phase)
+            {
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                while (!done() && !client.WasDisconnected && clock.ElapsedMilliseconds < 5000)
+                {
+                    Assert(candidate.TryPollOwner(ticket, () => true), "retain the same exact world");
+                    client.Net.PollEvents();
+                    System.Threading.Thread.Sleep(3);
+                }
+                Assert(done(), phase + " did not complete (" + client.LastRejectReason + ").");
+            }
+            BubbleControlEnvelopeMsg Event(TestUdpClient client, ScopedAuthorityOp op) =>
+                client.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().FirstOrDefault(e => e.SubType == (ushort)op);
+
+            ScopedJoinKey Join(TestUdpClient client, string label)
+            {
+                Wait(client, () => client.Peer.ConnectionState == ConnectionState.Connected, label + " connection");
+                client.SendHello(worldId, label, "", autoCacheBypass: false);
+                Wait(client, () => client.ReceivedAll.OfType<ModManifestMsg>().Any(), label + " signed manifest");
+                var offer = client.ReceivedAll.OfType<ModManifestMsg>().Single();
+                Assert(!offer.FilesOffered && offer.Mods.Single().Plugins.Single().Guid == modId &&
+                    client.AssignedNetId == 0, "compare the ordinary, file-sharing-disabled catalog before admission");
+                client.Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+                Wait(client, () => client.AssignedNetId != 0, label + " signed acceptance");
+                var ack = client.ReceivedAll.OfType<HelloExtAckMsg>().Single(m => m.Mode != 0);
+                Assert(ack.PlayerId == client.Identity.PlayerId && ack.AssignedNetId == client.AssignedNetId,
+                    "stock acceptance belongs to the actual fixture actor");
+                client.Send(new TemplateRequestMsg { TemplateSha256 = ack.TemplateSha256, ResumeChunkIndex = -1 });
+                Wait(client, () => client.BootstrapEnds == 1 && Event(client, ScopedAuthorityOp.JoinBegin) != null,
+                    label + " bootstrap");
+                Assert(ScopedAuthorityWire.TryKey(Event(client, ScopedAuthorityOp.JoinBegin), out var scope) &&
+                    scope.Session == ack.SessionId &&
+                    client.ReceivedAll.OfType<JoinBootstrapEndMsg>().Single().SessionId == scope.Session &&
+                    client.ReceivedAll.OfType<JoinBootstrapEndMsg>().Single().Ok, "managed fixture receives an actual scoped baseline");
+                client.Send(new ClientBootstrapReadyMsg { SessionId = scope.Session, AppliedBaselineTick = scope.Tick, SceneLoadOk = true });
+                Wait(client, () => client.CatchUpBarriers == 3 && Event(client, ScopedAuthorityOp.JoinFence) != null,
+                    label + " three lanes");
+                Assert(ScopedAuthorityWire.TryFence(Event(client, ScopedAuthorityOp.JoinFence), out var fence) &&
+                    scope.Equals(fence.Key), "applying only the issued exact fence");
+                var latch = new ScopedJoinBarrierLatch();
+                foreach (var packet in client.ReceivedChannelMessages.Where(p => p.Msg is CatchUpBarrierMsg))
+                {
+                    var barrier = (CatchUpBarrierMsg)packet.Msg;
+                    Assert(latch.Record(packet.Channel, barrier.SubscriptionId, barrier.ChannelIndex, barrier.Seq), "record the ordinary lane");
+                }
+                Assert(latch.IsComplete(fence), "no Playing claim before all actual prefixes");
+                client.Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+                Wait(client, () => Event(client, ScopedAuthorityOp.LiveGranted) != null, label + " actual server LiveGranted");
+                return scope;
+            }
+
+            using var a = LocalClient(aIdentity);
+            Open(a);
+            var ownedLink = new object();
+            int aPort = a.Net.LocalPort;
+            bool SameOwnerCarrier() => a.Net.IsRunning && a.Net.LocalPort == aPort &&
+                !a.WasDisconnected && a.Peer != null && a.Peer.Port == port &&
+                IPAddress.Loopback.Equals(a.Peer.Address);
+            Assert(admission.TryArmOwner(ticket, ownedLink, 1, aPort, SameOwnerCarrier),
+                "reserve the actual outgoing owner port before the first server poll");
+            var aScope = Join(a, "Owner A");
+            bool PublishedRoute() => SameOwnerCarrier() &&
+                candidate.MatchesOwnerRoute(ticket, port, aPort, playerA, worldId, a.AssignedNetId, aScope);
+            Assert(PublishedRoute(), "the active real server route proves A's scoped cut before the shell publishes");
+
+            using (var prior = LocalClient(bIdentity))
+            {
+                Open(prior);
+                Wait(prior, () => prior.WasDisconnected, "configured B waits while A is not published");
+                Assert(prior.LastRejectReason == RejectReason.SessionLocked && prior.AssignedNetId == 0 &&
+                    !prior.ReceivedAll.OfType<HelloExtAckMsg>().Any() && PublishedRoute(),
+                    "no provisional guest session before publication, despite a genuine owner already Playing server-side");
+            }
+
+            Assert(admission.TryPublishOwner(ticket, ownedLink, 1, a.AssignedNetId, aScope, PublishedRoute),
+                "publish only the exact routed ordinary owner without replacing stock authorization");
+            using var b = LocalClient(bIdentity);
+            Open(b);
+            var bScope = Join(b, "Guest B");
+            Assert(bScope.Session != aScope.Session && bScope.WorldEpoch == aScope.WorldEpoch &&
+                b.AssignedNetId != a.AssignedNetId && PublishedRoute() && !b.WasDisconnected,
+                "both distinct scoped actors actually receive Playing on the single bound listener");
+            admission.RetireOwner(ticket, ownedLink, 1);
+            Assert(candidate.TryCancel(ticket) && !candidate.HasCandidate, "release the exact prior writer and listener once");
+        }
+        finally
+        {
+            Array.Clear(aIdentity.PrivateKey, 0, aIdentity.PrivateKey.Length);
+            Array.Clear(bIdentity.PrivateKey, 0, bIdentity.PrivateKey.Length);
+        }
     }
 
     private static void M4OwnedRestart(string root)

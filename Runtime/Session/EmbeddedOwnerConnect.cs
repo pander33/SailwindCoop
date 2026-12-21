@@ -42,7 +42,7 @@ namespace SailwindCoop.Runtime
 
     public sealed partial class EmbeddedHostController
     {
-        internal abstract class OwnerLink
+        internal abstract partial class OwnerLink
         {
             internal readonly OwnerPreparation Owner;
             internal readonly EmbeddedOwnerAttempt Attempt;
@@ -216,7 +216,8 @@ namespace SailwindCoop.Runtime
                     ownerLink: link);
                 return started = ReferenceEquals(_ownerJoin, link) &&
                     ReferenceEquals(EmbeddedHost, host) && ReferenceEquals(Dedicated, client) &&
-                    link.IsCurrent(host) && client.HasOwnerConnectStarted(link);
+                    link.IsCurrent(host) && client.HasOwnerConnectStarted(link) &&
+                    link.TryArmLocalGuestAdmission(host);
             }
             finally
             {
@@ -260,7 +261,7 @@ namespace SailwindCoop.Runtime
         private void PumpEmbeddedOwnerServer()
         {
             var link = _ownerJoin;
-            if (link == null || link.Polling) return;
+            if (link == null || link.Polling || !link.GuestAdmissionReadyToPoll) return;
             bool healthy = false;
             try
             {

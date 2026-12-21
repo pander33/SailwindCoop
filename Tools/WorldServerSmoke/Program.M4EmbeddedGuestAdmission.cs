@@ -33,6 +33,8 @@ internal static partial class Program
 
     private static void RunM4EmbeddedGuestAdmissionTests(string parent)
     {
+        Test("M4 explicit loopback guest start checks the exact candidate and capacity before opening or binding",
+            () => TestM4EmbeddedGuestPreparation(parent));
         Test("M4 owner reserves the first ordinary seat; a full world allows only its scoped owner replacement",
             () => TestM4EmbeddedReservedCapacity(parent, 2));
         Test("M4 capacity one never creates a guest seat, including around owner recovery",
@@ -49,6 +51,49 @@ internal static partial class Program
             () => TestM4EmbeddedArmFailure(parent, replaceDuringDisconnect: true));
         Test("M4 a delayed legitimate starter selection cannot commit after its owner cut is withdrawn",
             () => TestM4EmbeddedRetiredSpawn(parent));
+    }
+
+    private static void TestM4EmbeddedGuestPreparation(string parent)
+    {
+        string worlds = Path.Combine(parent, "cap");
+        string key = M4LocalOwner(parent, out Guid player);
+        var pin = EmbeddedLocalOwnerPin.ReadExisting(key);
+        Guid world = Guid.NewGuid();
+        string worldId = world.ToString("N");
+        string directory = Path.Combine(worlds, worldId);
+        // Seed an already current snapshot, not an unrelated legacy backup
+        // migration. The shell checks below must never open a writer.
+        var db = WorldDatabase.CreateDefault(worldId);
+        db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+        EmbeddedWorldOrigin.RecordNew(db, player, pin.PublicKey);
+        using (var writer = new CheckpointWriter(directory))
+        {
+            writer.AcquireWorldLock();
+            writer.CreateFreshDurableCommandLayout(db.RequiredDurableFeatures);
+            writer.EnsureTemplate();
+            writer.WriteAdminBaseline(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+        }
+
+        string cfgPath = Path.Combine(directory, "server.config.json");
+        var cfg = new ServerConfig { WorldId = worldId, WorldDirectory = ".", Port = 0, RequireScopedAuthorityV1 = true };
+        using var candidate = new EmbeddedStartCandidates();
+        EmbeddedStartCandidates.Ticket previous = null;
+        foreach (int maximum in new[] { 1, 2 })
+        {
+            cfg.MaxClients = maximum;
+            File.WriteAllText(cfgPath, cfg.ToJson());
+            var selected = EmbeddedOwnedWorld.SelectCurrent(worlds, world, key);
+            var expected = M4FileSnapshot(directory);
+            Assert(candidate.TryPrepare(directory, PlayableWorldSelection.ForOwnedWorld(selected), out var exact) &&
+                candidate.CanOpenCandidate(exact) &&
+                candidate.CanPrepareLocalGuests(exact) == (maximum > 1) &&
+                !candidate.CanPrepareLocalGuests(previous), "only the exact stopped selection can opt in to capacity above one");
+            Assert(!candidate.TryBindOwnerLoopbackWithLocalGuests(exact, player, pin.PublicKey,
+                out var port, out var admission) && port == 0 && admission == null &&
+                candidate.CanOpenCandidate(exact) && candidate.TryCancel(exact) && M4SameFiles(directory, expected),
+                "a preparation without a live writer cannot bind, install the gate, or change the saved world");
+            previous = exact;
+        }
     }
 
     private static void TestM4EmbeddedReservedCapacity(string parent, int maximum)

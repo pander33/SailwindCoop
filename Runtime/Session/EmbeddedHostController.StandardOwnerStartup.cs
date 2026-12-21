@@ -9,10 +9,15 @@ namespace SailwindCoop.Runtime
     {
         private sealed class StandardOwnerPreparation : OwnerPreparation
         {
+            private readonly StandardOwnerAudience _audience;
+            private EmbeddedGuestAdmission _guestAdmission;
+            internal override EmbeddedGuestAdmission GuestAdmission => _guestAdmission;
+
             internal StandardOwnerPreparation(EmbeddedStartCandidates.Ticket ticket, DedicatedClientSession client,
-                EmbeddedOwnerProfile profile) : base(ticket, client)
+                EmbeddedOwnerProfile profile, StandardOwnerAudience audience) : base(ticket, client)
             {
                 if (!TryPinProfile(profile)) throw new InvalidOperationException("The selected owner does not match the prepared world.");
+                _audience = audience;
             }
 
             internal override bool Revalidate() => Profile.VerifyStandardLocation(Candidate.Selection) &&
@@ -32,9 +37,14 @@ namespace SailwindCoop.Runtime
             internal override bool TryBind(EmbeddedHostController host, EmbeddedOwnerAttempt attempt, out int port)
             {
                 port = 0;
-                return host.CanAdvanceOwnerAttempt(this, attempt) &&
-                    host._startCandidates.HasLiveSelectedOwnerAccess(Candidate, Profile.PlayerId, Profile.PublicKey) &&
-                    host._startCandidates.TryBindOwnerLoopback(Candidate, Profile.PlayerId, Profile.PublicKey, out port);
+                if (!host.CanAdvanceOwnerAttempt(this, attempt) ||
+                    !host._startCandidates.HasLiveSelectedOwnerAccess(Candidate, Profile.PlayerId, Profile.PublicKey))
+                    return false;
+                if (_audience == StandardOwnerAudience.OwnerOnly)
+                    return host._startCandidates.TryBindOwnerLoopback(Candidate, Profile.PlayerId, Profile.PublicKey, out port);
+                return _audience == StandardOwnerAudience.LocalGuests &&
+                    host._startCandidates.TryBindOwnerLoopbackWithLocalGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
+                        out port, out _guestAdmission);
             }
 
             internal override OwnerLink StageLink(EmbeddedHostController host, EmbeddedOwnerAttempt attempt, int port, long ticket) =>
@@ -79,10 +89,11 @@ namespace SailwindCoop.Runtime
         }
 
         internal bool TryPrepareStandardEmbeddedOwner(DedicatedClientSession client, PlayableWorldSelection selection,
-            out OwnerPreparation preparation)
+            out OwnerPreparation preparation, StandardOwnerAudience audience = StandardOwnerAudience.OwnerOnly)
         {
             preparation = null;
             if (IsolatedUnityQa.FixtureBuild || client?.State != DedicatedClientState.Idle ||
+                (audience != StandardOwnerAudience.OwnerOnly && audience != StandardOwnerAudience.LocalGuests) ||
                 !EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out var profile) ||
                 !profile.VerifyStandardLocation(selection) || !profile.VerifySelection(selection, Paths.ConfigPath)) return false;
             try
@@ -92,8 +103,10 @@ namespace SailwindCoop.Runtime
                 bool retained = false;
                 try
                 {
-                    var exact = new StandardOwnerPreparation(ticket, client, profile);
-                    if (!exact.CanConnectNext(client) || !_startCandidates.CanOpenCandidate(ticket)) return false;
+                    var exact = new StandardOwnerPreparation(ticket, client, profile, audience);
+                    if (!exact.CanConnectNext(client) || !_startCandidates.CanOpenCandidate(ticket) ||
+                        (audience == StandardOwnerAudience.LocalGuests && !_startCandidates.CanPrepareLocalGuests(ticket)))
+                        return false;
                     _ownerPreparation = preparation = exact;
                     LastError = "";
                     return retained = true;

@@ -16,6 +16,7 @@ namespace SailwindCoop.Runtime
             internal readonly DedicatedClientSession Client;
             internal readonly long ConnectTicket;
             internal EmbeddedOwnerProfile Profile { get; private set; }
+            internal virtual EmbeddedGuestAdmission GuestAdmission => null;
 
             protected OwnerPreparation(EmbeddedStartCandidates.Ticket candidate, DedicatedClientSession client)
             {
@@ -197,12 +198,14 @@ namespace SailwindCoop.Runtime
         {
             if (preparation == null || !ReferenceEquals(_ownerPreparation, preparation)) return;
             var exact = _ownerAttempt;
+            var link = _activeOwnerLink;
             _ownerAttempt = null;
             _ownerPreparation = null;
             _activeOwnerLink = null;
             _ownerPort = 0;
             _publishedOwnerTicket = 0;
             _publishedOwnerScope = default;
+            if (ReferenceEquals(link?.Owner, preparation)) link.RetireLocalGuestAdmission();
             exact?.DetachForOwnerRetirement(preparation);
             OnOwnerDetached(preparation);
         }

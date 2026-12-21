@@ -1167,6 +1167,7 @@ namespace SailwindCoop.Runtime
             {
                 _loadedDedicatedTarget = null;
                 _dedicatedPasscode = "";
+                PublishLocalGuestsAfterOwnerScene(_ownerJoin);
                 return;
             }
             if (!IsBubbleHosting)
