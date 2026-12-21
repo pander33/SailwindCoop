@@ -132,9 +132,8 @@ namespace SailwindCoop.WorldServer
                 MatchesUnityQaOrdinaryPublishedServerRoute(candidate, link.Port, localPort, live, link.Preparation.Pin));
         }
 
-        // Kept distinct from the accept callback. An eventual caller may
-        // follow an already mapped ordinary candidate; it cannot create one.
-        internal bool TryTrackUnityQaGuestCarrier(Ticket candidate,
+        // Follows the already mapped stock candidate; it cannot create one.
+        private bool TryTrackUnityQaGuestCarrier(Ticket candidate,
             EmbeddedQaGuestCarrierWindow.Ticket reservation, uint assignedSession)
         {
             var host = _host;
@@ -179,7 +178,8 @@ namespace SailwindCoop.WorldServer
         {
             peer = null;
             if (!IsBoundUnityQaOrdinary || _peersById.Count != 2 || !_peersById.TryGetValue(session, out var mapped) ||
-                !MatchesUnityQaOrdinaryMappedPeer(session, mapped.Port)) return false;
+                !MatchesUnityQaOrdinaryMappedPeer(session, mapped.Port) ||
+                !_net.TryGetPeerById(mapped.Id, out var current) || !ReferenceEquals(current, mapped)) return false;
             peer = mapped;
             return true;
         }

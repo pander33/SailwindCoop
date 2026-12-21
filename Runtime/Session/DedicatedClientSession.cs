@@ -671,6 +671,9 @@ namespace SailwindCoop.Runtime
         private void StopCore(string reason, bool failed, bool preserveHouseScene)
         {
             if (_stopping) return;
+#if EMBEDDED_OWNER_UNITY_QA
+            RetirePreparedPrivateQaGuestIdentity();
+#endif
             // A raw transport drop may bypass the rescue timeout/rejoin branch.
             // Never reuse an avatar that could still stand on the pre-commit support.
             if (_nativeRecoveryHeld && _nativeRescue != null && _nativeRescue.Ticket != Guid.Empty)
@@ -808,19 +811,29 @@ namespace SailwindCoop.Runtime
         {
             if (_disposed) return;
             _disposed = true;
+#if EMBEDDED_OWNER_UNITY_QA
+            RetirePreparedPrivateQaGuestIdentity();
+#endif
             Stop("dispose", failed: false);
         }
 
         public void InvalidateIdentity()
         {
             if (IsActive) return;
+#if EMBEDDED_OWNER_UNITY_QA
+            RetirePreparedPrivateQaGuestIdentity();
+#endif
             _identity = null;
             PlayerId = Guid.Empty;
         }
 
         public bool TryGetCurrentSlotPlayerId(out Guid playerId)
         {
-            if (_identity != null && _identity.PlayerId != Guid.Empty)
+            if (_identity != null && _identity.PlayerId != Guid.Empty
+#if EMBEDDED_OWNER_UNITY_QA
+                && !HasPreparedPrivateQaGuestIdentity
+#endif
+                )
             {
                 playerId = _identity.PlayerId;
                 return true;
@@ -839,6 +852,11 @@ namespace SailwindCoop.Runtime
 
         private void EnsureIdentityLoaded()
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            // A pre-Connect observation must not supply a past signing key
+            // to the normal path if its on-disk primary changed meanwhile.
+            RetirePreparedPrivateQaGuestIdentity();
+#endif
             if (_identity != null) return;
             string path = ResolveIdentityKeyPath(out string fileName);
 #if EMBEDDED_OWNER_UNITY_QA

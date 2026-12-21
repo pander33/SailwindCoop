@@ -19,9 +19,8 @@ namespace SailwindCoop.Runtime
 
     public sealed partial class DedicatedClientSession
     {
-        internal bool CanInspectColdPrivateQaGuestProfile => !_disposed && !_stopping &&
-            State == DedicatedClientState.Idle && !IsLocalEmbeddedOwner && _identity == null &&
-            PlayerId == Guid.Empty && JoinTicket == 0L;
+        internal bool CanInspectColdPrivateQaGuestProfile =>
+            AtPrivateQaGuestPreparationCut && _identity == null && PlayerId == Guid.Empty;
 
         internal bool TryInspectPrivateQaGuestPublicProfile(out EmbeddedQaGuestPublicProfileSnapshot snapshot) =>
             TryInspectPrivateQaGuestPublicProfileCore(Paths.ConfigPath, out snapshot);

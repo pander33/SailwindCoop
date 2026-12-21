@@ -45,6 +45,8 @@ internal static partial class Program
         var membership = lease.Methods.Single(m => m.Name == "TryReadEffectiveMembershipForHello");
         var controllerPolicy = controller.Methods.Single(m => m.Name == "ReadPrivateQaGuestOrdinaryIdentity");
         var candidatePolicy = candidates.Methods.Single(m => m.Name == "ReadUnityQaGuestOrdinaryIdentity");
+        var external = module.Types.Where(t => t != lease).SelectMany(t => t.Methods).Where(m => m.HasBody).ToArray();
+        var bindingCaller = external.Single(m => Calls(m, "TryBindOrdinarySession"));
         Assert(!lease.IsPublic && issue.Parameters[0].ParameterType.Name == "PrivateQaOwnerLink" &&
             issue.Parameters[2].ParameterType.Name == "EmbeddedHostController" &&
             lease.NestedTypes.SelectMany(t => t.Methods).Where(m => m.HasBody).Any(m => Calls(m, controllerPolicy.Name)) &&
@@ -61,9 +63,11 @@ internal static partial class Program
             lease.Fields.All(f => f.FieldType.FullName != "System.Byte[]" && f.FieldType.FullName != "System.String") &&
             !lease.Methods.Where(m => m.HasBody).Any(m => new[] { "AddWhitelist", "GrantAdmin", "RemoveWhitelist",
                 "Send", "Connect", "Accept", "WriteCheckpoint", "LoadOrCreateKeyFile" }.Any(name => Calls(m, name))) &&
-            !module.Types.Where(t => t != lease).SelectMany(t => t.Methods).Where(m => m.HasBody).Any(m =>
-                Calls(m, "TryReadEffectiveMembershipForHello") || Calls(m, "TryBindOrdinarySession")),
-            "the private seam observes an ordinary refusal, never stores key material, alters ACL, or joins");
+            !external.Any(m => Calls(m, "TryReadEffectiveMembershipForHello")) &&
+            bindingCaller.DeclaringType.Name == "EmbeddedQaGuestCarrierWindow" &&
+            bindingCaller.Name == "TryBindPublishedOrdinaryMapping" &&
+            !Calls(bindingCaller, "AuthorizeJoin") && !Calls(bindingCaller, "CompleteAuthenticatedJoin"),
+            "only the private ordinary map can attach the lease; no caller uses its diagnostic verifier, stores keys, changes ACL or joins");
     }
 
     private static void VerifyEmbeddedQaGuestMembershipPolicy() => VerifyEmbeddedQaGuestMembership(adversarial: false);

@@ -15,32 +15,47 @@ namespace SailwindCoop.Runtime
 
         private void DrawPrivateGuestPublicProfile()
         {
-            if (!ShowsPrivateGuestPublicProfile || Dedicated?.CanInspectColdPrivateQaGuestProfile != true)
+            var client = Dedicated;
+            bool prepared = client?.HasPreparedPrivateQaGuestIdentity == true;
+            bool cold = client?.CanInspectColdPrivateQaGuestProfile == true;
+            if (!ShowsPrivateGuestPublicProfile || (!prepared && !cold))
             {
                 _privateGuestProfileMessage = null;
                 return;
             }
-            if (Screen.width < 260 || Screen.height < 210) return;
+            if (Screen.width < 260 || Screen.height < 240) return;
 
             const float margin = 12f;
             float width = Mathf.Min(424f, Screen.width - margin * 2f);
-            var box = new Rect(Screen.width - width - margin, margin, width, 175f);
+            var box = new Rect(Screen.width - width - margin, margin, width, 201f);
             GUI.Box(box, "Private Embedded QA · Guest B");
-            bool inspect;
+            bool inspect = false, prepare = false;
             GUILayout.BeginArea(new Rect(box.x + 10f, box.y + 24f, width - 20f, box.height - 30f));
             try
             {
                 _privateGuestProfileLabel ??= new GUIStyle(GUI.skin.label) { wordWrap = true };
-                GUILayout.Label("Check the existing profile in this disposable slot. This does not join a world.", _privateGuestProfileLabel);
-                inspect = GUILayout.Button("Inspect Existing Guest Profile");
-                if (_privateGuestProfileMessage != null)
+                GUILayout.Label(prepared ? "The existing guest identity is prepared for this private QA slot." :
+                    "Check or prepare the existing profile in this disposable slot. This does not join a world.",
+                    _privateGuestProfileLabel);
+                if (cold)
+                {
+                    inspect = GUILayout.Button("Inspect Existing Guest Profile");
+                    prepare = GUILayout.Button("Prepare Existing Identity");
+                }
+                if (!prepared && _privateGuestProfileMessage != null)
                     GUILayout.Label(_privateGuestProfileMessage, _privateGuestProfileLabel);
             }
             finally { GUILayout.EndArea(); }
 
-            if (!inspect || !ShowsPrivateGuestPublicProfile) return;
-            var client = Dedicated;
-            if (client != null && client.TryInspectPrivateQaGuestPublicProfile(out var snapshot) &&
+            if ((!inspect && !prepare) || !ShowsPrivateGuestPublicProfile || client == null ||
+                !ReferenceEquals(client, Dedicated)) return;
+            if (prepare)
+            {
+                _privateGuestProfileMessage = client.TryPreparePrivateQaGuestIdentity()
+                    ? null : "Could not prepare this guest identity. Check the existing primary for the current B slot.";
+                return;
+            }
+            if (client.TryInspectPrivateQaGuestPublicProfile(out var snapshot) &&
                 ReferenceEquals(client, Dedicated) && ShowsPrivateGuestPublicProfile)
                 _privateGuestProfileMessage = "Inspected slot " + snapshot.Slot + " · Player ID " + snapshot.PlayerId.ToString("D") + ".";
             else

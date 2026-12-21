@@ -20,6 +20,7 @@ internal static partial class Program
         const string ui = "DrawPrivateGuestPublicProfile";
         const string trigger = "TryInspectPrivateQaGuestPublicProfile";
         const string reader = "TryReadExistingPrimaryPublicProfile";
+        const string primary = "TryReadExistingPrimaryIdentity";
         MethodDefinition Get(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
         string[] Calls(TypeDefinition type, string method) => Get(type, method).Body.Instructions
             .Select(i => (i.Operand as MethodReference)?.Name).Where(n => n != null).ToArray();
@@ -28,7 +29,7 @@ internal static partial class Program
         {
             Assert(!coop.Methods.Any(m => m.Name == ui) && !Calls(coop, "OnGUI").Contains(ui) &&
                 !client.Methods.Any(m => m.Name.StartsWith(trigger, StringComparison.Ordinal)) &&
-                !crypto.Methods.Any(m => m.Name == reader), "ordinary artifacts have no cold inspection path");
+                !crypto.Methods.Any(m => m.Name == reader || m.Name == primary), "ordinary artifacts have no cold inspection path");
             return;
         }
 
@@ -44,7 +45,9 @@ internal static partial class Program
             !Calls(client, "get_CanInspectColdPrivateQaGuestProfile").Contains(reader),
             "viewing the B action cannot open a key; only its explicit idle-title button reaches the inspection");
 
-        var read = Calls(crypto, reader);
+        var read = Calls(crypto, primary);
+        Assert(Calls(crypto, reader).Contains(primary) && Calls(crypto, reader).Contains("ClearPrivateQaIdentity"),
+            "inspection uses the same primary decoder and frees the transient identity");
         int decode = Array.IndexOf(read, "ReadKeyFileStream");
         Assert(read.Count(c => c == "OpenRead") == 1 && decode > Array.IndexOf(read, "OpenRead") &&
             Array.IndexOf(read, "Invoke") < decode && Array.LastIndexOf(read, "Invoke") > decode &&
@@ -57,7 +60,51 @@ internal static partial class Program
             !Calls(client, "EnsureIdentityLoaded").Contains(trigger), "ordinary caching and handoff do not use snapshots");
     }
 
-    private static void VerifyEmbeddedQaGuestPublicProfileFixture()
+    private static void VerifyEmbeddedQaGuestPreparedBoundary()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var module = plugin.MainModule;
+        TypeDefinition Runtime(string name) => module.GetType("SailwindCoop.Runtime." + name);
+        var client = Runtime("DedicatedClientSession");
+        var coop = Runtime("CoopBehaviour");
+        var crypto = module.GetType("SailwindCoop.WorldServer.IdentityCrypto");
+        const string entry = "TryPreparePrivateQaGuestIdentity";
+        const string retire = "RetirePreparedPrivateQaGuestIdentity";
+        const string reader = "TryReadExistingPrimaryIdentity";
+        const string lazy = "ReadPreparedPrivateQaGuestCacheIfExpected";
+        const string owner = "TryLoadPrivateOwnerIdentity";
+        string[] Calls(TypeDefinition t, string name, int? parameters = null) =>
+            t.Methods.Single(m => m.Name == name && (!parameters.HasValue || m.Parameters.Count == parameters))
+                .Body.Instructions.Select(i => (i.Operand as MethodReference)?.Name).Where(n => n != null).ToArray();
+        if (!client.Methods.Any(m => m.Name == entry))
+        {
+            Assert(!coop.Methods.Any(m => m.Name == "DrawPrivateGuestPublicProfile") &&
+                !crypto.Methods.Any(m => m.Name == reader) && !client.Methods.Any(m => m.Name == lazy || m.Name == retire),
+                "ordinary editions contain no prepared B storage, projections or readers");
+            return;
+        }
+        var ui = Calls(coop, "DrawPrivateGuestPublicProfile");
+        Assert(ui.Contains("get_ShowsPrivateGuestPublicProfile") && Array.IndexOf(ui, "Button") > 0 &&
+            Array.IndexOf(ui, entry) > Array.IndexOf(ui, "EndArea") &&
+            Calls(client, entry + "Core").Contains("WithActivePrivateQaLease") &&
+            client.NestedTypes.SelectMany(t => t.Methods).Where(m => m.HasBody).Any(m =>
+                m.Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == reader)) &&
+            !Calls(client, entry).Intersect(new[] { "Connect", "Sign", "Send", "LoadOrCreateKeyFile" }).Any(),
+            "only the explicit verified idle UI uses the shared read-only primary decoder");
+
+        Assert(Calls(client, "TryReadPrivateQaGuestSlotProofCore").Contains(lazy) &&
+            Calls(client, "StopCore").Contains(retire) && Calls(client, "Dispose").Contains(retire) &&
+            Calls(client, "InvalidateIdentity").Contains(retire) && Calls(client, owner).Contains(retire) &&
+            Calls(client, "TryGetCurrentSlotPlayerId").Contains("get_HasPreparedPrivateQaGuestIdentity") &&
+            Calls(client, "EnsureIdentityLoaded").First() == retire &&
+            Calls(client, "EnsureIdentityLoaded").Contains("LoadPrivateQaIdentityWithOrigin"),
+            "stock identity uses its normal path and all ordinary retire paths clear the prospective local cache");
+    }
+
+    private static void VerifyEmbeddedQaGuestPublicProfileFixture() => VerifyEmbeddedQaGuestPrimaryFixture(preparation: false);
+    private static void VerifyEmbeddedQaGuestPreparedFixture() => VerifyEmbeddedQaGuestPrimaryFixture(preparation: true);
+
+    private static void VerifyEmbeddedQaGuestPrimaryFixture(bool preparation)
     {
         WithRuntimeAssembly(assembly =>
         {
@@ -137,6 +184,28 @@ internal static partial class Program
                     "an explicit snapshot never becomes the signing cache or the ordinary handoff proof");
             }
 
+            bool Prepare(string copy) => (bool)Invoke(clientType, client, "TryPreparePrivateQaGuestIdentityCore", Config(copy));
+            object ReadProof(string copy, object pin, int requested)
+            {
+                object[] args = { Config(copy), pin, requested, null };
+                bool ok = (bool)Invoke(clientType, client, "TryReadPrivateQaGuestSlotProofCore", args);
+                Assert(ok == (args[3] != null), "the ordinary proof read never returns private material");
+                return args[3];
+            }
+            byte[] KeyBytes(object identity) => (byte[])identity.GetType().GetField("PrivateKey", all).GetValue(identity);
+            void AssertRetired(object owned)
+            {
+                AssertNoDefaultProof();
+                Assert(KeyBytes(owned).All(value => value == 0),
+                    "the retired synthetic identity no longer retains temporary signing material");
+            }
+            object PinOf(string pair)
+            {
+                object[] args = { run, pair, null };
+                Assert((bool)Invoke(stageType, null, "TryCreateExpected", args), "known synthetic pair pin");
+                return args[2];
+            }
+
             string primary = Key(b, slot), backup = primary + ".bak", otherSlot = Key(b, slot + 1);
             try
             {
@@ -147,6 +216,83 @@ internal static partial class Program
                 Environment.SetEnvironmentVariable(pairVar, digest);
                 Assert(Select(b, "B") && Inspect(b) == null && !Directory.Exists(Locks(b)),
                     "an explicit action does not allocate a missing lease or profile");
+                if (preparation)
+                {
+                    Assert(!Prepare(a) && !Prepare(b) && !Directory.Exists(Locks(b)),
+                        "a missing or foreign scope cannot allocate a private lease or create an identity");
+                    object owned;
+                    using (Borrow(b, slot))
+                    {
+                        Assert(!Prepare(b) && !Directory.Exists(Path.GetDirectoryName(primary)),
+                            "missing primary never writes the identity directory");
+                        var seed = Invoke(crypto, null, "LoadOrCreateKeyFile", primary);
+                        var expectedActor = (Guid)seed.GetType().GetField("PlayerId", all).GetValue(seed);
+                        Array.Clear(KeyBytes(seed), 0, KeyBytes(seed).Length);
+                        string good = primary + ".synthetic-valid";
+                        File.Move(primary, good);
+                        File.Copy(good, backup);
+                        Assert(!Prepare(b) && !File.Exists(primary), "a healthy backup does not substitute for the primary");
+                        File.WriteAllText(primary, "synthetic truncated key entry");
+                        Assert(!Prepare(b) && File.ReadAllText(primary) == "synthetic truncated key entry" &&
+                            File.Exists(backup), "an invalid primary is not repaired");
+                        File.Delete(primary);
+                        File.Move(good, primary);
+                        File.Delete(backup);
+
+                        string twin = Path.Combine(b, "synthetic-preparation-primary");
+                        File.Move(primary, twin);
+                        bool linked = false;
+                        try
+                        {
+                            linked = TryCreateQaGuestScratchHardLink(primary, twin, IntPtr.Zero);
+                            if (linked) Assert(!Prepare(b), "a linked primary never warms the cache");
+                        }
+                        finally
+                        {
+                            if (linked) File.Delete(primary);
+                            File.Move(twin, primary);
+                        }
+
+                        AssertNoDefaultProof();
+                        DateTime written = File.GetLastWriteTimeUtc(primary);
+                        long length = new FileInfo(primary).Length;
+                        Assert(Prepare(b) && !Prepare(b) && proofCache.GetValue(client) == null,
+                            "the explicit action warms one cache, not an immediately issued observation");
+                        owned = ordinaryCache.GetValue(client);
+                        Assert(owned != null && (Guid)clientType.GetProperty("PlayerId", all).GetValue(client) == expectedActor &&
+                            File.GetLastWriteTimeUtc(primary) == written && new FileInfo(primary).Length == length && !File.Exists(backup),
+                            "the exact synthetic primary is cached without writes, fallback or replacement");
+                        Assert(ReadProof(b, PinOf(new string('F', 64)), slot) == null &&
+                            ReadProof(b, expected[2], slot + 1) == null && proofCache.GetValue(client) == null,
+                            "a different expected pair or slot cannot cause any public proof creation");
+                        var proof = ReadProof(b, expected[2], slot);
+                        Assert(proof != null && ReferenceEquals(proof, ReadProof(b, expected[2], slot)),
+                            "the exact paired slot lazily creates one stable public proof");
+
+                        Assert(Select(a, "A"), "new verified role invalidates the previously retained B scope");
+                        AssertRetired(owned);
+                        Assert(ReadProof(b, expected[2], slot) == null && !Prepare(b), "A cannot reuse a former B cache");
+                        Assert(Select(b, "B") && Prepare(b), "an explicit action can prepare again on its exact new B scope");
+                        owned = ordinaryCache.GetValue(client);
+                        Invoke(clientType, client, "InvalidateIdentity");
+                        AssertRetired(owned);
+                        Assert(Prepare(b), "ordinary profile invalidation does not arm a fallback path");
+                        owned = ordinaryCache.GetValue(client);
+                    }
+
+                    AssertRetired(owned); // synchronous exact lease notification, no observer read required.
+                    using (Borrow(b, slot))
+                    {
+                        AssertNoDefaultProof();
+                        Assert(Prepare(b), "the same slot number on a new lease requires fresh explicit preparation");
+                        owned = ordinaryCache.GetValue(client);
+                        Invoke(joins, join, "Begin"); // ordinary contract only: no game or network.
+                        Assert(ReadProof(b, expected[2], slot) == null && !Prepare(b),
+                            "a pre-Connect cache cannot remain an observation for a different attempt");
+                        AssertRetired(owned);
+                    }
+                    return;
+                }
                 using (Borrow(b, slot))
                 {
                     Assert(Inspect(b) == null && !Directory.Exists(Path.GetDirectoryName(primary)),

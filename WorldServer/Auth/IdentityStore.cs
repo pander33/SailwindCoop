@@ -82,32 +82,49 @@ namespace SailwindCoop.WorldServer
         }
 
 #if EMBEDDED_OWNER_UNITY_QA
-        // Explicit QA inspection only. Keep the existing decoder and the
-        // transient identity here, never return signing material or try a backup.
+        // Both explicit QA actions use the same ordinary decoder on one
+        // checked file handle. This path does not repair, mint or fall back.
+        internal static bool TryReadExistingPrimaryIdentity(string path, Func<FileStream, bool> verify,
+            out ClientIdentity identity)
+        {
+            identity = null;
+            if (verify == null || string.IsNullOrWhiteSpace(path)) return false;
+
+            ClientIdentity loaded = null;
+            try
+            {
+                using (var stream = File.OpenRead(path))
+                {
+                    if (!verify(stream)) return false;
+                    loaded = ReadKeyFileStream(stream);
+                    if (stream.Position != stream.Length || !verify(stream) ||
+                        loaded.PlayerId == Guid.Empty || loaded.PublicKey?.Length != 32) return false;
+                }
+                identity = loaded; // transfer only after successful validation/disposal.
+                loaded = null;
+                return true;
+            }
+            finally { ClearPrivateQaIdentity(loaded); }
+        }
+
+        internal static void ClearPrivateQaIdentity(ClientIdentity identity)
+        {
+            if (identity?.PrivateKey != null) Array.Clear(identity.PrivateKey, 0, identity.PrivateKey.Length);
+        }
+
         internal static bool TryReadExistingPrimaryPublicProfile(string path, Func<FileStream, bool> verify,
             out Guid playerId, out string publicKey)
         {
             playerId = Guid.Empty;
             publicKey = null;
-            if (verify == null || string.IsNullOrWhiteSpace(path)) return false;
-
-            using (var stream = File.OpenRead(path))
+            if (!TryReadExistingPrimaryIdentity(path, verify, out var loaded)) return false;
+            try
             {
-                if (!verify(stream)) return false;
-                var loaded = ReadKeyFileStream(stream);
-                try
-                {
-                    if (stream.Position != stream.Length || !verify(stream) ||
-                        loaded.PlayerId == Guid.Empty || loaded.PublicKey?.Length != 32) return false;
-                    publicKey = ToHex(loaded.PublicKey);
-                    playerId = loaded.PlayerId;
-                    return true;
-                }
-                finally
-                {
-                    Array.Clear(loaded.PrivateKey, 0, loaded.PrivateKey.Length);
-                }
+                publicKey = ToHex(loaded.PublicKey);
+                playerId = loaded.PlayerId;
+                return true;
             }
+            finally { ClearPrivateQaIdentity(loaded); }
         }
 
         public static ClientIdentity LoadOrCreateKeyFile(string path)

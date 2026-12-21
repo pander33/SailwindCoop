@@ -74,6 +74,7 @@ namespace SailwindCoop.Runtime
         internal bool TryLoadPrivateOwnerIdentity(EmbeddedUnityQaOwnerPin pin)
         {
             if (pin == null || !TryPinPrivateUnityOwner(out var current) || !pin.Matches(current)) return false;
+            RetirePreparedPrivateQaGuestIdentity();
             if (_identity != null) return HasPrivateQaPinnedCachedIdentity(pin);
             string path = ResolveIdentityKeyPath(out _);
             if (!IsolatedUnityQa.IsVerifiedOwnerKeyPath(Paths.ConfigPath, path)) return false;

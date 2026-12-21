@@ -113,7 +113,7 @@ namespace SailwindCoop.Runtime
         }
 
         // Cold, newly minted or recovered caches stay unproven. This records
-        // the actual ordinary cache and its original primary, not today's key bytes.
+        // an actual cached identity and its original primary, not today's key bytes.
         private void ObservePrivateQaGuestCache(string config, PrivateQaGuestOrigin origin)
         {
             _privateQaGuestCache = null;
@@ -144,6 +144,7 @@ namespace SailwindCoop.Runtime
             out EmbeddedUnityQaGuestSlotProof proof)
         {
             proof = null;
+            ReadPreparedPrivateQaGuestCacheIfExpected(config, expected, selectedGuestSlot);
             var cached = _privateQaGuestCache;
             if (_disposed || IsActive || IsLocalEmbeddedOwner || cached == null ||
                 !IsolatedUnityQa.TryGetVerifiedGuestProfile(config, out var layout) ||

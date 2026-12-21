@@ -226,6 +226,12 @@ internal static partial class Program
             Console.WriteLine("Embedded QA guest membership: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--embedded-qa-guest-mapping-only"))
+        {
+            RunEmbeddedQaGuestMappingTests();
+            Console.WriteLine("Embedded QA pending guest map: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-qa-guest-stock-join-only"))
         {
             RunEmbeddedQaGuestStockJoinTests();
@@ -244,6 +250,8 @@ internal static partial class Program
             Test("Private B follows the held paired profile; ordinary builds have no proof source", VerifyEmbeddedGuestSlotProofFromHeldProfile);
             Test("Cold B public inspection is explicit, private and separate from cached handoff proof", VerifyEmbeddedQaGuestPublicProfileBoundary);
             Test("Cold B can inspect its exact existing primary without opening a session or creating a key", VerifyEmbeddedQaGuestPublicProfileFixture);
+            Test("Private B preparation is click-only and cannot provide a signing key to stock Connect", VerifyEmbeddedQaGuestPreparedBoundary);
+            Test("Exact prepared B identity is passive and retires when its scope, slot or attempt changes", VerifyEmbeddedQaGuestPreparedFixture);
             Console.WriteLine("Embedded QA guest slot proof: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }

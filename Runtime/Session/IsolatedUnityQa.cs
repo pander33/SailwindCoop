@@ -42,8 +42,10 @@ namespace SailwindCoop.Runtime
             if (!FixtureBuild) return false;
 #if EMBEDDED_OWNER_UNITY_QA
             _verifiedOwnerConfig = _verifiedOwnerRunRoot = null;
+            var oldGuest = _verifiedGuestProfile;
             _verifiedGuestProfile = null;
             _verifiedOwnerPair = null;
+            oldGuest?.NotifyRetired();
 #endif
             string run = Environment.GetEnvironmentVariable(RunEnvironment);
             if (!TryResolveLayout(Path.GetTempPath(), Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
@@ -141,6 +143,14 @@ namespace SailwindCoop.Runtime
 
             internal VerifiedGuestProfile(string config, string lockRoot, EmbeddedUnityQaStagePin stage)
             { Config = config; LockRoot = lockRoot; Stage = stage; }
+
+            internal event Action Retired;
+            internal void NotifyRetired()
+            {
+                var listeners = Retired;
+                Retired = null;
+                listeners?.Invoke();
+            }
 
             internal string PrimaryIdentityPath(int slot) => Path.Combine(Config, "SailwindCoop",
                 LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot));

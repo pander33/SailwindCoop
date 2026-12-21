@@ -39,6 +39,7 @@ namespace SailwindCoop.Runtime
             public bool HasLock => _stream != null;
 
 #if EMBEDDED_OWNER_UNITY_QA
+            internal event Action PrivateQaLeaseRetired;
             internal bool MatchesPrivateQaLockHandle(string expected) => EmbeddedUnityQaRegularHandle.Matches(_stream, expected);
 #endif
 
@@ -49,6 +50,11 @@ namespace SailwindCoop.Runtime
                 try { _stream?.Dispose(); }
                 catch { }
                 _stream = null;
+#if EMBEDDED_OWNER_UNITY_QA
+                var listeners = PrivateQaLeaseRetired;
+                PrivateQaLeaseRetired = null;
+                listeners?.Invoke();
+#endif
             }
         }
 

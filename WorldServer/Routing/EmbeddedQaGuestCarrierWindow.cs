@@ -9,7 +9,7 @@ namespace SailwindCoop.WorldServer
     // One finite observation of an ordinary guest attempt. A reservation is
     // neither a second transport slot nor an ACL override. In particular it
     // cannot start a listener, accept a request, or turn a peer into Playing.
-    internal sealed class EmbeddedQaGuestCarrierWindow
+    internal sealed partial class EmbeddedQaGuestCarrierWindow
     {
         internal sealed class Ticket { }
 
@@ -27,6 +27,7 @@ namespace SailwindCoop.WorldServer
             internal uint Session;
             internal HelloExtMsg ObservedHello;
             internal EmbeddedQaGuestStockJoinObservation StockJoin;
+            internal OrdinaryMapping Mapping;
             internal bool Reported;
 
             internal Entry(EmbeddedQaGuestPlanMailbox.Selection selection, long start, long end,
@@ -105,7 +106,10 @@ namespace SailwindCoop.WorldServer
             var entry = _pending;
             if (!Owns(ticket, entry) || _busy || entry.Peer != null || peer == null || session == null ||
                 !entry.Selection.Owner.IsDistinctGuestSession(session.SessionId) ||
-                session.Stage != PeerJoinStage.Connected) return false;
+                session.Stage != PeerJoinStage.Connected ||
+                (entry.Mapping != null && (!entry.Mapping.Taken ||
+                    !ReferenceEquals(entry.Mapping.AcceptedPeer, peer) ||
+                    entry.Mapping.AssignedSession != session.SessionId))) return false;
             _busy = true;
             try
             {
@@ -237,7 +241,10 @@ namespace SailwindCoop.WorldServer
         internal void ForgetMapped(object peer, uint session)
         {
             var entry = _pending;
-            if (entry != null && peer != null && ReferenceEquals(entry.Peer, peer) && entry.Session == session)
+            if (entry == null || peer == null) return;
+            var map = entry.Mapping;
+            if ((ReferenceEquals(entry.Peer, peer) && entry.Session == session) ||
+                (map?.Taken == true && ReferenceEquals(map.AcceptedPeer, peer) && map.AssignedSession == session))
                 DropPending();
         }
 
@@ -251,6 +258,7 @@ namespace SailwindCoop.WorldServer
             var entry = _pending;
             _pending = null;
             entry?.StockJoin?.Revoke();
+            entry?.Mapping?.Membership.Dispose();
         }
 
         private bool Owns(Ticket ticket, Entry entry) =>

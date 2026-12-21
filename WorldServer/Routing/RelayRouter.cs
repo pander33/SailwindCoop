@@ -622,6 +622,9 @@ namespace SailwindCoop.WorldServer
 
         void INetEventListener.OnPeerConnected(NetPeer peer)
         {
+#if EMBEDDED_OWNER_UNITY_QA
+            bool hadAcceptance = _pendingAcceptTicks.TryGetValue(peer.Id, out long acceptanceStamp);
+#endif
             _pendingAcceptTicks.Remove(peer.Id);
             uint id = _nextSessionId++;
             if (_nextSessionId == 0) _nextSessionId = 1;
@@ -642,7 +645,17 @@ namespace SailwindCoop.WorldServer
 #endif
             _peersById[id] = peer;
             _peerIdsByLiteId[peer.Id] = id;
+#if EMBEDDED_OWNER_UNITY_QA
+            try { PeerConnected?.Invoke(id, peer.Address + ":" + peer.Port); }
+            catch
+            {
+                ForgetUnityQaGuestUnmappedPeer(peer);
+                throw;
+            }
+            CompleteUnityQaGuestStockMapping(peer, id, hadAcceptance, acceptanceStamp);
+#else
             PeerConnected?.Invoke(id, peer.Address + ":" + peer.Port);
+#endif
         }
 
         void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
@@ -659,6 +672,9 @@ namespace SailwindCoop.WorldServer
                 }
 #endif
                 _pendingAcceptTicks.Remove(peer.Id);
+#if EMBEDDED_OWNER_UNITY_QA
+                ForgetUnityQaGuestUnmappedPeer(peer);
+#endif
                 if (!_peerIdsByLiteId.TryGetValue(peer.Id, out uint id))
                 {
 #if HEADLESS_SERVER

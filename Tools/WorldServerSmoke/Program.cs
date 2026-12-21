@@ -126,6 +126,7 @@ internal static partial class Program
         Test("Durable public deck chart snapshot boundary", TestDurableChartSnapshot);
         Test("Durable public deck chart actual checkpoint restart", () => TestDurableChartCheckpoint(tempRoot));
         Test("Dedicated UDP chart edit during join, recovery and same-frame pour to belt for guest and leader", () => TestDeckChartUdp(tempRoot));
+        RunM4OrdinaryBPlayingTests(tempRoot);
         RunScopedAuthorityTests(tempRoot);
         RunDedicatedCaulkSmoke(tempRoot);
         Test("Atomic vanilla exchange with competing crew expense, legacy observer and crash", () => TestVanillaExchange(tempRoot));
@@ -336,6 +337,8 @@ internal static partial class Program
             return RunM4OrdinaryPairOnly();
         if (args.Length == 1 && args[0] == "--m9-connect-to-playing-only")
             return RunM4OrdinaryPairOnly(verifyTiming: true);
+        if (args.Length == 1 && args[0] == "--m4-ordinary-b-playing-only")
+            return RunM4OrdinaryBPlayingOnly();
         if (args.Length == 1 && args[0] == "--m5-activation-runtime-bounds-only")
             return RunM5ActivationRuntimeBoundsOnly();
         if (args.Length == 1 && args[0] == "--m5-owner-bound-pack-stage-only")

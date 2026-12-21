@@ -47,8 +47,14 @@ primary and see its public player ID. Viewing the panel does not read the
 profile. The explicit check does not create, repair or load a signing
 identity into the client and never falls back to a backup. It is not a
 handoff observation, a permission to join, or evidence that two copies work
-together. Ordinary identity loading, the signed Hello, scoped access rules
-and live two-copy acceptance are still separate requirements.
+together.
+
+**Prepare Existing Identity** is a separate explicit action in the same
+verified B panel. It warms only the exact existing primary's local cache for
+pre-Connect observation. It does not open a connection, create a key, or try
+a backup. Changing the disposable scope or releasing its slot clears this
+cache; the ordinary Connect path always loads normally and still requires the
+signed Hello, scoped access rules and live two-copy acceptance.
 
 
 ### Closed process-boundary smoke
