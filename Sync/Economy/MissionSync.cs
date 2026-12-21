@@ -1650,7 +1650,8 @@ namespace SailwindCoop.Sync
                     // change the active UI. Update the already-open controls in place.
                     // Enabling a button can synchronously invoke Unity callbacks.
                     bool StillOpenBoard() => journalStillCurrent() && GameState.inPortMissionList &&
-                        ReferenceEquals(MissionListUI.instance, ui) && ReferenceEquals(_fPortBoardDude.GetValue(ui), dude) &&
+                        ui != null && dude != null && port != null && ReferenceEquals(MissionListUI.instance, ui) &&
+                        ReferenceEquals(_fPortBoardDude.GetValue(ui), dude) && ReferenceEquals(dude.GetPort(), port) &&
                         (bool)_fMissionUiActive.GetValue(ui) && (int)_fPortBoardPage.GetValue(ui) == selectedPage &&
                         ui.worldMissions == worldTab;
                     if (page > lastPage) offers = port.GetMissions(lastPage, worldTab);
@@ -1723,18 +1724,10 @@ namespace SailwindCoop.Sync
                 var btn = buttons[i];
                 if (btn == null) continue;
                 var m = missions[i];
-                if (m != null)
-                {
-                    btn.mission = m;
-                    if (btn.text != null) btn.text.text = m.missionName;
-                    btn.gameObject.SetActive(true);
-                }
-                else
-                {
-                    btn.mission = null;
-                    if (btn.text != null) btn.text.text = "";
-                    btn.gameObject.SetActive(false);
-                }
+                btn.mission = m;
+                if (btn.text != null) btn.text.text = m == null ? "" : m.missionName;
+                if (viewStillCurrent?.Invoke() == false) return false;
+                btn.gameObject.SetActive(m != null);
             }
             return viewStillCurrent?.Invoke() != false;
         }
