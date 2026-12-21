@@ -9,6 +9,52 @@ namespace SailwindCoop.WorldServer
         private FixedTickCadence _ownerCadence;
         private bool _pollingOwner;
 
+        internal bool CanUseSelectedOwnerAccess(Ticket ticket, string identityPath, Guid player, string publicKey)
+        {
+            if (!CanOpenCandidate(ticket) || ticket.Selection.OwnedWorld?.MatchesSelectedIdentity(
+                    identityPath, player, publicKey) != true) return false;
+            var config = _prepared.Config;
+            if (PlayableWorldStartup.RequiresStandaloneForServerPlugins(config) || config.RequireVerifiedSteamIdentity)
+                return false;
+            // Do not seed, persist or bypass the configured list. This only
+            // rejects an impossible local start; signed Hello is authoritative.
+            return AllowsSelectedOwner(new IdentityStore(config), player, publicKey);
+        }
+
+        internal bool HasLiveSelectedOwnerAccess(Ticket ticket, Guid player, string publicKey) =>
+            OwnsCandidate(ticket) && _host?.CanPumpEmbeddedWorld == true &&
+            AllowsSelectedOwner(_host.Identity, player, publicKey);
+
+        private static bool AllowsSelectedOwner(IdentityStore identity, Guid player, string publicKey) =>
+            identity != null && player != Guid.Empty && publicKey?.Length == 64 &&
+            !identity.IsBanned(player, publicKey) &&
+            (identity.IsWhitelisted(player, publicKey) || identity.IsAdmin(player, publicKey));
+
+        internal bool TryPrepareOwnerCatalog(Ticket ticket, Action<ServerModSharing> configure)
+        {
+            var host = _host;
+            var transport = _transport;
+            bool IsUnbound() => OwnsCandidate(ticket) && ReferenceEquals(_host, host) &&
+                ReferenceEquals(_transport, transport) && host?.CanPumpEmbeddedWorld == true &&
+                !host.PreparingStop && transport?.IsIdleUnboundCandidate == true;
+            if (configure == null || !IsUnbound() || host.ModSharing == null) return false;
+            configure(host.ModSharing);
+            if (!IsUnbound()) return false;
+            var catalog = host.ModSharing.GetSnapshot(0L);
+            // Stock no-mod catalog is valid. The Empty singleton indicates
+            // the explicit provider failed; it cannot substitute for success.
+            return catalog?.Entries != null && !ReferenceEquals(catalog, ServerModCatalogSnapshot.Empty) && IsUnbound();
+        }
+
+        internal bool TryDescribeOwnerLoopback(Ticket ticket, out int port)
+        {
+            port = 0;
+            if (!OwnsCandidate(ticket) || _host?.CanPumpEmbeddedWorld != true ||
+                _transport?.IsBoundEmbeddedOwnerLoopback != true) return false;
+            port = _transport.BoundPort;
+            return true;
+        }
+
         // Bind only after the shell checked the selected slot, access and catalog.
         // A loopback listener is not evidence that the peer is the owner.
         internal bool TryBindOwnerLoopback(Ticket ticket, Guid player, string publicKey, out int port)
@@ -27,11 +73,10 @@ namespace SailwindCoop.WorldServer
         internal bool MatchesOwnerRoute(Ticket ticket, int port, int clientPort, Guid player,
             string world, uint netId, ScopedJoinKey scope)
         {
-            if (!OwnsCandidate(ticket) || _transport?.IsBoundEmbeddedOwnerLoopback != true ||
-                _transport.BoundPort != port || !_transport.MatchesEmbeddedLoopbackPeer(scope.Session, clientPort))
-                return false;
+            if (!scope.IsValid || !TryDescribeOwnerLoopback(ticket, out int bound) || bound != port ||
+                !_transport.MatchesEmbeddedLoopbackPeer(scope.Session, clientPort)) return false;
             var origin = _transport.RequiredLoopbackOwner;
-            return origin.OwnerPlayerId == player &&
+            return origin.Matches(world, scope.WorldEpoch, player, origin.OwnerPublicKey) &&
                 _host.MatchesEmbeddedOwnerSession(player, origin.OwnerPublicKey, world, netId, scope);
         }
 

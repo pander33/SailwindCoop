@@ -42,6 +42,7 @@ internal static partial class Program
                 Calls(Find(host, "DetachOwnerAttempt"), "DetachForOwnerRetirement"),
                 "the actual private start, owner acceptance and teardown use the shared attempt; the runner does not admit a player");
             var driver = Find(coop, "TryStartPrivateOwnerSession");
+            var standard = Find(coop, "TryStartStandardEmbeddedOwnerSession");
             var start = Find(coop, "TryStartPreparedOwner");
             var explicitAction = Find(coop, "StartPrivateOwnerFromActions");
             var listener = Find(host, "TryStartOwnerListener");
@@ -65,9 +66,9 @@ internal static partial class Program
                     "HasPrivateUnityQaMatchingCanonicalOffers") &&
                 !plugin.MainModule.Types.SelectMany(t => t.Methods).Where(m => m.HasBody).Any(
                     m => (m != explicitAction && Calls(m, "TryStartPrivateOwnerSession")) ||
-                        (m != driver && Calls(m, "TryStartPreparedOwner")) ||
+                        (m != driver && m != standard && Calls(m, "TryStartPreparedOwner")) ||
                         (m != start && Calls(m, "TryConnectEmbeddedOwner"))),
-                "only the explicit private action can enter the staged driver, and only the driver owns canonical connect");
+                "the private action and unwired ordinary command reuse one staged driver and one canonical connect");
         }
 
         WithRuntimeAssembly(assembly =>
@@ -110,11 +111,13 @@ internal static partial class Program
                 "all editions contain the same internal owner lifecycle");
             if (!host.NestedTypes.Any(t => t.Name == "PrivateQaOwnerLink"))
             {
+                var command = coop.Methods.Single(m => m.Name == "TryStartStandardEmbeddedOwnerSession");
                 var calls = module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
                     .SelectMany(m => m.Body.Instructions.Select(i => new { caller = m, target = i.Operand as MethodReference }));
-                Assert(!calls.Any(c => c.target?.FullName == start.FullName ||
+                Assert(!command.IsPublic && !calls.Any(c => c.target?.FullName == command.FullName ||
+                    (c.caller != command && c.target?.FullName == start.FullName) ||
                     (c.caller != start && (c.target?.FullName == connect.FullName || c.target?.FullName == listener.FullName))),
-                    "shipping editions cannot enter the staged owner driver or bypass it");
+                    "the ordinary internal owner command has no shipping caller; no shipping path bypasses the common driver");
             }
         }
         WithRuntimeAssembly(assembly =>

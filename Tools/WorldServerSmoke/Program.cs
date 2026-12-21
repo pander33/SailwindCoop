@@ -1871,6 +1871,7 @@ internal static partial class Program
         public string PendingWorldId = "";
         public string PendingName = "";
         public string PendingCachedSha = "";
+        public string PendingPasscode = "";
         public bool AutoSendCacheBypass;
         public bool AutoCompleteChallenge = true;
         public byte AuthRequestedMode = 1;
@@ -2003,6 +2004,7 @@ internal static partial class Program
                             IdentityPubKey = Identity.PublicKey,
                             AuthSignature = sig,
                             CachedTemplateSha256 = PendingCachedSha,
+                            Passcode = PendingPasscode,
                             Capabilities = PendingCapabilities ?? Array.Empty<ModCapabilityEntry>(),
                             ClientModApis = PendingClientModApis ?? Array.Empty<ModRegistrationRecord>(),
                             GameBuild = PendingGameBuild,

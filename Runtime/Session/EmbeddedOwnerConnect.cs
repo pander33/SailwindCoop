@@ -81,7 +81,8 @@ namespace SailwindCoop.Runtime
 
         private bool OwnsOwnerReset(OwnerLink link, DedicatedClientSession client) =>
             client != null && client.State == DedicatedClientState.Idle &&
-            link != null && link.IsCurrent(this) && ReferenceEquals(link.Owner.Client, client) &&
+            link != null && ReferenceEquals(_activeOwnerLink, link) && link.IsCurrent(this) &&
+            link.Owner.CanConnectNext(client) &&
             !_running && _host == null && _transport == null &&
             _ownerPort > 0 && _ownerPort == link.Port && IsCurrentOwnerPreparation(link.Owner) &&
             ReferenceEquals(link.Attempt, _ownerAttempt) && link.Attempt.IsObservable(link.Owner);
@@ -138,7 +139,8 @@ namespace SailwindCoop.Runtime
             if (ReferenceEquals(_activeJoinTarget, link.Target)) _activeJoinTarget = null;
             if (ReferenceEquals(_retryJoinTarget, link.Target)) _retryJoinTarget = null;
             if (ReferenceEquals(_loadedDedicatedTarget, link.Target)) _loadedDedicatedTarget = null;
-            if (_activeJoinTarget != null || _retryJoinTarget != null) return;
+            if (_activeJoinTarget != null || _retryJoinTarget != null ||
+                (_sessionJoinTarget != null && !ReferenceEquals(_sessionJoinTarget, link.Target))) return;
             _dedicatedPasscode = "";
             NeedsPasscodePrompt = PasscodePromptWrongAttempt = false;
         }
@@ -152,7 +154,12 @@ namespace SailwindCoop.Runtime
             if (!ReferenceEquals(Dedicated, client) ||
                 (client.JoinTicket != link.Ticket && client.JoinTicket != link.Ticket - 1L) ||
                 (_activeJoinTarget != null && !IsOwnerTarget(_activeJoinTarget)) ||
-                (_retryJoinTarget != null && !IsOwnerTarget(_retryJoinTarget))) return;
+                (_retryJoinTarget != null && !IsOwnerTarget(_retryJoinTarget)) ||
+                (_sessionJoinTarget != null && !IsOwnerTarget(_sessionJoinTarget)))
+            {
+                ForgetOwnerJoin(link);
+                return;
+            }
             ForgetOwnerJoin(link);
             _sessionIsDedicated = false;
             try
@@ -168,18 +175,23 @@ namespace SailwindCoop.Runtime
         private bool TryStartPreparedOwner(EmbeddedHostController host,
             EmbeddedHostController.OwnerPreparation preparation, string passcode)
         {
-            if (!host.TryStartOwnerListener(preparation, out var attempt, out int port)) return false;
+            if (host == null || preparation == null) return false;
+            var client = preparation.Client;
+            bool CurrentChoice() => ReferenceEquals(EmbeddedHost, host) && ReferenceEquals(Dedicated, client) &&
+                preparation.CanConnectNext(client) && CanStartOwner();
+            if (!CurrentChoice() || !host.TryStartOwnerListener(preparation, out var attempt, out int port))
+            {
+                host.CancelUnstartedOwnerPreparation(preparation);
+                return false;
+            }
             bool started = false;
             try
             {
-                var client = preparation.Client;
-                if (client == null || !ReferenceEquals(EmbeddedHost, host) || !ReferenceEquals(Dedicated, client))
-                    return false;
-                long previous = client.JoinTicket;
-                if (previous < 0 || previous == long.MaxValue) return false;
-                var link = preparation.StageLink(host, attempt, port, previous + 1);
+                if (!CurrentChoice()) return false;
+                var link = preparation.StageLink(host, attempt, port, preparation.ConnectTicket);
                 if (link == null || !ReferenceEquals(link.Owner, preparation) || !ReferenceEquals(link.Attempt, attempt) ||
-                    link.Port != port || link.Ticket != previous + 1 || !ReferenceEquals(EmbeddedHost, host)) return false;
+                    link.Port != port || link.Ticket != preparation.ConnectTicket || !CurrentChoice() ||
+                    !host.TryOwnStagedOwnerLink(link)) return false;
                 return started = TryConnectEmbeddedOwner(link, passcode);
             }
             finally
@@ -226,10 +238,13 @@ namespace SailwindCoop.Runtime
 
         private bool TryPublishOwnerJoin(EmbeddedHostController.OwnerLink link)
         {
-            if (!ReferenceEquals(_ownerJoin, link) || !IsOwnerTarget(_activeJoinTarget) ||
-                !ReferenceEquals(Dedicated, link.Owner.Client) || !Dedicated.HasPublishedWorldSession ||
-                !link.MatchesApproval(EmbeddedHost) ||
-                !EmbeddedHost.TryPublishOwner(link.Owner, link.Attempt, link.Ticket, link.Port)) return false;
+            if (link == null) return false;
+            var host = EmbeddedHost;
+            bool Current() => host != null && ReferenceEquals(EmbeddedHost, host) && ReferenceEquals(_ownerJoin, link) &&
+                IsOwnerTarget(_activeJoinTarget) && ReferenceEquals(Dedicated, link.Owner.Client) &&
+                Dedicated.HasPublishedWorldSession && Dedicated.IsExactOwnerConnect(link);
+            if (!Current() || !link.MatchesApproval(host) || !Current() ||
+                !host.TryPublishOwner(link.Owner, link.Attempt, link.Ticket, link.Port)) return false;
             link.Published = true;
             return true;
         }

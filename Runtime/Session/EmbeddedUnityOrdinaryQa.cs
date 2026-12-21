@@ -9,6 +9,9 @@ namespace SailwindCoop.Runtime
         internal bool TryPreparePrivateUnityQaAccess(UnityOwnerPreparation preparation, EmbeddedOwnerAttempt attempt) =>
             CanAdvanceOwnerAttempt(preparation, attempt) &&
             TryRevalidatePrivateUnityOwnerSelection(preparation, out _) &&
+            preparation.Profile != null &&
+            _startCandidates.CanUseSelectedOwnerAccess(preparation.Candidate, preparation.Profile.KeyPath,
+                preparation.Profile.PlayerId, preparation.Profile.PublicKey) &&
             preparation.Client.TryLoadPrivateOwnerIdentity(preparation.Pin) &&
             CanAdvanceOwnerAttempt(preparation, attempt) &&
             _startCandidates.TryPrepareUnityQaAccess(preparation.Candidate, preparation.Pin);

@@ -13,6 +13,8 @@ internal static partial class Program
     {
         Test("M3 ordinary loopback accepts only the selected owner across New and cold Continue",
             () => M3OwnerLoopbackRestart(root));
+        Test("M3 prepared owner access and catalog cannot mutate a denied or obsolete world",
+            () => M3PreparedOwnerAccessRules(root));
         Test("M4 owned Embedded New and a fresh disk-selected Continue use one writer and no permanent grant",
             () => M4OwnedRestart(root));
         Test("M4 an interrupted New does not advertise an owner-bound Continue",
@@ -43,9 +45,23 @@ internal static partial class Program
         {
             foreach (bool newWorld in new[] { true, false })
             {
-                if (!newWorld) choice = EmbeddedOwnedWorld.SelectCurrent(worlds, id, key);
-                Assert(candidates.TryPrepare(choice.WorldDirectory, PlayableWorldSelection.ForOwnedWorld(choice),
-                    out var ticket) && candidates.TryOpen(ticket), "open the selected owner world");
+                string passcode = newWorld ? "" : "inert-owner-passcode";
+                if (!newWorld)
+                {
+                    string persistedConfig = Path.Combine(choice.WorldDirectory, "server.config.json");
+                    var config = ServerConfig.FromJson(File.ReadAllText(persistedConfig));
+                    config.Passcode = passcode;
+                    File.WriteAllText(persistedConfig, config.ToJson());
+                    choice = EmbeddedOwnedWorld.SelectCurrent(worlds, id, key);
+                }
+                Assert(candidates.TryPrepare(choice.WorldDirectory, PlayableWorldSelection.ForOwnedWorld(choice), out var ticket) &&
+                    candidates.CanUseSelectedOwnerAccess(ticket, key, player, publicKey) &&
+                    !candidates.CanUseSelectedOwnerAccess(ticket, key + ".other", player, publicKey) &&
+                    candidates.TryOpen(ticket) && candidates.HasLiveSelectedOwnerAccess(ticket, player, publicKey),
+                    "open only the selected prepared profile under its unchanged ordinary access rules");
+                Assert(!candidates.TryPrepareOwnerCatalog(ticket, catalog => SetupM3InertOwnerCatalog(catalog, Path.Combine(root, "no-such-plugin-root"))) &&
+                    candidates.TryPrepareOwnerCatalog(ticket, catalog => SetupM3InertOwnerCatalog(catalog, root)),
+                    "a provider failure is not an empty-but-valid stock owner catalog");
                 M4OwnedRefuses(() => candidates.TryBindOwnerLoopback(ticket, Guid.NewGuid(), publicKey, out _),
                     "matching Embedded origin");
                 Assert(candidates.TryBindOwnerLoopback(ticket, player, publicKey, out int port) && port > 0 &&
@@ -55,13 +71,14 @@ internal static partial class Program
                 Assert(candidates.TryPollOwner(ticket, () => !candidates.TryPollOwner(ticket, () => true)),
                     "the network pump cannot nest");
 
-                void Join(ClientIdentity who, bool compareMods, bool accept)
+                void Join(ClientIdentity who, bool compareMods, bool accept, string password)
                 {
                     using var client = new TestUdpClient(who)
                     {
                         SupportsInteractiveSpawn = true, PendingGameBuild = "1.0.5",
                         PendingNativeDomains = NativeDomainContract.All, PendingDeckCharts = true,
                         PendingCompleteNativeConsumption = true,
+                        PendingPasscode = password,
                         AuthRequestedMode = (byte)(1 | (compareMods ? HelloExtMsg.ModeFlagModCheck : 0)),
                         PendingCoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
                             HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
@@ -90,9 +107,10 @@ internal static partial class Program
                         client.AssignedNetId == 0, "unexpected owner authentication result: " + client.LastRejectReason);
                 }
 
-                Join(IdentityCrypto.GenerateIdentity(), true, false);
-                Join(identity, false, false);
-                Join(identity, true, true);
+                Join(IdentityCrypto.GenerateIdentity(), true, false, passcode);
+                Join(identity, false, false, passcode);
+                if (!newWorld) Join(identity, true, false, "");
+                Join(identity, true, true, passcode);
                 Assert(!candidates.TryPollOwner(ticket, () => candidates.TryCancel(ticket)) && !candidates.HasCandidate,
                     "retiring the candidate during a poll must release its socket and writer");
                 previous = ticket;

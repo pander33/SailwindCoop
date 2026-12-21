@@ -32,7 +32,7 @@ namespace SailwindCoop.Runtime
         {
             var client = Dedicated;
             var host = EmbeddedHost;
-            if (selection == null || expectedPublicKey?.Length != 64 || witnessSha256?.Length != 64 ||
+            if (selection?.OwnedWorld == null || expectedPublicKey?.Length != 64 || witnessSha256?.Length != 64 ||
                 !CanStartOwner()) return false;
 
             if (!host.TryPreparePrivateUnityQaOwner(client, selection, witnessSha256, out var preparation))

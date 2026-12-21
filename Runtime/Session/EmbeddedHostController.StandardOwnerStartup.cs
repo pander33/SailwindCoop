@@ -1,0 +1,145 @@
+using System;
+using BepInEx;
+using SailwindCoop.Sync;
+using SailwindCoop.WorldServer;
+
+namespace SailwindCoop.Runtime
+{
+    public sealed partial class EmbeddedHostController
+    {
+        private sealed class StandardOwnerPreparation : OwnerPreparation
+        {
+            internal StandardOwnerPreparation(EmbeddedStartCandidates.Ticket ticket, DedicatedClientSession client,
+                EmbeddedOwnerProfile profile) : base(ticket, client)
+            {
+                if (!TryPinProfile(profile)) throw new InvalidOperationException("The selected owner does not match the prepared world.");
+            }
+
+            internal override bool Revalidate() => Profile.VerifyStandardLocation(Candidate.Selection) &&
+                Profile.VerifySelection(Candidate.Selection, Paths.ConfigPath);
+
+            internal override bool PrepareAccess(EmbeddedHostController host, EmbeddedOwnerAttempt attempt) =>
+                host.CanAdvanceOwnerAttempt(this, attempt) &&
+                host._startCandidates.CanUseSelectedOwnerAccess(Candidate, Profile.KeyPath, Profile.PlayerId, Profile.PublicKey) &&
+                Client.TryLoadEmbeddedOwnerProfile(Profile, Candidate.Selection) &&
+                host.CanAdvanceOwnerAttempt(this, attempt);
+
+            internal override bool Preflight(EmbeddedHostController host, EmbeddedOwnerAttempt attempt) =>
+                host.CanAdvanceOwnerAttempt(this, attempt) &&
+                host._startCandidates.TryPrepareOwnerCatalog(Candidate, ConfigureStandardOwnerCatalog) &&
+                host.CanAdvanceOwnerAttempt(this, attempt);
+
+            internal override bool TryBind(EmbeddedHostController host, EmbeddedOwnerAttempt attempt, out int port)
+            {
+                port = 0;
+                return host.CanAdvanceOwnerAttempt(this, attempt) &&
+                    host._startCandidates.HasLiveSelectedOwnerAccess(Candidate, Profile.PlayerId, Profile.PublicKey) &&
+                    host._startCandidates.TryBindOwnerLoopback(Candidate, Profile.PlayerId, Profile.PublicKey, out port);
+            }
+
+            internal override OwnerLink StageLink(EmbeddedHostController host, EmbeddedOwnerAttempt attempt, int port, long ticket) =>
+                host.CanAdvanceOwnerAttempt(this, attempt) &&
+                host._startCandidates.TryDescribeOwnerLoopback(Candidate, out int bound) && bound == port
+                    ? new StandardOwnerLink(this, attempt, port, ticket) : null;
+
+            private static void ConfigureStandardOwnerCatalog(ServerModSharing sharing) =>
+                sharing.ConfigureExplicitHostPlugins(Paths.PluginPath, ModSync.LoadedPlugins, ModSync.Excluded,
+#if !THUNDERSTORE
+                    () => false, // M3 is the single local owner; never advertise or serve guest files.
+#endif
+                    () => ModSync.ReadSettings("Host"));
+        }
+
+        private sealed class StandardOwnerLink : OwnerLink
+        {
+            internal StandardOwnerLink(OwnerPreparation owner, EmbeddedOwnerAttempt attempt, int port, long ticket)
+                : base(owner, attempt, port, ticket) { }
+
+            internal override bool IsCurrent(EmbeddedHostController host) => host != null &&
+                ReferenceEquals(host._activeOwnerLink, this) && ReferenceEquals(host._ownerAttempt, Attempt) &&
+                host.IsCurrentOwnerPreparation(Owner) && Owner.Profile.IsHeld(Paths.ConfigPath) &&
+                host._startCandidates.TryDescribeOwnerLoopback(Owner.Candidate, out int port) && port == Port;
+
+            internal override bool HasSelectedIdentity(DedicatedClientSession client) =>
+                Owner.Profile.VerifySelection(Owner.Candidate.Selection, Paths.ConfigPath) && MatchesCachedIdentity(client);
+
+            internal override bool MatchesCachedIdentity(DedicatedClientSession client) =>
+                ReferenceEquals(Owner.Client, client) && client.HasCachedEmbeddedOwnerProfile(Owner.Profile);
+
+            internal override bool MatchesApproval(EmbeddedHostController host) =>
+                IsCurrent(host) &&
+                host._startCandidates.HasLiveSelectedOwnerAccess(Owner.Candidate, Owner.Profile.PlayerId, Owner.Profile.PublicKey);
+            internal override bool HasPublishedRoute(EmbeddedHostController host) =>
+                IsCurrent(host) && host._publishedOwnerTicket == Ticket &&
+                host.MatchesOwnerRoute(Owner, Ticket, out var scope) && scope.Equals(host._publishedOwnerScope);
+
+            protected override bool PollCore(EmbeddedHostController host) =>
+                IsCurrent(host) && host._startCandidates.TryPollOwner(Owner.Candidate,
+                    () => host.CanAdvanceOwnerAttempt(Owner, Attempt) && IsCurrent(host));
+        }
+
+        internal bool TryPrepareStandardEmbeddedOwner(DedicatedClientSession client, PlayableWorldSelection selection,
+            out OwnerPreparation preparation)
+        {
+            preparation = null;
+            if (IsolatedUnityQa.FixtureBuild || client?.State != DedicatedClientState.Idle ||
+                !EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out var profile) ||
+                !profile.VerifyStandardLocation(selection) || !profile.VerifySelection(selection, Paths.ConfigPath)) return false;
+            try
+            {
+                if (!TryPrepareCanonicalCandidate(selection.OwnedWorld.WorldDirectory, selection, out var ticket))
+                    return false;
+                bool retained = false;
+                try
+                {
+                    var exact = new StandardOwnerPreparation(ticket, client, profile);
+                    if (!exact.CanConnectNext(client) || !_startCandidates.CanOpenCandidate(ticket)) return false;
+                    _ownerPreparation = preparation = exact;
+                    LastError = "";
+                    return retained = true;
+                }
+                finally
+                {
+                    if (!retained) TryCancelCanonicalCandidate(ticket);
+                }
+            }
+            catch (Exception e) when (EmbeddedOwnerProfile.IsReadFailure(e))
+            {
+                LastError = e.Message;
+                return false;
+            }
+        }
+    }
+
+    public sealed partial class CoopBehaviour
+    {
+        // Used by the future guarded owner command, not the public Host menu.
+        // Selection is read-only and the chosen descriptor must be carried
+        // through to start; Continue cannot silently reselect a newer generation.
+        internal bool TrySelectStandardEmbeddedOwnedWorld(Guid? worldToContinue, out PlayableWorldSelection selection)
+        {
+            selection = null;
+            if (IsolatedUnityQa.FixtureBuild || !CanStartOwner() || EmbeddedHost.RecoveryRequired ||
+                !EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out var profile)) return false;
+            try
+            {
+                var owned = worldToContinue.HasValue
+                    ? EmbeddedOwnedWorld.SelectCurrent(profile.WorldRoot, worldToContinue.Value, profile.KeyPath)
+                    : EmbeddedOwnedWorld.SelectNew(profile.WorldRoot, profile.KeyPath);
+                var exact = PlayableWorldSelection.ForOwnedWorld(owned);
+                if (!CanStartOwner() || !profile.VerifySelection(exact, Paths.ConfigPath)) return false;
+                selection = exact;
+                return true;
+            }
+            catch (Exception e) when (EmbeddedOwnerProfile.IsReadFailure(e)) { return false; }
+        }
+
+        internal bool TryStartStandardEmbeddedOwnerSession(PlayableWorldSelection selection, string passcode = "")
+        {
+            var host = EmbeddedHost;
+            var client = Dedicated;
+            return CanStartOwner() && host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation) &&
+                TryStartPreparedOwner(host, preparation, passcode);
+        }
+    }
+}

@@ -113,7 +113,21 @@ namespace SailwindCoop.Runtime
         {
             var core = ReadStatusOfShell();
             if (_startCandidates.HasCandidate)
-                return _startCandidates.ReadHostStatus(core, EmbeddedHostStatus.Owner.NotPublished, privateLoopback: false);
+            {
+                var state = EmbeddedHostStatus.Owner.NotPublished;
+                var link = _activeOwnerLink;
+                long ticket = _publishedOwnerTicket;
+                if (ticket > 0 && link?.Published == true && link.Ticket == ticket &&
+                    ReferenceEquals(_ownerAttempt, link.Attempt) && IsCurrentOwnerPreparation(link.Owner))
+                {
+                    state = EmbeddedHostStatus.Owner.LostPublishedRoute;
+                    if (scenePublished && ReferenceEquals(client, link.Owner.Client) &&
+                        MatchesOwnerRoute(link.Owner, ticket, out var route) && route.Equals(_publishedOwnerScope))
+                        state = EmbeddedHostStatus.Owner.PublishedRoute;
+                }
+                // Local diagnostics only. A reserved ephemeral port is not a join target.
+                return _startCandidates.ReadHostStatus(core, state, privateLoopback: true);
+            }
             var host = _host;
             var owner = EmbeddedHostStatus.Owner.NotPublished;
             int port = _transport?.BoundPort ?? 0;
@@ -177,11 +191,8 @@ namespace SailwindCoop.WorldServer
             SailwindCoop.Runtime.EmbeddedHostStatus.Owner owner, bool privateLoopback)
         {
             var host = HasCandidate ? _host : null;
-            int port = 0;
-#if EMBEDDED_OWNER_UNITY_QA
-            if (host != null && privateLoopback && _transport?.IsBoundEmbeddedOwnerLoopback == true)
-                port = _transport.BoundPort;
-#endif
+            int port = host != null && privateLoopback && _transport?.IsBoundEmbeddedOwnerLoopback == true
+                ? _transport.BoundPort : 0;
             return SailwindCoop.Runtime.EmbeddedHostStatus.Read(host, shell, owner, port, privateLoopback);
         }
     }

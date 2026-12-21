@@ -101,11 +101,14 @@ namespace SailwindCoop.Runtime
         {
             pin = null;
             if (_disposed || IsActive || !IsolatedUnityQa.IsVerifiedOwnerConfig(Paths.ConfigPath)) return false;
-            int slot = LocalInstanceSlot.CurrentSlot;
-            string path = ResolveIdentityKeyPath(out _);
+            var held = LocalInstanceSlot.ReadActiveOwnerLease();
+            if (held == null) return false;
+            int slot = held.Slot;
+            string path = Path.Combine(Paths.ConfigPath, "SailwindCoop",
+                LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot));
             if (slot < 0 || !IsolatedUnityQa.IsVerifiedOwnerKeyPath(Paths.ConfigPath, path)) return false;
             if (!EmbeddedUnityQaOwnerPin.TryReadExisting(IsolatedUnityQa.VerifiedRunId, slot, path, out var current) ||
-                slot != LocalInstanceSlot.CurrentSlot) return false;
+                !LocalInstanceSlot.IsActiveOwnerLease(held)) return false;
             pin = current;
             return true;
         }
@@ -122,7 +125,8 @@ namespace SailwindCoop.Runtime
                 EmbeddedUnityQaOwnerPin pin, string witness) : base(candidate, client)
             { Pin = pin; _witness = witness; }
 
-            internal override bool Revalidate() => TryRevalidatePrivateUnityOwnerSelection(this, out _);
+            internal override bool Revalidate() => TryRevalidatePrivateUnityOwnerSelection(this, out _) &&
+                (Profile == null || Profile.VerifySelection(Candidate.Selection, Paths.ConfigPath));
             internal override bool PrepareAccess(EmbeddedHostController host, EmbeddedOwnerAttempt attempt) =>
                 host.TryPreparePrivateUnityQaAccess(this, attempt);
             internal override bool Preflight(EmbeddedHostController host, EmbeddedOwnerAttempt attempt) =>
@@ -138,11 +142,22 @@ namespace SailwindCoop.Runtime
         {
             preparation = null;
             if (client == null || !TryResolvePrivateUnityOwnerWorld(selection, out string world) ||
-                !client.TryPinPrivateUnityOwnerForSelection(selection, out var pin) ||
-                !TryPrepareCanonicalCandidate(world, selection, out var ticket))
+                !client.TryPinPrivateUnityOwnerForSelection(selection, out var pin)) return false;
+            EmbeddedOwnerProfile profile = null;
+            // Keep the older no-client quarantine diagnostics separate. A
+            // real owner join always carries an owned world and a held slot.
+            if (selection.OwnedWorld != null &&
+                (!EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out profile) ||
+                 !profile.VerifySelection(selection, Paths.ConfigPath) || profile.PlayerId != pin.PlayerId ||
+                 !string.Equals(profile.PublicKey, pin.PublicKey, StringComparison.Ordinal))) return false;
+            if (!TryPrepareCanonicalCandidate(world, selection, out var ticket)) return false;
+            var exact = new UnityOwnerPreparation(ticket, client, pin, witness);
+            if (profile != null && (!exact.TryPinProfile(profile) || !exact.CanConnectNext(client)))
+            {
+                TryCancelCanonicalCandidate(ticket);
                 return false;
-            preparation = new UnityOwnerPreparation(ticket, client, pin, witness);
-            _ownerPreparation = preparation;
+            }
+            _ownerPreparation = preparation = exact;
             return true;
         }
 

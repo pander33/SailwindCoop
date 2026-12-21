@@ -63,6 +63,19 @@ namespace SailwindCoop.Runtime
         private static volatile bool _activeResetRequiresRecovery;
         internal static bool ActiveResetRequiresRecovery => _activeResetRequiresRecovery;
 
+        // Snapshot the live lease without lazily assigning a slot. The owner
+        // does disk work outside Gate and compares this exact token afterwards.
+        internal static Lease ReadActiveOwnerLease()
+        {
+            lock (Gate) return _processLease?.HasLock == true && !_activeResetRequiresRecovery ? _processLease : null;
+        }
+
+        internal static bool IsActiveOwnerLease(Lease lease)
+        {
+            lock (Gate)
+                return lease?.HasLock == true && !_activeResetRequiresRecovery && ReferenceEquals(_processLease, lease);
+        }
+
         internal static bool WithActiveLease(Func<int, bool> action)
         {
             lock (Gate)

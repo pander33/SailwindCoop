@@ -296,6 +296,7 @@ internal static partial class Program
         if (args.Contains("--embedded-owner-attempt-only"))
         {
             Test("Shared Embedded owner deadline, exact attempts and once-only retirement", VerifyEmbeddedOwnerAttempt);
+            Test("Ordinary owner selection, real start wiring and exact slot lease", VerifyStandardEmbeddedOwnerStart);
             Console.WriteLine("Shared Embedded owner attempt: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
