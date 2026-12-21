@@ -9,7 +9,26 @@ namespace SailwindCoop.Runtime
     // Returns a request for the private transport; never sends, retries or replays gameplay effects.
     internal sealed class AtomicCheckoutClient
     {
-        internal enum Notice { Ignored, HeadReady, Retained, Quoted, Applied, NoEffect, ArchivedNeedsSnapshot, ArchivedUnknown, LocalJournalUnavailable, AuthorityDiagnostic }
+        internal enum Notice { Ignored, HeadReady, Retained, Quoted, Applied, NoEffect, ArchivedNeedsSnapshot, ArchivedUnknown, LocalJournalUnavailable, AuthorityDiagnostic, ReceiptPending }
+
+        // Memory-only proof of a terminal reply admitted on this exact route.
+        // It is not a storage acknowledgment or an action ticket.
+        internal sealed class RetainedTerminal
+        {
+            internal readonly AtomicCheckoutClient Source;
+            internal readonly W.Frame Reply;
+            readonly ushort kind;
+            readonly byte[] command;
+
+            internal RetainedTerminal(AtomicCheckoutClient source, W.Frame reply, ushort kind, byte[] command)
+            { Source = source; Reply = reply; this.kind = kind; this.command = (byte[])command.Clone(); }
+
+            internal bool MatchesOperation(W.Key key, ushort expectedKind, byte[] request) =>
+                Reply.K.Equals(key) && expectedKind == kind && SameCommand(command, request);
+
+            internal bool Matches(J.State state) => CanCloseAt(state, Reply) &&
+                MatchesOperation(state.K, state.Kind, state.Command);
+        }
         readonly J journal;
         readonly W.Scope scope;
         readonly Guid run;
@@ -205,8 +224,49 @@ namespace SailwindCoop.Runtime
             ForgetQuote(); return Current ? new W.Frame(W.Tag.CancelOrGetResult, run, displayed) : null;
         }
 
-        internal Notice Observe(W.Frame reply)
+        internal Notice Observe(W.Frame reply) => Observe(reply, 0, null, out _);
+
+        // Only the dormant exact author path elects this. The dispatcher has already authenticated
+        // the reply, and its presenter validates the domain result before using this entry point.
+        internal Notice RetainTerminal(W.Frame reply, W.Key exactKey, ushort kind, byte[] command,
+            out RetainedTerminal retained)
         {
+            retained = null;
+            if (reply == null || !IsTerminal(reply.Type) || !reply.K.Equals(exactKey) || !ValidCommand(kind, command))
+                return Notice.Ignored;
+            return Observe(reply, kind, command, out retained);
+        }
+
+        internal bool CanAcknowledge(RetainedTerminal retained) => retained != null && ReferenceEquals(retained.Source, this) &&
+            Current && !needsHealthyHead && journal.TryRead(out var state) && retained.Matches(state) && Current && !needsHealthyHead;
+
+        // The opted-in caller must finish its durable read-back before calling here. No
+        // caller/file callback runs under the journal lease; compare the exact state again.
+        internal Notice AcknowledgePersistedTerminal(RetainedTerminal retained)
+        {
+            if (!CanAcknowledge(retained)) return Notice.Ignored;
+            return ClearTerminal(retained.Reply, retained) ? TerminalNotice(retained.Reply) : Notice.LocalJournalUnavailable;
+        }
+
+        static bool IsTerminal(W.Tag type) => type == W.Tag.Applied || type == W.Tag.NoEffect;
+        static Notice TerminalNotice(W.Frame reply) => reply.Type == W.Tag.Applied ? Notice.Applied : Notice.NoEffect;
+
+        static bool CanCloseAt(J.State state, W.Frame reply) => Active(state, reply.K) &&
+            state.Phase != J.Stage.ArchivedNeedsSnapshot && state.Cut <= reply.Cut && state.Closed <= reply.LastClosed;
+
+        bool ClearTerminal(W.Frame reply, RetainedTerminal retained = null)
+        {
+            // The input loop is serialized; the lease may still observe a local route fence
+            // while acquiring the file. Do not call the external route predicate under it.
+            if (!journal.Change(old => (retained == null ? CanCloseAt(old, reply) :
+                !invalid && !needsHealthyHead && retained.Matches(old)) ?
+                J.State.Clear(scope, reply.Cut, reply.LastClosed) : null)) return false;
+            ForgetQuote(); head = null; return true;
+        }
+
+        Notice Observe(W.Frame reply, ushort retainedKind, byte[] retainedCommand, out RetainedTerminal retained)
+        {
+            retained = null;
             // The caller supplies only replies received privately on this authenticated route.
             if (!Current || reply == null || W.IsRequest(reply.Type) || !reply.K.Stream.Equals(scope) || reply.Run != run)
                 return Notice.Ignored;
@@ -262,13 +322,16 @@ namespace SailwindCoop.Runtime
                 current.K.Sequence > current.Closed;
             if (current.Cut > reply.Cut && !knownOpen) return Notice.Ignored;
             if (reply.Type == W.Tag.Quoted) return AcceptQuote(reply);
-            if (reply.Type == W.Tag.Applied || reply.Type == W.Tag.NoEffect)
+            if (IsTerminal(reply.Type))
             {
                 // Receipt contains history only. No assignment to live wallet, items, or vessel state here.
-                if (!journal.Change(old => Active(old, reply.K) && old.Phase != J.Stage.ArchivedNeedsSnapshot ?
-                    J.State.Clear(scope, reply.Cut, reply.LastClosed) : null)) return Notice.Ignored;
+                if (retainedCommand == null)
+                    return ClearTerminal(reply) ? TerminalNotice(reply) : Notice.Ignored;
+                if (!CanCloseAt(current, reply) || current.Kind != retainedKind || !SameCommand(current.Command, retainedCommand))
+                    return Notice.Ignored;
                 ForgetQuote(); head = null;
-                return reply.Type == W.Tag.Applied ? Notice.Applied : Notice.NoEffect;
+                retained = new RetainedTerminal(this, reply, retainedKind, retainedCommand);
+                return Notice.ReceiptPending; // A lost local handoff still leaves the exact Status key on disk.
             }
             if (reply.Type == W.Tag.Archived)
             {

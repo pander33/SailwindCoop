@@ -101,10 +101,10 @@ internal static partial class Program
                 W.TryDecode(W.Encode(raw), false, out _), "private W frame of the exact authorized receipt");
             return raw;
         }
-        internal Client OpenLocalJournal(string directory)
+        internal Client OpenLocalJournal(string directory, Func<Func<int, bool>, bool> slotLease = null)
         {
             Guid route = Player.CurrentAtomicIntentRoute(); var scope = Scope; Guid run = Player.ScopedJoin.Run;
-            var client = new Client(new J(directory, 0, scope, f => f(0)), scope, run,
+            var client = new Client(new J(directory, 0, scope, slotLease ?? (f => f(0))), scope, run,
                 () => Player.CurrentAtomicIntentRoute() == route, monotonicMilliseconds: () => 100);
             var ask = client.GetHead();
             var head = Tx.AtomicIntents.GetHead(Player.PlayerId, From(ask.K), route);

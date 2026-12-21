@@ -29,13 +29,31 @@ wallet, inventory, or public projections on the client.
    actor and canonical request, even after reconnect. A stale, wrong,
    unsupported or absent binding returns no request. Pending or archived
    status is not a failed purchase and is not authorization to buy again.
+4. A verified terminal response yields `ReceiptPending`, not a cleared
+   operation. The caller first records the whole result against the complete
+   original handle. The fixture uses one bounded, immutable, atomically
+   published file per operation, flushes it, and compares the published bytes
+   before acknowledging to the slot. Neither an I/O failure nor a different
+   existing value clears the journal. `Applied` or `NoEffect` from
+   `Acknowledge` means this exact receipt was durably handed off.
+5. If the process exits before that acknowledgement, ask for exact Status
+   on the current verified route. If the caller already stored the result,
+   compare the stable operation, reason and result bytes, not run or current
+   cut, then acknowledge once. A duplicate or expired acknowledgement does
+   not touch a subsequent operation. The caller can still read its own exact
+   historical result after the local slot closes; that record alone cannot
+   authorize a write or clear an unresolved slot on a new route.
 
 The caller's business record is not a second transaction log. It does not keep
 tickets, apply effects, revive old quotes, select a receipt for another actor,
 or by itself recover a missing local journal. The verified session owns
 admission, feature readiness, packet dispatch, and read-only responses.
 Previously closed receipts older than the server's retained exact result may
-require authoritative resynchronization instead of another execution.
+require authoritative resynchronization instead of another execution. If the
+server no longer retains the result and the caller did not record it, this
+example cannot reconstruct it. Its file exercise covers process restart with
+the existing save-file flush and atomic create, not hardware power-loss
+recovery or a general SDK storage contract.
 
 The managed test runs against the existing A11 reservation, wallet and item
 reducer and the real client slot journal, without Unity, Steam, or sockets.

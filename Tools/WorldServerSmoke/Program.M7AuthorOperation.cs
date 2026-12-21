@@ -15,8 +15,10 @@ internal static partial class Program
     {
         Test("M7 author example: unsupported sessions and unapproved handles cannot allocate or send",
             () => M7AuthorUnsupported(root));
-        Test("M7 author example: one existing A11 commit, durable caller handle, exact Status after both restarts",
+        Test("M7 author example: one existing A11 commit, exact Status and durable author handoff across restarts",
             () => M7AuthorLostReply(root));
+        Test("M7 author example: a known no-effect receipt is persisted before the exact slot is cleared",
+            () => M7AuthorNoEffectHandoff(root));
         Test("M7 author example: an ordinary legacy receipt does not resolve a pending typed key after restart",
             () => M7AuthorLegacyReceiptIsolated(root));
     }
@@ -103,54 +105,205 @@ internal static partial class Program
 
         Assert(CheckpointWriter.TryLoadLatestValidReadOnly(path, out var genesis, out _, out _) &&
             genesis.Items.Count == 0 && genesis.Players[buyer].Currencies[0] == 100, "recover commit from WAL, not checkpoint");
-        using var recovered = new M7CompassFixture(path, genesis, buyer, other);
-        var rejoin = recovered.OpenLocalJournal(local);
-        bool negotiated = false;
-        var restored = new Sample(rejoin, () => negotiated);
         var saved = ReadM7AuthorRecord(record);
-        Assert(restored.ReadStatusOnly(saved, out var unavailable) == Sample.Decision.Unsupported && unavailable == null &&
-            rejoin.TryReadCurrentJournal(out var kept) && kept.K.Equals(saved.Key) && kept.Phase == J.Stage.ConfirmRecorded,
-            "loss of capability after reconnect must keep the original unresolved consent without sending");
-        negotiated = true;
-        var scope = saved.Key.Stream;
-        Sample.Handle OtherKey(Guid world, ulong epoch, Guid lineage, Guid actor) => Sample.Handle.Restore(
-            new W.Key(new W.Scope(world, epoch, lineage, actor), saved.Key.Sequence, saved.Key.Id), saved.DisplayedDebit);
-        ulong cut = recovered.Db.LastOperationId;
-        Assert(saved.Key.Id == authorId && restored.CurrentOffer == null &&
-            restored.PrepareExplicit(oldDraft, saved, out var retry) == Sample.Decision.StatusRequired && retry == null &&
-            restored.ConfirmExplicit(null, out _) == Sample.Decision.Refused &&
-            restored.ReadStatusOnly(Sample.Handle.Restore(saved.Key, saved.DisplayedDebit + 1), out _) == Sample.Decision.Refused &&
-            restored.ReadStatusOnly(Sample.Handle.Restore(new W.Key(scope, saved.Key.Sequence, Guid.NewGuid()),
-                saved.DisplayedDebit), out _) == Sample.Decision.Refused &&
-            restored.ReadStatusOnly(OtherKey(Guid.NewGuid(), scope.Epoch, scope.Lineage, scope.Actor), out _) == Sample.Decision.Refused &&
-            restored.ReadStatusOnly(OtherKey(scope.World, scope.Epoch + 1, scope.Lineage, scope.Actor), out _) == Sample.Decision.Refused &&
-            restored.ReadStatusOnly(OtherKey(scope.World, scope.Epoch, Guid.NewGuid(), scope.Actor), out _) == Sample.Decision.Refused &&
-            restored.ReadStatusOnly(OtherKey(scope.World, scope.Epoch, scope.Lineage, other), out _) == Sample.Decision.Refused,
-            "restored operation cannot execute or be relabeled as another actor/world/lineage or command");
+        string history = Path.Combine(local, "fixture-business-result.bin");
+        Sample.Receipt lostAck;
+        ulong laterCut;
+        W.Frame observed;
+        using (var recovered = new M7CompassFixture(path, genesis, buyer, other))
+        {
+            var rejoin = recovered.OpenLocalJournal(local);
+            bool negotiated = false;
+            var restored = new Sample(rejoin, () => negotiated);
+            Assert(restored.ReadStatusOnly(saved, out var unavailable) == Sample.Decision.Unsupported && unavailable == null &&
+                rejoin.TryReadCurrentJournal(out var kept) && kept.K.Equals(saved.Key) && kept.Phase == J.Stage.ConfirmRecorded,
+                "loss of capability after reconnect must keep the original unresolved consent without sending");
+            negotiated = true;
+            var scope = saved.Key.Stream;
+            Sample.Handle OtherKey(Guid world, ulong epoch, Guid lineage, Guid actor) => Sample.Handle.Restore(
+                new W.Key(new W.Scope(world, epoch, lineage, actor), saved.Key.Sequence, saved.Key.Id), saved.DisplayedDebit);
+            ulong cut = recovered.Db.LastOperationId;
+            Assert(saved.Key.Id == authorId && restored.CurrentOffer == null &&
+                restored.PrepareExplicit(oldDraft, saved, out var retry) == Sample.Decision.StatusRequired && retry == null &&
+                restored.ConfirmExplicit(null, out _) == Sample.Decision.Refused &&
+                restored.ReadStatusOnly(Sample.Handle.Restore(saved.Key, saved.DisplayedDebit + 1), out _) == Sample.Decision.Refused &&
+                restored.ReadStatusOnly(Sample.Handle.Restore(new W.Key(scope, saved.Key.Sequence, Guid.NewGuid()),
+                    saved.DisplayedDebit), out _) == Sample.Decision.Refused &&
+                restored.ReadStatusOnly(OtherKey(Guid.NewGuid(), scope.Epoch, scope.Lineage, scope.Actor), out _) == Sample.Decision.Refused &&
+                restored.ReadStatusOnly(OtherKey(scope.World, scope.Epoch + 1, scope.Lineage, scope.Actor), out _) == Sample.Decision.Refused &&
+                restored.ReadStatusOnly(OtherKey(scope.World, scope.Epoch, Guid.NewGuid(), scope.Actor), out _) == Sample.Decision.Refused &&
+                restored.ReadStatusOnly(OtherKey(scope.World, scope.Epoch, scope.Lineage, other), out _) == Sample.Decision.Refused,
+                "restored operation cannot execute or be relabeled as another actor/world/lineage or command");
 
-        Assert(restored.ReadStatusOnly(saved, out var status) == Sample.Decision.Ready && status.Frame.Type == W.Tag.Status &&
-            status.Frame.K.Equals(saved.Key) && status.Frame.BodySize == 0 &&
-            restored.Observe(status, lostReply, out _) == Client.Notice.Ignored,
-            "a current-route Status queries only the original key; the old route cannot resolve it");
-        var result = DeliverM7AuthorFrame(recovered, status);
-        var malformed = new W.Frame(W.Tag.Applied, result.Run, result.K, result.Cut, result.LastClosed,
-            result.Operation, payload: new byte[] { 1 });
-        Assert(restored.Observe(status, malformed, out _) == Client.Notice.Ignored &&
-            rejoin.TryReadCurrentJournal(out var stillPending) && stillPending.Pending,
-            "a malformed terminal reply cannot discard exact local recovery");
-        Assert(restored.Observe(status, result, out var shown) == Client.Notice.Applied &&
-            shown.OperationId == operation && shown.Purchase?.Native.ItemId == item && shown.Purchase?.ModRevision == revision &&
-            result.BodyEquals(receipt) && rejoin.TryReadCurrentJournal(out var cleared) && !cleared.Pending &&
-            restored.ReadStatusOnly(saved, out _) == Sample.Decision.Refused &&
-            recovered.Db.LastOperationId == cut && recovered.Log.LastOperationId == cut,
-            "exact historical receipt closes only the original slot without another debit, item or revision");
-        AssertM7CompassPaid(recovered, recovered.From(saved.Key), operation, item, revision, receipt, readStatus: true);
+            Assert(restored.ReadStatusOnly(saved, out var status) == Sample.Decision.Ready && status.Frame.Type == W.Tag.Status &&
+                status.Frame.K.Equals(saved.Key) && status.Frame.BodySize == 0 &&
+                restored.Observe(status, lostReply, out _) == Client.Notice.Ignored,
+                "a current-route Status queries only the original key; the old route cannot resolve it");
+            var result = DeliverM7AuthorFrame(recovered, status);
+            var malformed = new W.Frame(W.Tag.Applied, result.Run, result.K, result.Cut, result.LastClosed,
+                result.Operation, payload: new byte[] { 1 });
+            Assert(restored.Observe(status, malformed, out _) == Client.Notice.Ignored &&
+                rejoin.TryReadCurrentJournal(out var stillPending) && stillPending.Pending,
+                "a malformed terminal reply cannot discard exact local recovery");
+            var collector = new Sample.ReceiptFile(history, saved);
+            Assert(restored.Observe(status, result, out var shown) == Client.Notice.ReceiptPending &&
+                shown.Outcome.OperationId == operation && shown.Outcome.Purchase?.Native.ItemId == item &&
+                shown.Outcome.Purchase?.ModRevision == revision && result.BodyEquals(receipt) &&
+                rejoin.TryReadCurrentJournal(out var received) && received.K.Equals(saved.Key) && received.Pending &&
+                !File.Exists(history), "verified Status alone does not clear local pending or pretend the caller stored the result");
 
-        var headQuery = rejoin.GetHead();
-        var nextHead = recovered.Tx.AtomicIntents.GetHead(buyer, recovered.From(headQuery.K), recovered.Player.CurrentAtomicIntentRoute());
-        Assert(rejoin.Observe(recovered.Project(headQuery, nextHead)) == Client.Notice.HeadReady &&
-            rejoin.CanStartNewIntent && rejoin.PrepareExact(saved.Key, Ex.Domain, Ex.Request(saved.DisplayedDebit)) == null,
-            "the exact caller key is not rebound to a later sequence, even under a fresh head");
+            string corrupt = Path.Combine(local, "corrupt.bin");
+            File.WriteAllBytes(corrupt, new byte[] { 117 });
+            var corruptCollector = new Sample.ReceiptFile(corrupt, saved);
+            var wrongCollector = new Sample.ReceiptFile(history, Sample.Handle.Restore(saved.Key, saved.DisplayedDebit + 1));
+            string unusable = Path.Combine(local, "not-a-file");
+            Directory.CreateDirectory(unusable);
+            Assert(restored.Acknowledge(shown, corruptCollector) == Client.Notice.ReceiptPending &&
+                !corruptCollector.TryRead(out _) && File.ReadAllBytes(corrupt).AsSpan().SequenceEqual(new byte[] { 117 }) &&
+                restored.Acknowledge(shown, wrongCollector) == Client.Notice.ReceiptPending &&
+                restored.Acknowledge(shown, new Sample.ReceiptFile(unusable, saved)) == Client.Notice.ReceiptPending &&
+                rejoin.TryReadCurrentJournal(out var afterIo) && afterIo.K.Equals(saved.Key) && afterIo.Pending &&
+                !File.Exists(history), "unreadable, conflicting or wrong-command author storage refuses without clearing");
+
+            rejoin.EndRoute(); // Lose the first local receipt before its author stores it.
+            Assert(restored.Acknowledge(shown, collector) == Client.Notice.Ignored && !File.Exists(history), "stale route cannot acknowledge");
+            var reopenedLocal = recovered.OpenLocalJournal(local);
+            var presenter = new Sample(reopenedLocal, () => true);
+            Assert(presenter.ReadStatusOnly(saved, out var afterLostDelivery) == Sample.Decision.Ready &&
+                afterLostDelivery.Frame.Type == W.Tag.Status, "only exact Status follows loss of local delivery");
+            observed = DeliverM7AuthorFrame(recovered, afterLostDelivery);
+            Assert(presenter.Observe(afterLostDelivery, observed, out lostAck) == Client.Notice.ReceiptPending &&
+                collector.PersistAndVerify(lostAck.Outcome) && collector.TryRead(out var durable) && durable.OperationId == operation &&
+                reopenedLocal.TryReadCurrentJournal(out var awaitingAck) && awaitingAck.K.Equals(saved.Key) && awaitingAck.Pending &&
+                recovered.Db.LastOperationId == cut && recovered.Log.LastOperationId == cut,
+                "simulate process interruption after durable author write but before the slot acknowledges");
+            reopenedLocal.EndRoute();
+            AssertM7CompassPaid(recovered, recovered.From(saved.Key), operation, item, revision, receipt, readStatus: true);
+
+            // A later unrelated fact changes the current server cut, not the original receipt.
+            recovered.SetCounter(99, key: Ex.Counter + 1);
+            laterCut = recovered.Log.LastOperationId;
+        }
+
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(path, out var primary, out _, out _), "reopen original checkpoint");
+        using var final = new M7CompassFixture(path, primary, buyer, other);
+        var current = final.OpenLocalJournal(local);
+        var resumed = new Sample(current, () => true);
+        var exactFile = new Sample.ReceiptFile(history, ReadM7AuthorRecord(record));
+        byte[] storedBytes = File.ReadAllBytes(history);
+        Assert(exactFile.TryRead(out var alreadyRecorded) && alreadyRecorded.Operation.Key.Equals(saved.Key) &&
+            alreadyRecorded.OperationId == operation && alreadyRecorded.Purchase?.Native.ItemId == item &&
+            resumed.Acknowledge(lostAck, exactFile) == Client.Notice.Ignored &&
+            !new Sample.ReceiptFile(history, Sample.Handle.Restore(saved.Key, saved.DisplayedDebit + 1)).TryRead(out _),
+            "business history is readable after restart but cannot itself clear the journal on another route");
+        Assert(resumed.ReadStatusOnly(saved, out var finalStatus) == Sample.Decision.Ready && finalStatus.Frame.Type == W.Tag.Status,
+            "restart sends one ordinary exact Status even with stored business history");
+        var freshResult = DeliverM7AuthorFrame(final, finalStatus);
+        var staged = resumed.Observe(finalStatus, freshResult, out var fresh);
+        Assert(freshResult.Run != observed.Run && freshResult.Cut == laterCut && laterCut > observed.Cut &&
+            freshResult.BodyEquals(receipt) && staged == Client.Notice.ReceiptPending &&
+            current.TryReadCurrentJournal(out var beforeAck) && beforeAck.K.Equals(saved.Key) && beforeAck.Pending &&
+            resumed.Acknowledge(fresh, exactFile) == Client.Notice.Applied &&
+            current.TryReadCurrentJournal(out var cleared) && !cleared.Pending &&
+            resumed.Acknowledge(fresh, exactFile) == Client.Notice.Ignored &&
+            resumed.ReadStatusOnly(saved, out _) == Sample.Decision.Refused &&
+            File.ReadAllBytes(history).AsSpan().SequenceEqual(storedBytes) &&
+            final.Db.LastOperationId == laterCut && final.Log.LastOperationId == laterCut,
+            "same stable result matches a new route/cut; clear once only after the caller's exact receipt is verified");
+        AssertM7CompassPaid(final, final.From(saved.Key), operation, item, revision, receipt, readStatus: true);
+
+        var headQuery = current.GetHead();
+        var nextHead = final.Tx.AtomicIntents.GetHead(buyer, final.From(headQuery.K), final.Player.CurrentAtomicIntentRoute());
+        Assert(current.Observe(final.Project(headQuery, nextHead)) == Client.Notice.HeadReady &&
+            current.CanStartNewIntent && current.PrepareExact(saved.Key, Ex.Domain, Ex.Request(saved.DisplayedDebit)) == null &&
+            resumed.DescribeNew(Guid.NewGuid(), saved.DisplayedDebit, out var nextDraft) == Sample.Decision.Ready &&
+            resumed.PrepareExplicit(nextDraft, nextDraft.Operation, out var unsent) == Sample.Decision.Ready &&
+            resumed.Acknowledge(fresh, exactFile) == Client.Notice.Ignored &&
+            current.TryReadCurrentJournal(out var nextPending) && nextPending.Pending && nextPending.K.Equals(unsent.Frame.K) &&
+            nextPending.K.Sequence == saved.Key.Sequence + 1 && final.Log.LastOperationId == laterCut,
+            "old acknowledgement cannot relabel a key or clear a newer unsent action");
+        current.EndRoute();
+        var businessOnly = new Sample.ReceiptFile(history, ReadM7AuthorRecord(record));
+        Assert(businessOnly.TryRead(out var afterClear) && afterClear.OperationId == operation &&
+            afterClear.Purchase?.Native.ItemId == item && afterClear.Purchase?.ModRevision == revision,
+            "caller can recover its exact recorded receipt even after the slot closed");
+    }
+
+    static void M7AuthorNoEffectHandoff(string root)
+    {
+        string path = NewIntentPath(root), local = Path.Combine(path, "private-slot");
+        var db = M7CompassWorld(100, out var buyer, out var other);
+        using var s = new M7CompassFixture(path, db, buyer, other);
+        s.SetCounter(7);
+        var client = s.OpenLocalJournal(local);
+        var sample = new Sample(client, () => true);
+        Assert(sample.DescribeNew(Guid.NewGuid(), M7CompassFixture.Price, out var draft) == Sample.Decision.Ready,
+            "select the existing A11 command");
+        string record = Path.Combine(local, "fixture-business-operation.bin");
+        WriteM7AuthorRecord(record, draft.Operation);
+        var saved = ReadM7AuthorRecord(record);
+        Assert(sample.PrepareExplicit(draft, saved, out var prepare) == Sample.Decision.Ready, "record exact Prepare");
+        Assert(sample.Observe(prepare, DeliverM7AuthorFrame(s, prepare), out _) == Client.Notice.Quoted, "admit the exact quote");
+        Assert(sample.ConfirmExplicit(sample.CurrentOffer, out var confirm) == Sample.Decision.Ready, "record explicit confirmation");
+        uint revision = s.SetCounter(7); // An ordinary mod CAS changes the quoted revision before Confirm.
+        var reply = DeliverM7AuthorFrame(s, confirm);
+        ulong cut = db.LastOperationId;
+        var notice = sample.Observe(confirm, reply, out var terminal);
+        Assert(reply.Type == W.Tag.NoEffect && reply.Reason == (ushort)AtomicNoEffect.Requote &&
+            notice == Client.Notice.ReceiptPending && client.TryReadCurrentJournal(out var pending) &&
+            pending.K.Equals(saved.Key) && pending.Pending, "known NoEffect awaits the same handoff as Applied");
+
+        var wrongNoEffect = Sample.RecordedOutcome.Decode(saved, W.Tag.NoEffect, reply.Operation,
+            (ushort)AtomicNoEffect.Cancelled, Array.Empty<byte>());
+        var wrongCommand = Sample.RecordedOutcome.Decode(Sample.Handle.Restore(saved.Key, saved.DisplayedDebit + 1),
+            W.Tag.NoEffect, reply.Operation, reply.Reason, Array.Empty<byte>());
+        Assert(wrongNoEffect != null && wrongCommand != null &&
+            Sample.Receipt.TryBind(sample, terminal.Terminal, wrongNoEffect) == null &&
+            Sample.Receipt.TryBind(sample, terminal.Terminal, wrongCommand) == null,
+            "even a valid outcome for the same key cannot substitute a different result or original request");
+
+        string resultPath = Path.Combine(local, "fixture-business-result.bin");
+        bool rebound = false;
+        var collector = new Sample.ReceiptFile(resultPath, saved, afterPublishBeforeReadBackForTest: () =>
+        {
+            s.Player.ForgetAtomicIntentRoute();
+            rebound = s.Tx.AtomicIntents.BindAuthenticatedRoute(buyer, s.Player.IssueAtomicIntentRoute());
+        });
+        Assert(!collector.TryRead(out _) && sample.Acknowledge(terminal, collector) == Client.Notice.Ignored && rebound &&
+            !client.RouteIsCurrent && collector.TryRead(out var recorded) && recorded.OperationId == reply.Operation &&
+            recorded.NoEffectReason == reply.Reason && recorded.Purchase == null,
+            "a route replacement between publication and read-back leaves exact history but cannot close the old slot");
+
+        Client duringLease = null;
+        int leasesUntilFence = 0;
+        duringLease = s.OpenLocalJournal(local, f =>
+        {
+            if (leasesUntilFence > 0 && --leasesUntilFence == 0) duringLease.EndRoute();
+            return f(0);
+        });
+        var beforeClose = new Sample(duringLease, () => true);
+        Assert(duringLease.TryReadCurrentJournal(out var retained) && retained.K.Equals(saved.Key) && retained.Pending,
+            "new route still has the unresolved exact slot");
+        Assert(beforeClose.ReadStatusOnly(saved, out var pendingStatus) == Sample.Decision.Ready,
+            "request exact Status only");
+        Assert(beforeClose.Observe(pendingStatus, DeliverM7AuthorFrame(s, pendingStatus), out var retainedReceipt) ==
+            Client.Notice.ReceiptPending, "fresh Status returns the same saved no-effect result");
+        leasesUntilFence = 3; // Sample preflight, checkout preflight, then AOJ compare-and-clear.
+        Assert(beforeClose.Acknowledge(retainedReceipt, collector) == Client.Notice.LocalJournalUnavailable &&
+            leasesUntilFence == 0 && !duringLease.RouteIsCurrent,
+            "a local route fence during write-lease acquisition is rechecked before closing");
+
+        var finalJournal = s.OpenLocalJournal(local);
+        var resumed = new Sample(finalJournal, () => true);
+        Assert(resumed.ReadStatusOnly(saved, out var status) == Sample.Decision.Ready && status.Frame.Type == W.Tag.Status,
+            "the write-lease route loss leaves the original Status key");
+        Assert(resumed.Observe(status, DeliverM7AuthorFrame(s, status), out var reread) == Client.Notice.ReceiptPending &&
+            resumed.Acknowledge(reread, collector) == Client.Notice.NoEffect &&
+            finalJournal.TryReadCurrentJournal(out var cleared) && !cleared.Pending &&
+            resumed.Acknowledge(reread, collector) == Client.Notice.Ignored &&
+            s.Db.LastOperationId == cut && s.Log.LastOperationId == cut && s.Db.Items.Count == 0 &&
+            s.Db.Players[buyer].Currencies[0] == 100 && s.Counter(out uint still) == 7 && still == revision,
+            "fresh exact acknowledgment after durable history clears once and does not execute NoEffect again");
     }
 
     static void M7AuthorLegacyReceiptIsolated(string root)

@@ -53,6 +53,9 @@ namespace SailwindCoop.Runtime
             internal W.Frame PrepareExplicit(AtomicCheckoutClient checkout) =>
                 checkout != null && ReferenceEquals(checkout, _draftOwner) ? checkout.PrepareExact(Key, Kind, _request) : null;
             internal W.Frame StatusOnly(AtomicCheckoutClient checkout) => checkout.StatusExact(Key, Kind, _request);
+            internal AtomicCheckoutClient.Notice RetainTerminal(AtomicCheckoutClient checkout, W.Frame reply,
+                out AtomicCheckoutClient.RetainedTerminal retained) =>
+                checkout.RetainTerminal(reply, Key, Kind, _request, out retained);
         }
 
         // Status / Cancel use the existing empty-body W.Frame. The typed command is
