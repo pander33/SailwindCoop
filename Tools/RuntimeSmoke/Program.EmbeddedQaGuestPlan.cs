@@ -42,6 +42,9 @@ internal static partial class Program
                     Runtime("EmbeddedQaGuestObservationSource") == null &&
                     Runtime("EmbeddedQaSupervisorObservationSource") == null &&
                     Runtime("EmbeddedQaPublicObservation") == null &&
+                    Runtime("EmbeddedQaInheritedObservationEndpoint") == null &&
+                    Runtime("EmbeddedQaInheritedObservationChannel") == null &&
+                    Runtime("EmbeddedQaObservationFrame") == null &&
                     !coop.Methods.Any(m => m.Name == "TrySelectPrivateQaGuestPlan" || m.Name == "TryStagePrivateQaGuestObservation"),
                     "only the private QA artifact contains the planning candidate");
                 return;
@@ -55,12 +58,32 @@ internal static partial class Program
             var supervisor = Runtime("EmbeddedQaSupervisorObservationSource");
             var supervisorA = Find(supervisor, "TryOpenOnOwner");
             var supervisorB = Find(supervisor, "TryOpenOnGuest");
+            var endpoint = Runtime("EmbeddedQaInheritedObservationEndpoint");
+            var channel = Runtime("EmbeddedQaInheritedObservationChannel");
+            var ownerEndpoint = Find(endpoint, "TryAttachOnOwner");
+            var guestEndpoint = Find(endpoint, "TryAttachOnGuest");
+            var runtimeMethods = module.Types.SelectMany(t => t.Methods).Where(m => m.HasBody).ToArray();
             Assert(!supervisor.IsPublic && !supervisor.Methods.Any(m => m.Name == "CreateSynthetic") &&
                 Calls(supervisorA, "TryReadPrivateQaGuestPlanningOwner") &&
                 Calls(supervisorB, "TryRead") && supervisorB.Parameters[0].ParameterType.FullName == source.FullName &&
-                !module.Types.Where(t => t != supervisor).SelectMany(t => t.Methods).Where(m => m.HasBody)
+                Calls(ownerEndpoint, supervisorA.Name) && Calls(guestEndpoint, supervisorB.Name) &&
+                !runtimeMethods.Where(m => m != ownerEndpoint && m != guestEndpoint)
                     .Any(m => Calls(m, supervisorA.Name) || Calls(m, supervisorB.Name)),
-                "supervisor projection is private source-only, with no package/process/game adapter caller");
+                "the private adapter is the only optional consumer of the existing verified source views");
+
+            string[] forbiddenEndpoint = { "GetProcessById", "OpenStandardInput", "OpenStandardOutput", "GetEnvironmentVariable",
+                "Connect", "Accept", "Start", "AuthorizeJoin", "AddWhitelist", "GrantAdmin", "LoadOrCreateKeyFile" };
+            Assert(!endpoint.IsPublic && channel.IsAbstract && !channel.IsPublic &&
+                !endpoint.Methods.Any(m => m.Name == "TryAttachSynthetic") &&
+                !module.Types.Any(t => t.BaseType?.FullName == channel.FullName) &&
+                ownerEndpoint.Parameters[0].ParameterType.FullName == channel.FullName &&
+                guestEndpoint.Parameters[0].ParameterType.FullName == channel.FullName &&
+                !runtimeMethods.Any(m => Calls(m, ownerEndpoint.Name) || Calls(m, guestEndpoint.Name) ||
+                    Calls(m, "PumpOnceOnControlThread")) &&
+                endpoint.Methods.Where(m => m.HasBody).All(m => !forbiddenEndpoint.Any(n => Calls(m, n))) &&
+                Calls(Find(endpoint, "PumpOnceOnControlThread"), "OnControlThread") &&
+                Calls(Find(endpoint, "Reply"), "TryReadRequest") && Calls(Find(endpoint, "Complete"), "TakeCompletion"),
+                "QA endpoint consumes only bounded inherited mailbox evidence on the bound control thread; no bootstrap or game caller");
             var consume = Find(bridge, "TryConsume");
             var ticket = bridge.NestedTypes.Single(t => t.Name == "Ticket");
             Assert(!ticket.IsNestedPublic && ticket.Fields.Select(f => f.Name).OrderBy(n => n).SequenceEqual(

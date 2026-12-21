@@ -11,6 +11,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../Runtime/Session/EmbeddedQaSupervisorPublicObservation.cs" Link="PublicObservation.cs" />
+    <Compile Include="../../../Runtime/Session/EmbeddedQaObservationFrame.cs" Link="ObservationFrame.cs" />
+    <Compile Include="../../../Runtime/Session/EmbeddedQaInheritedObservationEndpoint.cs" Link="InheritedObservationEndpoint.cs" />
   </ItemGroup>
   <Target Name="NoDeployment" BeforeTargets="Pack;Publish;GenerateNuspec">
     <Error Text="This closed QA smoke runner is not a distributable product." />

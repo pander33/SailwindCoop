@@ -69,3 +69,15 @@ output. This establishes only a past synthetic observation. Real use would
 require retaining the separately approved live A/B launch and threading their
 current source projections into the process channel. The smoke results cannot
 be fed into the planner and do not authorize a connection, slot, or ACL.
+
+
+The private net46 endpoint shares this exact codec. It accepts a typed, already
+retained inherited-channel mailbox from a future trusted bootstrap, and reads
+the existing verified A or B source only on that mailbox's bound game control
+thread. It never opens a pipe, trusts a PID or path from a request, or reads
+Unity stdout. The mailbox must stage bounded buffers off the control thread.
+No implementation or automatic endpoint call exists in the game build.
+Run the same self-apphost with `--endpoint-smoke` for bounded in-memory
+checks; `--smoke` also exercises the adapter through its real inherited pipes
+in the two synthetic processes. A live, explicitly approved A/B launcher with
+its own inherited endpoints and exact current profile leases is still missing.

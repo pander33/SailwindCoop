@@ -4,10 +4,11 @@ using System.Globalization;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using SailwindCoop.Runtime;
+using ObservationFrame = SailwindCoop.Runtime.EmbeddedQaObservationFrame;
 
 // Closed smoke executable. Children can only run its bounded synthetic role,
 // never an arbitrary path, real QA profile, game, shell command or listener.
-internal static class Program
+internal static partial class Program
 {
     private enum Simulation
     {
@@ -17,7 +18,7 @@ internal static class Program
 
     private enum Result { Observed, Refused, Deadline }
 
-    private const byte ObservationComplete = 0xA7;
+
     private static long _generation = 100;
     private static readonly Guid Run = new("944b2b08-73eb-4ecd-a6e7-9e61fab4cad2");
     private static readonly string ReviewedSyntheticManifest = new('a', 64);
@@ -27,9 +28,10 @@ internal static class Program
     {
         try
         {
-            if (args.Length != 0 && args[0] == "--synthetic-child")
-                return await RunChild(args);
-            if (!OperatingSystem.IsWindows() || args is not ["--smoke"]) return 2;
+            if (!OperatingSystem.IsWindows()) return 2;
+            if (args.Length != 0 && args[0] == "--synthetic-child") return RunChild(args);
+            if (args is ["--endpoint-smoke"]) { RunEndpointMemoryCases(); return 0; }
+            if (args is not ["--smoke"]) return 2;
             await RunCases();
             return 0;
         }
@@ -171,7 +173,7 @@ internal static class Program
         internal async Task FinishObservation(CancellationToken deadline)
         {
             if (!StillOwned(_assigned)) throw new IOException("Observation role already lost.");
-            await _request.WriteAsync(new byte[] { ObservationComplete }, deadline);
+            await _request.WriteAsync(new byte[] { ObservationFrame.ObservationComplete }, deadline);
             await _request.FlushAsync(deadline);
             _request.Dispose();
         }
@@ -208,7 +210,7 @@ internal static class Program
         }
     }
 
-    private static async Task<int> RunChild(string[] args)
+    private static int RunChild(string[] args)
     {
         if (!OperatingSystem.IsWindows() || !Console.IsInputRedirected || !Console.IsOutputRedirected ||
             args.Length != 6 || !byte.TryParse(args[1], out byte role) ||
@@ -222,31 +224,42 @@ internal static class Program
         using var output = Console.OpenStandardOutput();
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         var request = new byte[ObservationFrame.RequestBytes];
-        await input.ReadExactlyAsync(request, lifetime.Token).AsTask().WaitAsync(lifetime.Token);
-        if (!ObservationFrame.TryReadRequest(request, out var expected, out long generation) || !assigned.Matches(expected)) return 3;
+        // This synthetic apphost controls its own thread; it alone performs
+        // inherited I/O. The linked endpoint sees only completed bounded
+        // buffers, matching the unwired game's control-thread contract.
+        input.ReadExactlyAsync(request, lifetime.Token).AsTask().WaitAsync(lifetime.Token).GetAwaiter().GetResult();
+        var channel = new SyntheticInheritedObservationChannel(assigned) { Request = new MemoryStream(request, false) };
         bool current = mode != Simulation.NoLease;
         var player = assigned.Role == EmbeddedQaObservationRole.OwnerA
             ? new Guid("2441a861-3c45-47f3-88f6-34f0e5c72eec") : new Guid("1b757146-cbe1-44db-b2bd-c526808cf6ca");
         if (!EmbeddedQaPublicObservation.TryCreate(assigned, player,
             new string(assigned.Role == EmbeddedQaObservationRole.OwnerA ? '1' : '2', 64), out var local)) return 4;
         using var source = EmbeddedQaSupervisorObservationSource.CreateSynthetic(local, () => current);
-        if (!source.TryRead(expected, out var observed)) return 5;
-        if (mode == Simulation.Stall) { await Task.Delay(TimeSpan.FromSeconds(4)); return 6; }
-        var response = ObservationFrame.Reply(observed, mode == Simulation.StaleGeneration ? generation - 1 : generation,
-            mode == Simulation.WrongProcessId ? -1 : Environment.ProcessId);
+        if (!EmbeddedQaInheritedObservationEndpoint.TryAttachSynthetic(channel, source, out var endpoint) ||
+            endpoint.PumpOnceOnControlThread() != EmbeddedQaEndpointStep.ReplyStaged) return 5;
+        if (mode == Simulation.Stall) { Thread.Sleep(TimeSpan.FromSeconds(4)); return 6; }
+        var response = channel.Reply;
+        if (mode == Simulation.StaleGeneration)
+        {
+            if (!ObservationFrame.TryReadRequest(request, out _, out long generation)) return 6;
+            response = ObservationFrame.Reply(local, generation - 1, Environment.ProcessId);
+        }
+        if (mode == Simulation.WrongProcessId) Array.Fill(response, (byte)0xFF, 64, 4);
         if (mode == Simulation.WrongReplyRole) response[3] = (byte)EmbeddedQaObservationRole.OwnerA;
-        await output.WriteAsync(response.AsMemory(0, mode == Simulation.ShortFrame ? response.Length - 1 : response.Length),
-            lifetime.Token);
-        if (mode == Simulation.DuplicateFrame) await output.WriteAsync(response, lifetime.Token);
-        await output.FlushAsync(lifetime.Token);
+        output.WriteAsync(response.AsMemory(0, mode == Simulation.ShortFrame ? response.Length - 1 : response.Length), lifetime.Token)
+            .AsTask().WaitAsync(lifetime.Token).GetAwaiter().GetResult();
+        if (mode == Simulation.DuplicateFrame)
+            output.WriteAsync(response.AsMemory(), lifetime.Token).AsTask().WaitAsync(lifetime.Token).GetAwaiter().GetResult();
+        output.FlushAsync(lifetime.Token).WaitAsync(lifetime.Token).GetAwaiter().GetResult();
         if (mode is Simulation.ShortFrame or Simulation.ExitsAfterReply) return 7;
         if (mode == Simulation.LeaseLostAfterReply) current = false;
 
-        var trailingRequest = new byte[1];
-        if (await input.ReadAsync(trailingRequest, lifetime.Token).AsTask().WaitAsync(lifetime.Token) != 1 ||
-            trailingRequest[0] != ObservationComplete ||
-            await input.ReadAsync(trailingRequest, lifetime.Token).AsTask().WaitAsync(lifetime.Token) != 0 ||
-            !source.TryRead(expected, out var final) || !observed.Matches(final)) return 8;
-        return 0;
+        var completion = new byte[1];
+        int received = input.ReadAsync(completion.AsMemory(), lifetime.Token)
+            .AsTask().WaitAsync(lifetime.Token).GetAwaiter().GetResult();
+        channel.CleanEof = input.ReadAsync(new byte[1].AsMemory(), lifetime.Token)
+            .AsTask().WaitAsync(lifetime.Token).GetAwaiter().GetResult() == 0;
+        channel.Completion = new MemoryStream(completion, 0, received, writable: false);
+        return endpoint.PumpOnceOnControlThread() == EmbeddedQaEndpointStep.Observed ? 0 : 8;
     }
 }
