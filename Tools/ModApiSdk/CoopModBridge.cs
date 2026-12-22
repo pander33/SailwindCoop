@@ -5,6 +5,11 @@ using UnityEngine;
 using RawCapture = System.Func<byte, ushort, uint, System.Guid, string, byte[]>;
 using RawApply = System.Action<byte, ushort, uint, System.Guid, string, byte[], double>;
 using RawCanApply = System.Func<byte, ushort, uint, System.Guid, string, bool>;
+using DescribeWorldOperation = System.Action<
+    System.Action<uint>, System.Action<uint, float?, float?>,
+    System.Action<int, ushort, UnityEngine.Vector3, UnityEngine.Quaternion, float>,
+    System.Action<int, UnityEngine.Vector3, UnityEngine.Quaternion, float>, System.Action<int, int>,
+    System.Action<byte, ushort, uint, System.Guid, string, ushort, byte[], uint, byte>, System.Action<int, ushort, byte[]>>;
 
 namespace SailwindCoop.ModBridge
 {
@@ -238,6 +243,9 @@ namespace SailwindCoop.ModBridge
         private static Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> _bindState;
         private static Func<string, byte, ushort, uint, Guid, string, ushort, bool> _markChanged;
         private static bool _hasOpenWorldScopes;
+        private static Func<string, bool> _worldOperationAvailable;
+        private static Func<string, Guid, DescribeWorldOperation, Action<byte, uint[], string>, bool> _submitWorldOperation;
+        private static Func<string, Guid, Action<byte, uint[], string>, bool> _queryWorldOperation;
 
         private static Func<bool> _isInSession;
         private static Func<byte> _getTopology;
@@ -691,6 +699,163 @@ namespace SailwindCoop.ModBridge
         public static bool MarkChanged(string modGuid, StateKey key, ushort keyId)
         {
             return HasOpenWorldScopes && _markChanged(modGuid, key.Scope, key.BoatIndex, key.ItemId, key.PlayerId, key.SceneKey, keyId);
+        }
+
+
+        /// <summary>
+        /// Describes one server-authorized action, without changing any local gameplay state.
+        /// Prepare and submit on the game thread. Server recipe and scope checks are still required.
+        /// </summary>
+        public sealed class WorldOperation
+        {
+            // Bounds for the current additive bridge descriptor. The typed runtime remains the authority
+            // on the final wire size, native item revisions, coordinates and recipe eligibility.
+            private const int EffectLimit = 16, ValueLimit = 8192, ByteBudget = 16384;
+            private readonly List<Action<Sinks>> _effects = new List<Action<Sinks>>();
+            private readonly HashSet<uint> _sources = new HashSet<uint>();
+            private int _consumed, _updated, _created, _states, _stateBytes;
+            private bool _charged;
+
+            private struct Sinks
+            {
+                internal Action<uint> Consume;
+                internal Action<uint, float?, float?> Update;
+                internal Action<int, ushort, Vector3, Quaternion, float> CreateOnBoat;
+                internal Action<int, Vector3, Quaternion, float> CreateOnShore;
+                internal Action<int, int> Charge;
+                internal Action<byte, ushort, uint, Guid, string, ushort, byte[], uint, byte> PutState;
+                internal Action<int, ushort, byte[]> CreatedItemState;
+            }
+
+            public WorldOperation Consume(uint itemId)
+            {
+                AddSource(itemId, ref _consumed);
+                _effects.Add(s => s.Consume(itemId));
+                return this;
+            }
+
+            public WorldOperation Update(uint itemId, float? amount = null, float? health = null)
+            {
+                if (!amount.HasValue && !health.HasValue) throw new ArgumentException("Supply an amount or health.");
+                AddSource(itemId, ref _updated);
+                _effects.Add(s => s.Update(itemId, amount, health));
+                return this;
+            }
+
+            /// <summary>Returns a zero-based creation index, not a world item ID.</summary>
+            public int CreateOnBoat(int prefabIndex, ushort boatIndex, Vector3 boatLocalPos, Quaternion boatLocalRot, float amount = 1f)
+            {
+                CheckRoom(_created);
+                _effects.Add(s => s.CreateOnBoat(prefabIndex, boatIndex, boatLocalPos, boatLocalRot, amount));
+                return _created++;
+            }
+
+            /// <summary>Uses the current Unity world coordinates. Returns a zero-based creation index.</summary>
+            public int CreateOnShore(int prefabIndex, Vector3 localPos, Quaternion localRot, float amount = 1f)
+            {
+                CheckRoom(_created);
+                _effects.Add(s => s.CreateOnShore(prefabIndex, localPos, localRot, amount));
+                return _created++;
+            }
+
+            public WorldOperation Charge(int currencyRegion, int amount)
+            {
+                if (_charged) throw new InvalidOperationException("An operation has one wallet charge.");
+                if (currencyRegion < 0 || currencyRegion >= 4) throw new ArgumentOutOfRangeException("currencyRegion");
+                if (amount <= 0) throw new ArgumentOutOfRangeException("amount");
+                _effects.Add(s => s.Charge(currencyRegion, amount));
+                _charged = true;
+                return this;
+            }
+
+            /// <summary>Adds one compare-and-set write; use revision zero for a key that has never been written.</summary>
+            public WorldOperation PutState(StateKey key, ushort keyId, byte[] value, uint expectedRevision,
+                byte visibility = VisibilityPublic)
+            {
+                byte[] detached = AddStateValue(value);
+                _effects.Add(s => s.PutState(key.Scope, key.BoatIndex, key.ItemId, key.PlayerId, key.SceneKey,
+                    keyId, detached, expectedRevision, visibility));
+                return this;
+            }
+
+            /// <summary>Binds initial state to a previously declared creation, in this operation only.</summary>
+            public WorldOperation CreatedItemState(int createdIndex, ushort keyId, byte[] value)
+            {
+                if ((uint)createdIndex >= (uint)_created) throw new ArgumentOutOfRangeException("createdIndex");
+                byte[] detached = AddStateValue(value);
+                _effects.Add(s => s.CreatedItemState(createdIndex, keyId, detached));
+                return this;
+            }
+
+            private void AddSource(uint itemId, ref int count)
+            {
+                CheckRoom(count);
+                if (itemId == 0 || !_sources.Add(itemId)) throw new ArgumentException("Use each existing item ID at most once.");
+                ++count;
+            }
+
+            private byte[] AddStateValue(byte[] value)
+            {
+                CheckRoom(_states);
+                if (value == null || value.Length > ValueLimit || value.Length > ByteBudget - _stateBytes)
+                    throw new ArgumentException("Supply a bounded state value.", "value");
+                ++_states;
+                _stateBytes += value.Length;
+                return CloneBytes(value);
+            }
+
+            private static void CheckRoom(int count)
+            {
+                if (count >= EffectLimit) throw new InvalidOperationException("Too many effects of one kind in an operation.");
+            }
+
+            internal DescribeWorldOperation Snapshot()
+            {
+                if (_effects.Count == 0) return null;
+                var steps = _effects.ToArray();
+                return (consume, update, boat, shore, charge, put, init) =>
+                {
+                    var sinks = new Sinks { Consume = consume, Update = update, CreateOnBoat = boat, CreateOnShore = shore,
+                        Charge = charge, PutState = put, CreatedItemState = init };
+                    for (int i = 0; i < steps.Length; i++) steps[i](sinks);
+                };
+            }
+        }
+
+        /// <summary>Whether this installed Co-op DLL exposes the optional bridge. This is not a world capability.</summary>
+        public static bool HasWorldOperations
+        {
+            get { return EnsureBound() && _worldOperationAvailable != null && _submitWorldOperation != null && _queryWorldOperation != null; }
+        }
+
+        /// <summary>Checks the current mod's negotiated live WorldServer write route. Never true in Solo.</summary>
+        public static bool IsWorldOperationAvailable(string modGuid)
+        {
+            return HasWorldOperations && _worldOperationAvailable(modGuid);
+        }
+
+        /// <summary>
+        /// Queues a player-authorized operation. A false result means it was not queued.
+        /// Keep the exact request ID with the world and player profile before sending. If queued, never automatically
+        /// submit it again or create a new ID on timeout or reconnect: recover its receipt instead.
+        /// </summary>
+        public static bool SubmitWorldOperation(string modGuid, Guid requestId, WorldOperation operation,
+            Action<byte, uint[], string> onResult)
+        {
+            if (requestId == Guid.Empty || operation == null || onResult == null || !IsWorldOperationAvailable(modGuid))
+                return false;
+            var describe = operation.Snapshot();
+            return describe != null && _submitWorldOperation(modGuid, requestId, describe, onResult);
+        }
+
+        /// <summary>
+        /// Read only: queries the original request in the same world and player profile, including after reconnecting.
+        /// Pending and UnknownOrArchived are not proof that the action never applied.
+        /// </summary>
+        public static bool QueryWorldOperation(string modGuid, Guid requestId, Action<byte, uint[], string> onResult)
+        {
+            return requestId != Guid.Empty && onResult != null && HasWorldOperations &&
+                _queryWorldOperation(modGuid, requestId, onResult);
         }
 
         public static bool HasSavedKeyTransactions
@@ -1751,6 +1916,9 @@ namespace SailwindCoop.ModBridge
                     _hasOpenWorldScopes = _registerSelfSynced != null && _worldStatus != null && _isAuthorityFor != null &&
                         _offerWorldExecutor != null && _acquireScene != null && _isCrewmate != null &&
                         _authorityChanged != null && _bindState != null && _markChanged != null;
+                    _worldOperationAvailable = TryBindOptional<Func<string, bool>>(entryType, "IsWorldOperationAvailable");
+                    _submitWorldOperation = TryBindOptional<Func<string, Guid, DescribeWorldOperation, Action<byte, uint[], string>, bool>>(entryType, "SubmitWorldOperation");
+                    _queryWorldOperation = TryBindOptional<Func<string, Guid, Action<byte, uint[], string>, bool>>(entryType, "QueryWorldOperation");
                     _tryGetNetworkTimeMs = TryBindOptional<TryGetNetworkTimeMsDel>(entryType, "TryGetNetworkTimeMs");
                     _vesselItemIntentScope = TryBindOptional<VesselItemIntentScopeDel>(entryType, "TryGetVesselItemIntentScope");
                     _declareClassicItemFixtures = TryBindOptional<Func<string, uint, int[], bool>>(entryType, "DeclareClassicItemFixtures");

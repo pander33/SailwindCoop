@@ -4,7 +4,7 @@ using System.IO;
 using System.Reflection;
 using B = SailwindCoop.ModBridge.CoopModBridge;
 
-internal static class ScopeBridgeSmoke
+internal static partial class ScopeBridgeSmoke
 {
     private static void Check(bool ok, string description)
     {
@@ -14,7 +14,7 @@ internal static class ScopeBridgeSmoke
 
     private static int Main(string[] args)
     {
-        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|current pluginPath-or-- gameDir");
+        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|scope-only|current pluginPath-or-- gameDir");
         string[] dirs = { args[1] == "-" ? "" : Path.GetDirectoryName(Path.GetFullPath(args[1])),
             Path.Combine(args[2], "Sailwind_Data", "Managed"), Path.Combine(args[2], "BepInEx", "core") };
         AppDomain.CurrentDomain.AssemblyResolve += (s, request) => {
@@ -39,6 +39,12 @@ internal static class ScopeBridgeSmoke
         Check(old.ModId != 0 && B.HasBridgeV4 && B.RequiredBridgeApiVersion == 1, "unmodified historical ABI4 source binds and registers");
         Check(old.GetSessionCapabilities().SchemaVersion == 1, "old compiled caller obtains registered schema");
 #else
+        if (mode == "scope-only")
+        {
+            Check(B.HasBridgeV4 && B.HasOpenWorldScopes && !B.HasWorldOperations, "an ABI4 runtime can expose scope without world operations");
+            OperationsUnavailable();
+            return 0;
+        }
         if (mode == "missing" || mode == "previous")
         {
             Check(B.HasBridgeV4 == (mode == "previous") && !B.HasOpenWorldScopes, "old/missing runtime has no scope capability");
@@ -49,6 +55,8 @@ internal static class ScopeBridgeSmoke
                 !B.MarkChanged(Id, B.StateKey.Item(1), 1) && B.AcquireScene(Id, "town", default(UnityEngine.Vector3)) == null &&
                 !B.IsCrewmate(Id, Guid.NewGuid()) && !B.SetWorldExecutorReady(Id, true) &&
                 !B.OnAuthorityChanged(Id, (k, granted) => {}), "no missing method throws or creates state");
+            Check(!B.HasWorldOperations, "operation bridge cannot bind to an old or absent runtime");
+            OperationsUnavailable();
             return 0;
         }
         Check(mode == "current" && B.HasBridgeV4 && B.HasOpenWorldScopes && B.RequiredBridgeApiVersion == 1,
@@ -89,6 +97,7 @@ internal static class ScopeBridgeSmoke
         callback("Reset").DynamicInvoke();
         Check(applied && reset && !B.MarkChanged(Id, key, 3), "projection forwards elapsed hours; no network writes before admission");
         Check(B.UnbindState(Id, B.ScopeItem, 3) && !bindings.Contains(bindingId), "unbind releases the registered callbacks");
+        VerifyWorldOperationBridge(plugin, handle);
 #endif
         return 0;
     }

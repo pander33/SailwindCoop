@@ -53,6 +53,28 @@ multiplayer session as Solo.
 | Late join and reconnect; restart if your mod persists state | The late or returning player sees committed IDs and state after the baseline. A pending action is not silently retried or applied twice. |
 | Older supported runtime without an optional capability | The base mod still starts where supported; the unsupported feature explains why it is unavailable and makes no local authoritative change. Record the exact builds and scenarios you verified. |
 
+### Optional world-operation preview
+
+This source adapter leaves the published ABI at **4**. Check `HasWorldOperations`
+to detect the entry points, then `IsWorldOperationAvailable(modGuid)` to decide
+whether the registered mod has a live write route. The server must have negotiated
+world operations for that mod and must approve the exact installed recipe and
+current gameplay scope. A bound bridge does not imply a recipe is available.
+Missing, older, incompatible and Solo worlds must not apply a local fallback.
+
+Build one `WorldOperation` on the game thread and submit it only for an action the
+player chose. An operation can describe item changes, one wallet charge and mod
+state compare-and-set writes. The zero-based `CreateOnBoat` / `CreateOnShore`
+return values are placeholders for `CreatedItemState`, not item IDs. Only a
+confirmed result carries assigned IDs in creation order; display the resulting
+gameplay state through normal WorldServer synchronization.
+
+Persist your exact request ID with the world and player profile before submitting.
+`true` means queued, not committed. After timeout, disconnect, `ReceiptPending`
+or `ReceiptUnknownOrArchived`, use `QueryWorldOperation` with that same ID after
+readmission; never automatically resubmit or assign a new ID. A status query
+is read-only and can succeed even when a write route is unavailable.
+
 ### Timestamping multiplayer snapshots
 
 Use the optional, game-thread clock query from your existing snapshot sender:
