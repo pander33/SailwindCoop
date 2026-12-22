@@ -79,9 +79,19 @@ if ($schema3) {
 if (!$doc.mods -or $doc.mods.Count -eq 0) { throw 'Manifest contains no mods.' }
 
 $summary = @()
+$schema3Guids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$schema3Prefabs = [Collections.Generic.HashSet[int]]::new()
 foreach ($mod in $doc.mods) {
+    if ($schema3) {
+        if ($mod.guid -isnot [string]) { throw 'Expected a JSON string for mod.guid.' }
+        if ($mod.version -isnot [string] -or [string]::IsNullOrWhiteSpace($mod.version)) {
+            throw 'Expected a nonempty JSON string for mod.version.'
+        }
+        $null = Read-Schema3Integer $mod.schema 'mod.schema' 1 65535
+    }
     $guid = [string]$mod.guid
     if ([string]::IsNullOrWhiteSpace($guid)) { throw 'Mod entry is missing guid.' }
+    if ($schema3 -and !$schema3Guids.Add($guid)) { throw "Duplicate mod GUID '$guid' in schema 3 catalog." }
     if ($schema3 -and ($mod.products -isnot [array] -or $mod.offers -isnot [array])) {
         throw "Mod '$guid': schema 3 products and offers must be JSON arrays."
     }
@@ -92,7 +102,9 @@ foreach ($mod in $doc.mods) {
     $productKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $repairTargets = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $usedPrefabs = [Collections.Generic.HashSet[int]]::new()
+    if ($schema3) { $usedPrefabs = $schema3Prefabs }
     foreach ($p in $mod.products) {
+        if ($schema3 -and $p.key -isnot [string]) { throw 'Expected a JSON string for product.key.' }
         $key = [string]$p.key
         $kind = 'consumable'
         if ($schema3 -and $null -ne $p.PSObject.Properties['kind'] -and $p.kind -is [string] -and [string]::IsNullOrWhiteSpace($p.kind)) {
@@ -135,6 +147,8 @@ foreach ($mod in $doc.mods) {
     $offerRows = @()
     $offerKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($o in $mod.offers) {
+        if ($schema3 -and $o.key -isnot [string]) { throw 'Expected a JSON string for offer.key.' }
+        if ($schema3 -and $o.product -isnot [string]) { throw 'Expected a JSON string for offer.product.' }
         $okey = [string]$o.key
         $pkey = [string]$o.product
         if ($schema3) {

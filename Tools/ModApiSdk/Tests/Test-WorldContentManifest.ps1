@@ -27,12 +27,12 @@ function Save-Example([object]$Example) {
 
 function Reject([object]$Example, [string]$Message, [string]$Label) {
     Save-Example $Example
-    $before = [IO.File]::ReadAllText($casePath)
+    $before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($casePath))
     $refusal = $null
     try { & $tool -ManifestPath $casePath -UpdateInPlace | Out-Null }
     catch { $refusal = $_.Exception.Message }
     Check ($null -ne $refusal -and $refusal.Contains($Message) -and
-        [IO.File]::ReadAllText($casePath) -ceq $before) $Label
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($casePath)) -ceq $before) $Label
 }
 
 try {
@@ -135,6 +135,37 @@ try {
     $recipe.currency = $false
     Reject $example 'currency' 'a boolean is not a wallet region'
     $recipe.currency = 0
+
+    $product = $mod.products[0]
+    $offer = $mod.offers[0]
+    $product.key = 123
+    $offer.product = '123'
+    $recipe.product = '123'
+    Reject $example 'product.key' 'a numeric product key cannot become a repair target by string coercion'
+    $product.key = '123'
+    $offer.product = 123
+    Reject $example 'offer.product' 'a numeric offer product cannot bind to a matching string product'
+    $offer.product = '123'
+    $offer.key = 456
+    Reject $example 'offer.key' 'a numeric offer key cannot be emitted as valid JSON'
+    $offer.key = 'tool-gold-rock'
+    $product.key = $offer.product = $recipe.product = 'hand-tool'
+
+    $mod.guid = 123
+    Reject $example 'mod.guid' 'a numeric GUID cannot be emitted as a mod identity'
+    $mod.guid = 'examples.sailwind.repair'
+    $mod.version = 100
+    Reject $example 'mod.version' 'version must be a JSON string'
+    $mod.version = '1.0.0'
+
+    $other = $mod | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+    $other.guid = 'examples.sailwind.repair.other'
+    $example.mods = @($mod, $other)
+    Reject $example 'Duplicate prefab slot' 'the same schema 3 prefab cannot be owned by two packages'
+    $other.products[0].boxPrefab = 24571
+    $other.guid = $mod.guid
+    Reject $example 'Duplicate mod GUID' 'a schema 3 manifest cannot claim the same mod twice'
+    $example.mods = @($mod)
 
     $example.schema = 2
     Save-Example $example
