@@ -264,7 +264,7 @@ namespace SailwindCoop.WorldServer
                 Check(m);
                 return m;
             }
-            catch (Exception ex) when (ex is EndOfStreamException || ex is FormatException || ex is ArgumentException)
+            catch (Exception ex) when (ex is IOException || ex is FormatException || ex is ArgumentException) // A bad string length is a plain IOException.
             {
                 throw new InvalidDataException("Truncated or damaged dice match result.", ex);
             }

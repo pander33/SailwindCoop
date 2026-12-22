@@ -316,9 +316,10 @@ namespace SailwindCoop.WorldServer
                 Checkpoints = Storage.Checkpoints;
                 Receipts = Storage.Receipts;
                 Wal = Storage.Wal;
-                Wal.BindDurableCommandGate(() => Database?.IsDurableCommandWorld == true &&
-                    Checkpoints.CurrentGeneration > 0 && Checkpoints.HasDurableCommandLayout &&
-                    !_offlineMaintenanceMode && !_disposed && !IsDraining, () => Database.RequiredDurableFeatures);
+                bool DurableLayoutOpen() => Database?.IsDurableCommandWorld == true &&
+                    Checkpoints.CurrentGeneration > 0 && Checkpoints.HasDurableCommandLayout && !_offlineMaintenanceMode;
+                Wal.BindDurableCommandGate(() => DurableLayoutOpen() && !_disposed && !IsDraining,
+                    () => Database.RequiredDurableFeatures, DurableLayoutOpen);
 
                 Identity = new IdentityStore(Config, steamResolver);
                 Clusterer = new BubbleClusterer();

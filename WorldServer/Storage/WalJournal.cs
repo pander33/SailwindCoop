@@ -278,10 +278,17 @@ namespace SailwindCoop.WorldServer
         internal bool CanWriteDurableCommands => !IsStartupReadOnly && _durableCommandsEnabled?.Invoke() == true;
         internal bool CanWriteDurableFeature(DurableWorldFeatures feature)
             => CanWriteDurableCommands && ((_requiredDurableFeatures?.Invoke() ?? DurableWorldFeatures.None) & feature) == feature;
-        internal void BindDurableCommandGate(Func<bool> gate, Func<DurableWorldFeatures> features)
+        private Func<bool> _durableSettlementEnabled;
+        // Paying or refunding what the world already holds. Unlike a new command, this must also work while
+        // the host drains and during its final cleanup, or the stop could not write its last checkpoint.
+        internal bool CanSettleDurableFeature(DurableWorldFeatures feature) => !IsStartupReadOnly &&
+            _durableSettlementEnabled?.Invoke() == true &&
+            ((_requiredDurableFeatures?.Invoke() ?? DurableWorldFeatures.None) & feature) == feature;
+        internal void BindDurableCommandGate(Func<bool> gate, Func<DurableWorldFeatures> features, Func<bool> settlementGate = null)
         {
             _durableCommandsEnabled = gate;
             _requiredDurableFeatures = features;
+            _durableSettlementEnabled = settlementGate ?? gate;
         }
         internal static DurableWorldFeatures RequiredFeatureFor(WalOpKind kind)
         {
@@ -367,7 +374,9 @@ namespace SailwindCoop.WorldServer
             EnsureCheckpointable();
             if (record == null) throw new ArgumentNullException(nameof(record));
             var required = RequiredFeatureFor((WalOpKind)record.OpKind);
-            if (required != DurableWorldFeatures.None && !CanWriteDurableFeature(required))
+            // The dice engine refuses new stakes by the command gate; the journal cannot tell them from a settlement.
+            if (required != DurableWorldFeatures.None && !(record.OpKind == (ushort)WalOpKind.DiceMatchV1
+                ? CanSettleDurableFeature(required) : CanWriteDurableFeature(required)))
                 throw new InvalidOperationException("The required WAL operation is not enabled by this verified WST8 layout.");
             if (record.OpKind == (ushort)WalOpKind.DurableRescueV1)
             {

@@ -142,7 +142,7 @@ namespace SailwindCoop.WorldServer
 
                 // A world with match storage takes no stakes it could not link to a result.
                 bool linked = UsesDiceMatches;
-                if (linked && (matchId == Guid.Empty || !DiceMatchStore.HasRoom(_db) || !PrepareDiceMatchWrite())) return false;
+                if (linked && (matchId == Guid.Empty || !DiceMatchStore.HasRoom(_db) || !PrepareDiceMatchWrite(takesStakes: true))) return false;
                 var next = new Dictionary<Guid, DiceEscrow>(current)
                 {
                     [id] = new DiceEscrow { Currency = currency, Claims = claims, MatchId = linked ? matchId : Guid.Empty, Mode = linked ? mode : (byte)0 }

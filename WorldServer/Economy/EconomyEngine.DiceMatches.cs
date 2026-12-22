@@ -40,7 +40,7 @@ namespace SailwindCoop.WorldServer
         private bool UsesDiceMatches => DiceMatchStore.IsEnabled(_db) || CanElectDiceMatches;
 
         // Last step before an append, after every refusal that needs no write.
-        private bool PrepareDiceMatchWrite()
+        private bool PrepareDiceMatchWrite(bool takesStakes = false)
         {
             if (!DiceMatchStore.IsEnabled(_db))
             {
@@ -52,7 +52,9 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
             }
-            return _wal?.CanWriteDurableFeature(DurableWorldFeatures.DiceMatchesV1) == true;
+            // A stopping host still pays what it holds, but takes no new stakes.
+            return (takesStakes ? _wal?.CanWriteDurableFeature(DurableWorldFeatures.DiceMatchesV1)
+                : _wal?.CanSettleDurableFeature(DurableWorldFeatures.DiceMatchesV1)) == true;
         }
 
         internal bool TryFundDiceMatch(Guid matchId, Guid escrowId, byte mode, byte currency, int stake, Guid[] players, long utcMs)
@@ -67,29 +69,29 @@ namespace SailwindCoop.WorldServer
         {
             lock (_txLock)
             {
+                var current = GetDiceEscrows();
+                DiceEscrow escrow = null;
+                if (result.EscrowId != Guid.Empty && current.TryGetValue(result.EscrowId, out escrow) &&
+                    !escrow.Closing && escrow.MatchId == Guid.Empty)
+                {
+                    // Stakes taken in the released format carry no match: settle them, record nothing.
+                    CloseDiceEscrowLocked(result.EscrowId, escrow, result.Winners(), utcMs);
+                    return default;
+                }
+                // A released world has nothing else to store, so the rules of the new records cannot hold it up.
+                if (!UsesDiceMatches && escrow == null) return default;
+
                 WalTx?.EnsureCommittedCutLocked();
                 DiceMatchStore.Check(result);
                 if (DiceMatchStore.TryFind(_db, result.MatchId, out DiceMatchReceipt known, out byte[] digest))
                     return digest.SequenceEqual(DiceMatchStore.Digest(result)) ? known
                         : new DiceMatchReceipt(DiceMatchStatus.Conflict, known.Outcome, known.OperationId);
 
-                var current = GetDiceEscrows();
-                DiceEscrow escrow = null;
                 if (result.EscrowId == Guid.Empty)
                 {
                     if (current.Values.Any(e => e.MatchId == result.MatchId)) return default;
                 }
-                else
-                {
-                    if (!current.TryGetValue(result.EscrowId, out escrow) || escrow.Closing) return default;
-                    if (escrow.MatchId == Guid.Empty)
-                    {
-                        // Stakes taken in the released format carry no match: settle them, record nothing.
-                        CloseDiceEscrowLocked(result.EscrowId, escrow, result.Winners(), utcMs);
-                        return default;
-                    }
-                    if (!Covers(escrow, result)) return default;
-                }
+                else if (escrow == null || escrow.Closing || !Covers(escrow, result)) return default;
                 if (!UsesDiceMatches || !DiceMatchStore.HasRoom(_db) || !PrepareDiceMatchWrite())
                 {
                     // Held stakes must not be forgotten by the caller: the table keeps the match open and asks again.

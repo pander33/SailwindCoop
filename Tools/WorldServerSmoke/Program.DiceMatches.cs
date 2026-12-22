@@ -21,6 +21,7 @@ internal static partial class Program
         Test("Partial dice payouts keep the outcome and conserve money until the remainder is paid", () => TestDicePartialPayout(root));
         Test("Dice repeats stay harmless after leaving the visible history and the receipt window", () => TestDiceDedupWindow(root));
         Test("Offline player reset keeps the stakes of an interrupted match and its next refund", () => TestDiceOfflineReset(root));
+        Test("A stopping server settles or refunds open dice stakes into its final checkpoint", () => TestDiceDrain(root));
         Test("Old open dice stakes are refunded without inventing a match", () => TestDiceLegacyEscrow(root));
         Test("Damaged, conflicting and unknown dice storage is refused before the world changes", () => TestDiceDamagedStorage(root));
         Test("Dice history is private to its players and distinct from an unsupported server", () => TestDiceHistoryView(root));
@@ -119,6 +120,16 @@ internal static partial class Program
         Assert(BitConverter.ToUInt32(host.Database.Sidecars["dice_escrow"], 0) == 0x44455331, "open stakes keep the released DES1 bytes");
         PlayDice(dice, table, players);
         Assert(DiceCoins(host, players[0]) + DiceCoins(host, players[1]) == 200 && DiceCoins(host, players[0]) != 100, "the pot is paid");
+        // The strict shape of a new record must never hold the stakes of a world that does not write such records.
+        Guid held = Guid.NewGuid();
+        int[] had = players.Select(p => DiceCoins(host, p)).ToArray();
+        Assert(host.Economy.TryFundDiceMatch(Guid.NewGuid(), held, 1, 0, 10, players, DiceUtc), "released stakes");
+        var odd = DiceResult(Guid.NewGuid(), held, players, 10);
+        odd.Seats[0].Scores[0] = 99;
+        Assert(host.Economy.FinishDiceMatch(odd, DiceUtc).Status == DiceMatchStatus.NotRecorded && !host.Economy.HasUnsettledDiceEscrow() &&
+            DiceCoins(host, players[0]) == had[0] + 10 && DiceCoins(host, players[1]) == had[1] - 10, "the released payout does not depend on the new rules");
+        odd.EscrowId = Guid.Empty;
+        Assert(host.Economy.FinishDiceMatch(odd, DiceUtc).Status == DiceMatchStatus.NotRecorded, "a free match stores nothing");
         table = StartDice(new ServerDiceEngine(host.Economy, seed: 3), players, 0, 0);
         Assert(DiskMarker(world) == DedicatedWorldProfile.RequiredFeatures &&
             host.Database.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures &&
@@ -511,6 +522,7 @@ internal static partial class Program
         Checkpoint("missing ledger", db => db.Sidecars.Remove(L));
         Checkpoint("empty ledger under a history", db => Edit(db, L, b => { Array.Clear(b, 4, 4); return b.Take(8).ToArray(); }));
         Checkpoint("ledger digest conflict", db => Edit(db, L, b => { b[8 + 20] ^= 1; return b; }));
+        Checkpoint("history name length", db => Edit(db, H, b => { b[75] = b[76] = b[77] = b[78] = 0xff; b[79] = 0x0f; return b; }));
         Checkpoint("repeated ledger entry", db => Edit(db, L, b => { b[4]++; return b.Concat(b.Skip(8).Take(57)).ToArray(); }));
         Checkpoint("feature stamp removed", db => db.Sidecars[DurableWorldLayout.FeatureSidecar] =
             DurableWorldLayout.Encode(DedicatedWorldProfile.RequiredFeatures));
@@ -896,6 +908,45 @@ internal static partial class Program
             host.Economy.RecoverDiceEscrows(refundOpen: false, DiceUtc);
             Assert(DiceCoins(host, players[1]) == before + 10 && !host.Economy.HasUnsettledDiceEscrow(), "the share is paid when that identity returns");
             host.SimulateCrashDispose();
+        }
+    }
+
+    private static void TestDiceDrain(string root)
+    {
+        foreach (bool linked in new[] { true, false })
+        {
+            string world = NewPlayableWorld(root, "dice-drain-" + linked);
+            Guid[] players;
+            Guid finished, open;
+            using (var host = OpenDiceWorld(world, linked))
+            {
+                players = SeedDicePlayers(host);
+                Guid Match(uint t) => Guid.Parse(host.Dice.BuildStateForViewer(t, players[0]).MatchId);
+                uint table = StartDice(host.Dice, players, 1, 10); // no deferred rolls in this mode
+                finished = Match(table);
+                host.ExecuteAdminCommand("drain on");
+                var done = PlayDice(host.Dice, table, players);
+                Assert(done.Phase == (byte)DicePhase.Completed && players.Sum(p => DiceCoins(host, p)) == 200 &&
+                    !host.Economy.HasUnsettledDiceEscrow(), "a match in progress is settled while the server drains");
+                Assert(host.Dice.HandleRequest(players[0], 100, "", 1, DiceReq(table, DiceAction.Remove), DiceUtc), "remove");
+                if (linked)
+                    Assert(!host.Economy.TryFundDiceMatch(Guid.NewGuid(), Guid.NewGuid(), 0, 0, 10, players, DiceUtc) &&
+                        !host.Economy.HasUnsettledDiceEscrow(), "a draining server takes no new linked stakes");
+                host.ExecuteAdminCommand("drain off");
+                open = Match(StartDice(host.Dice, players, 1, 10));
+                Assert(host.Economy.DiceObligation(0) == 20, "stakes are open at the stop");
+                Assert(host.TryFinalizeShutdown(out string error), "the stop must complete: " + error);
+            }
+            using (var host = OpenDiceWorld(world, writer: false))
+            {
+                Assert(host.ReplayedWalRecords == 0 && !host.Economy.HasUnsettledDiceEscrow() &&
+                    players.Sum(p => DiceCoins(host, p)) == 200, "the final checkpoint already holds the refund");
+                if (linked)
+                    Assert(host.Economy.TryGetDiceMatch(finished, out var a) && a.Outcome == DiceMatchOutcome.Completed &&
+                        host.Economy.TryGetDiceMatch(open, out var b) && b.Outcome == DiceMatchOutcome.Cancelled &&
+                        host.Economy.GetDiceHistory().Single().MatchId == finished, "both decisions are recorded");
+                host.SimulateCrashDispose();
+            }
         }
     }
 }
