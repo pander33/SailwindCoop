@@ -22,8 +22,7 @@ namespace SailwindCoop.WorldServer
             using (StoppedWorldPackDeliveryArea.LockOwnedCapacity(root))
             {
                 EmbeddedOwnedWorld.RequireRoomForDelivery(root);
-                var claim = new FileStream(Path.Combine(root, ClaimPrefix + world.ToString("N")),
-                    FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose);
+                var claim = StoppedWorldPackDeliveryArea.OpenReservation(Path.Combine(root, ClaimPrefix + world.ToString("N")));
                 return new OwnedWorldPublication(root, world, claim);
             }
         }
@@ -35,9 +34,16 @@ namespace SailwindCoop.WorldServer
             using (StoppedWorldPackDeliveryArea.LockOwnedCapacity(root))
             {
                 EmbeddedOwnedWorld.RequireRoomForDelivery(root);
+#if HEADLESS_SERVER
+                BeforeNewIsCreatedForTest?.Invoke();
+#endif
                 create();
             }
         }
+
+#if HEADLESS_SERVER
+        internal static Action BeforeNewIsCreatedForTest { get; set; }
+#endif
 
         // Caller already owns its UUID reservation, and passes ONLY the native
         // no-replace move/create. Release the root before opening the world writer.

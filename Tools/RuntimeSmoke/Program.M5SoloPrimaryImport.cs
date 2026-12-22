@@ -358,6 +358,11 @@ internal static partial class Program
             "An ordinary prepared New cannot consume the slot reserved for Solo or leave scratch.");
         using (var check = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
             Assert(f.Deliver(check) == "AlreadyDelivered", "An existing destination requires no extra slot.");
+        // The same game runtime also publishes and saves a New once a slot is free.
+        Directory.Delete(Directory.EnumerateDirectories(cut.Root).First(d => d != cut.Destination && !Directory.EnumerateFileSystemEntries(d).Any()));
+        var freed = f.Core("PlayableWorldStartup").GetMethod("PrepareEmbedded", M5SoloStatic).Invoke(null, new[] { newDirectory, newSelection });
+        using (var server = M5SoloOpenOrdinaryOwner(f, freed)) M5SoloFinalizeOwner(server);
+        Assert(File.Exists(Path.Combine(newDirectory, "current.manifest")), "New takes the freed slot and saves.");
         f.AssertOriginals();
     }
 

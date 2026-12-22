@@ -29,6 +29,14 @@ internal static partial class Program
             }
             RequireStillPinned(worlds);
             RequireStillPinned(first.WorldDirectory);
+            // Another delivery or program may still rename its own entries here.
+            foreach (string parent in new[] { worlds, Path.GetDirectoryName(worlds) })
+            {
+                string from = Path.Combine(parent, "sibling-payload"), to = Path.Combine(parent, "sibling-published");
+                Directory.CreateDirectory(from);
+                Directory.Move(from, to);
+                Directory.Delete(to);
+            }
             using var independentRoot = new FileStream(Path.Combine(worlds, ".owned-delivery-capacity.lease"),
                 FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose);
         };
@@ -70,6 +78,75 @@ internal static partial class Program
         using var resumed = M4PrepareOwned(selected).Open(new NullTransport());
         Assert(resumed.Database.WorldId == first.WorldId && resumed.TryFinalizeShutdown(out _),
             "Continue reopens the prior world at capacity without requesting another slot.");
+    }
+
+    // The second New runs exactly between the first one's count and its directory.
+    private static void M5OwnedNewOverlap(string root)
+    {
+        string worlds = Path.Combine(root, "overlap", "owned");
+        string key = M4LocalOwner(root, out _);
+        Directory.CreateDirectory(worlds);
+        for (int i = 0; i < 255; ++i) Directory.CreateDirectory(Path.Combine(worlds, Guid.NewGuid().ToString("N")));
+        var winner = EmbeddedOwnedWorld.SelectNew(worlds, key); var loser = EmbeddedOwnedWorld.SelectNew(worlds, key);
+        var winnerStart = M4PrepareOwned(winner); var loserStart = M4PrepareOwned(loser);
+        bool refused = false;
+        OwnedWorldPublication.BeforeNewIsCreatedForTest = () =>
+        {
+            OwnedWorldPublication.BeforeNewIsCreatedForTest = null;
+            try { using var bad = loserStart.Open(new NullTransport()); }
+            catch (IOException ex) when (ex.Message.Contains("reserved")) { refused = true; }
+        };
+        try
+        {
+            using var server = winnerStart.Open(new NullTransport());
+            Assert(refused && server.TryFinalizeShutdown(out _), "The New that counted first publishes.");
+        }
+        finally { OwnedWorldPublication.BeforeNewIsCreatedForTest = null; }
+        M4OwnedRefuses(() => { using var bad = M4PrepareOwned(loser).Open(new NullTransport()); }, "world list is full");
+        Assert(Directory.Exists(winner.WorldDirectory) && !Directory.Exists(loser.WorldDirectory), "One New took the last slot.");
+    }
+
+    private static void M5OwnedLeasesSurviveLeftovers(string root)
+    {
+        string worlds = Path.Combine(root, "leftover", "owned");
+        string key = M4LocalOwner(root, out _);
+        Directory.CreateDirectory(worlds);
+        for (int i = 0; i < 254; ++i) Directory.CreateDirectory(Path.Combine(worlds, Guid.NewGuid().ToString("N")));
+        // A power loss or a restored profile leaves the names, never the handles.
+        var interrupted = Guid.NewGuid();
+        File.WriteAllBytes(Path.Combine(worlds, ".owned-delivery-capacity.lease"), Array.Empty<byte>());
+        File.WriteAllBytes(Path.Combine(worlds, OwnedWorldPublication.ClaimPrefix + interrupted.ToString("N")), Array.Empty<byte>());
+        using (var held = OwnedWorldPublication.Reserve(worlds, Guid.NewGuid()))
+            M4OwnedRefuses(() => { using var extra = StartNew(); extra.TryFinalizeShutdown(out _); using var over = StartNew(); }, "world list is full");
+        using (OwnedWorldPublication.Reserve(worlds, interrupted)) { }
+        Assert(!Directory.EnumerateFiles(worlds).Any(), "A leftover claim or lock is taken over and removed.");
+        string foreign = Path.Combine(worlds, ".owned-delivery-capacity.lease");
+        File.WriteAllText(foreign, "not a lease");
+        M4OwnedRefuses(() => { using var bad = StartNew(); }, "unrelated file");
+        Assert(File.ReadAllText(foreign) == "not a lease", "A file with content is never taken over.");
+        File.Delete(foreign);
+
+        // Release and election overlap: a lease in deletion must read as contention.
+        int locks = 0;
+        var until = System.Diagnostics.Stopwatch.StartNew();
+        Task.WaitAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            while (until.ElapsedMilliseconds < 1500)
+                using (StoppedWorldPackDeliveryArea.LockOwnedCapacity(worlds, finishingClaim: true)) Interlocked.Increment(ref locks);
+        })).ToArray());
+        Assert(locks > 100, "Contending producers keep making progress.");
+
+        WorldServerHost StartNew() => M4PrepareOwned(EmbeddedOwnedWorld.SelectNew(worlds, key)).Open(new NullTransport());
+    }
+
+    private static void M5OwnedNewWithBusyParent(string root)
+    {
+        string worlds = Path.Combine(root, "busy", "owned");
+        string key = M4LocalOwner(root, out _);
+        Directory.CreateDirectory(worlds);
+        using (WindowsRegularReadHandle.OpenDirectoryForSiblingPublication(Path.GetDirectoryName(worlds)))
+        using (var server = M4PrepareOwned(EmbeddedOwnedWorld.SelectNew(worlds, key)).Open(new NullTransport()))
+            Assert(server.TryFinalizeShutdown(out _), "A parent that cannot be pinned does not refuse an ordinary New.");
     }
 
     // Durable World Pack activation is only verified on local NTFS. An ordinary New

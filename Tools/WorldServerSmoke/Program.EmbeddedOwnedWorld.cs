@@ -26,6 +26,12 @@ internal static partial class Program
             () => M5OwnedNewCapacityRace(root));
         Test("M5 ordinary New keeps the same slot rules on a volume without directory pins",
             () => M5OwnedNewWithoutDirectoryPins(root));
+        Test("M5 a second New between the count and the directory cannot take the last Owned slot",
+            () => M5OwnedNewOverlap(root));
+        Test("M5 leftover and contended Owned reservations never block a slot for good",
+            () => M5OwnedLeasesSurviveLeftovers(root));
+        Test("M5 ordinary New does not depend on pinning a busy parent directory",
+            () => M5OwnedNewWithBusyParent(root));
         Test("M4 an interrupted New does not advertise an owner-bound Continue",
             () => M4InterruptedOwnedNew(root));
         Test("M4 foreign owner, wrong root or switched local profile cannot reuse an owned world",

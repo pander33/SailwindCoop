@@ -109,7 +109,8 @@ namespace SailwindCoop.WorldServer
                 string leaf = Path.GetFileName(path);
                 if (leaf.StartsWith(OwnedWorldPublication.ClaimPrefix, StringComparison.Ordinal) &&
                     IsWorldLeaf(leaf.Substring(OwnedWorldPublication.ClaimPrefix.Length), out var world) &&
-                    world != ownClaim && worlds.Add(world) && worlds.Count >= MaxListedWorldEntries)
+                    world != ownClaim && StoppedWorldPackDeliveryArea.IsReservationHeld(path) &&
+                    worlds.Add(world) && worlds.Count >= MaxListedWorldEntries)
                     throw new InvalidDataException(full);
             }
         }
@@ -126,12 +127,19 @@ namespace SailwindCoop.WorldServer
 #if HEADLESS_SERVER
             pinned = PinsNewDirectoryForTest ?? pinned;
 #endif
-            if (!pinned)
+            StoppedWorldPackOutputParent held = null;
+            if (pinned)
+            {
+                // A substituted drive, an ancestor this user may not list or another
+                // program renaming it does not make an ordinary New unsafe to publish.
+                try { held = StoppedWorldPackOutputParent.OpenForNewRoot(root); }
+                catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException) { }
+            }
+            if (held == null)
             {
                 PublishNewWithoutPins(root);
                 return null;
             }
-            var held = StoppedWorldPackOutputParent.OpenForNewRoot(root);
             try
             {
                 using (StoppedWorldPackDeliveryArea.ReserveExactSibling(root, WorldDirectory))

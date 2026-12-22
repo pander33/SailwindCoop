@@ -40,7 +40,7 @@ namespace SailwindCoop.WorldServer
             string directory = ReserveNewChild(root, SpoolPrefix);
             // On the supported Windows route this open child prevents a
             // rename of the spool itself. Move only a separate sibling payload.
-            var lease = OpenNewReservation(Path.Combine(directory, ".delivery-area.lease"));
+            var lease = OpenReservation(Path.Combine(directory, ".delivery-area.lease"));
             return new StoppedWorldPackDeliveryArea(directory, lease);
         }
 
@@ -57,7 +57,7 @@ namespace SailwindCoop.WorldServer
             string destination = Path.Combine(root, world.ToString("N"));
             EmbeddedOwnedWorld.RequireRoomForDelivery(root);
             if (Exists(destination)) throw new IOException("That world UUID is already present. No existing world was moved or replaced.");
-            var lease = OpenNewReservation(Path.Combine(root, ".world-pack-operator-area-" + world.ToString("N") + ".lease"));
+            var lease = OpenReservation(Path.Combine(root, ".world-pack-operator-area-" + world.ToString("N") + ".lease"));
             return new StoppedWorldPackDeliveryArea(root, lease, parent, destination);
         }
 
@@ -116,18 +116,19 @@ namespace SailwindCoop.WorldServer
             return WindowsRegularReadHandle.OpenDirectoryForSiblingPublication(payload);
         }
 
-        // All three producers take this fail-fast root lease only to elect a capacity
+        // All three producers take this short root lease only to elect a capacity
         // claim or to publish its UUID, never for a mirror, checkpoint or world lifetime.
         internal static FileStream LockOwnedCapacity(string root, bool finishingClaim = false)
         {
             string reservation = Path.Combine(root, ".owned-delivery-capacity.lease");
-            var wait = finishingClaim ? System.Diagnostics.Stopwatch.StartNew() : null;
+            int patience = finishingClaim ? 500 : 50;
+            var wait = System.Diagnostics.Stopwatch.StartNew();
             while (true)
             {
-                try { return OpenNewReservation(reservation); }
-                catch (IOException ex) when (IsReservationContention(ex) || Exists(reservation))
+                try { return OpenReservation(reservation); }
+                catch (Exception ex) when (IsReservationContention(ex))
                 {
-                    if (wait == null || wait.ElapsedMilliseconds >= 500)
+                    if (wait.ElapsedMilliseconds >= patience)
                         throw new IOException("Another delivery has reserved this owner profile. Retry when it finishes.", ex);
                     // An already prepared mirror can outlast an unrelated short
                     // election. No world.lock is acquired while this root is held.
@@ -136,9 +137,12 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static bool IsReservationContention(IOException error)
+        // A delete-on-close lease that its previous holder is just releasing answers
+        // "access denied", not a sharing violation.
+        internal static bool IsReservationContention(Exception error)
         {
-            int code = error.HResult & 0xFFFF;
+            if (error is UnauthorizedAccessException) return true;
+            int code = error is IOException ? error.HResult & 0xFFFF : 0;
             return code == 32 || code == 80 || code == 183;
         }
 
@@ -151,8 +155,8 @@ namespace SailwindCoop.WorldServer
             string leaf = Path.GetFileName(destination).ToUpperInvariant();
             string key = CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(leaf));
             string reservation = Path.Combine(verifiedParent, ".delivery-target-" + key + ".lease");
-            try { return OpenNewReservation(reservation); }
-            catch (IOException ex) when (Exists(reservation))
+            try { return OpenReservation(reservation); }
+            catch (Exception ex) when (IsReservationContention(ex))
             {
                 throw new IOException("This exact World Pack destination is already reserved.", ex);
             }
@@ -177,8 +181,25 @@ namespace SailwindCoop.WorldServer
             return child;
         }
 
-        private static FileStream OpenNewReservation(string path) =>
-            new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose);
+        // The exclusive handle is the lease, not the name: a power loss or a restored
+        // profile can leave the empty file behind, and nobody holds that one.
+        internal static FileStream OpenReservation(string path)
+        {
+            var left = new FileInfo(path);
+            if (left.Exists && (left.Length != 0 || (left.Attributes & FileAttributes.ReparsePoint) != 0))
+                throw new InvalidDataException("An unrelated file uses the name of a delivery reservation: " + path);
+            return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose);
+        }
+
+        internal static bool IsReservationHeld(string path)
+        {
+            try
+            {
+                using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) return false;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (Exception ex) when (IsReservationContention(ex)) { return true; }
+        }
 
         private static bool Exists(string path)
         {

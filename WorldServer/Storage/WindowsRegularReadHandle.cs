@@ -16,6 +16,9 @@ namespace SailwindCoop.WorldServer
         private const uint DirectoryReparseOrDevice = 0x10 | 0x400 | 0x40;
         private const uint GenericRead = 0x80000000u, DeleteAccess = 0x00010000u;
         private const uint FileShareReadOnly = 0x00000001u;
+        // A rename into a directory opens that directory for writing. A pin only has to
+        // refuse a rename or removal of the directory itself, so it withholds DELETE alone.
+        private const uint FileShareReadWrite = 0x00000003u;
         private const uint OpenExisting = 3u;
         private const uint FileFlagOpenReparsePoint = 0x00200000u;
         private const int MaximumPath = 32768;
@@ -70,14 +73,14 @@ namespace SailwindCoop.WorldServer
         // The entire chain is acquired root-to-leaf. Directory reparse points,
         // pending deletion and existing incompatible writers are refused, not followed.
         internal static SafeFileHandle PinOrdinaryDirectory(string path, out string storageIdentity) =>
-            OpenOrdinaryDirectory(path, 0x81 /* list + attributes */, out storageIdentity);
+            OpenOrdinaryDirectory(path, 0x81 /* list + attributes */, FileShareReadWrite, out storageIdentity);
 
         internal static SafeFileHandle OpenDirectoryForSiblingPublication(string path) =>
-            OpenOrdinaryDirectory(path, DeleteAccess | 0x80 /* read attributes */, out _);
+            OpenOrdinaryDirectory(path, DeleteAccess | 0x80 /* read attributes */, FileShareReadOnly, out _);
 
-        private static SafeFileHandle OpenOrdinaryDirectory(string path, uint access, out string storageIdentity)
+        private static SafeFileHandle OpenOrdinaryDirectory(string path, uint access, uint share, out string storageIdentity)
         {
-            var handle = CreateFileW(@"\\?\" + path, access, FileShareReadOnly,
+            var handle = CreateFileW(@"\\?\" + path, access, share,
                 IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint | 0x02000000 /* backup semantics */, IntPtr.Zero);
             try
             {
@@ -144,7 +147,7 @@ namespace SailwindCoop.WorldServer
                 var attrs = new NtObjectAttributes { Length = (uint)Marshal.SizeOf<NtObjectAttributes>(),
                     Root = parent.DangerousGetHandle(), Name = pName, Attributes = 0x40 /* OBJ_CASE_INSENSITIVE */ };
                 int rc = NtCreateFile(out var opened, 0x100081 /* synchronize, attributes, list */, ref attrs,
-                    out _, IntPtr.Zero, 0x10, FileShareReadOnly, 2 /* FILE_CREATE */,
+                    out _, IntPtr.Zero, 0x10, FileShareReadWrite, 2 /* FILE_CREATE */,
                     0x200021 /* open reparse point, synchronous nonalert, directory */, IntPtr.Zero, 0);
                 if (rc == 0 && opened != null && !opened.IsInvalid) return opened;
                 opened?.Dispose();
