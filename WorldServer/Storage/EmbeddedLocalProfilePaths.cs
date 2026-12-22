@@ -28,11 +28,13 @@ namespace SailwindCoop.WorldServer
         {
             string profile = Path.GetDirectoryName(keyPrimary);
             string config = string.IsNullOrEmpty(profile) ? null : Path.GetDirectoryName(profile);
+            // NTFS can enable case-sensitive siblings. Use the same literal
+            // profile prefix and folder spellings as the regular Owned browser,
+            // not a case-folded folder that could be a different directory.
             if (string.IsNullOrEmpty(config) ||
-                !string.Equals(Path.GetFileName(profile), ProfileFolder, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(WorldsUnder(config), selectedRoot, Path.DirectorySeparatorChar == '\\'
-                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                throw new InvalidDataException("Select the existing SailwindCoop/embedded-worlds directory next to this game profile.");
+                !string.Equals(Path.GetFileName(profile), ProfileFolder, StringComparison.Ordinal) ||
+                !string.Equals(WorldsUnder(config), selectedRoot, StringComparison.Ordinal))
+                throw new InvalidDataException("Select the existing SailwindCoop/embedded-worlds directory next to this game profile, using the exact same path spelling.");
             string leaf = Path.GetFileName(keyPrimary);
             for (int slot = 0; slot < SlotCount; slot++)
                 if (leaf == FormatSlotFileName("coop_identity.key", slot)) return;

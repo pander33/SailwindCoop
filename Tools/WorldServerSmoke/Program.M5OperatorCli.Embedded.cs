@@ -47,6 +47,8 @@ internal static partial class Program
 
         string other = Directory.CreateDirectory(Path.Combine(world.Root, "wrong-root")).FullName;
         Bad("plan-embedded", other, key);
+        Bad("plan-embedded", Path.Combine(Path.GetDirectoryName(owned), "EMBEDDED-WORLDS"), key);
+        Bad("plan-embedded", owned, Path.Combine(config, "sailwindcoop", Path.GetFileName(key)));
         string renamed = Path.Combine(Path.GetDirectoryName(key), "coop_identity.02.key");
         File.Copy(key, renamed); Bad("plan-embedded", owned, renamed);
         Bad("plan-embedded", owned, world.OtherKey);
