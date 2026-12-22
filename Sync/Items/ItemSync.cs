@@ -663,8 +663,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < _looseFrameCache.Count; i++)
                 {
                     var cached = _looseFrameCache[i];
-                    if (cached != null && ReferenceEquals(cached.held, null) && cached.gameObject.activeInHierarchy &&
-                        !InPersonalInventory(cached))
+                    if (IsLooseProjectileItem(cached))
                         into.Add(cached);
                 }
                 return;
@@ -680,14 +679,40 @@ namespace SailwindCoop.Sync
             {
                 var e = _items[i];
                 if (e.HolderNetId != 0 || e.InventorySlot >= 0) continue;
-                if (isClient && (e.PuppetSettled || e.ClientFloatingOnCrest)) continue;
+                if (isClient && (e.PuppetSettled || e.ClientFloatingOnCrest || e.NativeContainerReplica)) continue;
+                if (isClient && e.RemotePose != null &&
+                    (e.RemotePose.CrateId != 0 || e.RemotePose.CargoPort >= 0 || e.RemotePose.Attached || e.RemotePose.Nailed))
+                    continue;
                 if (isHost && !e.HostMoving && now >= e.HostMovingUntil) continue;
-                if (e.Item == null || !ReferenceEquals(e.Item.held, null)) continue;
-                if (!e.Item.gameObject.activeInHierarchy) continue;
-                if (InPersonalInventory(e.Item)) continue;
+                if (e.Item == null || InStove(e)) continue;
+                if (!IsLooseProjectileItem(e.Item, e.Saveable)) continue;
                 _looseFrameCache.Add(e.Item);
                 into.Add(e.Item);
             }
+        }
+
+        /// <summary>True only when an item is genuinely loose in the world (not held, stored in a
+        /// crate/cart/belt/box/stove, attached to a surface/hook, nailed, unsold, or hidden on layer 26).</summary>
+        internal static bool IsLooseProjectileItem(ShipItem item, SaveablePrefab saveable = null)
+        {
+            if (item == null || !ReferenceEquals(item.held, null) || !item.gameObject.activeInHierarchy) return false;
+            if (!item.sold || item.nailed || item.gameObject.layer == 26) return false;
+            var irb = item.itemRigidbodyC;
+            if (irb == null || irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null)
+                return false;
+            if (saveable == null)
+            {
+                saveable = item.Getsaveable();
+                if (saveable == null) saveable = item.GetComponent<SaveablePrefab>();
+            }
+            if (saveable != null && saveable.currentCrateId != 0) return false;
+            if (ItemComponents.InStove(item)) return false;
+            try
+            {
+                if (item.GetCurrentInventorySlot() >= 0) return false;
+            }
+            catch { return false; }
+            return true;
         }
 
         internal void SetSaveBaseline(IEnumerable<SavePrefabData> saved)

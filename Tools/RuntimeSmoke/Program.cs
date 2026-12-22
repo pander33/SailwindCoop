@@ -898,6 +898,55 @@ internal static partial class Program
                 Assert(JoinPreferences.HostAddress("::", new[] { "192.168.1.4" }, "", others, 7777) == "192.168.1.4:7777", "IPv6 any");
             });
             ItemReliabilityTests.Run(Test);
+            Test("knockdown flight requires coherent multi-step motion and rejects boat-riding or snapping resting items", () => {
+                // Genuine 6 m/s throw across 2 frames (~0.24 m) arms on step 2.
+                var state = default(KnockdownFlight.State);
+                float dt = 0.02f;
+                Assert(!KnockdownFlight.EvaluateStep(ref state, 0.12f, 0f, 0f, false, 0f, 0f, 0f, 0f, 1f, 0f, dt, out _, out _, out _),
+                    "first step alone must not arm knockdown");
+                Assert(KnockdownFlight.EvaluateStep(ref state, 0.12f, 0f, 0f, false, 0f, 0f, 0f, 0f, 1f, 0f, dt, out float vx, out _, out _) &&
+                    Math.Abs(vx - 6f) < 0.01f, "second coherent fast step must arm knockdown");
+
+                // High-FPS single-frame snap of a resting item (0.08 m in 16 ms = 5 m/s) or big teleport (0.5 m) must not arm.
+                state = default(KnockdownFlight.State);
+                Assert(!KnockdownFlight.EvaluateStep(ref state, 0.08f, 0f, 0f, false, 0f, 0f, 0f, 0f, 1f, 0f, 0.016f, out _, out _, out _),
+                    "single-frame jitter snap must not arm");
+                state = default(KnockdownFlight.State);
+                Assert(!KnockdownFlight.EvaluateStep(ref state, 0.50f, 0f, 0f, false, 0f, 0f, 0f, 0f, 1f, 0f, 0.016f, out _, out _, out _),
+                    "single-frame teleport snap must not arm");
+
+                // Oscillating back-and-forth snap (e.g. ApplyRemote vs CrateInventory.LateUpdate) must never arm.
+                state = default(KnockdownFlight.State);
+                for (int i = 0; i < 6; i++)
+                {
+                    float dx = (i & 1) == 0 ? 0.25f : -0.25f;
+                    Assert(!KnockdownFlight.EvaluateStep(ref state, dx, 0f, 0f, false, 0f, 0f, 0f, 0f, 1f, 0f, dt, out _, out _, out _),
+                        "oscillating snap must never arm");
+                }
+
+                // World-parented item riding a sailing boat at 8 m/s (zero displacement relative to player's boat) must never arm.
+                state = default(KnockdownFlight.State);
+                for (int i = 0; i < 5; i++)
+                    Assert(!KnockdownFlight.EvaluateStep(ref state, 0.16f, 0f, 0f, true, 0f, 0f, 0f, 0f, 1f, 0f, dt, out _, out _, out _),
+                        "world-parented item riding the player's boat must never arm");
+
+                // Item thrown from shore at 10 m/s into a moving boat (fast in both world and boat frame) still arms.
+                state = default(KnockdownFlight.State);
+                Assert(!KnockdownFlight.EvaluateStep(ref state, 0.20f, 0f, 0f, true, 0.16f, 0f, 0f, 0f, 1f, 0f, dt, out _, out _, out _),
+                    "cross-frame throw step 1");
+                Assert(KnockdownFlight.EvaluateStep(ref state, 0.20f, 0f, 0f, true, 0.16f, 0f, 0f, 0f, 1f, 0f, dt, out vx, out _, out _) &&
+                    Math.Abs(vx - 8f) < 0.01f, "cross-frame throw step 2 must arm with boat-relative impact speed");
+
+                // Stale idle gap + origin shift (500 m over 15 s = 33.3 m/s) must be rejected.
+                state = default(KnockdownFlight.State);
+                Assert(!KnockdownFlight.EvaluateStep(ref state, 500f, 0f, 0f, false, 0f, 0f, 0f, 0f, 1f, 0f, 15f, out _, out _, out _),
+                    "stale idle step across origin shift must not arm");
+
+                // Pure gravity drop (vertical only) must never arm.
+                state = default(KnockdownFlight.State);
+                Assert(!KnockdownFlight.EvaluateStep(ref state, 0f, -0.20f, 0f, false, 0f, 0f, 0f, 0f, 1f, 0f, dt, out _, out _, out _),
+                    "vertical drop must not arm");
+            });
             DiceTests.Run(Test);
             ModSharingTests.Run(Test);
             EmbeddedRelayAdapterTests.Run(Test);
@@ -3530,6 +3579,26 @@ internal static partial class Program
             var collectLoose = items.Methods.Single(m => m.Name == "CollectLoose");
             Assert(collectLoose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "ClientFloatingOnCrest"),
                 "ItemSync.CollectLoose must exclude placid ClientFloatingOnCrest items on clients");
+            Assert(collectLoose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "NativeContainerReplica"),
+                "ItemSync.CollectLoose must exclude NativeContainerReplica items on clients");
+            Assert(collectLoose.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLooseProjectileItem"),
+                "ItemSync.CollectLoose must filter through IsLooseProjectileItem");
+
+            var isLooseProjectile = items.Methods.Single(m => m.Name == "IsLooseProjectileItem");
+            Assert(isLooseProjectile.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "currentCrateId") &&
+                   isLooseProjectile.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "attached") &&
+                   isLooseProjectile.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "inStove") &&
+                   isLooseProjectile.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "nailed") &&
+                   isLooseProjectile.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "sold") &&
+                   isLooseProjectile.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetCurrentInventorySlot"),
+                "ItemSync.IsLooseProjectileItem must exclude crate, attached, stove, nailed, unsold, and slotted items");
+
+            var knockdown = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.PlayerKnockdown");
+            var knockdownTick = knockdown.Methods.Single(m => m.Name == "Tick");
+            Assert(knockdownTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLooseProjectileItem") &&
+                   knockdownTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "FrameOf") &&
+                   knockdownTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "EvaluateStep"),
+                "PlayerKnockdown.Tick must filter loose items, normalize shifting world frames, and require KnockdownFlight.EvaluateStep");
 
             var keepWorldOwned = items.Methods.Single(m => m.Name == "KeepWorldOwned");
             Assert(keepWorldOwned.Body.Instructions.Any(i => i.Operand is MethodReference mr &&

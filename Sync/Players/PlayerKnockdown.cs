@@ -22,7 +22,7 @@ namespace SailwindCoop.Sync
     {
         // Relative to the item's own frame (its boat, or the world): a mug that rides the deck of a
         // boat sailing past is not flying. Gravity alone makes no hit: a dropped item falls straight.
-        private const float MinSpeed = 4f, MinAcross = 3f, MaxSpeed = 40f, WatchMetres = 5f;
+        private const float WatchMetres = 5f;
         private const float BodyRadius = .35f, ItemRadius = .2f, FeetBelow = .6f;
         private const float OwnReleaseSeconds = 2f, MinDownSeconds = 1f, ImmuneSeconds = 1.5f;
         private const float PushSpeed = 2.5f, TipSpeed = 3f, BodyMass = 70f, LostMetres = 4f, LieAngle = 45f;
@@ -30,7 +30,16 @@ namespace SailwindCoop.Sync
         // Pos is where the item last moved to and Time when. A body the physics moves (every item on
         // the host) moves only on frames with a FixedUpdate, so a step is divided by the time it took,
         // not by the frame it shows up in. Seen is the last frame the item was near.
-        private sealed class Track { public Transform Parent; public Vector3 Pos; public float Time; public int Seen; }
+        private sealed class Track
+        {
+            public Transform Parent;
+            public Vector3 Pos;
+            public Transform Boat;
+            public Vector3 BoatPos;
+            public float Time;
+            public int Seen;
+            public KnockdownFlight.State Flight;
+        }
 
         private static readonly FieldInfo ThrowPower = AccessTools.Field(typeof(GoPointer), "currentThrowPower");
 
@@ -48,7 +57,8 @@ namespace SailwindCoop.Sync
         private Quaternion _bodyRot0;
         private Vector3 _startLocal, _placedLocal;
 
-        private bool _hooked, _moved;
+        private bool _hooked, _moved, _hasOriginOffset;
+        private Vector3 _lastOriginOffset;
         private Camera _movedCamera;
         private Vector3 _savedPosition;
         private Quaternion _savedRotation;
@@ -90,6 +100,12 @@ namespace SailwindCoop.Sync
             Vector3 playerPos = player.position;
             Vector3 up = player.up;
             Vector3 low = playerPos - up * (FeetBelow - .2f), high = cam.transform.position;
+            Transform playerBoat = FrameOf(player.parent);
+            Vector3 originOffset = CoordSpace.RealToLocal(Vector3.zero);
+            bool shifting = CoordSpace.ShiftingThisFrame ||
+                (_hasOriginOffset && (originOffset - _lastOriginOffset).sqrMagnitude > 1e-10f);
+            _lastOriginOffset = originOffset;
+            _hasOriginOffset = true;
             bool canFall = time >= _immuneUntil && CanFall(coop);
             Vector3 hitVel = Vector3.zero, hitAt = Vector3.zero;
             bool hit = false;
@@ -97,48 +113,81 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _loose.Count; i++)
             {
                 var item = _loose[i];
-                if (item == null || !ReferenceEquals(item.held, null) || InPersonalBelt(item)) continue;
+                if (!ItemSync.IsLooseProjectileItem(item)) continue;
                 Transform t = item.transform;
                 Vector3 now = t.position;
                 if ((now - playerPos).sqrMagnitude > watchSqr) continue;
-                Transform parent = t.parent;
+                Transform parent = FrameOf(t.parent);
                 Vector3 framed = parent != null ? t.localPosition : CoordSpace.LocalToReal(now);
+                Transform boatFrame = playerBoat != null && !ReferenceEquals(parent, playerBoat) ? playerBoat : null;
+                Vector3 boatPos = boatFrame != null ? boatFrame.InverseTransformPoint(now) : Vector3.zero;
                 if (!_tracks.TryGetValue(item, out Track last))
                 {
-                    _tracks[item] = new Track { Parent = parent, Pos = framed, Time = time, Seen = frame };
+                    _tracks[item] = new Track
+                    {
+                        Parent = parent,
+                        Pos = framed,
+                        Boat = boatFrame,
+                        BoatPos = boatPos,
+                        Time = time,
+                        Seen = frame,
+                    };
                     continue;
                 }
-                if (last.Parent != parent || last.Seen != frame - 1)
+                if (shifting || last.Parent != parent || last.Boat != boatFrame || last.Seen != frame - 1)
                 {
-                    last.Parent = parent; last.Pos = framed; last.Time = time; last.Seen = frame;
+                    last.Parent = parent; last.Pos = framed; last.Boat = boatFrame; last.BoatPos = boatPos;
+                    last.Time = time; last.Seen = frame; last.Flight.Reset();
                     continue;
                 }
                 float elapsed = time - last.Time;
                 if ((framed - last.Pos).sqrMagnitude < 1e-8f || elapsed <= 0f)
                 {
                     last.Seen = frame;   // no physics step this frame: the step is measured when it comes
+                    if (elapsed > KnockdownFlight.MaxStepSeconds)
+                    {
+                        last.Time = time;
+                        last.BoatPos = boatPos;
+                        last.Flight.Reset();
+                    }
                     continue;
                 }
                 // Where the item was, as its own frame stands now: the velocity is the item's own.
                 Vector3 before = parent != null ? parent.TransformPoint(last.Pos) : CoordSpace.RealToLocal(last.Pos);
-                if ((now - before).sqrMagnitude < 1e-8f)
+                Vector3 ownDisp = now - before;
+                if (ownDisp.sqrMagnitude < 1e-8f)
                 {
                     last.Seen = frame;
+                    if (elapsed > KnockdownFlight.MaxStepSeconds)
+                    {
+                        last.Time = time;
+                        last.BoatPos = boatPos;
+                        last.Flight.Reset();
+                    }
                     continue;
                 }
-                if (canFall && !hit && !(ReferenceEquals(item, _released) && time < _releasedUntil) &&
+                Vector3 boatBefore = boatFrame != null ? boatFrame.TransformPoint(last.BoatPos) : before;
+                Vector3 boatDisp = boatFrame != null ? now - boatBefore : Vector3.zero;
+                bool armed = KnockdownFlight.EvaluateStep(
+                    ref last.Flight,
+                    ownDisp.x, ownDisp.y, ownDisp.z,
+                    boatFrame != null,
+                    boatDisp.x, boatDisp.y, boatDisp.z,
+                    up.x, up.y, up.z,
+                    elapsed,
+                    out float velX, out float velY, out float velZ);
+                if (armed && canFall && !hit && !(ReferenceEquals(item, _released) && time < _releasedUntil) &&
                     !(ReferenceEquals(item, _suppressedItem) && (time < _suppressedUntil || frame == _suppressedFrame)))
                 {
-                    Vector3 vel = (now - before) / elapsed;
-                    float speed = vel.magnitude;
-                    if (speed >= MinSpeed && speed <= MaxSpeed && Vector3.ProjectOnPlane(vel, up).magnitude >= MinAcross &&
-                        SegmentDistance(before, now, low, high, out Vector3 onBody) <= BodyRadius + ItemRadius)
+                    Vector3 vel = new Vector3(velX, velY, velZ);
+                    Vector3 hitBefore = boatFrame != null ? boatBefore : before;
+                    if (SegmentDistance(hitBefore, now, low, high, out Vector3 onBody) <= BodyRadius + ItemRadius)
                     {
                         hit = true; hitVel = vel; hitAt = onBody;
-                        Plugin.Logger.LogInfo("[Knockdown] hit by '" + item.name + "' at " + speed.ToString("F1") + " m/s");
+                        Plugin.Logger.LogInfo("[Knockdown] hit by '" + item.name + "' at " + vel.magnitude.ToString("F1") + " m/s");
                     }
                 }
-                last.Pos = framed; last.Time = time; last.Seen = frame;
+                last.Pos = framed; last.BoatPos = boatPos; last.Time = time; last.Seen = frame;
             }
             if ((frame & 31) == 0) Forget(frame);
             if (hit) Fall(player, up, hitVel, hitAt);
@@ -177,7 +226,7 @@ namespace SailwindCoop.Sync
             _releaseAfterConsume.Clear();
             if (_body != null) GetUp(place: true);
             else ReleaseBodyMaterial();
-            _tracks.Clear(); _held = null; _released = null;
+            _tracks.Clear(); _held = null; _released = null; _hasOriginOffset = false;
             _suppressedItem = null; _suppressedUntil = 0f; _suppressedFrame = -1;
             PutBack(_movedCamera);
             if (_hooked) { Camera.onPreCull -= Show; Camera.onPostRender -= PutBack; _hooked = false; }
@@ -468,15 +517,13 @@ namespace SailwindCoop.Sync
             _movedCamera = null;
         }
 
-        private static bool InPersonalBelt(ShipItem item)
+        private static Transform FrameOf(Transform parent)
         {
-            if (item == null) return false;
-            try
-            {
-                int slot = item.GetCurrentInventorySlot();
-                return slot >= 0 && slot < 100;
-            }
-            catch { return false; }
+            if (parent == null) return null;
+            Transform world = Refs.shiftingWorld != null
+                ? Refs.shiftingWorld
+                : (FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null);
+            return ReferenceEquals(parent, world) ? null : parent;
         }
 
         private static Quaternion Rot(Transform t) => t != null ? t.rotation : Quaternion.identity;

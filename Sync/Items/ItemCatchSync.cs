@@ -65,6 +65,8 @@ namespace SailwindCoop.Sync
         private int _lastTrackFrame = -1;
         private int _lastEvalFrame = -1;
         private float _lastReachAt;
+        private bool _hasOriginOffset;
+        private Vector3 _lastOriginOffset;
 
         public void Tick()
         {
@@ -251,6 +253,7 @@ namespace SailwindCoop.Sync
             _lastTrackFrame = -1;
             _lastEvalFrame = -1;
             _lastReachAt = 0f;
+            _hasOriginOffset = false;
         }
 
         private void WatchOwnRelease(ItemSync items)
@@ -278,17 +281,22 @@ namespace SailwindCoop.Sync
             }
 
             float time = Time.time;
+            Vector3 originOffset = CoordSpace.RealToLocal(Vector3.zero);
+            bool shifting = CoordSpace.ShiftingThisFrame ||
+                (_hasOriginOffset && (originOffset - _lastOriginOffset).sqrMagnitude > 1e-10f);
+            _lastOriginOffset = originOffset;
+            _hasOriginOffset = true;
             const float watchSqr = WatchMetres * WatchMetres;
 
             for (int i = 0; i < _loose.Count; i++)
             {
                 ShipItem item = _loose[i];
-                if (item == null) continue;
+                if (!ItemSync.IsLooseProjectileItem(item)) continue;
                 Transform t = item.transform;
                 Vector3 now = t.position;
                 if ((now - eyePos).sqrMagnitude > watchSqr) continue;
 
-                Transform parent = t.parent;
+                Transform parent = FrameOf(t.parent);
                 Vector3 framed = parent != null ? t.localPosition : CoordSpace.LocalToReal(now);
                 if (!_tracks.TryGetValue(item, out Track last))
                 {
@@ -303,7 +311,7 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
-                if (last.Parent != parent || last.Seen != frame - 1)
+                if (shifting || last.Parent != parent || last.Seen != frame - 1)
                 {
                     last.Parent = parent;
                     last.Pos = framed;
@@ -325,6 +333,19 @@ namespace SailwindCoop.Sync
                         last.StepDt = 0f;
                         last.PrevPos = framed;
                     }
+                    if (elapsed > 0.2f)
+                        last.Time = time;
+                    continue;
+                }
+
+                if (elapsed > 0.2f)
+                {
+                    last.Pos = framed;
+                    last.PrevPos = framed;
+                    last.Time = time;
+                    last.StepDt = 0f;
+                    last.Seen = frame;
+                    last.Speed = 0f;
                     continue;
                 }
 
@@ -346,6 +367,15 @@ namespace SailwindCoop.Sync
             }
 
             if ((frame & 31) == 0) Forget(frame);
+        }
+
+        private static Transform FrameOf(Transform parent)
+        {
+            if (parent == null) return null;
+            Transform world = Refs.shiftingWorld != null
+                ? Refs.shiftingWorld
+                : (FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null);
+            return ReferenceEquals(parent, world) ? null : parent;
         }
 
         private void Forget(int frame)
