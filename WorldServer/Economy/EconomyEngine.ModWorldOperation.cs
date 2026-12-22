@@ -20,10 +20,18 @@ namespace SailwindCoop.WorldServer
     public sealed partial class EconomyEngine
     {
         internal Action<WorldDatabase> FenceModOperations;
+        internal struct ModWorldUpdatedHolder
+        {
+            internal uint ItemId;
+            internal Guid HolderPlayerId;
+            internal uint PreviousRevision;
+        }
         internal sealed class ModWorldChange
         {
             internal ulong Operation;
             internal readonly List<ModStateDeltaEntry> Deltas = new List<ModStateDeltaEntry>();
+            internal readonly List<KeyValuePair<uint, Guid>> ConsumedHolders = new List<KeyValuePair<uint, Guid>>();
+            internal readonly List<ModWorldUpdatedHolder> UpdatedHolders = new List<ModWorldUpdatedHolder>();
         }
         private sealed class ModWorldFacts
         {
@@ -40,7 +48,8 @@ namespace SailwindCoop.WorldServer
 
         // Active and busy are observations of the current in-process session/transfer; they are never read from a request.
         internal Wire.Reply TransactModWorldOperation(ModStateStore mods, Guid actor, uint net, ActiveBubble bubble,
-            uint mod, ushort schema, Wire.Request request, long now, Func<bool> active, Func<uint,bool> busy, out ModWorldChange change)
+            uint mod, ushort schema, Wire.Request request, long now, Func<bool> active, Func<uint,bool> busy, out ModWorldChange change,
+            Func<ushort,bool> vesselBusy = null)
         {
             change=null;
             Wire.Reply Deny(string error,OperationReceiptStatus status=OperationReceiptStatus.Rejected) =>
@@ -94,9 +103,14 @@ namespace SailwindCoop.WorldServer
                     if(src.Id>=int.MaxValue || !_db.Items.TryGetValue(src.Id,out var item) || item.Placement==ItemPlacementKind.Tombstone ||
                         item.ItemRevision!=src.Revision || item.ItemRevision==uint.MaxValue ||
                         item.LifecycleRevision==uint.MaxValue) return Deny("An item has changed.",OperationReceiptStatus.Conflict);
-                    bool held = (item.Placement==ItemPlacementKind.PlayerHand || item.Placement==ItemPlacementKind.PlayerBelt) &&
-                        item.HolderPlayerId==actor;
-                    if(!held && mods.ScopeAuthority?.Invoke(new ModStateKey {ModId=mod,Scope=ModStateScope.Item,EntityUInt=src.Id})!=net)
+                    bool personalCustody = item.Placement==ItemPlacementKind.PlayerHand || item.Placement==ItemPlacementKind.PlayerBelt ||
+                        item.HolderPlayerId!=Guid.Empty;
+                    if (personalCustody)
+                    {
+                        if (item.HolderPlayerId!=actor)
+                            return Deny("The player is not responsible for this item.");
+                    }
+                    else if (mods.ScopeAuthority?.Invoke(new ModStateKey {ModId=mod,Scope=ModStateScope.Item,EntityUInt=src.Id})!=net)
                         return Deny("The player is not responsible for this item.");
                     if(item.MissionIndex>=0 || IsBoundFreightItem(item) || !item.IsSold ||
                         item.AtomicMissionRecoveryFence || item.AtomicMissionFenceRevision!=0 || item.AtomicMissionFenceLifecycle!=0 ||
@@ -137,7 +151,9 @@ namespace SailwindCoop.WorldServer
                     var spawn=request.Created[i];
                     if(spawn.BoatIndex.HasValue)
                     {
-                        if(!_db.TryGetVesselByBoatIndex(spawn.BoatIndex.Value,out var v) || v.IsStored) return Deny("The selected vessel is not available.");
+                        if(!_db.TryGetVesselByBoatIndex(spawn.BoatIndex.Value,out var v) || v.IsStored ||
+                            !bubble.SimulatedBoatIndices.Contains(v.BoatIndex) || vesselBusy?.Invoke(v.BoatIndex)==true)
+                            return Deny("The selected vessel is not available.");
                         f.VesselIds[i]=v.VesselId;
                     }
                 }
@@ -195,6 +211,12 @@ namespace SailwindCoop.WorldServer
                 if((_db.RequiredDurableFeatures & DurableWorldFeatures.ModWorldOperationsV1)==0) FenceModOperations(_db);
                 if(!_wal.CanWriteDurableFeature(DurableWorldFeatures.ModWorldOperationsV1)) return Deny("World storage cannot commit this operation.");
                 var effects=new ModWorldChange();
+                foreach(var x in request.Consumed)
+                    if(_db.Items.TryGetValue(x.Id,out var pre) && pre.Placement==ItemPlacementKind.PlayerHand && pre.HolderPlayerId!=Guid.Empty)
+                        effects.ConsumedHolders.Add(new KeyValuePair<uint,Guid>(x.Id,pre.HolderPlayerId));
+                foreach(var x in request.Updated)
+                    if(_db.Items.TryGetValue(x.Id,out var pre) && pre.Placement==ItemPlacementKind.PlayerHand && pre.HolderPlayerId!=Guid.Empty)
+                        effects.UpdatedHolders.Add(new ModWorldUpdatedHolder {ItemId=x.Id,HolderPlayerId=pre.HolderPlayerId,PreviousRevision=pre.ItemRevision});
                 var receipt=WalTx.CommitAndReceiptLocked(WalOpKind.ModWorldOperationV1,actor,request.Id,now,facts,Wire.Encode(result),
                     op=>ApplyModWorldFacts(actor,now,f,f.State.Apply,effects.Deltas));
                 effects.Operation=receipt.OperationId; change=effects; return result;

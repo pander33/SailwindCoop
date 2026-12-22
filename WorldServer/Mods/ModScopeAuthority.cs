@@ -210,6 +210,7 @@ namespace SailwindCoop.WorldServer
         {
             if (env.SubType == (ushort)ModBubbleControlSubType.SceneAuthorityRequest)
             {
+                if (session == null || session.Stage != PeerJoinStage.Playing) return true;
                 if (ModItemScopeFrame.TryRead(env.Payload, true, out var item))
                 {
                     if (item.View.Actor == session.NetId && item.View.Join.Equals(session.ScopedJoin))
@@ -223,6 +224,7 @@ namespace SailwindCoop.WorldServer
             }
             if (env.SubType == (ushort)ModBubbleControlSubType.WorldExecutorReady)
             {
+                if (session == null || session.Stage != PeerJoinStage.Playing) return true;
                 if (ModScopeWire.TryReadExecutorReady(env.Payload, out uint modId, out bool ready) && HasModId(session.ModApis, modId))
                     _modScopes.SetExecutorReady(modId, session.NetId, ready);
                 return true;

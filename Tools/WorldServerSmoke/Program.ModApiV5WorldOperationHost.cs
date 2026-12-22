@@ -44,6 +44,8 @@ internal static partial class Program
                 return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=1,Consumed=new[]{new Wire.Item{Id=c.ToConsume[0].ItemId}}};
             if(c.ToConsume.Length!=0 || c.ToUpdate.Length!=0) return null;
             if(c.Player.PlayerId==a.PlayerId) return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=2000};
+            if(c.Player.PlayerId==b.PlayerId && c.SelectedBoats.Length==1 && c.SelectedBoats[0]?.Index==boat)
+                return new Wire.Request{Id=id,Created=new[]{new Wire.Spawn{PrefabIndex=80,BoatIndex=boat,Rot=Quaternion.identity,Amount=1}}};
             if(c.Player.PlayerId==b.PlayerId) return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=100,States=new[]{priceState()}};
             return null;
         }
@@ -137,8 +139,15 @@ internal static partial class Program
             Assert(messages.OfType<DespawnObjectMsg>().Any(x=>x.InstanceId==(int)remove) &&
                 messages.OfType<BubbleControlEnvelopeMsg>().Any(x=>x.SubType==NativeConsumptionWire.PublicItem &&
                     NativeConsumptionWire.TryItem(x.Payload,out var u) && u.Item==update && u.Amount==3) &&
+                messages.OfType<SpawnObjectMsg>().Any(x=>x.InstanceId==(int)second && x.Frame==CoordFrame.Boat && x.BoatIndex==boat) &&
                 messages.OfType<ModStateDeltaMsg>().Any(x=>x.Entries.Any(e=>e.KeyId==21)),
-                "Second client saw the removal, non-positional hand update and state change.");
+                "Second client saw the removal, non-positional hand update, boat-framed spawn and state change.");
+            // Same-bubble leader cannot consume another player's held/belt item.
+            const uint sameBubblePeerHeld = 789;
+            host.Database.Items[sameBubblePeerHeld] = new ItemRecord { ItemId=sameBubblePeerHeld, PrefabIndex=89, Placement=ItemPlacementKind.PlayerHand, HolderPlayerId=b.PlayerId };
+            var sameBubbleSteal = Send(10, new Wire.Request { Id=Guid.NewGuid(), BubbleEpoch=epoch, Consumed=new[]{new Wire.Item{Id=sameBubblePeerHeld,Revision=1}}, ChargeRegion=0, ChargeAmount=1 });
+            Assert(sameBubbleSteal.Status==OperationReceiptStatus.Rejected && host.Database.Items[sameBubblePeerHeld].Placement==ItemPlacementKind.PlayerHand && pA.Currencies[0]==500,
+                "Bubble leader cannot consume another player's held item in the same bubble.");
             q.Updated[0].Revision=2;q.BubbleEpoch++;Assert(Send(10,q).Created.SequenceEqual(applied.Created) && pA.Currencies[0]==500,"Retry returns old IDs, no new debit.");
             q.ChargeAmount++; var reused=Send(10,q); Assert(reused.Status==OperationReceiptStatus.Conflict && !reused.Durable,"Different terms, same ID: no receipt for the distinct intent.");
             var compete=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=epoch,ChargeRegion=0,ChargeAmount=100,States=new[]{q.States[0]}};
@@ -183,6 +192,15 @@ internal static partial class Program
             var foreignReq=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=own.BubbleEpoch,Consumed=new[]{new Wire.Item{Id=foreign,Revision=1}},ChargeRegion=0,ChargeAmount=1};
             Assert(Send(10,foreignReq).Status==OperationReceiptStatus.Rejected && host.Database.Items[foreign].Placement==ItemPlacementKind.PlayerHand &&
                 pA.Currencies[0]==500,"No debit or item change for another group's property.");
+            // Remote player cannot create an item on a vessel outside their bubble.
+            var remoteBoatSpawn = new Wire.Request { Id=Guid.NewGuid(), BubbleEpoch=away.BubbleEpoch,
+                Created=new[]{new Wire.Spawn{PrefabIndex=80,BoatIndex=boat,Rot=Quaternion.identity,Amount=1}} };
+            var remoteBoatReply = Send(11, remoteBoatSpawn);
+            Assert(remoteBoatReply.Status==OperationReceiptStatus.Rejected && remoteBoatReply.Error.Contains("vessel"),
+                "Cannot create an item on a vessel outside the actor's bubble: " + remoteBoatReply.Error);
+            // Null config to BuildWorldStatuses must not throw NRE.
+            var nullCfgStatuses = host.ModCompat.BuildWorldStatuses(new[]{new ModCapabilityEntry{Guid=V5Guid,Version="1.0"}}, null, null, null);
+            Assert(nullCfgStatuses != null, "BuildWorldStatuses handles null ServerConfig cleanly.");
         }
         finally {host.SimulateCrashDispose();}
         string dir=Path.Combine(root,cfg.WorldId), mark=Path.Combine(dir,CheckpointWriter.DurableCommandArchiveMarker);
