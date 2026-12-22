@@ -14,13 +14,16 @@ internal static partial class Program
         "ThrowingHooksCompat",
         "PostalExpansionCompat",
         "VittlesCompat",
+        "WindTotemSync",
     };
 
     private static void VerifyPeerlessConsumers()
     {
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
-            bool Retired(TypeReference t) => t != null && (t.Name == "CoopNet" || t.Name == "NetPeer");
+            // A handler may still take a NetPeer to compare it with the server's. Keeping or calling one is a peer route.
+            bool Transport(TypeReference t) => t?.Name == "CoopNet";
+            bool Retired(TypeReference t) => Transport(t) || t?.Name == "NetPeer";
             foreach (string name in PeerlessConsumers)
             {
                 var found = new List<string>();
@@ -29,10 +32,10 @@ internal static partial class Program
                     found.AddRange(type.Fields.Where(f => Retired(f.FieldType)).Select(f => "field " + f.Name));
                     foreach (var method in type.Methods)
                     {
-                        if (Retired(method.ReturnType) || method.Parameters.Any(p => Retired(p.ParameterType)))
+                        if (Retired(method.ReturnType) || method.Parameters.Any(p => Transport(p.ParameterType)))
                             found.Add("signature " + method.Name);
                         if (method.HasBody && method.Body.Instructions.Any(i => i.Operand is MemberReference m &&
-                                (Retired(m.DeclaringType) || m is MethodReference call && Retired(call.ReturnType))))
+                                (Retired(m.DeclaringType) || m is MethodReference call && Transport(call.ReturnType))))
                             found.Add("body " + method.Name);
                     }
                 }

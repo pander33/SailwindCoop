@@ -349,7 +349,7 @@ namespace SailwindCoop.Runtime
                     Items.OnItemExtraState((ItemExtraStateMsg)msg, fromPeer);
                     break;
                 case MsgType.WindRequest:
-                    WindTotem.OnWindRequest((WindRequestMsg)msg, fromPeer);
+                    WindTotem.OnWindRequest((WindRequestMsg)msg);
                     break;
                 case MsgType.FishCatch:
                     Items.OnFishCatch((FishCatchMsg)msg, fromPeer);
