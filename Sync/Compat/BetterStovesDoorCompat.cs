@@ -45,7 +45,7 @@ namespace SailwindCoop.Sync
         private static bool BeforeActivate(Component __instance)
         {
             var net = CoopBehaviour.Instance?.Net;
-            if (_type == null || !SessionGateway.IsBubbleMember() || InteractionContext.Suppressed)
+            if (_type == null || !ModApi.ModSyncOwnership.AdapterMayRun(BetterStovesCompat.Guid) || !SessionGateway.IsBubbleMember() || InteractionContext.Suppressed)
                 return true;
             try
             {
@@ -158,7 +158,7 @@ namespace SailwindCoop.Sync
         }
 
         private static Component[] Doors(ShipItem item) =>
-            _type != null && item is ShipItemStove ? item.GetComponentsInChildren(_type, true) : null;
+            _type != null && item is ShipItemStove && ModApi.ModSyncOwnership.AdapterMayRun(BetterStovesCompat.Guid) ? item.GetComponentsInChildren(_type, true) : null;
 
         private static void Warn(Exception error)
             => Plugin.Logger.ReportError("[Better Stoves] oven door sync failed", error.InnerException ?? error, ref _faults);

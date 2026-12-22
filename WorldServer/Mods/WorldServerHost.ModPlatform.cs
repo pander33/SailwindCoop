@@ -100,7 +100,7 @@ namespace SailwindCoop.WorldServer
 
                     if (!byMod.TryGetValue(e.ModId, out List<ModStateDeltaEntry> modList))
                         byMod[e.ModId] = modList = new List<ModStateDeltaEntry>();
-                    modList.Add(e);
+                    modList.Add(ModScopeWire.ForClient(e, target.ModApis));
                 }
 
                 foreach (var kv in byMod)
@@ -184,7 +184,11 @@ namespace SailwindCoop.WorldServer
         {
             if (target == null || baselines == null || baselines.Count == 0) return;
             for (int i = 0; i < baselines.Count; i++)
+            {
+                ModStateDeltaEntry[] entries = baselines[i].Entries;
+                for (int n = 0; n < (entries?.Length ?? 0); n++) entries[n] = ModScopeWire.ForClient(entries[n], target.ModApis);
                 _transport.SendToPeer(target.SessionId, channel, DeliveryMethod.ReliableOrdered, baselines[i]);
+            }
         }
 
         internal const ushort SystemBerthKeyId = 2;
@@ -325,6 +329,32 @@ namespace SailwindCoop.WorldServer
                 Revision = deleted ? 2u : 1u,
                 Value = payload,
             };
+        }
+
+        private void SendModWorldStatuses(WorldClientSession session, HelloExtMsg hello)
+        {
+            if (ModCompat == null) return;
+            ModRegistrationRecord[] registrations = SanitizeSessionModApis(hello.ClientModApis);
+            foreach (ModRegistrationRecord row in registrations)
+            {
+                string note = ModWorldPolicy.IsInactive(session.EffectiveModApis, row.ModId)
+                    ? ModCompat.DescribeNewInactive(row, session.Capabilities) : null;
+                if (note != null) EmitLog("[Mods] " + SanitizeForLog(note, 320));
+            }
+            var rows = ModCompat.BuildWorldStatuses(session.Capabilities, registrations, session.EffectiveModApis, Config);
+            if (rows.Count > 0)
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    ModScopeWire.WriteStatusList(rows));
+        }
+
+        private bool SharedCatalogRequires(string guid)
+        {
+            if (!Config.AutoRequireSharedClientMods || ModSharing == null ||
+                ServerModCompatCoordinator.IsNonRequirableClientExcludedGuid(guid)) return false;
+            foreach (var entry in ModSharing.GetSnapshot(CurrentLogicMs())?.Entries ?? Array.Empty<ModEntry>())
+                if (entry?.Plugins != null && Array.Exists(entry.Plugins,
+                    p => string.Equals(p?.Guid?.Trim(), guid, StringComparison.OrdinalIgnoreCase))) return true;
+            return false;
         }
 
         private static ModRegistrationRecord[] SanitizeSessionModApis(ModRegistrationRecord[] raw)

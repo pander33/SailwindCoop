@@ -48,7 +48,12 @@ namespace SailwindCoop.WorldServer
             lock (_modApiLock)
             {
                 var copy = new List<ModRegistrationRecord>(_pinnedModApis.Length);
-                foreach (var row in _pinnedModApis) copy.Add(row.Clone());
+                foreach (var row in _pinnedModApis)
+                {
+                    var shown = row.Clone();
+                    shown.Flags &= ~PinFollowsConfigFlag;
+                    copy.Add(shown);
+                }
                 if (WorldContent != null)
                     foreach (var package in WorldContent.Mods.Values)
                         if (!copy.Exists(row => row.ModId == package.Registration.ModId))
@@ -65,7 +70,8 @@ namespace SailwindCoop.WorldServer
             bool commitSessionPins,
             out RejectReason reason,
             out string detail,
-            out NegotiatedModApiEntry[] effectiveModApis)
+            out NegotiatedModApiEntry[] effectiveModApis,
+            ModCapabilityEntry[] capabilities = null)
         {
             reason = RejectReason.None;
             detail = "";
@@ -149,9 +155,12 @@ namespace SailwindCoop.WorldServer
                 validatedList.Add(clean);
             }
 
+            var statuses = new ModWorldStatus[validatedList.Count];
             lock (_modApiLock)
             {
-                if (!ValidateSignalFlaresRegistration(incomingByGuid, out detail))
+                // A missing registration matters only when the operator added flares to this world.
+                if (!incomingByGuid.ContainsKey(ModConsumable.ModGuid) &&
+                    !ValidateSignalFlaresRegistration(incomingByGuid, out detail))
                 {
                     reason = RejectReason.ModVersionMismatch;
                     return false;
@@ -176,130 +185,97 @@ namespace SailwindCoop.WorldServer
                         }
                 }
 
-                // 1. Check world-pinned ModApi entries first (WorldCritical, or SessionSymmetric when PinFirstClientMods is set)
-                if (_hasPinnedModApis)
+                // 1. Mods the server assigned. The first accepted registration is the reference for everyone else.
+                List<ModRegistrationRecord> pins = CurrentPins(playerId, cfg, incomingByGuid);
+                var pinnedByGuid = new Dictionary<string, ModRegistrationRecord>(pins.Count, StringComparer.OrdinalIgnoreCase);
+                foreach (ModRegistrationRecord p in pins)
                 {
-                    var pinnedByGuid = new Dictionary<string, ModRegistrationRecord>(_pinnedModApis.Length, StringComparer.OrdinalIgnoreCase);
-                    for (int i = 0; i < _pinnedModApis.Length; i++)
+                    pinnedByGuid[p.ModGuid] = p;
+                    if (incomingById.TryGetValue(p.ModId, out ModRegistrationRecord collide) &&
+                        !string.Equals(collide.ModGuid, p.ModGuid, StringComparison.OrdinalIgnoreCase))
                     {
-                        ModRegistrationRecord p = _pinnedModApis[i];
-                        if (p == null || string.IsNullOrEmpty(p.ModGuid)) continue;
-                        pinnedByGuid[p.ModGuid] = p;
-                        if (incomingById.TryGetValue(p.ModId, out ModRegistrationRecord collide) &&
-                            !string.Equals(collide.ModGuid, p.ModGuid, StringComparison.OrdinalIgnoreCase))
-                        {
-                            reason = RejectReason.ModVersionMismatch;
-                            detail = $"ModId hash collision with world mod '{p.ModGuid}' from '{collide.ModGuid}'.";
-                            return false;
-                        }
-
-                        if (!incomingByGuid.TryGetValue(p.ModGuid, out ModRegistrationRecord c))
-                        {
-                            reason = RejectReason.ModVersionMismatch;
-                            detail = FormatRequiredModProblem("Missing required world mod", p);
-                            return false;
-                        }
-                        if (!ModRecordMatches(p, c, out string diffReason))
-                        {
-                            reason = RejectReason.ModVersionMismatch;
-                            detail = diffReason;
-                            return false;
-                        }
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = $"ModId hash collision with world mod '{p.ModGuid}' from '{collide.ModGuid}'.";
+                        return false;
                     }
 
-                    // Reject extra WorldCritical or SessionSymmetric mods once world pins have been established (including 0-mod vanilla baseline)
-                    for (int i = 0; i < validatedList.Count; i++)
+                    if (!incomingByGuid.TryGetValue(p.ModGuid, out ModRegistrationRecord c))
                     {
-                        ModRegistrationRecord c = validatedList[i];
-                        if (pinnedByGuid.ContainsKey(c.ModGuid) || IsWorldContentRegistration(c)) continue;
-                        if (c.Requirement == ModRequirementPolicy.WorldCritical ||
-                            (cfg != null && cfg.PinFirstClientMods && c.Requirement == ModRequirementPolicy.SessionSymmetric))
-                        {
-                            reason = RejectReason.ModVersionMismatch;
-                            detail = FormatRequiredModProblem("Extra incompatible mod not enabled on server", c);
-                            return false;
-                        }
+                        reason = RejectReason.ModVersionMismatch;
+                        ModCapabilityEntry installed = SynchronizesItself(p) ? Array.Find(capabilities ?? Array.Empty<ModCapabilityEntry>(),
+                            cap => string.Equals(cap?.Guid?.Trim(), p.ModGuid, StringComparison.OrdinalIgnoreCase)) : null;
+                        detail = installed != null
+                            ? DescribeSyncOwnerMismatch(p, p.ModGuid, installed.Version, playerSynchronizesItself: false)
+                            : FormatRequiredModProblem("Missing required world mod", p);
+                        return false;
+                    }
+                    if (!ModRecordMatches(p, c, out string diffReason))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = diffReason;
+                        return false;
                     }
                 }
 
-                // 2. Check live active-session symmetric cohort when at least one other peer is already in session
-                bool hasOtherOnlinePeers = _activeSessionPeers.Count > (_activeSessionPeers.Contains(playerId) ? 1 : 0);
-                if (hasOtherOnlinePeers)
+                // 2. Everything else joins; the status says whether it may touch the shared world.
+                for (int i = 0; i < validatedList.Count; i++)
                 {
-                    foreach (var kv in _activeSessionSymmetricApis)
+                    ModRegistrationRecord c = validatedList[i];
+                    bool running = IsRunByAnotherPlayer(playerId, c.ModId, out ModRegistrationRecord active);
+                    if (running && !string.Equals(active.ModGuid, c.ModGuid, StringComparison.OrdinalIgnoreCase))
                     {
-                        ModRegistrationRecord expected = kv.Value;
-                        if (!incomingByGuid.TryGetValue(expected.ModGuid, out ModRegistrationRecord c))
-                        {
-                            reason = RejectReason.ModVersionMismatch;
-                            detail = FormatRequiredModProblem("Missing required session mod", expected);
-                            return false;
-                        }
-                        if (!ModRecordMatches(expected, c, out string diffReason))
-                        {
-                            reason = RejectReason.ModVersionMismatch;
-                            detail = diffReason;
-                            return false;
-                        }
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = $"ModId hash collision with active session mod '{active.ModGuid}'.";
+                        return false;
                     }
-                    for (int i = 0; i < validatedList.Count; i++)
+                    bool adapterRuns = SynchronizesItself(c) && IsAdapterRunByAnotherPlayer(playerId, c.ModGuid);
+                    statuses[i] = ModWorldPolicy.Resolve(pinnedByGuid.ContainsKey(c.ModGuid) || IsAssignedByServer(c, cfg),
+                        c.Requirement, !adapterRuns && (!running || ModRecordMatches(active, c, out _)));
+                    if (adapterRuns && statuses[i] == ModWorldStatus.Required)
                     {
-                        ModRegistrationRecord c = validatedList[i];
-                        if (_activeSessionSymmetricGuidById.TryGetValue(c.ModId, out string g) &&
-                            !string.Equals(g, c.ModGuid, StringComparison.OrdinalIgnoreCase))
-                        {
-                            reason = RejectReason.ModVersionMismatch;
-                            detail = $"ModId hash collision with active session mod '{g}'.";
-                            return false;
-                        }
-                        if (c.Requirement == ModRequirementPolicy.SessionSymmetric &&
-                            !_activeSessionSymmetricApis.ContainsKey(c.ModId))
-                        {
-                            reason = RejectReason.ModVersionMismatch;
-                            detail = FormatRequiredModProblem("Extra session-symmetric mod not active in session", c);
-                            return false;
-                        }
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = DescribeSyncOwnerMismatch(c, c.ModGuid, c.ModVersion, playerSynchronizesItself: true);
+                        return false;
+                    }
+                    if (c.ModId == ModConsumable.ModId && statuses[i] != ModWorldStatus.Inactive &&
+                        !ValidateSignalFlaresRegistration(incomingByGuid, out detail))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        return false;
                     }
                 }
 
                 if (commitSessionPins)
                 {
-                    if (playerId != Guid.Empty)
-                        _activeSessionPeers.Add(playerId);
-
-                    if (!_hasPinnedModApis)
+                    bool pinsChanged = !_hasPinnedModApis || pins.Count != _pinnedModApis.Length;
+                    for (int i = 0; i < validatedList.Count && pins.Count < HelloExtMsg.MaxClientModApis; i++)
                     {
-                        var toPin = new List<ModRegistrationRecord>();
-                        for (int i = 0; i < validatedList.Count; i++)
-                        {
-                            ModRegistrationRecord c = validatedList[i];
-                            if (c.Requirement == ModRequirementPolicy.WorldCritical ||
-                                (cfg != null && cfg.PinFirstClientMods && c.Requirement == ModRequirementPolicy.SessionSymmetric))
-                                toPin.Add(c.Clone());
-                        }
-                        _pinnedModApis = toPin.ToArray();
+                        ModRegistrationRecord c = validatedList[i];
+                        // World Content keeps its own catalog reference.
+                        if (statuses[i] != ModWorldStatus.Required || pinnedByGuid.ContainsKey(c.ModGuid) || IsWorldContentRegistration(c)) continue;
+                        ModRegistrationRecord pin = c.Clone();
+                        pin.Flags &= ~PinFollowsConfigFlag;
+                        if (ConfigNames(cfg, c.ModGuid)) pin.Flags |= PinFollowsConfigFlag;
+                        pins.Add(pin);
+                        pinsChanged = true;
+                    }
+                    if (pinsChanged)
+                    {
+                        _pinnedModApis = pins.ToArray();
                         _hasPinnedModApis = true;
                         SavePinnedCapabilities();
                     }
 
-                    if (!hasOtherOnlinePeers)
+                    if (playerId != Guid.Empty)
                     {
-                        _activeSessionSymmetricApis.Clear();
-                        _activeSessionSymmetricGuidById.Clear();
+                        var active = new List<ModRegistrationRecord>(validatedList.Count);
                         for (int i = 0; i < validatedList.Count; i++)
-                        {
-                            ModRegistrationRecord c = validatedList[i];
-                            if (c.Requirement == ModRequirementPolicy.SessionSymmetric ||
-                                c.Requirement == ModRequirementPolicy.WorldCritical)
-                            {
-                                _activeSessionSymmetricApis[c.ModId] = c.Clone();
-                                _activeSessionSymmetricGuidById[c.ModId] = c.ModGuid;
-                            }
-                        }
+                            if (statuses[i] != ModWorldStatus.Inactive) active.Add(validatedList[i]);
+                        _activeSessionApis[playerId] = active.ToArray();
+                        _activeAdapters[playerId] = AdapterMods(capabilities, incoming);
                     }
                 }
             }
-
             var negotiated = new NegotiatedModApiEntry[validatedList.Count];
             for (int i = 0; i < validatedList.Count; i++)
             {
@@ -308,8 +284,10 @@ namespace SailwindCoop.WorldServer
                 if (plugins != null && plugins.HasEndpoint(c.ModId, out ushort epSchema) && epSchema == c.SchemaVersion)
                     nFlags |= 1u;
                 // Older protocol-143 builds can pin an arbitrary mod but cannot settle its purchases.
-                if (ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
+                if (statuses[i] != ModWorldStatus.Inactive && ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
                 if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
+                nFlags |= ModWorldPolicy.ToFlags(statuses[i]);
+                if ((c.Flags & ModScopeWire.ScopeAwareRegistration) != 0u) nFlags |= ModScopeWire.ScopesNegotiated;
                 negotiated[i] = new NegotiatedModApiEntry
                 {
                     ModId = c.ModId,
@@ -326,18 +304,19 @@ namespace SailwindCoop.WorldServer
         {
             lock (_modApiLock)
             {
-                if (playerId != Guid.Empty)
-                    _activeSessionPeers.Remove(playerId);
-                if (_activeSessionPeers.Count == 0)
-                {
-                    _activeSessionSymmetricApis.Clear();
-                    _activeSessionSymmetricGuidById.Clear();
-                }
+                _activeSessionApis.Remove(playerId);
+                _activeAdapters.Remove(playerId);
             }
         }
 
         private static bool ModRecordMatches(ModRegistrationRecord expected, ModRegistrationRecord actual, out string reason)
         {
+            // First: the two kinds of synchronization usually differ in schema too, and this text names the cause.
+            if (SynchronizesItself(expected) != SynchronizesItself(actual))
+            {
+                reason = DescribeSyncOwnerMismatch(expected, expected.ModGuid, actual.ModVersion, SynchronizesItself(actual));
+                return false;
+            }
             if (expected.Requirement != actual.Requirement)
             {
                 reason = $"Requirement policy mismatch for {FormatModName(expected)}: server expects {expected.Requirement}, client uses {actual.Requirement}.";
@@ -463,6 +442,13 @@ namespace SailwindCoop.WorldServer
 
                     if (!clientMap.TryGetValue(reqGuid, out ModCapabilityEntry clientEntry))
                     {
+                        // A mod may register under a GUID other than its plugin's.
+                        ModRegistrationRecord registered = Array.Find(hello.ClientModApis ?? Array.Empty<ModRegistrationRecord>(),
+                            r => string.Equals(r?.ModGuid?.Trim(), reqGuid, StringComparison.OrdinalIgnoreCase));
+                        if (registered != null) clientEntry = new ModCapabilityEntry { Guid = reqGuid, Version = registered.ModVersion ?? "" };
+                    }
+                    if (clientEntry == null)
+                    {
                         (missingSpecs ?? (missingSpecs = new List<string>())).Add(
                             reqVersion != null ? $"{reqGuid} ({reqVersion})" : reqGuid);
                         continue;
@@ -507,6 +493,7 @@ namespace SailwindCoop.WorldServer
                     ModCapabilityEntry entry = normalizedList[i];
                     if (entry == null || string.IsNullOrEmpty(entry.Guid)) continue;
                     if (explicitlyRequired != null && explicitlyRequired.Contains(entry.Guid)) continue;
+                    if (SynchronizesItself(hello.ClientModApis, entry.Guid)) continue;
                     if (TryGetUnsupportedDedicatedModName(entry.Guid, out string modName))
                         (unsupported ?? (unsupported = new List<string>())).Add(modName + " (" + entry.Guid + ")");
                 }

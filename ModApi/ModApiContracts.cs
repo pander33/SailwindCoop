@@ -53,6 +53,11 @@ namespace SailwindCoop.ModApi
         public uint ConfigFingerprint { get; set; }
         public uint PrefabFingerprint { get; set; }
         public uint Flags { get; set; }
+        /// <summary>
+        /// Set it when the mod synchronizes all of its own state. The built-in Sailwind Co-op adapter for this GUID then
+        /// stands down. Register under the BepInEx plugin GUID; the world must run the mod the same way for everyone.
+        /// </summary>
+        public bool SynchronizesItself { get; set; }
     }
 
     public readonly struct ModSessionStartedContext
@@ -609,6 +614,10 @@ namespace SailwindCoop.ModApi
             return AddOp(scope, keyId, playerId, entUInt, sceneKey, Array.Empty<byte>(), ModVisibility.Public, ModWritePolicy.AnyAuthenticatedPeer, delete: true, expectedRevision);
         }
 
+        internal void PutBound(ModStateKeyRef key, ushort keyId, byte[] value, uint expectedRevision) =>
+            AddOp(key.Scope, keyId, key.PlayerId, key.Scope == ModStateScope.Vessel ? key.BoatIndex : key.ItemId, key.SceneKey, value,
+                ModVisibility.Public, ModWritePolicy.ScopeAuthorityOnly, delete: value == null, expectedRevision);
+
         private ModStateTransactionBuilder AddOp(
             ModStateScope scope,
             ushort keyId,
@@ -759,6 +768,18 @@ namespace SailwindCoop.ModApi
         bool AcknowledgeUncertainTransaction(Guid clientRequestGuid);
 
         event Action<ModStateChangeEvent> StateChanged;
+
+        /// <summary>
+        /// API 5: saves and restores all state of one scope and key id through the binding. Null removes the binding.
+        /// Use a key id of its own; entries written by other methods have another format and are left alone.
+        /// </summary>
+        void Bind(ModStateScope scope, ushort keyId, ModStateBinding binding);
+
+        /// <summary>
+        /// API 5: the bound state changed. Changes are combined and saved about once a second. False means that nothing will be
+        /// saved: this player is not responsible for the key, has not applied its stored value yet, or is not in a session.
+        /// </summary>
+        bool MarkChanged(ModStateKeyRef key, ushort keyId);
     }
 
     public interface IModEntityService
@@ -836,6 +857,8 @@ namespace SailwindCoop.ModApi
         IModBubbleService Bubbles { get; }
         IModStreamService Streams { get; }
         IModInputService Input { get; }
+        /// <summary>API 5: who is responsible for which shared state.</summary>
+        IModScopeService Scopes { get; }
 
         event Action<ModSessionStartedContext> SessionStarted;
         event Action<ModSessionEndedContext> SessionEnded;

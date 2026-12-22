@@ -16,7 +16,8 @@ namespace SailwindCoop.Sync
     internal static class BetterFishingCompat
     {
         internal const string Guid = "com.raddude.betterfishing";
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private static Assembly _verifiedAliasAssembly;
         private static string _verifiedAliasLocation;
@@ -75,7 +76,7 @@ namespace SailwindCoop.Sync
 
         internal static void Init(Harmony harmony)
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) || plugin.Instance == null) return;
             try
             {
@@ -107,7 +108,7 @@ namespace SailwindCoop.Sync
                     harmony.Patch(movementUpdate, prefix: new HarmonyMethod(preMove));
                 BetterFishingShopMeshPatch.TryInstall(harmony, plugin);
                 TryInstallLineTensionGuard(harmony, assembly);
-                Ready = true;
+                _adapterReady = true;
                 Plugin.Logger.LogInfo("[BetterFishingCompat] Ready for Better Fishing " + plugin.Metadata.Version);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
@@ -139,7 +140,7 @@ namespace SailwindCoop.Sync
             // lure that way: a rejected authoring request would leave the original consumed.
             // Block before the mod starts any coroutine, including scoped join and teardown.
             var coop = CoopBehaviour.Instance;
-            if (coop?.HasDedicatedSceneOrTransition == true)
+            if (ModApi.ModSyncOwnership.AdapterMayRun(Guid) && coop?.HasDedicatedSceneOrTransition == true)
             {
                 if (coop.Dedicated?.HasPublishedWorldSession == true && !InteractionContext.Suppressed)
                     coop.ShowToast("Swapping lures is not supported on Dedicated servers yet. Your current lure was not changed.");

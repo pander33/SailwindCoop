@@ -17,7 +17,8 @@ namespace SailwindCoop.Sync
         public const string Guid = "com.skeptic043.sailwind.newbeginnings";
         private const float CheckIntervalSeconds = 0.25f;
 
-        public static bool Ready { get; private set; }
+        public static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private static MethodInfo _tryGetHold;
         private static MethodInfo _removeActive;
@@ -27,7 +28,7 @@ namespace SailwindCoop.Sync
 
         public static void Install()
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info?.Instance == null)
                 return;
 
@@ -37,7 +38,7 @@ namespace SailwindCoop.Sync
             if (_tryGetHold == null || _removeActive == null)
                 throw new MissingMemberException("New Beginnings OffshoreHold API changed.");
 
-            Ready = true;
+            _adapterReady = true;
             Plugin.Logger.LogInfo("[NewBeginningsCompat] Ready for New Beginnings " + info.Metadata.Version);
         }
 

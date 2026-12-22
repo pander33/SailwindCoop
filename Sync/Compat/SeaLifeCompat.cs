@@ -32,7 +32,8 @@ namespace SailwindCoop.Sync
         private static bool _localWildlifeRemoved;
         private static bool _modelWarning;
         private static CoopLog.Repeat _faults;
-        internal static bool Enabled { get; private set; }
+        internal static bool Enabled { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private static bool IsGuest => Enabled && (SessionGateway.IsBubbleMember() || SessionGateway.IsDedicatedCatchingUp) &&
             SessionGateway.HasRemoteModFeature(ModFeatures.SeaLife);
@@ -72,7 +73,7 @@ namespace SailwindCoop.Sync
             if (!assetsAvailable) throw new InvalidOperationException("Sea Life animal assets are unavailable");
 
             harmony.Patch(spawn, prefix: new HarmonyMethod(typeof(SeaLifeCompat), nameof(BeforeNaturalSpawn)));
-            Enabled = true;
+            _adapterReady = true;
         }
 
         private static bool BeforeNaturalSpawn() => !IsGuest;

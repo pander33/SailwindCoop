@@ -15,7 +15,8 @@ namespace SailwindCoop.Sync
     internal static class SailCustomizationCompat
     {
         public const string Guid = "fluffyjesus.sailwind.sailemblems";
-        public static bool Ready { get; private set; }
+        public static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private static bool Active => Ready && SessionGateway.CanReceiveModState() &&
             SessionGateway.HasRemoteModFeature(ModFeatures.SailCustomization);
@@ -38,7 +39,7 @@ namespace SailwindCoop.Sync
 
         public static void Init()
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info.Instance == null) return;
             var asm = info.Instance.GetType().Assembly;
             var emblem = asm.GetType("SailEmblems.SailEmblem", true);
@@ -55,7 +56,7 @@ namespace SailwindCoop.Sync
             if (_of == null || _set == null || _current?.FieldType != _stateType || _committed?.FieldType != _stateType || _encode == null ||
                 _decode == null || _key == null || _pending == null || !typeof(IDictionary).IsAssignableFrom(_pending.FieldType))
                 throw new MissingMemberException("Sail Emblems' committed paint contract changed.");
-            Ready = true;
+            _adapterReady = true;
             Plugin.Logger.LogInfo("[SailCustomization] Ready for Sail Customization " + info.Metadata.Version);
         }
 

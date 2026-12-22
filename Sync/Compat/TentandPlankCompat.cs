@@ -24,12 +24,13 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "TentandPlank";
 
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
-        private static bool Client => SessionGateway.IsBubbleMember();
+        private static bool Client => ModApi.ModSyncOwnership.AdapterMayRun(Guid) && SessionGateway.IsBubbleMember();
         private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
             (Host || SessionGateway.HasRemoteModFeature(ModFeatures.TentandPlank));
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
         private static bool TarpSyncEnabled { get; set; }
 
         private static MethodInfo _finishPlank;
@@ -66,7 +67,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             TarpSyncEnabled = false;
             _finishPlank = _unbundle = _palletCut = _tarpMake = _tarpUntie = _tarpRepair = null;
             _tarpRecords = _tarpFourSpots = _tarpLoaded = _codecWrite = _codecRead = null;
@@ -140,8 +141,8 @@ namespace SailwindCoop.Sync
                     _tarpAll != null && _saveStateType != null && _stateTarps != null && _stateOtherTarps != null &&
                     _codecWrite != null && _codecRead != null && _worldState != null && _worldReady != null && _worldLoading != null &&
                     _recShip != null && _recCorners != null && _recTurns != null && _recWear != null;
-                SyncEnabled = _finishPlank != null || _unbundle != null || TarpSyncEnabled;
-                if (SyncEnabled)
+                _syncEnabled = _finishPlank != null || _unbundle != null || TarpSyncEnabled;
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[TentandPlankCompat] TentandPlank detected; plank repair & unbundle sync enabled" +
                         (TarpSyncEnabled ? ", tarp sync enabled." : "; tarp sync members did not resolve."));
                 else
@@ -149,7 +150,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 TarpSyncEnabled = false;
                 Plugin.Logger.LogWarning("[TentandPlankCompat] Detection threw: " + e.Message);
             }
@@ -157,7 +158,7 @@ namespace SailwindCoop.Sync
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 if (_finishPlank != null)
@@ -188,7 +189,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[TentandPlankCompat] Patching threw: " + e.Message);
             }
         }

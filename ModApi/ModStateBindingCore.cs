@@ -1,0 +1,399 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.ModApi
+{
+    internal struct ModBindingWrite
+    {
+        internal ModStateKeyRef Key;
+        internal ushort KeyId;
+        internal byte[] Value; // Null removes the entry.
+        internal uint ExpectedRevision;
+    }
+
+    /// <summary>What <see cref="ModStateBindingCore"/> needs from the running game.</summary>
+    internal interface IModStateBindingPort
+    {
+        bool IsAuthorityFor(ModStateKeyRef key);
+        bool IsLoaded(ModStateKeyRef key);
+        /// <summary>Sends one transaction and returns its id, or an empty id when nothing can be sent now.</summary>
+        Guid Submit(IReadOnlyList<ModBindingWrite> writes);
+        /// <summary>Counts an exception of the mod.</summary>
+        void Fault(string site, Exception error);
+        void Warn(string message);
+    }
+
+    /// <summary>
+    /// Saves and restores the state one mod has bound. It holds no game references and runs on the main thread only.
+    /// Stored value: [byte 1][double game hours of the write][data].
+    /// </summary>
+    internal sealed class ModStateBindingCore
+    {
+        internal const int MaxDataBytes = ModStateWriteOp.MaxValueBytes - HeaderBytes;
+        private const int HeaderBytes = 9;
+        private const byte Format = 1;
+        private const float WriteSeconds = 1f;
+        private const float MaxRetrySeconds = 30f;
+        private const float FaultRetrySeconds = 5f;
+        private const float LoadCheckSeconds = 0.5f;
+        private const float BytesPerSecond = 128f * 1024f; // Half of what the server accepts from one player.
+
+        private struct BoundKey : IEquatable<BoundKey>
+        {
+            internal ModStateKeyRef Key;
+            internal ushort KeyId;
+            public bool Equals(BoundKey other) => KeyId == other.KeyId && Key.Equals(other.Key);
+            public override bool Equals(object obj) => obj is BoundKey other && Equals(other);
+            public override int GetHashCode() => unchecked(Key.GetHashCode() * 397 ^ KeyId);
+        }
+
+        private sealed class Entry
+        {
+            internal ModStateKeyRef Key;
+            internal ushort KeyId;
+            internal ModStateBinding Binding;
+
+            // The server's latest known value.
+            internal uint Revision;
+            internal bool Exists;
+            internal byte[] Data;
+            internal double WrittenHours;
+            internal bool UnknownFormat;
+
+            internal bool ApplyPending;
+            internal float NextApply;
+
+            internal bool Dirty;
+            internal float Due;
+            internal float RetrySeconds = WriteSeconds;
+            internal bool AwaitsServerValue; // A conflict was reported before the winning value arrived.
+            internal bool InFlight;
+            internal byte[] Sent;            // Recognizes the own write when the server sends it back.
+            internal bool Warned;
+
+            public override string ToString() => Key + "/" + KeyId;
+        }
+
+        private sealed class Request
+        {
+            internal Entry[] Entries;
+            internal uint[] Expected;
+        }
+
+        private readonly IModStateBindingPort _port;
+        private readonly Dictionary<uint, ModStateBinding> _bindings = new Dictionary<uint, ModStateBinding>();
+        private readonly Dictionary<BoundKey, Entry> _entries = new Dictionary<BoundKey, Entry>();
+        private readonly HashSet<Entry> _toApply = new HashSet<Entry>();
+        private readonly HashSet<Entry> _toWrite = new HashSet<Entry>();
+        private readonly Dictionary<Guid, Request> _requests = new Dictionary<Guid, Request>();
+        private int _inCallback;
+        private double _hours;
+        private float _now;
+        private float _nextSend;
+
+        internal ModStateBindingCore(IModStateBindingPort port) { _port = port; }
+
+        private static uint BindingId(ModStateScope scope, ushort keyId) => (uint)scope << 16 | keyId;
+
+        internal void Bind(ModStateScope scope, ushort keyId, ModStateBinding binding)
+        {
+            uint id = BindingId(scope, keyId);
+            foreach (KeyValuePair<BoundKey, Entry> old in _entries.Where(e => BindingId(e.Key.Key.Scope, e.Key.KeyId) == id).ToArray())
+            {
+                _entries.Remove(old.Key);
+                _toApply.Remove(old.Value);
+                _toWrite.Remove(old.Value);
+            }
+            if (binding == null) _bindings.Remove(id); else _bindings[id] = binding;
+        }
+
+        internal bool IsBound(ModStateScope scope, ushort keyId) => _bindings.ContainsKey(BindingId(scope, keyId));
+
+        internal bool MarkChanged(ModStateKeyRef key, ushort keyId)
+        {
+            if (_inCallback > 0 || !IsBound(key.Scope, keyId) || !_port.IsAuthorityFor(key)) return false;
+            Entry entry = GetOrAdd(key, keyId);
+            // The owner must have taken over the stored value before changing it.
+            if (entry.ApplyPending || entry.UnknownFormat || entry.AwaitsServerValue) return false;
+            Schedule(entry, WriteSeconds);
+            return true;
+        }
+
+        private void Schedule(Entry entry, float delay)
+        {
+            if (entry.Dirty) return;
+            entry.Dirty = true;
+            entry.Due = _now + Math.Max(delay, entry.RetrySeconds);
+            _toWrite.Add(entry);
+        }
+
+        /// <summary>The server stored a value, from anybody.</summary>
+        internal void OnStored(ModStateKeyRef key, ushort keyId, byte[] value, uint revision, bool deleted)
+        {
+            if (!IsBound(key.Scope, keyId)) return;
+            Entry entry = GetOrAdd(key, keyId);
+            if (revision <= entry.Revision) return;
+            bool own = !deleted && entry.Sent != null && value != null && entry.Sent.SequenceEqual(value);
+            entry.Revision = revision;
+            entry.AwaitsServerValue = false;
+            if (!Remember(entry, deleted ? null : value))
+            {
+                Forget(entry);
+                _toApply.Remove(entry);
+                entry.ApplyPending = false;
+                WarnOnce(entry, "has an unknown format. The value is kept and not used.");
+                return;
+            }
+            if (own) return;
+            Forget(entry);
+            RequestApply(entry);
+        }
+
+        private static bool Remember(Entry entry, byte[] value)
+        {
+            entry.Exists = value != null;
+            entry.UnknownFormat = false;
+            entry.Data = null;
+            entry.WrittenHours = 0.0;
+            if (value == null) return true;
+            double hours = value.Length >= HeaderBytes ? BitConverter.ToDouble(value, 1) : double.NaN;
+            entry.UnknownFormat = value.Length < HeaderBytes || value[0] != Format || double.IsNaN(hours) || double.IsInfinity(hours);
+            if (entry.UnknownFormat) return false;
+            entry.WrittenHours = hours;
+            entry.Data = value.Skip(HeaderBytes).ToArray();
+            return true;
+        }
+
+        private void Forget(Entry entry)
+        {
+            entry.Dirty = false;
+            _toWrite.Remove(entry);
+        }
+
+        private void RequestApply(Entry entry)
+        {
+            entry.ApplyPending = true;
+            entry.NextApply = 0f;
+            _toApply.Add(entry);
+        }
+
+        /// <summary>A new game object exists for the key and does not have the stored state yet.</summary>
+        internal void OnObjectLoaded(ModStateKeyRef key)
+        {
+            foreach (uint id in _bindings.Keys)
+                if (id >> 16 == (uint)key.Scope && _entries.TryGetValue(new BoundKey { Key = key, KeyId = (ushort)id }, out Entry entry) &&
+                    entry.Exists && !entry.UnknownFormat && !entry.Dirty && !entry.InFlight)
+                    RequestApply(entry);
+        }
+
+        internal void OnAuthorityChanged(ModStateKeyRef key, bool granted)
+        {
+            if (!granted) Flush(key);
+            else
+                foreach (Entry entry in _toApply)
+                    if (entry.Key.Equals(key) && entry.NextApply < _now + LoadCheckSeconds) entry.NextApply = 0f;
+        }
+
+        /// <summary>Sends what is still unsaved without waiting.</summary>
+        internal void Flush(ModStateKeyRef key)
+        {
+            Entry[] rest = _toWrite.Where(e => e.Key.Equals(key) && !e.InFlight).ToArray();
+            for (int i = 0; i < rest.Length; i += ModStateWriteMsg.MaxOpsPerWrite)
+                Write(rest.Skip(i).Take(ModStateWriteMsg.MaxOpsPerWrite));
+        }
+
+        internal void Tick(double gameHours, float realtime)
+        {
+            _hours = gameHours;
+            _now = realtime;
+            if (_toApply.Count > 0)
+                foreach (Entry entry in _toApply.Where(e => _now >= e.NextApply).ToArray())
+                    TryApply(entry);
+            if (_toWrite.Count == 0) return;
+
+            foreach (Entry entry in _toWrite.Where(e => !e.InFlight && !_port.IsAuthorityFor(e.Key)).ToArray())
+                if (entry.Dirty) Flush(entry.Key);
+            while (_now >= _nextSend)
+            {
+                Entry[] due = _toWrite.Where(e => !e.InFlight && _now >= e.Due).OrderBy(e => e.Due).ToArray();
+                if (due.Length == 0) return;
+                // One refused key would refuse its whole transaction again, so it travels alone.
+                Entry[] batch = due[0].RetrySeconds > WriteSeconds ? new[] { due[0] }
+                    : due.Where(e => e.RetrySeconds <= WriteSeconds).Take(ModStateWriteMsg.MaxOpsPerWrite).ToArray();
+                _nextSend = _now + Write(batch) / BytesPerSecond;
+            }
+        }
+
+        private void TryApply(Entry entry)
+        {
+            if (!entry.ApplyPending || !_toApply.Contains(entry)) return; // An earlier callback changed it.
+            bool loaded = false;
+            if (!Guarded(entry.Binding, "State.CanApply", b => loaded = b.CanApply != null ? b.CanApply(entry.Key) : _port.IsLoaded(entry.Key)))
+            {
+                entry.NextApply = _now + FaultRetrySeconds;
+                return;
+            }
+            if (!loaded)
+            {
+                entry.NextApply = _now + LoadCheckSeconds;
+                return;
+            }
+            entry.ApplyPending = false;
+            _toApply.Remove(entry);
+            byte[] data = (byte[])entry.Data?.Clone();
+            double elapsed = data == null ? 0.0 : Math.Max(0.0, _hours - entry.WrittenHours);
+            if (Guarded(entry.Binding, "State.Apply", b => b.Apply(entry.Key, data, elapsed)) || entry.ApplyPending) return;
+            entry.ApplyPending = true;
+            entry.NextApply = _now + FaultRetrySeconds;
+            _toApply.Add(entry);
+        }
+
+        /// <summary>Captures and sends at most one transaction. Returns its size.</summary>
+        private int Write(IEnumerable<Entry> entries)
+        {
+            var writes = new List<ModBindingWrite>();
+            var sent = new List<Entry>();
+            int bytes = 0;
+            foreach (Entry entry in entries)
+            {
+                Forget(entry); // A change reported from now on needs another write.
+                byte[] data = null;
+                if (!Guarded(entry.Binding, "State.Capture", b => data = b.Capture(entry.Key))) continue;
+                if (data == null && !entry.Exists) continue;
+                if (data != null && data.Length > MaxDataBytes)
+                {
+                    WarnOnce(entry, "is too large to save: " + data.Length + " bytes, at most " + MaxDataBytes + ".");
+                    continue;
+                }
+                byte[] value = null;
+                if (data != null)
+                {
+                    value = new byte[HeaderBytes + data.Length];
+                    value[0] = Format;
+                    BitConverter.GetBytes(_hours).CopyTo(value, 1);
+                    data.CopyTo(value, HeaderBytes);
+                }
+                entry.InFlight = true;
+                entry.Sent = value;
+                bytes += value?.Length ?? HeaderBytes;
+                sent.Add(entry);
+                writes.Add(new ModBindingWrite { Key = entry.Key, KeyId = entry.KeyId, Value = value, ExpectedRevision = entry.Exists ? entry.Revision : 0u });
+            }
+            if (writes.Count == 0) return 0;
+            Guid request = _port.Submit(writes);
+            var record = new Request { Entries = sent.ToArray(), Expected = writes.Select(w => w.ExpectedRevision).ToArray() };
+            if (request != Guid.Empty) _requests[request] = record;
+            else Finish(record, OperationReceiptStatus.Rejected, null);
+            return bytes;
+        }
+
+        /// <summary>The revisions are the new ones after success and the current ones after a conflict.</summary>
+        internal void OnReceipt(Guid request, OperationReceiptStatus status, uint[] revisions = null)
+        {
+            if (status == OperationReceiptStatus.Pending || !_requests.TryGetValue(request, out Request record)) return;
+            _requests.Remove(request);
+            Finish(record, status, revisions);
+        }
+
+        private void Finish(Request record, OperationReceiptStatus status, uint[] revisions)
+        {
+            for (int i = 0; i < record.Entries.Length; i++)
+            {
+                Entry entry = record.Entries[i];
+                entry.InFlight = false;
+                if (!_entries.TryGetValue(new BoundKey { Key = entry.Key, KeyId = entry.KeyId }, out Entry current) || current != entry) continue;
+                uint? revision = revisions != null && i < revisions.Length ? revisions[i] : (uint?)null;
+                switch (status)
+                {
+                    case OperationReceiptStatus.Applied:
+                    case OperationReceiptStatus.DuplicateCached:
+                        entry.RetrySeconds = WriteSeconds;
+                        entry.Warned = false;
+                        if (!revision.HasValue || revision.Value <= entry.Revision) break; // The value itself came first.
+                        entry.Revision = revision.Value;
+                        Remember(entry, entry.Sent);
+                        break;
+                    case OperationReceiptStatus.Conflict:
+                        if (revision.HasValue && revision.Value == record.Expected[i])
+                        {
+                            Repeat(entry); // Another key of the transaction was out of date.
+                            break;
+                        }
+                        Forget(entry);
+                        // The winning value has its own message, which can come before or after this answer.
+                        entry.AwaitsServerValue = !IsNewerThan(entry, record.Expected[i]);
+                        break;
+                    default:
+                        entry.RetrySeconds = Math.Min(MaxRetrySeconds, entry.RetrySeconds * 2f);
+                        if (entry.RetrySeconds >= MaxRetrySeconds) WarnOnce(entry, "is refused by the server again and again.");
+                        Repeat(entry);
+                        break;
+                }
+            }
+        }
+
+        private static bool IsNewerThan(Entry entry, uint expected) => (entry.Exists ? entry.Revision : 0u) != expected;
+
+        private void Repeat(Entry entry)
+        {
+            if (entry.ApplyPending || entry.AwaitsServerValue || entry.UnknownFormat) return; // A newer value arrived meanwhile.
+            if (_port.IsAuthorityFor(entry.Key))
+            {
+                Schedule(entry, WriteSeconds);
+                return;
+            }
+            Forget(entry);
+            entry.RetrySeconds = WriteSeconds;
+            RequestApply(entry); // Somebody else continues from the server's value; show the same here.
+        }
+
+        /// <summary>Forgets this world. The bindings stay for the next one.</summary>
+        internal void EndSession()
+        {
+            _entries.Clear();
+            _toApply.Clear();
+            _toWrite.Clear();
+            _requests.Clear();
+            _nextSend = 0f;
+            foreach (ModStateBinding binding in _bindings.Values.ToArray())
+                if (binding.Reset != null) Guarded(binding, "State.Reset", b => b.Reset());
+        }
+
+        private Entry GetOrAdd(ModStateKeyRef key, ushort keyId)
+        {
+            var id = new BoundKey { Key = key, KeyId = keyId };
+            if (!_entries.TryGetValue(id, out Entry entry))
+                _entries[id] = entry = new Entry { Key = key, KeyId = keyId, Binding = _bindings[BindingId(key.Scope, keyId)] };
+            return entry;
+        }
+
+        // Changes the mod reports from its own callbacks are ignored: they follow from the value being moved.
+        private bool Guarded(ModStateBinding binding, string site, Action<ModStateBinding> action)
+        {
+            _inCallback++;
+            try
+            {
+                action(binding);
+                return true;
+            }
+            catch (Exception error)
+            {
+                _port.Fault(site, error);
+                return false;
+            }
+            finally
+            {
+                _inCallback--;
+            }
+        }
+
+        private void WarnOnce(Entry entry, string reason)
+        {
+            if (entry.Warned) return;
+            entry.Warned = true;
+            _port.Warn("State " + entry + " " + reason);
+        }
+    }
+}

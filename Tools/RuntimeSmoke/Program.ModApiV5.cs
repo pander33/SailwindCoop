@@ -1,0 +1,174 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Text.RegularExpressions;
+
+internal static partial class Program
+{
+    private static void RunModApiV5Tests()
+    {
+        Test("Mod API v5: the Embedded host's own mods become the world's requirements", VerifyModApiV5HostRequirements);
+        Test("Mod API v5: a built-in adapter yields to a self-synchronizing or inactive mod", VerifyModApiV5AdapterYield);
+        Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
+        Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
+        Test("Mod API v5: a registered mod's bindings follow the session", VerifyModApiV5BindingWiring);
+    }
+
+    private const BindingFlags V5Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    private const BindingFlags V5Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    // Patched classes in Sync/Compat that keep running when their mod synchronizes itself, and why that is safe.
+    private static readonly Dictionary<string, string> V5UngatedAdapters = new Dictionary<string, string>
+    {
+        { "HelmVRCompat", "feeds hand input to the core helm channel" },
+        { "MooringLineFixCompat", "keeps the mod's local cache away from core mooring sync" },
+        { "NandCommandCompat", "checks admin permission for a cheat console" },
+        { "VoyageRecorderCompat", "gives the personal log a stable world id" },
+        { "ShatteredSeasCompat", "loads and verifies the bundle of a copied world" },
+        { "ScrambledSeasCompat", "compares world generation settings at join" },
+        { "ShipShuffleCompat", "compares world generation settings at join" },
+        { "TerraIncognitaCompat", "compares world generation settings at join" },
+        { "BetterFishingShopMeshPatch", "local mesh repair" },
+        { "KemyShopMeshPatch", "local mesh repair" },
+    };
+
+    // A new adapter must stand down for a mod that owns its synchronization: through its Ready switch or a direct check.
+    internal static void AssertAdaptersYieldToSelfSyncedMods(string dllPath, string repoRoot)
+    {
+        var names = new HashSet<string>(Directory.GetFiles(Path.Combine(repoRoot, "Sync", "Compat"), "*.cs")
+            .SelectMany(file => Regex.Matches(File.ReadAllText(file), @"^    (?:[a-z]+ )*class (\w+)", RegexOptions.Multiline).Cast<Match>())
+            .Select(match => match.Groups[1].Value));
+        var patched = new List<string>();
+        var ungated = new List<string>();
+        using (var asm = Mono.Cecil.AssemblyDefinition.ReadAssembly(dllPath))
+            foreach (var type in asm.MainModule.Types.Where(t => t.Namespace == "SailwindCoop.Sync" && names.Contains(t.Name)))
+            {
+                var family = V5WithNested(type).ToArray();
+                var calls = family.SelectMany(t => t.Methods).Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions).Select(i => i.Operand).OfType<Mono.Cecil.MemberReference>()
+                    .Where(r => r.DeclaringType != null).ToArray();
+                bool patches = family.Any(t => t.CustomAttributes.Any(a => a.AttributeType.Name == "HarmonyPatch")) ||
+                    calls.Any(r => r.DeclaringType.FullName == "HarmonyLib.Harmony" && (r.Name == "Patch" || r.Name == "PatchAll"));
+                if (!patches) continue;
+                patched.Add(type.Name);
+                if (!calls.Any(r => r.DeclaringType.Name == "ModSyncOwnership")) ungated.Add(type.Name);
+            }
+        Assert(patched.Count > 40, "The adapter rule found only " + patched.Count + " patched classes in Sync/Compat");
+        string[] missing = ungated.Where(name => !V5UngatedAdapters.ContainsKey(name)).ToArray();
+        Assert(missing.Length == 0, "Adapters that never ask ModSyncOwnership.AdapterMayRun: " + string.Join(", ", missing));
+        string[] stale = V5UngatedAdapters.Keys.Where(name => !ungated.Contains(name)).ToArray();
+        Assert(stale.Length == 0, "Remove from V5UngatedAdapters: " + string.Join(", ", stale));
+    }
+
+    private static IEnumerable<Mono.Cecil.TypeDefinition> V5WithNested(Mono.Cecil.TypeDefinition type) =>
+        new[] { type }.Concat(type.NestedTypes.SelectMany(V5WithNested));
+
+    private static object V5New(Type type, params object[] fields)
+    {
+        object value = Activator.CreateInstance(type);
+        for (int i = 0; i < fields.Length; i += 2) // name, value
+        {
+            FieldInfo target = type.GetField((string)fields[i], V5Instance);
+            target.SetValue(value, target.FieldType.IsEnum ? Enum.ToObject(target.FieldType, fields[i + 1]) : fields[i + 1]);
+        }
+        return value;
+    }
+
+    private static Array V5Array(Type type, params object[] values)
+    {
+        Array array = Array.CreateInstance(type, values.Length);
+        values.CopyTo(array, 0);
+        return array;
+    }
+
+    private static void VerifyModApiV5HostRequirements() => WithRuntimeAssembly(asm =>
+    {
+        Type capType = asm.GetType("SailwindCoop.Net.ModCapabilityEntry", true);
+        Type regType = asm.GetType("SailwindCoop.Net.ModRegistrationRecord", true);
+        MethodInfo build = asm.GetType("SailwindCoop.Runtime.EmbeddedHostController", true).GetMethod("BuildHostRequiredMods", V5Static);
+        Assert(build != null, "BuildHostRequiredMods is missing");
+        object Cap(string guid, string version) => V5New(capType, "Guid", guid, "Version", version);
+        object Reg(string guid, byte policy, string version = "9.9.9") =>
+            V5New(regType, "ModGuid", guid, "ModVersion", version, "Requirement", policy);
+
+        string[] result = ((IEnumerable)build.Invoke(null, new object[]
+        {
+            V5Array(capType, Cap("com.smoke.symmetric", "1.2.0"), Cap("com.smoke.optional", "1.0.0"), Cap("com.smoke.critical", "2.0.0"),
+                Cap("com.raddude.climate", "3.0.0"), Cap("com.skeptic043.sailwind.voyagerecorder", "1.0.0"), Cap("com.smoke.unregistered", "1.0.0")),
+            V5Array(regType, Reg("com.smoke.symmetric", 1), Reg("com.smoke.optional", 0), Reg("com.smoke.critical", 2),
+                Reg("com.raddude.climate", 2), Reg("com.skeptic043.sailwind.voyagerecorder", 2), Reg("com.smoke.other-guid", 2)),
+        })).Cast<string>().ToArray();
+
+        Assert(result.Contains("com.smoke.symmetric@1.2.0") && result.Contains("com.smoke.critical@2.0.0"),
+            "Registered shared mods are required with the plugin version: " + string.Join(", ", result));
+        Assert(result.Count(r => r.StartsWith("com.raddude.climate")) == 1, "A mod known both ways is listed once");
+        Assert(result.Contains("com.smoke.other-guid@9.9.9"), "A registration that differs from the plugin GUID keeps its own version");
+        Assert(!result.Any(r => r.Contains("optional") || r.Contains("voyagerecorder") || r.Contains("unregistered")),
+            "Optional, purely local and unregistered mods are not required: " + string.Join(", ", result));
+    });
+
+    private static void VerifyModApiV5AdapterYield() => WithRuntimeAssembly(asm =>
+    {
+        const string colors = "com.nandbrew.boatcolors";
+        const string other = "com.smoke.v5other";
+        Type ownership = asm.GetType("SailwindCoop.ModApi.ModSyncOwnership");
+        Assert(ownership != null, "ModSyncOwnership is missing");
+        Type specType = asm.GetType("SailwindCoop.ModApi.ModRegistrationSpec", true);
+        Type statusType = asm.GetType("SailwindCoop.Net.ModWorldStatus", true);
+        Type runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+        bool MayRun(string guid) => (bool)ownership.GetMethod("AdapterMayRun", V5Static).Invoke(null, new object[] { guid });
+        string StatusOf(string guid) => ownership.GetMethod("StatusOf", V5Static).Invoke(null, new object[] { guid }).ToString();
+        void Register(string guid, bool self, uint flags = 0u)
+        {
+            object spec = Activator.CreateInstance(specType);
+            specType.GetProperty("ModGuid").SetValue(spec, guid);
+            specType.GetProperty("ModVersion").SetValue(spec, "1.0.0");
+            specType.GetProperty("Flags").SetValue(spec, flags);
+            specType.GetProperty("SynchronizesItself").SetValue(spec, self);
+            runtime.GetMethod("RegisterMod", V5Static).Invoke(null, new[] { spec });
+        }
+        void SetStatus(string guid, string status)
+        {
+            Type rowType = typeof(System.Collections.Generic.KeyValuePair<,>).MakeGenericType(typeof(string), statusType);
+            ownership.GetMethod("SetStatuses", V5Static).Invoke(null, new object[]
+                { V5Array(rowType, Activator.CreateInstance(rowType, guid, Enum.Parse(statusType, status))) });
+        }
+        void Reset() => ownership.GetMethod("Reset", V5Static).Invoke(null, null);
+        uint WireFlags(string guid)
+        {
+            foreach (object row in (Array)runtime.GetMethod("BuildHandshakeRecords", V5Static).Invoke(null, null))
+                if ((string)row.GetType().GetField("ModGuid").GetValue(row) == guid) return (uint)row.GetType().GetField("Flags").GetValue(row);
+            throw new Exception("Not registered: " + guid);
+        }
+        ulong Advertised(string guid)
+        {
+            MethodInfo build = asm.GetType("SailwindCoop.Sync.DedicatedModCapabilities", true).GetMethod("FromGuids", V5Static);
+            var rows = (Array)build.Invoke(null, new object[] { new[] { guid }, null, null });
+            return (ulong)rows.GetValue(0).GetType().GetField("FeatureFlags").GetValue(rows.GetValue(0));
+        }
+        PropertyInfo adapter = asm.GetType("SailwindCoop.Sync.BoatColorsCompat", true).GetProperty("SyncEnabled", V5Static);
+        adapter.SetValue(null, true);
+
+        Assert(MayRun(colors) && StatusOf(colors) == "Optional" && (bool)adapter.GetValue(null), "An unregistered mod keeps its adapter");
+        Register(colors, self: false, flags: 0x601u);
+        Assert(MayRun(colors) && (bool)adapter.GetValue(null) && Advertised(colors) != 0UL,
+            "A mod registered only for hotkeys or menus keeps its adapter");
+        Assert(WireFlags(colors) == 0x401u, "The marker cannot be set through Flags");
+
+        Register(colors, self: true, flags: 1u);
+        Assert(!MayRun(colors) && !MayRun(colors.ToUpperInvariant()) && !(bool)adapter.GetValue(null), "The adapter yields to the mod");
+        Assert(WireFlags(colors) == 0x601u && Advertised(colors) == 0UL, "The server learns it and no adapter feature is offered");
+
+        SetStatus(other, "Inactive");
+        Assert(!MayRun(other) && StatusOf(other) == "Inactive", "An inactive mod has no adapter");
+        SetStatus(other, "Required");
+        Assert(MayRun(other) && StatusOf(other) == "Required", "A new list replaces the earlier one");
+        SetStatus(other, "Inactive");
+        Reset();
+        Assert(MayRun(other) && StatusOf(other) == "Optional", "The status ends with the session");
+        Assert(!MayRun(colors), "The mod still synchronizes itself in the next session");
+    });
+}

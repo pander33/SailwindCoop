@@ -26,7 +26,8 @@ namespace SailwindCoop.Sync
         private static bool CanSend => Active && SessionGateway.IsGameplayConnected();
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static Type _holderType;
         private static Type _attachableType;
@@ -48,7 +49,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _hookedRodPostfix = null;
             _hookedFoodDry = null;
             try
@@ -79,8 +80,8 @@ namespace SailwindCoop.Sync
                 _hookedRodPostfix = ResolveHookedRodPostfix(asm);
                 _hookedFoodDry = ResolveHookedFoodDry(asm);
 
-                SyncEnabled = _attachItem != null && _detachItem != null && _attachedItem != null && _holder != null && _attachedItems != null;
-                if (SyncEnabled)
+                _syncEnabled = _attachItem != null && _detachItem != null && _attachedItem != null && _holder != null && _attachedItems != null;
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo($"[HHMCompat] HooksHangMore v{version} detected; hook sync enabled.");
                 else
                     Plugin.Logger.LogWarning($"[HHMCompat] HooksHangMore v{version} detected, but its members did not resolve. " +
@@ -88,7 +89,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[HHMCompat] Detection threw. Hook sync disabled. " + e);
             }
         }
@@ -112,7 +113,7 @@ namespace SailwindCoop.Sync
 
         public static void ApplyPatches(HarmonyLib.Harmony harmony)
         {
-            if (SyncEnabled)
+            if (_syncEnabled)
             {
                 try
                 {
@@ -132,7 +133,7 @@ namespace SailwindCoop.Sync
                 }
                 catch (Exception e)
                 {
-                    SyncEnabled = false;
+                    _syncEnabled = false;
                     Plugin.Logger.LogWarning("[HHMCompat] Patching threw. Hook sync disabled. " + e);
                 }
             }
@@ -168,7 +169,7 @@ namespace SailwindCoop.Sync
         private static bool PreHookedRodFishUpdate(FishingRodFish __0, ShipItemFishingRod __1)
         {
             var items = ItemSync.Instance;
-            if (items == null || !items.IsSessionActive) return true;
+            if (items == null || !items.IsSessionActive || !ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return true;
             try
             {
                 var rod = __1 != null ? __1 : ItemSync.ReadFishRod(__0);
@@ -180,7 +181,7 @@ namespace SailwindCoop.Sync
         private static bool PreHookedFoodDry(FoodState __0, ShipItemFood __1)
         {
             var items = ItemSync.Instance;
-            if (items == null || !items.IsClientSession) return true;
+            if (items == null || !items.IsClientSession || !ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return true;
             try
             {
                 ShipItem item = __1 != null ? (ShipItem)__1 : (__0 != null ? __0.GetComponent<ShipItem>() : null);

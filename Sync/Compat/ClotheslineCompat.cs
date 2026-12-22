@@ -24,7 +24,8 @@ namespace SailwindCoop.Sync
         private static ClotheslineStateMsg _remoteTargetState;
         private static CoopLog.Repeat _faults;
 
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
         private static bool Active => Ready && SessionGateway.CanReceiveModState();
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         private static bool Guest => SessionGateway.CanReceiveModState() && !Host &&
@@ -32,7 +33,7 @@ namespace SailwindCoop.Sync
 
         internal static void Install(Harmony harmony)
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var mod) || mod?.Instance == null) return;
             var assembly = mod.Instance.GetType().Assembly;
             var lines = assembly.GetType("Dizzy.Clothesline.Lines", throwOnError: true);
@@ -66,7 +67,7 @@ namespace SailwindCoop.Sync
             harmony.Patch(hangByPlayer, prefix: Callback(nameof(BeforeHangByPlayer)));
             harmony.Patch(send, postfix: Callback(nameof(AfterNativeSend)));
             harmony.Patch(applying, postfix: Callback(nameof(AfterApplying)));
-            Ready = true;
+            _adapterReady = true;
         }
 
         private static HarmonyMethod Callback(string name) => new HarmonyMethod(typeof(ClotheslineCompat), name);

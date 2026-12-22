@@ -45,6 +45,7 @@ namespace SailwindCoop.Sync
         public byte DedicatedAfkCount { get; private set; }
         internal int DedicatedAuthoritativeDay { get; private set; }
         private bool _hasDedicatedWorldClock;
+        internal bool HasDedicatedWorldClock => _hasDedicatedWorldClock;
         private ClassicCalendarPolicy _classicCalendar;
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
         // The slowest supported snapshot interval is two seconds. Allow one missed sample.

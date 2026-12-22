@@ -8,7 +8,8 @@ namespace SailwindCoop.Sync
     internal static class BetterTradeBookCompat
     {
         internal const string Guid = "DogEggz.BetterTradeBook";
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
         internal static bool Present => Chainloader.PluginInfos.ContainsKey(Guid);
 
         internal static void Install(Harmony harmony)
@@ -23,7 +24,7 @@ namespace SailwindCoop.Sync
             CargoTradeCapture.Install(harmony);
             harmony.Patch(trade, prefix: Hook(nameof(Begin)), finalizer: Hook(nameof(End)));
             harmony.Patch(cycle, prefix: Hook(nameof(BeforeMarketCycle)));
-            Ready = true;
+            _adapterReady = true;
             Plugin.Logger.LogInfo("[Better Trade Book] cargo and market sync enabled");
         }
 

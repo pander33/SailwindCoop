@@ -21,7 +21,7 @@ namespace SailwindCoop.Sync
         private static GameObject _slewedDock;
         private static CoopLog.Repeat _faults;
 
-        internal static bool Ready => _dryDock != null;
+        internal static bool Ready => _dryDock != null && ModApi.ModSyncOwnership.AdapterMayRun(WorldContentCompat.BetterPortsGuid);
 
         internal static void Init()
         {

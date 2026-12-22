@@ -23,7 +23,8 @@ namespace SailwindCoop.Sync
         private const float GuestRetrySeconds = 0.25f;
         private const float GuestKnobInterval = 0.033f;
 
-        public static bool Ready { get; private set; }
+        public static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private delegate bool TryGetDeviceStateDel(int instanceId, out bool powered, out bool paused, out float volume,
             out float localVolume, out float bass, out bool speakerEnabled, out bool shuffle, out int[] stackedKinds);
@@ -124,7 +125,7 @@ namespace SailwindCoop.Sync
 
         public static void Install(Harmony harmony)
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info?.Instance == null)
                 return;
 
@@ -181,7 +182,7 @@ namespace SailwindCoop.Sync
             harmony.Patch(selectCollections, postfix: new HarmonyMethod(self, nameof(AfterHostSourceChange)));
             harmony.Patch(chooseApplication, postfix: new HarmonyMethod(self, nameof(AfterHostSourceChange)));
 
-            Ready = true;
+            _adapterReady = true;
             Plugin.Logger.LogInfo("[RadioCompat] Ready for Sailwind Radio " + info.Metadata.Version);
         }
 

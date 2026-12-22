@@ -186,7 +186,11 @@ internal static partial class Program
         var id2 = IdentityCrypto.GenerateIdentity();
         var id3 = IdentityCrypto.GenerateIdentity();
 
-        // 1. First client pins ONLY WorldCritical into SMC3 when PinFirstClientMods=false; missing WorldCritical rejected; ClientOptional coexists
+        // The operator assigns the mod; a client registration alone no longer pins it (Mod API v5).
+        cfgNoPinSym.RequiredModGuids.Add(wcMod.ModGuid);
+        var wcCap = new[] { V5Cap(wcMod.ModGuid) };
+
+        // 1. The assigned mod is pinned into SMC3 by its first owner; missing or different ones are rejected; the rest coexists
         using (var host = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfgNoPinSym))
         {
             var t1 = (ModApiSmokeTransport)typeof(WorldServerHost)
@@ -200,32 +204,32 @@ internal static partial class Program
                 p.SupportPos = Vector3.zero;
             }
 
-            uint net1 = AuthenticateModClient(host, t1, 10u, id1, "FirstPin", new[] { wcMod, symMod, optMod }, out bool rej1);
+            uint net1 = AuthenticateModClient(host, t1, 10u, id1, "FirstPin", new[] { wcMod, symMod, optMod }, out bool rej1, wcCap);
             Assert(!rej1 && net1 != 0u, "First client must authenticate and pin WorldCritical");
             ModRegistrationRecord[] pinned = host.ModCompat.GetPinnedModApisSnapshot();
             Assert(pinned.Length == 1 && pinned[0].ModGuid == wcMod.ModGuid,
                 "Expected only WorldCritical mod pinned into SMC3 when PinFirstClientMods=false, got count=" + pinned.Length);
 
             // Peer 2 missing WorldCritical -> rejected
-            AuthenticateModClient(host, t1, 11u, id2, "NoWc", new[] { symMod }, out bool rejNoWc);
+            AuthenticateModClient(host, t1, 11u, id2, "NoWc", new[] { symMod }, out bool rejNoWc, wcCap);
             Assert(rejNoWc, "Peer missing pinned WorldCritical mod must be rejected");
 
             // Peer 2 with wrong Requirement policy (ClientOptional instead of WorldCritical) -> rejected
             var badReq = MakeModRec("com.smoke.worldcrit", ModRequirementPolicy.ClientOptional, schema: 2, prefabFp: 12345u);
-            AuthenticateModClient(host, t1, 120u, id2, "BadReq", new[] { badReq, symMod }, out bool rejBadReq);
+            AuthenticateModClient(host, t1, 120u, id2, "BadReq", new[] { badReq, symMod }, out bool rejBadReq, wcCap);
             Assert(rejBadReq, "Peer with mismatched WorldCritical Requirement policy must be rejected");
 
             // Peer 2 with wrong PrefabFingerprint -> rejected
             var badFp = MakeModRec("com.smoke.worldcrit", ModRequirementPolicy.WorldCritical, schema: 2, prefabFp: 99999u);
-            AuthenticateModClient(host, t1, 12u, id2, "BadFp", new[] { badFp, symMod }, out bool rejBadFp);
+            AuthenticateModClient(host, t1, 12u, id2, "BadFp", new[] { badFp, symMod }, out bool rejBadFp, wcCap);
             Assert(rejBadFp, "Peer with mismatched WorldCritical PrefabFingerprint must be rejected");
 
-            // Peer 2 missing SessionSymmetric while Peer 1 is online -> rejected
-            AuthenticateModClient(host, t1, 13u, id2, "NoSym", new[] { wcMod }, out bool rejNoSym);
-            Assert(rejNoSym, "Peer missing SessionSymmetric mod of active online cohort must be rejected");
+            // Peer 2 missing an unassigned SessionSymmetric mod while Peer 1 runs it -> accepted
+            AuthenticateModClient(host, t1, 13u, id2, "NoSym", new[] { wcMod }, out bool rejNoSym, wcCap);
+            Assert(!rejNoSym, "An unassigned SessionSymmetric mod must not keep other players out");
 
             // Peer 2 matching wcMod + symMod without ClientOptional -> accepted!
-            uint net2 = AuthenticateModClient(host, t1, 14u, id2, "Match", new[] { wcMod, symMod }, out bool rejMatch);
+            uint net2 = AuthenticateModClient(host, t1, 14u, id2, "Match", new[] { wcMod, symMod }, out bool rejMatch, wcCap);
             Assert(!rejMatch && net2 != 0u, "Peer matching WorldCritical+SessionSymmetric without ClientOptional must join");
             var ack2 = t1.Sent.Last(p => p.SessionId == 14u && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
             Assert(ack2.EffectiveModApis.Any(e => e.ModId == wcMod.ModId) &&
@@ -236,7 +240,7 @@ internal static partial class Program
             host.OnPeerDisconnected(10u, "bye1");
             host.OnPeerDisconnected(14u, "bye2");
             var symB = MakeModRec("com.smoke.sym_other", ModRequirementPolicy.SessionSymmetric, schema: 1);
-            uint net3 = AuthenticateModClient(host, t1, 15u, id3, "NewCohort", new[] { wcMod, symB }, out bool rej3);
+            uint net3 = AuthenticateModClient(host, t1, 15u, id3, "NewCohort", new[] { wcMod, symB }, out bool rej3, wcCap);
             Assert(!rej3 && net3 != 0u, "After active peers leave, SessionSymmetric cohort must reset");
 
             host.DrainAndSave();
@@ -250,7 +254,7 @@ internal static partial class Program
             Assert(reloaded.Length == 1 && reloaded[0].ModGuid == wcMod.ModGuid && reloaded[0].PrefabFingerprint == 12345u,
                 "Expected SMC3 pinned WorldCritical mod to reload after restart");
 
-            AuthenticateModClient(host2, tRestart, 20u, id2, "AfterRestartNoWc", Array.Empty<ModRegistrationRecord>(), out bool rejRestart);
+            AuthenticateModClient(host2, tRestart, 20u, id2, "AfterRestartNoWc", Array.Empty<ModRegistrationRecord>(), out bool rejRestart, wcCap);
             Assert(rejRestart, "Persisted SMC3 WorldCritical pin must reject peer after server restart");
         }
 
@@ -271,17 +275,20 @@ internal static partial class Program
             Assert(rps2, "Pinned SessionSymmetric must reject later client even after first peer disconnects");
         }
 
-        // 3. Empty-pinned world forbids later addition of WorldCritical, and legacy SMC2 migrates to SMC3
+        // 3. A later WorldCritical mod joins an unassigned world as inactive, and legacy SMC2 migrates to SMC3
+        var cfgUnassigned = new ServerConfig { WorldId = cfgNoPinSym.WorldId, WorldName = cfgNoPinSym.WorldName, Port = 0 };
         string emptyPinDir = Path.Combine(tempRoot, "modapi-empty-pin");
         var emptyT = new ModApiSmokeTransport();
-        using (var hostEmpty = new WorldServerHost(emptyPinDir, emptyT, cfgNoPinSym))
+        using (var hostEmpty = new WorldServerHost(emptyPinDir, emptyT, cfgUnassigned))
         {
             hostEmpty.Database.GetOrCreatePlayer(id1.PlayerId, "SoloJoiner", "");
             hostEmpty.Database.GetOrCreatePlayer(id2.PlayerId, "LateWcJoiner", "");
             uint n1 = AuthenticateModClient(hostEmpty, emptyT, 30u, id1, "SoloJoiner", Array.Empty<ModRegistrationRecord>(), out bool rejE1);
             Assert(!rejE1 && n1 != 0u, "First empty-mod join must succeed and pin empty WorldCritical set");
             AuthenticateModClient(hostEmpty, emptyT, 31u, id2, "LateWcJoiner", new[] { wcMod }, out bool rejE2);
-            Assert(rejE2, "Adding a new WorldCritical mod to an empty-pinned world must be rejected");
+            Assert(!rejE2 && V5Negotiated(emptyT, 31u, wcMod.ModGuid) == ModWorldStatus.Inactive &&
+                hostEmpty.ModCompat.GetPinnedModApisSnapshot().Length == 0,
+                "A new WorldCritical mod must join an unassigned world as inactive and stay unpinned");
 
             // Check SMC2 sidecar upgrade preserves existing compat caps without losing empty _hasPinnedModApis
             var legacyDb = WorldDatabase.CreateStarterWorld("smc2-mig", 0);

@@ -46,7 +46,8 @@ namespace SailwindCoop.Sync
             (Host || SessionGateway.HasRemoteModFeature(ModFeatures.BetterNpcBoats));
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static Type _boatType;
         private static FieldInfo _fActiveBoats;
@@ -100,7 +101,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _boatType = null;
             _fActiveBoats = _fSceneDict = _fSceneIndex = _fParkedPos = null;
             _fGoingFishing = _fAtFishingSpot = _fAtParkingSpot = _fLanternsOn = _fCurrentTarget = null;
@@ -140,23 +141,23 @@ namespace SailwindCoop.Sync
                 _mUpdate = AccessTools.Method(_boatType, "Update", Type.EmptyTypes);
                 _mToggleLanterns = AccessTools.Method(_boatType, "ToggleLanterns", new[] { typeof(bool) });
 
-                SyncEnabled = _fActiveBoats != null && _fSceneDict != null && _fSceneIndex != null &&
+                _syncEnabled = _fActiveBoats != null && _fSceneDict != null && _fSceneIndex != null &&
                               _fParkedPos != null && _fDataParkedPos != null && _mFixedUpdate != null && _mUpdate != null;
-                if (SyncEnabled)
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[BetterNpcBoatsCompat] BetterNPCBoats detected; fishing boat sync enabled.");
                 else
                     Plugin.Logger.LogWarning("[BetterNpcBoatsCompat] BetterNPCBoats detected, but required members did not resolve.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[BetterNpcBoatsCompat] Detection threw: " + e.Message);
             }
         }
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 harmony.Patch(_mFixedUpdate, prefix: new HarmonyMethod(typeof(BetterNpcBoatsCompat), nameof(PreClientSkip)));
@@ -164,7 +165,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[BetterNpcBoatsCompat] Patching threw: " + e.Message);
             }
         }

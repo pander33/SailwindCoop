@@ -59,6 +59,8 @@ internal static partial class Program
         File.WriteAllText(Path.Combine(worldDir, ItemCatalogService.OverrideFileName),
             @"{""schemaVersion"":1,""items"":[{""prefabIndex"":24600,""name"":""Deck Marker"",""category"":""misc"",""isContainer"":false}]}");
         var config = new ServerConfig { WorldId = "item-fixture", Port = 0, UseRealStarterWorld = false, ShareMods = false };
+        config.RequiredModGuids.Add(DeckMarkerFixture.ModGuid);
+        var fixtureCap = new[] { V5Cap(DeckMarkerFixture.ModGuid) };
         var transport = new ModApiSmokeTransport();
         var primary = IdentityCrypto.GenerateIdentity();
         var observer = IdentityCrypto.GenerateIdentity();
@@ -89,9 +91,9 @@ internal static partial class Program
             // Do not checkpoint here: TrySetNailed must persist the actual predecessor itself.
             // Model a live placement change which the spawn WAL did not record.
             host.Database.Items[marker].LocalPos.x = 2f;
-            uint first = AuthenticateModClient(host, transport, 91, primary, "Primary", new[] { record }, out bool failed);
+            uint first = AuthenticateModClient(host, transport, 91, primary, "Primary", new[] { record }, out bool failed, fixtureCap);
             Assert(!failed && first != 0, "primary admitted");
-            uint second = AuthenticateModClient(host, transport, 92, observer, "Observer", new[] { record }, out failed);
+            uint second = AuthenticateModClient(host, transport, 92, observer, "Observer", new[] { record }, out failed, fixtureCap);
             Assert(!failed && second != 0, "observer admitted");
             var bubble = host.Clusterer.CurrentBubbles.Values.Single(b => b.SimulatedBoatIndices.Contains(vessel.BoatIndex));
             uint leaderSession = bubble.LeaderNetId == first ? 91u : 92u;

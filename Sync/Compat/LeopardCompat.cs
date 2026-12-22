@@ -33,7 +33,8 @@ namespace SailwindCoop.Sync
             (Host || SessionGateway.HasRemoteModFeature(ModFeatures.Leopard));
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         // Reflected types & members
         private static FieldInfo _fShip;
@@ -108,7 +109,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -179,23 +180,23 @@ namespace SailwindCoop.Sync
                 _fBtnIsClicked = AccessTools.Field(typeof(GoPointerButton), "isClicked");
                 _fBoatHorizonCooldown = AccessTools.Field(typeof(BoatHorizon), "updateCooldown");
 
-                SyncEnabled = _fShip != null && _fBoat != null && _fCutterActive != null &&
+                _syncEnabled = _fShip != null && _fBoat != null && _fCutterActive != null &&
                               _mCannonFire != null && _mCarriageMove != null && _mOarExtraLateUpdate != null;
-                if (SyncEnabled)
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[LeopardCompat] HMS Leopard detected; ship & cutter sync enabled.");
                 else
                     Plugin.Logger.LogWarning("[LeopardCompat] HMS Leopard detected, but required members did not resolve.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[LeopardCompat] Detection threw: " + e.Message);
             }
         }
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 if (_mBellActivate != null)
@@ -232,7 +233,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[LeopardCompat] Patching threw: " + e.Message);
             }
         }

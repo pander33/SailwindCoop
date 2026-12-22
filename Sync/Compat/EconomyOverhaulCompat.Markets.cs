@@ -47,7 +47,8 @@ namespace SailwindCoop.Sync
         private static FieldInfo _evId, _evDemand, _evProducer, _evGood, _evStart, _evAmount, _evAdded;
 
         /// <summary>Every member the shared markets need was found.</summary>
-        internal static bool MarketsOn { get; private set; }
+        internal static bool MarketsOn { get => _marketsOn && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _marketsOn = value; }
+        private static bool _marketsOn;
 
         private static void ApplyMarkets(Harmony harmony, ref int ok, ref int total)
         {
@@ -117,9 +118,9 @@ namespace SailwindCoop.Sync
             total++; if (members && PatchFirst(harmony, typeof(Shopkeeper), "TryToSellItem")) ok++;
             total++; if (members && PatchFirst(harmony, typeof(Shopkeeper), "TryToBuyItem")) ok++;
 
-            MarketsOn = members && _stopsComplete;
-            if (MarketsOn) ApplyMarketContinuation(harmony, demandState, marketState);
-            Plugin.Logger.LogInfo("[EconomyOverhaul] shared markets " + (MarketsOn ? "on" : "off (members missing)"));
+            _marketsOn = members && _stopsComplete;
+            if (_marketsOn) ApplyMarketContinuation(harmony, demandState, marketState);
+            Plugin.Logger.LogInfo("[EconomyOverhaul] shared markets " + (_marketsOn ? "on" : "off (members missing)"));
             if (TryCargoPilotIdentity(out var assembly, out var settings))
                 Plugin.Logger.LogInfo("[EconomyOverhaul] Cargo pilot AssemblySha256=" + assembly + " SettingsSha256=" + settings);
         }
@@ -142,10 +143,12 @@ namespace SailwindCoop.Sync
         }
 
         private static bool SkipWhenMirrored() =>
-            !CargoPilotActive && !(MarketSync.Instance?.PauseNativeMarketProgress ?? false);
+            !AdapterOn || (!CargoPilotActive && !(MarketSync.Instance?.PauseNativeMarketProgress ?? false));
 
         private static bool MarketFxBegin(out bool __state)
         {
+            __state = false;
+            if (!AdapterOn) return true;
             __state = AllowOutsideCargoPilot();
             if (__state) MarketTradeBegin();
             return __state;
@@ -156,12 +159,14 @@ namespace SailwindCoop.Sync
 
         private static void MarketTradeBegin()
         {
+            if (!AdapterOn) return;
             try { MarketSync.Instance?.BeginTrade(); }
             catch (Exception e) { Fault("market trade start", e); }
         }
 
         private static Exception MarketTradeEnd(Exception __exception)
         {
+            if (!AdapterOn) return __exception;
             try { MarketSync.Instance?.EndTrade(); }
             catch (Exception e) { Fault("market trade end", e); }
             return __exception;
