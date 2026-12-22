@@ -104,6 +104,7 @@ namespace SailwindCoop.Net
     {
         VesselLinkLease = 100,
         VesselLinkRelease = 101,
+        ModWorldStatusList = 102,
     }
 
     public static class ModIdHasher

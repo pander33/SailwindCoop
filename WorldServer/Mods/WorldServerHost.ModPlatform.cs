@@ -327,6 +327,32 @@ namespace SailwindCoop.WorldServer
             };
         }
 
+        private void SendModWorldStatuses(WorldClientSession session, HelloExtMsg hello)
+        {
+            if (ModCompat == null) return;
+            ModRegistrationRecord[] registrations = SanitizeSessionModApis(hello.ClientModApis);
+            foreach (ModRegistrationRecord row in registrations)
+            {
+                string note = ModWorldPolicy.IsInactive(session.EffectiveModApis, row.ModId)
+                    ? ModCompat.DescribeNewInactive(row, session.Capabilities) : null;
+                if (note != null) EmitLog("[Mods] " + SanitizeForLog(note, 320));
+            }
+            var rows = ModCompat.BuildWorldStatuses(session.Capabilities, registrations, session.EffectiveModApis, Config);
+            if (rows.Count > 0)
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    ModScopeWire.WriteStatusList(rows));
+        }
+
+        private bool SharedCatalogRequires(string guid)
+        {
+            if (!Config.AutoRequireSharedClientMods || ModSharing == null ||
+                ServerModCompatCoordinator.IsNonRequirableClientExcludedGuid(guid)) return false;
+            foreach (var entry in ModSharing.GetSnapshot(CurrentLogicMs())?.Entries ?? Array.Empty<ModEntry>())
+                if (entry?.Plugins != null && Array.Exists(entry.Plugins,
+                    p => string.Equals(p?.Guid?.Trim(), guid, StringComparison.OrdinalIgnoreCase))) return true;
+            return false;
+        }
+
         private static ModRegistrationRecord[] SanitizeSessionModApis(ModRegistrationRecord[] raw)
         {
             if (raw == null || raw.Length == 0) return Array.Empty<ModRegistrationRecord>();

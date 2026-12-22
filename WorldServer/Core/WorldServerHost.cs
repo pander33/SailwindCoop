@@ -588,6 +588,8 @@ namespace SailwindCoop.WorldServer
                     CargoPriceGridActive = _cargoTradeCatalog?.PriceGrid != null,
                     CargoCreditActive = _cargoTradeCatalog?.Credit != null,
                     PairedMarketJournal = offlineMaintenanceMode ? null : new PairedMarketWal(WalTx),
+                    SharedCatalogRequires = SharedCatalogRequires,
+                    IsWorldHost = id => id != Guid.Empty && id == EmbeddedOwnerPlayerId,
                 };
                 if (!offlineMaintenanceMode && Config.AtomicNativeShipyard &&
                     (!ModCompat.SupportsVanillaWarehouseStockFence || Config.AuthoritativeCargoTrade || Config.OwnerBoundFinancedCargo))
