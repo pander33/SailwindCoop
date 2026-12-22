@@ -70,7 +70,7 @@ confirmed result carries assigned IDs in creation order; display the resulting
 gameplay state through normal WorldServer synchronization.
 
 Persist your exact request ID with the world and player profile before submitting.
-`true` means queued, not committed. After timeout, disconnect, `ReceiptPending`
+`true` means the request may have been sent, not that it was committed. After timeout, disconnect, `ReceiptPending`
 or `ReceiptUnknownOrArchived`, use `QueryWorldOperation` with that same ID after
 readmission; never automatically resubmit or assign a new ID. A status query
 is read-only and can succeed even when a write route is unavailable.

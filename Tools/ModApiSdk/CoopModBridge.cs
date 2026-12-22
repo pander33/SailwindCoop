@@ -835,8 +835,8 @@ namespace SailwindCoop.ModBridge
         }
 
         /// <summary>
-        /// Queues a player-authorized operation. A false result means it was not queued.
-        /// Keep the exact request ID with the world and player profile before sending. If queued, never automatically
+        /// Attempts one player-authorized handoff. False means it was not queued; true means it may have been sent.
+        /// Keep the exact request ID with the world and player profile before sending. After true, never automatically
         /// submit it again or create a new ID on timeout or reconnect: recover its receipt instead.
         /// </summary>
         public static bool SubmitWorldOperation(string modGuid, Guid requestId, WorldOperation operation,
