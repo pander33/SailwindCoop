@@ -23,7 +23,7 @@ Requirements: a .NET SDK, a local copy of Sailwind, and BepInEx 5. On first buil
    The starter shows how to report structured status using TryCreate and GetSessionCapabilities.
    SessionStarted is a lifecycle notification, not permission to change world state.
 
-For scoped gameplay, start with the [open-world sample](../ModApiSamples/OpenWorldSample/README.md) and [the compatibility guide](../../docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md). The sample includes an item timer, UUID-scoped vessel visits and a calendar counter written by the world's executor. Counter reads use the optional confirmed binding view; they never claim that a queued write has reached the server. The optional scope capability is independent of support for operations that also change money or items.
+For scoped gameplay, start with the [open-world sample](../ModApiSamples/OpenWorldSample/README.md). The sample includes an item timer, UUID-scoped vessel visits, a calendar counter written by the world's executor, a place purchase and a one-to-two item exchange. Counter reads use the optional confirmed binding view; they never claim that a queued write has reached the server. The optional scope capability is independent of support for operations that also change money or items.
 
 ### Migrating an existing mod to Dedicated
 
@@ -51,7 +51,7 @@ multiplayer session as Solo.
 | --- | --- |
 | Solo with no SailwindCoop; Dedicated with one peer missing your client mod | The bundled source bridge adds no runtime dependency for Solo. Optional UI may stay local; shared content is not spawned or changed when required support is missing. |
 | Matching server and two clients | Both see the same shared data and prefabs. If you send gameplay intents, verify a competing attempt cannot charge, consume or apply the same effect twice. |
-| Late join and reconnect; restart if your mod persists state | The late or returning player sees committed IDs and state after the baseline. A pending action is not silently retried or applied twice. |
+| Late join and reconnect; restart if your mod persists state | The late or returning player sees committed IDs and state after the baseline. A pending action is not applied twice and not forgotten. |
 | Older supported runtime without an optional capability | The base mod still starts where supported; the unsupported feature explains why it is unavailable and makes no local authoritative change. Record the exact builds and scenarios you verified. |
 
 ### Atomic world operations (`WorldOperation`)
@@ -72,11 +72,19 @@ envelope for keys managed by `BindState`/`BindStateAfterWriteClock`). The zero-b
 `CreatedItemBoundState`, not item IDs. Only a confirmed result carries assigned IDs in
 creation order; display the resulting gameplay state through normal WorldServer synchronization.
 
-Persist your exact request ID with the world and player profile before submitting.
+Persist your exact request ID and the terms, separately for each world and player, before submitting.
 `true` means the request may have been sent, not that it was committed. After timeout, disconnect, `ReceiptPending`
 or `ReceiptUnknownOrArchived`, use `QueryWorldOperation` with that same ID after
-readmission; never automatically resubmit or assign a new ID. A status query
+readmission; never assign a new ID. A status query
 is read-only and can succeed even when a write route is unavailable.
+
+When the query finds no receipt, `RetryWorldOperation` offers the same terms again under
+the same ID (check `HasWorldOperationRetry`). The server applies one ID at most once, so the
+repeat cannot charge twice. `IsWorldOperationKeyConflict(status, message)` tells you that the ID
+already has a receipt for other terms: query it again. A repeat with bound state gets this
+answer after a restart if the first request did arrive, because bound state carries the time of the offer.
+Use a final result first and forget the saved ID after that: the same result can come twice, but it is never lost.
+`SavedWorldActions.cs` and `SavedActionsFile.cs` in `Samples/OpenWorldSample` show the whole cycle.
 
 ### Timestamping multiplayer snapshots
 

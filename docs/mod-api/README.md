@@ -6,7 +6,7 @@ The current protocol is **143** for standalone Dedicated (`.NET 10` `SailwindCoo
 
 ## Specification Map
 
-Start here when porting an existing mod: [Making a mod work in an open Sailwind world](08-MAKE-YOUR-MOD-COMPATIBLE.md).
+Start here when porting an existing mod: the [author SDK README](../../Tools/ModApiSdk/README-SDK-PACKAGE.md) and the [open-world sample](../../Tools/ModApiSamples/OpenWorldSample/README.md).
 
 | Document | Scope |
 |---|---|

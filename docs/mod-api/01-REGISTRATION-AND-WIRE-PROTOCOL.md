@@ -8,7 +8,7 @@ This document defines the third-party mod registration lifecycle in `SailwindCoo
 
 ## 1. Mod Registration (`ModRegistrationSpec`)
 
-For independently synchronized mods, register `ModRegistrationSpec.SynchronizesItself = true` (source bridge: `TryCreateSelfSynced`) before joining. This selects the mod's synchronization instead of its built-in adapter. It does not make the mod mandatory or bypass schema/configuration checks. `GetWorldStatus` describes the server's Optional, Required or Inactive policy; it is not proof of completed admission. See the [open-world compatibility guide](08-MAKE-YOUR-MOD-COMPATIBLE.md).
+For independently synchronized mods, register `ModRegistrationSpec.SynchronizesItself = true` (source bridge: `TryCreateSelfSynced`) before joining. This selects the mod's synchronization instead of its built-in adapter. It does not make the mod mandatory or bypass schema/configuration checks. `GetWorldStatus` describes the server's Optional, Required or Inactive policy; it is not proof of completed admission. See the [open-world sample](../../Tools/ModApiSamples/OpenWorldSample/README.md).
 
 Third-party BepInEx mods register during `Awake()` or `Start()` via `CoopModApi.RegisterMod(spec)` (or via the single-file bridge `CoopModBridge`).
 

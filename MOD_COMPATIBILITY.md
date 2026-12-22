@@ -135,7 +135,7 @@ By contrast, a mod **usually needs `SailwindCoop.ModApi` integration (Section 4)
 
 ## 4. Building Co-op Native Mods (`SailwindCoop.ModApi` v1, Dedicated protocol 143)
 
-With **Dedicated protocol 143** (`ModApi v1`, `CoopModBridge ABI 1`, `Server.Contracts v1`), external BepInEx mods do not require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom RPCs/messages, world content, or media in Dedicated sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md), [docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md](docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md), and [Tools/ModApiSdk/README-SDK-PACKAGE.md](Tools/ModApiSdk/README-SDK-PACKAGE.md) for the complete SDK reference across all three integration tiers:
+With **Dedicated protocol 143** (`ModApi v1`, `CoopModBridge ABI 1`, `Server.Contracts v1`), external BepInEx mods do not require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom RPCs/messages, world content, or media in Dedicated sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md), [docs/mod-api/README.md](docs/mod-api/README.md), and [Tools/ModApiSdk/README-SDK-PACKAGE.md](Tools/ModApiSdk/README-SDK-PACKAGE.md) for the complete SDK reference across all three integration tiers:
 
 1. **Tier 1 — Zero-dependency session awareness (`Tools/ModApiSdk/CoopModBridge.cs` ABI 1 & `CoopStatus`)**:
    - Read `SailwindCoop.CoopStatus` (`InSession`, `IsCaptain`) directly or drop the single C# 5.0 file `Tools/ModApiSdk/CoopModBridge.cs` into any BepInEx mod project (`ModApiBridgeEntry` reflection delegates with automatic solo fallback — zero compile-time reference to `SailwindCoop.dll`).

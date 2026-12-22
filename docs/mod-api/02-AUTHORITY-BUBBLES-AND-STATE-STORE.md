@@ -8,7 +8,7 @@ This document defines the unified authority model for `Offline` and standalone `
 
 ## 1. Unified Authority Matrix (`IModAuthorityView`)
 
-For open-world simulation, ask `handle.Scopes.IsAuthorityFor(key)` for the exact global, vessel, item, player or place key. The Embedded owner is an ordinary client, not the default simulator. A world-executor offer and a scene lease express readiness and interest, not ownership. Bind per-key state using `handle.State.Bind` and `MarkChanged`; network `Apply` is a projection, never a trigger to charge or grant items. See the [open-world compatibility guide](08-MAKE-YOUR-MOD-COMPATIBLE.md).
+For open-world simulation, ask `handle.Scopes.IsAuthorityFor(key)` for the exact global, vessel, item, player or place key. The Embedded owner is an ordinary client, not the default simulator. A world-executor offer and a scene lease express readiness and interest, not ownership. Bind per-key state using `handle.State.Bind` and `MarkChanged`; network `Apply` is a projection, never a trigger to charge or grant items. For a counter that must show only what the server has stored, see [reading confirmed state](../MOD_API_GUIDE.md#reading-confirmed-state).
 
 Use `IModAuthorityView` from [CoopSessionContext.cs](../../Sync/Bubbles/CoopSessionContext.cs) to check a current client's simulation authority. The Dedicated server owns world state even when a client leads a bubble.
 

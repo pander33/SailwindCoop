@@ -51,7 +51,7 @@ public sealed class MyBoatModPlugin : BaseUnityPlugin
 }
 ```
 
-> **Dedicated mod policy:** Vittles and Player Home are no longer on the built-in rejection list. Terra Incognita, Scrambled Seas and Ship Shuffle remain on that list for their built-in paths; a mod registered as self-synchronizing uses its own path instead. Being admitted is not proof that every interaction is supported. Server inventory/config pinning still applies (including `EnforceSimulationConfigs`, `ClientConfigsDirectory`, and `AutoRequireSharedClientMods`). For gameplay-affecting settings, compute a deterministic `ConfigFingerprint` using `CoopModApi.ComputeConfigFingerprint` or `CoopModBridge.ComputeConfigFingerprint`. See [how to register self-sync, check world status and bind scoped state](mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md); do not infer support for money/item operations from the scope capability.
+> **Dedicated mod policy:** Vittles and Player Home are no longer on the built-in rejection list. Terra Incognita, Scrambled Seas and Ship Shuffle remain on that list for their built-in paths; a mod registered as self-synchronizing uses its own path instead. Being admitted is not proof that every interaction is supported. Server inventory/config pinning still applies (including `EnforceSimulationConfigs`, `ClientConfigsDirectory`, and `AutoRequireSharedClientMods`). For gameplay-affecting settings, compute a deterministic `ConfigFingerprint` using `CoopModApi.ComputeConfigFingerprint` or `CoopModBridge.ComputeConfigFingerprint`. See [the open-world sample](../Tools/ModApiSamples/OpenWorldSample/README.md) for registering self-sync, checking world status and binding scoped state; do not infer support for money/item operations from the scope capability.
 
 > **Registration Limits (`ModIdHasher.IsValidModGuid` & `ModApiRuntime`):** `ModGuid` must be `3..96` trimmed characters from `[a-zA-Z0-9._-]`, cannot start or end with `.`, and cannot equal `"com.sailwind.coop"` or start with `"com.sailwind.coop."` (case-insensitive). Each client can register at most `64` mods (`HelloExtMsg.MaxClientModApis`), and `SchemaVersion` must be `>= 1`. `PrefabFingerprint` tracks custom item tables (automatically updated by `RegisterCustomPrefabs`), and `Flags` carries optional `uint` mod metadata flags.
 
@@ -156,9 +156,35 @@ Instead of writing manual `Resync` baselines and save patches, mods can store ke
     - When a saved-key transaction times out or disconnects without a receipt, `ModApiRuntime` reports `OperationReceiptStatus.UnknownOrArchived` (`4`), marks the key uncertain (`IsTransactionUncertain(key) == true`, scoped to the current `WorldId`), and blocks automatic re-submission across reconnects (`OperationReceiptStatus.Pending = 5` while already in flight).
     - After reconnect, call `QueryTransactionStatus(key, onStatus)` (read-only 0-op `DurableWalTransaction`, zero WAL/state mutation) to recover `DuplicateCached` (exact `OperationId` + `Revisions[]`) or `UnknownOrArchived`. Only definitive `Applied`/`DuplicateCached` clears an active uncertain fence on a status query; transient `Rejected`/rate-limit replies leave the fence armed. Call `AcknowledgeUncertainTransaction(key)` only after reconciling authoritative state.
     - Check `if (CoopModBridge.IsCoopLoaded && !CoopModBridge.HasSavedKeyTransactions)` when using the zero-dependency Tier 1 bridge (`HasSavedKeyTransactions` is `false` when `SailwindCoop.dll` is absent, while standalone Solo still supports saved-key transactions locally). Scope persisted intent files per world/profile. See [`Tools/ModApiSamples/SavedKeyTransactionSample/`](../Tools/ModApiSamples/SavedKeyTransactionSample/README.md).
-    - **Atomicity boundary:** A mod-state CAS does **not** atomically debit the game's vanilla wallet or grant a vanilla `ShipItem`. Use `WorldContent` or a Dedicated `.NET 10` server plugin for vanilla economy/item coupling.
+    - **Atomicity boundary:** A mod-state CAS does **not** atomically debit the game's vanilla wallet or grant a vanilla `ShipItem`. Use a world operation (below), `WorldContent` or a Dedicated `.NET 10` server plugin for vanilla economy/item coupling.
   - Private, unregistered M7 fixtures rehearse explicit Prepare/Confirm and status-only recovery for vanilla economy coupling (`AtomicModCompassPurchase`). No public vanilla-purchase endpoint is enabled yet.
   - Quotas: up to `65536` total entries (`MaxEntriesTotal`), `64` keys per `(ModId, Entity)`, `2 MB` per `ModId` (configurable via `ModApiMaxBytesPerMod`), `15 MB` total across all mods (`ModApiMaxTotalBytes`, safely inside `WorldDatabase`'s `16 MB` sidecar ceiling).
+
+### Reading confirmed state
+
+A bound value may be your own write that the server has not stored yet. When that difference matters, as for a counter, open `CoopModBridge.OpenConfirmedBindingView(modGuid, scope, keyId)` after `SessionStarted`, on a key registered with `BindStateAfterWriteClock`. Check `HasConfirmedBindingView` first.
+
+- The view returns **null** when it cannot answer. Otherwise it returns the payload last received from the server (null: none has been seen) and a flag that tells whether a write of yours is still on its way. "None has been seen" is not proof that there is none, so keep the expected revision on the first write.
+- It gives no write permission and never saves. Open it again after a session change or a new registration.
+- `StateKey.Vessel` holds the current **boat index**, not a permanent ship ID. If a record is about one ship, store the UUID from `TryGetVesselId` inside it and compare it on every read and before every save.
+
+### Paid actions and lost answers
+
+`IModWorldOperations` (`CoopModBridge.WorldOperation`) takes items, creates items, charges money and writes mod state as one step: all of it happens or none of it. No group and no leader has to be near the buyer; each operation is checked by the WorldServer.
+
+The answer can get lost, or the game can close before it arrives. To never charge twice and never lose a purchase:
+
+1. Save the request ID **and the terms** before sending. Keep the file separate for each world and player: the same ID means nothing in another world. If it cannot be saved, do not send.
+2. After `UnknownOrArchived`, a disconnect or a restart, call `QueryStatus(id)` (`QueryWorldOperation`). It only reads.
+3. If there is still no receipt, call `Retry(id, sameTerms)` (`RetryWorldOperation`; check `HasWorldOperationRetry`). The server applies one ID at most once, so a first request that did arrive is answered with its original receipt and its original item IDs.
+4. `Applied`, `DuplicateCached`, `Rejected` and `Conflict` are final for that ID. Use the result first (for example the created item IDs) and remove the saved entry after that. If the game closes in between, the same result comes once more, so your code must recognise an ID it has already handled. A new attempt is a new decision of the player and a new ID.
+5. Wait longer before each repeat. A paused world refuses without a receipt, and a new ID for every attempt would use up the limit on open requests (128 for each mod) or fill the server's permanent history, which all mods share.
+
+`Submit` refuses an ID it has already seen. `Retry` refuses terms that differ from those this game process sent before. If the server already has a receipt for the ID under other terms, the result is `UnknownOrArchived` with `IsKeyConflict` (`IsWorldOperationKeyConflict(status, message)`): nothing was charged by this offer, so go back to step 2. This is also what a repeat with **bound state** gets after a restart when the first request did arrive, because bound state carries the time of the offer.
+
+An input item that is already gone does not stop a repeat, since the first request may have taken it. It does stop a new operation. Save shore positions as real positions (`ToRealPos`), not local ones: the origin is different after a restart. The way back through local coordinates rounds a little differently each time; `Retry` treats a difference of up to 5 cm as the same place and sends the first exact position.
+
+[`SavedWorldActions.cs`](../Tools/ModApiSamples/OpenWorldSample/SavedWorldActions.cs) in the open-world sample does all of this for a place purchase and a one-to-two item exchange; [`SavedActionsFile.cs`](../Tools/ModApiSamples/OpenWorldSample/SavedActionsFile.cs) keeps the notes on the disk.
 
 ---
 

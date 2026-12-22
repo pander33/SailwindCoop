@@ -5,7 +5,6 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $tool = Join-Path $PSScriptRoot '../New-WorldContentManifest.ps1'
 $legacy = Join-Path $PSScriptRoot '../../ModApiSamples/LanternCrate/world-content.v1.json'
-$guide = Join-Path $PSScriptRoot '../../../docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $casePath = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'sailwind-world-content-' + [Guid]::NewGuid().ToString('N') + '.json')
 $caseHandle = [IO.File]::Open($casePath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -40,14 +39,6 @@ try {
     $legacyPins = Read-Summary $legacy
     Check ($legacyPins.prefabFingerprint -ceq 'a699734b' -and $legacyPins.configFingerprint -ceq 'ebd35d16' -and
         $legacyPins.prefabMatch -and $legacyPins.configMatch -and [IO.File]::ReadAllText($legacy) -ceq $oldText) 'schema 1 pins and default read-only behavior stay unchanged'
-
-    $guideText = [IO.File]::ReadAllText($guide)
-    $exampleFence = [string]([char]96) * 3
-    $block = [regex]::Match($guideText, '(?s)' + $exampleFence + 'json\s*(\{.*?\})\s*' + $exampleFence)
-    if (!$block.Success) { throw 'The documented manual manifest is missing.' }
-    [IO.File]::WriteAllText($casePath, $block.Groups[1].Value, $utf8)
-    $guidePins = Read-Summary $casePath
-    Check ($guidePins.prefabMatch -and $guidePins.configMatch) 'the documented author manifest validates without rewriting'
 
     # Same product, offer and default parameters as the dedicated portable-repair server fixture.
     $mod = [pscustomobject][ordered]@{

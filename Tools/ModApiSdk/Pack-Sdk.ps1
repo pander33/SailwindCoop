@@ -47,8 +47,9 @@ $files = [ordered]@{
     'Samples/OpenWorldSample/BoundWorldCounters.cs' = 'Tools/ModApiSamples/OpenWorldSample/BoundWorldCounters.cs'
     'Samples/OpenWorldSample/BoundItemTimers.cs' = 'Tools/ModApiSamples/OpenWorldSample/BoundItemTimers.cs'
     'Samples/OpenWorldSample/OpenWorldPlugin.cs' = 'Tools/ModApiSamples/OpenWorldSample/OpenWorldPlugin.cs'
+    'Samples/OpenWorldSample/SavedWorldActions.cs' = 'Tools/ModApiSamples/OpenWorldSample/SavedWorldActions.cs'
+    'Samples/OpenWorldSample/SavedActionsFile.cs' = 'Tools/ModApiSamples/OpenWorldSample/SavedActionsFile.cs'
     'Samples/OpenWorldSample/README.md' = 'Tools/ModApiSamples/OpenWorldSample/README.md'
-    'docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md' = 'docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md'
     'Samples/DeckMechanicSample/DeckMechanicSample.csproj' = 'Tools/ModApiSamples/DeckMechanicSample/DeckMechanicSample.csproj'
     'Samples/DeckMechanicSample/DeckMechanicPlugin.cs' = 'Tools/ModApiSamples/DeckMechanicSample/DeckMechanicPlugin.cs'
     'Samples/DeckMechanicSample/README.md' = 'Tools/ModApiSamples/DeckMechanicSample/README.md'
@@ -75,7 +76,6 @@ try {
         if ($path -ceq 'README.md') {
             # The author README is also browsed in the source tree. Translate its
             # local links from the source paths to the allowlisted bundle paths.
-            $text = $text.Replace('](../../docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md)', '](docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md)')
             foreach ($target in @('Samples/LanternCrate/README.md', 'ServerPluginTemplate/README.md', 'Samples/OpenWorldSample/README.md')) {
                 $sourcePath = $files[$target].Substring('Tools/'.Length)
                 $sourceLink = "](../$sourcePath)"
