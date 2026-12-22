@@ -6,29 +6,47 @@ internal static partial class Program
     private static void VerifyModApiV5DiagnosticOwnership() => WithRuntimeAssembly(asm =>
     {
         Type runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
-        Type policy = asm.GetType("SailwindCoop.Net.ModWorldStatus", true);
-        V5Register(asm, "com.smoke.diag-self");
-        V5Register(asm, "com.smoke.diag-adapter", self: false);
+        Type policy = asm.GetType("SailwindCoop.WorldServer.ModWorldPolicy", true);
+        Type scopeWire = asm.GetType("SailwindCoop.Net.ModScopeWire", true);
+        Type entryType = asm.GetType("SailwindCoop.Net.NegotiatedModApiEntry", true);
+        uint inactive = (uint)policy.GetField("InactiveFlag", V5Static).GetRawConstantValue(),
+            required = (uint)policy.GetField("RequiredFlag", V5Static).GetRawConstantValue(),
+            scoped = (uint)scopeWire.GetField("ScopesNegotiated", V5Static).GetRawConstantValue();
+        object self = V5Register(asm, "com.smoke.diag-self"), adapter = V5Register(asm, "com.smoke.diag-adapter", self: false);
         string view = (string)runtime.GetMethod("DescribeSession", V5Static).Invoke(null, null);
-        const string pending = " schema 1 (SessionSymmetric): Pending / AwaitSessionStart | World policy: not joined | Sync: ";
+        const string pending = " schema 1 (SessionSymmetric): Pending / AwaitSessionStart | World policy: not joined | Sync declared: ";
         Assert(view.Contains("com.smoke.diag-self" + pending + "self-managed"),
             "F8 shows the registration's actual self-sync owner without implying that a bare test runtime is Solo or joined");
-        Assert(view.Contains("com.smoke.diag-adapter" + pending + "adapter allowed if installed"),
+        Assert(view.Contains("com.smoke.diag-adapter" + pending + "adapter if installed"),
             "F8 does not claim that every mod uses an installed built-in adapter");
         Assert(view.Contains("State bindings: none"), "F8 distinguishes no state bindings from cached keys");
 
-        string Format(string status, bool selfSynced)
+        object endpoints = runtime.GetField("Endpoints", V5Static).GetValue(null);
+        void ApplyAck(params object[] entries) => V5Call(endpoints, "ResetForDedicatedHandshake",
+            V5Array(entryType, entries), 3u, Guid.Empty);
+        object Entry(object mod, uint flags) => V5New(entryType, "ModId",
+            mod.GetType().GetProperty("ModId").GetValue(mod), "SchemaVersion", (ushort)1, "NegotiatedFlags", flags);
+        string Format(object mod)
         {
             var text = new StringBuilder();
-            runtime.GetMethod("AppendModSynchronization", V5Static).Invoke(null,
-                new object[] { text, true, Enum.Parse(policy, status), selfSynced });
+            runtime.GetMethod("AppendModSynchronization", V5Static).Invoke(null, new object[] { text, mod, true });
             return text.ToString();
         }
-        Assert(Format("Required", true).Contains("World policy: Required | Sync: self-managed") &&
-               Format("Optional", false).Contains("World policy: Optional | Sync: adapter allowed if installed") &&
-               Format("Inactive", true).Contains("World policy: Inactive | Sync: inactive") &&
-               Format("Inactive", false).Contains("World policy: Inactive | Sync: inactive"),
-            "World policy is independent of the client's requirement and inactive trumps either sync owner");
+
+        // Real endpoint ACK registry; intentionally no status list from the adapter lane.
+        ApplyAck(Entry(self, inactive), Entry(adapter, scoped));
+        Assert(Format(self).Contains("World policy: Inactive | Sync: inactive"),
+            "a known inactive ACK must not appear optional when the separate list has no row");
+        Assert(Format(adapter).Contains("World policy: Optional | Sync declared: adapter if installed"),
+            "a scoped ACK without Required or Inactive reports Optional");
+        ApplyAck(Entry(self, required), Entry(adapter, 1u));
+        Assert(Format(self).Contains("World policy: Required | Sync declared: self-managed") &&
+               Format(adapter).Contains("World policy: not reported by server | Sync declared: adapter if installed"),
+            "honor a required ACK and do not infer Optional from an older endpoint-only ACK");
+        ApplyAck(Entry(adapter, inactive));
+        Assert(Format(self).Contains("World policy: not negotiated | Sync declared: self-managed") &&
+               Format(adapter).Contains("World policy: Inactive | Sync: inactive"),
+            "absence of an ACK is not a live sync decision, and inactive supersedes either declaration");
     });
 
     private static void VerifyModApiV5DiagnosticBindings() => WithRuntimeAssembly(asm =>

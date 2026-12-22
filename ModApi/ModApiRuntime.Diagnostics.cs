@@ -1,6 +1,7 @@
 using System;
 using System.Text;
 using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.ModApi
 {
@@ -109,14 +110,33 @@ namespace SailwindCoop.ModApi
             }
         }
 
-        private static void AppendModSynchronization(StringBuilder text, bool worldJoined,
-            ModWorldStatus worldPolicy, bool selfSynced)
+        private static void AppendModSynchronization(StringBuilder text, ModHandle handle, bool worldJoined)
         {
             text.Append(" | World policy: ");
-            if (worldJoined) text.Append(worldPolicy);
-            else text.Append("not joined");
-            text.Append(" | Sync: ").Append(worldJoined && worldPolicy == ModWorldStatus.Inactive ? "inactive" :
-                selfSynced ? "self-managed" : "adapter allowed if installed");
+            if (!worldJoined)
+                text.Append("not joined");
+            else if (!Endpoints.TryGetNegotiated(handle.ModId, out NegotiatedModApiEntry effective))
+                text.Append("not negotiated");
+            else
+            {
+                // Use this client's applied Hello acknowledgement, not the separate adapter status
+                // list. Its absence is not evidence that an unacknowledged mod is optional.
+                uint flags = effective.NegotiatedFlags;
+                ModWorldStatus status = ModWorldPolicy.StatusFromFlags(flags);
+                // Old endpoints can negotiate ordinary APIs without reporting world policy.
+                bool policyReported = status != ModWorldStatus.Optional || (flags & ModScopeWire.ScopesNegotiated) != 0;
+                if (policyReported) text.Append(status);
+                else text.Append("not reported by server");
+                if (status == ModWorldStatus.Inactive)
+                {
+                    text.Append(" | Sync: inactive");
+                    return;
+                }
+            }
+
+            // Registration selects the sync owner, not whether it is running right now.
+            text.Append(" | Sync declared: ").Append(ModSyncOwnership.SynchronizesItself(handle.ModGuid) ?
+                "self-managed" : "adapter if installed");
         }
 
         private static void AppendModBindingDiagnostics(StringBuilder text, ModStateBindingCore.DiagnosticCounts counts)
@@ -165,8 +185,7 @@ namespace SailwindCoop.ModApi
                         .Append(" (").Append(handle.Spec.Requirement).Append("): ").Append(view.Status)
                         .Append(" / ").Append(view.Reason);
                     bool worldJoined = view.Topology == SessionTopology.Dedicated || view.Topology == SessionTopology.EmbeddedBubble;
-                    AppendModSynchronization(text, worldJoined, handle.ScopeService.WorldStatus,
-                        ModSyncOwnership.SynchronizesItself(handle.ModGuid));
+                    AppendModSynchronization(text, handle, worldJoined);
                     if (view.HasCompatiblePeer) text.Append(" | peer");
                     if (view.HasServerEndpoint) text.Append(" | server");
                     if (view.ConsumablesReady) text.Append(" | consumables");
