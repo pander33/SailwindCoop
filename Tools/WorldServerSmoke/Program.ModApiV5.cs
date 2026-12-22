@@ -31,6 +31,14 @@ internal static partial class Program
         Test("Mod API v5: one player owns the world, each place and each loose item", () => TestModApiV5ScopeAuthority(tempRoot));
         Test("Mod API v5: two groups keep one last value through meeting, parting and a crash", () => TestModApiV5TwoGroups(tempRoot));
         Test("Mod API v5: the author sample counts visits and days once through merge, split, handover and a crash", () => TestModApiV5AuthorCounters(tempRoot));
+        Test("Mod API v5: the author sample buys a place and swaps one item for two exactly once", () => TestModApiV5AuthorActions(tempRoot));
+        Test("Mod API v5: the author sample marks a world once after a pause", () => TestModApiV5AuthorMarkPaused(tempRoot));
+        Test("Mod API v5: the author sample stops after its world mark is denied", () => TestModApiV5AuthorMarkDenied(tempRoot));
+        Test("Mod API v5: the author sample keeps a paid result until its handler is done", () => TestModApiV5AuthorHandler(tempRoot));
+        Test("Mod API v5: the author sample repeats a shore exchange after the origin moved", () => TestModApiV5AuthorOrigin(tempRoot));
+        Test("Mod API v5: the author sample never denies a purchase that can still run", () => TestModApiV5AuthorNotStarted(tempRoot));
+        Test("Mod API v5: the author sample's file survives a failed or interrupted save", () => TestModApiV5AuthorFile(tempRoot));
+        Test("Mod API v5: the author sample keeps a damaged file and does not buy", () => TestModApiV5AuthorDamagedFile(tempRoot));
     }
 
     private static void TestLegacyOperationMessages()

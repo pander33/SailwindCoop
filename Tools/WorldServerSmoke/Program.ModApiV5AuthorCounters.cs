@@ -42,12 +42,8 @@ internal static partial class Program
             Name = "sample-" + Guid.NewGuid().ToString("N");
             Core = new ModStateBindingCore(this, () => Connected ? Hours : (double?)null);
             Bridge.Hosts[Name] = this;
-            StartOperations();
+            _operations = new ModWorldOperationsClient(this);
         }
-
-        partial void StartOperations();
-        partial void ReadOperation(ModPacketReliableMsg packet);
-        partial void TickOperations();
 
         internal void StartCounters()
         {
