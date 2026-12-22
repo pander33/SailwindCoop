@@ -193,6 +193,9 @@ namespace SailwindCoop.Net
             return true;
         }
 
+#if EMBEDDED_HOST_PREVIEW
+        internal static bool IsRelayInviteOfferCurrent(EmbeddedRelayInviteOffers.Offer offer) => RelayInviteOffers.CanSelect(offer);
+#endif
         internal static void CloseRelayInviteOffer(EmbeddedRelayInviteOffers.Offer offer) => RelayInviteOffers.Close(offer);
         internal static bool TryTakeRelayInviteOffer(EmbeddedRelayInviteOffers.Offer offer, ulong localAccount, out string connect) =>
             RelayInviteOffers.TryTake(offer, localAccount, out connect);

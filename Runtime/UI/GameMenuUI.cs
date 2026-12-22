@@ -598,6 +598,8 @@ namespace SailwindCoop.Runtime
             EndHostField();
             _lanOptions = null;
             _window?.CloseHostSetup();
+            _hostControlsPageScope = null;
+            _hostControlsPage = 0;
 #endif
             _place = Place.Closed;
             _typing = false;
@@ -1223,6 +1225,9 @@ namespace SailwindCoop.Runtime
 
         private void ShowPage(Place place)
         {
+#if EMBEDDED_HOST_PREVIEW
+            _window?.CloseHostSetup();
+#endif
             if (_settings != null && _settings.Open) _settings.ClosePage();
             _place = place;
             _typing = false;
@@ -1284,6 +1289,9 @@ namespace SailwindCoop.Runtime
         private void OpenSettings()
         {
             if (_place == Place.Closed) return;
+#if EMBEDDED_HOST_PREVIEW
+            _window.CloseHostSetup();
+#endif
             _typing = false;
             _crewTypingRename = false;
             _teams.Cancel();
@@ -1825,6 +1833,9 @@ namespace SailwindCoop.Runtime
 
         private void OpenCrewSubPage()
         {
+#if EMBEDDED_HOST_PREVIEW
+            _window?.CloseHostSetup();
+#endif
             PlayUiSound(UISounds.buttonClick);
             _crewSubPageOpen = true;
             _crewPageIndex = 0;

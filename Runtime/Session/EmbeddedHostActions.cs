@@ -13,7 +13,7 @@ namespace SailwindCoop.Runtime
     /// every start, lock, pause, checkpoint, and stop command through the single canonical
     /// <see cref="EmbeddedHostController"/>.
     /// </summary>
-    internal sealed class EmbeddedHostActionGateway
+    internal sealed partial class EmbeddedHostActionGateway
     {
         private readonly CoopBehaviour _coop;
 

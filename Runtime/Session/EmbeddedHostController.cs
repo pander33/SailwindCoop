@@ -44,7 +44,11 @@ namespace SailwindCoop.Runtime
         private bool TryBeginMenuStopScope()
         {
             if (_disposed || _releasing || _menuStopInProgress || RecoveryRequired) return false;
-            return _menuStopInProgress = true;
+            _menuStopInProgress = true;
+#if EMBEDDED_HOST_PREVIEW
+            CloseRelayInvitePreviewOffer(_relayInvitePreviewOffer);
+#endif
+            return true;
         }
 
         private bool MenuStopStillOwned => _menuStopInProgress && _deferredClose == DeferredClose.None &&

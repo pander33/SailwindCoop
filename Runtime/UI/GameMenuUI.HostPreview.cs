@@ -10,6 +10,8 @@ namespace SailwindCoop.Runtime
         private bool _editingHostPort;
         private HostPreviewSetup _editingHost;
         private HostPreviewSetup _lanOptions;
+        private MainMenuExitApproval _hostControlsPageScope;
+        private int _hostControlsPage;
 
         private void EditHostField(HostPreviewSetup setup, bool port)
         {
@@ -106,6 +108,8 @@ namespace SailwindCoop.Runtime
 
         private string HostControls(List<Entry> rows, out Entry primary)
         {
+            var picker = _window.ViewPreviewRelayInvites;
+            if (picker != null) return BuildPreviewRelayInvites(picker, rows, out primary);
             var status = _window.PreviewStatus;
             var scope = _window.PreviewScope;
             Entry Control(string label, HostPreviewCommand command) => new Entry(label, () =>
@@ -119,11 +123,21 @@ namespace SailwindCoop.Runtime
                 primary = Control("Cancel", HostPreviewCommand.Cancel);
                 return "Save and stop this world? All players will be disconnected.";
             }
-            rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
-            rows.Add(Control(status.Locked ? "Unlock session" : "Lock session", HostPreviewCommand.Lock));
-            rows.Add(Control(status.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause));
-            rows.Add(Control("Save checkpoint", HostPreviewCommand.Save));
-            rows.Add(SettingsEntry());
+            if (_hostControlsPageScope?.Matches(scope) != true) _hostControlsPage = 0;
+            _hostControlsPageScope = scope;
+            var actions = new List<Entry>(6) { new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null) };
+            if (_window.ViewCanOpenPreviewRelayInvites)
+                actions.Add(new Entry("Invite via Steam", () =>
+                {
+                    if (_place != Place.World || _crewSubPageOpen) return;
+                    _window.OpenPreviewRelayInvites(scope);
+                    Refresh();
+                }));
+            actions.Add(Control(status.Locked ? "Unlock session" : "Lock session", HostPreviewCommand.Lock));
+            actions.Add(Control(status.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause));
+            actions.Add(Control("Save checkpoint", HostPreviewCommand.Save));
+            actions.Add(SettingsEntry());
+            PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); }, out _);
             primary = Control("Save and stop...", HostPreviewCommand.ConfirmStop);
             return status.SummaryText;
         }
