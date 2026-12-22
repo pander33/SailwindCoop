@@ -76,6 +76,7 @@ namespace SailwindCoop.WorldServer
                 {
                     // Stakes taken in the released format carry no match: settle them, record nothing.
                     CloseDiceEscrowLocked(result.EscrowId, escrow, result.Winners(), utcMs);
+                    if (GetDiceEscrows().TryGetValue(result.EscrowId, out DiceEscrow left) && !left.Closing) throw DiceSettlementRefused();
                     return default;
                 }
                 // A released world has nothing else to store, so the rules of the new records cannot hold it up.
@@ -95,7 +96,7 @@ namespace SailwindCoop.WorldServer
                 if (!UsesDiceMatches || !DiceMatchStore.HasRoom(_db) || !PrepareDiceMatchWrite())
                 {
                     // Held stakes must not be forgotten by the caller: the table keeps the match open and asks again.
-                    if (escrow != null) throw new InvalidOperationException("World storage cannot commit this dice settlement.");
+                    if (escrow != null) throw DiceSettlementRefused();
                     return default;
                 }
 
@@ -109,6 +110,9 @@ namespace SailwindCoop.WorldServer
                 return new DiceMatchReceipt(DiceMatchStatus.Recorded, result.Outcome, receipt.OperationId);
             }
         }
+
+        private static InvalidOperationException DiceSettlementRefused() =>
+            new InvalidOperationException("World storage cannot commit this dice settlement.");
 
         private static bool Covers(DiceEscrow escrow, DiceMatchResult m) =>
             escrow.MatchId == m.MatchId && escrow.Mode == m.Mode && escrow.Currency == m.Currency &&

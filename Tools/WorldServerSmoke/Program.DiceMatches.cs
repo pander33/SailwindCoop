@@ -21,6 +21,7 @@ internal static partial class Program
         Test("Partial dice payouts keep the outcome and conserve money until the remainder is paid", () => TestDicePartialPayout(root));
         Test("Dice repeats stay harmless after leaving the visible history and the receipt window", () => TestDiceDedupWindow(root));
         Test("Offline player reset keeps the stakes of an interrupted match and its next refund", () => TestDiceOfflineReset(root));
+        Test("A refused dice settlement keeps the table open and pays its winner later", () => TestDiceSettlementRetry(root));
         Test("A stopping server settles or refunds open dice stakes into its final checkpoint", () => TestDiceDrain(root));
         Test("Old open dice stakes are refunded without inventing a match", () => TestDiceLegacyEscrow(root));
         Test("Damaged, conflicting and unknown dice storage is refused before the world changes", () => TestDiceDamagedStorage(root));
@@ -954,6 +955,36 @@ internal static partial class Program
                         host.Economy.GetDiceHistory().Single().MatchId == finished, "both decisions are recorded");
                 host.SimulateCrashDispose();
             }
+        }
+    }
+
+    private static void TestDiceSettlementRetry(string root)
+    {
+        foreach (bool linked in new[] { true, false })
+        {
+            string world = NewPlayableWorld(root, "dice-retry-" + linked);
+            using var host = OpenDiceWorld(world);
+            var players = SeedDicePlayers(host);
+            // An unpromoted world that drains takes its stakes in the released format even with the writer on.
+            if (!linked) host.ExecuteAdminCommand("drain on");
+            uint table = StartDice(host.Dice, players, 1, 10);
+            host.ExecuteAdminCommand("drain off");
+            Assert(BitConverter.ToUInt32(host.Database.Sidecars["dice_escrow"], 0) == (linked ? 0x44455332u : 0x44455331u), "stakes format");
+            // Another match promotes the world meanwhile.
+            Assert(host.Economy.FinishDiceMatch(DiceResult(Guid.NewGuid(), Guid.Empty, players), DiceUtc).Status == DiceMatchStatus.Recorded, "promote");
+
+            host.Wal.BindDurableCommandGate(() => false, () => host.Database.RequiredDurableFeatures);
+            bool refused = false;
+            try { PlayDice(host.Dice, table, players); }
+            catch (InvalidOperationException) { refused = true; }
+            Assert(refused && !host.RequiresStorageRecovery && host.Economy.DiceObligation(0) == 20, "the refusal is reported and the stakes stay held");
+            Assert(host.Dice.AdvanceTables(0, DiceUtc) == null && host.Economy.DiceObligation(0) == 20, "a repeated refusal does not stop the server loop");
+            host.Wal.BindDurableCommandGate(() => true, () => host.Database.RequiredDurableFeatures);
+            var advanced = host.Dice.AdvanceTables(0, DiceUtc);
+            Assert(advanced?.Count == 1 && advanced[0].Completed && !host.Economy.HasUnsettledDiceEscrow() &&
+                players.Select(p => DiceCoins(host, p)).OrderBy(c => c).SequenceEqual(new[] { 90, 110 }), "the winner is paid without any player action");
+            Assert(host.Dice.AdvanceTables(0, DiceUtc) == null && host.Economy.GetDiceHistory().Count == (linked ? 2 : 1), "settled once");
+            host.SimulateCrashDispose();
         }
     }
 }

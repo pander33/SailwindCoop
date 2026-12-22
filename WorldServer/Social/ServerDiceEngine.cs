@@ -489,6 +489,15 @@ namespace SailwindCoop.WorldServer
                         advanced.Add(new AdvancedDiceTable(table.TableId, table.BubbleId, false, true));
                         continue;
                     }
+                    if (table.MatchOpen && (g.Phase == DicePhase.Completed || g.Phase == DicePhase.Cancelled))
+                    {
+                        // An earlier settlement was refused. The players may have left, so ask again without them.
+                        if (!TryCloseMatch(table, nowUtcMs)) continue;
+                        BumpRevision(table);
+                        if (advanced == null) advanced = new List<AdvancedDiceTable>();
+                        advanced.Add(new AdvancedDiceTable(table.TableId, table.BubbleId, true));
+                        continue;
+                    }
                     DicePhase active = g.Phase == DicePhase.Paused ? g.ResumePhase : g.Phase;
                     if (active != DicePhase.RollingInitial &&
                         active != DicePhase.RollingReroll &&
@@ -500,7 +509,7 @@ namespace SailwindCoop.WorldServer
 
                     bool completed = g.Phase == DicePhase.Completed;
                     bool removed = g.Phase == DicePhase.Removed;
-                    if (completed) CloseMatch(table, nowUtcMs);
+                    if (completed && !TryCloseMatch(table, nowUtcMs)) continue;
                     if (removed) RecordRemovedTableId(table.TableId);
                     BumpRevision(table);
                     if (advanced == null) advanced = new List<AdvancedDiceTable>();
@@ -783,6 +792,14 @@ namespace SailwindCoop.WorldServer
             table.EscrowId = Guid.Empty;
             table.StakesPaid = false;
             table.MatchOpen = false;
+        }
+
+        // For the server loop: one refused table must not stop the others. A failed write is an IOException and still
+        // ends the session; the journal then requires recovery and nothing may be retried in place.
+        private bool TryCloseMatch(TableSession table, long nowUtcMs)
+        {
+            try { CloseMatch(table, nowUtcMs); return true; }
+            catch (InvalidOperationException) { return false; }
         }
 
         private static int FindSeat(DiceGame g, Guid playerId)
