@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Serialization;
@@ -28,9 +29,47 @@ internal static partial class Program
             "The actual report writers use the same live link heading; roster belongs to the co-op report");
         Assert(Calls(report.Methods.Single(m => m.Name == "SessionRole"), "CoopBehaviour", "get_IsBubbleHosting"),
             "The role recognizes an actual Embedded host instead of assuming every WorldServer is remote");
+        Assert(Calls(water.Methods.Single(m => m.Name == "Write"), "WaterDump", "WriteWaterReport") &&
+            Calls(water.Methods.Single(m => m.Name == "WriteWaterReport"), "CoopReport", "WriteUniqueDebugFile") &&
+            Calls(report.Methods.Single(m => m.Name == "Write"), "CoopReport", "WriteUniqueDebugFile"),
+            "Both real writers reach the unique, create-only publication path");
 
         WithRuntimeAssembly(VerifyWorldServerReportProjection);
     }
+
+    private static void VerifyWaterReportsDoNotReplaceEachOther() => WithRuntimeAssembly(asm =>
+    {
+        const BindingFlags Method = BindingFlags.Static | BindingFlags.NonPublic;
+        var water = asm.GetType("SailwindCoop.Runtime.WaterDump", true).GetMethod("WriteWaterReport", Method);
+        var writeNew = asm.GetType("SailwindCoop.Runtime.CoopReport", true).GetMethod("WriteNewDebugFile", Method);
+        var when = new DateTime(2026, 12, 22, 10, 0, 0, DateTimeKind.Local);
+        string root = Path.Combine(Path.GetTempPath(), "sw-water-report-" + Guid.NewGuid().ToString("N"));
+        string directory = Path.Combine(root, "debug");
+        string first = null, second = null;
+        try
+        {
+            System.Threading.Tasks.Parallel.Invoke(
+                () => first = (string)water.Invoke(null, new object[] { directory, "WorldServerClient", "Client A", when }),
+                () => second = (string)water.Invoke(null, new object[] { directory, "WorldServerClient", "Client B", when }));
+            Assert(Path.GetDirectoryName(first) == directory && Path.GetDirectoryName(second) == directory &&
+                Path.GetFileName(first).StartsWith("water-worldserverclient-", StringComparison.Ordinal) &&
+                Path.GetFileName(second).StartsWith("water-worldserverclient-", StringComparison.Ordinal) &&
+                Path.GetExtension(first) == ".txt" && Path.GetExtension(second) == ".txt" &&
+                first != second && File.ReadAllText(first) == "Client A" && File.ReadAllText(second) == "Client B",
+                "Same-role exports with identical timestamps must coexist as debug/water-*.txt");
+            bool refused = false;
+            try { writeNew.Invoke(null, new object[] { first, "replacement" }); }
+            catch (TargetInvocationException e) when (e.InnerException is IOException) { refused = true; }
+            Assert(refused && File.ReadAllText(first) == "Client A", "Even an identical path cannot overwrite an existing report");
+        }
+        finally
+        {
+            if (first != null && Path.GetDirectoryName(Path.GetFullPath(first)) == directory) File.Delete(first);
+            if (second != null && Path.GetDirectoryName(Path.GetFullPath(second)) == directory) File.Delete(second);
+            if (Directory.Exists(directory)) Directory.Delete(directory);
+            if (Directory.Exists(root)) Directory.Delete(root);
+        }
+    });
 
     private static void VerifyWorldServerReportProjection(System.Reflection.Assembly asm)
     {

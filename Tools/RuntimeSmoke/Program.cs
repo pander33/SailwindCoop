@@ -156,6 +156,7 @@ internal static partial class Program
         Test("M2 auxiliary projections use session dependencies without a Classic transport", VerifyM2AuxiliarySessionInputs);
         Test("M2 native and F8 menus use only WorldServer snapshots and session diagnostics", VerifyM2MenuSessionInputs);
         Test("Co-op report and water dump use only the correct WorldServer link and current bubble", VerifyWorldServerReport);
+        Test("Two same-role water exports at the same time never replace each other", VerifyWaterReportsDoNotReplaceEachOther);
         Test("Dedicated world epoch guards in-place reconnect and Steam lobby version", () => VerifyDedicatedWorldEpoch(dir));
         Test("Embedded owner start and flush guardrails", () => VerifyEmbeddedStartAndFlush(dir));
         Test("Dedicated UI review: admin reply matching and Steam friend routing", TestDedicatedUiReview);
@@ -296,6 +297,7 @@ internal static partial class Program
         if (args.Contains("--worldserver-report-only"))
         {
             Test("Co-op report and water dump use only the correct WorldServer link and current bubble", VerifyWorldServerReport);
+            Test("Two same-role water exports at the same time never replace each other", VerifyWaterReportsDoNotReplaceEachOther);
             Console.WriteLine("WorldServer reports: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }

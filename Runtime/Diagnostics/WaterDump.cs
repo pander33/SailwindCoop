@@ -155,14 +155,10 @@ namespace SailwindCoop.Runtime
                 }
 
                 string dir = Path.Combine(BepInEx.Paths.GameRootPath, "debug");
-                Directory.CreateDirectory(dir);
-                string file = "water-" + role.ToLowerInvariant() + "-" +
-                              DateTime.Now.ToString("HHmmss", ci) + ".txt";
-                string path = Path.Combine(dir, file);
-                File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+                string path = WriteWaterReport(dir, role, sb.ToString(), DateTime.Now);
                 LastPath = path;
                 Plugin.Logger.LogInfo("[WaterDump] " + path);
-                return "Water dump: debug/" + file;
+                return "Water dump: debug/" + Path.GetFileName(path);
             }
             catch (Exception e)
             {
@@ -205,6 +201,9 @@ namespace SailwindCoop.Runtime
             for (int i = 0; i < a.Length; i++)
                 Kv(sb, key + "[" + i + "]", F(a[i]));
         }
+
+        private static string WriteWaterReport(string directory, string role, string content, DateTime timestamp)
+            => CoopReport.WriteUniqueDebugFile(directory, "water-" + role.ToLowerInvariant(), content, timestamp);
 
         private static void Kv(StringBuilder sb, string k, string v)
         {

@@ -14,12 +14,7 @@ namespace SailwindCoop.Runtime
 			try
 			{
 				string dir = Path.Combine(BepInEx.Paths.GameRootPath, "debug");
-				Directory.CreateDirectory(dir);
-				// Several clients can export to the same folder in the same frame.
-				string role = SessionRole(coop).ToLowerInvariant();
-				string path = Path.Combine(dir, "coop-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) +
-					"-" + role + "-" + Guid.NewGuid().ToString("N") + ".txt");
-				File.WriteAllText(path, Build(coop), Encoding.UTF8);
+				string path = WriteUniqueDebugFile(dir, "coop-report-" + SessionRole(coop).ToLowerInvariant(), Build(coop), DateTime.Now);
 				return "Report written: " + path;
 			}
 			catch (Exception e)
@@ -27,6 +22,24 @@ namespace SailwindCoop.Runtime
 				Plugin.Logger.LogError("[CoopReport] Export failed: " + e);
 				return "Report failed: " + e.Message;
 			}
+		}
+
+		internal static string WriteUniqueDebugFile(string directory, string prefix, string content, DateTime timestamp)
+		{
+			Directory.CreateDirectory(directory);
+			// Different copies can generate a same-role snapshot in the same millisecond.
+			string name = prefix + "-" + timestamp.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) +
+				"-" + Guid.NewGuid().ToString("N") + ".txt";
+			string path = Path.Combine(directory, name);
+			WriteNewDebugFile(path, content);
+			return path;
+		}
+
+		private static void WriteNewDebugFile(string path, string content)
+		{
+			using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+			using (var writer = new StreamWriter(stream, Encoding.UTF8))
+				writer.Write(content);
 		}
 
 		/// <summary>DLLs under <c>BepInEx/plugins</c> in mod folders (or loose in the root) that hold no
