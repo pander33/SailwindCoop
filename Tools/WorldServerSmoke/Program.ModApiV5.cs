@@ -17,7 +17,10 @@ internal static partial class Program
         Test("Mod API v5: only world operation requests have the fixed ordered interactive ingress", TestModWorldOperationIngressLane);
         Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));
         if (StoppedWorldPackProof.SupportsActivationVolume(tempRoot))
+        {
             Test("M5/M7: an owned World Pack preserves a mod purchase and its queryable receipt", () => TestModWorldOperationWorldPack(tempRoot));
+            Test("M7: one pinned portable repair rule is elected by both game shells", () => TestModWorldOperationPortableRepair(tempRoot));
+        }
         else Console.WriteLine("SKIP M5/M7 mod World Pack: requires local Windows NTFS.");
         Test("Mod API v5: the server assigns required mods and leaves the rest optional or inactive",
             () => TestModApiV5WorldPolicy(tempRoot));

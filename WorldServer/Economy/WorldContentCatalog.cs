@@ -12,7 +12,7 @@ namespace SailwindCoop.WorldServer
 {
     // One immutable, operator-supplied catalog per world (schema v1 consumables + schema v2 items/cargo/shelf sites).
     // Client registration never adds offers.
-    internal sealed class WorldContentCatalog
+    internal sealed partial class WorldContentCatalog
     {
         internal const string FileName = "world-content.v1.json";
         internal const string PinKey = "world.content.v1.sha256";
@@ -49,6 +49,7 @@ namespace SailwindCoop.WorldServer
         internal sealed class ModPackage
         {
             internal ModRegistrationRecord Registration;
+            internal HeldItemRepair Repair;
             internal readonly Dictionary<string, Offer> Offers = new Dictionary<string, Offer>(StringComparer.Ordinal);
 
             internal bool Matches(ModRegistrationRecord row) =>
@@ -160,7 +161,7 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("World content catalog is missing, linked or too large.");
             byte[] raw = File.ReadAllBytes(path);
             var root = SimpleJson.ParseObject(new UTF8Encoding(false, true).GetString(raw));
-            int schema = Integer(root, "schema", 1, 2);
+            int schema = Integer(root, "schema", 1, 3);
             var result = new WorldContentCatalog { SchemaVersion = schema };
             using (var sha = SHA256.Create()) result.Digest = sha.ComputeHash(raw);
             var modRows = SimpleJson.GetObjectList(root, "mods");
@@ -235,6 +236,7 @@ namespace SailwindCoop.WorldServer
                     if (unit != box) result.Prefabs.Add(unit, item);
                 }
                 Require(products.Count > 0, "missing products");
+                if (schema == 3) package.Repair = ReadHeldItemRepair(row, products);
                 var fingerprintRows = new List<string>(products.Count);
                 foreach (var product in products.Values)
                     fingerprintRows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}", product.Key,
@@ -270,6 +272,7 @@ namespace SailwindCoop.WorldServer
                 foreach (var offer in package.Offers.Values)
                     offerRows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}:{4}:{5}", offer.Key,
                         offer.Product.Key, offer.Port, offer.Currency, offer.Price, offer.RestockMs));
+                if (package.Repair != null) offerRows.Add(package.Repair.FingerprintRow);
                 Require(package.Registration.ConfigFingerprint == ModConsumable.WorldContentFingerprint(offerRows),
                     "offer fingerprint disagrees with catalog for " + guid);
             }
