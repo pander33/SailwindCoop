@@ -728,10 +728,13 @@ namespace SailwindCoop.WorldServer
             var players = new Guid[game.Seats.Count];
             for (int i = 0; i < players.Length; i++)
                 players[i] = game.Seats[i].Identity;
-            if (!_economy.TryFundDiceMatch(game.MatchId, id, game.Mode, game.StakeCurrency, game.Stake, players, nowUtcMs)) return false;
+            if (!_economy.TryFundDiceMatch(game.MatchId, id, RecordedMode(game), game.StakeCurrency, game.Stake, players, nowUtcMs)) return false;
             table.EscrowId = id;
             return true;
         }
+
+        // The request carries any byte, and the rules play everything except 1 as Three Rounds.
+        private static byte RecordedMode(DiceGame game) => game.Mode == 1 ? (byte)1 : (byte)0;
 
         private static void OpenMatch(TableSession table)
         {
@@ -770,7 +773,7 @@ namespace SailwindCoop.WorldServer
                 }
                 _economy.FinishDiceMatch(new DiceMatchResult
                 {
-                    MatchId = game.MatchId, EscrowId = table.EscrowId, Mode = game.Mode,
+                    MatchId = game.MatchId, EscrowId = table.EscrowId, Mode = RecordedMode(game),
                     Outcome = completed ? DiceMatchOutcome.Completed : DiceMatchOutcome.Cancelled,
                     Currency = table.EscrowId == Guid.Empty ? (byte)0 : game.StakeCurrency,
                     Stake = table.EscrowId == Guid.Empty ? (ushort)0 : game.Stake,

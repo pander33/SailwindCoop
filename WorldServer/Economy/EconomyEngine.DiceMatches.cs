@@ -90,7 +90,12 @@ namespace SailwindCoop.WorldServer
                     }
                     if (!Covers(escrow, result)) return default;
                 }
-                if (!UsesDiceMatches || !DiceMatchStore.HasRoom(_db) || !PrepareDiceMatchWrite()) return default;
+                if (!UsesDiceMatches || !DiceMatchStore.HasRoom(_db) || !PrepareDiceMatchWrite())
+                {
+                    // Held stakes must not be forgotten by the caller: the table keeps the match open and asks again.
+                    if (escrow != null) throw new InvalidOperationException("World storage cannot commit this dice settlement.");
+                    return default;
+                }
 
                 var next = new Dictionary<Guid, DiceEscrow>(current);
                 var changes = Array.Empty<DiceBalance>();

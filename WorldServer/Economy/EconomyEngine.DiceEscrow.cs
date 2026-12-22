@@ -406,6 +406,15 @@ namespace SailwindCoop.WorldServer
 
         private static Dictionary<Guid, DiceEscrow> DecodeDiceEscrows(byte[] bytes, out bool linked)
         {
+            try { return DecodeDiceEscrowsCore(bytes, out linked); }
+            catch (Exception ex) when (ex is EndOfStreamException || ex is ArgumentException)
+            {
+                throw new InvalidDataException("Truncated dice escrow checkpoint.", ex);
+            }
+        }
+
+        private static Dictionary<Guid, DiceEscrow> DecodeDiceEscrowsCore(byte[] bytes, out bool linked)
+        {
             linked = false;
             var entries = new Dictionary<Guid, DiceEscrow>();
             if (bytes == null) return entries;

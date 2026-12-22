@@ -16,6 +16,8 @@ internal static partial class Program
         Test("Free dice matches use the same result record and move no money", () => TestDiceFreeMatches(root));
         Test("Every way to abandon a dice match refunds once and adds no history", () => TestDiceCancellation(root));
         Test("Dice settlement survives a crash at each side of the append", () => TestDiceCrashBoundaries(root));
+        Test("A lost write during live play publishes nothing and recovers the result with its payout", () => TestDiceLiveWriteFault(root));
+        Test("Random dice settlements conserve money across crashes, limits and shared wallets", () => TestDiceRandomSettlement(root));
         Test("Partial dice payouts keep the outcome and conserve money until the remainder is paid", () => TestDicePartialPayout(root));
         Test("Dice repeats stay harmless after leaving the visible history and the receipt window", () => TestDiceDedupWindow(root));
         Test("Old open dice stakes are refunded without inventing a match", () => TestDiceLegacyEscrow(root));
@@ -196,7 +198,11 @@ internal static partial class Program
                 var last = host.Economy.GetDiceHistory().Last();
                 Assert(last.MatchId == Guid.Parse(final.MatchId) && last.EscrowId == Guid.Empty && last.Stake == 0 && last.Mode == mode, "free result");
             }
-            Assert(host.Economy.GetDiceHistory().Count == 2 && players.All(p => DiceCoins(host, p) == 100), "two results, no money");
+            // Any mode byte other than 1 has always been played as Three Rounds.
+            var odd = new ServerDiceEngine(host.Economy, seed: 25);
+            PlayDice(odd, StartDice(odd, players, 7, 0), players);
+            Assert(host.Economy.GetDiceHistory().Last().Mode == 0, "an unknown mode byte is recorded as the game that was played");
+            Assert(host.Economy.GetDiceHistory().Count == 3 && players.All(p => DiceCoins(host, p) == 100), "three results, no money");
             Assert(host.Economy.ReadDiceSaveRevision(out bool owed) == 0 && !owed, "a free match must not block the vanilla save");
             string stored = DiceCut(host.Database);
             var edited = host.Economy.GetDiceHistory()[0];
@@ -228,9 +234,13 @@ internal static partial class Program
             closed++;
             Assert(players.All(p => DiceCoins(host, p) == 100) && !host.Economy.HasUnsettledDiceEscrow(), name + ": refunded once");
             Assert(host.Economy.TryGetDiceMatch(match, out var receipt) && receipt.Outcome == DiceMatchOutcome.Cancelled, name + ": outcome is durable");
-            Assert(host.Economy.GetDiceHistory().Count == 0, name + ": a cancelled match is not a result");
+            Assert(host.Economy.GetDiceHistory().Count == 1, name + ": a cancelled match is not a result");
         }
         void Req(ServerDiceEngine d, int seat, DiceRequestMsg q) => Assert(d.HandleRequest(players[seat], 0, "", 1, q, DiceUtc, out _), q.Action.ToString());
+        var oddTable = new ServerDiceEngine(host.Economy, seed: 6);
+        PlayDice(oddTable, StartDice(oddTable, players, 9, 10), players);
+        Assert(players.Sum(p => DiceCoins(host, p)) == 200 && !host.Economy.HasUnsettledDiceEscrow() && host.Economy.GetDiceHistory().Count == 1, "an unknown mode byte still pays");
+        foreach (Guid p in players) host.Economy.ResolveActiveWallet(host.Database.Players[p], out _)[0] = 100;
         foreach (ushort stake in new ushort[] { 10, 0 })
         {
             Case("leave", stake, (d, t) => Req(d, 1, DiceReq(t, DiceAction.Leave)));
@@ -487,6 +497,15 @@ internal static partial class Program
             Checkpoint(key + " trailing byte", db => Edit(db, key, b => b.Append((byte)0).ToArray()));
             Checkpoint(key + " count", db => Edit(db, key, b => { b[7] = 0x7f; return b; }));
         }
+        Checkpoint("second stakes entry cut short", db => Edit(db, E, b =>
+        {
+            // Three announced entries, one of five claims: the size estimate passes and the second entry is missing.
+            b[4] = 3;
+            b[8 + 35] = 5;
+            var claims = Enumerable.Range(0, 5).SelectMany(_ => Guid.NewGuid().ToByteArray().Concat(new byte[16]).Concat(BitConverter.GetBytes(10)));
+            return b.Take(8 + 36).Concat(claims).ToArray();
+        }));
+        Checkpoint("stakes claim count", db => Edit(db, E, b => { b[8 + 35] = 5; return b.Concat(Guid.NewGuid().ToByteArray()).ToArray(); }));
         Checkpoint("missing history", db => db.Sidecars.Remove(H));
         Checkpoint("missing ledger", db => db.Sidecars.Remove(L));
         Checkpoint("empty ledger under a history", db => Edit(db, L, b => { Array.Clear(b, 4, 4); return b.Take(8).ToArray(); }));
@@ -611,6 +630,22 @@ internal static partial class Program
         DiceMatchResult paid;
         string cut;
         void Stop(WorldServerHost host) => Assert(host.TryFinalizeShutdown(out var error), "stop: " + error);
+        // A marker published just before a crash travels ahead of the checkpoint, in either shell.
+        var ahead = EmbeddedOwnedWorld.SelectNew(Path.Combine(root, "ahead"), key);
+        using (var host = PlayableWorldStartup.PrepareEmbedded(ahead.WorldDirectory, PlayableWorldSelection.ForOwnedWorld(ahead)).Open(new NullTransport()))
+        {
+            Stop(host);
+        }
+        using (var host = PlayableWorldStartup.PrepareEmbedded(ahead.WorldDirectory, PlayableWorldSelection.ForOwnedWorld(
+            EmbeddedOwnedWorld.SelectCurrent(Path.GetDirectoryName(ahead.WorldDirectory), Guid.Parse(ahead.WorldId), key))).Open(new NullTransport()))
+        {
+            host.ExecuteAdminCommand("save");
+            host.Checkpoints.FenceDiceMatches(host.Database);
+            host.SimulateCrashDispose();
+        }
+        string aheadDedicated = TransferDiceWorld(root, ahead.WorldDirectory, ahead.WorldId, key, StoppedWorldPackPreparation.TargetShell.Dedicated);
+        Assert(DiskMarker(aheadDedicated) == DicePlayable, "the leading fence is copied");
+        using (var host = M5OrdinaryStartup(aheadDedicated).Open(new NullTransport())) Stop(host);
         using (var host = PlayableWorldStartup.PrepareEmbedded(source, PlayableWorldSelection.ForOwnedWorld(choice)).Open(new NullTransport()))
         {
             host.Economy.DiceMatchWriterEnabled = true;
@@ -668,5 +703,129 @@ internal static partial class Program
             Check(host, "Embedded");
             Stop(host);
         }
+    }
+
+    private static void TestDiceLiveWriteFault(string root)
+    {
+        foreach (byte mode in new byte[] { 0, 1 })
+        {
+            string world = NewPlayableWorld(root, "dice-live-fault-" + mode);
+            Guid[] players;
+            Guid match;
+            using (var host = OpenDiceWorld(world))
+            {
+                players = SeedDicePlayers(host);
+                var dice = new ServerDiceEngine(host.Economy, seed: 31);
+                uint table = StartDice(dice, players, mode, 10);
+                match = Guid.Parse(dice.BuildStateForViewer(table, players[0]).MatchId);
+                host.Wal.AfterFrameFlushForTest = () => throw new InvalidOperationException("lost after flush");
+                uint revision = 0;
+                ExpectWalFence(() =>
+                {
+                    for (int i = 0; i < 2000; i++)
+                    {
+                        revision = dice.MaxRevision;
+                        var s = dice.BuildStateForViewer(table, players[0]);
+                        var q = s.Phase == (byte)DicePhase.AwaitRoll ? DiceReq(table, DiceAction.Roll) : s.Phase == (byte)DicePhase.Selecting
+                            ? DiceReq(table, DiceAction.Bank) : s.Phase == (byte)DicePhase.LiarReveal ? DiceReq(table, DiceAction.LiarNext)
+                            : s.LiarQuantity == 0 ? DiceReq(table, DiceAction.LiarBid, mask: 6, stake: 1) : DiceReq(table, DiceAction.LiarChallenge);
+                        dice.HandleRequest(players[s.Seat], 0, "", 1, q, DiceUtc, out _);
+                    }
+                });
+                Assert(dice.MaxRevision == revision && host.Economy.TakeDiceHistoryNotices().Length == 0 && players.All(p => DiceCoins(host, p) == 90),
+                    "no new table state, history or payout is published for an uncertain result");
+                host.SimulateCrashDispose();
+            }
+            using (var host = OpenDiceWorld(world, writer: false))
+            {
+                Assert(host.Economy.TryGetDiceMatch(match, out var r) && r.Outcome == DiceMatchOutcome.Completed &&
+                    host.Economy.GetDiceHistory().Single().MatchId == match && players.Sum(p => DiceCoins(host, p)) == 200,
+                    "the frame reached the disk, so the result and its payout stand together");
+                host.SimulateCrashDispose();
+            }
+        }
+    }
+
+    private static void TestDiceRandomSettlement(string root)
+    {
+        string world = NewPlayableWorld(root, "dice-random");
+        var random = new System.Random(20261222);
+        WorldServerHost host = OpenDiceWorld(world);
+        try
+        {
+            var players = SeedDicePlayers(host, 6, 500);
+            var crew = new CrewRecord { CrewId = Guid.NewGuid(), IsExplicitTeam = true, UseSharedTreasury = true };
+            crew.Treasury[0] = 400;
+            crew.MemberPlayerIds.AddRange(players.Take(3));
+            host.Database.Crews[crew.CrewId] = crew;
+            foreach (Guid p in players.Take(3)) host.Database.Players[p].CrewId = crew.CrewId;
+            host.ExecuteAdminCommand("save");
+            long Total() => host.Database.Players.Values.Sum(p => (long)p.Currencies[0] + p.PersonalReserve[0]) +
+                host.Database.Crews.Values.Sum(c => (long)c.Treasury[0]) + host.Economy.DiceObligation(0);
+            long expected = Total();
+            var open = new List<DiceMatchResult>();
+            var closed = new List<DiceMatchResult>();
+            int completed = 0, partial = 0;
+            for (int step = 0; step < 400; step++)
+            {
+                int roll = random.Next(100);
+                if (roll < 40)
+                {
+                    var seats = players.OrderBy(_ => random.Next()).Take(random.Next(2, 6)).ToArray();
+                    byte mode = (byte)random.Next(2);
+                    bool free = random.Next(4) == 0;
+                    var m = DiceResult(Guid.NewGuid(), free ? Guid.Empty : Guid.NewGuid(), seats, free ? (byte)0 : (byte)random.Next(1, 60), mode: mode);
+                    if (mode == 0) foreach (var s in m.Seats) s.Scores = new[] { random.Next(3, 6), 3, 3 };
+                    else for (int i = 0, w = random.Next(seats.Length); i < seats.Length; i++) m.Seats[i].Scores = new[] { i == w ? 1 : 0, 0, 0 };
+                    if (free || host.Economy.TryFundDiceMatch(m.MatchId, m.EscrowId, mode, 0, m.Stake, seats, DiceUtc)) open.Add(m);
+                }
+                else if (roll < 75 && open.Count > 0)
+                {
+                    var m = open[random.Next(open.Count)];
+                    open.Remove(m);
+                    if (random.Next(3) == 0)
+                    {
+                        m.Outcome = DiceMatchOutcome.Cancelled;
+                        foreach (var s in m.Seats) s.Scores = new int[3];
+                    }
+                    else completed++;
+                    long owed = host.Economy.DiceObligation(0) - (long)m.Stake * m.Seats.Length;
+                    Assert(host.Economy.FinishDiceMatch(m, DiceUtc).Status == DiceMatchStatus.Recorded, "finish at step " + step);
+                    if (host.Economy.DiceObligation(0) > owed) partial++;
+                    closed.Add(m);
+                }
+                else if (roll < 85)
+                {
+                    // Push a wallet to its limit or relieve it: that is what turns payouts into remainders.
+                    Guid p = players[random.Next(players.Length)];
+                    int[] wallet = host.Economy.ResolveActiveWallet(host.Database.Players[p], out _);
+                    int delta = wallet[0] > 1_000_000 ? 300 - wallet[0] : int.MaxValue - wallet[0] - random.Next(20);
+                    if (host.Economy.ApplyBalanceAdjustment(p, Guid.NewGuid(), 0, delta, DiceUtc).Status == (byte)OperationReceiptStatus.Applied) expected += delta;
+                }
+                else if (roll < 92) host.Economy.RecoverDiceEscrows(refundOpen: false, DiceUtc);
+                else if (closed.Count > 0)
+                {
+                    string cut = DiceCut(host.Database);
+                    var m = closed[random.Next(closed.Count)];
+                    Assert(host.Economy.FinishDiceMatch(m, DiceUtc + step).Status == DiceMatchStatus.AlreadyRecorded && DiceCut(host.Database) == cut, "repeat");
+                }
+                Assert(Total() == expected, "money is conserved at step " + step + ": " + Total() + " != " + expected);
+                if (step % 40 != 39) continue;
+                if (step % 80 == 79) host.ExecuteAdminCommand("save");
+                string before = DiceCut(host.Database);
+                bool noneOpen = open.All(m => m.EscrowId == Guid.Empty);
+                host.SimulateCrashDispose();
+                // Read-only replay reaches the same cut; then the live host refunds what was still open.
+                host = OpenDiceWorld(world);
+                if (noneOpen && host.Economy.DiceObligation(0) == 0) Assert(DiceCut(host.Database) == before, "replay at step " + step);
+                Assert(Total() == expected, "restart conserves money at step " + step);
+                foreach (var m in open.Where(m => m.EscrowId != Guid.Empty))
+                    Assert(host.Economy.FinishDiceMatch(m, DiceUtc).Status == DiceMatchStatus.Conflict, "a match refunded by the restart cannot be won later");
+                open.RemoveAll(m => m.EscrowId != Guid.Empty);
+                Assert(host.Economy.GetDiceHistory().Count == Math.Min(completed, DiceMatchStore.MaxHistory), "one row per completed match at step " + step);
+            }
+            Assert(completed > 40 && partial > 3, "the sequence must reach payouts and remainders: " + completed + "/" + partial);
+        }
+        finally { host.SimulateCrashDispose(); }
     }
 }
