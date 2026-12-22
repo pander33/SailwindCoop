@@ -14,7 +14,7 @@ internal static partial class ScopeBridgeSmoke
 
     private static int Main(string[] args)
     {
-        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|scope-only|current pluginPath-or-- gameDir");
+        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|scope-only|before-game-hours|current pluginPath-or-- gameDir");
         string[] dirs = { args[1] == "-" ? "" : Path.GetDirectoryName(Path.GetFullPath(args[1])),
             Path.Combine(args[2], "Sailwind_Data", "Managed"), Path.Combine(args[2], "BepInEx", "core") };
         AppDomain.CurrentDomain.AssemblyResolve += (s, request) => {
@@ -39,6 +39,14 @@ internal static partial class ScopeBridgeSmoke
         Check(old.ModId != 0 && B.HasBridgeV4 && B.RequiredBridgeApiVersion == 1, "unmodified historical ABI4 source binds and registers");
         Check(old.GetSessionCapabilities().SchemaVersion == 1, "old compiled caller obtains registered schema");
 #else
+        if (mode == "before-game-hours")
+        {
+            double previousHours;
+            Check(B.HasBridgeV4 && B.HasOpenWorldScopes && B.HasWorldOperations && !B.HasSharedGameHours &&
+                !B.TryGetSharedGameHours(out previousHours) && previousHours == 0,
+                "the new source builds and preserves prior ABI4 capabilities without inventing a shared calendar");
+            return 0;
+        }
         if (mode == "scope-only")
         {
             Check(B.HasBridgeV4 && B.HasOpenWorldScopes && !B.HasWorldOperations, "an ABI4 runtime can expose scope without world operations");

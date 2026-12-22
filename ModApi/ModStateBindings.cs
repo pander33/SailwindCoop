@@ -85,12 +85,20 @@ namespace SailwindCoop.ModApi
                 ForEachBinding(bindings => bindings.Flush(ModStateKeyRef.Vessel(boat)));
         }
 
-        // Without the server's clock the elapsed hours would come from the player's own save.
+        internal static bool TryGetSharedGameHours(out double hours)
+        {
+            hours = 0;
+            var env = CoopBehaviour.Instance?.Env;
+            return env != null && env.TryGetSharedGameHours(out hours);
+        }
+
+        private static double? CurrentBindingClockCut() =>
+            TryGetSharedGameHours(out double hours) ? (double?)hours : null;
+
+        // Sample and this binding use the same confirmed server hours, even in photo mode.
         private static void TickStateBindings()
         {
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            if (!IsInSession || coop == null || coop.Env?.HasDedicatedWorldClock != true || Sun.sun == null) return;
-            double hours = GameState.day * 24.0 + Sun.sun.globalTime;
+            if (!IsInSession || !TryGetSharedGameHours(out double hours)) return;
             float now = SafeRealtime();
             ForEachBinding(bindings => bindings.Tick(hours, now));
         }

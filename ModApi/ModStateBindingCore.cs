@@ -94,7 +94,13 @@ namespace SailwindCoop.ModApi
         private float _now;
         private float _nextSend;
 
-        internal ModStateBindingCore(IModStateBindingPort port) { _port = port; }
+        private readonly Func<double?> _currentClock;
+        internal ModStateBindingCore(IModStateBindingPort port) : this(port, null) { }
+        internal ModStateBindingCore(IModStateBindingPort port, Func<double?> currentClock)
+        {
+            _port = port;
+            _currentClock = currentClock;
+        }
 
         private static uint BindingId(ModStateScope scope, ushort keyId) => (uint)scope << 16 | keyId;
 
@@ -236,8 +242,13 @@ namespace SailwindCoop.ModApi
         internal void Flush(ModStateKeyRef key)
         {
             Entry[] rest = _toWrite.Where(e => e.Key.Equals(key) && !e.InFlight).ToArray();
+            if (rest.Length == 0) return;
+            // Authority change can arrive after a new clock packet but before the regular binding Tick.
+            // Stamp the header with the same cut the author's Capture can read, not the previous tick.
+            double? cut = _currentClock == null ? (double?)_hours : _currentClock();
+            if (!cut.HasValue) return;
             for (int i = 0; i < rest.Length; i += ModStateWriteMsg.MaxOpsPerWrite)
-                Write(rest.Skip(i).Take(ModStateWriteMsg.MaxOpsPerWrite));
+                Write(rest.Skip(i).Take(ModStateWriteMsg.MaxOpsPerWrite), cut.Value);
         }
 
         internal void Tick(double gameHours, float realtime)
@@ -287,7 +298,7 @@ namespace SailwindCoop.ModApi
         }
 
         /// <summary>Captures and sends at most one transaction. Returns its size.</summary>
-        private int Write(IEnumerable<Entry> entries)
+        private int Write(IEnumerable<Entry> entries, double? flushCut = null)
         {
             var writes = new List<ModBindingWrite>();
             var sent = new List<Entry>();
@@ -308,7 +319,7 @@ namespace SailwindCoop.ModApi
                 {
                     value = new byte[HeaderBytes + data.Length];
                     value[0] = Format;
-                    BitConverter.GetBytes(_hours).CopyTo(value, 1);
+                    BitConverter.GetBytes(flushCut ?? _hours).CopyTo(value, 1);
                     data.CopyTo(value, HeaderBytes);
                 }
                 entry.InFlight = true;

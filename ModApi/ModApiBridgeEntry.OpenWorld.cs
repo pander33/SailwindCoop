@@ -9,6 +9,9 @@ namespace SailwindCoop.ModApi
 {
     public static partial class CoopModApiBridgeEntry
     {
+        // Optional author capability, independent of the transport clock and of the existing local solar calendar.
+        public static bool TryGetSharedGameHours(out double hours) => ModApiRuntime.TryGetSharedGameHours(out hours);
+
         // Additive scope/binding capability. These methods do not promise a world-operation endpoint.
         public static uint RegisterSelfSynced(string modGuid, string displayName, string modVersion,
             ushort schemaVersion, byte requirement, uint configFingerprint, uint prefabFingerprint)

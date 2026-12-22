@@ -488,6 +488,24 @@ internal static partial class Program
         Stored(a, 1u, V5Stored(34.0, 5)); Run(1);
         Got("The next world starts from its own versions", "Item:1=5+0");
         Assert(faults >= 2, "Errors of the mod are counted against it");
+
+        // A server clock packet or disconnect can precede an immediate authority-loss flush.
+        // No guessed stamp when no current sample; the newer cut is not replaced by the last Tick's hours.
+        double? flushHour = null;
+        var freshPort = new V5Port(portType, Answer).GetTransparentProxy();
+        object flushCore = Activator.CreateInstance(coreType, V5Instance, null,
+            new object[] { freshPort, new Func<double?>(() => flushHour) }, null);
+        V5Call(flushCore, "Bind", Enumeration("SailwindCoop.Net.ModStateScope", V5Scope(asm, "Item")), (ushort)1, binding);
+        local[a] = new byte[] { 81 };
+        V5Call(flushCore, "Tick", 10.0, 100f);
+        Assert((bool)V5Call(flushCore, "MarkChanged", a, (ushort)1), "Stage a duration before authority change");
+        int beforeFlush = payloads.Count;
+        V5Call(flushCore, "OnAuthorityChanged", a, false);
+        Assert(payloads.Count == beforeFlush, "No flush uses a lost session's cached hours");
+        flushHour = 14.5;
+        V5Call(flushCore, "OnAuthorityChanged", a, false);
+        Assert(payloads.Count == beforeFlush + 1 && BitConverter.ToDouble(payloads.Last(), 1) == 14.5 &&
+            payloads.Last().Last() == 81, "The immediate capture and header use the new world cut, not the previous tick");
         using (var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
             Assert(!V5WithNested(module.MainModule.GetType("SailwindCoop.ModApi.ModStateBindingCore")).SelectMany(t => t.Methods).Where(m => m.HasBody)
                 .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is Mono.Cecil.MemberReference r && r.FullName.Contains("UnityEngine")), "The core needs no game");

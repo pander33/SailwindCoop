@@ -131,6 +131,7 @@ namespace SailwindCoop.ModBridge
         private delegate bool IsPeerCompatibleDel(string modGuid, uint peerNetId);
         private delegate uint GetLocalNetIdDel(string modGuid);
         private delegate bool TryGetNetworkTimeMsDel(out long tickMs);
+        private delegate bool TryGetSharedGameHoursDel(out double hours);
         private delegate bool IsWorldAuthorityDel(string modGuid);
         private delegate bool TryGetPlayerRealPosDel(string modGuid, uint netId, out Vector3 realPos, out bool isAvatarPlaced);
         private delegate bool TryGetPlayerNameDel(string modGuid, uint netId, out string playerName);
@@ -277,6 +278,7 @@ namespace SailwindCoop.ModBridge
         private static IsPeerCompatibleDel _isPeerCompatible;
         private static GetLocalNetIdDel _getLocalNetId;
         private static TryGetNetworkTimeMsDel _tryGetNetworkTimeMs;
+        private static TryGetSharedGameHoursDel _tryGetSharedGameHours;
         private static IsWorldAuthorityDel _isWorldAuthority;
         private static TryGetPlayerRealPosDel _tryGetPlayerRealPos;
         private static TryGetPlayerNameDel _tryGetPlayerName;
@@ -1144,6 +1146,21 @@ namespace SailwindCoop.ModBridge
             return peerNetId != 0u && EnsureBound() && _isPeerCompatible != null && _isPeerCompatible(ModGuid, peerNetId);
         }
 
+        // Optional on ABI 4. Presence of the getter does not mean this session has received a sample.
+        public static bool HasSharedGameHours { get { return EnsureBound() && _tryGetSharedGameHours != null; } }
+
+        /// <summary>Last confirmed global game hours in this WorldServer join. Never reads the native/photo sun.
+        /// Returns false/zero in Solo, before publication or its first clock sample, and on older runtimes.</summary>
+        public static bool TryGetSharedGameHours(out double hours)
+        {
+            hours = 0;
+            double sample;
+            if (!HasSharedGameHours || !_tryGetSharedGameHours(out sample) || !(sample >= 0) || double.IsInfinity(sample))
+                return false;
+            hours = sample;
+            return true;
+        }
+
         /// <summary>Game-thread query for the current sampled WorldServer tick in milliseconds.
         /// Returns false and zero in Solo, on older runtimes, or before the current clock is ready.</summary>
         public static bool TryGetNetworkTimeMs(out long tickMs)
@@ -1920,6 +1937,7 @@ namespace SailwindCoop.ModBridge
                     _submitWorldOperation = TryBindOptional<Func<string, Guid, DescribeWorldOperation, Action<byte, uint[], string>, bool>>(entryType, "SubmitWorldOperation");
                     _queryWorldOperation = TryBindOptional<Func<string, Guid, Action<byte, uint[], string>, bool>>(entryType, "QueryWorldOperation");
                     _tryGetNetworkTimeMs = TryBindOptional<TryGetNetworkTimeMsDel>(entryType, "TryGetNetworkTimeMs");
+                    _tryGetSharedGameHours = TryBindOptional<TryGetSharedGameHoursDel>(entryType, "TryGetSharedGameHours");
                     _vesselItemIntentScope = TryBindOptional<VesselItemIntentScopeDel>(entryType, "TryGetVesselItemIntentScope");
                     _declareClassicItemFixtures = TryBindOptional<Func<string, uint, int[], bool>>(entryType, "DeclareClassicItemFixtures");
                     _openClassicFixture = TryBindOptional<OpenClassicFixtureDel>(entryType, "TryOpenClassicItemFixture");

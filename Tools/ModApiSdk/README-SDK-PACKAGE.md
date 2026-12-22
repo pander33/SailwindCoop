@@ -93,6 +93,9 @@ This is the same WorldServer timeline used by Co-op interpolation, not UTC or
 Unity wall-clock time. Missing Co-op, older Co-op runtimes without the clock
 entry, and worlds that are not yet published or synchronized return false and
 zero. Keep Solo behavior separate. A timestamp confers no write authority.
+For a countdown that follows sleep or skipped days, use the separate optional
+`TryGetSharedGameHours` rather than network milliseconds or the local sun. It
+returns the latest confirmed global calendar used by bound-state catch-up.
 Follow the client starter’s BepInEx soft dependency and load order. The SDK
 binds once on first use, so do not query before optional Co-op can load or
 assume the SDK will bind again if it loads later.

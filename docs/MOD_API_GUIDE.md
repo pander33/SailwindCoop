@@ -77,7 +77,8 @@ Use `handle.Authority` to decide whether your mod can simulate a boat or update 
 - `LocalNetId` is the network session ID, or zero without an assignment. `LocalPlayerId` identifies the network character during an active connection and the local profile in Solo. Returning to Solo restores the profile ID even if the network key remains cached.
 - `IsWorldAuthority` is true in Solo. WorldServer owns persistent state for every network client, including the player running a local server. A missing assignment during join or reconnect grants no Solo permissions.
 - `IsBubbleLeader` is true in Solo or for the elected simulation leader of the local spatial bubble after catch-up.
-- `GameDay`, `TimeOfDay`, `IsWorldPaused`: read-only world clock and pause state exposed on `IModAuthorityView` (and `CoopModBridge.GetGameCalendar`).
+- `GameDay`, `TimeOfDay`, `IsWorldPaused`: calendar and pause state exposed on `IModAuthorityView` (and `CoopModBridge.GetGameCalendar`); time of day is local solar time.
+- For durable game-hour durations, use the optional `CoopModBridge.TryGetSharedGameHours(out hours)`. It reads the same confirmed global WorldServer calendar as bound state, not the local sun or the millisecond network clock. It returns false/zero before a published join has a sample, in Solo, or on an older runtime. Backwards corrections do not re-add elapsed time; a new session starts with no sample.
 - `SimulatesBoat(ushort boatIndex)`: **the canonical physics gate**. Returns `true` in Solo or on the bubble leader currently assigned to `boatIndex`. Always `false` for slaved/puppet hulls.
 - `CanControlItem(uint itemId)`: returns `true` when the local client holds authority/ownership over the item.
 

@@ -43,6 +43,14 @@ namespace SailwindCoop.Sync
         public byte DedicatedEligibleCount { get; private set; }
         public byte DedicatedAfkCount { get; private set; }
         internal int DedicatedAuthoritativeDay { get; private set; }
+        private readonly WorldServerCalendarCut _sharedCalendar = new WorldServerCalendarCut();
+
+        internal bool TryGetSharedGameHours(out double hours)
+        {
+            var client = Runtime.CoopBehaviour.Instance?.Dedicated;
+            return _sharedCalendar.TryRead(client, client?.JoinTicket ?? 0L,
+                client != null && client.IsConnected && client.HasPublishedWorldSession, out hours);
+        }
         private bool _hasDedicatedWorldClock;
         internal bool HasDedicatedWorldClock => _hasDedicatedWorldClock;
         private ClassicCalendarPolicy _classicCalendar;
@@ -359,6 +367,8 @@ namespace SailwindCoop.Sync
                     " rate=" + msg.TimeScale + " sleeping=" + msg.SleepingCount + "/" + msg.EligibleCount);
             _hasDedicatedWorldClock = true;
             DedicatedAuthoritativeDay = msg.GameDay;
+            var calendarSource = Runtime.CoopBehaviour.Instance?.Dedicated;
+            _sharedCalendar.Observe(calendarSource, calendarSource?.JoinTicket ?? 0L, msg.ServerLogicClockMs, msg.GameDay, msg.GlobalTimeOfDay);
             DedicatedWarpActive = msg.WarpActive;
             DedicatedClockTimeScale = msg.TimeScale;
             DedicatedSleepingCount = msg.SleepingCount;
@@ -499,6 +509,7 @@ namespace SailwindCoop.Sync
             _classicCalendar.Clear();
             _lastWorldClockLogicMs = -1L;
             DedicatedAuthoritativeDay = 0;
+            _sharedCalendar.Clear();
             _appliedInitialTimescale = 0f;
             DedicatedWarpActive = false;
             DedicatedClockTimeScale = 1f;

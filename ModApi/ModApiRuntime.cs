@@ -199,7 +199,7 @@ namespace SailwindCoop.ModApi
                 _streamService = new ModStreamServiceImpl(this);
                 _inputService = new ModInputServiceImpl(this);
                 ScopeService = new ModScopeService(modId, ModGuid, new ModScopePort(this));
-                StateBindings = new ModStateBindingCore(new ModStateBindingPort(this));
+                StateBindings = new ModStateBindingCore(new ModStateBindingPort(this), CurrentBindingClockCut);
                 ScopeService.AuthorityChanged += StateBindings.OnAuthorityChanged;
                 WorldOperationsPort = new ModWorldOperationsPort(this);
                 WorldOperations = new ModWorldOperationsClient(WorldOperationsPort);

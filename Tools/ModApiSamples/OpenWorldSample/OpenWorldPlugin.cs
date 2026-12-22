@@ -32,7 +32,7 @@ namespace OpenWorldSample
                 enabled = false; return;
             }
             _timers = new BoundItemTimers(ReadWorldHours, item => CanMark(Key.Item(item), Timer));
-            if (!_timers.Bind(Id, Timer))
+            if (!Bridge.HasSharedGameHours || !_timers.Bind(Id, Timer))
             {
                 _timers = null;
                 Logger.LogWarning("Item timer binding unavailable. No timer actions will run.");
@@ -84,20 +84,19 @@ namespace OpenWorldSample
 
         private void TickWorld(float dt)
         {
-            int day; float localHour; bool paused;
-            if (Bridge.GetGameCalendar(out day, out localHour, out paused) && !paused && day >= 0 &&
-                day != _day && CanMark(Key.Global(), WorldDay)) _day = day;
+            double hours; int nativeDay; float localHour; bool paused;
+            if (!Bridge.TryGetSharedGameHours(out hours) ||
+                !Bridge.GetGameCalendar(out nativeDay, out localHour, out paused) || paused) return;
+            int day = (int)Math.Floor(hours / 24.0);
+            if (day != _day && CanMark(Key.Global(), WorldDay)) _day = day;
         }
 
-        // The binding measures elapsed time using the global sun and game day. Local solar time
-        // changes with longitude and cannot be used for a timer on a moving ship.
+        // The source bridge returns the same accepted world-clock cut as state binding headers.
+        // Old runtimes, local solar time, FreeCam and unconfirmed sessions do not supply one.
         private static double ReadWorldHours()
         {
-            var sun = Sun.sun;
-            if (!Bridge.IsInSession || !sun || GameState.day < 0) return double.NaN;
-            float hour = sun.globalTime;
-            if (!(hour >= 0f && hour <= 24f)) return double.NaN;
-            return GameState.day * 24.0 + hour;
+            double hours;
+            return Bridge.TryGetSharedGameHours(out hours) ? hours : double.NaN;
         }
 
         // Game-thread author hooks; these never move the held item, spend money or change its native state.
