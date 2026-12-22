@@ -12,20 +12,21 @@ namespace SailwindCoop.Runtime
     // One instance per open setup. The only live caller supplies a numbered
     // vanilla slot, never a path. Unity and the profile UI are sampled on the
     // main thread. The worker uses files, DTOs and the same exact lease only.
-    internal sealed class HostPreviewSoloImport
+    internal sealed partial class HostPreviewSoloImport
     {
-        internal enum Step { Inspect, Stage, Deliver, Activate, Done }
+        internal enum Step { Inspect, SetUpProfile, Stage, Deliver, Activate, Done }
 
         internal sealed class Page
         {
             internal readonly Step Next;
             internal readonly string Text;
             internal readonly Approval Import;
-            internal Page(Step next, string text, Approval import = null)
-            { Next = next; Text = text; Import = import; }
+            internal readonly FirstProfile NewProfile;
+            internal Page(Step next, string text, Approval import = null, FirstProfile newProfile = null)
+            { Next = next; Text = text; Import = import; NewProfile = newProfile; }
 
             internal string Action => Next == Step.Inspect ? "Preview this save" :
-                Next == Step.Stage ? "Create private copy" : Next == Step.Deliver ? "Add copy to my worlds" :
+                Next == Step.SetUpProfile ? "Set up this co-op profile" : Next == Step.Stage ? "Create private copy" : Next == Step.Deliver ? "Add copy to my worlds" :
                 Next == Step.Activate ? "Activate this world" : "Show in my worlds";
         }
 
@@ -55,22 +56,27 @@ namespace SailwindCoop.Runtime
                     throw new InvalidDataException("The selected Solo slot or co-op profile does not match the game.");
             }
 
-            internal static Source FromMenu(int slot, LocalInstanceSlot.Lease lease)
+            internal static Source FromMenu(int slot, LocalInstanceSlot.Lease lease, out FirstProfile setup)
             {
+                setup = null;
                 if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot ||
                     !LocalInstanceSlot.IsActiveOwnerLease(lease))
                     throw new InvalidDataException("Select an ordinary Solo slot and the current local profile.");
                 string config = Paths.ConfigPath;
                 if (!EmbeddedOwnerProfile.TryReadForListing(config, out var owner, out bool missing, out string error))
                     throw new InvalidDataException(error);
-                if (missing || owner == null || !owner.IsHeld(config))
-                    throw new InvalidDataException("This local co-op profile has no existing identity. Set it up before importing a Solo save.");
+                if (missing)
+                {
+                    setup = FirstProfile.Capture(slot, lease, config, UnityEngine.Application.persistentDataPath, SaveSlots.GetSlotSavePath(slot));
+                    return null;
+                }
+                if (owner == null || !owner.IsHeld(config)) throw new InvalidDataException("The selected co-op profile changed. Reopen From Solo.");
                 return new Source(slot, lease.Slot, UnityEngine.Application.persistentDataPath, SaveSlots.GetSlotSavePath(slot),
                     config, owner.KeyPath, owner.PlayerId, owner.PublicKey, owner.WorldRoot);
             }
 
             private static string Number(int n) => n.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            private static string CanonicalRoot(string path)
+            internal static string CanonicalRoot(string path)
             {
                 if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
                     throw new InvalidDataException("The native slot and local profile directories must be available.");
@@ -79,7 +85,7 @@ namespace SailwindCoop.Runtime
                     throw new InvalidDataException("A literal native slot and profile directory is required.");
                 return canonical;
             }
-            private static bool SamePath(string exact, string observed) => !string.IsNullOrWhiteSpace(observed) &&
+            internal static bool SamePath(string exact, string observed) => !string.IsNullOrWhiteSpace(observed) &&
                 Path.IsPathRooted(observed) && string.Equals(exact, observed.Replace(Path.AltDirectorySeparatorChar,
                     Path.DirectorySeparatorChar), EmbeddedLocalOwnerPin.PathComparison);
 
@@ -91,16 +97,21 @@ namespace SailwindCoop.Runtime
                 // Do not create import roots under the native save directory,
                 // or inside an unrelated identity/world directory.
                 PreparedSoloWorldImport.RequireDistinctInputRoots(_stageRoot, _primary, _ownerKey);
-                string nativePrefix = _nativeRoot + Path.DirectorySeparatorChar;
-                string ownedPrefix = _ownedRoot + Path.DirectorySeparatorChar;
-                if (ownedPrefix.StartsWith(nativePrefix, EmbeddedLocalOwnerPin.PathComparison) ||
-                    nativePrefix.StartsWith(ownedPrefix, EmbeddedLocalOwnerPin.PathComparison))
-                    throw new InvalidDataException("Choose a local profile separate from the native save directory.");
+                RequireSeparateWorlds(_nativeRoot, _ownedRoot);
                 // Do not touch the private roots on inspection, not even to create them.
                 EmbeddedOwnedWorld.RequireUnlinkedDirectory(_stageRoot, allowMissing: true);
                 EmbeddedOwnedWorld.RequireUnlinkedDirectory(_ownedRoot, allowMissing: true);
                 StoppedWorldPackPreparation.RequireIndependentStorageParent(_configRoot);
                 StoppedWorldPackPreparation.RequireIndependentStorageParent(Path.GetDirectoryName(_ownerKey));
+            }
+
+            internal static void RequireSeparateWorlds(string native, string owned)
+            {
+                string nativePrefix = native + Path.DirectorySeparatorChar;
+                string ownedPrefix = owned + Path.DirectorySeparatorChar;
+                if (ownedPrefix.StartsWith(nativePrefix, EmbeddedLocalOwnerPin.PathComparison) ||
+                    nativePrefix.StartsWith(ownedPrefix, EmbeddedLocalOwnerPin.PathComparison))
+                    throw new InvalidDataException("Choose a local profile separate from the native save directory.");
             }
 
             private FileStream HoldOwner()
@@ -244,20 +255,35 @@ namespace SailwindCoop.Runtime
             // allow reopening the menu to queue more unbounded background jobs.
             if (Interlocked.CompareExchange(ref _workerInUse, 1, 0) != 0)
             {
-                Current = new Page(shown.Next, "Another Solo operation is finishing. Try again shortly.", shown.Import);
+                Current = new Page(shown.Next, "Another Solo operation is finishing. Try again shortly.", shown.Import, shown.NewProfile);
                 return;
             }
+            bool queued = false;
             try
             {
-                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease) : shown.Import.Selected;
+                if (shown.Next == Step.SetUpProfile)
+                {
+                    if (shown.NewProfile == null) throw new InvalidDataException("Reopen the selected profile setup.");
+                    shown.NewProfile.ConfirmOnMainThread(Slot, _lease, Live);
+                    Current = new Page(Step.Inspect, "Local profile ready. Preview the Solo save again. No world was created or started.");
+                    return;
+                }
+                FirstProfile setup = null;
+                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup) : shown.Import.Selected;
                 _pending = Task.Run(() =>
                 {
-                    try { return shown.Next == Step.Inspect ? source.Inspect(Live) : source.Advance(shown, Live); }
+                    try
+                    {
+                        if (setup != null) return setup.PreviewOnWorker(Live);
+                        return shown.Next == Step.Inspect ? source.Inspect(Live) : source.Advance(shown, Live);
+                    }
                     catch (Exception ex) { return Failure(ex); }
                     finally { Interlocked.Exchange(ref _workerInUse, 0); }
                 });
+                queued = true;
             }
-            catch (Exception ex) { Interlocked.Exchange(ref _workerInUse, 0); Current = Failure(ex); }
+            catch (Exception ex) { Current = Failure(ex); }
+            finally { if (!queued) Interlocked.Exchange(ref _workerInUse, 0); }
         }
 
         internal void Poll()

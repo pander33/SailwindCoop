@@ -87,6 +87,57 @@ internal static partial class Program
         f.AssertOriginals();
     }
 
+    private static void M5HostPreviewFirstProfile(M5SoloFixture f)
+    {
+        var type = f.Plugin.GetType("SailwindCoop.Runtime.HostPreviewSoloImport+FirstProfile", true);
+        var slots = f.Plugin.GetType("SailwindCoop.Runtime.LocalInstanceSlot", true);
+        var profile = f.Plugin.GetType("SailwindCoop.Runtime.EmbeddedOwnerProfile", true);
+        var current = slots.GetField("_processLease", M5SoloStatic); object previous = current.GetValue(null);
+        string native = Path.GetDirectoryName(f.Primary), staging = Path.Combine(f.ConfigPath, "solo-import-staging");
+        string worlds = Path.Combine(Path.GetDirectoryName(f.Key), "embedded-worlds");
+        string locks = Path.Combine(f.Root, "profile-locks");
+        string replacement = Path.Combine(f.Root, "initial-fixture-key");
+        byte[] before = File.ReadAllBytes(f.Primary);
+        IDisposable held = null;
+        File.Move(f.Key, replacement);
+        File.Move(f.Key + ".bak", replacement + ".bak");
+        try
+        {
+            current.SetValue(null, null);
+            object[] request = { locks, M5SoloFixture.ProfileSlot, null, "" };
+            Assert((bool)slots.GetMethod("TryAcquireSpecificInDirectory", M5SoloStatic).Invoke(null, request), "Select one disposable test profile.");
+            held = (IDisposable)request[2]; current.SetValue(null, held);
+            void Inspect(string chosen = null) => type.GetMethod("RequireFresh", M5SoloStatic).Invoke(null,
+                new object[] { M5SoloFixture.Slot, held, f.ConfigPath, native, chosen ?? f.Primary });
+            Inspect(); Inspect();
+            Assert(!File.Exists(f.Key) && !Directory.Exists(worlds) && !Directory.Exists(staging), "Inspect is entirely read-only.");
+            M5SoloRefuses(() => Inspect(f.Primary + ".bak"), "ordinary local Solo slot");
+            File.WriteAllText(f.Key + ".bak", "interrupted previous profile");
+            try { M5SoloRefuses(() => Inspect(), "backup"); } finally { File.Delete(f.Key + ".bak"); }
+            string oldCharacter = Path.Combine(native, "coop_profile.2.dat");
+            File.WriteAllText(oldCharacter, "existing private character");
+            try { M5SoloRefuses(() => Inspect(), "not empty"); } finally { File.Delete(oldCharacter); }
+            current.SetValue(null, null);
+            try { M5SoloRefuses(() => Inspect(), "unavailable"); } finally { current.SetValue(null, held); }
+            Assert(!File.Exists(f.Key), "Nonempty or no longer held slots never get a key from preview.");
+            Inspect();
+            object[] init = { f.ConfigPath, native, true, null };
+            Assert((bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init) && init[3] != null && File.Exists(f.Key),
+                "The existing ordinary initializer can create exactly one key in this eligible test profile.");
+            M5SoloRefuses(() => Inspect(), "not empty");
+            Assert(before.SequenceEqual(File.ReadAllBytes(f.Primary)) && !Directory.Exists(worlds) && !Directory.Exists(staging),
+                "Setup alone starts no transfer; a fresh Solo preview must select the newly existing identity.");
+        }
+        finally
+        {
+            current.SetValue(null, previous); held?.Dispose();
+            if (File.Exists(f.Key)) File.Delete(f.Key);
+            File.Move(replacement, f.Key);
+            File.Move(replacement + ".bak", f.Key + ".bak");
+        }
+        f.AssertOriginals();
+    }
+
     private static void M5HostPreviewSoloReject(M5SoloFixture f)
     {
         var s = M5PreviewSource(f);
