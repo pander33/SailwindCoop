@@ -114,6 +114,7 @@ namespace SailwindCoop.Sync
             internal ItemEntry Entry;
             internal ShipItem Item;
             internal ItemRequestMsg Message;
+            internal ItemRequestMsg Drop;
             internal uint Actor, Bubble, Epoch, Revision, Holder;
             internal ulong Session;
             internal LiteNetLib.NetPeer Peer;
@@ -210,6 +211,8 @@ namespace SailwindCoop.Sync
             {
                 if (!_pendingCrateRequests.TryGetValue(id, out var pending)) continue;
                 bool subjectCurrent = CrateSubjectCurrent(pending);
+                // A boat between two simulators refuses item requests. Wait: the held drop would be lost.
+                if (subjectCurrent && pending.Drop != null && CrateDropBlocked(pending)) continue;
                 bool actorCurrent = subjectCurrent && CrateActorCurrent(pending);
                 var decision = CrateRetryFence.Decide(subjectCurrent, actorCurrent,
                     actorCurrent && CrateSourceUnchanged(pending), now, pending.Deadline);
@@ -217,6 +220,10 @@ namespace SailwindCoop.Sync
                 {
                     _pendingCrateRequests.Remove(id);
                     if (decision == CrateRetryDecision.Reject) RejectPendingCrate(pending);
+                    // The insert belongs to an old bubble epoch, but the player has still let go of the item.
+                    if (decision == CrateRetryDecision.Reject ||
+                        (subjectCurrent && pending.Entry.HolderNetId == pending.Actor))
+                        ReplayCrateDrop(pending, inserted: false);
                     continue;
                 }
 
@@ -224,8 +231,22 @@ namespace SailwindCoop.Sync
                 if (status == ItemApplyStatus.Pending) continue;
                 _pendingCrateRequests.Remove(id);
                 SendCrateResult(pending.Entry, pending.Message, pending.Actor, status);
+                ReplayCrateDrop(pending, status == ItemApplyStatus.Applied);
             }
             _crateRequestScratch.Clear();
+        }
+
+        private bool CrateDropBlocked(PendingCrateRequest pending)
+            => DeckAuthorityHeld(pending.Entry) || DeckAuthorityHeld(pending.Drop.BoatIndex);
+
+        private void ReplayCrateDrop(PendingCrateRequest pending, bool inserted)
+        {
+            var drop = pending.Drop;
+            if (drop == null) return;
+            pending.Drop = null;
+            // The insert itself marked the item attached on the sender. Outside the crate it must fall.
+            if (!inserted && pending.Message.CrateId != 0) drop.Attached = false;
+            ApplyAcceptedItemRequest(drop, pending.Peer, pending.Actor, replayOrdered: true);
         }
 
         private void SendCrateResult(ItemEntry entry, ItemRequestMsg request, uint actor, ItemApplyStatus status)
@@ -285,6 +306,9 @@ namespace SailwindCoop.Sync
                 {
                     if (entry.Item == null) continue;
                     ResolveComponents(entry);
+                    // The game adds the inventory in OnLoad, which can run after the entry was resolved.
+                    if (entry.CrateInv == null && entry.Item is ShipItemCrate)
+                        entry.CrateInv = entry.Item.GetComponent<CrateInventory>();
                     if (entry.CrateInv != null) _crateScan.Add(entry.CrateInv);
                 }
             }

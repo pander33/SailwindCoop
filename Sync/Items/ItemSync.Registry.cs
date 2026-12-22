@@ -1356,6 +1356,8 @@ namespace SailwindCoop.Sync
                         fr.InventorySlot = -1;
                         if (wasBeltWithdrawal)
                             SendRequest(fr, ItemAction.State, reliable: true);
+                        // It was put into a crate before the host knew it: the host has not heard of that yet.
+                        if (InCrate(fr.Item)) SendRequest(fr, ItemAction.Crate, reliable: true);
                         bool placedAttach = IsProxyAttached(fr.Item);
                         if (placedAttach) MoveItemToProxy(fr.Item);
                         if (LocalPlayerBoat(resolveNow: true) == null)

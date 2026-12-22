@@ -108,7 +108,7 @@ namespace SailwindCoop.Sync
         private void PreparePendingBeforeBindDrop(ShipItem item)
         {
             _droppedBeforeBind.Add(item);
-            RestoreLocalInventoryVisual(item, inInventory: false);
+            if (!EnterCrateContents(item, "drop before bind")) RestoreLocalInventoryVisual(item, inInventory: false);
             bool placedAttach = IsProxyAttached(item);
             if (placedAttach) MoveItemToProxy(item);
             if (LocalPlayerBoat(resolveNow: true) == null)
@@ -182,7 +182,7 @@ namespace SailwindCoop.Sync
 
             if (isMember)
             {
-                RestoreLocalInventoryVisual(item, inInventory: false);
+                if (!EnterCrateContents(item, "local drop")) RestoreLocalInventoryVisual(item, inInventory: false);
                 // F-place (wall/surface attach): vanilla OnDrop just teleported the PROXY to the attach
                 // pose and set ItemRigidbody.attached. Read the flag before EnsureWorldParentState (its
                 // ExitBoat clears it) and adopt the proxy's pose so the wire carries the attach point,
@@ -252,7 +252,7 @@ namespace SailwindCoop.Sync
                 // The host's own copy may still be a puppet from when a client carried it (a lantern
                 // a client hung on a hook keeps that state while hanging): its ItemRigidbody is off,
                 // so the game would never make it fall. The host's drop gives it back to the game.
-                SetPuppet(item, false);
+                if (!EnterCrateContents(item, "host drop")) SetPuppet(item, false);
                 // F-place: only the proxy is at the attach pose yet — adopt it so the broadcast carries
                 // the wall pose instead of the hand pose (vanilla would sync the visual next FixedUpdate).
                 bool placedAttach = IsProxyAttached(item);
@@ -407,6 +407,14 @@ namespace SailwindCoop.Sync
                     waiting.Companions.TryQueue(msg);
                     return;
                 }
+            }
+            // The game drops an item right after it was put into a crate. While the crate is not ready
+            // yet, the drop waits for the result: applied now, it would cancel the insert.
+            if (!replayOrdered && msg.Action == ItemAction.Drop &&
+                _pendingCrateRequests.TryGetValue(e.InstanceId, out var crateWait) && crateWait.Actor == actor)
+            {
+                crateWait.Drop = msg;
+                return;
             }
             if (msg.Action == ItemAction.Cargo)
             {
@@ -698,7 +706,7 @@ namespace SailwindCoop.Sync
                         freeState.HolderNetId = 0;
                         freeState.Attached = false;
                         RecordHostSentPose(e, freeState, clearDeferredFar: true);
-                        e.WasActive = !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
+                        e.WasActive = !InCrate(e.Item) && !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
                         SessionGateway.Send(freeState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                         Remember("reject lamp-hook #" + e.Index + " hook=" + msg.CrateId + " occupied, actor=" + actor);
                         return;
@@ -745,7 +753,7 @@ namespace SailwindCoop.Sync
                         freeState.HolderNetId = 0;
                         freeState.Attached = false;
                         RecordHostSentPose(e, freeState, clearDeferredFar: true);
-                        e.WasActive = !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
+                        e.WasActive = !InCrate(e.Item) && !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
                         SessionGateway.Send(freeState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
                     Remember("reject lamp-hook item=" + msg.InstanceId + " hook=" + msg.CrateId);
@@ -875,7 +883,8 @@ namespace SailwindCoop.Sync
             RecordHostSentPose(e, state, clearDeferredFar: reliableRelay);
             if (msg.Action == ItemAction.Drop)
             {
-                e.WasActive = !attachedDrop && !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
+                e.WasActive = !attachedDrop && !InCrate(e.Item) && !e.Item.nailed &&
+                    !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
                 e.ReleasedCargoRevision = memberReleased && state.HolderNetId == 0 && state.CrateId == 0 &&
                     state.CargoPort < 0 && state.InventorySlot < 0 && !state.Attached && !state.Nailed
                     ? state.Revision : 0;
@@ -1277,7 +1286,7 @@ namespace SailwindCoop.Sync
                     e.WasActive = false;
                     var releasedState = BuildState(e, _clock.ServerTick);
                     RecordHostSentPose(e, releasedState, clearDeferredFar: true);
-                    e.WasActive = !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
+                    e.WasActive = !InCrate(e.Item) && !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
                     SessionGateway.Send(releasedState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
                 released++;

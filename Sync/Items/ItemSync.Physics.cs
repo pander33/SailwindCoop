@@ -566,9 +566,84 @@ namespace SailwindCoop.Sync
             LogItemTransition("after held " + reason, item);
         }
 
+        private static readonly List<Transform> CrateContentParts = new List<Transform>(8);
+
+        /// <summary>True if the item really lies in a crate. Its crate id alone is not enough: the crate it names
+        /// may no longer exist, and such an item must stay a normal one that can be picked up and dropped.</summary>
+        private static bool InCrate(ShipItem item)
+        {
+            int id = CrateIdOf(item);
+            if (id == 0) return false;
+            var crate = Instance?.CrateInventoryFor(id);
+            if (crate != null) return crate.containedItems?.Contains(item) == true;
+            // A crate that has no shared id yet can only be filled through its open window.
+            var window = CrateInventoryUI.instance;
+            return window != null && window.currentCrate != null && window.currentCrate.containedItems?.Contains(item) == true;
+        }
+
+        /// <summary>An item inside a crate rests as the game leaves it (<c>CrateInventory.InsertItem</c>):
+        /// kinematic, without colliders. The game drops the item right after it was put in, so the drop must not
+        /// give it physics again: a solid kinematic body inside the crate pushes the crate away and flips it.
+        /// Returns false if the item is not in a crate.</summary>
+        private static bool EnterCrateContents(ShipItem item, string reason)
+        {
+            if (item == null || !InCrate(item)) return false;
+            try
+            {
+                RestoreHiddenVisualsOnly(item);
+                if (item is ShipItemBroom) PrepareForRemotePose(item, false);
+                SetRootCollider(item, true);   // the crate window is clicked through it
+                item.GetComponentsInChildren(true, CrateContentParts);
+                foreach (var part in CrateContentParts) part.gameObject.layer = 26;
+                CrateContentParts.Clear();
+                item.transform.localScale = item.inventoryScale * Vector3.one * 0.33f;
+                _puppetAwaitingStart.Remove(item);
+                InvalidatePuppetState(item);
+                var irb = item.GetItemRigidbody();
+                if (irb == null) return true;
+                if (!irb.enabled) irb.enabled = true;
+                irb.attached = irb.disableCol = irb.inStove = true;
+                irb.GetComponentsInChildren(true, PuppetColliders);
+                try
+                {
+                    // The game never enables a sub-collider again, it only switches the trigger flag.
+                    foreach (var col in PuppetColliders)
+                    {
+                        if (col == null) continue;
+                        if (!col.isTrigger) col.isTrigger = true;
+                        if (!col.enabled) col.enabled = true;
+                    }
+                }
+                finally { PuppetColliders.Clear(); }
+                irb.ToggleCollider(false);
+                var body = irb.GetBody();
+                if (body != null)
+                {
+                    if (!body.isKinematic)
+                    {
+                        body.velocity = Vector3.zero;
+                        body.angularVelocity = Vector3.zero;
+                        SetKinematic(body, true);
+                    }
+                    if (!body.detectCollisions) body.detectCollisions = true;   // the game never restores it
+                }
+                // An open window shows the items that have a visible button and hides the rest.
+                var window = CrateInventoryUI.instance;
+                if (window != null && window.showingUI && window.currentCrate != null &&
+                    window.currentCrate.containedItems.Contains(item)) RefreshCrateWindow();
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] EnterCrateContents: " + ex.Message);
+            }
+            LogItemTransition("in crate " + reason, item);
+            return true;
+        }
+
         private static void EnterFreeDynamic(ShipItem item, CoordFrame frame, Vector3 vel, string reason)
         {
             if (ItemComponents.InStove(item)) return;   // a delayed drop of a log that was put into a stove meanwhile
+            if (EnterCrateContents(item, reason)) return;
             LogItemTransition("before free " + reason, item);
             if (frame == CoordFrame.World)
                 EnsureWorldParentState(item);
@@ -713,6 +788,7 @@ namespace SailwindCoop.Sync
         private static void EnterAttachedStatic(ShipItem item, CoordFrame frame, string reason)
         {
             if (ItemComponents.InStove(item)) return;
+            if (EnterCrateContents(item, reason)) return;
             LogItemTransition("before attach " + reason, item);
             if (item != null)
             {
@@ -756,6 +832,7 @@ namespace SailwindCoop.Sync
         private void ScheduleFreeDynamic(ShipItem item, CoordFrame frame, Vector3 vel, string reason)
         {
             if (ItemComponents.InStove(item)) return;
+            if (EnterCrateContents(item, reason)) return;
             LogItemTransition("before pending-free " + reason, item);
             if (item != null)
             {
@@ -882,6 +959,7 @@ namespace SailwindCoop.Sync
                 if (LocalHand(item)) return;
                 item.held = null;
                 if (item is ShipItemOar oar) Instance?.RecordRemoteOarAmount(oar, -1f);
+                if (EnterCrateContents(item, "actor left")) return;
                 SetRemoteInventoryVisual(item, hidden: false);
                 RestoreInteractableLayer(item);
                 if (item is ShipItemBroom) PrepareForRemotePose(item, false);
