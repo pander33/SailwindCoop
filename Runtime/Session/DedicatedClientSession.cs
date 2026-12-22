@@ -953,6 +953,9 @@ namespace SailwindCoop.Runtime
             catch { }
         }
 
+        private static bool IsModWorldOperationReceiptLane(byte channel, DeliveryMethod method) =>
+            channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered;
+
         void INetEventListener.OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
         {
             bool prevUnreliable = ReceivingUnreliable;
@@ -968,6 +971,10 @@ namespace SailwindCoop.Runtime
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
+                // Keep the transaction result on the same ordered interactive lane as its writer.
+                if (msg is ModPacketReliableMsg operationPacket &&
+                    operationPacket.MessageId == ModWorldOperationWire.ResponseId &&
+                    !IsModWorldOperationReceiptLane(channelNumber, deliveryMethod)) return;
                 if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
                     Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);
                 if (msg is WorldAdminEnvelopeMsg chartMsg && chartMsg.SubType == DeckChartWire.Subtype) { if (DeckCharts && State == DedicatedClientState.Playing && _joinCommitted && channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered && DeckChartWire.Read(chartMsg,out var chart)) ChartSync.Instance?.ReceiveDeckChart(chart); return; }

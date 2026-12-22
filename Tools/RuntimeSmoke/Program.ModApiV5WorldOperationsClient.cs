@@ -16,6 +16,7 @@ internal static partial class Program
         Test("Mod API v5 client isolates read-only recovery from pending and uncertain writes", VerifyWorldOperationReadBudget);
         Test("Mod API v5 client scopes unresolved writes and frees room on a durable no-effect receipt", VerifyWorldOperationCapacity);
         Test("Mod API v5 client bounds the process lifetime without evicting an unresolved write", VerifyWorldOperationLifetimeBudget);
+        Test("Mod API v5 client verifies the writer's ordered interactive receipt lane", VerifyWorldOperationReceiptLane);
         Test("Mod API v5 client publishes only a negotiated WorldServer route and keeps Solo unavailable", VerifyWorldOperationLiveWiring);
     }
 
@@ -414,6 +415,27 @@ internal static partial class Program
         p.World = Guid.NewGuid().ToString("N");
         Assert(p.Charge(Guid.NewGuid()), "a durable conflict frees one process write slot");
     });
+
+    private static void VerifyWorldOperationReceiptLane()
+    {
+        WithRuntimeAssembly(asm =>
+        {
+            var client = asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+            var lane = client.GetMethod("IsModWorldOperationReceiptLane", V5Static);
+            var method = lane.GetParameters()[1].ParameterType;
+            var peer = asm.GetType("SailwindCoop.Net.PeerExt", true);
+            byte interactive = (byte)peer.GetField("InteractiveChannel").GetRawConstantValue();
+            foreach (var value in Enum.GetValues(method))
+                for (byte channel = 0; channel < 4; channel++)
+                    Assert((bool)lane.Invoke(null, new object[] { channel, value }) ==
+                        (channel == interactive && value.ToString() == "ReliableOrdered"), "receipt lane");
+        });
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var clientType = plugin.MainModule.GetType("SailwindCoop.Runtime.DedicatedClientSession");
+        var ingress = clientType.Methods.Single(m => m.Name.EndsWith(".OnNetworkReceive", StringComparison.Ordinal));
+        Assert(ingress.Body.Instructions.Any(i => i.Operand is MethodReference m &&
+            m.Name == "IsModWorldOperationReceiptLane"), "the actual receive boundary must enforce the lane");
+    }
 
     private static void VerifyWorldOperationLiveWiring()
     {
