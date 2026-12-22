@@ -531,6 +531,9 @@ internal static partial class Program
             }
             Assert(generation > 1, "The normal owner writer published a genuine successor.");
             var saved = M5SoloSnapshot(cut.Destination);
+            using (var delayedDeliveryReply = M5SoloPrepareActivation(f, cut))
+                Assert(f.Deliver(delayedDeliveryReply) == "AlreadyDelivered",
+                    "An exact delayed delivery retry verifies a later active successor without recopying or activating.");
             using (var repeated = M5SoloPrepareActivation(f, cut))
                 Assert(M5SoloActivate(f, repeated) == "AlreadyActive", "A later valid same-lineage checkpoint is not a second activation.");
             Assert(M5SoloSameFiles(cut.Destination, saved) && M5SoloSameFiles(cut.Stage, original),

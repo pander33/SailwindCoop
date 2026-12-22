@@ -213,13 +213,13 @@ namespace SailwindCoop.Sync
                     Recheck();
                     if (_target.Exists)
                     {
-                        VerifyDelivered();
+                        VerifyDelivered(acceptCompletedActivation: true);
                         return Outcome.AlreadyDelivered;
                     }
                     using var reservation = StoppedWorldPackDeliveryArea.ReserveExactSibling(_target.OwnerRoot, _target.WorldDirectory);
                     if (_target.Exists)
                     {
-                        VerifyDelivered();
+                        VerifyDelivered(acceptCompletedActivation: true);
                         return Outcome.AlreadyDelivered;
                     }
                     using var slot = OwnedWorldPublication.Reserve(_target.OwnerRoot, _target.WorldId);
@@ -320,12 +320,17 @@ namespace SailwindCoop.Sync
                 throw new InvalidDataException("The completed Solo activation changed while verifying the selected destination.");
         }
 
-        private void VerifyDelivered()
+        private void VerifyDelivered(bool acceptCompletedActivation = false)
         {
             try
             {
                 using var delivered = CheckpointWriter.OpenExistingStoppedWorld(_target.WorldDirectory);
-                _image.RequireSame(ReadExactImage(delivered, _target.WorldDirectory));
+                // Only a retry can acknowledge a later phase. Completed activation
+                // independently proves this receipt, profile, world lineage and
+                // private recipient under the destination's ordinary stopped lease.
+                // A just-published mirror must still be the original fenced image.
+                if (!acceptCompletedActivation || !IsAlreadyActive(delivered))
+                    _image.RequireSame(ReadExactImage(delivered, _target.WorldDirectory));
                 Recheck(); // The authoritative stage and the exact delivered path are both held.
             }
             catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
