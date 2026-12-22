@@ -129,7 +129,7 @@ namespace SailwindCoop.WorldServer
                 catch (Exception ex) when (IsReservationContention(ex))
                 {
                     if (wait.ElapsedMilliseconds >= patience)
-                        throw new IOException("Another delivery has reserved this owner profile. Retry when it finishes.", ex);
+                        throw ReservationFailure(ex, reservation, "Another delivery has reserved this owner profile. Retry when it finishes.");
                     // An already prepared mirror can outlast an unrelated short
                     // election. No world.lock is acquired while this root is held.
                     System.Threading.Thread.Sleep(5);
@@ -158,7 +158,7 @@ namespace SailwindCoop.WorldServer
             try { return OpenReservation(reservation); }
             catch (Exception ex) when (IsReservationContention(ex))
             {
-                throw new IOException("This exact World Pack destination is already reserved.", ex);
+                throw ReservationFailure(ex, reservation, "This exact World Pack destination is already reserved.");
             }
         }
 
@@ -180,6 +180,11 @@ namespace SailwindCoop.WorldServer
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(child, allowMissing: false);
             return child;
         }
+
+        // Access denied that outlasts the retry is a permission problem, not another delivery.
+        private static IOException ReservationFailure(Exception error, string path, string busy) =>
+            new IOException(error is UnauthorizedAccessException
+                ? "The world folder lock " + path + " could not be created or opened. " + error.Message : busy, error);
 
         // The exclusive handle is the lease, not the name: a power loss or a restored
         // profile can leave the empty file behind, and nobody holds that one.
