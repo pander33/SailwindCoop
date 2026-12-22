@@ -2,9 +2,14 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 
 internal static partial class Program
 {
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LinkOwnerDisplayFixture(string alias, string primary, IntPtr attributes);
+
     // Same exact profile operation used by the internal stock New command.
     // These are exclusive test slot locks and fixture-only files, not a Unity profile.
     private static void VerifyExplicitNewEmbeddedOwnerProfile()
@@ -25,6 +30,8 @@ internal static partial class Program
             string saves = Path.Combine(root, "unity-profile"), locks = Path.Combine(root, "slot-locks");
             string key = Path.Combine(profiles, "coop_identity.2.key"), backup = key + ".bak";
             string stale = Path.Combine(saves, "coop_profile.2.dat");
+            string display = Path.Combine(profiles, "player-identity.2.txt");
+            string alias = Path.Combine(profiles, "display-alias.txt");
             string marker = Path.Combine(locks, "slot-2.lock.reset.pending");
             string racingKey = Path.Combine(profiles, "race.key");
             string worlds = Path.Combine(profiles, "embedded-worlds");
@@ -87,8 +94,37 @@ internal static partial class Program
                 }
                 finally { token.Dispose(); }
 
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                {
+                    var classic = assembly.GetType("SailwindCoop.Sync.CoopIdentity", true);
+                    Guid generatedDisplay = (Guid)Invoke(classic, null, "Load", profiles);
+                    Assert(generatedDisplay != Guid.Empty && File.Exists(display) && !File.Exists(key),
+                        "the very same Awake helper writes the display sidecar without a WorldServer actor");
+                    byte[] displayBytes = File.ReadAllBytes(display);
+
+                    File.WriteAllText(display, "not a generated identity");
+                    Assert(!Initialize(out _) && !File.Exists(key), "an incompatible display file is not an empty slot");
+                    File.WriteAllBytes(display, displayBytes);
+                    File.WriteAllBytes(display + ".bak", displayBytes);
+                    Assert(!Initialize(out _) && !File.Exists(key), "a display backup is still recovery evidence");
+                    File.Delete(display + ".bak");
+                    File.WriteAllBytes(display + ".interrupted.tmp", displayBytes);
+                    Assert(!Initialize(out _) && !File.Exists(key), "a staged display write is still recovery evidence");
+                    File.Delete(display + ".interrupted.tmp");
+                    File.WriteAllBytes(stale, known);
+                    Assert(!Initialize(out _) && !File.Exists(key), "a valid display does not mask an actual character save");
+                    File.Delete(stale);
+                    Assert(LinkOwnerDisplayFixture(alias, display, IntPtr.Zero), "fixture filesystem can make a hard link");
+                    Assert(!Initialize(out _) && !File.Exists(key), "a hard-linked display file is not an ordinary local primary");
+                    File.Delete(alias);
+
+                    Assert(Initialize(out var withDisplay) && withDisplay != null && File.Exists(key) &&
+                        !File.Exists(backup) && File.ReadAllBytes(display).SequenceEqual(displayBytes) &&
+                        (Guid)Invoke(classic, null, "Load", profiles) == generatedDisplay,
+                        "explicit New creates a WorldServer actor despite Awake's lone display GUID, without replacing that GUID");
+                }
                 Assert(Initialize(out var created) && created != null && File.Exists(key) && !File.Exists(backup),
-                    "explicit New durably creates one primary in the exact empty slot");
+                    "explicit New opens the primary in the selected slot");
                 generated = File.ReadAllBytes(key);
                 Assert(ReadOnly() && Initialize(out var reopened, mayCreate: false) && Player(created) != Guid.Empty &&
                     Player(created) == Player(reopened) && PublicKey(created) == PublicKey(reopened) &&
@@ -117,7 +153,8 @@ internal static partial class Program
                 if (generated != null) Array.Clear(generated, 0, generated.Length);
                 slot.SetValue(null, prior);
                 held?.Dispose();
-                foreach (string file in new[] { marker, stale, key, backup, racingKey, racingKey + ".bak", Path.Combine(locks, "slot-2.lock") })
+                foreach (string file in new[] { marker, stale, key, backup, display, alias, display + ".bak",
+                    display + ".interrupted.tmp", racingKey, racingKey + ".bak", Path.Combine(locks, "slot-2.lock") })
                     if (File.Exists(file)) File.Delete(file);
                 foreach (string dir in new[] { locks, saves, profiles, config, root })
                     if (Directory.Exists(dir)) Directory.Delete(dir);

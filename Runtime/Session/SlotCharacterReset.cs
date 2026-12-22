@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Runtime
 {
@@ -128,10 +129,47 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        // Reuse the strict, read-only inventory for an explicit New owner's
-        // missing-key case. An inaccessible or malformed path cannot look empty.
-        internal static bool IsEmptyForNewOwner(string configDirectory, string saveDirectory, int slot) =>
-            BuildPlan(configDirectory, saveDirectory, slot).Count == 0;
+        // Reuse the strict, read-only inventory for an explicit New owner's missing-key case.
+        // Awake creates a local presentation/legacy GUID even in a fresh slot. That lone
+        // canonical primary does not attest a WorldServer actor; all other reset evidence
+        // (including backups and unfinished writes of this very file) still blocks New.
+        internal static bool IsEmptyForNewOwner(string configDirectory, string saveDirectory, int slot)
+        {
+            var files = BuildPlan(configDirectory, saveDirectory, slot);
+            if (files.Count == 0) return true;
+            if (files.Count != 1) return false;
+            string display = Path.Combine(configDirectory,
+                LocalInstanceSlot.FormatSlotFileName("player-identity.txt", slot));
+            if (!string.Equals(files[0], display, StringComparison.OrdinalIgnoreCase)) return false;
+            return IsOrdinaryDisplayIdentity(display);
+        }
+
+        private static bool IsOrdinaryDisplayIdentity(string path)
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (!WindowsRegularReadHandle.Matches(stream.SafeFileHandle, path)) return false;
+            // CoopIdentity writes a nonempty lowercase N-format GUID through a UTF-8 StreamWriter.
+            // Accept the exact generated payload with or without the UTF-8 preamble, no trimming.
+            const int guidLength = 32;
+            long length = stream.Length;
+            if (length != guidLength && length != guidLength + 3) return false;
+            var bytes = new byte[(int)length];
+            int read = 0;
+            while (read < bytes.Length)
+            {
+                int n = stream.Read(bytes, read, bytes.Length - read);
+                if (n == 0) return false;
+                read += n;
+            }
+            int offset = bytes.Length - guidLength;
+            if (offset != 0 && (bytes[0] != 0xEF || bytes[1] != 0xBB || bytes[2] != 0xBF)) return false;
+            for (int i = offset; i < bytes.Length; i++)
+                if (!(bytes[i] >= (byte)'0' && bytes[i] <= (byte)'9' ||
+                    bytes[i] >= (byte)'a' && bytes[i] <= (byte)'f'))
+                    return false;
+            return Guid.TryParseExact(Encoding.ASCII.GetString(bytes, offset, guidLength), "N", out var guid) &&
+                guid != Guid.Empty;
+        }
 
         private static List<string> BuildPlan(string configDirectory, string saveDirectory, int slot)
         {

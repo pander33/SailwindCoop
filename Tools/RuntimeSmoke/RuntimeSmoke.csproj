@@ -142,6 +142,7 @@
     <Compile Include="..\..\Runtime\Session\ClassicGuestExit.cs" Link="ClassicGuestExit.cs" />
     <Compile Include="..\..\Runtime\Session\LocalInstanceSlot.cs" Link="LocalInstanceSlot.cs" />
     <Compile Include="..\..\Runtime\Session\SlotCharacterReset.cs" Link="SlotCharacterReset.cs" />
+    <Compile Include="..\..\WorldServer\Storage\WindowsRegularReadHandle.cs" Link="WindowsRegularReadHandle.cs" />
     <Compile Include="..\..\Runtime\UI\CoopKeybindLogic.cs" Link="CoopKeybindLogic.cs" />
     <Compile Include="..\..\Runtime\UI\NativeSettingsPageToggle.cs" Link="NativeSettingsPageToggle.cs" />
     <Compile Include="..\..\Runtime\UI\NativeMenuTemplate.cs" Link="NativeMenuTemplate.cs" />
