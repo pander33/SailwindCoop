@@ -8,6 +8,8 @@ This document details `namespace SailwindCoop.ModApi`, safe wrappers over Sailwi
 
 ## 1. Public `namespace SailwindCoop.ModApi` ([current version](VERSIONS.md))
 
+The single-file source bridge can probe `HasOpenWorldScopes` separately from the reported ABI. Register once with `TryCreateSelfSynced(..., out bridge)` to keep the usual lifecycle/entity helpers and suppress only your mod's built-in adapter. A missing method or an unregistered GUID returns `WorldInactive`, not permission to write or to run a Solo fallback. These optional methods do not imply that atomic economy operations are available. See the [open-world compatibility guide](08-MAKE-YOUR-MOD-COMPATIBLE.md).
+
 ### 1.1. Entry Point (`CoopModApi`)
 ```csharp
 namespace SailwindCoop.ModApi

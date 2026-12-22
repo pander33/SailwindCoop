@@ -6,6 +6,8 @@ The current protocol is **143** for standalone Dedicated (`.NET 10` `SailwindCoo
 
 ## Specification Map
 
+Start here when porting an existing mod: [Making a mod work in an open Sailwind world](08-MAKE-YOUR-MOD-COMPATIBLE.md).
+
 | Document | Scope |
 |---|---|
 | [01. Registration & Wire Protocol](01-REGISTRATION-AND-WIRE-PROTOCOL.md) | `ModRegistrationSpec`, `ClientOptional` / `SessionSymmetric` / `WorldCritical` policies, `HelloExt` (`200`) integration, 6-byte `(uint ModId, ushort MessageId)` addressing, exact binary wire formats for `MsgType 223..228` |

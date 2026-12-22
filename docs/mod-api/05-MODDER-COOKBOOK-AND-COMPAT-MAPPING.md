@@ -8,6 +8,8 @@ This document presents five end-to-end C# integration patterns built on `Sailwin
 
 ## 1. Five Reference Integration Recipes
 
+For a running C# 5 example of item, vessel and global scopes, see [OpenWorldSample](../../Tools/ModApiSamples/OpenWorldSample/README.md). Its timer uses the elapsed *game* hours provided to `Apply` after a rejoin; another person's local wall clock is not a shared timer. State snapshots can be applied repeatedly. Never spawn the product or debit the wallet from an `Apply` callback. See the [open-world compatibility guide](08-MAKE-YOUR-MOD-COMPATIBLE.md).
+
 ### Recipe 1. Vessel Paint / Upgrade with `2400 m` Prewarm (`BoatColors` / `SailCustomization` pattern)
 **Goal:** An owner repaints a hull in port; the tint persists in the world save and renders for oncoming crews at the `2400 m` horizon (`BubblePrewarm`) before bubbles merge.
 
