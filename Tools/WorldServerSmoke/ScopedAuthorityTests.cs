@@ -20,6 +20,8 @@ internal static partial class Program
             () => TestScopedNegotiation(tempRoot));
         Test("Scoped admission and vessel lease are separate authenticated grants; previous scope samples stay stale",
             () => TestScopedJoinAndLease(tempRoot));
+        Test("Scoped trapdoor click reaches the simulator; quick target and quiet snapshot reach only its crew",
+            () => TestScopedDeckInteractions(tempRoot));
         Test("Scoped private-reputation journal checks startup, bounded continuity, revision and viewer", TestScopedPrivateReputationWindow);
         Test("Scoped joins absorb real steady private reputation traffic but resnapshot related or unknown durable writes",
             () => TestScopedSlowCut(tempRoot));

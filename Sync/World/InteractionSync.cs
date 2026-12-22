@@ -10,10 +10,10 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Forwards discrete boat button presses to the host. A <see cref="ControlEventMsg"/> identifies the button
-    /// by its index in the boat hierarchy. The host replays the handler and publishes the resulting state.
+    /// Routes discrete boat button presses through WorldServer. A <see cref="ControlEventMsg"/> identifies the
+    /// button by its index in the boat hierarchy. The active simulator replays the handler and publishes its state.
     /// Continuous winch and wheel adjustments travel through <see cref="ControlsSync"/>. Replaying a primary grab
-    /// or pickup would take over the host’s pointer. Alternate actions such as quick release can be forwarded.
+    /// or pickup would take over the simulator's pointer. Alternate actions such as quick release can be forwarded.
     /// </summary>
     public sealed class InteractionSync
     {
@@ -26,7 +26,6 @@ namespace SailwindCoop.Sync
         private readonly HatchPreview _hatchPreview;
 
         private readonly NetClock _clock;
-        private readonly CoopNet _classicNet;
 
         private Transform _cachedBoat;
         private GoPointerButton[] _buttons = Array.Empty<GoPointerButton>();
@@ -76,13 +75,9 @@ namespace SailwindCoop.Sync
         }
         public int ButtonCount { get { if (_fleet == null) return _buttons.Length; int n = 0; foreach (var c in _fleet.Values) n += c.ButtonCount; return n; } }
 
-        internal InteractionSync(NetClock clock) : this(clock, null) { }
-        public InteractionSync(CoopNet net) : this(net?.Clock, net) { }
-
-        private InteractionSync(NetClock clock, CoopNet classicNet)
+        internal InteractionSync(NetClock clock)
         {
             _clock = clock;
-            _classicNet = classicNet;
             Instance = this;
             _hatchPreview = new HatchPreview();
             _forces = new DeckForcePlayback();
@@ -112,10 +107,10 @@ namespace SailwindCoop.Sync
             // immediately. The outer input fence cannot see the new target yet.
             if (DedicatedBoatAccess.BlocksLocalHatch(btn)) return true;
             var context = self._fleet != null ? self.ForButton(btn) : self;
-            if (context != null ? SessionGateway.SimulatesBoat(context._boatId) : CoopNet.IsP2PHost(self._classicNet)) return false;
-            // The real hatch awaits the host; the click postfix starts a visual preview.
+            if (context != null && SessionGateway.SimulatesBoat(context._boatId)) return false;
+            // The real hatch awaits the simulator; the click postfix starts a visual preview.
             // Harmony still runs the postfix when this prefix skips the original method.
-            // A hatch outside the owned fleet has no host replay, so it stays a local toggle.
+            // A hatch outside the owned fleet has no simulator replay, so it stays a local toggle.
             if (btn is GPButtonTrapdoor) return context != null;
             if (InteractionPolicy.Classify(btn) != InteractPolicy.HostOnly) return false;
 
@@ -406,27 +401,25 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void SendHatchState(GPButtonTrapdoor hatch, int index, LiteNetLib.NetPeer peer = null)
+        private void SendHatchState(GPButtonTrapdoor hatch, int index)
         {
             var state = new ControlEventMsg { BoatIndex = _boatId, LayoutHash = _layoutHash,
                 Index = (ushort)index, Kind = InteractKind.HatchState, HatchOpen = hatch.IsOpen() };
-            if (peer == null) SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            else peer.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
-        /// <summary>One baseline for a joining peer or newly bound hull; no interaction is invented.</summary>
-        public void SendInitialHatches(LiteNetLib.NetPeer peer = null)
+        /// <summary>Publish the current targets for a resync or newly bound hull; no interaction is invented.</summary>
+        internal void SendInitialHatches()
         {
             if (!SessionGateway.IsConnected()) return;
-            if (_fleet != null) { foreach (var c in _fleet.Values) c.SendInitialHatches(peer); return; }
+            if (_fleet != null) { foreach (var c in _fleet.Values) c.SendInitialHatches(); return; }
             if (!SessionGateway.SimulatesBoat(_boatId)) return;
             for (int i = 0; i < _buttons.Length; i++)
             {
                 if (!(_buttons[i] is GPButtonTrapdoor hatch)) continue;
                 var state = new HatchSnapshotMsg { BoatIndex = _boatId, LayoutHash = _layoutHash,
                     Index = (ushort)i, Open = hatch.IsOpen() };
-                if (peer == null) SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                else peer.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
         }
 
@@ -535,7 +528,7 @@ namespace SailwindCoop.Sync
 
         internal void ApplyForces(float dt)
         {
-            if (!SessionGateway.IsConnected() || (!CoopNet.IsP2PHost(_classicNet) && !SessionGateway.IsBubbleLeader()) || !GameState.playing || GameState.currentlyLoading) return;
+            if (!SessionGateway.IsBubbleLeader() || !GameState.playing || GameState.currentlyLoading) return;
             _forces.Apply(dt);
         }
 

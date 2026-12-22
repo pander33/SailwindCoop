@@ -534,7 +534,6 @@ namespace SailwindCoop.Runtime
                             Items.SendTradeSaleBaseline(fromPeer);
                             FurstMateCompat.ResyncTo(fromPeer);
                             CustomPaintingsCompat.ResyncTo(fromPeer);
-                            Interactions.SendInitialHatches(fromPeer);
                             Missions.SendBaseline(fromPeer);
                             Shop.SendBaseline(fromPeer);
                             SailwindCoop.ModApi.ModApiRuntime.OnP2PClientReady(netId, fromPeer);

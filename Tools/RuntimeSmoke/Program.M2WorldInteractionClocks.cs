@@ -1,6 +1,8 @@
 using System;
+using System.Collections;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.Serialization;
 using Mono.Cecil;
 
 internal static partial class Program
@@ -22,6 +24,17 @@ internal static partial class Program
             Constructs(dedicatedCtor, "CrestPhaseSlewer", "NetClock"),
             "every live constructor must take the WorldServer clock rather than the Classic transport");
         var interactionCode = Find("InteractionSync");
+        Assert(!interactionCode.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
+            interactionCode.Methods.Where(m => m.IsConstructor).All(m =>
+                m.Parameters.All(p => p.ParameterType.Name != "CoopNet")) &&
+            Method("InteractionSync", "SendInitialHatches").Parameters.Count == 0 &&
+            Method("InteractionSync", "SendHatchState").Parameters.Count == 2 &&
+            new[] { "SendInitialHatches", "SendHatchState" }.All(name =>
+                Method("InteractionSync", name).Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                    call.DeclaringType.Name == "SessionGateway" && call.Name == "Send") &&
+                !Method("InteractionSync", name).Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                    call.DeclaringType.Name == "PeerExt" && call.Name == "Send")),
+            "both actual hatch targets and quiet snapshots must go through the WorldServer link");
         Assert(interactionCode.Methods.Concat(interactionCode.NestedTypes.SelectMany(t => t.Methods))
             .Where(m => m.HasBody).Any(m => Constructs(m, "InteractionSync", "NetClock", "Transform", "UInt16") &&
                 m.Body.Instructions.Any(i => i.Operand is FieldReference field && field.Name == "_clock")),
@@ -71,6 +84,7 @@ internal static partial class Program
                 long tick = (long)interaction.GetType().GetField("_lastEventTick", hidden).GetValue(interaction);
                 long now = (long)clockType.GetProperty("ServerTick").GetValue(clock);
                 Assert(tick >= 123480L && now >= tick, "a direct interaction callback stamps server time, not the local clock");
+                VerifyScopedHatchTargets(assembly, interaction);
             }
             finally
             {
@@ -78,5 +92,64 @@ internal static partial class Program
                 windInstance?.GetSetMethod(true).Invoke(null, new[] { previousWind });
             }
         });
+    }
+
+    private static void VerifyScopedHatchTargets(Assembly assembly, object interaction)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var coopType = assembly.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
+        var active = coopType.GetProperty("Instance");
+        var previous = active.GetValue(null);
+        var coop = FormatterServices.GetUninitializedObject(coopType);
+        var clientType = assembly.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+        var auth = Activator.CreateInstance(assembly.GetType("SailwindCoop.Sync.CoopSessionContext", true));
+        var client = Activator.CreateInstance(clientType, auth, null, null, null);
+        coopType.GetProperty("Dedicated").SetValue(coop, client);
+        var phase = clientType.GetProperty("State");
+        phase.SetValue(client, Enum.Parse(phase.PropertyType, "WaitingCatchUp"));
+        var peerField = clientType.GetField("_serverPeer", hidden);
+        var current = FormatterServices.GetUninitializedObject(peerField.FieldType);
+        var previousPeer = FormatterServices.GetUninitializedObject(peerField.FieldType);
+        peerField.SetValue(client, current);
+        var sync = interaction.GetType();
+        var pending = (IDictionary)sync.GetField("_pendingHatches", hidden).GetValue(interaction);
+        const ushort boat = 24, index = 47;
+
+        void Apply(bool quick, bool open, object peer)
+        {
+            var type = assembly.GetType("SailwindCoop.Net." + (quick ? "ControlEventMsg" : "HatchSnapshotMsg"), true);
+            var msg = Activator.CreateInstance(type);
+            type.GetField("BoatIndex").SetValue(msg, boat);
+            type.GetField("Index").SetValue(msg, index);
+            type.GetField(quick ? "HatchOpen" : "Open").SetValue(msg, open);
+            if (quick)
+            {
+                var kind = type.GetField("Kind");
+                kind.SetValue(msg, Enum.Parse(kind.FieldType, "HatchState"));
+            }
+            sync.GetMethod(quick ? "OnControlEvent" : "OnHatchSnapshot").Invoke(interaction, new[] { msg, peer });
+        }
+
+        void AssertTarget(bool open, bool quick, string message)
+        {
+            var entry = ((IDictionary)pending[boat])[index];
+            var target = entry.GetType().GetField("Target").GetValue(entry);
+            Assert((bool)target.GetType().GetProperty("Target").GetValue(target) == open &&
+                (bool)target.GetType().GetProperty("HasInteraction").GetValue(target) == quick, message);
+        }
+
+        try
+        {
+            active.SetValue(null, coop);
+            Apply(quick: false, open: true, peer: previousPeer);
+            Assert(pending.Count == 0, "a former server link cannot seed an unloaded hatch");
+            Apply(quick: false, open: false, peer: current);
+            AssertTarget(open: false, quick: false, "a snapshot seeds closed without playing an interaction");
+            Apply(quick: true, open: true, peer: current);
+            AssertTarget(open: true, quick: true, "an actual open event survives while the hull is being attached");
+            Apply(quick: false, open: false, peer: current);
+            AssertTarget(open: false, quick: true, "an updated snapshot cannot erase the queued real interaction");
+        }
+        finally { active.SetValue(null, previous); }
     }
 }
