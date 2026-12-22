@@ -3,7 +3,6 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using Crest;
-using SailwindCoop.Net;
 using UnityEngine;
 
 namespace SailwindCoop.Runtime
@@ -40,21 +39,13 @@ namespace SailwindCoop.Runtime
                 var sb = new StringBuilder(8192);
                 var ci = CultureInfo.InvariantCulture;
 
-                var net = coop != null ? coop.Net : null;
-                string role = net != null ? net.Role.ToString() : "none";
+                string role = CoopReport.SessionRole(coop);
 
                 sb.Append("# SailwindCoop water dump\n");
                 Kv(sb, "taken.utc", DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff", ci));
                 Kv(sb, "mod.version", Plugin.Version);
                 Kv(sb, "protocol.version", CoopReport.ActiveProtocolVersion(coop));
-                Kv(sb, "role", role);
-                if (net != null)
-                {
-                    Kv(sb, "net.state", net.State.ToString());
-                    Kv(sb, "net.rtt.ms", F(net.Clock.RttMs));
-                    Kv(sb, "net.clockOffset.ms", F(net.Clock.OffsetMs));
-                    Kv(sb, "net.serverTick.ms", net.Clock.ServerTick.ToString(ci));
-                }
+                CoopReport.AppendWorldServerLink(sb, coop, "role");
 
                 // время
                 sb.Append('\n');

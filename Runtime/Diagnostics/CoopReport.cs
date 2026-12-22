@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using SailwindCoop.Net;
@@ -14,9 +15,10 @@ namespace SailwindCoop.Runtime
 			{
 				string dir = Path.Combine(BepInEx.Paths.GameRootPath, "debug");
 				Directory.CreateDirectory(dir);
-				// Two copies of the game on one PC write into the same folder: the role tells them apart.
-				string role = coop == null || coop.Net == null ? "none" : coop.Net.Role.ToString().ToLowerInvariant();
-				string path = Path.Combine(dir, "coop-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + "-" + role + ".txt");
+				// Several clients can export to the same folder in the same frame.
+				string role = SessionRole(coop).ToLowerInvariant();
+				string path = Path.Combine(dir, "coop-report-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) +
+					"-" + role + "-" + Guid.NewGuid().ToString("N") + ".txt");
 				File.WriteAllText(path, Build(coop), Encoding.UTF8);
 				return "Report written: " + path;
 			}
@@ -52,20 +54,101 @@ namespace SailwindCoop.Runtime
 			return result;
 		}
 
-		internal static string ActiveProtocolVersion(CoopBehaviour coop)
+		internal static string SessionRole(CoopBehaviour coop) =>
+			coop?.IsBubbleHosting == true ? "EmbeddedHost" :
+			(coop?.Dedicated?.State ?? DedicatedClientState.Idle) != DedicatedClientState.Idle ? "WorldServerClient" : "none";
+
+		internal static string ActiveProtocolVersion(CoopBehaviour coop) =>
+			coop?.IsDedicatedActive == true || coop?.IsBubbleHosting == true
+				? Protocol.VersionForHost(dedicated: true).ToString(CultureInfo.InvariantCulture)
+				: "none";
+
+		internal static void AppendWorldServerLink(StringBuilder sb, CoopBehaviour coop, string roleKey)
 		{
-			if (coop != null && coop.IsDedicatedActive)
-				return Protocol.VersionForHost(dedicated: true).ToString(System.Globalization.CultureInfo.InvariantCulture);
-			CoopNet net = coop == null ? null : coop.Net;
-			if (net != null && net.Role != Role.None && net.State != LinkState.Idle)
-				return Protocol.VersionForHost(dedicated: false).ToString(System.Globalization.CultureInfo.InvariantCulture);
-			return "none";
+			var session = coop?.Dedicated;
+			bool linked = session?.IsActive == true && session.IsConnected;
+			Put(sb, roleKey, SessionRole(coop));
+			Put(sb, "net.state", session?.State ?? DedicatedClientState.Idle);
+			Put(sb, "net.connected", linked);
+			Put(sb, "net.published", linked && session.HasPublishedWorldSession);
+			Put(sb, "net.myNetId", linked ? session.AssignedNetId : 0u);
+			var clock = linked ? coop.SessionClock : null;
+			bool sampled = clock?.HasSample == true;
+			Put(sb, "net.rtt.ms", sampled ? clock.RttMs.ToString("0.###", CultureInfo.InvariantCulture) : "unknown");
+			Put(sb, "net.clockOffset.ms", sampled ? clock.OffsetMs.ToString("0.###", CultureInfo.InvariantCulture) : "unknown");
+			Put(sb, "net.serverTick.ms", sampled ? clock.ServerTick.ToString(CultureInfo.InvariantCulture) : "unknown");
+		}
+
+		private static void AppendWorldServerRoster(StringBuilder sb, DedicatedClientSession session)
+		{
+			var scope = session?.AuthorityInternal;
+			bool live = session?.HasPublishedWorldSession == true && session.IsConnected;
+			if (!live || scope?.HasBubbleAssignment != true || scope.LocalNetId == 0u ||
+				scope.LocalNetId != session.AssignedNetId)
+			{
+				Put(sb, "roster.state", live ? "awaiting bubble" : "not live");
+				Put(sb, "roster.count", 0);
+				return;
+			}
+
+			Put(sb, "net.bubble.id", scope.ActiveBubbleId);
+			Put(sb, "net.bubble.epoch", scope.ActiveBubbleEpoch);
+			Put(sb, "net.peers", session.Bubbles.OtherMemberCount);
+			var roster = session.LatestCrewRoster;
+			bool hasRoster = session.PlayerId != Guid.Empty && roster?.LocalPlayerId == session.PlayerId;
+			Put(sb, "roster.state", hasRoster ? "current bubble" : "membership only");
+			uint[] members = session.Bubbles.CopyMemberNetIds();
+			Put(sb, "roster.count", members.Length);
+			for (int i = 0; i < members.Length; i++)
+			{
+				uint id = members[i];
+				string name = hasRoster ? session.ResolveOnlinePlayerName(id) : null;
+				if (string.IsNullOrWhiteSpace(name)) name = id == scope.LocalNetId ? session.LocalPlayerName : "unknown";
+				ushort ping = OnlinePlayerEntryDto.UnknownPing;
+				if (hasRoster && roster.OnlinePlayers != null)
+				{
+					foreach (var row in roster.OnlinePlayers)
+					{
+						if (row?.NetId != id) continue;
+						ping = row.PingMs;
+						break;
+					}
+				}
+				Put(sb, "roster." + i, "id=" + id + "; name=" + SafeDisplayName(name) +
+					"; local=" + (id == scope.LocalNetId) + "; bubbleLeader=" + (id == scope.LeaderNetId) +
+					"; ping=" + (ping == OnlinePlayerEntryDto.UnknownPing ? "unknown" : ping.ToString(CultureInfo.InvariantCulture)));
+			}
+		}
+
+		private static void AppendWorldServerJoin(StringBuilder sb, DedicatedClientSession session)
+		{
+			if (session == null) return;
+			Put(sb, "net.lastReject", session.LastRejectReason);
+			// The UI and existing log tail keep the free-form details. Do not copy
+			// endpoint addresses, filesystem paths or arbitrary server text into the summary.
+			Put(sb, "net.hasErrorDetail", !string.IsNullOrEmpty(session.LastError));
+			Put(sb, "net.hasDisconnectDetail", !string.IsNullOrEmpty(session.LastDisconnectReason));
+			if (!session.IsActive) return;
+			Put(sb, "join.templateReady", session.Bootstrap.TemplateReady);
+			Put(sb, "join.bootstrapReady", session.Bootstrap.BootstrapReady);
+		}
+
+		private static string SafeDisplayName(string text)
+		{
+			if (string.IsNullOrEmpty(text)) return "";
+			int len = Math.Min(text.Length, 64);
+			var line = new StringBuilder(len);
+			for (int i = 0; i < len; i++)
+			{
+				char c = text[i];
+				line.Append(char.IsControl(c) || c == '\u2028' || c == '\u2029' ? ' ' : c);
+			}
+			return line.ToString();
 		}
 
 		private static string Build(CoopBehaviour coop)
 		{
 			var sb = new StringBuilder(4096);
-			CoopNet net = coop == null ? null : coop.Net;
 			Put(sb, "generated.utc", DateTime.UtcNow.ToString("O"));
 			Put(sb, "generated.local", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
 			Put(sb, "mod.version", Plugin.Version);
@@ -98,33 +181,11 @@ namespace SailwindCoop.Runtime
 					"; recovering=" + GameState.recovering + "; loading=" + GameState.currentlyLoading +
 					"; onBoat=" + (GameState.currentBoat != null) + "; cursorMenu=" + GameState.inCursorMenu);
 			});
-			if (net != null)
-			{
-				Put(sb, "net.myNetId", net.MyNetId);
-				Put(sb, "net.role", net.Role);
-				Put(sb, "net.state", net.State);
-				Put(sb, "net.peers", net.PeerCount);
-				Put(sb, "net.acceptingClients", net.AcceptingClients);
-				Put(sb, "net.rtt.ms", net.Clock.HasSample ? net.Clock.RttMs.ToString("0") : "unknown");
-				Put(sb, "net.clockOffset.ms", net.Clock.HasSample ? net.Clock.OffsetMs.ToString("0") : "unknown");
-				Put(sb, "net.lastError", net.LastError);
-				Put(sb, "net.lastDisconnect", net.LastDisconnectReason);
-				SessionMemberInfo[] roster = net.RosterSnapshot;
-				Put(sb, "roster.count", roster.Length);
-				for (int i = 0; i < roster.Length; i++)
-				{
-					SessionMemberInfo m = roster[i];
-					string peerBuild = net.GetPeerGameBuild(m.NetId);
-					Put(sb, "roster." + i, "id=" + m.NetId + "; name=" + m.Name + "; host=" + m.IsHost +
-						"; state=" + m.State + "; ping=" + m.PingMs + "; boat=" + m.BoatIndex + "; mod=" + m.ModVersion +
-						(string.IsNullOrEmpty(peerBuild) ? "" : "; game=" + peerBuild));
-				}
-			}
+			AppendWorldServerLink(sb, coop, "net.role");
+			AppendWorldServerJoin(sb, coop?.Dedicated);
+			AppendWorldServerRoster(sb, coop?.Dedicated);
 			if (coop != null)
 			{
-				Put(sb, "save.receiving", coop.SaveTransfer != null && coop.SaveTransfer.Receiving);
-				Put(sb, "save.progress", coop.SaveTransfer == null ? "unknown" : coop.SaveTransfer.Progress.ToString("0.000"));
-				Put(sb, "save.coopSlot", coop.SaveTransfer == null ? "unknown" : CoopSettingsLogic.FormatSaveSlot(coop.SaveTransfer.CoopSlot));
 				Put(sb, "save.currentSlot", SaveSlots.currentSlot);
 				Put(sb, "joinPause.active", coop.Pause != null && coop.Pause.Active);
 				Put(sb, "joinPause.pending", coop.Pause == null ? 0 : coop.Pause.PendingCount);

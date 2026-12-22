@@ -61,6 +61,15 @@ namespace SailwindCoop.Sync
 
         public bool HasMember(uint netId) => netId != 0u && _currentMembers.Contains(netId);
 
+        internal uint[] CopyMemberNetIds()
+        {
+            if (_currentMembers.Count == 0) return Array.Empty<uint>();
+            var snapshot = new uint[_currentMembers.Count];
+            _currentMembers.CopyTo(snapshot);
+            Array.Sort(snapshot);
+            return snapshot;
+        }
+
         public BubbleClientController(CoopSessionContext authority, BoatSync boats)
         {
             _authority = authority ?? throw new ArgumentNullException(nameof(authority));
