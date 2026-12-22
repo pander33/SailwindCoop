@@ -499,38 +499,51 @@ internal static class EmbeddedRelayInvitationTests
         return parsed;
     }
 
+    private static JoinLinkTarget Udp()
+    {
+        if (!SteamJoinLink.TryParseTarget(SteamJoinLink.FormatServer("play.example", 7777), out var parsed))
+            throw new Exception("test setup could not parse real warm UDP invite");
+        return parsed;
+    }
+
+    private static bool Capture(EmbeddedRelayInvitations inbox, ulong recipient, ulong owner, JoinLinkTarget link)
+    {
+        JoinLinkTarget none = default;
+        return inbox.Capture(recipient, owner, link, ref none);
+    }
+
     internal static void Run(Action<string, Action> test)
     {
         test("M6 warm Relay invite binds its recipient and originating account and hands off exactly once", () =>
         {
             var inbox = new EmbeddedRelayInvitations();
             var link = Relay(Owner, 0);
-            Check(!inbox.Capture(Recipient, Owner, link) && inbox.Open(0) == null, "not armed without a logged-in recipient");
+            Check(!Capture(inbox, Recipient, Owner, link) && inbox.Open(0) == null, "not armed without a logged-in recipient");
             var window = inbox.Open(Recipient);
             Check(!inbox.TryTake(window, Recipient, out _) && inbox.IsWaiting, "poll before a selection leaves the window open");
-            Check(inbox.Capture(Recipient, Owner, link), "origin matches the link");
-            Check(!inbox.Capture(Recipient, Other, link) && !inbox.Capture(Recipient, Recipient, Relay(Recipient, 42)),
+            Check(Capture(inbox, Recipient, Owner, link), "origin matches the link");
+            Check(!Capture(inbox, Recipient, Other, link) && !Capture(inbox, Recipient, Recipient, Relay(Recipient, 42)),
                 "forwarded or self invites are not an owner's invitation");
             Check(inbox.TryTake(window, Recipient, out var selected) && selected.Account == Owner && selected.VirtualPort == 0,
                 "only the valid owner and virtual port are handed off");
-            Check(!inbox.IsWaiting && !inbox.TryTake(window, Recipient, out _) && !inbox.Capture(Recipient, Owner, link),
+            Check(!inbox.IsWaiting && !inbox.TryTake(window, Recipient, out _) && !Capture(inbox, Recipient, Owner, link),
                 "taking a route neither rearms nor replays it");
         });
         test("M6 latest accepted invitation wins, normal UDP supersedes without consuming a later Relay invite", () =>
         {
             var inbox = new EmbeddedRelayInvitations();
             var w = inbox.Open(Recipient);
-            Check(inbox.Capture(Recipient, Owner, Relay(Owner, 2)) && inbox.Capture(Recipient, Other, Relay(Other, 65535)),
+            Check(Capture(inbox, Recipient, Owner, Relay(Owner, 2)) && Capture(inbox, Recipient, Other, Relay(Other, 65535)),
                 "two accepted overlay choices");
             Check(inbox.TryTake(w, Recipient, out var newest) && newest.Account == Other && newest.VirtualPort == 65535,
                 "only the last selection is returned");
             w = inbox.Open(Recipient);
-            Check(inbox.Capture(Recipient, Owner, Relay(Owner, 2)), "new offer");
+            Check(Capture(inbox, Recipient, Owner, Relay(Owner, 2)), "new offer");
             inbox.DiscardPending();
             Check(!inbox.TryTake(w, Recipient, out _) && inbox.IsWaiting, "a subsequent accepted UDP invite supersedes Relay");
             Check(SteamJoinLink.TryParseTarget(SteamJoinLink.FormatServer("play.example", 7777), out var udp) &&
-                !inbox.Capture(Recipient, Owner, udp), "UDP is not a Relay destination");
-            Check(inbox.Capture(Recipient, Owner, Relay(Owner, 12)) && inbox.TryTake(w, Recipient, out var next) &&
+                !Capture(inbox, Recipient, Owner, udp), "UDP is not a Relay destination");
+            Check(Capture(inbox, Recipient, Owner, Relay(Owner, 12)) && inbox.TryTake(w, Recipient, out var next) &&
                 next.VirtualPort == 12, "a later valid Relay choice can supersede UDP");
         });
         test("M6 menu replacement, cancellation, account loss and shutdown retire just their own invitation", () =>
@@ -538,39 +551,40 @@ internal static class EmbeddedRelayInvitationTests
             var inbox = new EmbeddedRelayInvitations();
             var old = inbox.Open(Recipient);
             var link = Relay(Owner, 12);
-            Check(inbox.Capture(Recipient, Owner, link), "initial offer");
+            Check(Capture(inbox, Recipient, Owner, link), "initial offer");
             var replacement = inbox.Open(Recipient);
             inbox.Close(old);
             Check(!inbox.TryTake(old, Other, out _) && !inbox.TryTake(replacement, Recipient, out _) && inbox.IsWaiting,
                 "stale take/cancel cannot reveal or close the replacement");
-            Check(inbox.Capture(Recipient, Owner, link), "replacement offer");
+            Check(Capture(inbox, Recipient, Owner, link), "replacement offer");
             Check(!inbox.ObserveAccount(0) && !inbox.TryTake(replacement, Recipient, out _), "logout invalidates the consent even after relogin");
             replacement = inbox.Open(Recipient);
-            Check(inbox.Capture(Recipient, Owner, link) && !inbox.TryTake(replacement, Other, out _) && !inbox.IsWaiting,
+            Check(Capture(inbox, Recipient, Owner, link) && !inbox.TryTake(replacement, Other, out _) && !inbox.IsWaiting,
                 "changing accounts while waiting discards the route");
             var last = inbox.Open(Other);
-            Check(inbox.Capture(Other, Owner, link), "different account may wait in its own new scope");
+            Check(Capture(inbox, Other, Owner, link), "different account may wait in its own new scope");
             inbox.Close(last);
             Check(!inbox.TryTake(last, Other, out _), "cancellation discards the selection");
             last = inbox.Open(Other);
-            Check(inbox.Capture(Other, Owner, link), "pending before shutdown");
+            Check(Capture(inbox, Other, Owner, link), "pending before shutdown");
             inbox.Reset();
             Check(!inbox.IsWaiting && !inbox.TryTake(last, Other, out _), "shutdown discards all pending state");
         });
         test("M6 a title invite review exposes a typed exact destination once, without a join handoff", () =>
         {
             var inbox = new EmbeddedRelayInvitations();
-            var prior = inbox.Open(Recipient);
-            var active = inbox.Open(Recipient);
+            var prior = inbox.OpenDisplayOnly(Recipient, () => true);
+            var active = inbox.OpenDisplayOnly(Recipient, () => true);
             Check(!inbox.TryReview(active, Recipient, out _) &&
-                !inbox.Capture(Recipient, Other, Relay(Owner, 31)), "unverified or absent invites cannot appear in the preview");
-            Check(inbox.Capture(Recipient, Owner, Relay(Owner, 31)) &&
-                !inbox.TryReview(prior, Other, out _), "a stale menu cannot take or retire the native choice");
+                !Capture(inbox, Recipient, Other, Relay(Owner, 31)), "unverified or absent invites cannot appear in the preview");
+            Check(Capture(inbox, Recipient, Owner, Relay(Owner, 31)) &&
+                !inbox.TryTake(active, Recipient, out _) &&
+                !inbox.TryReview(prior, Other, out _), "even a pending preview cannot supply a playable handoff");
             Check(inbox.TryReview(active, Recipient, out var review) && ReferenceEquals(review.Receiver, active) &&
                 review.Target.Account == Owner && review.Target.VirtualPort == 31 &&
                 inbox.IsCurrentReview(review, Recipient), "private review keeps the verified typed target");
             Check(!inbox.TryReview(active, Recipient, out _) && !inbox.TryTake(active, Recipient, out _) &&
-                !inbox.Capture(Recipient, Other, Relay(Other, 32)) && review.Target.Account == Owner,
+                !Capture(inbox, Recipient, Other, Relay(Other, 32)) && review.Target.Account == Owner,
                 "viewing consumes only the one approved invitation; another late callback cannot retarget it");
             inbox.DiscardPending();
             Check(!inbox.IsCurrentReview(review, Recipient) && !inbox.TryTake(active, Recipient, out _),
@@ -579,19 +593,93 @@ internal static class EmbeddedRelayInvitationTests
         test("M6 title review is lost on menu departure or account replacement without disturbing a successor", () =>
         {
             var inbox = new EmbeddedRelayInvitations();
-            var active = inbox.Open(Recipient);
-            Check(inbox.Capture(Recipient, Owner, Relay(Owner, 7)), "first accepted native choice");
+            var active = inbox.OpenDisplayOnly(Recipient, () => true);
+            Check(Capture(inbox, Recipient, Owner, Relay(Owner, 7)), "first accepted native choice");
             Check(inbox.TryReview(active, Recipient, out var first), "first review available");
             Check(!inbox.IsCurrentReview(first, 0) && !inbox.IsCurrentReview(first, Recipient),
                 "a departed account cannot reuse the displayed invitation");
-            var successor = inbox.Open(Other);
+            var successor = inbox.OpenDisplayOnly(Other, () => true);
             inbox.Close(active);
-            Check(inbox.IsCurrent(successor, Other) && inbox.Capture(Other, Owner, Relay(Owner, 8)),
+            Check(inbox.IsCurrent(successor, Other) && Capture(inbox, Other, Owner, Relay(Owner, 8)),
                 "late departure only closes its own menu generation");
             Check(inbox.TryReview(successor, Other, out var second), "independent later choice");
             inbox.Close(successor);
             Check(!inbox.IsCurrentReview(second, Other) && !inbox.TryTake(successor, Other, out _),
                 "Back/cancel has no replay or connect result");
+        });
+        test("M6 display-only receiver preserves Dedicated UDP with either callback order", () =>
+        {
+            var inbox = new EmbeddedRelayInvitations();
+            var relay = Relay(Owner, 42);
+            JoinLinkTarget udp = Udp(), queued = default;
+            var shown = inbox.OpenDisplayOnly(Recipient, () => true);
+            Check(inbox.Capture(Recipient, Owner, relay, ref queued) && !queued.IsValid, "Relay can first be captured");
+            Check(inbox.TryReview(shown, Recipient, out var review), "Relay can be displayed");
+            // Mirror the two existing SteamNative branches with the same pending UDP storage.
+            inbox.DiscardPending();
+            queued = udp;
+            Check(!inbox.IsCurrent(shown, Recipient) && !inbox.IsCurrentReview(review, Recipient) &&
+                !inbox.Capture(Recipient, Owner, relay, ref queued) &&
+                queued.Kind == udp.Kind && queued.Host == udp.Host && queued.Port == udp.Port,
+                "Relay then UDP closes the displayed review; a later Relay cannot suppress the queued UDP");
+
+            var waiting = inbox.OpenDisplayOnly(Recipient, () => true);
+            inbox.DiscardPending();
+            Check(!inbox.IsCurrent(waiting, Recipient) &&
+                !inbox.Capture(Recipient, Owner, relay, ref queued) && queued.Kind == udp.Kind,
+                "UDP supersedes an empty receiver even when Relay follows in the same callback pump");
+
+            // A UDP choice may already be queued when the preview opens, before the normal menu takes it.
+            waiting = inbox.OpenDisplayOnly(Recipient, () => true);
+            Check(!inbox.Capture(Recipient, Owner, relay, ref queued) &&
+                !inbox.TryReview(waiting, Recipient, out _) && queued.Host == udp.Host && queued.Port == udp.Port,
+                "pending UDP retains its exact endpoint even if a newer display window was opened");
+            queued = default;
+            var current = inbox.OpenDisplayOnly(Recipient, () => true);
+            Check(inbox.Capture(Recipient, Owner, relay, ref queued) && inbox.TryReview(current, Recipient, out _),
+                "after normal UDP consumption, a fresh explicit receiver can review future Relay invites");
+        });
+        test("M6 expired menu, profile changes and account switches revoke preview at capture time", () =>
+        {
+            var inbox = new EmbeddedRelayInvitations();
+            var relay = Relay(Owner, 42);
+            JoinLinkTarget queued = default;
+            bool menuCurrent = true;
+            int deadline = 100, now = 99;
+            object original = new object(), profile = original;
+            Func<bool> scope = () => menuCurrent && now < deadline && ReferenceEquals(profile, original);
+            foreach (Action invalidate in new Action[] {
+                () => now = deadline, () => profile = new object(), () => menuCurrent = false })
+            {
+                var old = inbox.OpenDisplayOnly(Recipient, scope);
+                invalidate();
+                Check(!inbox.Capture(Recipient, Owner, relay, ref queued) && !inbox.IsWaiting &&
+                    !inbox.TryReview(old, Recipient, out _), "stale scope is retired before menu refresh");
+                now = 99; profile = original; menuCurrent = true;
+            }
+            var account = inbox.OpenDisplayOnly(Recipient, scope);
+            Check(!inbox.Capture(Other, Owner, relay, ref queued) && !inbox.IsCurrent(account, Recipient),
+                "a replacement account cannot supply an invite to the original profile");
+            var accepted = inbox.OpenDisplayOnly(Recipient, scope);
+            Check(inbox.Capture(Recipient, Owner, relay, ref queued), "new pending invite scoped to current UI/profile");
+            profile = new object();
+            Check(!inbox.TryReview(accepted, Recipient, out _), "a pending preview cannot cross a profile change");
+            bool available = true;
+            var broken = inbox.OpenDisplayOnly(Recipient, () => available ? true : throw new InvalidOperationException());
+            available = false;
+            Check(!inbox.Capture(Recipient, Owner, relay, ref queued) && !inbox.IsCurrent(broken, Recipient),
+                "a disposed UI predicate cannot abort native callback processing");
+        });
+        test("M6 display-only receiver cannot replace or upgrade a playable receiver", () =>
+        {
+            var inbox = new EmbeddedRelayInvitations();
+            var playable = inbox.Open(Recipient);
+            JoinLinkTarget queued = Udp();
+            Check(inbox.OpenDisplayOnly(Recipient, () => true) == null &&
+                inbox.Capture(Recipient, Owner, Relay(Owner, 42), ref queued) && !queued.IsValid &&
+                !inbox.TryReview(playable, Recipient, out _) &&
+                inbox.TryTake(playable, Recipient, out var handoff) && handoff.VirtualPort == 42,
+                "only an explicitly playable receiver can supersede UDP and take the existing typed handoff");
         });
         test("M6 shipped Steam callback routes Relay and UDP separately without dialing, hosting or starting Steam", () =>
         {
@@ -603,7 +691,10 @@ internal static class EmbeddedRelayInvitationTests
             var callback = Find("SteamNative", "OnJoinRequested");
             Check(Calls(Find("SteamNative", "Init"), "SteamFriends", "add_OnGameRichPresenceJoinRequested") &&
                 Calls(callback, "SteamJoinLink", "TryParseTarget") && Calls(callback, "SteamLink", "CaptureRelayInvite") &&
-                Calls(callback, "SteamLink", "SupersedeRelayInvite"), "existing native callback routes accepted choices");
+                Calls(callback, "SteamLink", "SupersedeRelayInvite") &&
+                callback.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldsflda &&
+                    i.Operand is FieldReference field && field.Name == "_dedicatedJoinRequest"),
+                "existing native callback uses the exact UDP queue for conditional supersession in the tested inbox");
             Check(Calls(Find("SteamLink", "Tick"), "EmbeddedRelayInvitations", "ObserveAccount") &&
                 Calls(Find("SteamLink", "Shutdown"), "EmbeddedRelayInvitations", "Reset"), "logout and shutdown revoke the window");
             foreach (var m in new[] { callback, Find("SteamLink", "OpenRelayInviteWindow"), Find("SteamLink", "CaptureRelayInvite"),

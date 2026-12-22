@@ -172,11 +172,13 @@ namespace SailwindCoop.Net
             target = default;
             return RelayInvitations.IsWaiting && RelayInvitations.TryTake(window, InviteAccount, out target);
         }
-        internal static bool CaptureRelayInvite(ulong invitingAccount, JoinLinkTarget parsed) =>
-            RelayInvitations.IsWaiting && RelayInvitations.Capture(InviteAccount, invitingAccount, parsed);
+        internal static bool CaptureRelayInvite(ulong invitingAccount, JoinLinkTarget parsed, ref JoinLinkTarget pendingDedicated) =>
+            RelayInvitations.IsWaiting && RelayInvitations.Capture(InviteAccount, invitingAccount, parsed, ref pendingDedicated);
         internal static void SupersedeRelayInvite() => RelayInvitations.DiscardPending();
 
 #if EMBEDDED_HOST_PREVIEW
+        internal static EmbeddedRelayInvitations.Window OpenRelayInvitePreviewWindow(Func<bool> scopeCurrent) =>
+            RelayInvitations.OpenDisplayOnly(InviteAccount, scopeCurrent);
         internal static bool IsCurrentRelayInviteWindow(EmbeddedRelayInvitations.Window window) =>
             RelayInvitations.IsCurrent(window, InviteAccount);
         internal static bool IsCurrentRelayInviteReview(EmbeddedRelayInvitations.Review review) =>
@@ -541,9 +543,9 @@ namespace SailwindCoop.Net
                 }
                 if (parsed.Kind == JoinLinkTargetKind.EmbeddedRelay)
                 {
-                    // A forwarded Relay URL is not the origin of the native callback. Only the
-                    // advertised owner's own warm invite may supersede a previously accepted UDP invite.
-                    if (SteamLink.CaptureRelayInvite(friend.Id, parsed)) _dedicatedJoinRequest = default;
+                    // The inbox checks the native origin and exact receiving scope. The private
+                    // display-only receiver may capture a target, but cannot supersede a real UDP join.
+                    SteamLink.CaptureRelayInvite(friend.Id, parsed, ref _dedicatedJoinRequest);
                     return;
                 }
             }

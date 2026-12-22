@@ -11,8 +11,7 @@ namespace SailwindCoop.Runtime
         private const float RelayInviteWindowSeconds = 120f;
         private EmbeddedRelayInvitations.Window _relayJoinWindow;
         private EmbeddedRelayInvitations.Review _relayJoinReview;
-        private LocalInstanceSlot.Lease _relayJoinLease;
-        private int _relayJoinProfileRevision;
+
         private float _relayJoinExpiresAt;
 
         // This is a private title-page receiver for an already active Steam account.
@@ -27,13 +26,19 @@ namespace SailwindCoop.Runtime
             _coop.Dedicated?.State == DedicatedClientState.Idle && _coop.EmbeddedHost?.RetainsHostedWorld != true &&
             PatchHealth.Blocker == null && SteamLink.Ready;
 
+        // Checked by the transport inbox in the existing Steam callback, not just at the next redraw.
+        private bool IsRelayJoinPreviewScopeCurrent(LocalInstanceSlot.Lease lease, int revision, float expiresAt) =>
+            Time.unscaledTime < expiresAt && CanUseRelayJoinPreview() &&
+            LocalInstanceSlot.IsActiveOwnerLease(lease) && revision == _coop.ClientProfileRevision;
+
         private void OpenRelayJoinPreview()
         {
             if (_relayJoinWindow != null || !CanUseRelayJoinPreview()) return;
             var lease = LocalInstanceSlot.ReadActiveOwnerLease();
             if (lease == null) return;
             int revision = _coop.ClientProfileRevision;
-            var window = SteamLink.OpenRelayInviteWindow();
+            float expiresAt = Time.unscaledTime + RelayInviteWindowSeconds;
+            var window = SteamLink.OpenRelayInvitePreviewWindow(() => IsRelayJoinPreviewScopeCurrent(lease, revision, expiresAt));
             if (window == null)
             {
                 _window.Status = "A signed-in Steam account is needed to receive this invitation.";
@@ -42,9 +47,7 @@ namespace SailwindCoop.Runtime
             }
 
             _relayJoinWindow = window;
-            _relayJoinLease = lease;
-            _relayJoinProfileRevision = revision;
-            _relayJoinExpiresAt = Time.unscaledTime + RelayInviteWindowSeconds;
+            _relayJoinExpiresAt = expiresAt;
             _window.ClearStatus();
             Refresh();
         }
@@ -53,12 +56,7 @@ namespace SailwindCoop.Runtime
         {
             var window = _relayJoinWindow;
             if (window == null) return;
-            if (!CanUseRelayJoinPreview() || !LocalInstanceSlot.IsActiveOwnerLease(_relayJoinLease) ||
-                _relayJoinProfileRevision != _coop.ClientProfileRevision)
-            {
-                CloseRelayJoinPreview();
-                return;
-            }
+
             if (Time.unscaledTime >= _relayJoinExpiresAt)
             {
                 CloseRelayJoinPreview();
@@ -85,7 +83,7 @@ namespace SailwindCoop.Runtime
             if (expected == null || !ReferenceEquals(expected, _relayJoinWindow)) return false;
             _relayJoinWindow = null;
             _relayJoinReview = null;
-            _relayJoinLease = null;
+
             SteamLink.CloseRelayInviteWindow(expected);
             return true;
         }

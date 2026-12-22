@@ -119,14 +119,18 @@ internal static class EmbeddedRelayInvitePreviewTests
             var open = Find(game, viewMethods[0]);
             var refresh = Find(game, viewMethods[1]);
             var draw = Find(game, viewMethods[2]);
+            var scope = Find(game, "IsRelayJoinPreviewScopeCurrent");
+            var openInbox = Find(link, "OpenRelayInvitePreviewWindow");
             Check(Calls(open).Contains("CanUseRelayJoinPreview") && Calls(open).Contains("ReadActiveOwnerLease") &&
-                Calls(open).Contains("OpenRelayInviteWindow") &&
-                Calls(refresh).Contains("IsActiveOwnerLease") && Calls(refresh).Contains("IsCurrentRelayInviteReview") &&
+                Calls(open).Contains("OpenRelayInvitePreviewWindow") && Calls(openInbox).Contains("OpenDisplayOnly") &&
+                Calls(scope).Contains("IsActiveOwnerLease") && Calls(scope).Contains("get_ClientProfileRevision") &&
+                Calls(scope).Contains("get_unscaledTime") && Calls(scope).Contains("CanUseRelayJoinPreview") &&
+                Calls(refresh).Contains("IsCurrentRelayInviteReview") &&
                 Calls(refresh).Contains("TryReviewRelayInvite") && Calls(Find(game, "JoinList")).Contains("RelayJoinPreview"),
                 "only an explicit menu action may stage the verified invite; read all context again before displaying it");
             foreach (string method in new[] { "Back", "ResetPageState", "ShowPage", "OpenSettings" })
                 Check(Calls(Find(game, method)).Contains("CloseRelayJoinPreview"), "leave discards the active review: " + method);
-            var methods = new[] { open, refresh, draw, Find(link, "TryReviewRelayInvite") };
+            var methods = new[] { open, openInbox, scope, refresh, draw, Find(link, "TryReviewRelayInvite") };
             Check(methods.SelectMany(Calls).All(name => name != "EnsureReady" && name != "RequestWorldJoin" &&
                 name != "TryBeginEmbeddedRelaySession" && name != "StartDedicatedClientSession" &&
                 name != "JoinUniversal" && name != "TrySendRelayInvite"),

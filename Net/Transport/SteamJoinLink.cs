@@ -378,7 +378,18 @@ namespace SailwindCoop.Net
         internal sealed class Window
         {
             internal readonly ulong Recipient;
-            internal Window(ulong recipient) { Recipient = recipient; }
+            private readonly Func<bool> _displayScopeCurrent;
+            internal bool DisplayOnly => _displayScopeCurrent != null;
+
+            internal Window(ulong recipient, Func<bool> displayScopeCurrent = null)
+            { Recipient = recipient; _displayScopeCurrent = displayScopeCurrent; }
+
+            internal bool HasCurrentScope()
+            {
+                if (!DisplayOnly) return true;
+                try { return _displayScopeCurrent(); }
+                catch { return false; } // A stale advisory view must not interrupt the Steam callback pump.
+            }
         }
 
         // A displayed destination is not permission to dial. It remains scoped to the same
@@ -403,6 +414,15 @@ namespace SailwindCoop.Net
             return _window = new Window(recipient);
         }
 
+        // A preview never takes over a potentially playable receiver and cannot return a join handoff.
+        internal Window OpenDisplayOnly(ulong recipient, Func<bool> scopeCurrent)
+        {
+            if (recipient == 0 || scopeCurrent == null || (_window != null && !_window.DisplayOnly)) return null;
+            Reset();
+            var window = _window = new Window(recipient, scopeCurrent);
+            return IsCurrent(window, recipient) ? window : null;
+        }
+
         internal void Close(Window window)
         {
             if (window != null && ReferenceEquals(window, _window)) Reset();
@@ -410,19 +430,31 @@ namespace SailwindCoop.Net
 
         internal bool ObserveAccount(ulong recipient)
         {
-            if (_window == null) return false;
-            if (recipient == _window.Recipient) return true;
-            Reset();
+            var window = _window;
+            if (window == null) return false;
+            if (recipient == window.Recipient && window.HasCurrentScope()) return ReferenceEquals(window, _window);
+            Close(window);
             return false;
         }
 
-        internal bool Capture(ulong recipient, ulong invitingAccount, JoinLinkTarget parsed)
+        internal bool Capture(ulong recipient, ulong invitingAccount, JoinLinkTarget parsed, ref JoinLinkTarget pendingDedicated)
         {
             if (!ObserveAccount(recipient) || _review != null || parsed.Kind != JoinLinkTargetKind.EmbeddedRelay ||
                 invitingAccount == recipient || invitingAccount != parsed.HostSteamId ||
                 !EmbeddedSteamRelayTarget.TryCreate(invitingAccount, parsed.Port, out var target))
                 return false;
-            _pending = target; // Most recent accepted destination wins; never retain the raw connect string.
+            if (_window.DisplayOnly)
+            {
+                // Both callback orders preserve a real Dedicated join. A display-only choice
+                // cannot hide one that is already queued but not yet seen by the normal menu.
+                if (pendingDedicated.Kind == JoinLinkTargetKind.DedicatedServer)
+                {
+                    Reset();
+                    return false;
+                }
+            }
+            else pendingDedicated = default; // Only a receiver that can hand off may supersede.
+            _pending = target;
             return true;
         }
 
@@ -435,7 +467,7 @@ namespace SailwindCoop.Net
         internal bool TryReview(Window window, ulong recipient, out Review review)
         {
             review = null;
-            if (!IsCurrent(window, recipient) || _review != null || !_pending.IsValid) return false;
+            if (window?.DisplayOnly != true || !IsCurrent(window, recipient) || _review != null || !_pending.IsValid) return false;
             _review = review = new Review(window, _pending);
             _pending = default;
             return true;
@@ -444,16 +476,16 @@ namespace SailwindCoop.Net
         internal bool TryTake(Window window, ulong recipient, out EmbeddedSteamRelayTarget target)
         {
             target = default;
-            if (!TryReview(window, recipient, out var review)) return false;
-            target = review.Target;
+            if (window == null || window.DisplayOnly || !IsCurrent(window, recipient) || !_pending.IsValid) return false;
+            target = _pending;
             Reset(); // Continuing/reconnecting belongs to EmbeddedRelayClient, not this inbox.
             return true;
         }
 
-        // A later normal Dedicated UDP invite wins even if this menu already displayed a Relay destination.
+        // A real UDP join cancels a preview even before the first Relay choice or after it was displayed.
         internal void DiscardPending()
         {
-            if (_review != null) Reset();
+            if (_window?.DisplayOnly == true) Reset();
             else _pending = default;
         }
 
