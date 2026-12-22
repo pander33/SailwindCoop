@@ -460,18 +460,7 @@ internal static partial class Program
             Assert(SimpleJson.GetInt(bPrev, "readyCount", 0) == 2 && SimpleJson.GetString(bPrev, "confirmText", "") == "CONFIRM",
                 "Batch preview of 2 vessels must require CONFIRM");
             string bOp = Guid.NewGuid().ToString("N");
-            Row bApply;
-            int bRuns = 0;
-            do
-            {
-                bApply = host.RunPanelRpc(new Row
-                {
-                    ["entity"] = "batch", ["mode"] = "apply", ["action"] = "repair",
-                    ["ids"] = bIds, ["target"] = new Row { ["entity"] = "vessel" },
-                    ["operationId"] = bOp, ["fingerprint"] = SimpleJson.GetString(bPrev, "fingerprint", ""), ["confirm"] = "CONFIRM",
-                });
-                // A live batch over its tick budget (a slow disk) defers the rest; the same operation finishes it.
-            } while (SimpleJson.GetBool(bApply, "partial", false) && ++bRuns < 5);
+            var bApply = ApplyLiveVesselBatch(host, "repair", bIds, bOp, bPrev);
             Assert(SimpleJson.GetBool(bApply, "applied", false) && !SimpleJson.GetBool(bApply, "partial", false) &&
                 SimpleJson.GetInt(bApply, "appliedCount", 0) == 2, "Batch repair must apply both");
             Assert(mainVessel.HullDamage == 0f && db.Vessels[v2Id].HullDamage == 0f, "Both vessels must be repaired");
@@ -481,6 +470,27 @@ internal static partial class Program
             var cpRes = host.RunPanelRpc(new Row { ["mode"] = "checkpoint" });
             Assert(SimpleJson.GetBool(cpRes, "ok", false) && SimpleJson.GetInt(cpRes, "generation", 0) > genBefore,
                 "mode=checkpoint must synchronously write a new generation");
+        }
+    }
+
+    // A live batch over its tick budget (a slow disk) defers the rest. Applied vessels have changed,
+    // so the same operation continues with the fingerprint of a fresh preview.
+    private static Row ApplyLiveVesselBatch(WorldServerHost host, string action, List<object> ids, string operation, Row preview)
+    {
+        Row Request(string mode) => new Row
+        {
+            ["entity"] = "batch", ["mode"] = mode, ["action"] = action,
+            ["ids"] = ids, ["target"] = new Row { ["entity"] = "vessel" },
+        };
+        for (int run = 0; ; run++)
+        {
+            Row apply = Request("apply");
+            apply["operationId"] = operation;
+            apply["fingerprint"] = SimpleJson.GetString(preview, "fingerprint", "");
+            apply["confirm"] = "CONFIRM";
+            Row result = host.RunPanelRpc(apply);
+            if (!SimpleJson.GetBool(result, "partial", false) || run == ids.Count) return result;
+            preview = host.RunPanelRpc(Request("preview"));
         }
     }
 
@@ -660,13 +670,8 @@ internal static partial class Program
             });
             Assert(SimpleJson.GetBool(bPrev, "hidesLastVessel", false), "Review1: batch hiding crew's all ships must set hidesLastVessel");
             Assert(SimpleJson.GetString(bPrev, "world", "") == "wa-rev1", "Review1: preview must return worldId");
-            var bApply = host.RunPanelRpc(new Row
-            {
-                ["entity"] = "batch", ["mode"] = "apply", ["action"] = "quarantine",
-                ["ids"] = new List<object> { v1Id.ToString("N"), v2Id.ToString("N") },
-                ["target"] = new Row { ["entity"] = "vessel" },
-                ["operationId"] = batchOp, ["fingerprint"] = SimpleJson.GetString(bPrev, "fingerprint", ""), ["confirm"] = "CONFIRM",
-            });
+            var bApply = ApplyLiveVesselBatch(host, "quarantine",
+                new List<object> { v1Id.ToString("N"), v2Id.ToString("N") }, batchOp, bPrev);
             Assert(SimpleJson.GetBool(bApply, "applied", false) && SimpleJson.GetInt(bApply, "appliedCount", 0) == 2,
                 "Review1: batch quarantine of mutually moored last ships must apply both without mid-batch conflict");
             // Do NOT save checkpoint here — simulate crash immediately after WAL commit!
