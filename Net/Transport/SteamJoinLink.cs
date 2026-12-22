@@ -367,6 +367,7 @@ namespace SailwindCoop.Net
     }
 }
 
+#if !HEADLESS_SERVER
 namespace SailwindCoop.Net
 {
     // One warm Steam invitation for an explicitly waiting UI/session. Neither accepting an invite
@@ -429,3 +430,4 @@ namespace SailwindCoop.Net
         internal void Reset() { _window = null; _pending = default; }
     }
 }
+#endif
