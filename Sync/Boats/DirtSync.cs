@@ -364,6 +364,8 @@ namespace SailwindCoop.Sync
                 else if (assigned && surface.Dirty)
                 {
                     // Our unsent strokes are not in the successor's texture; take its image instead.
+                    // Without our last sent image, an identical answer still replaces those strokes.
+                    surface.Png = null;
                     surface.Dirty = surface.NeedsCapture = false;
                     surface.Acks.Clear();
                     unconfirmed = true;

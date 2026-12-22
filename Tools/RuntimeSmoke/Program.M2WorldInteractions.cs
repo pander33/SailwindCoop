@@ -279,7 +279,7 @@ internal static partial class Program
                     var acks = (IDictionary)Field("Acks");
                     acks.Add(20u, Activator.CreateInstance(acks.GetType().GetGenericArguments()[1]));
                     Assign(45u, 19u); Part(281, 1, 2, new byte[] { 9 });
-                    Assert(!(bool)Field("Dirty") && !(bool)Field("NeedsCapture") && acks.Count == 0 && NeedsBaseline(),
+                    Assert(!(bool)Field("Dirty") && !(bool)Field("NeedsCapture") && Field("Png") == null && acks.Count == 0 && NeedsBaseline(),
                         "a demoted simulator drops its unsent texture work and asks its successor for the current texture");
                 }
                 finally { dirtInstance.SetValue(null, oldDirt); }

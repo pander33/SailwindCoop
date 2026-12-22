@@ -136,6 +136,21 @@ internal static partial class Program
         File.SetAttributes(foreign, FileAttributes.Normal);
         File.Delete(foreign);
 
+        // Its previous holder is just releasing the exact destination: Windows answers "access denied" for a moment.
+        string sibling = Path.Combine(worlds, "sibling-" + Guid.NewGuid().ToString("N")), exact;
+        using (var held = StoppedWorldPackDeliveryArea.ReserveExactSibling(worlds, sibling))
+        {
+            exact = held.Name;
+            try { using (StoppedWorldPackDeliveryArea.ReserveExactSibling(worlds, sibling)) { } throw new Exception("A held destination cannot be reserved twice."); }
+            catch (IOException ex) { Assert(ex.Message.Contains("already reserved"), "A held destination is reported as reserved."); }
+        }
+        File.WriteAllBytes(exact, Array.Empty<byte>());
+        File.SetAttributes(exact, FileAttributes.ReadOnly);
+        var releasing = System.Threading.Tasks.Task.Run(() => { System.Threading.Thread.Sleep(20); File.SetAttributes(exact, FileAttributes.Normal); });
+        using (StoppedWorldPackDeliveryArea.ReserveExactSibling(worlds, sibling)) { }
+        releasing.Wait();
+        Assert(!File.Exists(exact), "The destination lease leaves no file behind.");
+
         // Release and election overlap: a lease in deletion must read as contention.
         int locks = 0;
         var until = System.Diagnostics.Stopwatch.StartNew();

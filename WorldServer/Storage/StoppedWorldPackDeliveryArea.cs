@@ -155,10 +155,17 @@ namespace SailwindCoop.WorldServer
             string leaf = Path.GetFileName(destination).ToUpperInvariant();
             string key = CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(leaf));
             string reservation = Path.Combine(verifiedParent, ".delivery-target-" + key + ".lease");
-            try { return OpenReservation(reservation); }
-            catch (Exception ex) when (IsReservationContention(ex))
+            var wait = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
             {
-                throw ReservationFailure(ex, reservation, "This exact World Pack destination is already reserved.");
+                try { return OpenReservation(reservation); }
+                catch (Exception ex) when (IsReservationContention(ex))
+                {
+                    // Only a lease that is just being released is worth a short wait.
+                    if (!(ex is UnauthorizedAccessException) || wait.ElapsedMilliseconds >= 250)
+                        throw ReservationFailure(ex, reservation, "This exact World Pack destination is already reserved.");
+                    System.Threading.Thread.Sleep(5);
+                }
             }
         }
 
