@@ -4,7 +4,7 @@ This guide explains how co-op gameplay works for actions that behave differently
 
 The short rule is: the host owns the world, while each player keeps their own character progress where possible.
 
-Use Sailwind Co-op 0.14.3 on the host and each guest. On Sailwind 1.0.5 and compatible 1.0.x
+Use Sailwind Co-op 0.14.4 on the host and each guest. On Sailwind 1.0.5 and compatible 1.0.x
 patches from 1.0.3 onward, game versions do not need to be identical if the native mooring and save
 layouts agree. The mod checks registered docks by their slot, island and position within that island,
 not just how many there are. Sailwind 1.0.4 and 1.0.5 restore moorings differently and cannot join each
@@ -20,7 +20,7 @@ The mod comes in two editions that use the same protocol and can play together. 
 edition** (<https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>) plays over LAN, VPN or Steam and
 compares mods when joining. The **full edition** adds
 downloading missing mods from the host. The title of the status overlay shows the edition,
-for example `Sailwind Co-op 0.14.3 (Thunderstore)`. Sections below that apply to one edition say so.
+for example `Sailwind Co-op 0.14.4 (Thunderstore)`. Sections below that apply to one edition say so.
 
 <!--/full-->
 

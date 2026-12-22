@@ -2,6 +2,18 @@
 
 All notable user-facing changes are documented in this file.
 
+## [0.14.4] - 2026-12-22
+
+Fixes only. Wire protocol **132** is unchanged. Update both host and guests to **0.14.4**.
+
+### Fixed
+
+- A crate with an item put into it (for example a hook or a lure) no longer slides or flips, and no
+  longer ends up in a different place on the host and on the guest.
+- An item taken out of a crate by another player now leaves the crate on every screen.
+- Players are no longer knocked down while sailing by crates, stored, attached or resting items on
+  deck that nobody threw.
+
 ## [0.14.3] - 2026-12-21
 
 Classic player-hosted co-op for Sailwind 1.0.5 and compatible 1.0.x patches from 1.0.3 onward.
