@@ -79,7 +79,7 @@ namespace SailwindCoop.Runtime
         // engine timeouts when the link is still alive. A failure after a
         // completed join is a distinct, established-session disconnect.
         private void EndLink(string stopReason, string detail, DedicatedJoinOutcome outcome = DedicatedJoinOutcome.Failed,
-            bool preserveHouseScene = false, bool preserveRelayLoss = false)
+            bool preserveHouseScene = false, bool preserveRelayLoss = false, Func<bool> finishDrainedGuest = null)
         {
             if (_stopping || _disposed || (!_joinAttempt.Pending && !IsActive)) return;
             bool failed = outcome != DedicatedJoinOutcome.ReloadRequired;
@@ -89,7 +89,7 @@ namespace SailwindCoop.Runtime
             finally
             {
                 if (join.HasValue) ReportJoinResult(join);
-                else OnDisconnected?.Invoke(detail);
+                else if (finishDrainedGuest?.Invoke() != true) OnDisconnected?.Invoke(detail);
             }
         }
 
@@ -922,22 +922,25 @@ namespace SailwindCoop.Runtime
         void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
             if (_stopping || !IsActive || !IsServerPeer(peer)) return;
-            TryReadDisconnectPayload(disconnectInfo);
+            var payload = TryReadDisconnectPayload(disconnectInfo);
+            var finishDrain = disconnectInfo.Reason == DisconnectReason.RemoteConnectionClose
+                ? CaptureWorldServerDrainDeparture(peer, payload) : null;
             if (string.IsNullOrEmpty(LastError))
                 LastError = "Disconnected from dedicated server (" + disconnectInfo.Reason + ").";
             bool preserveHouseScene = (_joinCommitted || InPlaceReconnectMode) &&
                 LastRejectReason == RejectReason.None && string.IsNullOrEmpty(LastDisconnectReason) &&
                 disconnectInfo.Reason != DisconnectReason.RemoteConnectionClose;
             RetryableTransportFailure = preserveHouseScene && disconnectInfo.Reason != DisconnectReason.ConnectionRejected;
-            EndLink("peer-disconnected:" + disconnectInfo.Reason, LastError, preserveHouseScene: preserveHouseScene);
+            EndLink("peer-disconnected:" + disconnectInfo.Reason, LastError, preserveHouseScene: preserveHouseScene,
+                finishDrainedGuest: finishDrain);
         }
 
-        private void TryReadDisconnectPayload(DisconnectInfo info)
+        private DisconnectMsg TryReadDisconnectPayload(DisconnectInfo info)
         {
             try
             {
                 var data = info.AdditionalData;
-                if (data == null || data.EndOfData) return;
+                if (data == null || data.EndOfData) return null;
                 MsgType type = Protocol.PeekType(data);
                 if (type == MsgType.Reject && Protocol.ReadBody(type, data) is RejectMsg rej)
                 {
@@ -948,9 +951,11 @@ namespace SailwindCoop.Runtime
                 else if (type == MsgType.Disconnect && Protocol.ReadBody(type, data) is DisconnectMsg disc && !string.IsNullOrEmpty(disc.Reason))
                 {
                     LastDisconnectReason = LastError = disc.Reason;
+                    if (data.EndOfData) return disc;
                 }
             }
             catch { }
+            return null;
         }
 
         private static bool IsModWorldOperationReceiptLane(byte channel, DeliveryMethod method) =>
@@ -971,6 +976,14 @@ namespace SailwindCoop.Runtime
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
+                if (msg is DisconnectMsg drain && drain.Reason == DisconnectMsg.WorldServerDrainReason &&
+                    reader.EndOfData && channelNumber == PeerExt.InteractiveChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
+                {
+                    var finishDrain = CaptureWorldServerDrainDeparture(peer, drain);
+                    LastDisconnectReason = LastError = drain.Reason;
+                    EndLink("server-disconnected", LastError, finishDrainedGuest: finishDrain);
+                    return;
+                }
                 // Keep the transaction result on the same ordered interactive lane as its writer.
                 if (msg is ModPacketReliableMsg operationPacket &&
                     operationPacket.MessageId == ModWorldOperationWire.ResponseId &&

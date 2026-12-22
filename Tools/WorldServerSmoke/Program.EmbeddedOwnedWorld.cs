@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -270,7 +271,7 @@ internal static partial class Program
                 Open(prior);
                 Wait(prior, () => prior.WasDisconnected, "configured B waits while A is not published");
                 Assert(prior.LastRejectReason == RejectReason.SessionLocked && prior.AssignedNetId == 0 &&
-                    !prior.ReceivedAll.OfType<HelloExtAckMsg>().Any() && PublishedRoute(),
+                    !prior.ReceivedFinalServerDrain && !prior.ReceivedAll.OfType<HelloExtAckMsg>().Any() && PublishedRoute(),
                     "no provisional guest session before publication, despite a genuine owner already Playing server-side");
             }
 
@@ -326,6 +327,15 @@ internal static partial class Program
             Assert(candidate.TrySaveOwner(ticket, aScope, checkpoint, character, retained, out var error, out var refusal) &&
                 stop.HasConfirmedDrain, "canonical scoped owner retained the stationary map: " + refusal + " / " + error);
             Assert(candidate.TryCancel(ticket) && !candidate.HasCandidate, "release the exact saved writer and listener once");
+            var drainClock = Stopwatch.StartNew();
+            while (!(a.ReceivedFinalServerDrain && b.ReceivedFinalServerDrain) && drainClock.ElapsedMilliseconds < 5000)
+            {
+                a.Net.PollEvents();
+                b.Net.PollEvents();
+                System.Threading.Thread.Sleep(3);
+            }
+            Assert(a.ReceivedFinalServerDrain && b.ReceivedFinalServerDrain,
+                "after persisted stop both signed Playing peers receive the exact final drain from that listener");
             Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(directory, out var saved, out _, out var cut) &&
                 cut.Generation > owned.Generation && saved.Players[playerA].Food == 74f &&
                 saved.Items[map.ItemId].LocalPos.Equals(map.LocalPos) && saved.Items[map.ItemId].LocalRot.Equals(map.LocalRot) &&

@@ -978,7 +978,7 @@ namespace SailwindCoop.WorldServer
             long nowUtcMs = atUtcMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var ids = new List<uint>(_sessionsById.Keys);
             for (int i = 0; i < ids.Count; i++)
-                _transport.DisconnectPeer(ids[i], RejectReason.None, "Server draining");
+                _transport.DisconnectPeer(ids[i], RejectReason.None, DisconnectMsg.WorldServerDrainReason);
             for (int i = 0; i < _scheduledDisconnects.Count; i++)
             {
                 ScheduledPeerDisconnect sd = _scheduledDisconnects[i];

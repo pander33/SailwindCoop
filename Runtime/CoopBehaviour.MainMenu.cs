@@ -222,6 +222,9 @@ namespace SailwindCoop.Runtime
         // A terminal storage failure can also occur between frames, without
         // a menu approval. The borrowed scene must never resume as Solo.
         private void LeaveFailedEmbeddedWorld(string message)
+            => LeaveTerminatedBorrowedWorld("embedded-recovery", message, reportError: true);
+
+        private void LeaveTerminatedBorrowedWorld(string reason, string message, bool reportError)
         {
             _leavingWorld = true;
             _discardStoppedEmbeddedScene = _discardDedicatedWorldOnLoadEnd = true;
@@ -231,7 +234,9 @@ namespace SailwindCoop.Runtime
             _returningToMainMenu = _mainMenuExitCommitted = false;
             try
             {
-                try { TeardownSession("embedded-recovery", saveClientProfile: false); }
+                // A Dedicated character belongs to the server's committed state.
+                // Neither world nor character is written to the local vanilla slot.
+                try { TeardownSession(reason, saveClientProfile: false); }
                 finally { InvalidateLoadedHostWorld(); }
             }
             finally
@@ -239,7 +244,7 @@ namespace SailwindCoop.Runtime
                 // TickJoinFlow restores the slot and unloads the scene once
                 // Unity has finished any native load already in progress.
                 _leavingWorld = false;
-                MainMenuExitError = message;
+                MainMenuExitError = reportError ? message : "";
                 Notice(message);
             }
         }
