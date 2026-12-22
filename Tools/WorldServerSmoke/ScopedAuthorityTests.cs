@@ -162,7 +162,8 @@ internal static partial class Program
     }
 
     private static void ScopedHello(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
-        uint sid, ClientIdentity identity, HelloExtClientFeatures features, bool requiresScope, string gameVersion = null, bool interactiveSpawn = false)
+        uint sid, ClientIdentity identity, HelloExtClientFeatures features, bool requiresScope, string gameVersion = null, bool interactiveSpawn = false,
+        ModRegistrationRecord[] modApis = null)
     {
         host.OnPeerConnected(sid, "127.0.0.1:" + (8000 + sid));
         ScopedSend(host, sid, new HelloExtMsg
@@ -177,7 +178,7 @@ internal static partial class Program
         {
             ProtocolVersion = Protocol.Version, RequestedMode = 1, WorldId = cfg.WorldId,
             PlayerName = "Scoped test skipper", IdentityPubKey = identity.PublicKey, Avatar = "npc:auto|scoped",
-            CoreFeatures = features,
+            CoreFeatures = features, ClientModApis = modApis ?? Array.Empty<ModRegistrationRecord>(),
             NativeWaterReceiptV3 = challenge.HasCurrentNativeWaterContract,
             SupportsInteractiveSpawn = interactiveSpawn,
             GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : gameVersion ?? "",
@@ -191,9 +192,9 @@ internal static partial class Program
 
     private static ScopedJoinKey ScopedBegin(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
         uint sid, Vector3 pos, VesselRecord ship = null, bool nativeRescue = false, Action<PlayerRecord> prepare = null,
-        HelloExtClientFeatures extraFeatures = HelloExtClientFeatures.None)
+        HelloExtClientFeatures extraFeatures = HelloExtClientFeatures.None, ModRegistrationRecord[] modApis = null, ClientIdentity reuseIdentity = null)
     {
-        var id = IdentityCrypto.GenerateIdentity();
+        var id = reuseIdentity ?? IdentityCrypto.GenerateIdentity();
         var p = host.Database.GetOrCreatePlayer(id.PlayerId, "Scoped test skipper", "npc:auto|scoped");
         p.SupportKind = ship == null ? SupportAnchorKind.Shore : SupportAnchorKind.Vessel;
         p.SupportPos = pos;
@@ -205,7 +206,7 @@ internal static partial class Program
         if (cfg.AtomicNativeWater) features |= HelloExtClientFeatures.AtomicNativeWaterV1;
         if (cfg.AtomicNativeShipyard) features |= HelloExtClientFeatures.AtomicNativeShipyardV1;
         ScopedHello(host, cfg, wire, sid, id, features | extraFeatures, requiresScope: true,
-            gameVersion: cfg.AtomicNativeWater || cfg.AtomicNativeShipyard ? "1.0.4" : null);
+            gameVersion: cfg.AtomicNativeWater || cfg.AtomicNativeShipyard ? "1.0.4" : null, modApis: modApis);
         ScopedSend(host, sid, new TemplateRequestMsg
         {
             TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1,

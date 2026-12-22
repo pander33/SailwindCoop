@@ -80,6 +80,8 @@ namespace SailwindCoop.Sync
 
                 ulong baseFlags = (ulong)FeatureFlagsForGuid(guid);
                 ulong resolvedFlags = extraFlagsResolver != null ? extraFlagsResolver(guid, baseFlags) : baseFlags;
+                // Asked while joining: such a mod registers after Sailwind Co-op installed its adapter.
+                if (ModApi.ModSyncOwnership.SynchronizesItself(guid)) resolvedFlags = 0UL;
                 string version = Clip((plugin.Version ?? "").Trim(), MaxVersionChars);
 
                 byGuid[guid] = new ModCapabilityEntry

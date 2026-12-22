@@ -312,6 +312,8 @@ namespace SailwindCoop.WorldServer
         }
 
         internal event Action<ModStateDeltaEntry> ServerPluginDeltaEmitted;
+        /// <summary>The NetId responsible for a key, or 0. Without it only the player's own state can be written under ScopeAuthorityOnly.</summary>
+        internal Func<ModStateKey, uint> ScopeAuthority;
 
         public List<StoredModKeyInfo> EnumerateKeys(uint modId, ModStateScope? scope = null)
         {
@@ -852,7 +854,7 @@ namespace SailwindCoop.WorldServer
                     ModVisibility effectiveVisibility = existing != null ? existing.Visibility : (hasStagedMeta ? prevMeta.Key : op.Visibility);
                     ModWritePolicy effectivePolicy = existing != null ? existing.WritePolicy : (hasStagedMeta ? prevMeta.Value : op.WritePolicy);
 
-                    if (!AuthorizeClientWrite(playerId, senderBubble, senderIsBubbleLeader, senderBubbleEpoch, msg.BubbleEpoch, effectivePolicy, key, durableWal, checkCas))
+                    if (!AuthorizeClientWrite(playerId, actorNetId, senderBubble, senderIsBubbleLeader, senderBubbleEpoch, msg.BubbleEpoch, effectivePolicy, key, durableWal, checkCas))
                     {
                         receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Write policy denies modification.");
                         return false;
@@ -1839,6 +1841,7 @@ namespace SailwindCoop.WorldServer
 
         private bool AuthorizeClientWrite(
             Guid playerId,
+            uint actorNetId,
             ActiveBubble bubble,
             bool isBubbleLeader,
             uint senderBubbleEpoch,
@@ -1855,6 +1858,11 @@ namespace SailwindCoop.WorldServer
 
                 case ModWritePolicy.AnyAuthenticatedPeer:
                     return playerId != Guid.Empty;
+
+                case ModWritePolicy.ScopeAuthorityOnly:
+                    if (playerId == Guid.Empty) return false;
+                    if (key.Scope == ModStateScope.Player) return key.EntityGuid == playerId;
+                    return actorNetId != 0u && ScopeAuthority != null && ScopeAuthority(key) == actorNetId;
 
                 case ModWritePolicy.TransactionalCasOnly:
                     return playerId != Guid.Empty && durableWal && checkCas;

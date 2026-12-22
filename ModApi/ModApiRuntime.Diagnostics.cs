@@ -70,6 +70,8 @@ namespace SailwindCoop.ModApi
                 {
                     if (!Endpoints.TryGetNegotiated(h.ModId, out NegotiatedModApiEntry effective))
                         return view.Result("MissingCapability", "NotNegotiated");
+                    if (Endpoints.IsInactive(h.ModId))
+                        return view.Result("Disabled", "InactiveInWorld");
                     if (effective.SchemaVersion != h.SchemaVersion)
                         return view.Result("Mismatch", "SessionSchema");
                     if (effective.Requirement != h.Spec.Requirement)

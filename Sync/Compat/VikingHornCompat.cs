@@ -19,7 +19,8 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "HornMod";
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static Type _hornType;          // HornItem (global namespace)
         private static MethodInfo _lateUpdate;  // public override void ExtraLateUpdate()
@@ -45,7 +46,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -64,8 +65,8 @@ namespace SailwindCoop.Sync
                 _using = _hornType != null ? AccessTools.Field(_hornType, "usando") : null;
                 _baseVolume = _hornType != null ? AccessTools.Field(_hornType, "volumenOriginal") : null;
 
-                SyncEnabled = _lateUpdate != null && _using != null && _baseVolume != null;
-                if (SyncEnabled)
+                _syncEnabled = _lateUpdate != null && _using != null && _baseVolume != null;
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo($"[HornCompat] Viking Horn v{version} detected; horn sound sync enabled.");
                 else
                     Plugin.Logger.LogWarning($"[HornCompat] Viking Horn v{version} detected, but its members did not resolve. " +
@@ -73,21 +74,21 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[HornCompat] Detection threw. Horn sound sync disabled. " + e);
             }
         }
 
         public static void ApplyPatches(HarmonyLib.Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 harmony.Patch(_lateUpdate, prefix: new HarmonyMethod(typeof(VikingHornCompat), nameof(LateUpdatePrefix)));
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[HornCompat] Patching threw. Horn sound sync disabled. " + e);
             }
         }
@@ -141,7 +142,7 @@ namespace SailwindCoop.Sync
 
         private static bool ReadHorn(ShipItem __instance)
         {
-            if (__instance == null || !CrewMusic.Active) return true;
+            if (__instance == null || !CrewMusic.Active || !SyncEnabled) return true;
 
             if (__instance.held != null)
             {

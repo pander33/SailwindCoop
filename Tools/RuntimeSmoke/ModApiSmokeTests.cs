@@ -220,6 +220,8 @@ internal static class ModApiSmokeTests
             }
         }
 
+        Program.AssertAdaptersYieldToSelfSyncedMods(activePath, repoRoot);
+
         // 2. ServerContracts assembly must have zero external runtime/host dependencies
         string contractsDll = Path.Combine(repoRoot, "ServerContracts", "bin", "Release", "net10.0", "SailwindCoop.Server.Contracts.dll");
         if (File.Exists(contractsDll))

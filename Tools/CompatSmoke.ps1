@@ -254,7 +254,7 @@ namespace SailwindCoop.Sync {
  public static bool Use(ShipItem item){bool result=true;return RefuseFinancedUse(item,ref result);}
  public static ShipItem Sale(ShipItem item){RefuseFinancedSale(ref item);return item;}
  public static void ReportMarketSettingsChange(){}
- public static bool MarketsOn=true, Present=true;
+ public static bool MarketsOn=true, Present=true, AdapterOn=true;
  public static bool NativeLoansReady=true, FinanceReady=true;
  public static CargoLoanTerms LocalTerms;
  public static bool TryLoan(int id,out CargoLoanTerms terms){terms=LocalTerms;return terms.Id==id&&terms.Valid;}

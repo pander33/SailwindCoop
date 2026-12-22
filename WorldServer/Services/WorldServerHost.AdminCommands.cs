@@ -61,6 +61,25 @@ namespace SailwindCoop.WorldServer
                 " endpointSchema=" + endpoint + " negotiated=" + negotiated + "/" + online + " worldContent=" + content;
         }
 
+        // The world keeps a required mod after RequiredModGuids changes hands, so dropping one is an explicit act.
+        private string ReleaseModApi(string guid)
+        {
+            if (!ModIdHasher.IsValidModGuid(guid)) return "Usage: modapi release <modGuid>";
+            switch (ModCompat?.ReleasePinnedMod(guid))
+            {
+                case ServerModCompatCoordinator.ModReleaseResult.InUse:
+                    return "Mod " + guid + " is in use by an online player. Release it when they have left.";
+                case ServerModCompatCoordinator.ModReleaseResult.Released:
+                    bool saved = WriteAndPruneCheckpoint(adminBaseline: true) != null;
+                    return "Released " + guid + "." +
+                        (ServerModCompatCoordinator.ConfigNames(Config, guid)
+                            ? " It is still listed in RequiredModGuids; the next player who has it sets the new version." : "") +
+                        (saved ? "" : " Warning: the change is not saved yet; run save.");
+                default:
+                    return "Mod " + guid + " is not pinned in this world.";
+            }
+        }
+
         private void HandleAdminEnvelope(WorldClientSession session, WorldAdminEnvelopeMsg msg)
         {
             if (msg.SubType == (ushort)WorldAdminSubType.VanillaExchange)
@@ -407,6 +426,7 @@ namespace SailwindCoop.WorldServer
                                " rejectedStreams=" + (ModRouter?.RejectedStreamsCount ?? 0);
                     }
                     if (action == "explain") return ExplainModApi(param);
+                    if (action == "release") return ReleaseModApi(param);
                     if (action == "prune")
                     {
                         if (string.IsNullOrWhiteSpace(param))
@@ -414,7 +434,7 @@ namespace SailwindCoop.WorldServer
                         int removed = ModApi != null ? ModApi.PruneMod(param) : 0;
                         return "Pruned " + removed + " mod state entries for " + param + ".";
                     }
-                    return "Usage: modapi [status|explain <modGuid>|prune <modGuid|0xModId>]";
+                    return "Usage: modapi [status|explain <modGuid>|release <modGuid>|prune <modGuid|0xModId>]";
                 }
 
                 case "plugins":

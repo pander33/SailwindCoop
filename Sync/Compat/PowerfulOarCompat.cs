@@ -21,7 +21,8 @@ namespace SailwindCoop.Sync
     internal static class PowerfulOarCompat
     {
         internal const string Guid = "DogEggz.PowerfulOar";
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private static Func<bool> _reverseRowHeld;
         private static Type _bfoDisplayType;
@@ -30,7 +31,7 @@ namespace SailwindCoop.Sync
 
         internal static void Init(Harmony harmony)
         {
-            Ready = false;
+            _adapterReady = false;
             _reverseRowHeld = null;
             _bfoDisplayType = null;
             _bfoReleased = null;
@@ -41,8 +42,8 @@ namespace SailwindCoop.Sync
                 var asm = plugin.Instance.GetType().Assembly;
                 bool reverseReady = TryBindReverseRow(asm);
                 bool bfoReady = TryPatchBoneIslandBfo(harmony, asm);
-                Ready = reverseReady || bfoReady;
-                if (Ready)
+                _adapterReady = reverseReady || bfoReady;
+                if (_adapterReady)
                     Plugin.Logger.LogInfo("[PowerfulOarCompat] Ready for PowerfulOar " + plugin.Metadata?.Version +
                         " (reverseRow=" + reverseReady + ", bfoDisplay=" + bfoReady + ")");
                 else
@@ -98,7 +99,7 @@ namespace SailwindCoop.Sync
         private static void PreBfoUpdate(Component __instance, out bool __state)
         {
             var items = ItemSync.Instance;
-            if (items == null || !items.IsConnectedSession || __instance == null || _bfoReleased == null)
+            if (!ModApi.ModSyncOwnership.AdapterMayRun(Guid) || items == null || !items.IsConnectedSession || __instance == null || _bfoReleased == null)
             {
                 __state = true;
                 return;

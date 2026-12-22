@@ -19,7 +19,8 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "RadRefinements";
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static MethodInfo _cutContainer;
         private static MethodInfo _swapItems;
@@ -31,7 +32,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _cutContainer = _swapItems = _swapToOpen = _withdrawSwap = null;
             _swapSlotProp = null;
             try
@@ -50,22 +51,22 @@ namespace SailwindCoop.Sync
                 _withdrawSwap = swapType != null ? AccessTools.Method(swapType, "WithdrawFromSwapSlot", Type.EmptyTypes) : null;
                 _swapSlotProp = swapType != null ? AccessTools.Property(swapType, "Slot") : null;
 
-                SyncEnabled = _cutContainer != null || _swapItems != null;
-                if (SyncEnabled)
+                _syncEnabled = _cutContainer != null || _swapItems != null;
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[RadRefinementsCompat] RadRefinements detected; KnifeWood/SwapSlot sync enabled.");
                 else
                     Plugin.Logger.LogWarning("[RadRefinementsCompat] RadRefinements detected, but target methods did not resolve.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[RadRefinementsCompat] Detection threw: " + e.Message);
             }
         }
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 if (_cutContainer != null)
@@ -87,7 +88,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[RadRefinementsCompat] Patching threw: " + e.Message);
             }
         }
@@ -98,6 +99,7 @@ namespace SailwindCoop.Sync
         private static bool PreCutContainer(out HashSet<ShipItemStoveFuel> __state)
         {
             __state = null;
+            if (!ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return true;
             if (SessionGateway.IsDedicatedActive)
             {
                 // A separate spawn followed by Consume is not atomic. It also cannot
@@ -152,7 +154,7 @@ namespace SailwindCoop.Sync
             __state = null;
             try
             {
-                if (Runtime.CoopBehaviour.Instance?.PlayingCoop != true || __1 == null) return;
+                if (Runtime.CoopBehaviour.Instance?.PlayingCoop != true || !ModApi.ModSyncOwnership.AdapterMayRun(Guid) || __1 == null) return;
                 __state = __1.currentItem;
             }
             catch { __state = null; }
@@ -162,7 +164,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (Runtime.CoopBehaviour.Instance?.PlayingCoop != true || __1 == null) return;
+                if (Runtime.CoopBehaviour.Instance?.PlayingCoop != true || !ModApi.ModSyncOwnership.AdapterMayRun(Guid) || __1 == null) return;
                 var inserted = __1.currentItem;
                 if (inserted == __state) return;
                 var items = ItemSync.Instance;
@@ -181,7 +183,7 @@ namespace SailwindCoop.Sync
             __state = null;
             try
             {
-                if (Runtime.CoopBehaviour.Instance?.PlayingCoop != true || _swapSlotProp == null) return;
+                if (Runtime.CoopBehaviour.Instance?.PlayingCoop != true || !ModApi.ModSyncOwnership.AdapterMayRun(Guid) || _swapSlotProp == null) return;
                 var slot = _swapSlotProp.GetValue(null, null) as GPButtonInventorySlot;
                 __state = slot != null ? slot.currentItem : null;
             }
@@ -192,7 +194,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (Runtime.CoopBehaviour.Instance?.PlayingCoop != true || __state == null) return;
+                if (Runtime.CoopBehaviour.Instance?.PlayingCoop != true || !ModApi.ModSyncOwnership.AdapterMayRun(Guid) || __state == null) return;
                 ItemSync.Instance?.OnLocalInventory(__state);
             }
             catch (Exception e)

@@ -488,6 +488,7 @@ namespace SailwindCoop.WorldServer
                 Economy.PluginHooks = PluginHost;
                 ModApi = new ModStateStore(Database, Economy, Wal, Receipts, Config, PluginHost, EmitLog);
                 ModApi.ServerPluginDeltaEmitted += BroadcastServerPluginDelta;
+                ModApi.ScopeAuthority = ModAuthorityFor;
                 ModRouter = new ModApiRouter(_transport, PluginHost)
                 {
                     ConsumableRequest = HandleConsumableRequest,
@@ -588,6 +589,8 @@ namespace SailwindCoop.WorldServer
                     CargoPriceGridActive = _cargoTradeCatalog?.PriceGrid != null,
                     CargoCreditActive = _cargoTradeCatalog?.Credit != null,
                     PairedMarketJournal = offlineMaintenanceMode ? null : new PairedMarketWal(WalTx),
+                    SharedCatalogRequires = SharedCatalogRequires,
+                    IsWorldHost = id => id != Guid.Empty && id == EmbeddedOwnerPlayerId,
                 };
                 if (!offlineMaintenanceMode && Config.AtomicNativeShipyard &&
                     (!ModCompat.SupportsVanillaWarehouseStockFence || Config.AuthoritativeCargoTrade || Config.OwnerBoundFinancedCargo))

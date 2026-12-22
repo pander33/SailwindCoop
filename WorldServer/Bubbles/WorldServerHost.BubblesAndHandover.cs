@@ -871,6 +871,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
             RefreshPrimaryEconomyAuthority();
+            StepModScopes();
             EmitPrewarmNotifications(step);
             FlushPendingRestoredVesselItems();
             if (step.Transitions.Count > 0 && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.BubbleTopologyChangedEvent>())

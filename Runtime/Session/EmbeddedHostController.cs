@@ -848,27 +848,37 @@ namespace SailwindCoop.Runtime
 
             if (overrideConfig == null)
             {
-                var requiredGuids = new System.Collections.Generic.List<string>();
-                ModCapabilityEntry[] localCaps = DedicatedModCapabilities.CollectLocalCapabilities(null);
-                for (int i = 0; i < localCaps.Length; i++)
-                {
-                    ModCapabilityEntry cap = localCaps[i];
-                    if (cap == null || string.IsNullOrWhiteSpace(cap.Guid))
-                        continue;
-                    if (ServerModCompatCoordinator.IsNonRequirableClientExcludedGuid(cap.Guid) ||
-                        !ModSync.IsEmbeddedHostRequiredSimulationGuid(cap.Guid))
-                    {
-                        continue;
-                    }
-                    string spec = !string.IsNullOrWhiteSpace(cap.Version)
-                        ? (cap.Guid.Trim() + "@" + cap.Version.Trim())
-                        : cap.Guid.Trim();
-                    requiredGuids.Add(spec);
-                }
-                cfg.RequiredModGuids = requiredGuids;
+                cfg.RequiredModGuids = BuildHostRequiredMods(
+                    DedicatedModCapabilities.CollectLocalCapabilities(null), ModApi.ModApiRuntime.BuildHandshakeRecords());
             }
 
             return cfg;
+        }
+
+        /// <summary>The host's installed mods decide what an Embedded world requires.</summary>
+        internal static System.Collections.Generic.List<string> BuildHostRequiredMods(
+            ModCapabilityEntry[] caps, ModRegistrationRecord[] registrations)
+        {
+            var required = new System.Collections.Generic.List<string>();
+            var listed = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void Require(string guid, string version)
+            {
+                guid = guid?.Trim();
+                if (string.IsNullOrEmpty(guid) || ServerModCompatCoordinator.IsNonRequirableClientExcludedGuid(guid) || !listed.Add(guid))
+                    return;
+                required.Add(string.IsNullOrWhiteSpace(version) ? guid : guid + "@" + version.Trim());
+            }
+
+            registrations = registrations ?? Array.Empty<ModRegistrationRecord>();
+            foreach (ModCapabilityEntry cap in caps ?? Array.Empty<ModCapabilityEntry>())
+                if (cap != null && (ModSync.IsEmbeddedHostRequiredSimulationGuid(cap.Guid) || Array.Exists(registrations,
+                    r => r != null && r.Requirement != ModRequirementPolicy.ClientOptional &&
+                        string.Equals(r.ModGuid, cap.Guid?.Trim(), StringComparison.OrdinalIgnoreCase))))
+                    Require(cap.Guid, cap.Version);
+            // A mod may register under a GUID other than its plugin's; then only its own version is known.
+            foreach (ModRegistrationRecord row in registrations)
+                if (row != null && row.Requirement != ModRequirementPolicy.ClientOptional) Require(row.ModGuid, row.ModVersion);
+            return required;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

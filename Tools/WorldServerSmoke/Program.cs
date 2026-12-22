@@ -372,6 +372,18 @@ internal static partial class Program
             }
             finally { Directory.Delete(root, true); }
         }
+        if (args.Length == 1 && args[0] == "--mod-api-v5-only")
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sailwind-mod-api-v5-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                RunModApiV5Tests(root);
+                Console.WriteLine("Mod API v5: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            finally { Directory.Delete(root, true); }
+        }
         if (args.Length == 1 && args[0] == "--embedded-origin-only")
         {
             RunEmbeddedWorldOriginTests();
@@ -755,6 +767,7 @@ internal static partial class Program
             Test("Dedicated Mod Compat Sprint 2A/2B: non-wiping sail baselines, Climate economy gate, Leopard ReadyMask, Radio 0u prune, multi-bubble Pet/Tarp/Clothesline/FishingBoats, ItemDetails Hammock/OvenDoor", () => TestSprint2CompatMultiBubbleAndBaselines(tempRoot));
             Test("Dedicated Mod API Sprint 3B: HasCompatibleClient, EnumerateKeys, SubmitTransaction atomic CAS+WAL, ItemSpawned/Transferred/Despawned events", () => TestSprint3BServerContractsV41(tempRoot));
             Test("Dedicated Mod Platform Sprint 4: SailCatalogService, CatalogOverrideGuard pin/collision, and IAtomicCatalogRegistrarV1 permission+namespace guard", () => TestSprint4CatalogOverridesAndAtomicRegistrar(tempRoot));
+            RunModApiV5Tests(tempRoot);
             Test("Dedicated hardening: world.lock FileShare.Read PID readability and CheckpointWriter exclusive write lock", () => TestDedicatedWorldLockShareRead(tempRoot));
             Test("Interactive first-join spawn selection and returning player skip", () => TestInteractiveSpawnAndReconnectSkip(tempRoot));
             Test("Starter world pier-first berths, live clone announcements to earlier clients, and harbour anchorage fallback", () => TestFourSoloPlayersCloneStarterBoats(tempRoot));

@@ -38,7 +38,8 @@ namespace SailwindCoop.Sync
         private static readonly Crest.SampleHeightHelper _heightHelper = new Crest.SampleHeightHelper();
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static Type _genType;
         private static Type _regType;
@@ -118,7 +119,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -183,22 +184,22 @@ namespace SailwindCoop.Sync
                     _pWhalesReady = AccessTools.Property(_seaLifeType, "WhalesReady");
                 }
 
-                SyncEnabled = _mGenerate != null && _mLoadEncounter != null && _mGetByName != null && _pIsActive != null;
-                if (SyncEnabled)
+                _syncEnabled = _mGenerate != null && _mLoadEncounter != null && _mGetByName != null && _pIsActive != null;
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[RandomEncountersCompat] RandomEncounters detected; host-authoritative sync enabled.");
                 else
                     Plugin.Logger.LogWarning("[RandomEncountersCompat] RandomEncounters detected, but required members did not resolve.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[RandomEncountersCompat] Detection threw: " + e.Message);
             }
         }
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 harmony.Patch(_mGenerate, prefix: new HarmonyMethod(typeof(RandomEncountersCompat), nameof(PreClientSkip)));
@@ -212,7 +213,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[RandomEncountersCompat] Patching threw: " + e.Message);
             }
         }

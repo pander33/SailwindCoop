@@ -1042,6 +1042,7 @@ namespace SailwindCoop.WorldServer
         {
             if (target == null || target.Stage != PeerJoinStage.Playing) return false;
             if (!includeSelf && target.NetId == senderNetId) return false;
+            if (ModWorldPolicy.IsInactive(target.EffectiveModApis, modId)) return false;
             if (!requireSchemaMatch) return true;
             return TryGetNegotiatedSchema(targetMods, modId, out ushort targetSchema) && targetSchema == requiredSchemaVersion;
         }

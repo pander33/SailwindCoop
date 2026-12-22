@@ -37,11 +37,12 @@ namespace SailwindCoop.Sync
         private static CoopLog.Repeat _faults;
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Guest => SessionGateway.IsBubbleMember();
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(BetterStovesCompat.VittlesGuid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         internal static void Install(Harmony harmony)
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(BetterStovesCompat.VittlesGuid, out var mod) ||
                 mod?.Instance == null || !mod.Instance.enabled) return;
             var assembly = mod.Instance.GetType().Assembly;
@@ -120,7 +121,7 @@ namespace SailwindCoop.Sync
             PatchPrefix(harmony, Method(typeof(CookableFoodSoup), "Cook", typeof(float), typeof(bool)), nameof(BeforeCook));
             PatchPrefix(harmony, Method(TypeOf("Hens"), "Tick"), nameof(BeforeWorldTick));
             PatchPrefix(harmony, Method(TypeOf("SaltMeat"), "Tick"), nameof(BeforeWorldTick));
-            Ready = true;
+            _adapterReady = true;
         }
 
         private static void PatchPrefix(Harmony harmony, MethodInfo target, string callback)

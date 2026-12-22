@@ -18,7 +18,8 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "KemyFurniture";
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static MethodInfo _executeLevel;
         private static BepInEx.PluginInfo _plugin;
@@ -27,7 +28,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _executeLevel = null;
             _plugin = null;
             _nextUnavailableNotice = 0f;
@@ -42,13 +43,13 @@ namespace SailwindCoop.Sync
                 asm = asm ?? AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == AssemblyName);
                 var type = asm?.GetType("KemyFurniture.Core.AutoLeveler");
                 _executeLevel = type != null ? AccessTools.Method(type, "ExecuteLevel", new[] { typeof(ShipItem) }) : null;
-                SyncEnabled = _executeLevel?.ReturnType == typeof(bool);
-                if (!SyncEnabled)
+                _syncEnabled = _executeLevel?.ReturnType == typeof(bool);
+                if (!_syncEnabled)
                     Plugin.Logger.LogWarning("[KemyFurnitureCompat] KemyFurnitureMod detected, but no supported AutoLeveler.ExecuteLevel was found.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[KemyFurnitureCompat] Detection threw: " + e.Message);
             }
         }
@@ -57,7 +58,7 @@ namespace SailwindCoop.Sync
         {
             KemyShopMeshPatch.TryInstall(harmony, _plugin, out var releasedAssembly);
             KemySinkCompat.Apply(harmony);
-            if (!SyncEnabled || _executeLevel == null) return;
+            if (!_syncEnabled || _executeLevel == null) return;
             try
             {
                 bool qualified = _executeLevel.IsStatic && releasedAssembly != null &&
@@ -81,7 +82,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[KemyFurnitureCompat] Patching threw: " + e.Message);
             }
         }
@@ -92,7 +93,7 @@ namespace SailwindCoop.Sync
             var coop = Runtime.CoopBehaviour.Instance;
             bool inNetworkWorld = SessionGateway.IsGuestWorld();
             bool live = SessionGateway.IsGameplayConnected();
-            if (coop == null || (!live && !inNetworkWorld)) return true;
+            if (coop == null || (!live && !inNetworkWorld) || !ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return true;
             if (!live || InteractionContext.Suppressed)
             {
                 __result = false;
@@ -153,7 +154,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (item == null || InteractionContext.Suppressed) return;
+                if (item == null || InteractionContext.Suppressed || !ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return;
                 if (!SessionGateway.IsGameplayConnected()) return;
                 ItemSync.Instance?.NotifyItemStateChanged(item, "kemy-autolevel");
             }

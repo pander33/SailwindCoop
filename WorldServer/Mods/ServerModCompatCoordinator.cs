@@ -100,8 +100,6 @@ namespace SailwindCoop.WorldServer
                 { "com.terraincognita", "Terra Incognita" },
                 { "com.nandbrew.scrambledseas", "Scrambled Seas" },
                 { "com.skeptic043.sailwind.shipshuffle", "Ship Shuffle" },
-                { "com.dixiecapt.sailwind.vittles", "Vittles" },
-                { "com.yourname.playerhome", "Player Home" },
             };
 
         public static bool TryGetUnsupportedDedicatedModName(string guid, out string displayName)
@@ -149,9 +147,6 @@ namespace SailwindCoop.WorldServer
         private bool _hasPinnedModApis;
         private ModRegistrationRecord[] _pinnedModApis = Array.Empty<ModRegistrationRecord>();
         private readonly object _modApiLock = new object();
-        private readonly Dictionary<uint, ModRegistrationRecord> _activeSessionSymmetricApis = new Dictionary<uint, ModRegistrationRecord>();
-        private readonly Dictionary<uint, string> _activeSessionSymmetricGuidById = new Dictionary<uint, string>();
-        private readonly HashSet<Guid> _activeSessionPeers = new HashSet<Guid>();
 
         // Persisted compat states
         private readonly Dictionary<string, float[]> _boatColors = new Dictionary<string, float[]>(StringComparer.Ordinal);
@@ -1227,9 +1222,7 @@ namespace SailwindCoop.WorldServer
             {
                 _hasPinnedModApis = false;
                 _pinnedModApis = Array.Empty<ModRegistrationRecord>();
-                _activeSessionSymmetricApis.Clear();
-                _activeSessionSymmetricGuidById.Clear();
-                _activeSessionPeers.Clear();
+                _activeSessionApis.Clear();
             }
             _boatColors.Clear();
             _sailPaint.Clear();

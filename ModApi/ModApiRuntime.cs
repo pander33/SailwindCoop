@@ -174,6 +174,8 @@ namespace SailwindCoop.ModApi
             private readonly ModStateClientImpl _stateClient;
             private readonly ModStreamServiceImpl _streamService;
             private readonly ModInputServiceImpl _inputService;
+            internal readonly ModScopeService ScopeService;
+            internal readonly ModStateBindingCore StateBindings;
 
             public ModHandle(ModRegistrationSpec spec, uint modId)
             {
@@ -194,6 +196,9 @@ namespace SailwindCoop.ModApi
                 _stateClient = new ModStateClientImpl(this);
                 _streamService = new ModStreamServiceImpl(this);
                 _inputService = new ModInputServiceImpl(this);
+                ScopeService = new ModScopeService(modId, ModGuid, new ModScopePort(this));
+                StateBindings = new ModStateBindingCore(new ModStateBindingPort(this));
+                ScopeService.AuthorityChanged += StateBindings.OnAuthorityChanged;
             }
 
             public string ModGuid { get; }
@@ -208,6 +213,7 @@ namespace SailwindCoop.ModApi
             public IModBubbleService Bubbles => BubbleService;
             public IModStreamService Streams => _streamService;
             public IModInputService Input => _inputService;
+            public IModScopeService Scopes => ScopeService;
 
             public event Action<ModSessionStartedContext> SessionStarted;
             public event Action<ModSessionEndedContext> SessionEnded;
@@ -564,6 +570,10 @@ namespace SailwindCoop.ModApi
 
             public bool AcknowledgeUncertainTransaction(Guid clientRequestGuid)
                 => AcknowledgeUncertainTransactionInternal(_owner, clientRequestGuid);
+
+            public void Bind(ModStateScope scope, ushort keyId, ModStateBinding binding) => BindState(_owner, scope, keyId, binding);
+
+            public bool MarkChanged(ModStateKeyRef key, ushort keyId) => _owner.StateBindings.MarkChanged(key, keyId);
         }
 
         private sealed class ModStreamServiceImpl : IModStreamService
@@ -750,6 +760,8 @@ namespace SailwindCoop.ModApi
                         existing.Spec.ConfigFingerprint = spec.ConfigFingerprint;
                         if (spec.PrefabFingerprint != 0u) existing.Spec.PrefabFingerprint = spec.PrefabFingerprint;
                         existing.Spec.Flags = spec.Flags;
+                        existing.Spec.SynchronizesItself = spec.SynchronizesItself;
+                        ModSyncOwnership.Declare(guid, spec.SynchronizesItself);
                     }
                     return existing;
                 }
@@ -762,6 +774,9 @@ namespace SailwindCoop.ModApi
 
                 if ((IsInSession || _sessionActiveFlag) && spec.Requirement != ModRequirementPolicy.ClientOptional)
                     throw new InvalidOperationException("Late registration during an active session is allowed only for ClientOptional mods.");
+                // The server already granted the built-in adapter for this session.
+                if ((IsInSession || _sessionActiveFlag) && spec.SynchronizesItself)
+                    throw new InvalidOperationException("Register a self-synchronizing mod before joining a session.");
 
                 var cleanSpec = new ModRegistrationSpec
                 {
@@ -773,12 +788,14 @@ namespace SailwindCoop.ModApi
                     ConfigFingerprint = spec.ConfigFingerprint,
                     PrefabFingerprint = spec.PrefabFingerprint,
                     Flags = spec.Flags,
+                    SynchronizesItself = spec.SynchronizesItself,
                 };
 
                 var handle = new ModHandle(cleanSpec, modId);
                 HandlesByGuid[guid] = handle;
                 HandlesById[modId] = handle;
                 OrderedHandles.Add(handle);
+                ModSyncOwnership.Declare(guid, spec.SynchronizesItself);
                 return handle;
             }
         }
@@ -848,7 +865,8 @@ namespace SailwindCoop.ModApi
                         PrefabFingerprint = h.Spec.PrefabFingerprint,
                         // Never let an unapproved content package look like an ordinary
                         // WorldCritical registration to a new world's first-pin policy.
-                        Flags = (h.Spec.Flags & ~ClassicItemFixtureRegistration) | ClassicFixtureFlags(h) |
+                        Flags = (h.Spec.Flags & ~(ClassicItemFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) | ModScopeWire.ScopeAwareRegistration |
+                            ClassicFixtureFlags(h) | (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
                             (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
                     };
                 }

@@ -1008,6 +1008,18 @@ namespace SailwindCoop.Runtime
                         ReceivePreparedMissionBook(history.Payload);
                     return;
                 }
+                // Before the scoped join buffer, so adapters know their status when the world is applied.
+                if (msg is BubbleControlEnvelopeMsg statuses && statuses.SubType == (ushort)ModBubbleControlSubType.ModWorldStatusList)
+                {
+                    if (deliveryMethod == DeliveryMethod.ReliableOrdered && ModScopeWire.TryReadStatusList(statuses.Payload, out var statusRows))
+                        ModApi.ModSyncOwnership.SetStatuses(statusRows);
+                    return;
+                }
+                if (msg is BubbleControlEnvelopeMsg owner && owner.SubType == (ushort)ModBubbleControlSubType.ScopeAuthorityChanged)
+                {
+                    if (deliveryMethod == DeliveryMethod.ReliableOrdered) ModApi.ModApiRuntime.OnScopeAuthorityMessage(owner.Payload);
+                    return;
+                }
                 if (msg is ModStateDeltaMsg modDelta)
                     ObserveMissionPortPolicy(modDelta, peer, channelNumber, deliveryMethod);
                 if (!HandleNativeShelfCheckoutPacket(msg, channelNumber, deliveryMethod) &&

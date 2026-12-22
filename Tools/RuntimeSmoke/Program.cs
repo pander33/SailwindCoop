@@ -208,6 +208,12 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         if (args.Contains("--m5-solo-import-only")) return RunM5SoloImportOnly();
+        if (args.Contains("--mod-api-v5-only"))
+        {
+            RunModApiV5Tests();
+            Console.WriteLine("Mod API v5: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--dedicated-join-only"))
         {
             RunDedicatedJoinAttemptTests();
@@ -3210,6 +3216,7 @@ internal static partial class Program
                 VerifySmoothnessAndVisualSyncWiring);
             FastReconnectTests.Run(Test, FindRepoRoot, ResolveGameRootDir, WithRuntimeAssembly);
             ModApiSmokeTests.Run(Test, dir, FindRepoRoot, ResolveGameRootDir);
+            RunModApiV5Tests();
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");

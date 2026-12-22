@@ -176,6 +176,7 @@ namespace SailwindCoop.WorldServer
             {
                 _pendingJoinWakeElapsedByNetId.Remove(oldNetId);
                 ModRouter?.OnPeerDisconnected(sessionId, oldNetId);
+                _modScopes.RemovePeer(oldNetId);
             }
             if (session.PlayerId != Guid.Empty)
                 ModCompat?.OnSessionPeerDisconnected(session.PlayerId);
@@ -557,7 +558,7 @@ namespace SailwindCoop.WorldServer
                     {
                         if (!ModCompat.EvaluateClientModApis(
                                 playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: false,
-                                out _, out string modApiDetail, out _))
+                                out _, out string modApiDetail, out _, hello.Capabilities))
                         {
                             compatProblem = modApiDetail;
                         }
@@ -944,9 +945,10 @@ namespace SailwindCoop.WorldServer
             }
             session.SupportsNativeConsumption = Database.RequiresNativeConsumption;
 
+            NegotiatedModApiEntry[] effectiveModApis = Array.Empty<NegotiatedModApiEntry>();
             if (ModCompat != null && !ModCompat.EvaluateClientModApis(
                     playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: false,
-                    out RejectReason modApiReject, out string modApiDetail, out _))
+                    out RejectReason modApiReject, out string modApiDetail, out effectiveModApis, hello.Capabilities))
             {
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                     (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
@@ -1000,7 +1002,9 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < normalizedCaps.Length; i++)
             {
                 ModCapabilityEntry entry = normalizedCaps[i];
-                if (entry != null && !string.IsNullOrWhiteSpace(entry.Guid))
+                if (entry != null && !string.IsNullOrWhiteSpace(entry.Guid) &&
+                    !ModWorldPolicy.IsInactive(effectiveModApis, ModIdHasher.ComputeModId(entry.Guid)) &&
+                    !ServerModCompatCoordinator.SynchronizesItself(hello.ClientModApis, entry.Guid))
                     capsMask |= ModCapabilityMap.ClampClientFlags(entry.Guid, entry.FeatureFlags);
             }
             const ModFeatures perPeerEconomyFeatures = ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124 | OfficeWagesReceipt.Feature |
@@ -1043,20 +1047,19 @@ namespace SailwindCoop.WorldServer
                 OnPeerDisconnected(oldSessionId, "reconnect-evicted");
             }
 
-            NegotiatedModApiEntry[] effectiveModApis = Array.Empty<NegotiatedModApiEntry>();
             if (ModCompat != null)
             {
-                bool firstPhysicalPin = !ModCompat.HasPinnedModApis && hello.ClientModApis != null &&
-                    Array.Exists(hello.ClientModApis, ModConsumable.IsCompatible);
+                bool hadPhysicalPin = Array.Exists(ModCompat.GetPinnedModApisSnapshot(), ModConsumable.IsCompatible);
                 if (!ModCompat.EvaluateClientModApis(
                     playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: true,
-                    out RejectReason commitReject, out string commitDetail, out effectiveModApis))
+                    out RejectReason commitReject, out string commitDetail, out effectiveModApis, normalizedCaps))
                 {
                     _transport.DisconnectPeer(session.SessionId, commitReject, commitDetail);
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
-                if (firstPhysicalPin || _pendingSignalFlaresPinCheckpoint)
+                if ((!hadPhysicalPin && Array.Exists(ModCompat.GetPinnedModApisSnapshot(), ModConsumable.IsCompatible)) ||
+                    _pendingSignalFlaresPinCheckpoint)
                 {
                     _pendingSignalFlaresPinCheckpoint = true;
                     try
@@ -1075,7 +1078,9 @@ namespace SailwindCoop.WorldServer
                     }
                 }
             }
-            session.ModApis = SanitizeSessionModApis(hello.ClientModApis);
+            // Inactive rows stay out, so the router, the state store and baselines refuse them for old clients too.
+            session.ModApis = Array.FindAll(SanitizeSessionModApis(hello.ClientModApis),
+                row => !ModWorldPolicy.IsInactive(effectiveModApis, row.ModId));
             session.EffectiveModApis = effectiveModApis ?? Array.Empty<NegotiatedModApiEntry>();
 
 #if EMBEDDED_OWNER_UNITY_QA
@@ -1224,6 +1229,7 @@ namespace SailwindCoop.WorldServer
                 PreparedMissionPortMask = session.SupportsMissionPortPolicy
                     ? PreparedMissionPorts.BuildAllowedMask(Ports) : (ulong?)null,
             });
+            SendModWorldStatuses(session, hello);
         }
 
         private void BeginBootstrapForSession(WorldClientSession session, long nowMs)

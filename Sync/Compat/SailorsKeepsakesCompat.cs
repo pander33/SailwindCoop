@@ -26,7 +26,8 @@ namespace SailwindCoop.Sync
             SessionGateway.HasRemoteModFeature(ModFeatures.SailorsKeepsakes);
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static Type _espaderoType, _soporteType, _soporteLamparaType, _adornoType, _incensoType, _mjolnirType, _pluginType;
         private static FieldInfo _fPuestas, _fDesdeEsp, _fTodos;
@@ -99,7 +100,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -180,22 +181,22 @@ namespace SailwindCoop.Sync
                     _fMjProximoUso = AccessTools.Field(_mjolnirType, "proximoUso");
                 }
 
-                SyncEnabled = _mEspClick != null || _mSopClick != null || _mLamClick != null || _mIncensoAlternar != null || _mLlamarTormenta != null;
-                if (SyncEnabled)
+                _syncEnabled = _mEspClick != null || _mSopClick != null || _mLamClick != null || _mIncensoAlternar != null || _mLlamarTormenta != null;
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[SailorsKeepsakesCompat] Sailor's Keepsakes detected; racks, treasures, incense & Mjolnir sync enabled.");
                 else
                     Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Sailor's Keepsakes detected, but target members did not resolve.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Detection threw: " + e.Message);
             }
         }
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 if (_mEspClick != null)
@@ -229,7 +230,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Patching threw: " + e.Message);
             }
         }
@@ -534,7 +535,7 @@ namespace SailwindCoop.Sync
             __state = false;
             try
             {
-                if (CoopBehaviour.Instance?.PlayingCoop != true || __instance == null) return;
+                if (CoopBehaviour.Instance?.PlayingCoop != true || __instance == null || !ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return;
                 __state = ReadEsTesoro(__instance);
             }
             catch { __state = false; }

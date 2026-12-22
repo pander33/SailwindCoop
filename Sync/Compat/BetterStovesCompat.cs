@@ -34,7 +34,8 @@ namespace SailwindCoop.Sync
             ? ModFeatures.None : _usesVittles ? ModFeatures.VittlesSoup : ModFeatures.BetterStoves;
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static Type _soupMugType;
         private static MethodInfo _fillMethod, _ladle;
@@ -61,7 +62,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _usesVittles = false;
             _soupMugType = null;
             _fillMethod = _ladle = null;
@@ -94,24 +95,24 @@ namespace SailwindCoop.Sync
                     _fHeat = AccessTools.Field(_soupMugType, "heat");
                     _fSpoil = AccessTools.Field(_soupMugType, "spoil");
                 }
-                SyncEnabled = _fillMethod?.IsStatic == true && _fillMethod.ReturnType == typeof(void) &&
+                _syncEnabled = _fillMethod?.IsStatic == true && _fillMethod.ReturnType == typeof(void) &&
                     _fFood?.FieldType == typeof(float) && _fVit?.FieldType == typeof(float) &&
                     _fProt?.FieldType == typeof(float) && _fHeat?.FieldType == typeof(float) && _fSpoil?.FieldType == typeof(float);
-                if (SyncEnabled)
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[BetterStovesCompat] BetterStoves detected; SoupMug sync enabled.");
                 else
                     Plugin.Logger.LogWarning("[BetterStovesCompat] BetterStoves detected, but SoupMug members did not resolve.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[BetterStovesCompat] Detection threw: " + e.Message);
             }
         }
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled || _fillMethod == null) return;
+            if (!_syncEnabled || _fillMethod == null) return;
             try
             {
                 harmony.Patch(_fillMethod,
@@ -122,7 +123,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[BetterStovesCompat] Patching threw: " + e.Message);
             }
         }

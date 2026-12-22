@@ -17,7 +17,7 @@ namespace SailwindCoop.WorldServer
             if (!_config.AddSignalFlaresConsumablesToWorld) return false;
             lock (_modApiLock)
             {
-                if (_activeSessionPeers.Count != 0)
+                if (_activeSessionApis.Count != 0)
                     throw new InvalidOperationException("Signal Flares migration requires a stopped server.");
 
                 foreach (var spec in _config.RequiredModGuids ?? new List<string>())

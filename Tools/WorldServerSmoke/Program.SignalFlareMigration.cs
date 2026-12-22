@@ -27,17 +27,20 @@ internal static partial class Program
         Assert(Check(bare, true, legacy), "Legacy optional mod on a vanilla baseline");
         bare.OnSessionPeerDisconnected(newcomer.PlayerId);
         byte[] before = db.Sidecars[key].ToArray();
-        Assert(!bare.ApplySignalFlaresConsumablesMigration() && !Check(bare, true, flare) &&
-            db.Sidecars[key].SequenceEqual(before), "Ordinary client cannot migrate the empty SMC3 baseline");
+        Assert(!bare.ApplySignalFlaresConsumablesMigration() && Check(bare, true, flare) &&
+            db.Sidecars[key].SequenceEqual(before), "Ordinary client joins but cannot migrate the empty SMC3 baseline");
         cfg.AddSignalFlaresConsumablesToWorld = true;
         Assert(ServerConfig.FromJson(cfg.ToJson()).AddSignalFlaresConsumablesToWorld, "Operator opt-in must round-trip");
+        cfg.RequiredModGuids.Add(other.ModGuid); // Only assigned mods are pinned beside the flares.
         var restricted = new ServerModCompatCoordinator(new WorldDatabase(), cfg);
         Assert(!restricted.ApplySignalFlaresConsumablesMigration() && !Check(restricted, false) && !Check(restricted, false, legacy) &&
             Check(restricted, true, other, flare) && restricted.GetPinnedModApisSnapshot().Length == 2,
             "On an uninitialized world require v2 and preserve the first complete mod set");
+        cfg.RequiredModGuids.Clear();
         var fresh = new ServerModCompatCoordinator(db, cfg);
         Assert(fresh.ApplySignalFlaresConsumablesMigration() && Check(fresh, false, flare) &&
-            !Check(fresh, false, other, flare) && !Check(fresh, false, legacy), "Migration admits the specified entry only");
+            Check(fresh, false, other, flare) && !Check(fresh, false, legacy) &&
+            fresh.GetPinnedModApisSnapshot().Single().ModGuid == flare.ModGuid, "Migration pins the specified entry only");
         var wrong = flare.Clone();
         wrong.PrefabFingerprint++;
         Assert(!Check(fresh, false, wrong), "Prefab mismatch must still reject");
@@ -56,14 +59,16 @@ internal static partial class Program
         try { damaged.ApplySignalFlaresConsumablesMigration(); } catch (InvalidDataException) { refused = true; }
         Assert(refused && malformed.Sidecars[key].Length == before.Length - 1, "Do not replace an incomplete baseline");
 
+        var keep = new ModCapabilityEntry { Guid = other.ModGuid, Version = "1.0.0" };
+        cfg.RequiredModGuids.Add(other.ModGuid);
         string newWorld = Path.Combine(tempRoot, "signal-flares-fresh");
         var firstTransport = new ModApiSmokeTransport();
         using (var host = new WorldServerHost(newWorld, firstTransport, cfg))
         {
             host.Database.GetOrCreatePlayer(newcomer.PlayerId, "Sailor", "");
-            AuthenticateModClient(host, firstTransport, 78, newcomer, "NoMod", new[] { other }, out bool missing);
+            AuthenticateModClient(host, firstTransport, 78, newcomer, "NoMod", new[] { other }, out bool missing, new[] { keep });
             Assert(missing, "Explicit opt-in must require catalog before first login");
-            AuthenticateModClient(host, firstTransport, 79, newcomer, "FirstFlare", new[] { other, flare }, out bool rejected);
+            AuthenticateModClient(host, firstTransport, 79, newcomer, "FirstFlare", new[] { other, flare }, out bool rejected, new[] { keep });
             Assert(!rejected, "First compatible login");
             host.SimulateCrashDispose();
         }
@@ -73,10 +78,10 @@ internal static partial class Program
             Assert(host.ModCompat.GetPinnedModApisSnapshot().Length == 2 && !Check(host.ModCompat, false, other),
                 "First required catalog must be durable before any consumable operation can enter WAL");
         }
+        cfg.RequiredModGuids.Clear();
         string world = Path.Combine(tempRoot, "signal-flares-existing");
         cfg.PinFirstClientMods = true;
         cfg.AddSignalFlaresConsumablesToWorld = false;
-        var keep = new ModCapabilityEntry { Guid = other.ModGuid, Version = "1.0.0" };
         var t = new ModApiSmokeTransport();
         using (var host = new WorldServerHost(world, t, cfg))
         {

@@ -12,7 +12,8 @@ namespace SailwindCoop.Sync
 {
     internal static partial class EconomyOverhaulCompat
     {
-        internal static bool TraderFleetReady { get; private set; }
+        internal static bool TraderFleetReady { get => _traderFleetReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _traderFleetReady = value; }
+        private static bool _traderFleetReady;
         internal static object NativeFleetWorld => LogicalFleet.State?.GetValue(null);
 
         private static class LogicalFleet

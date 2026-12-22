@@ -15,7 +15,8 @@ namespace SailwindCoop.Sync
         private static MethodInfo _rentalRefusal, _rentalReturnRefusal, _rentalRegion, _rentalCurrency, _rentalValue,
             _rentalDeposit, _rentalDaily, _rentalDays, _rentalBill, _rentalTotal, _rentalNearBerth, _rentalHasCleats, _rentalClean, _rentalRate, _rentalSailDamage,
             _rentalLoaded, _rentalRestore, _rentalResetJibs, _rentalUnown, _rentalEncode, _rentalDecode;
-        internal static bool ClassicRentalReady { get; private set; }
+        internal static bool ClassicRentalReady { get => _classicRentalReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _classicRentalReady = value; }
+        private static bool _classicRentalReady;
 
         private static void ResolveClassicRental(Harmony harmony)
         {
@@ -87,6 +88,7 @@ namespace SailwindCoop.Sync
 
         private static bool GuardNativeRentalAction(PurchasableBoat boat, ClassicRentalAction action)
         {
+            if (!AdapterOn) return true;
             try
             {
                 if (SessionGateway.IsDedicatedActive)
@@ -112,6 +114,7 @@ namespace SailwindCoop.Sync
 
         private static bool GuardRentalRefusal(ref string __result)
         {
+            if (!AdapterOn) return true;
             try
             {
                 if (ShipyardSync.RentalRecoveryBlocked)
@@ -129,6 +132,7 @@ namespace SailwindCoop.Sync
 
         private static bool GuardRentalPledge(PurchasableBoat __0, ref string __result)
         {
+            if (!AdapterOn) return true;
             try
             {
                 if (ShipyardSync.Instance?.TracksClassicRental == true && __0 != null &&
@@ -144,6 +148,7 @@ namespace SailwindCoop.Sync
 
         private static bool GuardNativeRentalEnding()
         {
+            if (!AdapterOn) return true;
             try
             {
                 return !IsClient && !SessionGateway.IsDedicatedActive && !ShipyardSync.RentalRecoveryBlocked &&
@@ -154,6 +159,7 @@ namespace SailwindCoop.Sync
 
         private static bool GuardNativeRentalDay()
         {
+            if (!AdapterOn) return true;
             try
             {
                 return !IsClient && !SessionGateway.IsDedicatedActive && !ShipyardSync.RentalRecoveryBlocked &&

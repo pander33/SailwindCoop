@@ -8,7 +8,8 @@ namespace SailwindCoop.Sync
 {
     internal static partial class EconomyOverhaulCompat
     {
-        internal static bool FinanceReady { get; private set; }
+        internal static bool FinanceReady { get => _financeReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _financeReady = value; }
+        private static bool _financeReady;
         private static FieldInfo _loanId, _principal, _interest, _lenderRegion, _financedPort, _reservation,
             _goldLoan, _worldReady, _saveBlocked;
 

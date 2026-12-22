@@ -14,7 +14,8 @@ namespace SailwindCoop.Sync
     internal static class AlarmClockCompat
     {
         public const string Guid = "com.skeptic043.sailwind.alarmclock";
-        public static bool Ready { get; private set; }
+        public static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private static bool Active => Ready && SessionGateway.CanReceiveModState() &&
             SessionGateway.HasRemoteModFeature(ModFeatures.AlarmClock);
@@ -28,7 +29,7 @@ namespace SailwindCoop.Sync
 
         public static void Install(Harmony harmony)
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info.Instance == null) return;
             var pluginType = info.Instance.GetType();
             var assembly = pluginType.Assembly;
@@ -67,7 +68,7 @@ namespace SailwindCoop.Sync
             harmony.Patch(activate, prefix: new HarmonyMethod(type, nameof(BeforeEdit)),
                 postfix: new HarmonyMethod(type, nameof(AfterActivate)));
             harmony.Patch(startRinging, postfix: new HarmonyMethod(type, nameof(AfterRing)));
-            Ready = true;
+            _adapterReady = true;
         }
 
         private struct Edit

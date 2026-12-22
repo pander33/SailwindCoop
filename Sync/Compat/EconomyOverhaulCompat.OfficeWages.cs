@@ -13,7 +13,8 @@ namespace SailwindCoop.Sync
             _officeRegion, _officeCoin, _officeTreasuryAt, _officeHouse, _officeMidnight;
         private static FieldInfo _officeWages, _officeOwedSince, _officeTreasury, _officeSaveBlocked, _officeHouseSlots;
         [ThreadStatic] private static bool _officeWagePreview;
-        internal static bool OfficeWagesReady { get; private set; }
+        internal static bool OfficeWagesReady { get => _officeWagesReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _officeWagesReady = value; }
+        private static bool _officeWagesReady;
         internal static bool OfficeWagesTransactionReady => OfficeWagesReady && _normalizedOffice != null && _officeField != null &&
             _officeMidnightHook && _officeMidnight != null && _officeHouseSlots != null && _officeWageSoundHook;
         private static readonly MethodInfo CloneOffice = typeof(object).GetMethod("MemberwiseClone", BindingFlags.NonPublic | BindingFlags.Instance);

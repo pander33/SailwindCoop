@@ -16,7 +16,8 @@ namespace SailwindCoop.Sync
         private static readonly List<ShipItem> PendingItems = new List<ShipItem>();
 
         internal const string Guid = "fluffyjesus.sailwind.hanginghammock";
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private static Type _hanger;
         private static PropertyInfo _hung;
@@ -27,7 +28,7 @@ namespace SailwindCoop.Sync
 
         internal static void Install(Harmony harmony)
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var mod) || mod.Instance == null) return;
             _hanger = mod.Instance.GetType().Assembly.GetType("HangingHammock.HammockHanger", true);
             _hung = AccessTools.DeclaredProperty(_hanger, "IsHung");
@@ -52,7 +53,7 @@ namespace SailwindCoop.Sync
             harmony.Patch(update, prefix: Patch(nameof(PreUpdate)));
             harmony.Patch(poleHolds, prefix: Patch(nameof(PreCheckSupport)));
             harmony.Patch(freePolesHold, prefix: Patch(nameof(PreCheckSupport)));
-            Ready = true;
+            _adapterReady = true;
             Plugin.Logger.LogInfo("[HangingHammocksCompat] Ready for Hanging Hammocks " + mod.Metadata.Version);
         }
 

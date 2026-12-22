@@ -18,7 +18,8 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "BetterTables";
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static MethodInfo _lateUpdate;
         private static FieldInfo _shipItem;
@@ -30,7 +31,7 @@ namespace SailwindCoop.Sync
         {
             Reset();
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _lateUpdate = null;
             _shipItem = _locked = _locking = null;
             try
@@ -45,29 +46,29 @@ namespace SailwindCoop.Sync
                 _shipItem = type != null ? AccessTools.Field(type, "shipItem") : null;
                 _locked = type != null ? AccessTools.Field(type, "locked") : null;
                 _locking = type != null ? AccessTools.Field(type, "locking") : null;
-                SyncEnabled = _lateUpdate != null && _shipItem != null && _locked != null && _locking != null;
-                if (SyncEnabled)
+                _syncEnabled = _lateUpdate != null && _shipItem != null && _locked != null && _locking != null;
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[BetterTablesCompat] BetterTables detected; remote AutoLevel unlock enabled.");
                 else
                     Plugin.Logger.LogWarning("[BetterTablesCompat] BetterTables detected, but AutoLevel members did not resolve.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[BetterTablesCompat] Detection threw: " + e.Message);
             }
         }
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled || _lateUpdate == null) return;
+            if (!_syncEnabled || _lateUpdate == null) return;
             try
             {
                 harmony.Patch(_lateUpdate, prefix: new HarmonyMethod(typeof(BetterTablesCompat), nameof(PreLateUpdate)));
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[BetterTablesCompat] Patching threw: " + e.Message);
             }
         }
@@ -100,7 +101,7 @@ namespace SailwindCoop.Sync
             {
                 if (__instance == null) return;
                 var items = ItemSync.Instance;
-                if (items == null || Runtime.CoopBehaviour.Instance?.PlayingCoop != true)
+                if (items == null || Runtime.CoopBehaviour.Instance?.PlayingCoop != true || !ModApi.ModSyncOwnership.AdapterMayRun(Guid))
                 {
                     if (_remoteUnlocked.Remove(__instance))
                         _locking.SetValue(__instance, false);

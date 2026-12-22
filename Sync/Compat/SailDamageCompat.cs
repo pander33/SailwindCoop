@@ -32,7 +32,8 @@ namespace SailwindCoop.Sync
             SessionGateway.HasRemoteModFeature(ModFeatures.SailDamage);
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static Type _modelType;
         private static FieldInfo _instance;      // internal static DamageModel Instance
@@ -66,7 +67,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -100,10 +101,10 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                SyncEnabled = _instance != null && _pending != null && _snapshot != null && _restore != null && _mend != null
+                _syncEnabled = _instance != null && _pending != null && _snapshot != null && _restore != null && _mend != null
                               && _deserialize != null && _saveKey != null && _accrual.Count == 3
                               && _pending.FieldType == typeof(Dictionary<string, float[]>);
-                if (SyncEnabled)
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo($"[SailDmgCompat] Sail Damage v{version} detected; the host's sail damage is shared with the crew.");
                 else
                     Plugin.Logger.LogWarning($"[SailDmgCompat] Sail Damage v{version} detected, but its members did not resolve. " +
@@ -111,14 +112,14 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[SailDmgCompat] Detection threw. Sail damage sync disabled. " + e);
             }
         }
 
         public static void ApplyPatches(HarmonyLib.Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 foreach (var m in _accrual)
@@ -131,7 +132,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[SailDmgCompat] Patching threw. Sail damage sync disabled. " + e);
             }
         }

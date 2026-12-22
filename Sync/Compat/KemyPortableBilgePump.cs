@@ -23,7 +23,7 @@ namespace SailwindCoop.Sync
         private static bool _hooksReady;
         private static float _noticeAt = -1f;
 
-        internal static bool Ready => _hooksReady && ResolvePublishedType();
+        internal static bool Ready => _hooksReady && ModApi.ModSyncOwnership.AdapterMayRun(KemyFurnitureCompat.Guid) && ResolvePublishedType();
 
         private static bool ResolvePublishedType()
         {
@@ -221,7 +221,7 @@ namespace SailwindCoop.Sync
             var coop = CoopBehaviour.Instance;
             bool live = SessionGateway.IsGameplayConnected();
             bool inNetworkWorld = SessionGateway.IsGuestWorld();
-            if (coop == null || (!live && !inNetworkWorld)) return true;
+            if (coop == null || (!live && !inNetworkWorld) || !ModApi.ModSyncOwnership.AdapterMayRun(KemyFurnitureCompat.Guid)) return true;
             var item = MovableRoot(handle);
             bool portable = HasKemyCompanion(item);
             if (!live) return !portable;

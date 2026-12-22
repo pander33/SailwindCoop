@@ -526,7 +526,9 @@ namespace SailwindCoop.WorldServer
             if (handshaked && type == MsgType.BubbleControlEnvelope)
             {
                 var envReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                if (Protocol.ReadBody(MsgType.BubbleControlEnvelope, envReader) is BubbleControlEnvelopeMsg env &&
+                var env = Protocol.ReadBody(MsgType.BubbleControlEnvelope, envReader) as BubbleControlEnvelopeMsg;
+                if (env != null && TryHandleModScopeEnvelope(session, env)) return;
+                if (env != null &&
                     (env.SubType == (ushort)ModBubbleControlSubType.VesselLinkLease ||
                      env.SubType == (ushort)ModBubbleControlSubType.VesselLinkRelease))
                 {
