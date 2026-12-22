@@ -18,6 +18,9 @@ namespace SailwindCoop.Net
     /// <summary>Payloads of the Mod API v5 subtypes carried by <see cref="BubbleControlEnvelopeMsg"/>.</summary>
     internal static class ModScopeWire
     {
+        /// <summary>Bit of <see cref="ModRegistrationRecord.Flags"/>: the mod replaces its built-in adapter.</summary>
+        internal const uint SelfSyncedRegistration = 0x200u;
+
         internal const int MaxStatusRows = 128;
         private const int MaxGuidChars = 256; // The capability inventory limit, not the shorter Mod API one.
 

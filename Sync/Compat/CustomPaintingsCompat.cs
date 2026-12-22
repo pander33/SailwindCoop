@@ -33,7 +33,8 @@ namespace SailwindCoop.Sync
         private const int DirectCopyThresholdBytes = 200 * 1024;
         private const int MaxSourceFileBytes = 32 * 1024 * 1024;
 
-        public static bool Ready { get; private set; }
+        public static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => CoopNet.IsP2PHost(Net);
@@ -148,7 +149,7 @@ namespace SailwindCoop.Sync
 
         public static void Install(Harmony harmony)
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info?.Instance == null)
                 return;
 
@@ -209,7 +210,7 @@ namespace SailwindCoop.Sync
             harmony.Patch(showRandom, postfix: new HarmonyMethod(self, nameof(AfterHostRandomPick)));
             harmony.Patch(_chooseOriginal, postfix: new HarmonyMethod(self, nameof(AfterLocalCleared)));
 
-            Ready = true;
+            _adapterReady = true;
             Plugin.Logger.LogInfo("[CustomPaintingsCompat] Ready for Custom Paintings " + info.Metadata.Version);
         }
 

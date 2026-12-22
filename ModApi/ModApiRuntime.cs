@@ -750,6 +750,8 @@ namespace SailwindCoop.ModApi
                         existing.Spec.ConfigFingerprint = spec.ConfigFingerprint;
                         if (spec.PrefabFingerprint != 0u) existing.Spec.PrefabFingerprint = spec.PrefabFingerprint;
                         existing.Spec.Flags = spec.Flags;
+                        existing.Spec.SynchronizesItself = spec.SynchronizesItself;
+                        ModSyncOwnership.Declare(guid, spec.SynchronizesItself);
                     }
                     return existing;
                 }
@@ -762,6 +764,9 @@ namespace SailwindCoop.ModApi
 
                 if ((IsInSession || _sessionActiveFlag) && spec.Requirement != ModRequirementPolicy.ClientOptional)
                     throw new InvalidOperationException("Late registration during an active session is allowed only for ClientOptional mods.");
+                // The server already granted the built-in adapter for this session.
+                if ((IsInSession || _sessionActiveFlag) && spec.SynchronizesItself)
+                    throw new InvalidOperationException("Register a self-synchronizing mod before joining a session.");
 
                 var cleanSpec = new ModRegistrationSpec
                 {
@@ -773,12 +778,14 @@ namespace SailwindCoop.ModApi
                     ConfigFingerprint = spec.ConfigFingerprint,
                     PrefabFingerprint = spec.PrefabFingerprint,
                     Flags = spec.Flags,
+                    SynchronizesItself = spec.SynchronizesItself,
                 };
 
                 var handle = new ModHandle(cleanSpec, modId);
                 HandlesByGuid[guid] = handle;
                 HandlesById[modId] = handle;
                 OrderedHandles.Add(handle);
+                ModSyncOwnership.Declare(guid, spec.SynchronizesItself);
                 return handle;
             }
         }
@@ -848,7 +855,8 @@ namespace SailwindCoop.ModApi
                         PrefabFingerprint = h.Spec.PrefabFingerprint,
                         // Never let an unapproved content package look like an ordinary
                         // WorldCritical registration to a new world's first-pin policy.
-                        Flags = (h.Spec.Flags & ~ClassicItemFixtureRegistration) | ClassicFixtureFlags(h) |
+                        Flags = (h.Spec.Flags & ~(ClassicItemFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) |
+                            ClassicFixtureFlags(h) | (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
                             (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
                     };
                 }

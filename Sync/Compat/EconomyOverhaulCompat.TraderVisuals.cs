@@ -12,7 +12,8 @@ namespace SailwindCoop.Sync
 {
     internal static partial class EconomyOverhaulCompat
     {
-        internal static bool TraderVisualsReady { get; private set; }
+        internal static bool TraderVisualsReady { get => _traderVisualsReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _traderVisualsReady = value; }
+        private static bool _traderVisualsReady;
 
         private static class TraderView
         {

@@ -49,6 +49,7 @@ namespace SailwindCoop.WorldServer
         internal Func<Guid, bool> IsWorldHost;
 
         private readonly Dictionary<Guid, ModRegistrationRecord[]> _activeSessionApis = new Dictionary<Guid, ModRegistrationRecord[]>();
+        private readonly Dictionary<Guid, ModCapabilityEntry[]> _activeAdapters = new Dictionary<Guid, ModCapabilityEntry[]>();
         private readonly HashSet<string> _inactiveLogged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         internal static bool ConfigNames(ServerConfig cfg, string guid)
@@ -85,6 +86,38 @@ namespace SailwindCoop.WorldServer
             }
             running = null;
             return false;
+        }
+
+        internal static bool SynchronizesItself(ModRegistrationRecord row) =>
+            row != null && (row.Flags & ModScopeWire.SelfSyncedRegistration) != 0u;
+
+        internal static bool SynchronizesItself(ModRegistrationRecord[] registrations, string guid) =>
+            registrations != null && guid != null && Array.Exists(registrations, r => SynchronizesItself(r) &&
+                string.Equals(r.ModGuid?.Trim(), guid.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        // The player's mods that the built-in adapters synchronize.
+        private static ModCapabilityEntry[] AdapterMods(ModCapabilityEntry[] capabilities, ModRegistrationRecord[] registrations) =>
+            Array.FindAll(capabilities ?? Array.Empty<ModCapabilityEntry>(), cap => !string.IsNullOrWhiteSpace(cap?.Guid) &&
+                ModCapabilityMap.ClampClientFlags(cap.Guid, cap.FeatureFlags) != ModFeatures.None &&
+                !SynchronizesItself(registrations, cap.Guid));
+
+        // Caller holds _modApiLock.
+        private bool IsAdapterRunByAnotherPlayer(Guid playerId, string guid)
+        {
+            foreach (var kv in _activeAdapters)
+                if (kv.Key != playerId && Array.Exists(kv.Value, cap =>
+                    string.Equals(cap.Guid.Trim(), guid, StringComparison.OrdinalIgnoreCase))) return true;
+            return false;
+        }
+
+        // Both sides carry the same mod but only one of them replaces the built-in adapter.
+        private static string DescribeSyncOwnerMismatch(ModRegistrationRecord world, string guid, string version, bool playerSynchronizesItself)
+        {
+            string label = string.IsNullOrEmpty(world.DisplayName) ? guid : world.DisplayName;
+            string shown = string.IsNullOrEmpty(version) ? "unknown" : version;
+            return playerSynchronizesItself
+                ? $"{label} synchronizes itself in version {shown}; this world uses the built-in adapter. Install the matching version."
+                : $"{label} uses the built-in adapter in version {shown}; this world runs version {world.ModVersion}, which synchronizes itself. Install the matching version.";
         }
 
         // The pins that still apply to this player. Caller holds _modApiLock.

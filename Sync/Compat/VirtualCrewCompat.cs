@@ -12,7 +12,9 @@ namespace SailwindCoop.Sync
     {
         internal const string PluginGuid = "com.zorkinian.virtualcrew";
         private static bool _bailReady, _salesReady;
-        internal static bool IsInstalled => _bailReady || _salesReady || _profileReady;
+        private static bool AdapterOn => ModApi.ModSyncOwnership.AdapterMayRun(PluginGuid);
+        private static bool ProfileReady => _profileReady && AdapterOn;
+        internal static bool IsInstalled => (_bailReady || _salesReady || _profileReady) && AdapterOn;
         private static FieldInfo _bailBoat, _phaseStart, _phaseDuration, _pickingUp;
         private static PropertyInfo _status, _units;
 
@@ -57,7 +59,7 @@ namespace SailwindCoop.Sync
         private static void BeforeBail(object __instance, out BailStroke __state)
         {
             __state = default;
-            if (!_bailReady || InteractionContext.Suppressed || ItemSync.Instance?.IsClientSession != true) return;
+            if (!_bailReady || !AdapterOn || InteractionContext.Suppressed || ItemSync.Instance?.IsClientSession != true) return;
             try
             {
                 if (!(bool)_pickingUp.GetValue(__instance) ||
@@ -98,7 +100,7 @@ namespace SailwindCoop.Sync
             try
             {
                 var items = ItemSync.Instance;
-                if (!_salesReady || InteractionContext.Suppressed || CargoTradeCapture.Active) return true;
+                if (!_salesReady || !AdapterOn || InteractionContext.Suppressed || CargoTradeCapture.Active) return true;
                 if (AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo)
                 {
                     __result = false;

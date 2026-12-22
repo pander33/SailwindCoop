@@ -11,7 +11,8 @@ namespace SailwindCoop.Sync
 {
     internal static partial class EconomyOverhaulCompat
     {
-        internal static bool CargoConditionReady { get; private set; }
+        internal static bool CargoConditionReady { get => _cargoConditionReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _cargoConditionReady = value; }
+        private static bool _cargoConditionReady;
 
         private static class Physical
         {

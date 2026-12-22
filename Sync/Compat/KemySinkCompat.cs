@@ -14,7 +14,8 @@ namespace SailwindCoop.Sync
         private static bool _bottleRoute;
         private static FieldInfo _pointedButton;
         private static AccessTools.FieldRef<CookableFood, float> _heat;
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(KemyFurnitureCompat.Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
         internal static void SetHeat(CookableFood cook, float value) => _heat(cook) = value;
 
         internal static void Apply(Harmony harmony)
@@ -46,7 +47,7 @@ namespace SailwindCoop.Sync
             Ready = vendorGuard && _bottleRoute && baseHook && pollHook && _heat != null &&
                 _pointedButton?.FieldType == typeof(GoPointerButton) &&
                 ReferenceEquals(assembly, KemyFurnitureProtocol.Published180Assembly) && KemyFurnitureProtocol.Published180ContentReady;
-            Plugin.Logger.LogInfo("[KemySink] " + (Ready ? "Kemy 1.8.0 sink adapter ready." : "Sink adapter unavailable for this build."));
+            Plugin.Logger.LogInfo("[KemySink] " + (_adapterReady ? "Kemy 1.8.0 sink adapter ready." : "Sink adapter unavailable for this build."));
         }
 
         private static bool TryPatch(Harmony harmony, MethodInfo target, string prefix)
@@ -84,7 +85,7 @@ namespace SailwindCoop.Sync
 
         private static ShipItemBottle ResolveSink(Component logic)
         {
-            if (logic == null) return null;
+            if (logic == null || !ModApi.ModSyncOwnership.AdapterMayRun(KemyFurnitureCompat.Guid)) return null;
             var bottle = logic.GetComponent<ShipItemBottle>();
             var identity = logic.GetComponent<SaveablePrefab>();
             return identity != null && IsSink(bottle, identity.prefabIndex) ? bottle : null;

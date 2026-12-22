@@ -14,7 +14,8 @@ namespace SailwindCoop.Sync
     internal static class ThrowingHooksCompat
     {
         internal const string Guid = "vikingdmike.grapplinghook";
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
 
         private const float SendInterval = 0.1f;
         private const float LeaseSeconds = 1.5f;
@@ -49,7 +50,7 @@ namespace SailwindCoop.Sync
 
         internal static void Init(Harmony harmony)
         {
-            Ready = false;
+            _adapterReady = false;
             if (!Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) || plugin.Instance == null) return;
             try
             {
@@ -75,7 +76,7 @@ namespace SailwindCoop.Sync
                 harmony.Patch(validate, postfix: Callback(nameof(PostValidateTarget)));
                 harmony.Patch(physics, transpiler: Callback(nameof(GuardLocalForces)));
                 harmony.Patch(caughtFish, prefix: Callback(nameof(PreHarpoonFish)));
-                Ready = true;
+                _adapterReady = true;
                 Plugin.Logger.LogInfo("[ThrowingHooksCompat] Ready for Throwing Hooks " + plugin.Metadata.Version);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }

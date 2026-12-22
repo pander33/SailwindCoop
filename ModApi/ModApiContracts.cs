@@ -53,6 +53,11 @@ namespace SailwindCoop.ModApi
         public uint ConfigFingerprint { get; set; }
         public uint PrefabFingerprint { get; set; }
         public uint Flags { get; set; }
+        /// <summary>
+        /// Set it when the mod synchronizes all of its own state. The built-in Sailwind Co-op adapter for this GUID then
+        /// stands down. Register under the BepInEx plugin GUID; the world must run the mod the same way for everyone.
+        /// </summary>
+        public bool SynchronizesItself { get; set; }
     }
 
     public readonly struct ModSessionStartedContext

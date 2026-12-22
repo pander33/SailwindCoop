@@ -22,7 +22,8 @@ namespace SailwindCoop.Sync
         public const string Guid = "com.roy.furstmate";
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static NetClock Clock => CoopBehaviour.Instance?.SessionClock;
         private static bool IsClassicHost
@@ -247,7 +248,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _missing.Clear();
             try
             {
@@ -335,8 +336,8 @@ namespace SailwindCoop.Sync
                     _sClip = M(_sounds, "Clip", typeof(string));
                 }
 
-                SyncEnabled = _missing.Count == 0;
-                if (SyncEnabled)
+                _syncEnabled = _missing.Count == 0;
+                if (_syncEnabled)
                 {
                     _cmdEnums = BuildEnumMap(_command);
                     _modeEnums = BuildEnumMap(_mode);
@@ -349,7 +350,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[FurstMateCompat] Detection threw. Pet sync disabled. " + e);
             }
         }
@@ -395,7 +396,7 @@ namespace SailwindCoop.Sync
 
         public static void ApplyPatches(HarmonyLib.Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             if (_harmony != null)
             {
                 try { _harmony.UnpatchSelf(); } catch { }
@@ -465,7 +466,7 @@ namespace SailwindCoop.Sync
             {
                 try { dedicated.UnpatchSelf(); } catch { }
                 _harmony = null;
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[FurstMateCompat] Patching threw. Pet sync disabled. " + e);
             }
         }

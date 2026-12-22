@@ -12,7 +12,8 @@ namespace SailwindCoop.Sync
     internal static class MissionReworkCompat
     {
         internal const string Guid = "com.nandbrew.missionrework";
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
         private static Dictionary<int, List<Good>> _staged;
         private static FieldInfo _currentOffice;
         private static FieldInfo _detailsUi;
@@ -37,7 +38,7 @@ namespace SailwindCoop.Sync
             var goodDeliver = AccessTools.Method(typeof(Good), "Deliver", Type.EmptyTypes);
             if (goodDeliver != null)
                 harmony.Patch(goodDeliver, prefix: new HarmonyMethod(typeof(MissionReworkCompat), nameof(BeforeGoodDeliver)) { priority = Priority.Last });
-            Ready = true;
+            _adapterReady = true;
         }
 
         // Hard guard: a connected client must never run Good.Deliver() locally (e.g., if another mod's
@@ -48,7 +49,7 @@ namespace SailwindCoop.Sync
             try
             {
                 var sync = MissionSync.Instance;
-                if (sync?.IsConnectedClient == true && !InteractionContext.Suppressed) return false;
+                if (ModApi.ModSyncOwnership.AdapterMayRun(Guid) && sync?.IsConnectedClient == true && !InteractionContext.Suppressed) return false;
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionRework] BeforeGoodDeliver: " + e.Message); }
             return true;

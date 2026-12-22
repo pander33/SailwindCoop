@@ -36,9 +36,12 @@ namespace SailwindCoop.Sync
         private static MethodInfo _boughtBack;
         private static CoopLog.Repeat _faults;
 
+        // Installed. The vanilla trade contracts stay off even when the mod synchronizes itself.
         internal static bool Present => Resolve();
-        internal static bool TradeSalesOn => Resolve() && _tradeSalesOn;
-        internal static bool ClassicP2PReady { get; private set; }
+        private static bool AdapterOn => ModApi.ModSyncOwnership.AdapterMayRun(Guid);
+        internal static bool TradeSalesOn => Resolve() && _tradeSalesOn && AdapterOn;
+        internal static bool ClassicP2PReady { get => _classicP2PReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _classicP2PReady = value; }
+        private static bool _classicP2PReady;
 
         private static bool Resolve()
         {
@@ -59,10 +62,10 @@ namespace SailwindCoop.Sync
         private static Type T(string name) => _assembly?.GetType("EconomyOverhaul." + name);
 
         /// <summary>True when this peer is NOT the global economy authority (markets, loans, offices, uninstall).</summary>
-        private static bool IsClient => CargoPilotActive ||
+        private static bool IsClient => CargoPilotActive || AdapterOn &&
             (SessionGateway.IsGameplayConnected() && !SessionGateway.IsEconomyAuthority());
 
-        private static bool IsBubbleFollower => SessionGateway.IsGameplayConnected() && SessionGateway.IsBubbleMember();
+        private static bool IsBubbleFollower => AdapterOn && SessionGateway.IsGameplayConnected() && SessionGateway.IsBubbleMember();
 
         private static void Notify(string text)
         {
@@ -185,13 +188,13 @@ namespace SailwindCoop.Sync
 
             var cargo = Field("World", "Cargo");
             var loan = Field("CargoState", "loan");
-            ClassicP2PReady = MarketsOn && TradeSalesOn && total - ok == beforeMarkets &&
+            _classicP2PReady = _marketsOn && _tradeSalesOn && total - ok == beforeMarkets &&
                 financeHooksReady && financeGuardsReady && tradeHookReady &&
                 _tradeQuote != null && _tradeUnits != null && _tradeCargo != null &&
                 cargo != null && cargo.IsStatic && typeof(IDictionary).IsAssignableFrom(cargo.FieldType) &&
                 loan != null && !loan.IsStatic && loan.FieldType == typeof(bool);
 
-            FinanceReady = ClassicP2PReady && InstallFinanceGuards(harmony);
+            _financeReady = _classicP2PReady && InstallFinanceGuards(harmony);
             ApplyManagedCarrierTradeGuard(harmony, ref ok, ref total);
             ApplyPhysical(harmony, ref ok, ref total);
             ApplyTraderVisuals(harmony, ref ok, ref total);
@@ -291,7 +294,7 @@ namespace SailwindCoop.Sync
         // streamed, so either side sends the new state (the host broadcasts it).
         private static void RodResized(ShipItem rod)
         {
-            if (rod == null) return;
+            if (rod == null || !AdapterOn) return;
             try { ItemSync.Instance?.NotifyItemStateChanged(rod, "attached rod resize"); }
             catch (Exception e) { Fault("attached rod resize", e); }
         }
@@ -343,7 +346,7 @@ namespace SailwindCoop.Sync
 
         internal static void OnGuestWorldLoaded()
         {
-            if (!SessionGateway.IsDedicatedPlaying || !Present ||
+            if (!SessionGateway.IsDedicatedPlaying || !Present || !AdapterOn ||
                 SessionGateway.HasRemoteModFeature(ModFeatures.EconomyOverhaul)) return;
             // Vanilla preserves modData in the save. The guest can load old EO records even
             // though its host has no active loans or mission modifiers to send.

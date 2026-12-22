@@ -18,6 +18,7 @@ namespace SailwindCoop.ModApi
 
         internal static void OnDedicatedHandshakeAck(NegotiatedModApiEntry[] effectiveModApis, uint localNetId, Guid localPlayerId)
         {
+            ModSyncOwnership.Reset(); // This world's list follows the acknowledgement; servers before API 5 send none.
             lock (Sync)
             {
                 _sessionActiveFlag = true;
@@ -626,6 +627,7 @@ namespace SailwindCoop.ModApi
                 for (int i = 0; i < abortedStreams.Count; i++)
                     try { abortedStreams[i].Dispose(); } catch { }
 
+                ModSyncOwnership.Reset();
                 ResetClassicItemFixtures();
                 ClearConsumableSession();
                 CoopModApiBridgeEntry.ClearBridgeLeases();

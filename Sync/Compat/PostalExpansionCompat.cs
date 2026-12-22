@@ -24,7 +24,8 @@ namespace SailwindCoop.Sync
         public const byte KindNone = 0, KindUrgent = 1, KindGolden = 2, KindRegistered = 3, KindAnonymous = 4;
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
         private static string _version = "";
 
         private static Type _tabType, _kindType;
@@ -44,7 +45,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _missing.Clear();
             try
             {
@@ -113,8 +114,8 @@ namespace SailwindCoop.Sync
                     if (_regAll == null || _anonAll == null) _missing.Add("LetterMissionRegistry.All");
                 }
 
-                SyncEnabled = _missing.Count == 0;
-                if (SyncEnabled)
+                _syncEnabled = _missing.Count == 0;
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo($"[PostalCompat] Postal Expansion v{_version} detected; the host's mail boards and letters are shared.");
                 else
                     Plugin.Logger.LogWarning($"[PostalCompat] Postal Expansion v{_version} detected, but {_missing.Count} member(s) did not resolve " +
@@ -123,7 +124,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[PostalCompat] Detection threw. Postal sync disabled. " + e);
             }
         }
@@ -157,7 +158,7 @@ namespace SailwindCoop.Sync
 
         internal static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             var hooks = new PatchHookCatalog();
             hooks.Install(typeof(MissionListUI), nameof(MissionListUI.EnablePortMissionUI),
                 new[] { typeof(Mission[]), typeof(Transform), typeof(PortDude) },
@@ -170,7 +171,7 @@ namespace SailwindCoop.Sync
                 target => harmony.Patch(target, prefix: Callback(nameof(BeforeLetterDelivery))));
             hooks.Install(_deliveryArea, "TryDeliver", Type.EmptyTypes,
                 target => harmony.Patch(target, prefix: Callback(nameof(BeforeDropOff))));
-            if (hooks.Installed != hooks.Total) SyncEnabled = false;
+            if (hooks.Installed != hooks.Total) _syncEnabled = false;
             PatchHealth.Report("Postal Expansion", hooks);
         }
 
@@ -279,7 +280,7 @@ namespace SailwindCoop.Sync
         private static bool BeforeLetterDelivery(Good __instance)
         {
             var sync = MissionSync.Instance;
-            if (sync?.IsConnectedClient != true || __instance == null ||
+            if (!ModApi.ModSyncOwnership.AdapterMayRun(Guid) || sync?.IsConnectedClient != true || __instance == null ||
                 !IsLetter(__instance.GetComponent<SaveablePrefab>())) return true;
             try
             {
@@ -295,7 +296,7 @@ namespace SailwindCoop.Sync
         {
             if (MissionPatches.RefuseNativeCreditMission()) return false;
             var sync = MissionSync.Instance;
-            if (sync?.IsConnectedClient != true) return true;
+            if (sync?.IsConnectedClient != true || !ModApi.ModSyncOwnership.AdapterMayRun(Guid)) return true;
             if (!GuestBoard) return false;
 
             try

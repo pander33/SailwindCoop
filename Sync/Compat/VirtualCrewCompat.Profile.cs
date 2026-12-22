@@ -93,7 +93,7 @@ namespace SailwindCoop.Sync
 
         private static bool ReadNative<T>(PluginInfo info, out T data)
         {
-            if (_profileReady && (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true || SessionGateway.IsGuestWorld()))
+            if (ProfileReady && (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true || SessionGateway.IsGuestWorld()))
             {
                 data = default;
                 return false;
@@ -113,13 +113,13 @@ namespace SailwindCoop.Sync
         }
 
         private static bool BeforeNativeSave()
-            => !_profileReady || (!SessionGateway.IsGuestWorld() && ItemSync.Instance?.IsClientSession != true);
+            => !ProfileReady || (!SessionGateway.IsGuestWorld() && ItemSync.Instance?.IsClientSession != true);
 
-        internal static void ObserveHostDay(int day) { if (_profileReady) _hostDay = day; }
+        internal static void ObserveHostDay(int day) { if (ProfileReady) _hostDay = day; }
 
         internal static void Tick()
         {
-            if (!_profileReady || !GameState.playing || GameState.currentlyLoading) return;
+            if (!ProfileReady || !GameState.playing || GameState.currentlyLoading) return;
             if (SessionGateway.IsDedicatedActive)
             {
                 var coop = CoopBehaviour.Instance;
@@ -238,7 +238,7 @@ namespace SailwindCoop.Sync
             __state = default;
             try
             {
-                if (!_profileReady || !IsActiveProfileSession()) return true;
+                if (!ProfileReady || !IsActiveProfileSession()) return true;
                 if (_world == Guid.Empty || _runningSalaryDay <= _paidDay) return false;
                 var wallet = WalletSync.WalletForProfile;
                 if (wallet == null) return true;
@@ -262,7 +262,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!_profileReady || !__runOriginal || _world == Guid.Empty ||
+                if (!ProfileReady || !__runOriginal || _world == Guid.Empty ||
                     !IsActiveProfileSession() || _runningSalaryDay <= _paidDay) return;
                 // Virtual Crew logs/shows the payment after debiting it. A UI failure cannot open the day again.
                 if (__exception != null && (__state.Before == null || __state.PayingWallet == null || __state.Before.SequenceEqual(__state.PayingWallet))) return;

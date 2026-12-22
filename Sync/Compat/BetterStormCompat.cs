@@ -19,7 +19,7 @@ namespace SailwindCoop.Sync
         private const float RelocationDistanceSquared = 500f * 500f;
 
         private static BetterStormCompat _instance;
-        internal static bool Ready => _instance != null;
+        internal static bool Ready => _instance != null && ModApi.ModSyncOwnership.AdapterMayRun(Guid);
 
         private readonly NetClock _clock;
         private readonly Dictionary<Component, Track> _tracks = new Dictionary<Component, Track>();
@@ -107,7 +107,7 @@ namespace SailwindCoop.Sync
 
         internal ushort CaptureEnabled(WanderingStorm[] storms)
         {
-            if (!Bind(storms)) return 0;
+            if (!Ready || !Bind(storms)) return 0;
             try
             {
                 int result = Present;
@@ -128,6 +128,8 @@ namespace SailwindCoop.Sync
             bool hostHasStorms = (msg.BetterStormEnabled & Present) != 0 && msg.Pos.Length >= StormCount;
             int hostVanillaCount = hostHasStorms ? msg.Pos.Length - StormCount : msg.Pos.Length;
             if (!Bind(storms)) return Mathf.Min(storms.Length, hostVanillaCount);
+
+            if (!Ready) return Mathf.Min(_vanillaCount, hostVanillaCount);
 
             // Guests that chose to join without the host's mod set still receive vanilla storm slots.
             bool match = hostHasStorms && _vanillaCount == hostVanillaCount;
@@ -255,7 +257,7 @@ namespace SailwindCoop.Sync
             _storms = null;
         }
 
-        private bool RemoteStateCurrent => _remoteMask != 0 && _weather != null && _weather == WeatherStorms.instance &&
+        private bool RemoteStateCurrent => Ready && _remoteMask != 0 && _weather != null && _weather == WeatherStorms.instance &&
             SessionGateway.IsBubbleMember() && !GameState.currentlyLoading;
 
         private static bool IsEnabled(ushort mask, int id) => (mask & (1 << id)) != 0;

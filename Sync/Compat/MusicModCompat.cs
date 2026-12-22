@@ -22,7 +22,8 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "LaudMod";
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static Type _instrumentType;    // LaudMod.InstrumentoItem
         private static Type _fluteType;         // LaudMod.FlautaItem (the hurdy-gurdy derives from it)
@@ -77,7 +78,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -104,9 +105,9 @@ namespace SailwindCoop.Sync
                 _gurdyRead = gurdyType != null ? AccessTools.DeclaredMethod(gurdyType, "LeerTeclas", new[] { typeof(bool) }) : null;
                 _keys = dataType != null ? AccessTools.Field(dataType, "Teclas") : null;
 
-                SyncEnabled = _strike != null && _playing != null && _data != null && _fluteRead != null && _note != null
+                _syncEnabled = _strike != null && _playing != null && _data != null && _fluteRead != null && _note != null
                               && _keys != null && InputGetKeyDown != null && InputGetKey != null;
-                if (SyncEnabled)
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo($"[MusicCompat] MusicMod v{version} detected; instrument sync enabled" +
                                        (_gurdyRead == null ? " (no hurdy-gurdy in this version)." : "."));
                 else
@@ -115,14 +116,14 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[MusicCompat] Detection threw. Instrument sync disabled. " + e);
             }
         }
 
         public static void ApplyPatches(HarmonyLib.Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 harmony.Patch(_strike,
@@ -138,7 +139,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[MusicCompat] Patching threw. Instrument sync disabled. " + e);
             }
         }
@@ -207,7 +208,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!CrewMusic.Active || _applying || __instance == null || __instance.held == null) return;
+                if (!CrewMusic.Active || !SyncEnabled || _applying || __instance == null || __instance.held == null) return;
                 CrewMusic.Send(__instance, CrewNoteKind.Strike, nota, true);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
@@ -221,7 +222,7 @@ namespace SailwindCoop.Sync
 
         private static void FluteReadPostfixCore(ShipItem __instance)
         {
-            if (!CrewMusic.Active || __instance == null) return;
+            if (!CrewMusic.Active || !SyncEnabled || __instance == null) return;
 
             bool inOurHands = __instance.held != null;
             // ReadPrefix restores the previous source volumes before every read.

@@ -16,7 +16,7 @@ namespace SailwindCoop.Sync
     {
         public const string Guid = "com.raddude.climate";
         private static ClimateCompat _instance;
-        internal static bool Ready => _instance != null;
+        internal static bool Ready => _instance != null && ModApi.ModSyncOwnership.AdapterMayRun(Guid);
 
         private readonly NetClock _clock;
         private Type _cellType;
@@ -84,7 +84,7 @@ namespace SailwindCoop.Sync
 
         private static bool IsClimateAuthoritative => SessionGateway.IsEconomyAuthority();
 
-        private bool GuestWorld => SessionGateway.IsConnected() && !IsClimateAuthoritative &&
+        private bool GuestWorld => Ready && SessionGateway.IsConnected() && !IsClimateAuthoritative &&
             SessionGateway.HasRemoteModFeature(ModFeatures.Climate) && GameState.playing && !GameState.currentlyLoading;
 
         private static bool PreRandomize() => _instance?.GuestWorld != true;
@@ -122,7 +122,7 @@ namespace SailwindCoop.Sync
             bool serverPush = SessionGateway.IsServerPushInDedicated();
             bool canReceive = !IsClimateAuthoritative ||
                 SessionGateway.IsDedicatedCatchingUp || serverPush;
-            if (_instance != this || state == null || !canReceive ||
+            if (_instance != this || !Ready || state == null || !canReceive ||
                 !SessionGateway.HasRemoteModFeature(ModFeatures.Climate))
                 return;
             if (!serverPush && state.Tick <= _lastTick)
@@ -133,7 +133,7 @@ namespace SailwindCoop.Sync
 
         internal void Tick()
         {
-            if (_instance != this || !SessionGateway.IsConnected() || !GameState.playing || GameState.currentlyLoading) return;
+            if (_instance != this || !Ready || !SessionGateway.IsConnected() || !GameState.playing || GameState.currentlyLoading) return;
             try
             {
                 if (_pending != null)

@@ -18,6 +18,7 @@ internal static partial class Program
             () => TestModApiV5WorldPolicy(tempRoot));
         Test("Mod API v5: requirements follow the server config and the Embedded host's version",
             () => TestModApiV5AssignmentFollowsConfig(tempRoot));
+        Test("Mod API v5: a self-synchronizing mod replaces the built-in adapter", () => TestModApiV5SelfSynced(tempRoot));
     }
 
     private static ModCapabilityEntry V5Cap(string guid, string version = "1.0.0", ulong flags = 0UL) =>
@@ -284,6 +285,76 @@ internal static partial class Program
             Assert(V5Join(host, t, 10, owner, Array.Empty<ModRegistrationRecord>(), null, out string reject) != 0,
                 "Removing the mod from the requirements removes its pin: " + reject);
             Assert(host.ModCompat.GetPinnedModApisSnapshot().Length == 0, "No stale pin remains");
+        }
+    }
+
+    private static ModRegistrationRecord V5SelfSynced(string guid, ModRequirementPolicy policy, string version = "2.0.0")
+    {
+        ModRegistrationRecord row = MakeModRec(guid, policy, version: version);
+        row.Flags |= ModScopeWire.SelfSyncedRegistration;
+        return row;
+    }
+
+    private static void TestModApiV5SelfSynced(string tempRoot)
+    {
+        const string terra = "com.terraincognita";
+        const string colors = "com.nandbrew.boatcolors";
+        ulong feature = (ulong)ModFeatures.BoatColors;
+        var a = IdentityCrypto.GenerateIdentity();
+        var b = IdentityCrypto.GenerateIdentity();
+        var c = IdentityCrypto.GenerateIdentity();
+
+        // 1. A mod without a working adapter joins as soon as it synchronizes itself.
+        var t = new ModApiSmokeTransport();
+        using (WorldServerHost host = V5Host(tempRoot, "v5-self-blocked", t, null))
+        {
+            Assert(!host.Config.AllowUnsupportedDedicatedMods, "The override stays off");
+            V5Join(host, t, 10, a, new[] { MakeModRec(terra, ModRequirementPolicy.SessionSymmetric) }, new[] { V5Cap(terra) }, out string plain);
+            Assert(plain != null && plain.Contains("Terra Incognita"), "Registering alone does not lift the refusal, got: " + plain);
+            Assert(V5Join(host, t, 11, b, new[] { V5SelfSynced(terra, ModRequirementPolicy.SessionSymmetric) },
+                new[] { V5Cap(terra, "2.0.0") }, out string reject) != 0, "A self-synchronizing mod joins: " + reject);
+        }
+
+        // 2. One required mod never runs both ways in a world. The players who are there decide.
+        t = new ModApiSmokeTransport();
+        var adapterCap = V5Cap(colors, "1.0.0", feature);
+        ModRegistrationRecord self = V5SelfSynced(colors, ModRequirementPolicy.SessionSymmetric);
+        using (WorldServerHost host = V5Host(tempRoot, "v5-self-required", t, null, colors))
+        {
+            Assert(V5Join(host, t, 10, a, Array.Empty<ModRegistrationRecord>(), new[] { adapterCap }, out string reject) != 0,
+                "The adapter player starts the world: " + reject);
+            V5Join(host, t, 11, b, new[] { self }, new[] { V5Cap(colors, "2.0.0") }, out reject);
+            Assert(reject != null && reject.Contains("synchronizes itself in version 2.0.0") && reject.Contains("built-in adapter"),
+                "The self-synchronizing player gets the reason and version, got: " + reject);
+            host.OnPeerDisconnected(10, "bye");
+            Assert(V5Join(host, t, 12, b, new[] { self }, new[] { V5Cap(colors, "2.0.0") }, out reject) != 0,
+                "With the adapter player gone the other version may start: " + reject);
+            V5Join(host, t, 13, a, Array.Empty<ModRegistrationRecord>(), new[] { adapterCap }, out reject);
+            Assert(reject != null && reject.Contains("uses the built-in adapter in version 1.0.0") && reject.Contains("2.0.0"),
+                "The adapter player gets both versions, got: " + reject);
+            V5Join(host, t, 14, c, new[] { MakeModRec(colors, ModRequirementPolicy.SessionSymmetric) }, new[] { adapterCap }, out reject);
+            Assert(reject != null && reject.Contains("uses the built-in adapter in version 1.0.0"),
+                "Registering without the flag counts as using the adapter, got: " + reject);
+        }
+
+        // 3. An optional one turns off instead of mixing two kinds of synchronization.
+        t = new ModApiSmokeTransport();
+        using (WorldServerHost host = V5Host(tempRoot, "v5-self-optional", t, null))
+        {
+            V5Join(host, t, 10, a, Array.Empty<ModRegistrationRecord>(), new[] { adapterCap }, out _);
+            Assert(V5Join(host, t, 11, b, new[] { self }, new[] { V5Cap(colors, "2.0.0") }, out string reject) != 0 &&
+                V5Negotiated(t, 11, colors) == ModWorldStatus.Inactive, "The late optional version is inactive: " + reject);
+        }
+
+        // 4. The server adapter ignores such a mod even if its client still advertises the feature.
+        t = new ModApiSmokeTransport();
+        using (WorldServerHost host = V5Host(tempRoot, "v5-self-adapter", t, null))
+        {
+            V5Join(host, t, 10, a, new[] { self }, new[] { V5Cap(colors, "2.0.0", feature) }, out _);
+            Assert(V5Negotiated(t, 10, colors) == ModWorldStatus.Optional && (V5Ack(t, 10).EffectiveModFeatures & feature) == 0,
+                "The active self-synchronizing mod gets no adapter feature");
+            SendModWireMsg(host, 10, new BoatColorStateMsg { Key = "hull", R = 1f });
+            Assert(!host.Database.Sidecars.ContainsKey(ServerModCompatCoordinator.SidecarBoatColors), "The adapter handler stores nothing");
         }
     }
 

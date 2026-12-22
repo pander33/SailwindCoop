@@ -14,7 +14,8 @@ namespace SailwindCoop.Sync
     internal static class EconomicEventsCompat
     {
         internal const string Guid = "com.raddude.economicevents";
-        internal static bool Ready { get; private set; }
+        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        private static bool _adapterReady;
         private static PropertyInfo _scheduler, _portsWithEvents, _allPorts, _eventsById;
         private static PropertyInfo _port, _event, _start, _end, _eventsUi, _loggedEvents;
         private static Dictionary<int, EconomicEventEntry> _host = new Dictionary<int, EconomicEventEntry>();
@@ -57,7 +58,7 @@ namespace SailwindCoop.Sync
             harmony.Patch(save, prefix: Hook(nameof(BeforeSave)));
             harmony.Patch(load, prefix: Hook(nameof(BeforeLoad)), postfix: Hook(nameof(AfterUpdate)));
             harmony.Patch(loadUi, prefix: Hook(nameof(BeforeLoad)));
-            Ready = true;
+            _adapterReady = true;
             Plugin.Logger.LogInfo("[Economic Events] host scheduler sync enabled");
         }
 

@@ -25,7 +25,8 @@ namespace SailwindCoop.Sync
         private static bool CanSend => Active && SessionGateway.IsGameplayConnected();
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static MethodInfo _updateColor;
         private static MethodInfo _resetColor;
@@ -67,7 +68,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _updateColor = null;
             _resetColor = null;
             _boatMats = null;
@@ -82,22 +83,22 @@ namespace SailwindCoop.Sync
                 _updateColor = type != null ? AccessTools.Method(type, "UpdateColor", new[] { typeof(string), typeof(Color) }) : null;
                 _resetColor = type != null ? AccessTools.Method(type, "ResetColor", new[] { typeof(string) }) : null;
                 _boatMats = type != null ? AccessTools.Field(type, "boatMats") : null;
-                SyncEnabled = _updateColor != null && _boatMats != null;
-                if (SyncEnabled)
+                _syncEnabled = _updateColor != null && _boatMats != null;
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[BoatColorsCompat] BoatColors detected; live paint sync enabled.");
                 else
                     Plugin.Logger.LogWarning("[BoatColorsCompat] BoatColors detected, but ShipColors members did not resolve.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[BoatColorsCompat] Detection threw: " + e.Message);
             }
         }
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled || _updateColor == null) return;
+            if (!_syncEnabled || _updateColor == null) return;
             try
             {
                 harmony.Patch(_updateColor,
@@ -110,7 +111,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[BoatColorsCompat] Patching threw: " + e.Message);
             }
         }

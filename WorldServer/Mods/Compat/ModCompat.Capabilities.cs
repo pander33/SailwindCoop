@@ -70,7 +70,8 @@ namespace SailwindCoop.WorldServer
             bool commitSessionPins,
             out RejectReason reason,
             out string detail,
-            out NegotiatedModApiEntry[] effectiveModApis)
+            out NegotiatedModApiEntry[] effectiveModApis,
+            ModCapabilityEntry[] capabilities = null)
         {
             reason = RejectReason.None;
             detail = "";
@@ -201,7 +202,11 @@ namespace SailwindCoop.WorldServer
                     if (!incomingByGuid.TryGetValue(p.ModGuid, out ModRegistrationRecord c))
                     {
                         reason = RejectReason.ModVersionMismatch;
-                        detail = FormatRequiredModProblem("Missing required world mod", p);
+                        ModCapabilityEntry installed = SynchronizesItself(p) ? Array.Find(capabilities ?? Array.Empty<ModCapabilityEntry>(),
+                            cap => string.Equals(cap?.Guid?.Trim(), p.ModGuid, StringComparison.OrdinalIgnoreCase)) : null;
+                        detail = installed != null
+                            ? DescribeSyncOwnerMismatch(p, p.ModGuid, installed.Version, playerSynchronizesItself: false)
+                            : FormatRequiredModProblem("Missing required world mod", p);
                         return false;
                     }
                     if (!ModRecordMatches(p, c, out string diffReason))
@@ -223,8 +228,15 @@ namespace SailwindCoop.WorldServer
                         detail = $"ModId hash collision with active session mod '{active.ModGuid}'.";
                         return false;
                     }
+                    bool adapterRuns = SynchronizesItself(c) && IsAdapterRunByAnotherPlayer(playerId, c.ModGuid);
                     statuses[i] = ModWorldPolicy.Resolve(pinnedByGuid.ContainsKey(c.ModGuid) || IsAssignedByServer(c, cfg),
-                        c.Requirement, !running || ModRecordMatches(active, c, out _));
+                        c.Requirement, !adapterRuns && (!running || ModRecordMatches(active, c, out _)));
+                    if (adapterRuns && statuses[i] == ModWorldStatus.Required)
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = DescribeSyncOwnerMismatch(c, c.ModGuid, c.ModVersion, playerSynchronizesItself: true);
+                        return false;
+                    }
                     if (c.ModId == ModConsumable.ModId && statuses[i] != ModWorldStatus.Inactive &&
                         !ValidateSignalFlaresRegistration(incomingByGuid, out detail))
                     {
@@ -260,6 +272,7 @@ namespace SailwindCoop.WorldServer
                         for (int i = 0; i < validatedList.Count; i++)
                             if (statuses[i] != ModWorldStatus.Inactive) active.Add(validatedList[i]);
                         _activeSessionApis[playerId] = active.ToArray();
+                        _activeAdapters[playerId] = AdapterMods(capabilities, incoming);
                     }
                 }
             }
@@ -291,11 +304,18 @@ namespace SailwindCoop.WorldServer
             lock (_modApiLock)
             {
                 _activeSessionApis.Remove(playerId);
+                _activeAdapters.Remove(playerId);
             }
         }
 
         private static bool ModRecordMatches(ModRegistrationRecord expected, ModRegistrationRecord actual, out string reason)
         {
+            // First: the two kinds of synchronization usually differ in schema too, and this text names the cause.
+            if (SynchronizesItself(expected) != SynchronizesItself(actual))
+            {
+                reason = DescribeSyncOwnerMismatch(expected, expected.ModGuid, actual.ModVersion, SynchronizesItself(actual));
+                return false;
+            }
             if (expected.Requirement != actual.Requirement)
             {
                 reason = $"Requirement policy mismatch for {FormatModName(expected)}: server expects {expected.Requirement}, client uses {actual.Requirement}.";
@@ -472,6 +492,7 @@ namespace SailwindCoop.WorldServer
                     ModCapabilityEntry entry = normalizedList[i];
                     if (entry == null || string.IsNullOrEmpty(entry.Guid)) continue;
                     if (explicitlyRequired != null && explicitlyRequired.Contains(entry.Guid)) continue;
+                    if (SynchronizesItself(hello.ClientModApis, entry.Guid)) continue;
                     if (TryGetUnsupportedDedicatedModName(entry.Guid, out string modName))
                         (unsupported ?? (unsupported = new List<string>())).Add(modName + " (" + entry.Guid + ")");
                 }

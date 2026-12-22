@@ -32,7 +32,8 @@ namespace SailwindCoop.Sync
         private static bool CanSend => Active && SessionGateway.IsGameplayConnected();
 
         public static bool IsInstalled { get; private set; }
-        public static bool SyncEnabled { get; private set; }
+        public static bool SyncEnabled { get => _syncEnabled && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _syncEnabled = value; }
+        private static bool _syncEnabled;
 
         private static Type _pluginType;
         private static FieldInfo _fInstance;
@@ -65,7 +66,7 @@ namespace SailwindCoop.Sync
         public static void Init()
         {
             IsInstalled = false;
-            SyncEnabled = false;
+            _syncEnabled = false;
             _pluginType = null;
             _fInstance = _fHomes = _fSave = _fWorldReady = _fOwnedIds = null;
             _fHomeDef = _fHomeOwned = _fHomeIsClaimedTavern = _fHomeBuyButton = _fHomeRestButton = _fDefId = null;
@@ -125,23 +126,23 @@ namespace SailwindCoop.Sync
                     });
                 }
 
-                SyncEnabled = _fInstance != null && _fHomes != null && _fSave != null && _fOwnedIds != null &&
+                _syncEnabled = _fInstance != null && _fHomes != null && _fSave != null && _fOwnedIds != null &&
                               _fHomeDef != null && _fHomeOwned != null && _fDefId != null && _mTryBuy != null;
-                if (SyncEnabled)
+                if (_syncEnabled)
                     Plugin.Logger.LogInfo("[PlayerHomeCompat] PlayerHome detected; ownership sync enabled.");
                 else
                     Plugin.Logger.LogWarning("[PlayerHomeCompat] PlayerHome detected, but required members did not resolve.");
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[PlayerHomeCompat] Detection threw: " + e.Message);
             }
         }
 
         public static void ApplyPatches(Harmony harmony)
         {
-            if (!SyncEnabled) return;
+            if (!_syncEnabled) return;
             try
             {
                 harmony.Patch(_mTryBuy,
@@ -168,7 +169,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                SyncEnabled = false;
+                _syncEnabled = false;
                 Plugin.Logger.LogWarning("[PlayerHomeCompat] Patching threw: " + e.Message);
             }
         }
