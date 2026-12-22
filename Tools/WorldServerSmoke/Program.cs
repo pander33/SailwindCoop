@@ -265,6 +265,7 @@ internal static partial class Program
         Test("Live replay rejects unknown required WAL facts without publishing a checkpoint", () => TestRequiredWalFacts(tempRoot));
         RunDiceMatchStorageTests(tempRoot);
         RunDiceMatchTests(tempRoot);
+        RunDiceOldReaderTests(tempRoot);
         Test("Dice escrow survives WAL replays and backup restore", () => TestDiceEscrowCrashRecovery(tempRoot));
         Test("Dice wallet destinations and safe Embedded export", () => TestDiceWalletDestinationsAndVanillaExport(tempRoot));
         Test("Dedicated trade routing checks world epoch", () => TestDedicatedTradeEpochRouting(tempRoot));

@@ -16,6 +16,7 @@ internal static partial class Program
         {
             RunDiceMatchStorageTests(root);
             RunDiceMatchTests(root);
+            RunDiceOldReaderTests(root);
             Console.WriteLine("Dice match storage: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
