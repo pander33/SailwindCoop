@@ -96,7 +96,7 @@ zero. Keep Solo behavior separate. A timestamp confers no write authority.
 For a countdown that follows sleep or skipped days, use the separate optional
 `TryGetSharedGameHours` rather than network milliseconds or the local sun. It
 returns the latest confirmed global calendar used by bound-state catch-up.
-Register time-sensitive projections with the optional `BindStateAfterWriteClock`: when a newer state arrives before its clock, only that key waits. Its `Apply` still receives elapsed game hours, never a negative value. Regular `BindState` is unchanged. The optional registration returns false on older runtimes; do not silently substitute `BindState` for a timer.
+Register time-sensitive projections with the optional `BindStateAfterWriteClock`: when a newer state arrives before its clock, only that key waits. Its `Apply` still receives elapsed game hours, never a negative value. Regular `BindState` is unchanged. The optional registration returns false on older runtimes; do not silently substitute `BindState` for a timer. For item UI, open `OpenClockOrderedItemView(modGuid, keyId)` once after registration and check its result for the exact item before displaying a projection. If the view is missing or returns false, show “unavailable or still syncing”, not the last projected value. An old view is not revived by rebinding the same schema; it grants no write permission.
 Follow the client starter’s BepInEx soft dependency and load order. The SDK
 binds once on first use, so do not query before optional Co-op can load or
 assume the SDK will bind again if it loads later.

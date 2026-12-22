@@ -14,7 +14,7 @@ internal static partial class ScopeBridgeSmoke
 
     private static int Main(string[] args)
     {
-        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|scope-only|before-game-hours|before-ordered-clock|current pluginPath-or-- gameDir");
+        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|scope-only|before-game-hours|before-ordered-clock|before-item-view|current pluginPath-or-- gameDir");
         string[] dirs = { args[1] == "-" ? "" : Path.GetDirectoryName(Path.GetFullPath(args[1])),
             Path.Combine(args[2], "Sailwind_Data", "Managed"), Path.Combine(args[2], "BepInEx", "core") };
         AppDomain.CurrentDomain.AssemblyResolve += (s, request) => {
@@ -39,6 +39,14 @@ internal static partial class ScopeBridgeSmoke
         Check(old.ModId != 0 && B.HasBridgeV4 && B.RequiredBridgeApiVersion == 1, "unmodified historical ABI4 source binds and registers");
         Check(old.GetSessionCapabilities().SchemaVersion == 1, "old compiled caller obtains registered schema");
 #else
+        if (mode == "before-item-view")
+        {
+            Check(B.HasSharedGameHours && B.TryCreateSelfSynced(Id, "Old ordered binding", "1.0", 1, B.PolicyClientOptional, 0, 0) &&
+                B.BindStateAfterWriteClock(Id, B.ScopeItem, 13, k => null, (k, bytes, hours) => {}, null, null) &&
+                !B.HasClockOrderedItemView && B.OpenClockOrderedItemView(Id, 13) == null &&
+                B.UnbindState(Id, B.ScopeItem, 13), "old ordered binding still works without pretending to have the newer item view");
+            return 0;
+        }
         if (mode == "before-ordered-clock")
         {
             Check(B.HasSharedGameHours && B.TryCreateSelfSynced(Id, "Old calendar", "1.0", 1, B.PolicyClientOptional, 0, 0) &&

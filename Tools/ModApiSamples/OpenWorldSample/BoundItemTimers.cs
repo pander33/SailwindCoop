@@ -11,17 +11,23 @@ namespace OpenWorldSample
         private readonly Dictionary<uint, double> _due = new Dictionary<uint, double>();
         private readonly Func<double> _worldHours;
         private readonly Func<uint, bool> _tryMark;
+        private Func<uint, bool> _isCurrent;
+        private readonly Func<string, ushort, Func<uint, bool>> _openView;
 
-        internal BoundItemTimers(Func<double> worldHours, Func<uint, bool> tryMark)
+        internal BoundItemTimers(Func<double> worldHours, Func<uint, bool> tryMark,
+            Func<string, ushort, Func<uint, bool>> openView = null)
         {
             _worldHours = worldHours;
             _tryMark = tryMark;
+            _openView = openView ?? Bridge.OpenClockOrderedItemView;
         }
 
         internal bool Bind(string modGuid, ushort keyId)
         {
-            return Bridge.BindStateAfterWriteClock(modGuid, Bridge.ScopeItem, keyId,
-                k => Capture(k.ItemId), (k, bytes, elapsed) => Apply(k.ItemId, bytes, elapsed), null, Clear);
+            if (!Bridge.HasClockOrderedItemView || !Bridge.BindStateAfterWriteClock(modGuid, Bridge.ScopeItem, keyId,
+                k => Capture(k.ItemId), (k, bytes, elapsed) => Apply(k.ItemId, bytes, elapsed), null, Clear)) return false;
+            _isCurrent = _openView(modGuid, keyId);
+            return _isCurrent != null;
         }
 
         internal void Clear() { _due.Clear(); }
@@ -39,6 +45,12 @@ namespace OpenWorldSample
         internal bool TryRead(uint itemId, out double remaining)
         {
             remaining = 0;
+            return _isCurrent != null && _isCurrent(itemId) && TryProject(itemId, out remaining);
+        }
+
+        private bool TryProject(uint itemId, out double remaining)
+        {
+            remaining = 0;
             double due;
             if (!_due.TryGetValue(itemId, out due)) return false;
             double now = _worldHours();
@@ -50,7 +62,7 @@ namespace OpenWorldSample
         private byte[] Capture(uint itemId)
         {
             double remaining;
-            if (!TryRead(itemId, out remaining))
+            if (!TryProject(itemId, out remaining))
                 throw new InvalidOperationException("Cannot capture an item timer without its world clock and projection.");
             return BitConverter.GetBytes(remaining);
         }

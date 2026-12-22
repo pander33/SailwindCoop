@@ -57,7 +57,7 @@ internal static partial class ScopeBridgeSmoke
         var otherClock = new ClockInput(plugin);
         int requested = 0;
         bool canMark = false;
-        var source = new Timers(firstClock.Now, id => { requested++; return canMark && id == item; });
+        var source = new Timers(firstClock.Now, id => { requested++; return canMark && id == item; }, (mod, keyId) => id => true);
         Check(source.Bind(Id, key), "author timer binds on the shipped runtime");
         var core = handle.GetType().GetField("StateBindings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(handle);
         var bindings = (IDictionary)core.GetType().GetField("_bindings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(core);
@@ -80,7 +80,7 @@ internal static partial class ScopeBridgeSmoke
             "capture after midnight saves current duration in the existing eight-byte format");
         otherClock.Send(50.25);
         int observerWrites = 0;
-        var guest = new Timers(otherClock.Now, id => { observerWrites++; return false; });
+        var guest = new Timers(otherClock.Now, id => { observerWrites++; return false; }, (mod, keyId) => id => true);
         Check(guest.Bind(Id, key), "second observer attaches the same sample binding");
         callback("Apply").DynamicInvoke(k, raw, 1.75);
         Check(guest.TryRead(item, out left) && left == 3.25, "late observer counts time away once");
@@ -126,17 +126,23 @@ internal static partial class ScopeBridgeSmoke
         const uint item = 77;
         var clock = new ClockInput(plugin);
         int writes = 0, legacyCount = 0; double legacyElapsed = -1;
-        var guest = new Timers(clock.Now, id => { writes++; return false; });
+        var core = handle.GetType().GetField("StateBindings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(handle);
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        // Real per-registration view. Substitute only publication/clock availability in this scene-free test.
+        Func<string, ushort, Func<uint, bool>> open = (mod, keyId) => (Func<uint, bool>)core.GetType()
+            .GetMethod("OpenClockOrderedItemView", flags).Invoke(core, new object[] { keyId, (Func<bool>)(() => !double.IsNaN(clock.Now())) });
+        var guest = new Timers(clock.Now, id => { writes++; return false; }, open);
         Check(guest.Bind(Id, timer) &&
             B.BindState(Id, B.ScopeItem, ordinary, k => null, (k, b, e) => { legacyElapsed = e; legacyCount++; }, k => true, null),
             "clock-ordered timer and ordinary binding coexist on the same item");
-        var core = handle.GetType().GetField("StateBindings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(handle);
+        var offline = B.OpenClockOrderedItemView(Id, timer);
+        Check(offline != null && !offline(item) && B.OpenClockOrderedItemView(Id, ordinary) == null &&
+            B.OpenClockOrderedItemView("missing", timer) == null, "view is exact to the registration and obtains no authority or state offline");
         var bindings = (IDictionary)core.GetType().GetField("_bindings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(core);
         uint prefix = (uint)B.ScopeItem << 16;
         var temporal = bindings[prefix | timer];
         var ready = temporal.GetType().GetProperty("CanApply");
         ready.SetValue(temporal, ready.GetValue(bindings[prefix | ordinary], null), null); // As if item 77 were present.
-        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var stored = core.GetType().GetMethod("OnStored", flags);
         var tick = core.GetType().GetMethod("Tick", flags);
         var end = core.GetType().GetMethod("EndSession", flags);
@@ -163,17 +169,42 @@ internal static partial class ScopeBridgeSmoke
         Check(guest.TryRead(item, out left) && left == .5, "a clock-ordered Apply subtracts elapsed hours exactly once");
         pulse(52);
         Check(guest.TryRead(item, out left) && left == 0, "the timer expires precisely at its writer's deadline");
-        store(timer, 2, stamped(60, 2)); pulse(53);
-        store(timer, 3, null); pulse(53);
+        store(timer, 2, stamped(52, 12));
+        object key2 = plugin.GetType("SailwindCoop.ModApi.ModStateKeyRef", true).GetMethod("Item").Invoke(null, new object[] { item + 1 });
+        stored.Invoke(core, new object[] { key2, timer, stamped(53, 20), 1u, false }); pulse(53);
+        Check(guest.TryRead(item, out left) && left == 11 && guest.TryRead(item + 1, out left) && left == 20,
+            "both exact items have known, independent timer projections");
+        store(timer, 3, stamped(60, 2)); // Future delta arrives while the previous projection is still alive.
+        Check(!guest.TryRead(item, out left) && guest.TryRead(item + 1, out left) && left == 20 && writes == 0,
+            "an immediately pending newer value hides the old timer, not another item's projection");
+        var authority = core.GetType().GetMethod("OnAuthorityChanged", flags);
+        authority.Invoke(core, new object[] { key, false }); authority.Invoke(core, new object[] { key, true });
+        pulse(59);
+        Check(!guest.TryRead(item, out left) && writes == 0, "handoff while awaiting the matching clock does not display or save the old timer");
+        pulse(60);
+        Check(guest.TryRead(item, out left) && left == 2, "the newer timer becomes visible only after its successful Apply");
+        store(timer, 4, stamped(70, 2)); store(timer, 5, null);
+        Check(!guest.TryRead(item, out left), "tombstones immediately hide the prior timer before callbacks");
+        pulse(61);
         Check(!guest.TryRead(item, out left), "a newer removal supersedes a future timer without waiting for its old stamp");
-        store(timer, 4, stamped(61, 2)); pulse(72);
+        store(timer, 6, stamped(71, 2)); pulse(82);
         Check(guest.TryRead(item, out left) && left == 0 && writes == 0, "a sleep jump past a pending timer applies it already expired without writing");
-        store(timer, 5, stamped(100, 8)); pulse(73);
+        store(timer, 7, stamped(100, 8)); pulse(83);
         end.Invoke(core, null); clock.Rejoin(); pulse(105);
         Check(!guest.TryRead(item, out left) && writes == 0, "rejoin drops a pending preceding-session clock-ordered value");
         store(timer, 1, stamped(104, 3)); pulse(105);
         Check(guest.TryRead(item, out left) && left == 2, "ordinary baseline after rejoin applies from the new session independently");
-        Check(B.UnbindState(Id, B.ScopeItem, timer) && B.UnbindState(Id, B.ScopeItem, ordinary), "both bindings release normally");
+        clock.Published = false;
+        Check(!guest.TryRead(item, out left), "losing the current route immediately hides even an otherwise applied timer");
+        clock.Published = true;
+        var replacement = new Timers(clock.Now, id => { writes++; return false; }, open);
+        Check(replacement.Bind(Id, timer), "a replacement timer binding can register at the same schema key");
+        ready.SetValue(bindings[prefix | timer], ready.GetValue(bindings[prefix | ordinary], null), null);
+        store(timer, 1, stamped(105, 7)); pulse(105);
+        Check(!guest.TryRead(item, out left) && replacement.TryRead(item, out left) && left == 7 && writes == 0,
+            "a stale registration's view never revives when the replacement applies the very same item");
+        Check(B.UnbindState(Id, B.ScopeItem, timer) && B.UnbindState(Id, B.ScopeItem, ordinary) &&
+            !replacement.TryRead(item, out left), "unbinding releases both bindings and invalidates their last view");
     }
 }
 #endif

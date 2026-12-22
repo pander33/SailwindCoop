@@ -118,6 +118,24 @@ namespace SailwindCoop.ModApi
 
         internal bool IsBound(ModStateScope scope, ushort keyId) => _bindings.ContainsKey(BindingId(scope, keyId));
 
+        // A read-only view belonging to this registration. Rebinding the same key never revives an old view.
+        internal Func<uint, bool> OpenClockOrderedItemView(ushort keyId, Func<bool> currentSession)
+        {
+            if (currentSession == null || !_bindings.TryGetValue(BindingId(ModStateScope.Item, keyId), out var binding) ||
+                !binding.WaitForWriteClock) return null;
+            return item => item != 0 && currentSession() &&
+                _entries.TryGetValue(new BoundKey { Key = ModStateKeyRef.Item(item), KeyId = keyId }, out var e) &&
+                ReferenceEquals(e.Binding, binding) && !e.ApplyPending && !e.UnknownFormat && !e.AwaitsServerValue &&
+                (e.Exists || e.Dirty || e.InFlight);
+        }
+
+        private bool SameCut(Entry entry, uint revision) =>
+            _entries.TryGetValue(new BoundKey { Key = entry.Key, KeyId = entry.KeyId }, out var here) &&
+            ReferenceEquals(here, entry) && here.Revision == revision;
+
+        private bool CanCaptureAt(Entry entry, uint revision) => SameCut(entry, revision) &&
+            !entry.ApplyPending && !entry.UnknownFormat && !entry.AwaitsServerValue && !entry.InFlight;
+
         internal readonly struct DiagnosticCounts
         {
             internal readonly int World, Vessels, Items, Players, Places, QueuedKeys, AwaitingReceipts;
@@ -280,8 +298,12 @@ namespace SailwindCoop.ModApi
             // that value (or let a new authority overwrite it) against an earlier confirmed cut.
             // New revisions, tombstones and EndSession already replace/forget this exact entry.
             if (entry.Binding.WaitForWriteClock && entry.Exists && _hours < entry.WrittenHours) return;
+            bool ordered = entry.Binding.WaitForWriteClock;
+            uint revision = entry.Revision;
             bool loaded = false;
-            if (!Guarded(entry.Binding, "State.CanApply", b => loaded = b.CanApply != null ? b.CanApply(entry.Key) : _port.IsLoaded(entry.Key)))
+            bool canChecked = Guarded(entry.Binding, "State.CanApply", b => loaded = b.CanApply != null ? b.CanApply(entry.Key) : _port.IsLoaded(entry.Key));
+            if (ordered && (!SameCut(entry, revision) || !_toApply.Contains(entry))) return;
+            if (!canChecked)
             {
                 entry.NextApply = _now + FaultRetrySeconds;
                 return;
@@ -291,11 +313,18 @@ namespace SailwindCoop.ModApi
                 entry.NextApply = _now + LoadCheckSeconds;
                 return;
             }
-            entry.ApplyPending = false;
+            // The read view stays unavailable throughout an ordered callback, including on failure.
+            entry.ApplyPending = ordered;
             _toApply.Remove(entry);
             byte[] data = (byte[])entry.Data?.Clone();
             double elapsed = data == null ? 0.0 : Math.Max(0.0, _hours - entry.WrittenHours);
-            if (Guarded(entry.Binding, "State.Apply", b => b.Apply(entry.Key, data, elapsed)) || entry.ApplyPending) return;
+            bool applied = Guarded(entry.Binding, "State.Apply", b => b.Apply(entry.Key, data, elapsed));
+            if (ordered)
+            {
+                if (!SameCut(entry, revision) || _toApply.Contains(entry)) return;
+                if (applied) { entry.ApplyPending = false; return; }
+            }
+            else if (applied || entry.ApplyPending) return;
             entry.ApplyPending = true;
             entry.NextApply = _now + FaultRetrySeconds;
             _toApply.Add(entry);
@@ -306,12 +335,17 @@ namespace SailwindCoop.ModApi
         {
             var writes = new List<ModBindingWrite>();
             var sent = new List<Entry>();
+            List<KeyValuePair<int, uint>> orderedCuts = null;
             int bytes = 0;
             foreach (Entry entry in entries)
             {
+                uint revision = entry.Revision;
+                bool ordered = entry.Binding.WaitForWriteClock;
+                if (ordered && (!entry.Dirty || !CanCaptureAt(entry, revision))) continue;
                 Forget(entry); // A change reported from now on needs another write.
                 byte[] data = null;
                 if (!Guarded(entry.Binding, "State.Capture", b => data = b.Capture(entry.Key))) continue;
+                if (ordered && !CanCaptureAt(entry, revision)) continue;
                 if (data == null && !entry.Exists) continue;
                 if (data != null && data.Length > MaxDataBytes)
                 {
@@ -326,11 +360,26 @@ namespace SailwindCoop.ModApi
                     BitConverter.GetBytes(flushCut ?? _hours).CopyTo(value, 1);
                     data.CopyTo(value, HeaderBytes);
                 }
-                entry.InFlight = true;
-                entry.Sent = value;
+                if (!ordered) { entry.InFlight = true; entry.Sent = value; }
                 bytes += value?.Length ?? HeaderBytes;
                 sent.Add(entry);
+                if (ordered) (orderedCuts ?? (orderedCuts = new List<KeyValuePair<int, uint>>()))
+                    .Add(new KeyValuePair<int, uint>(sent.Count - 1, revision));
                 writes.Add(new ModBindingWrite { Key = entry.Key, KeyId = entry.KeyId, Value = value, ExpectedRevision = entry.Exists ? entry.Revision : 0u });
+            }
+            // A later mod Capture in the same batch can synchronously tear down/rebind an earlier
+            // key or deliver a newer revision. Do not book a stale clock-ordered capture as in flight.
+            for (int cut = (orderedCuts?.Count ?? 0) - 1; cut >= 0; --cut)
+            {
+                int i = orderedCuts[cut].Key;
+                Entry e = sent[i];
+                if (!CanCaptureAt(e, orderedCuts[cut].Value))
+                {
+                    bytes -= writes[i].Value?.Length ?? HeaderBytes;
+                    writes.RemoveAt(i); sent.RemoveAt(i);
+                    continue;
+                }
+                e.InFlight = true; e.Sent = writes[i].Value;
             }
             if (writes.Count == 0) return 0;
             Guid request = _port.Submit(writes);

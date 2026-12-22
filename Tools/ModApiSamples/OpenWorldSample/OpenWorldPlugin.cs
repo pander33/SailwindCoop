@@ -130,7 +130,7 @@ namespace OpenWorldSample
             }
             double left;
             _bridge.ShowToast(TryReadTimer(id, out left) ? (left <= 0 ? "Item timer finished." :
-                "Item timer: " + left.ToString("0.00", CultureInfo.InvariantCulture) + " game hours remaining.") : "No item timer available.");
+                "Item timer: " + left.ToString("0.00", CultureInfo.InvariantCulture) + " game hours remaining.") : "Item timer unavailable or still syncing.");
         }
 
         public bool VisitCurrentBoat()

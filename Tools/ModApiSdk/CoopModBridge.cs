@@ -242,6 +242,7 @@ namespace SailwindCoop.ModBridge
         private static Func<string, Guid, bool> _isCrewmate;
         private static Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool> _authorityChanged;
         private static Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> _bindState, _bindStateAfterWriteClock;
+        private static Func<string, ushort, Func<uint, bool>> _openClockOrderedItemView;
         private static Func<string, byte, ushort, uint, Guid, string, ushort, bool> _markChanged;
         private static bool _hasOpenWorldScopes;
         private static Func<string, bool> _worldOperationAvailable;
@@ -698,6 +699,15 @@ namespace SailwindCoop.ModBridge
         {
             if (!HasOpenWorldScopes) return false;
             return BindStateCore(_bindStateAfterWriteClock, modGuid, scope, keyId, capture, apply, canApply, reset);
+        }
+
+        public static bool HasClockOrderedItemView { get { return HasOpenWorldScopes && _bindStateAfterWriteClock != null && _openClockOrderedItemView != null; } }
+
+        // Open once after binding this timer's item key. The view tracks this exact registration:
+        // false while the latest stored value is unapplied, after rebinding, or outside a confirmed session.
+        public static Func<uint, bool> OpenClockOrderedItemView(string modGuid, ushort keyId)
+        {
+            return HasClockOrderedItemView ? _openClockOrderedItemView(modGuid, keyId) : null;
         }
 
         private static bool BindStateCore(Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> bind,
@@ -1948,6 +1958,7 @@ namespace SailwindCoop.ModBridge
                     _authorityChanged = TryBindOptional<Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool>>(entryType, "OnAuthorityChanged");
                     _bindState = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindState");
                     _bindStateAfterWriteClock = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindStateAfterWriteClock");
+                    _openClockOrderedItemView = TryBindOptional<Func<string, ushort, Func<uint, bool>>>(entryType, "OpenClockOrderedItemView");
                     _markChanged = TryBindOptional<Func<string, byte, ushort, uint, Guid, string, ushort, bool>>(entryType, "MarkChanged");
                     _hasOpenWorldScopes = _registerSelfSynced != null && _worldStatus != null && _isAuthorityFor != null &&
                         _offerWorldExecutor != null && _acquireScene != null && _isCrewmate != null &&

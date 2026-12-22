@@ -521,6 +521,57 @@ internal static partial class Program
         V5Call(flushCore, "Tick", 51.0, 102f);
         Assert(projected == 1 && (bool)V5Call(flushCore, "MarkChanged", a, (ushort)7),
             "After the matching clock the real authority can write and receives the original nonnegative elapsed contract");
+
+        // A callback can synchronously unregister, rebind or end the session. A clock-ordered view
+        // is not current while Apply is executing or after a retired callback returns.
+        object orderedCore = Activator.CreateInstance(coreType, V5Instance, null, new object[] { freshPort }, null);
+        object itemScope = Enumeration("SailwindCoop.Net.ModStateScope", V5Scope(asm, "Item"));
+        Func<object, object> asOrdered = x => { x.GetType().GetProperty("WaitForWriteClock", V5Instance).SetValue(x, true); return x; };
+        Action<ushort, object> bindOrdered = (id, x) => V5Call(orderedCore, "Bind", itemScope, id, x);
+        Func<ushort, Func<uint, bool>> view = id => (Func<uint, bool>)V5Call(orderedCore, "OpenClockOrderedItemView", id, new Func<bool>(() => true));
+        const ushort ko = 8; int staleApplies = 0;
+        var replacement = asOrdered(V5Binding(asm, _ => null, (_, data, elapsed) => {}));
+        var replacedCanApply = asOrdered(V5Binding(asm, _ => null, (_, data, elapsed) => staleApplies++,
+            _ => { bindOrdered(ko, replacement); return true; }));
+        bindOrdered(ko, replacedCanApply);
+        var retired = view(ko);
+        V5Call(orderedCore, "OnStored", a, ko, V5Stored(3, 5), 1u, false);
+        V5Call(orderedCore, "Tick", 4d, 1f);
+        Assert(staleApplies == 0 && !retired(1), "Rebind inside CanApply cannot publish the discarded item state");
+
+        Func<uint, bool> during = null; bool wasHidden = false;
+        int allApplies = 0;
+        var reentrantApply = asOrdered(V5Binding(asm, _ => null, (_, data, elapsed) => {
+            allApplies++;
+            if (allApplies != 1) return;
+            wasHidden = !during(1);
+            V5Call(orderedCore, "OnStored", a, ko, V5Stored(9, 6), 2u, false);
+        }, _ => true));
+        bindOrdered(ko, reentrantApply); during = view(ko);
+        V5Call(orderedCore, "OnStored", a, ko, V5Stored(4, 5), 1u, false);
+        V5Call(orderedCore, "Tick", 5d, 2f);
+        Assert(allApplies == 1 && wasHidden && !during(1), "A newer revision during Apply stays pending; the old completion cannot mark it current");
+        V5Call(orderedCore, "Tick", 9d, 3f);
+        Assert(allApplies == 2 && during(1), "Only the new normal Apply publishes the current view");
+
+        int beforeRebindCapture = payloads.Count;
+        var reentrantCapture = asOrdered(V5Binding(asm, _ => { bindOrdered(ko, replacement); return new byte[] { 70 }; }, (_, data, elapsed) => {}));
+        bindOrdered(ko, reentrantCapture);
+        Assert((bool)V5Call(orderedCore, "MarkChanged", a, ko), "A legitimately dirty item can enter Capture");
+        V5Call(orderedCore, "Tick", 10d, 6f);
+        Assert(payloads.Count == beforeRebindCapture, "Only the exact live ordered binding can submit a captured value");
+
+        // The second Capture changes the earlier already-captured binding. Keep the compatible
+        // batch member; no retired temporal value leaves the old session/binding in its transaction.
+        const ushort firstKey = 9, secondKey = 10;
+        bindOrdered(firstKey, asOrdered(V5Binding(asm, _ => new byte[] { 91 }, (_, data, elapsed) => {})));
+        bindOrdered(secondKey, asOrdered(V5Binding(asm, _ => { bindOrdered(firstKey, replacement); return new byte[] { 92 }; }, (_, data, elapsed) => {})));
+        V5Call(orderedCore, "MarkChanged", a, firstKey);
+        V5Call(orderedCore, "Tick", 10d, 6.1f);
+        V5Call(orderedCore, "MarkChanged", a, secondKey);
+        V5Call(orderedCore, "Tick", 12d, 9f);
+        Assert(payloads.Count == beforeRebindCapture + 1 && payloads.Last().Last() == 92,
+            "Later reentrant Capture cannot send another key's retired ordered value from the same batch");
         using (var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
             Assert(!V5WithNested(module.MainModule.GetType("SailwindCoop.ModApi.ModStateBindingCore")).SelectMany(t => t.Methods).Where(m => m.HasBody)
                 .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is Mono.Cecil.MemberReference r && r.FullName.Contains("UnityEngine")), "The core needs no game");

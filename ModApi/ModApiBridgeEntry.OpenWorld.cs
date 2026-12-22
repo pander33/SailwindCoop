@@ -117,6 +117,14 @@ namespace SailwindCoop.ModApi
             return true;
         }
 
+        // Optional per-registration item view. No clock/route, pending state or a superseded binding never exposes an old projection.
+        public static Func<uint, bool> OpenClockOrderedItemView(string modGuid, ushort keyId)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out var h) || !(h is ModApiRuntime.ModHandle owner)) return null;
+            return owner.StateBindings.OpenClockOrderedItemView(keyId, () => ModApiRuntime.IsInSession &&
+                h.Scopes.WorldStatus != ModWorldStatus.Inactive && ModApiRuntime.TryGetSharedGameHours(out _));
+        }
+
         public static bool MarkChanged(string modGuid, byte scope, ushort boat, uint item, Guid player, string scene, ushort keyId) =>
             CoopModApi.TryGetModHandle(modGuid, out var h) && h.Scopes.WorldStatus != ModWorldStatus.Inactive &&
             TryScopeKey(scope, boat, item, player, scene, out var key) && h.State.MarkChanged(key, keyId);
