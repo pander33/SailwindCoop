@@ -17,6 +17,9 @@ namespace SailwindCoop.Net
 
         internal static bool IsOpcode(ushort id) => id == RequestId || id == ResponseId;
 
+        // The recorded receipt of this ID belongs to other terms. Clients compare this exact text; keep it.
+        internal const string KeyConflictError = "This request ID was used for different terms.";
+
         internal sealed class Item
         {
             internal uint Id, Revision;

@@ -43,6 +43,7 @@ internal static partial class Program
                 ack.Invoke(null, new object[] { null, 5u, player });
                 Assert(!Check(9, 0xFB12) && !Check(9, 0xFB13), "A legacy reconnect releases both IDs.");
             }));
+        Test("Mod API v5 client repeats a lost operation under its original key and terms", VerifyWorldOperationRetry);
         Test("Mod API v5 client isolates read-only recovery from pending and uncertain writes", VerifyWorldOperationReadBudget);
         Test("Mod API v5 client scopes unresolved writes and frees room on a durable no-effect receipt", VerifyWorldOperationCapacity);
         Test("Mod API v5 client bounds the process lifetime without evicting an unresolved write", VerifyWorldOperationLifetimeBudget);
@@ -62,6 +63,7 @@ internal static partial class Program
         private readonly object _client;
         private readonly Assembly _assembly;
         private readonly object _session = new object();
+        internal object Client => _client;
         internal string World = Guid.NewGuid().ToString("N");
         internal Guid Player = Guid.NewGuid();
         internal long Ticket = 3;
@@ -71,6 +73,7 @@ internal static partial class Program
         internal bool Published = true, Negotiated = true, Assigned = true, CanSend = true, ThrowAfterHandoff;
         internal double Time;
         internal double? SharedGameHours = 42.5d;
+        internal float Origin = 100f;
         internal readonly List<object> Packets = new List<object>();
         internal readonly List<object> Results = new List<object>();
         internal readonly List<string> Faults = new List<string>();
@@ -102,7 +105,7 @@ internal static partial class Program
             {
                 case "TryGetRoute": args[1] = Route; return Published && Negotiated && (!(bool)args[0] || Assigned);
                 case "get_Now": return Time;
-                case "ToRealShore": return Vector(X(args[1]) + 100f, 2f, 3f);
+                case "ToRealShore": return Vector(X(args[1]) + Origin, 2f, 3f);
                 case "ReadSharedGameHours": return SharedGameHours;
                 case "ObserveItemRevision": return Revisions.TryGetValue((uint)args[1], out uint version) ? (uint?)version : null;
                 case "Fault": Faults.Add((string)args[0]); return null;
@@ -156,7 +159,7 @@ internal static partial class Program
             status != "UnknownOrArchived" && status != "Pending", created: created);
 
         internal bool ReplyWithEvidence(Guid id, string status, object route, bool durable,
-            Guid? attempt = null, byte[] intent = null, uint[] created = null)
+            Guid? attempt = null, byte[] intent = null, uint[] created = null, string error = null)
         {
             var lastRequest = Packets.LastOrDefault(x => (Guid)Field(x, "Id") == id);
             object reply = Activator.CreateInstance(_reply, true);
@@ -167,6 +170,7 @@ internal static partial class Program
             _reply.GetField("Durable", V5Instance).SetValue(reply, durable);
             _reply.GetField("Intent", V5Instance).SetValue(reply, intent ?? (durable ? WrittenIntent(id) : Array.Empty<byte>()));
             _reply.GetField("Created", V5Instance).SetValue(reply, created ?? Array.Empty<uint>());
+            if (error != null) _reply.GetField("Error", V5Instance).SetValue(reply, error);
             return (bool)V5Call(_client, "Observe", route, reply);
         }
 

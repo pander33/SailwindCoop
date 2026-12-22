@@ -102,6 +102,16 @@ internal static partial class ScopeBridgeSmoke
             probe.Assigned = true;
             Check(!B.SubmitWorldOperation(Id, id, op, complete) && probe.Sent.Count == 2,
                 "receipt recovery never enables a repeat under the original ID");
+            Check(B.HasWorldOperationRetry && !B.RetryWorldOperation(Id, id, new B.WorldOperation().Charge(2, 76), complete) &&
+                probe.Sent.Count == 2, "other terms are never sent under a known ID");
+            Check(B.RetryWorldOperation(Id, id, op, complete) && probe.Sent.Count == 3 && (Guid)Field(probe.Sent[2], "Id") == id &&
+                probe.Reply(q, (Guid)Field(probe.Sent[2], "Attempt"), 401, 402), "an explicit repeat keeps the ID and terms");
+            probe.Tick();
+            Check(updates.Count == 3 && updates[2] == B.ReceiptApplied && ids[0] == 401 && ids[1] == 402, "a repeat brings the original receipt");
+            Check(B.IsWorldOperationKeyConflict(B.ReceiptUnknownOrArchived,
+                    (string)probe.Wire.GetField("KeyConflictError", Static).GetRawConstantValue()) &&
+                !B.IsWorldOperationKeyConflict(B.ReceiptUnknownOrArchived, reason) && !B.IsWorldOperationKeyConflict(B.ReceiptRejected, ""),
+                "the bridge recognizes the server's used-ID answer");
 
             // Bound-state helpers encode the 9-byte BindState envelope through the bridge.
             Guid boundFailId = Guid.NewGuid();
@@ -112,13 +122,13 @@ internal static partial class ScopeBridgeSmoke
             boundOp.PutBoundState(B.StateKey.Scene("harbor_house"), 4, housePayload, 0u)
                 .CreatedItemBoundState(createdBound, 1, timerPayload);
             probe.SharedHours = null;
-            Check(!B.SubmitWorldOperation(Id, boundFailId, boundOp, complete) && probe.Sent.Count == 2,
+            Check(!B.SubmitWorldOperation(Id, boundFailId, boundOp, complete) && probe.Sent.Count == 3,
                 "PutBoundState refuses cleanly when shared world clock is unavailable");
             probe.SharedHours = 36.25d;
             Guid boundOkId = Guid.NewGuid();
-            Check(B.SubmitWorldOperation(Id, boundOkId, boundOp, complete) && probe.Sent.Count == 3,
+            Check(B.SubmitWorldOperation(Id, boundOkId, boundOp, complete) && probe.Sent.Count == 4,
                 "PutBoundState and CreatedItemBoundState submit through the C# 5 bridge");
-            var boundStates = (Array)Field(probe.Sent[2], "States");
+            var boundStates = (Array)Field(probe.Sent[3], "States");
             byte[] houseWire = (byte[])Field(Field(boundStates.GetValue(0), "Write"), "Value");
             byte[] timerWire = (byte[])Field(Field(boundStates.GetValue(1), "Write"), "Value");
             Check(houseWire.Length == 9 + housePayload.Length && houseWire[0] == 1 && BitConverter.ToDouble(houseWire, 1) == 36.25d,
@@ -140,6 +150,7 @@ internal static partial class ScopeBridgeSmoke
         private readonly Type _wire;
         private readonly object _session = new object();
         private readonly Guid _player = Guid.NewGuid();
+        internal Type Wire { get { return _wire; } }
         internal readonly object Client;
         internal readonly List<object> Sent = new List<object>();
         internal bool Ready = true, Negotiated = true, Assigned = true;

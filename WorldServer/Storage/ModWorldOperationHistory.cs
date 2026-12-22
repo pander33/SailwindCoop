@@ -30,7 +30,7 @@ namespace SailwindCoop.WorldServer
                     if(size<21 || size>MaxResultBytes || size>stream.Length-stream.Position)throw new InvalidDataException("Invalid mod receipt length.");
                     if(who!=actor || m!=mod || key!=id){stream.Position+=size;continue;}
                     if(hash!=null && !hash.SequenceEqual(identity))
-                        return new Wire.Reply{Id=id,Status=OperationReceiptStatus.Conflict,Error="This request ID was used for different terms."};
+                        return new Wire.Reply{Id=id,Status=OperationReceiptStatus.Conflict,Error=Wire.KeyConflictError};
                     if(!Wire.TryRead(r.ReadBytes(size),out Wire.Reply reply) || reply.Attempt!=Guid.Empty || reply.Id!=id || !reply.Durable || !reply.Intent.SequenceEqual(identity) || !Terminal(reply.Status))
                         throw new InvalidDataException("Invalid terminal mod operation receipt.");
                     return reply;

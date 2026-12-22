@@ -21,6 +21,17 @@ namespace SailwindCoop.ModApi
         bool Submit(Guid requestId, Action<ModWorldOperationBuilder> build, Action<ModWorldOperationResult> onResult);
 
         /// <summary>
+        /// Offers the same operation again under its original ID, after <see cref="QueryStatus"/> answered that no
+        /// receipt is known or the first message was lost. Describe exactly the saved terms: the server applies an ID
+        /// at most once and answers a repeat with the original receipt, but other terms under a used ID come back with
+        /// <see cref="ModWorldOperationResult.IsKeyConflict"/>. After a restart of the game always query first: bound
+        /// state carries the time of the offer, so a repeat from a new process is a key conflict once the first offer has
+        /// been applied. False means nothing was queued. The rounding of a shore position after the floating origin moved
+        /// is not a change of terms.
+        /// </summary>
+        bool Retry(Guid requestId, Action<ModWorldOperationBuilder> build, Action<ModWorldOperationResult> onResult);
+
+        /// <summary>
         /// Reads an earlier receipt in the same world and player profile, including after reconnecting.
         /// UnknownOrArchived does not prove that the operation was never applied. Call from the game thread.
         /// </summary>
@@ -35,9 +46,13 @@ namespace SailwindCoop.ModApi
         /// <summary>Server-allocated IDs in the order of the Create calls. A detached copy.</summary>
         public uint[] CreatedItemIds => _created?.Length > 0 ? (uint[])_created.Clone() : Array.Empty<uint>();
         public string ErrorMessage { get; }
+        /// <summary>The ID already has a receipt for other terms, so this operation was not applied and never will be
+        /// under this ID. It says nothing about the first operation: read that one with QueryStatus.</summary>
+        public bool IsKeyConflict { get; }
 
-        internal ModWorldOperationResult(Guid id, OperationReceiptStatus status, uint[] created, string error)
+        internal ModWorldOperationResult(Guid id, OperationReceiptStatus status, uint[] created, string error, bool keyConflict = false)
         {
+            IsKeyConflict = keyConflict;
             RequestId = id;
             Status = status;
             _created = created?.Length > 0 ? (uint[])created.Clone() : Array.Empty<uint>();
@@ -56,6 +71,7 @@ namespace SailwindCoop.ModApi
         private readonly HashSet<uint> _sources = new HashSet<uint>();
         private bool _sealed;
         private int _chargeRegion = -1, _chargeAmount;
+        internal double? StampedHours { get; private set; } // The one time written into every bound state of this operation.
 
         internal ModWorldOperationBuilder() { }
 
@@ -226,6 +242,7 @@ namespace SailwindCoop.ModApi
                 double? hours = readSharedGameHours?.Invoke();
                 if (!hours.HasValue || double.IsNaN(hours.Value) || double.IsInfinity(hours.Value) || hours.Value < 0.0)
                     throw new InvalidOperationException("Shared world clock is not ready for bound state.");
+                StampedHours = hours;
                 foreach (int idx in _boundStateIndices)
                     _states[idx].Write.Value = ModStateBindingCore.EncodeEnvelope(hours.Value, _states[idx].Write.Value);
             }

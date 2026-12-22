@@ -253,6 +253,7 @@ namespace SailwindCoop.ModBridge
         private static bool _hasOpenWorldScopes;
         private static Func<string, bool> _worldOperationAvailable;
         private static Func<string, Guid, DescribeWorldOperation, Action<byte, uint[], string>, bool> _submitWorldOperation;
+        private static Func<string, Guid, DescribeWorldOperation, Action<byte, uint[], string>, bool> _retryWorldOperation;
         private static Func<string, Guid, Action<byte, uint[], string>, bool> _queryWorldOperation;
 
         private static Func<bool> _isInSession;
@@ -971,6 +972,38 @@ namespace SailwindCoop.ModBridge
                 return false;
             var describe = operation.Snapshot();
             return describe != null && _submitWorldOperation(modGuid, requestId, describe, onResult);
+        }
+
+        /// <summary>Whether the installed Co-op can offer an operation again under its original request ID.</summary>
+        public static bool HasWorldOperationRetry
+        {
+            get { return HasWorldOperations && _retryWorldOperation != null; }
+        }
+
+        /// <summary>
+        /// Offers the same operation again under its original request ID, when QueryWorldOperation found no receipt.
+        /// The server applies an ID at most once and answers a repeat with the original receipt, so this never charges
+        /// twice. Describe exactly the saved terms. After a restart of the game always query first: bound state carries
+        /// the time of the offer, so a repeat from a new process is a key conflict once the first offer has been applied.
+        /// False means nothing was queued. This process does not send other terms under an ID it knows; the rounding of a
+        /// shore position after the floating origin moved is not a change of terms.
+        /// </summary>
+        public static bool RetryWorldOperation(string modGuid, Guid requestId, WorldOperation operation,
+            Action<byte, uint[], string> onResult)
+        {
+            if (requestId == Guid.Empty || operation == null || onResult == null || !HasWorldOperationRetry ||
+                !IsWorldOperationAvailable(modGuid)) return false;
+            var describe = operation.Snapshot();
+            return describe != null && _retryWorldOperation(modGuid, requestId, describe, onResult);
+        }
+
+        /// <summary>
+        /// True for a result that says this ID already has a receipt for other terms. The operation just offered was not
+        /// applied; read the first one with QueryWorldOperation. An older Co-op reports it as an unknown outcome.
+        /// </summary>
+        public static bool IsWorldOperationKeyConflict(byte status, string message)
+        {
+            return status == ReceiptUnknownOrArchived && message == "This request ID was used for different terms.";
         }
 
         /// <summary>
@@ -2062,6 +2095,7 @@ namespace SailwindCoop.ModBridge
                         _authorityChanged != null && _bindState != null && _markChanged != null;
                     _worldOperationAvailable = TryBindOptional<Func<string, bool>>(entryType, "IsWorldOperationAvailable");
                     _submitWorldOperation = TryBindOptional<Func<string, Guid, DescribeWorldOperation, Action<byte, uint[], string>, bool>>(entryType, "SubmitWorldOperation");
+                    _retryWorldOperation = TryBindOptional<Func<string, Guid, DescribeWorldOperation, Action<byte, uint[], string>, bool>>(entryType, "RetryWorldOperation");
                     _queryWorldOperation = TryBindOptional<Func<string, Guid, Action<byte, uint[], string>, bool>>(entryType, "QueryWorldOperation");
                     _tryGetNetworkTimeMs = TryBindOptional<TryGetNetworkTimeMsDel>(entryType, "TryGetNetworkTimeMs");
                     _tryGetSharedGameHours = TryBindOptional<TryGetSharedGameHoursDel>(entryType, "TryGetSharedGameHours");

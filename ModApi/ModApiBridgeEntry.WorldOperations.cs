@@ -16,11 +16,17 @@ namespace SailwindCoop.ModApi
             CoopModApi.TryGetModHandle(modGuid, out var h) && h.World.IsAvailable;
 
         public static bool SubmitWorldOperation(string modGuid, Guid requestId, DescribeWorldOperation operation,
-            Action<byte, uint[], string> onResult)
+            Action<byte, uint[], string> onResult) => OfferWorldOperation(modGuid, requestId, operation, onResult, false);
+
+        public static bool RetryWorldOperation(string modGuid, Guid requestId, DescribeWorldOperation operation,
+            Action<byte, uint[], string> onResult) => OfferWorldOperation(modGuid, requestId, operation, onResult, true);
+
+        private static bool OfferWorldOperation(string modGuid, Guid requestId, DescribeWorldOperation operation,
+            Action<byte, uint[], string> onResult, bool repeat)
         {
             if (requestId == Guid.Empty || operation == null || onResult == null ||
                 !CoopModApi.TryGetModHandle(modGuid, out var h)) return false;
-            return h.World.Submit(requestId, build => operation(
+            Action<ModWorldOperationBuilder> describe = build => operation(
                 id => build.Consume(id),
                 (id, amount, health) => build.Update(id, amount, health),
                 (prefab, boat, pos, rot, amount) => build.CreateOnBoat(prefab, boat, pos, rot, amount),
@@ -42,8 +48,9 @@ namespace SailwindCoop.ModApi
                         throw new ArgumentException("Supply an exact world operation state key and visibility.");
                     build.PutBoundState(key, keyId, value, revision, (ModVisibility)visibility);
                 },
-                (index, key, value) => build.CreatedItemBoundState(index, key, value)),
-                ReceiptFor(requestId, onResult));
+                (index, key, value) => build.CreatedItemBoundState(index, key, value));
+            var receipt = ReceiptFor(requestId, onResult);
+            return repeat ? h.World.Retry(requestId, describe, receipt) : h.World.Submit(requestId, describe, receipt);
         }
 
         public static bool QueryWorldOperation(string modGuid, Guid requestId, Action<byte, uint[], string> onResult)

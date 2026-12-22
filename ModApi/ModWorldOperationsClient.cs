@@ -61,6 +61,7 @@ namespace SailwindCoop.ModApi
         internal const int PendingLimit = 16, UnresolvedLimit = 128, LifetimeUnresolvedLimit = 1024, RecentLimit = 256;
         private const int ReadFenceLimit = 256;
         internal const double DeadlineSeconds = 30;
+        private const float ShoreTolerance = 0.05f; // Metres. Several rounding steps at the edge of the map.
         private readonly IModWorldOperationPort _port;
         private readonly Dictionary<Guid, Pending> _pending = new Dictionary<Guid, Pending>();
         private readonly Dictionary<Guid, History> _unresolved = new Dictionary<Guid, History>();
@@ -96,20 +97,38 @@ namespace SailwindCoop.ModApi
             private readonly int _profile;
             private readonly byte[] _intent; // Digest, never the serialized command.
             private readonly int _createdCount;
-            internal History(ModWorldOperationRoute route, byte[] intent, int createdCount = 0)
+            private readonly bool _repeated; // First offered by an earlier process, possibly with another bound-state time.
+            internal readonly double? StampedHours;
+            private readonly Vector3[] _shore; // Exact server positions of the items created ashore, in order.
+            internal History(ModWorldOperationRoute route, byte[] intent, int createdCount = 0, double? stampedHours = null, bool repeated = false, Vector3[] shore = null)
             {
+                _repeated = repeated; _shore = shore;
                 _world = route.World; _epoch = route.Epoch; _player = route.Player; _profile = route.Profile;
                 _intent = intent;
                 _createdCount = createdCount;
+                StampedHours = stampedHours;
             }
 
+            internal bool KnowsTerms => _intent != null;
+            // Going through local coordinates rounds differently after the floating origin moved.
+            internal Vector3 SamePlace(int index, Vector3 real)
+            {
+                if (_shore == null || index >= _shore.Length) return real;
+                Vector3 first = _shore[index];
+                return Math.Abs(first.x - real.x) <= ShoreTolerance && Math.Abs(first.y - real.y) <= ShoreTolerance &&
+                    Math.Abs(first.z - real.z) <= ShoreTolerance ? first : real;
+            }
             internal bool MatchesReceipt(ModWorldOperationWire.Reply reply)
             {
-                if (_intent == null) return true; // Recovery of a key not written by this game process.
+                if (_intent == null || _repeated) return true; // Recovery of a key not first written by this game process.
                 if (IsSuccess(reply.Status) && _createdCount != reply.Created.Length) return false;
-                if (reply.Intent == null || _intent.Length != reply.Intent.Length) return false;
+                return SameTerms(reply.Intent);
+            }
+            internal bool SameTerms(byte[] intent)
+            {
+                if (_intent == null || intent == null || _intent.Length != intent.Length) return false;
                 for (int i = 0; i < _intent.Length; ++i)
-                    if (_intent[i] != reply.Intent[i]) return false;
+                    if (_intent[i] != intent[i]) return false;
                 return true;
             }
             internal bool Matches(ModWorldOperationRoute route) => string.Equals(route.World, _world, StringComparison.Ordinal) && route.Epoch == _epoch &&
@@ -135,28 +154,50 @@ namespace SailwindCoop.ModApi
             _port.TryGetRoute(write, out route) && route.IsValid &&
             (!write || route.Bubble != 0 && route.BubbleEpoch != 0);
 
-        public bool Submit(Guid requestId, Action<ModWorldOperationBuilder> build, Action<ModWorldOperationResult> onResult)
+        public bool Submit(Guid requestId, Action<ModWorldOperationBuilder> build, Action<ModWorldOperationResult> onResult) =>
+            Offer(requestId, build, onResult, repeat: false);
+
+        public bool Retry(Guid requestId, Action<ModWorldOperationBuilder> build, Action<ModWorldOperationResult> onResult) =>
+            Offer(requestId, build, onResult, repeat: true);
+
+        private bool Offer(Guid requestId, Action<ModWorldOperationBuilder> build, Action<ModWorldOperationResult> onResult, bool repeat)
         {
             if (requestId == Guid.Empty || build == null || onResult == null || !TryRoute(true, out var route) ||
-                _pendingWrites >= PendingLimit || _pending.ContainsKey(requestId) ||
-                TryGetHistory(requestId, out _) || !HasWriteRoom(route))
+                _pendingWrites >= PendingLimit || _pending.ContainsKey(requestId))
                 return false;
+            bool known = TryGetHistory(requestId, out var earlier);
+            // An ID whose terms this process already knows needs no new entry.
+            bool remembered = known && earlier.KnowsTerms;
+            if (known && (!repeat || !earlier.Matches(route)) || !remembered && !HasWriteRoom(route)) return false;
 
             var pending = Begin(requestId, route, onResult, statusOnly: false);
             var builder = new ModWorldOperationBuilder();
+            var shore = new List<Vector3>();
             try
             {
                 build(builder);
                 // The mod callback can disconnect, change scope or reenter Submit.
                 if (!CurrentBeforeSend(requestId, pending)) return false;
                 var request = builder.Seal(requestId, route.BubbleEpoch,
-                    id => _port.ObserveItemRevision(route, id), p => _port.ToRealShore(route, p),
-                    () => _port.ReadSharedGameHours(route));
+                    // An input that is gone may be the one the first attempt took. Its receipt is found before items
+                    // are compared, and without a receipt no item has this revision, so nothing is charged.
+                    id => _port.ObserveItemRevision(route, id) ?? (repeat ? uint.MaxValue : (uint?)null),
+                    p =>
+                    {
+                        Vector3 real = _port.ToRealShore(route, p);
+                        shore.Add(remembered ? earlier.SamePlace(shore.Count, real) : real);
+                        return shore[shore.Count - 1];
+                    },
+                    // Bound state carries the time of the offer. A repeat is the same offer, not a later one.
+                    () => (remembered ? earlier.StampedHours : null) ?? _port.ReadSharedGameHours(route));
                 request.Attempt = pending.Attempt;
                 byte[] payload = ModWorldOperationWire.Encode(request);
                 byte[] intent = ModWorldOperationWire.IntentHash(request);
-                if (!CurrentBeforeSend(requestId, pending) || !HasWriteRoom(route)) return false;
-                return HandOff(requestId, pending, payload, new History(route, intent, request.Created.Length));
+                if (remembered && !earlier.SameTerms(intent))
+                    throw new InvalidOperationException("Repeat an operation only with its original terms.");
+                if (!CurrentBeforeSend(requestId, pending) || !remembered && !HasWriteRoom(route)) return false;
+                return HandOff(requestId, pending, payload, remembered ? (History?)null
+                    : new History(route, intent, request.Created.Length, builder.StampedHours, repeat, shore.ToArray()));
             }
             catch (Exception error)
             {
@@ -303,7 +344,11 @@ namespace SailwindCoop.ModApi
                 if (reply.Durable) MarkComplete(id);
                 if (!IsSuccess(reply.Status))
                     RecordRefusal(string.IsNullOrEmpty(reply.Error) ? ("world operation " + reply.Status) : reply.Error);
-                var result = !reply.Durable && IsTerminal(reply.Status)
+                bool keyConflict = !reply.Durable && reply.Status == OperationReceiptStatus.Conflict &&
+                    reply.Error == ModWorldOperationWire.KeyConflictError;
+                var result = keyConflict
+                    ? new ModWorldOperationResult(id, OperationReceiptStatus.UnknownOrArchived, null, reply.Error, keyConflict: true)
+                    : !reply.Durable && IsTerminal(reply.Status)
                     ? new ModWorldOperationResult(id, OperationReceiptStatus.UnknownOrArchived, null,
                         "No durable receipt. Use QueryStatus with the same request ID. " + reply.Error)
                     : new ModWorldOperationResult(id, reply.Status, reply.Created, reply.Error);
