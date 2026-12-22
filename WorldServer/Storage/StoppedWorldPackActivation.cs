@@ -69,7 +69,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("The original world has no durable World Pack retirement proof.", ex);
                 }
                 retired.MatchPaths(from, to, selectedDelivery, selectedCurrentFingerprint);
-                var cut = StoppedWorldCopyCut.Capture(source, selectedCurrentFingerprint, selectedLocalIdentityPath);
+                var cut = StoppedWorldCopyCut.CaptureForFullTransfer(source, selectedCurrentFingerprint, selectedLocalIdentityPath, retired);
                 var phase = StoppedWorldPackProof.ReadActivationPhase(destination);
                 var prepared = new StoppedWorldPackActivation(source, destination, retired, cut, phase);
                 prepared.Recheck(phase);
@@ -98,6 +98,7 @@ namespace SailwindCoop.WorldServer
                     if (!ReferenceEquals(exactPreview, Preview))
                         throw new InvalidDataException("Confirm this exact World Pack activation preview.");
 
+                    using var origin = _cut.HoldSourceOriginForOperation();
                     Recheck(_selectedPhase);
                     // An interrupted caller may not have received the outcome.
                     // The exact unchanged activation is already durable: never

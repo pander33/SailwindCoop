@@ -65,12 +65,10 @@ namespace SailwindCoop.WorldServer
 
             // This is a new intent, never a continuation of an already
             // completed source retirement or an election of a staged source.
-            CheckpointWriter.RequireUnstagedForHosting(from);
             CheckpointWriter source = null, destination = null;
             try
             {
                 source = CheckpointWriter.OpenExistingStoppedWorld(from);
-                CheckpointWriter.RequireUnstagedForHosting(from);
                 destination = CheckpointWriter.OpenExistingStoppedWorld(to);
                 StoppedWorldPackProof receipt;
                 try { receipt = StoppedWorldPackProof.Read(destination, retired: false); }
@@ -79,7 +77,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("The selected destination has no verified World Pack delivery receipt.", ex);
                 }
                 receipt.MatchPaths(from, to, selectedDelivery ?? receipt.DeliveryId, selectedCurrentFingerprint);
-                var cut = StoppedWorldCopyCut.Capture(source, selectedCurrentFingerprint, selectedLocalIdentityPath);
+                var cut = StoppedWorldCopyCut.CaptureForFullTransfer(source, selectedCurrentFingerprint, selectedLocalIdentityPath);
                 var prepared = new StoppedWorldPackRetirement(source, destination, receipt, cut);
                 prepared.Recheck();
                 return prepared;
@@ -106,6 +104,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!ReferenceEquals(exactPreview, Preview))
                         throw new InvalidDataException("Confirm this exact World Pack retirement preview.");
+                    using var origin = _selected.HoldSourceOriginForOperation();
                     Recheck();
                     _receipt.RetireSource(_source, () =>
                     {
@@ -131,7 +130,7 @@ namespace SailwindCoop.WorldServer
         private void Recheck()
         {
             string source = _source.RequireStoppedWorldLease();
-            CheckpointWriter.RequireUnstagedForHosting(source);
+            _selected.RequireUnretiredSource();
             StoppedWorldPackCopy.RequireNoLooseTransferInputs(source);
             var verified = _selected.VerifyStage(_destination);
             string image = StoppedWorldPackCopy.ReadDeliveredImagePin(_destination, _receipt.Generation, _source);

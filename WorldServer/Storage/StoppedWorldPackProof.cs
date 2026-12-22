@@ -52,7 +52,7 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("A verified sibling payload is required before World Pack publication.");
             var receipt = new StoppedWorldPackProof(Guid.NewGuid(), Guid.ParseExact(cut.WorldId, "N"), cut.OwnerPlayerId,
                 cut.PendingRecipient ?? Guid.Empty, cut.WorldEpoch, cut.Generation, cut.OperationId, cut.Fingerprint,
-                PathPin(from), PathPin(to), cut.PrimaryConfigDigest, verified.PrimaryConfigDigest, verifiedImagePin);
+                PathPin(from), PathPin(to), cut.PrimaryConfigDigest, verified.PrimaryConfigDigest, cut.BindDeliveredImage(verifiedImagePin));
             receipt.PublishNew(mirror, retired: false, beforePublish: () =>
             {
                 verified.RecheckOwnerAndPrimaries();
@@ -80,7 +80,7 @@ namespace SailwindCoop.WorldServer
                 Recipient != (selected.PendingRecipient ?? Guid.Empty) || Epoch != selected.WorldEpoch ||
                 Generation != selected.Generation || Operation != selected.OperationId ||
                 Fingerprint != Digest(selected.Fingerprint) || SourceConfigPin != Digest(selected.PrimaryConfigDigest) ||
-                DestinationConfigPin != Digest(delivered.PrimaryConfigDigest) || ImagePin != Digest(image))
+                DestinationConfigPin != Digest(delivered.PrimaryConfigDigest) || ImagePin != Digest(selected.BindDeliveredImage(image)))
                 throw new InvalidDataException("The delivered image, recipient or primary configuration changed. Verify the stopped World Pack again.");
         }
 

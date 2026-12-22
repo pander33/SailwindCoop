@@ -87,7 +87,7 @@ namespace SailwindCoop.WorldServer
             try
             {
                 sourceLease = CheckpointWriter.OpenExistingStoppedWorld(source);
-                var cut = StoppedWorldCopyCut.Capture(sourceLease, selectedCurrentFingerprint, selectedLocalIdentityPath);
+                var cut = StoppedWorldCopyCut.CaptureForFullTransfer(sourceLease, selectedCurrentFingerprint, selectedLocalIdentityPath);
                 if (shell == TargetShell.Embedded &&
                     !string.Equals(Path.GetFileName(destination), cut.WorldId, StringComparison.Ordinal))
                     throw new InvalidDataException("An Embedded destination must be named for the selected world UUID.");
@@ -152,6 +152,7 @@ namespace SailwindCoop.WorldServer
                 try
                 {
                     RequireExactPreview(exactPreview);
+                    using var origin = _selected.HoldSourceOriginForOperation();
                     if (area == null || _createdCopy == null)
                         throw new InvalidDataException("Fenced delivery needs an app-owned area and a verified stage created by this preparation.");
                     RecheckHeldEvidence(destinationMustBeAbsent: true);

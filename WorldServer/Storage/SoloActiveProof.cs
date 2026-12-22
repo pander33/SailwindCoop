@@ -39,7 +39,64 @@ namespace SailwindCoop.WorldServer
             return new Guid(id);
         }
 
-        internal static SoloActiveProof ReadIfCompleted(string path)
+        internal static SoloActiveProof ReadIfCompleted(string path) => ReadActivePair(path, retiredTransferSource: false);
+
+        // Only a stopped transfer may inspect an already-retired Solo origin. Ordinary
+        // readers cannot use a retirement record to start the source. It must name this
+        // exact source and match the actual retirement record held through the same lease.
+        internal static SoloActiveProof ReadForStoppedTransfer(CheckpointWriter stopped, StoppedWorldPackProof retirement)
+        {
+            string path = stopped.RequireStoppedWorldLease();
+            if (!StoppedWorldPackProof.MarkerExists(path, CheckpointWriter.WorldPackStageMarker) ||
+                !StoppedWorldPackProof.MarkerExists(path, StoppedWorldPackProof.ActivatedMarker)) return null;
+            stopped.RequireSoloImportStoppedLease();
+            if (retirement != null && (retirement.SourcePathPin != StoppedWorldPackProof.PathPin(path) ||
+                !retirement.SameDelivery(StoppedWorldPackProof.Read(stopped, retired: true))))
+                throw new InvalidDataException("This Solo world is not the selected retired World Pack source.");
+            return ReadActivePair(path, retiredTransferSource: retirement != null);
+        }
+
+        // The stopped world.lock serializes cooperative writers, but not a manual edit to
+        // a marker. Keep both exact, original, single-link names non-replaceable throughout
+        // publication, retirement or cutover; opening a new authority is not part of this lease.
+        internal IDisposable HoldStoppedTransferOrigin(CheckpointWriter stopped, StoppedWorldPackProof retirement)
+        {
+            string root = stopped.RequireSoloImportStoppedLease();
+            var fence = new FileStream(Path.Combine(root, CheckpointWriter.WorldPackStageMarker),
+                FileMode.Open, FileAccess.Read, FileShare.Read);
+            FileStream audit = null;
+            try
+            {
+                audit = new FileStream(Path.Combine(root, StoppedWorldPackProof.ActivatedMarker),
+                    FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (!WindowsRegularReadHandle.Matches(fence.SafeFileHandle, fence.Name) ||
+                    !WindowsRegularReadHandle.Matches(audit.SafeFileHandle, audit.Name) ||
+                    !Matches(ReadForStoppedTransfer(stopped, retirement)))
+                    throw new InvalidDataException("The selected Solo activation changed before World Pack transfer.");
+                return new HeldPair(fence, audit);
+            }
+            catch
+            {
+                try { audit?.Dispose(); } finally { fence.Dispose(); }
+                throw;
+            }
+        }
+
+        private sealed class HeldPair : IDisposable
+        {
+            private readonly FileStream _fence, _audit;
+            internal HeldPair(FileStream fence, FileStream audit) { _fence = fence; _audit = audit; }
+            public void Dispose() { try { _audit.Dispose(); } finally { _fence.Dispose(); } }
+        }
+
+        // Existing WDP1 records for ordinary worlds retain their original payload-only pin.
+        // Previously unsupported Solo-origin transfers additionally bind the private
+        // activation evidence without carrying its source/profile paths or native save.
+        internal string BindDeliveredImage(string physicalPin) => CheckpointWriter.ComputeSha256Hex(
+            Encoding.ASCII.GetBytes("SailwindCoop/WorldPack/SWSO2-source/v1\n" +
+                StoppedWorldPackProof.Digest(physicalPin) + "\n" + CheckpointWriter.ComputeSha256Hex(_encoded)));
+
+        private static SoloActiveProof ReadActivePair(string path, bool retiredTransferSource)
         {
             if (!StoppedWorldPackProof.MarkerExists(path, CheckpointWriter.WorldPackStageMarker) ||
                 !StoppedWorldPackProof.MarkerExists(path, StoppedWorldPackProof.ActivatedMarker)) return null;
@@ -50,7 +107,7 @@ namespace SailwindCoop.WorldServer
             if (!StoppedWorldPackProof.SupportsActivationVolume(path) ||
                 StoppedWorldPackProof.MarkerExists(path, StoppedWorldPackProof.SoloImportReceipt) ||
                 StoppedWorldPackProof.MarkerExists(path, StoppedWorldPackProof.ActivationPendingMarker) ||
-                StoppedWorldPackProof.MarkerExists(path, StoppedWorldPackProof.RetirementMarker) ||
+                StoppedWorldPackProof.MarkerExists(path, StoppedWorldPackProof.RetirementMarker) != retiredTransferSource ||
                 StoppedWorldPackProof.MarkerExists(path, StoppedWorldPackProof.DeliveryMarker))
                 throw new InvalidDataException(Refusal);
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(path, allowMissing: false);

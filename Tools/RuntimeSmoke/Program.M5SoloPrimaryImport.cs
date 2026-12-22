@@ -42,6 +42,8 @@ internal static partial class Program
                     M5SoloDeliveryRejectsUnsupported(Fixture("old-proof"), Fixture("foreign-target")));
                 Test("M5 Solo activation opens and saves only through the exact ordinary owner Continue", () =>
                     M5SoloActivationOwnsOrdinaryContinue(Fixture("activated")));
+                Test("M5 transfers an activated Solo successor to ordinary Dedicated without the native save or local identity on the destination", () =>
+                    M5SoloTransfersActivatedWorld(Fixture("xfer")));
                 Test("M5 Solo activation result reconciles after the final rename but partial evidence cannot start", () =>
                     M5SoloActivationRecoversAndRejectsMarkerLoss(Fixture("activate-reply")));
                 Test("M5 Solo activation enforces exact primary key, gen-1 config edit recovery, gen-2+ recipient, publish recheck and offline boundaries", () =>
