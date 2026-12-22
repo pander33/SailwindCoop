@@ -142,6 +142,19 @@ internal static partial class Program
             var own=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(netA));
             var away=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(netB));
             Assert(own.BubbleId!=away.BubbleId,"Two independent gameplay bubbles.");
+            const uint cart=797;
+            var stored=new ItemRecord{ItemId=cart,PrefabIndex=89,SceneKey=VanillaSaveImporter.EncodeItemMetadataKey(0,100),
+                LocalPos=new Vector3(3,0,2),LastConfirmedPos=new Vector3(3,0,2),DaysInStorage=7,CargoStorageLastCountedDay=15,CargoStorageStayRevision=3};
+            host.Database.Items[cart]=stored;
+            host.OnPacketReceived(10,ModScopeWire.WriteExecutorReady(mod,true));
+            host.StepClustering(521000L,forceRun:true);
+            Assert(WorldServerHost.CargoCarrierIndex(stored)==0 && host.ModAuthorityFor(new ModStateKey{Scope=ModStateScope.Item,ModId=mod,EntityUInt=cart})==netA,
+                "This is the nearby player's ordinary cart, independent of the fee/managed-carrier service.");
+            var cartReq=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=own.BubbleEpoch,Consumed=new[]{new Wire.Item{Id=cart,Revision=1}},ChargeRegion=0,ChargeAmount=1};
+            var cartReply=Send(10,cartReq);
+            Assert(cartReply.Status==OperationReceiptStatus.Rejected && cartReply.Error.Contains("reserved") && pA.Currencies[0]==500 &&
+                stored.Placement==ItemPlacementKind.WorldShore && stored.DaysInStorage==7 && stored.CargoStorageLastCountedDay==15 &&
+                stored.CargoStorageStayRevision==3,"Neither using nor retiring cart cargo may disturb its authoritative storage calendar.");
             const uint foreign=798;
             host.Database.Items[foreign]=new ItemRecord{ItemId=foreign,PrefabIndex=89,Placement=ItemPlacementKind.PlayerHand,HolderPlayerId=b.PlayerId};
             var foreignReq=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=own.BubbleEpoch,Consumed=new[]{new Wire.Item{Id=foreign,Revision=1}},ChargeRegion=0,ChargeAmount=1};

@@ -97,7 +97,9 @@ namespace SailwindCoop.WorldServer
                         return Deny("The player is not responsible for this item.");
                     if(item.MissionIndex>=0 || IsBoundFreightItem(item) || !item.IsSold ||
                         item.AtomicMissionRecoveryFence || item.AtomicMissionFenceRevision!=0 || item.AtomicMissionFenceLifecycle!=0 ||
-                        busy(src.Id) || item.NativeWall.HasValue || item.NativeSocket!=NativeSocketKind.None || _db.IsNativeLampSocketEndpoint(src.Id) || item.NativeSocketReleaseRevision!=0)
+                        // Cart storage days and the active stay have their own journal/calendar. A generic
+                        // item postimage cannot edit or retire that placement, including unmanaged native carts.
+                        WorldServerHost.CargoCarrierIndex(item)>=0 || busy(src.Id) || item.NativeWall.HasValue || item.NativeSocket!=NativeSocketKind.None || _db.IsNativeLampSocketEndpoint(src.Id) || item.NativeSocketReleaseRevision!=0)
                         return Deny("The item is reserved by another operation.");
                 }
                 // Refuse to orphan attached children. Reparenting them is a separate world action.
