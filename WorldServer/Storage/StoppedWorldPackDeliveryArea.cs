@@ -82,7 +82,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("The selected stage and destination must be exact siblings in this owned delivery area.");
                 if (Exists(destination))
                     throw new IOException("The proposed World Pack destination already exists. Nothing was replaced.");
-                if (_ownedDestination != null) EmbeddedOwnedWorld.RequireRoomForDelivery(DirectoryPath);
+                using var capacity = _ownedDestination == null ? null : ReserveOwnedCapacity(DirectoryPath);
                 var elected = ReserveExactSibling(DirectoryPath, destination);
 
                 _operationActive = true;
@@ -113,6 +113,25 @@ namespace SailwindCoop.WorldServer
                 !Guid.TryParseExact(leaf.Substring(CheckpointWriter.WorldPackStagePrefix.Length), "N", out var id) || id == Guid.Empty)
                 throw new InvalidDataException("Only a verified payload and the elected Owned sibling can be published.");
             return WindowsRegularReadHandle.OpenDirectoryForSiblingPublication(payload);
+        }
+
+        // Two different UUID reservations do not protect the last visible browser slot.
+        // Share this lease across From Solo and World Pack until publication finishes.
+        internal static FileStream ReserveOwnedCapacity(string root)
+        {
+            string reservation = Path.Combine(root, ".owned-delivery-capacity.lease");
+            FileStream lease;
+            try { lease = OpenNewReservation(reservation); }
+            catch (IOException ex) when (Exists(reservation))
+            {
+                throw new IOException("Another delivery has reserved this owner profile. Retry when it finishes.", ex);
+            }
+            try
+            {
+                EmbeddedOwnedWorld.RequireRoomForDelivery(root);
+                return lease;
+            }
+            catch { lease.Dispose(); throw; }
         }
 
         // Also used by the private Solo handoff into its independently

@@ -137,7 +137,7 @@ namespace SailwindCoop.ModApi
         private static void OnReliablePacket(ModPacketReliableMsg msg, NetPeer fromPeer)
         {
             if (msg == null || msg.ModId == 0u) return;
-            if (IsWorldOperationMessage(msg.MessageId))
+            if (IsWorldOperationMessage(msg.ModId, msg.MessageId))
             {
                 OnWorldOperationPacket(msg, fromPeer);
                 return;
@@ -195,7 +195,7 @@ namespace SailwindCoop.ModApi
 
         private static void OnUnreliablePacket(ModPacketUnreliableMsg msg, NetPeer fromPeer)
         {
-            if (msg == null || msg.ModId == 0u || IsWorldOperationMessage(msg.MessageId) ||
+            if (msg == null || msg.ModId == 0u || IsWorldOperationMessage(msg.ModId, msg.MessageId) ||
                 ReservedConsumableMessage(msg.ModId, msg.MessageId)) return;
 
             CoopBehaviour coop = CoopBehaviour.Instance;

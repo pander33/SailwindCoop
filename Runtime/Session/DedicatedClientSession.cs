@@ -987,6 +987,7 @@ namespace SailwindCoop.Runtime
                 // Keep the transaction result on the same ordered interactive lane as its writer.
                 if (msg is ModPacketReliableMsg operationPacket &&
                     operationPacket.MessageId == ModWorldOperationWire.ResponseId &&
+                    SailwindCoop.ModApi.ModApiRuntime.IsWorldOperationMessage(operationPacket.ModId, operationPacket.MessageId) &&
                     !IsModWorldOperationReceiptLane(channelNumber, deliveryMethod)) return;
                 if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
                     Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);

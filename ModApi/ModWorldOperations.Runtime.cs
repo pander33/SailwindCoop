@@ -13,8 +13,14 @@ namespace SailwindCoop.ModApi
     {
         private static int _worldOperationThreadId;
 
-        private static bool IsWorldOperationMessage(ushort id) =>
-            id == ModWorldOperationWire.RequestId || id == ModWorldOperationWire.ResponseId;
+        // The two numerical IDs remain ordinary mod messages on legacy connections.
+        internal static bool IsWorldOperationMessage(uint mod, ushort id)
+        {
+            if (!ModWorldOperationWire.IsOpcode(id)) return false;
+            lock (Sync)
+                return Endpoints.TryGetNegotiated(mod, out var entry) &&
+                    (entry.NegotiatedFlags & ModWorldOperationWire.NegotiatedFlag) != 0;
+        }
 
         internal sealed class ModWorldOperationsPort : IModWorldOperationPort
         {

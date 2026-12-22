@@ -1328,15 +1328,14 @@ namespace SailwindCoop.WorldServer
                 modId == ModStateStore.SystemPeerDirectoryModId ||
                 modId == SystemServerEndpointsModId ||
                 messageId == ModConsumable.RequestId ||
-                messageId == ModConsumable.ResponseId || messageId == ModWorldOperationWire.RequestId ||
-                messageId == ModWorldOperationWire.ResponseId;
+                messageId == ModConsumable.ResponseId;
 
             public void SendModPacketToPeer(uint targetNetId, uint modId, ushort messageId, byte[] payload, bool reliable = true)
             {
                 if (targetNetId == 0u || IsReservedPluginPacket(modId, messageId)) return;
                 if (!_host._sessionsByNetId.TryGetValue(targetNetId, out WorldClientSession sess) || sess.Stage != PeerJoinStage.Playing)
                     return;
-                if (!HasModId(sess.ModApis, modId))
+                if (!HasModId(sess.ModApis, modId) || sess.ReservesWorldOperation(modId, messageId))
                     return;
                 byte[] safePayload = payload ?? Array.Empty<byte>();
                 if (reliable)
@@ -1379,7 +1378,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (sess.Stage != PeerJoinStage.Playing) continue;
                     if (bubbleId != 0u && sess.Routing.BubbleId != bubbleId) continue;
-                    if (!HasModId(sess.ModApis, modId)) continue;
+                    if (!HasModId(sess.ModApis, modId) || sess.ReservesWorldOperation(modId, messageId)) continue;
 
                     if (reliable)
                     {

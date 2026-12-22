@@ -50,7 +50,7 @@ namespace SailwindCoop.ModApi
             bool includeSelf,
             Action<ModPayloadWriter> write)
         {
-            if (IsWorldOperationMessage(messageId) || ReservedConsumableMessage(owner.ModId, messageId)) return;
+            if (IsWorldOperationMessage(owner.ModId, messageId) || ReservedConsumableMessage(owner.ModId, messageId)) return;
             byte[] payload = SerializeModPayload(owner, write);
             if (payload.Length > ModPacketReliableMsg.MaxPayloadBytes)
             {
@@ -130,7 +130,7 @@ namespace SailwindCoop.ModApi
             bool includeSelf,
             Action<ModPayloadWriter> write)
         {
-            if (IsWorldOperationMessage(messageId) || ReservedConsumableMessage(owner.ModId, messageId)) return;
+            if (IsWorldOperationMessage(owner.ModId, messageId) || ReservedConsumableMessage(owner.ModId, messageId)) return;
             byte[] payload = SerializeModPayload(owner, write);
             if (payload.Length > ModPacketUnreliableMsg.MaxPayloadBytes)
             {
@@ -1098,7 +1098,7 @@ namespace SailwindCoop.ModApi
             Action<ModPayloadReader> onResponse,
             long timeoutMs)
         {
-            if (owner == null || IsWorldOperationMessage(messageId) || ReservedConsumableMessage(owner.ModId, messageId))
+            if (owner == null || IsWorldOperationMessage(owner.ModId, messageId) || ReservedConsumableMessage(owner.ModId, messageId))
             {
                 if (onResponse != null && owner != null)
                 {

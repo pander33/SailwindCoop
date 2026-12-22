@@ -376,13 +376,11 @@ namespace SailwindCoop.WorldServer
                 if (v.IsDenied) return;
             }
 
-            if (msg.MessageId == ModWorldOperationWire.RequestId || msg.MessageId == ModWorldOperationWire.ResponseId)
+            if (sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
             {
                 if (msg.MessageId == ModWorldOperationWire.RequestId && msg.RoutingTarget == ModRoutingTarget.ToWorldServer &&
                     sender.Stage == PeerJoinStage.Playing && msg.PeerNetId == sender.NetId && msg.ScopeRef == 0 &&
                     msg.Flags == ModPacketReliableMsg.FlagRequireSchemaMatch && WorldOperationRequest != null &&
-                    Array.Exists(sender.EffectiveModApis, m => m != null && m.ModId == msg.ModId &&
-                        (m.NegotiatedFlags & ModWorldOperationWire.NegotiatedFlag) != 0) &&
                     ModWorldOperationWire.TryRead(msg.Payload, out ModWorldOperationWire.Request op) && msg.BubbleEpoch == op.BubbleEpoch)
                     WorldOperationRequest(sender, msg.ModId, op);
                 else DroppedByAuthorityCount++;
@@ -439,7 +437,7 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
                     if (sessionsByNetId.TryGetValue(senderBubble.LeaderNetId, out WorldClientSession leaderSess) &&
-                        CanDeliverModToPeer(leaderSess, peerModsLookup(leaderSess), msg.ModId, senderSchema, requireMatch, sender.NetId, includeSelf: true))
+                        CanDeliverModToPeer(leaderSess, peerModsLookup(leaderSess), msg.ModId, msg.MessageId, senderSchema, requireMatch, sender.NetId, includeSelf: true))
                     {
                         _transport.SendToPeer(leaderSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
                     }
@@ -475,7 +473,7 @@ namespace SailwindCoop.WorldServer
                         SendToBubbleMembers(sender, senderBubble, sessionsByNetId, peerModsLookup, msg.ModId, senderSchema, requireMatch, includeSelf, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
                     }
                     else if (sessionsByNetId.TryGetValue(senderBubble.LeaderNetId, out WorldClientSession boatLeader) &&
-                             CanDeliverModToPeer(boatLeader, peerModsLookup(boatLeader), msg.ModId, senderSchema, requireMatch, sender.NetId, includeSelf: false))
+                             CanDeliverModToPeer(boatLeader, peerModsLookup(boatLeader), msg.ModId, msg.MessageId, senderSchema, requireMatch, sender.NetId, includeSelf: false))
                     {
                         _transport.SendToPeer(boatLeader.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
                     }
@@ -484,14 +482,14 @@ namespace SailwindCoop.WorldServer
                 case ModRoutingTarget.ToAllSessionPeers:
                     foreach (WorldClientSession other in sessionsByNetId.Values)
                     {
-                        if (CanDeliverModToPeer(other, peerModsLookup(other), msg.ModId, senderSchema, requireMatch, sender.NetId, includeSelf))
+                        if (CanDeliverModToPeer(other, peerModsLookup(other), msg.ModId, msg.MessageId, senderSchema, requireMatch, sender.NetId, includeSelf))
                             _transport.SendToPeer(other.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
                     }
                     break;
 
                 case ModRoutingTarget.ToSpecificPlayer:
                     if (originalTarget != 0u && sessionsByNetId.TryGetValue(originalTarget, out WorldClientSession target) &&
-                        CanDeliverModToPeer(target, peerModsLookup(target), msg.ModId, senderSchema, requireMatch, sender.NetId, includeSelf: true))
+                        CanDeliverModToPeer(target, peerModsLookup(target), msg.ModId, msg.MessageId, senderSchema, requireMatch, sender.NetId, includeSelf: true))
                     {
                         _transport.SendToPeer(target.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
                     }
@@ -519,7 +517,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (msg.MessageId == ModWorldOperationWire.RequestId || msg.MessageId == ModWorldOperationWire.ResponseId)
+            if (sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
             { DroppedByAuthorityCount++; return; }
 
             if ((msg.ModId == ModConsumable.ModId || IsWorldContentMod?.Invoke(msg.ModId) == true) &&
@@ -582,7 +580,7 @@ namespace SailwindCoop.WorldServer
                 case ModRoutingTarget.ToBubbleLeader:
                     if (senderBubble == null || senderBubble.LeaderNetId == 0u) return;
                     if (sessionsByNetId.TryGetValue(senderBubble.LeaderNetId, out WorldClientSession leader) &&
-                        CanDeliverModToPeer(leader, peerModsLookup(leader), msg.ModId, senderSchema, requireMatch, sender.NetId, includeSelf: true))
+                        CanDeliverModToPeer(leader, peerModsLookup(leader), msg.ModId, msg.MessageId, senderSchema, requireMatch, sender.NetId, includeSelf: true))
                     {
                         _transport.SendToPeer(leader.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, msg);
                     }
@@ -608,7 +606,7 @@ namespace SailwindCoop.WorldServer
                         SendToBubbleMembers(sender, senderBubble, sessionsByNetId, peerModsLookup, msg.ModId, senderSchema, requireMatch, includeSelf, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, msg, hasRange ? maxDistSq : -1f);
                     }
                     else if (sessionsByNetId.TryGetValue(senderBubble.LeaderNetId, out WorldClientSession unrelBoatLeader) &&
-                             CanDeliverModToPeer(unrelBoatLeader, peerModsLookup(unrelBoatLeader), msg.ModId, senderSchema, requireMatch, sender.NetId, includeSelf: false))
+                             CanDeliverModToPeer(unrelBoatLeader, peerModsLookup(unrelBoatLeader), msg.ModId, msg.MessageId, senderSchema, requireMatch, sender.NetId, includeSelf: false))
                     {
                         _transport.SendToPeer(unrelBoatLeader.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, msg);
                     }
@@ -622,14 +620,14 @@ namespace SailwindCoop.WorldServer
                 case ModRoutingTarget.ToAllSessionPeers:
                     foreach (WorldClientSession other in sessionsByNetId.Values)
                     {
-                        if (CanDeliverModToPeer(other, peerModsLookup(other), msg.ModId, senderSchema, requireMatch, sender.NetId, includeSelf))
+                        if (CanDeliverModToPeer(other, peerModsLookup(other), msg.ModId, msg.MessageId, senderSchema, requireMatch, sender.NetId, includeSelf))
                             _transport.SendToPeer(other.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, msg);
                     }
                     break;
 
                 case ModRoutingTarget.ToSpecificPlayer:
                     if (originalTarget != 0u && sessionsByNetId.TryGetValue(originalTarget, out WorldClientSession target) &&
-                        CanDeliverModToPeer(target, peerModsLookup(target), msg.ModId, senderSchema, requireMatch, sender.NetId, includeSelf: true))
+                        CanDeliverModToPeer(target, peerModsLookup(target), msg.ModId, msg.MessageId, senderSchema, requireMatch, sender.NetId, includeSelf: true))
                     {
                         _transport.SendToPeer(target.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, msg);
                     }
@@ -1040,13 +1038,21 @@ namespace SailwindCoop.WorldServer
             {
                 uint targetNetId = bubble.MemberNetIds[i];
                 if (!sessionsByNetId.TryGetValue(targetNetId, out WorldClientSession member)) continue;
-                if (!CanDeliverModToPeer(member, peerModsLookup(member), modId, senderSchema, requireMatch, sender.NetId, includeSelf))
+                ushort message = msg is ModPacketReliableMsg rel ? rel.MessageId : ((ModPacketUnreliableMsg)msg).MessageId;
+                if (!CanDeliverModToPeer(member, peerModsLookup(member), modId, message, senderSchema, requireMatch, sender.NetId, includeSelf))
                     continue;
                 if (maxDistSq >= 0f && (member.Routing.RealPos - sender.Routing.RealPos).sqrMagnitude > maxDistSq)
                     continue;
                 _transport.SendToPeer(member.SessionId, channel, method, msg);
             }
         }
+
+        // Legacy peers may still use the same numbers. Never forward their payload into
+        // a recipient's negotiated operation channel, even in a mixed-version bubble.
+        private static bool CanDeliverModToPeer(WorldClientSession target, ModRegistrationRecord[] targetMods,
+            uint modId, ushort messageId, ushort schema, bool requireMatch, uint sender, bool includeSelf) =>
+            CanDeliverModToPeer(target, targetMods, modId, schema, requireMatch, sender, includeSelf) &&
+            !target.ReservesWorldOperation(modId, messageId);
 
         public static bool CanDeliverModToPeer(
             WorldClientSession target,

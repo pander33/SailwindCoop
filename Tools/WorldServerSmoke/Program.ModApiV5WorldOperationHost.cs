@@ -31,6 +31,8 @@ internal static partial class Program
             var id=c.RequestId;
             Wire.State priceState() => new Wire.State{Write=new ModStateWriteOp{Scope=ModStateScope.Global,KeyId=21,
                 WritePolicy=ModWritePolicy.TransactionalCasOnly,OpFlags=ModStateOpFlags.Persistent|ModStateOpFlags.CheckExpectedRevision,Value=new byte[]{8}}};
+            if(c.ToConsume.Length==0 && c.ToUpdate.Length==1 && c.ToUpdate[0]?.ItemId==782)
+                return new Wire.Request { Id=id, Updated=new[]{new Wire.Item { Id=782, Health=.75f }} };
             if(c.ToConsume.Length==1 && c.ToConsume[0]?.PrefabIndex==89 && c.ToUpdate.Length==1 && c.ToUpdate[0]?.PrefabIndex==93)
                 return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=500,
                     Consumed=new[]{new Wire.Item{Id=c.ToConsume[0].ItemId}},Updated=new[]{new Wire.Item{Id=c.ToUpdate[0].ItemId,Amount=3,Health=60}},
@@ -78,13 +80,24 @@ internal static partial class Program
             host.StepClustering(500000L,forceRun:true);
             uint epoch=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(netA)).BubbleEpoch;
             const uint remove=780,update=781;
-            host.Database.Items[remove]=new ItemRecord {ItemId=remove,PrefabIndex=89,Placement=ItemPlacementKind.PlayerBelt,HolderPlayerId=a.PlayerId};
+            host.Database.Items[remove]=new ItemRecord {ItemId=remove,PrefabIndex=89,SlotKey=1,Placement=ItemPlacementKind.PlayerBelt,HolderPlayerId=a.PlayerId};
             pA.BeltItemIds[1]=remove;
-            host.Database.Items[update]=new ItemRecord {ItemId=update,PrefabIndex=93,Placement=ItemPlacementKind.PlayerHand,HolderPlayerId=a.PlayerId};
+            host.Database.Items[update]=new ItemRecord {ItemId=update,PrefabIndex=93,Placement=ItemPlacementKind.PlayerBelt,SlotKey=2,HolderPlayerId=b.PlayerId};
+            pB.BeltItemIds[2]=update;
+            pA.BeltItemIds[3]=782;
+            pA.BeltItemIds[4]=783;
+            host.Database.Items[782]=new ItemRecord {ItemId=782,PrefabIndex=93,Placement=ItemPlacementKind.PlayerBelt,
+                SlotKey=3,HolderPlayerId=a.PlayerId};
+            host.Database.Items[783]=new ItemRecord {ItemId=783,PrefabIndex=93,Placement=ItemPlacementKind.PlayerBelt,
+                SlotKey=4,HolderPlayerId=a.PlayerId,LastConfirmedPos=new Vector3(9,8,7)};
             host.Receipts.Add(new OperationReceiptRecord {PlayerId=a.PlayerId,ClientRequestGuid=run,OperationId=host.Database.LastOperationId,
                 OpKind=(ushort)WalOpKind.ShopBuy, Status=(byte)OperationReceiptStatus.Applied,UtcMs=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),ResultPayload=new byte[]{6}});
             host.WriteEmbeddedCheckpoint(); // persist native preimages; the next restart must recover only the compound WAL frame.
             Assert((host.Database.RequiredDurableFeatures & DurableWorldFeatures.ModWorldOperationsV1)==0,"No marker before first operation.");
+            pB.BeltItemIds[2]=0;
+            host.Database.Items[update].HolderPlayerId=a.PlayerId;
+            host.Database.Items[update].Placement=ItemPlacementKind.PlayerHand;
+            host.Database.Items[update].SlotKey=0;
             host.Database.Items[update].ItemRevision=8; // arrived from the current leader after the checkpoint
             host.Database.Items[update].LocalPos=new Vector3(2,3,4);
             host.Database.Items[update].LastConfirmedPos=new Vector3(20,30,40); // normal offline hand release returns to this exact support pose.
@@ -100,8 +113,9 @@ internal static partial class Program
             var beforeRule=host.Database.LastOperationId;
             var wrongTerms=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=epoch,ChargeRegion=0,ChargeAmount=3};
             var notApproved=Send(10,wrongTerms);
-            Assert(!notApproved.Durable && notApproved.Status==OperationReceiptStatus.Rejected && beforeRule==host.Database.LastOperationId &&
-                pA.Currencies[0]==1000,"Unrecognized effects never elect a world layout, write a receipt or charge.");
+            Assert(notApproved.Durable && notApproved.Status==OperationReceiptStatus.Rejected &&
+                notApproved.Intent.SequenceEqual(Wire.IntentHash(wrongTerms)) && beforeRule+1==host.Database.LastOperationId &&
+                pA.Currencies[0]==1000,"An admitted request with unauthorized terms records only the refusal.");
             var tooExpensive=Send(10,cheap); Assert(tooExpensive.Durable && tooExpensive.Intent.SequenceEqual(Wire.IntentHash(cheap)) && tooExpensive.Status==OperationReceiptStatus.Rejected && pA.Currencies[0]==1000,
                 "Insufficient funds change nothing: "+tooExpensive.Error);
             pA.Currencies[0]=3000;
@@ -135,6 +149,15 @@ internal static partial class Program
             Assert(independent.Durable && independent.Status==OperationReceiptStatus.Applied && independent.Created.Length==0 &&
                 host.Receipts.TryGet(a.PlayerId,run,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out var original) && original.ResultPayload.SequenceEqual(new byte[]{6}),
                 "Identical IDs across two mods and the legacy economy keep three distinct results.");
+            // The checkpoint still reports an old occupant. Its release and the tool's
+            // subsequent slot change have no separate WAL record.
+            host.Database.RestoreHandPlacement(host.Database.Items[783]);
+            pA.BeltItemIds[3]=0;
+            pA.BeltItemIds[4]=782;
+            host.Database.Items[782].SlotKey=4;
+            var moved = Send(10,new Wire.Request {Id=Guid.NewGuid(),BubbleEpoch=epoch,
+                Updated=new[]{new Wire.Item {Id=782,Revision=1,Health=.75f}}});
+            Assert(moved.Status==OperationReceiptStatus.Applied,"Update after a slot move: "+moved.Error);
             var other=new Vector3(12000f,0f,12000f);
             SendModWireMsg(host,11,new PlayerStateMsg{NetId=netB,Frame=CoordFrame.World,Pos=other,Rot=Quaternion.identity});
             pB.SupportPos=other;
@@ -174,6 +197,14 @@ internal static partial class Program
         t=new ModApiSmokeTransport();host=V5Host(root,t,null,cfg);
         try
         {
+            var restored = host.Database.Players[a.PlayerId].BeltItemIds;
+            Assert(restored[3]==0 && restored[4]==782 && host.Database.Items[782].SlotKey==4 &&
+                host.Database.Items[782].Health==.75f && host.Database.Items[783].Placement==ItemPlacementKind.WorldShore &&
+                host.Database.Items[783].LocalPos==new Vector3(9,8,7) && host.Database.Items[783].HolderPlayerId==Guid.Empty,
+                "A recovered move leaves exactly one item in the slot and the former occupant on its support.");
+            Assert(host.Database.Players[b.PlayerId].BeltItemIds[2]==0 &&
+                !host.Database.Players.Values.Any(p=>p.BeltItemIds.Contains(781u) || p.BeltItemIds.Contains(780u)),
+                "After a handoff and crash neither the released tool nor the consumed item remains on any belt.");
             Assert(host.ReplayedWalRecords>0 && host.Database.Players[a.PlayerId].Currencies[0]==500 &&
                 host.Database.Items[781].Health==60 && host.Database.Items[781].Placement==ItemPlacementKind.WorldShore && host.Database.Items[781].LocalPos==new Vector3(20,30,40) && host.ModApi.TryGetItem(second,mod,22,out var value,out _) && value.Single()==7,
                 "Crash replay: WAL="+host.ReplayedWalRecords+", balance="+host.Database.Players[a.PlayerId].Currencies[0]+", health="+host.Database.Items[781].Health+", pose="+host.Database.Items[781].LocalPos.x+","+host.Database.Items[781].LocalPos.y+","+host.Database.Items[781].LocalPos.z+", placement="+host.Database.Items[781].Placement+", state="+host.ModApi.TryGetItem(second,mod,22,out _,out _));

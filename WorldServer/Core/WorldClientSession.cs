@@ -158,6 +158,15 @@ namespace SailwindCoop.WorldServer
         public ModCapabilityEntry[] Capabilities = Array.Empty<ModCapabilityEntry>();
         public ModRegistrationRecord[] ModApis = Array.Empty<ModRegistrationRecord>();
         public NegotiatedModApiEntry[] EffectiveModApis = Array.Empty<NegotiatedModApiEntry>();
+
+        internal bool ReservesWorldOperation(uint mod, ushort message)
+        {
+            if (!ModWorldOperationWire.IsOpcode(message) || EffectiveModApis == null) return false;
+            foreach (var entry in EffectiveModApis)
+                if (entry != null && entry.ModId == mod)
+                    return (entry.NegotiatedFlags & ModWorldOperationWire.NegotiatedFlag) != 0;
+            return false;
+        }
         public bool InitialModBaselinesSent;
         public long SkipRepOverwriteUntilWallMs;
         internal bool SupportsPreparedMissionReputationFence;

@@ -71,7 +71,7 @@ namespace SailwindCoop.WorldServer
                     return Deny("No world rule is available for this operation.");
             }
             // Only the server builds executable terms. No author/plugin callback runs under a writer lock.
-            if(!RecipeMatches(selected,context,hash)) return Deny("The world rule does not authorize these terms.");
+            bool authorized = RecipeMatches(selected,context,hash);
             bool recordable=false;
             Wire.Reply Stage(out ModWorldFacts candidate)
             {
@@ -85,7 +85,10 @@ namespace SailwindCoop.WorldServer
                     return Deny("The player's area has changed.",OperationReceiptStatus.Conflict);
                 if(!ModWorldOperationHistory.HasRoom(_db,request.Id))
                     return Deny("World operation history is full; nothing was applied.");
+                // A refusal by the selected rule is terminal too. Record it only after confirming
+                // the same session, recipe and inputs. A status query must never re-run the rule.
                 recordable=true;
+                if (!authorized) return Deny("The world rule does not authorize these terms.");
                 foreach(var src in request.Consumed.Concat(request.Updated))
                 {
                     if(src.Id>=int.MaxValue || !_db.Items.TryGetValue(src.Id,out var item) || item.Placement==ItemPlacementKind.Tombstone ||
@@ -268,9 +271,49 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private void RestoreModOperationBelts(ItemRecord[] rows)
+        {
+            if (rows.Length == 0) return;
+            var affected = new HashSet<uint>();
+            var slots = new List<ItemRecord>();
+            foreach (var row in rows)
+            {
+                affected.Add(row.ItemId);
+                if (row.Placement != ItemPlacementKind.PlayerBelt) continue;
+                if (!_db.Players.TryGetValue(row.HolderPlayerId, out var owner) || owner.BeltItemIds == null ||
+                    row.SlotKey >= owner.BeltItemIds.Length ||
+                    slots.Any(s => s.HolderPlayerId == row.HolderPlayerId && s.SlotKey == row.SlotKey))
+                    throw new InvalidDataException("Invalid mod operation belt placement.");
+                slots.Add(row);
+            }
+
+            // Hand/belt moves between checkpoints do not have their own journal frames.
+            // Remove *all* old bindings before installing any new ones, including swaps.
+            foreach (var player in _db.Players.Values)
+            {
+                var belt = player.BeltItemIds;
+                if (belt == null) continue;
+                for (int i = 0; i < belt.Length; ++i)
+                    if (affected.Contains(belt[i])) belt[i] = 0;
+            }
+            foreach (var entry in slots)
+            {
+                var belt = _db.Players[entry.HolderPlayerId].BeltItemIds;
+                if (_db.Items.TryGetValue(belt[entry.SlotKey], out var old) &&
+                    old.Placement == ItemPlacementKind.PlayerBelt && old.HolderPlayerId == entry.HolderPlayerId &&
+                    old.SlotKey == entry.SlotKey)
+                {
+                    _db.RestoreHandPlacement(old);
+                    if (old.ItemRevision != uint.MaxValue) ++old.ItemRevision;
+                }
+                belt[entry.SlotKey] = entry.ItemId;
+            }
+        }
+
         private void ApplyModWorldFacts(Guid actor,long now,ModWorldFacts f,Action<long,List<ModStateDeltaEntry>> applyState,List<ModStateDeltaEntry> deltas,bool replay=false)
         {
             var q=f.Request;
+            if (replay) RestoreModOperationBelts(f.SourceAfter);
             if(q.ChargeAmount>0)
             {
                 int[] w=f.WalletCrew==Guid.Empty?_db.Players[actor].Currencies:_db.Crews[f.WalletCrew].Treasury;
@@ -280,15 +323,12 @@ namespace SailwindCoop.WorldServer
             {
                 bool removed=row.Placement==ItemPlacementKind.Tombstone;
                 if(removed && !replay)ApplyPluginDespawnItem(row.ItemId);
-                if(removed)
+                if(removed && !replay)
                 {
                     foreach(var p in _db.Players.Values)
                         if(p.BeltItemIds!=null)
                             for(int i=0;i<p.BeltItemIds.Length;++i) if(p.BeltItemIds[i]==row.ItemId)p.BeltItemIds[i]=0;
                 }
-                else if (replay && row.Placement==ItemPlacementKind.PlayerBelt &&
-                    _db.Players.TryGetValue(row.HolderPlayerId,out var owner) && owner.BeltItemIds!=null && row.SlotKey<owner.BeltItemIds.Length)
-                    owner.BeltItemIds[row.SlotKey]=row.ItemId;
                 // Custody, pose and native observations can change between checkpoints without a separate WAL
                 // frame. Replay installs the captured postimage; it must not re-run a current-session precondition.
                 _db.Items[row.ItemId]=row;

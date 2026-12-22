@@ -13,6 +13,35 @@ internal static partial class Program
         Test("Mod API v5 client resolves the same receipt after reconnect without replaying a purchase", VerifyWorldOperationReconnect);
         Test("Mod API v5 client fences preparation, teardown and ambiguous send failures", VerifyWorldOperationSendBoundaries);
         Test("Mod API v5 client only settles a durably proven result for the exact exchange and intent", VerifyWorldOperationReceiptEvidence);
+        Test("Mod API v5 client handles more than 128 definitive refusals without blocking writes", () =>
+            WithRuntimeAssembly(asm =>
+            {
+                var p = new WorldOperationProbe(asm);
+                for (int i = 0; i < 130; ++i)
+                {
+                    var id = Guid.NewGuid();
+                    Assert(p.Charge(id) && p.Reply(id, "Rejected", p.Route), "The matching refusal arrived.");
+                    p.Tick();
+                    Assert(p.LastStatus == "Rejected" && !p.Charge(id), "Refused ID stays settled.");
+                }
+                Assert(p.Charge(Guid.NewGuid()), "A new authorized payment can still be submitted.");
+            }));
+        Test("Mod API v5 client reserves opcodes per negotiated endpoint and handshake", () =>
+            WithRuntimeAssembly(asm =>
+            {
+                var runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+                var entry = asm.GetType("SailwindCoop.Net.NegotiatedModApiEntry", true);
+                var ack = runtime.GetMethod("OnDedicatedHandshakeAck", V5Static);
+                var reserved = runtime.GetMethod("IsWorldOperationMessage", V5Static);
+                bool Check(uint mod, ushort id) => (bool)reserved.Invoke(null, new object[] { mod, id });
+                var player = Guid.NewGuid();
+                var row = V5New(entry, "ModId", 9u, "SchemaVersion", (ushort)1, "NegotiatedFlags", 0x800u);
+                ack.Invoke(null, new object[] { V5Array(entry, row), 5u, player });
+                Assert(Check(9, 0xFB12) && Check(9, 0xFB13) && !Check(8, 0xFB12) && !Check(9, 10),
+                    "Only the elected mod's two IDs are reserved.");
+                ack.Invoke(null, new object[] { null, 5u, player });
+                Assert(!Check(9, 0xFB12) && !Check(9, 0xFB13), "A legacy reconnect releases both IDs.");
+            }));
         Test("Mod API v5 client isolates read-only recovery from pending and uncertain writes", VerifyWorldOperationReadBudget);
         Test("Mod API v5 client scopes unresolved writes and frees room on a durable no-effect receipt", VerifyWorldOperationCapacity);
         Test("Mod API v5 client bounds the process lifetime without evicting an unresolved write", VerifyWorldOperationLifetimeBudget);

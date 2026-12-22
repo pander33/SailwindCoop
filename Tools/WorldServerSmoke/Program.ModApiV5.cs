@@ -15,6 +15,7 @@ internal static partial class Program
     private static void RunModApiV5Tests(string tempRoot)
     {
         Test("Mod API v5: only world operation requests have the fixed ordered interactive ingress", TestModWorldOperationIngressLane);
+        Test("Mod API v5: mixed legacy routing reserves operation IDs only for negotiated peers", TestLegacyOperationMessages);
         Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));
         if (StoppedWorldPackProof.SupportsActivationVolume(tempRoot))
         {
@@ -31,15 +32,53 @@ internal static partial class Program
         Test("Mod API v5: two groups keep one last value through meeting, parting and a crash", () => TestModApiV5TwoGroups(tempRoot));
     }
 
+    private static void TestLegacyOperationMessages()
+    {
+        var transport = new ModApiSmokeTransport();
+        var router = new ModApiRouter(transport);
+        var mod = MakeModRec(V5Guid, ModRequirementPolicy.ClientOptional);
+        WorldClientSession Peer(uint id, uint flags) => new WorldClientSession {
+            SessionId = id, NetId = id, Stage = PeerJoinStage.Playing, ModApis = new[] { mod },
+            EffectiveModApis = new[] { new NegotiatedModApiEntry { ModId = mod.ModId, NegotiatedFlags = flags } }
+        };
+        var legacy = Peer(2, 0);
+        var other = Peer(3, 0);
+        var writer = Peer(4, ModWorldOperationWire.NegotiatedFlag);
+        var peers = new[] { legacy, other, writer }.ToDictionary(p => p.NetId);
+        void Broadcast(WorldClientSession sender, ushort opcode)
+        {
+            router.RouteReliablePacket(sender, sender.ModApis, null, peers, p => p.ModApis,
+                new ModPacketReliableMsg { ModId = mod.ModId, MessageId = opcode,
+                    RoutingTarget = ModRoutingTarget.ToAllSessionPeers, Payload = new byte[] { 7 } }, 1000);
+            router.RouteUnreliablePacket(sender, sender.ModApis, null, peers, p => p.ModApis,
+                new ModPacketUnreliableMsg { ModId = mod.ModId, MessageId = opcode,
+                    RoutingTarget = ModRoutingTarget.ToAllSessionPeers, Payload = new byte[] { 7 } }, 1000);
+        }
+        foreach (var opcode in new[] { ModWorldOperationWire.RequestId, ModWorldOperationWire.ResponseId })
+        {
+            transport.Sent.Clear();
+            Broadcast(legacy, opcode);
+            Assert(transport.Sent.Count == 2 && transport.Sent.All(x => x.SessionId == other.SessionId),
+                "Both legacy lanes deliver to legacy peers only.");
+            Broadcast(writer, opcode);
+            Assert(transport.Sent.Count == 2, "Negotiated operation messages cannot escape as legacy traffic.");
+        }
+    }
+
     private static void TestModWorldOperationIngressLane()
     {
+        var session = new WorldClientSession { EffectiveModApis = new[] {
+            new NegotiatedModApiEntry { ModId = 11, NegotiatedFlags = ModWorldOperationWire.NegotiatedFlag },
+            new NegotiatedModApiEntry { ModId = 12 }
+        }};
         foreach (DeliveryMethod method in Enum.GetValues(typeof(DeliveryMethod)))
             for (byte channel = 0; channel < PeerExt.ChannelCount; channel++)
             {
                 bool exact = channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered;
-                Assert(ModPlatformDomainService.MatchesReliableModIngressLane(ModWorldOperationWire.RequestId, channel, method) == exact,
+                Assert(ModPlatformDomainService.MatchesReliableModIngressLane(session, 11, ModWorldOperationWire.RequestId, channel, method) == exact,
                     "The world operation request must match the writer's exact lane.");
-                Assert(ModPlatformDomainService.MatchesReliableModIngressLane(7, channel, method),
+                Assert(ModPlatformDomainService.MatchesReliableModIngressLane(session, 11, 7, channel, method) &&
+                    ModPlatformDomainService.MatchesReliableModIngressLane(session, 12, ModWorldOperationWire.RequestId, channel, method),
                     "The world operation lane rule must not change ordinary mod packet routing.");
             }
     }

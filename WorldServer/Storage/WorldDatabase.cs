@@ -637,7 +637,8 @@ namespace SailwindCoop.WorldServer
 
         // A stored hull is absent from the exported world. Its canonical body-local pose
         // is still useful for restoring the item, but must never become a shore position as-is.
-        private void RestoreHandPlacement(ItemRecord item)
+        // A belt occupant displaced by a replayed custody change also returns to its last support.
+        internal void RestoreHandPlacement(ItemRecord item)
         {
             Guid vesselId = Guid.Empty;
             Vector3 pos = item.LastConfirmedPos;

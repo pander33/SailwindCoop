@@ -403,8 +403,8 @@ namespace SailwindCoop.WorldServer
 
         // Only the transaction request has an exact lane contract. Keep other Mod API routes
         // on their existing behavior and enforce this before the authoritative router/writer.
-        internal static bool MatchesReliableModIngressLane(ushort messageId, byte channel, DeliveryMethod method) =>
-            messageId != ModWorldOperationWire.RequestId ||
+        internal static bool MatchesReliableModIngressLane(WorldClientSession session, uint mod, ushort messageId, byte channel, DeliveryMethod method) =>
+            messageId != ModWorldOperationWire.RequestId || !session.ReservesWorldOperation(mod, messageId) ||
             (channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered);
 
         private void HandleModPacketReliable(in PacketDispatchContext ctx)
@@ -412,7 +412,7 @@ namespace SailwindCoop.WorldServer
             var session = ctx.Session;
             var modRel = (ModPacketReliableMsg)ctx.Message;
             if (session.Stage != PeerJoinStage.Playing ||
-                !MatchesReliableModIngressLane(modRel.MessageId, ctx.Channel, ctx.Method)) return;
+                !MatchesReliableModIngressLane(session, modRel.ModId, modRel.MessageId, ctx.Channel, ctx.Method)) return;
             _host.Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble relBubble);
             _host.ModRouter?.RouteReliablePacket(session, session.ModApis, relBubble, _host.SessionsByNetIdInternal, s => s.ModApis, modRel, ctx.LogicNowMs);
         }

@@ -36,7 +36,7 @@ internal static partial class Program
         string key = M4LocalOwner(root, out Guid owner);
         var identity = IdentityCrypto.ReadExistingKeyFile(key);
         uint sourceTool = 0; const uint destinationTool = 9812;
-        Guid sourceOperation = Guid.NewGuid();
+        Guid sourceOperation = Guid.NewGuid(), refusedOperation = Guid.NewGuid();
         try
         {
             var fresh = EmbeddedOwnedWorld.SelectNew(Path.Combine(root, "worlds"), key);
@@ -82,11 +82,17 @@ internal static partial class Program
                 Assert(item.Placement == ItemPlacementKind.PlayerHand && item.HolderPlayerId == owner &&
                     item.Health == 1f && wallet[0] == 100,"A freshly sold product has full normalized health and costs 80.");
                 var freshTool = ExchangeWorldOperation(embedded, transport, 71, net, installed.ModId,
-                    Request(Guid.NewGuid(), Epoch(embedded,net),item));
-                Assert(freshTool.Status == OperationReceiptStatus.Rejected && !freshTool.Durable && wallet[0] == 100,
+                    Request(refusedOperation, Epoch(embedded,net),item));
+                Assert(freshTool.Status == OperationReceiptStatus.Rejected && freshTool.Durable && wallet[0] == 100,
                     "A freshly purchased item is not charged for a repair.");
                 // Model subsequent wear and an independently owned, worn item in the belt.
                 item.Health = .25f;
+                ulong beforeRetry = embedded.Database.LastOperationId;
+                var deniedAgain = ExchangeWorldOperation(embedded, transport, 71, net, installed.ModId,
+                    Request(refusedOperation, Epoch(embedded,net), item));
+                Assert(deniedAgain.Durable && deniedAgain.Status == OperationReceiptStatus.Rejected &&
+                    embedded.Database.LastOperationId == beforeRetry && item.Health == .25f && wallet[0] == 100,
+                    "Wear after a refusal cannot turn the same operation into a paid repair.");
                 player.BeltItemIds[1] = destinationTool;
                 embedded.Database.Items.Add(destinationTool,new ItemRecord { ItemId = destinationTool, PrefabIndex = 24570,
                     HolderPlayerId = owner, OwnerPlayerId = owner, AccessMode = ItemAccessMode.Personal, Placement = ItemPlacementKind.PlayerBelt,
@@ -111,7 +117,7 @@ internal static partial class Program
                     "Explicit ordinary Embedded composition elects the exact paid repair.");
                 var noRepair = ExchangeWorldOperation(embedded, transport, 71, net, installed.ModId,
                     Request(Guid.NewGuid(), Epoch(embedded,net), embedded.Database.Items[sourceTool]));
-                Assert(noRepair.Status == OperationReceiptStatus.Rejected && !noRepair.Durable && wallet[0] == 83,
+                Assert(noRepair.Status == OperationReceiptStatus.Rejected && noRepair.Durable && wallet[0] == 83,
                     "An undamaged tool is not charged a second time.");
                 Assert(embedded.TryFinalizeShutdown(out var stop), "Could not stop the repaired world: " + stop);
             }
@@ -122,6 +128,10 @@ internal static partial class Program
             uint targetNet = AdmitOwnedWorldMod(dedicated, targetTransport, 72, identity, installed, HelloExtMsg.ModeFlagWorldContent);
             var targetWallet = dedicated.Economy.ResolveActiveWallet(dedicated.Database.Players[owner],out _);
             ulong op = dedicated.Database.LastOperationId;
+            var declined = ExchangeWorldOperation(dedicated, targetTransport, 72, targetNet, installed.ModId,
+                new Wire.Request { Id = refusedOperation, StatusOnly = true });
+            Assert(declined.Durable && declined.Status == OperationReceiptStatus.Rejected &&
+                op == dedicated.Database.LastOperationId, "A lost repair refusal remains queryable after transfer.");
             var status = ExchangeWorldOperation(dedicated, targetTransport, 72, targetNet, installed.ModId,
                 new Wire.Request { Id = sourceOperation, StatusOnly = true });
             Assert(status.Durable && status.Status == OperationReceiptStatus.Applied && targetWallet[0] == 83 &&

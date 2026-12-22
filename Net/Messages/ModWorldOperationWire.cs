@@ -15,6 +15,8 @@ namespace SailwindCoop.Net
         internal const int Limit = 16, MaxBytes = ModPacketReliableMsg.MaxPayloadBytes;
         private const byte Version = 1, None = 255;
 
+        internal static bool IsOpcode(ushort id) => id == RequestId || id == ResponseId;
+
         internal sealed class Item
         {
             internal uint Id, Revision;

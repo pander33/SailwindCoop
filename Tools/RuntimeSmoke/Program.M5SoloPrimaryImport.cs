@@ -47,6 +47,8 @@ internal static partial class Program
                     M5SoloRejectsBoundDestinationCollision(Fixture("target-collision")));
                 Test("M5 Solo delivers the exact closed copy once without reopening the game save", () =>
                     M5SoloDeliversFenced(Fixture("delivery")));
+                Test("M5 Solo delivery respects the Owned browser limit and can resume after freeing a slot", () =>
+                    M5SoloFullBrowser(Fixture("full")));
                 Test("M5 Solo late target collision and lost delivery outcome leave all payloads offline", () =>
                     M5SoloDeliveryHandlesFaults(Fixture("move-race"), Fixture("move-reply")));
                 Test("M5 Solo delivery rejects an old stage and an unrelated occupied destination", () =>
@@ -56,7 +58,7 @@ internal static partial class Program
                 Test("M5 transfers an activated Solo successor to ordinary Dedicated without the native save or local identity on the destination", () =>
                     M5SoloTransfersActivatedWorld(Fixture("xfer")));
                 Test("M5 Solo activation result reconciles after the final rename but partial evidence cannot start", () =>
-                    M5SoloActivationRecoversAndRejectsMarkerLoss(Fixture("activate-reply")));
+                    M5SoloActivationRecoversAndRejectsMarkerLoss(Fixture("ar")));
                 Test("M5 Solo activation enforces exact primary key, gen-1 config edit recovery, gen-2+ recipient, publish recheck and offline boundaries", () =>
                     M5SoloActivationHardeningChecks(Fixture("act-h")));
                 Test("M5 Solo refuses an unsupported staged file path before reserving any world", () =>
@@ -314,6 +316,30 @@ internal static partial class Program
                 Directory.GetFileSystemEntries(cut.Root).SequenceEqual(new[] { cut.Destination }),
                 "Replay writes neither world and creates no another mirror or durable reservation.");
         }
+        f.AssertOriginals();
+    }
+
+    private static void M5SoloFullBrowser(M5SoloFixture f)
+    {
+        var cut = M5SoloMakeDeliveryStage(f);
+        var original = M5SoloSnapshot(cut.Stage);
+        string last = null;
+        for (int i = 0; i < 256; ++i)
+            Directory.CreateDirectory(last = Path.Combine(cut.Root, Guid.NewGuid().ToString("N")));
+        using (var full = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
+            M5SoloRefuses(() => f.Deliver(full), "world list is full");
+        Assert(!Directory.Exists(cut.Destination) && Directory.GetFileSystemEntries(cut.Root).Length == 256 &&
+            M5SoloSameFiles(cut.Stage, original), "A full browser leaves no mirror or destination and preserves recovery.");
+        Directory.Delete(last);
+        using (new FileStream(Path.Combine(cut.Root, ".owned-delivery-capacity.lease"), FileMode.CreateNew,
+            FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose))
+        using (var busy = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
+            M5SoloRefuses(() => f.Deliver(busy), "Another delivery has reserved");
+        Assert(!Directory.Exists(cut.Destination), "Two distinct deliveries cannot take the last place.");
+        using (var retry = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
+            Assert(f.Deliver(retry) == "Delivered", "The last free slot is usable.");
+        using (var check = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
+            Assert(f.Deliver(check) == "AlreadyDelivered", "An existing destination requires no extra slot.");
         f.AssertOriginals();
     }
 
