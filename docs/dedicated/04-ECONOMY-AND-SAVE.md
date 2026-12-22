@@ -105,6 +105,36 @@ For new vanilla missions accepted through a leader from the same crew, the serve
 - **Creating or restoring a world:** A fresh directory creates a starter world in the selected archipelago (`alankh`/`emerald`/`aestrin`). To restore a compatible Dedicated backup, use `--restore-backup` and a new destination. Starting a Dedicated process with a raw `slot*.save` or `--import-save` is refused; `--inspect-save` remains read-only.
 - **Export World Pack** in F8 Settings ([WorldPackExporter.cs](../../Sync/Save/WorldPackExporter.cs)) creates a world pack for the supported Dedicated workflow described in the [server guide](../../Server/README-SERVER.md). The game client no longer hosts a Bubble World or copies a hosted world back to its original solo save slot.
 
+### Copying one owner back to Solo
+
+This is a separate copy, not a World Pack: the world stays the original. Two explicit steps exist. The offline
+`--export-transfer <new-file.json> --owner-copy <UUID>` ([PortableWorldTransferCli.Owner.cs](../../Server/Cli/PortableWorldTransferCli.Owner.cs))
+reads a stopped world. The game client then projects that file into a **new** `OwnerCopy-*.save` next to BepInEx
+([PortableTransferAuthoring.cs](../../Sync/Save/PortableTransferAuthoring.cs)). Neither step writes to a game slot, and nothing
+is exported when a session stops. The second step only accepts Sailwind 1.0.3: its scene and prefab registries are the only
+ones checked. On later game versions it refuses before writing.
+
+| Data of the selected player | In the copy |
+|---|---|
+| Personal wallet including the reserve, regional reputation, needs, effects, last port | Exact |
+| Position | Exact on shore. On a vessel it is converted from hull-local to world coordinates |
+| Belt (five slots), own and unowned loose items, crates, amounts, health and extra values | Exact, with the same item ids |
+| Vanilla missions with their cargo, owned houses | Exact |
+| Owned vessels: pose, damage, water, oakum, sails, parts and hull colours | Exact on a vanilla hull |
+| Dock ropes | Pose only. The native bollard link is not restored |
+| Market stock | Copied when a verified vanilla snapshot exists, otherwise left out and named in the preview |
+| Other players and crews, chart drawings, logs, weather, events, shelves, mod data | Left out. The file lists these domains and the counts of excluded vessels, items and links |
+
+The copy is refused, with nothing published, for:
+
+- a shared wallet or a crew with other members, a wallet that does not fit a vanilla save, reputation outside the four vanilla regions;
+- an unfinished import, active contracts, modded missions, incomplete mission cargo, open dice stakes;
+- an owned vessel or item without a vanilla equivalent, borrowed or inconsistent belt items, a set anchor;
+- a world that is running, changed since the checkpoint or not verifiable, a wrong player, an occupied destination or a destination inside the world.
+
+Enabling this for the current game version first needs a survey of its live scene (hulls, attachments, ports, bollards) and a load
+of the produced save in an isolated copy of the game.
+
 ## Crash recovery acceptance tests
 
 | Failure point | Expected state after restart |
