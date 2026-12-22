@@ -46,8 +46,7 @@ namespace SailwindCoop.ModApi
 
             public void Dispose()
             {
-                ModScopeService owner = _owner;
-                _owner = null;
+                ModScopeService owner = System.Threading.Interlocked.Exchange(ref _owner, null);
                 owner?.Release(_key);
             }
         }
@@ -121,8 +120,12 @@ namespace SailwindCoop.ModApi
 
         public IDisposable AcquireScene(string sceneKey, Vector3 localPosition)
         {
+            if (!ModScopeWire.IsValidCoord(localPosition.x) || !ModScopeWire.IsValidCoord(localPosition.y) || !ModScopeWire.IsValidCoord(localPosition.z))
+                return null;
             ModStateKeyRef key = ModStateKeyRef.Scene(sceneKey);
             Vector3 real = _port.ToReal(localPosition);
+            if (!ModScopeWire.IsValidCoord(real.x) || !ModScopeWire.IsValidCoord(real.y) || !ModScopeWire.IsValidCoord(real.z))
+                return null;
             bool send;
             lock (_gate)
             {
@@ -254,6 +257,18 @@ namespace SailwindCoop.ModApi
             if (key.Scope == ModStateScope.Item) return !_port.ItemExists(key.ItemId) || Shore != null && !Shore.RetainsItem(key.ItemId);
             if (key.Scope != ModStateScope.Scene) return false;
             lock (_gate) return !_places.ContainsKey(key.SceneKey);
+        }
+
+        // Read-only snapshot for F8 diagnostics: touches neither port nor mod callbacks and exposes no place names.
+        internal void ReadOwnedScopeCounts(out bool world, out int places)
+        {
+            lock (_gate)
+            {
+                world = _executorReady && _granted.Contains(ModStateKeyRef.Global());
+                places = 0;
+                foreach (ModStateKeyRef key in _granted)
+                    if (key.Scope == ModStateScope.Scene) places++;
+            }
         }
 
         // Compares again at delivery, so a handler never hears about an answer that is already out of date.

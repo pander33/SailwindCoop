@@ -241,6 +241,10 @@ namespace SailwindCoop.ModBridge
         private static Func<string, string, Vector3, IDisposable> _acquireScene;
         private static Func<string, Guid, bool> _isCrewmate;
         private static Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool> _authorityChanged;
+        private static Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool> _offAuthorityChanged;
+        private static readonly object AuthorityHandlersLock = new object();
+        private static readonly Dictionary<string, Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>>> AuthorityHandlers =
+            new Dictionary<string, Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>>>(StringComparer.OrdinalIgnoreCase);
         private static Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> _bindState, _bindStateAfterWriteClock;
         private static Func<string, ushort, Func<uint, bool>> _openClockOrderedItemView;
         private static Func<string, byte, ushort, uint, Guid, string, ushort, bool> _markChanged;
@@ -677,11 +681,59 @@ namespace SailwindCoop.ModBridge
             return new StateKey { Scope = scope, BoatIndex = boat, ItemId = item, PlayerId = player, SceneKey = scene };
         }
 
-        // Register once for the mod's lifetime. Re-check the exact key before simulating it.
+        // Register once for the mod's lifetime, or pair with OffAuthorityChanged to unsubscribe.
         public static bool OnAuthorityChanged(string modGuid, Action<StateKey, bool> handler)
         {
-            return handler != null && HasOpenWorldScopes && _authorityChanged(modGuid,
-                (s, b, i, p, k, granted) => handler(StateKeyFromRaw(s, b, i, p, k), granted));
+            if (handler == null || string.IsNullOrEmpty(modGuid) || !HasOpenWorldScopes) return false;
+            string key = modGuid.Trim();
+            Action<byte, ushort, uint, Guid, string, bool> raw;
+            bool created = false;
+            lock (AuthorityHandlersLock)
+            {
+                Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>> map;
+                if (!AuthorityHandlers.TryGetValue(key, out map))
+                {
+                    map = new Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>>();
+                    AuthorityHandlers[key] = map;
+                }
+                if (map.ContainsKey(handler)) return true;
+                raw = delegate(byte s, ushort b, uint i, Guid p, string k, bool granted)
+                {
+                    handler(StateKeyFromRaw(s, b, i, p, k), granted);
+                };
+                map[handler] = raw;
+                created = true;
+            }
+            if (_authorityChanged(key, raw)) return true;
+            if (created)
+            {
+                lock (AuthorityHandlersLock)
+                {
+                    Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>> map;
+                    if (AuthorityHandlers.TryGetValue(key, out map))
+                    {
+                        map.Remove(handler);
+                        if (map.Count == 0) AuthorityHandlers.Remove(key);
+                    }
+                }
+            }
+            return false;
+        }
+
+        public static bool OffAuthorityChanged(string modGuid, Action<StateKey, bool> handler)
+        {
+            if (handler == null || string.IsNullOrEmpty(modGuid) || !HasOpenWorldScopes || _offAuthorityChanged == null) return false;
+            string key = modGuid.Trim();
+            Action<byte, ushort, uint, Guid, string, bool> raw;
+            lock (AuthorityHandlersLock)
+            {
+                Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>> map;
+                if (!AuthorityHandlers.TryGetValue(key, out map) || !map.TryGetValue(handler, out raw))
+                    return false;
+                map.Remove(handler);
+                if (map.Count == 0) AuthorityHandlers.Remove(key);
+            }
+            return _offAuthorityChanged(key, raw);
         }
 
         public static bool BindState(string modGuid, byte scope, ushort keyId, Func<StateKey, byte[]> capture,
@@ -1956,6 +2008,7 @@ namespace SailwindCoop.ModBridge
                     _acquireScene = TryBindOptional<Func<string, string, Vector3, IDisposable>>(entryType, "AcquireScene");
                     _isCrewmate = TryBindOptional<Func<string, Guid, bool>>(entryType, "IsCrewmate");
                     _authorityChanged = TryBindOptional<Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool>>(entryType, "OnAuthorityChanged");
+                    _offAuthorityChanged = TryBindOptional<Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool>>(entryType, "OffAuthorityChanged");
                     _bindState = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindState");
                     _bindStateAfterWriteClock = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindStateAfterWriteClock");
                     _openClockOrderedItemView = TryBindOptional<Func<string, ushort, Func<uint, bool>>>(entryType, "OpenClockOrderedItemView");

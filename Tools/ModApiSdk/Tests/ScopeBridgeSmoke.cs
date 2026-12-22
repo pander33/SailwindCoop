@@ -123,6 +123,13 @@ internal static partial class ScopeBridgeSmoke
         callback("Reset").DynamicInvoke();
         Check(applied && reset && !B.MarkChanged(Id, key, 3), "projection forwards elapsed hours; no network writes before admission");
         Check(B.UnbindState(Id, B.ScopeItem, 3) && !bindings.Contains(bindingId), "unbind releases the registered callbacks");
+        Action<B.StateKey, bool> authCb = (k, g) => {};
+        Check(B.OnAuthorityChanged(Id, authCb) && B.OnAuthorityChanged(Id, authCb) &&
+            B.OffAuthorityChanged(Id, authCb) && !B.OffAuthorityChanged(Id, authCb),
+            "authority changed subscription deduplicates and unsubscribes cleanly");
+        Check(B.AcquireScene(Id, "bad_pos", new UnityEngine.Vector3(float.NaN, 0f, 0f)) == null &&
+            B.AcquireScene(Id, "huge_pos", new UnityEngine.Vector3(1e38f, 0f, 0f)) == null,
+            "AcquireScene rejects non-finite or out-of-range coordinates");
         VerifyAuthorItemTimers(plugin, handle);
         VerifyWorldOperationBridge(plugin, handle);
 #endif

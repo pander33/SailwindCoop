@@ -198,9 +198,49 @@ namespace SailwindCoop.ModApi
                         if (handle.Faults.IsTripped) text.Append(" (TRIPPED)");
                     }
                     AppendModBindingDiagnostics(text, handle.StateBindings.ReadDiagnostics());
+                    AppendModScopeAndRefusalDiagnostics(text, handle, view);
                 }
                 return text.ToString();
             }
+        }
+
+        private static void AppendModScopeAndRefusalDiagnostics(StringBuilder text, ModHandle handle, ModSessionCapabilities view)
+        {
+            text.Append(" | Owned scopes: ");
+            if (view.CanRunSolo)
+            {
+                text.Append("solo");
+            }
+            else if (view.Status == "Disabled")
+            {
+                text.Append("none");
+            }
+            else
+            {
+                handle.ScopeService.ReadOwnedScopeCounts(out bool ownsWorld, out int ownedPlaces);
+                int ownedVessels = ActiveSimulatedBoats.Count;
+                bool anyScope = false;
+                if (ownsWorld) { text.Append("world"); anyScope = true; }
+                if (ownedVessels > 0) { if (anyScope) text.Append(", "); text.Append("vessels=").Append(ownedVessels); anyScope = true; }
+                if (ownedPlaces > 0) { if (anyScope) text.Append(", "); text.Append("places=").Append(ownedPlaces); anyScope = true; }
+                if (!anyScope) text.Append("none");
+            }
+
+            int opPending = handle.WorldOperations.PendingCount;
+            int opUnresolved = handle.WorldOperations.UnresolvedCount;
+            if (opPending > 0 || opUnresolved > 0)
+                text.Append(" | World ops: pending=").Append(opPending).Append(", unresolved=").Append(opUnresolved);
+
+            string refusal = null;
+            if (handle.WorldOperations.LastRefusalSeq >= handle.StateBindings.LastRefusalSeq &&
+                !string.IsNullOrEmpty(handle.WorldOperations.LastRefusalReason))
+                refusal = handle.WorldOperations.LastRefusalReason;
+            else if (!string.IsNullOrEmpty(handle.StateBindings.LastRefusalReason))
+                refusal = handle.StateBindings.LastRefusalReason;
+            else if (!string.IsNullOrEmpty(handle.WorldOperations.LastRefusalReason))
+                refusal = handle.WorldOperations.LastRefusalReason;
+            if (!string.IsNullOrEmpty(refusal))
+                text.Append(" | Last refusal: ").Append(refusal);
         }
     }
 }

@@ -44,7 +44,7 @@ namespace OpenWorldSample
                 _readShortcut = Config.Bind("Controls", "ReadHeldItemTimer",
                     new KeyboardShortcut(KeyCode.F7, KeyCode.LeftControl), "Read the held item's timer without changing it.");
             }
-            Bridge.BindState(Id, Bridge.ScopeVessel, Visits, k => BitConverter.GetBytes(_visits[k.BoatIndex]),
+            Bridge.BindState(Id, Bridge.ScopeVessel, Visits, k => { int n; return _visits.TryGetValue(k.BoatIndex, out n) ? BitConverter.GetBytes(n) : null; },
                 (k, bytes, elapsed) => {
                     if (bytes == null) _visits.Remove(k.BoatIndex);
                     else _visits[k.BoatIndex] = NonNegativeInt(bytes);

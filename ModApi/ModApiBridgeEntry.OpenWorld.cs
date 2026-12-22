@@ -81,11 +81,39 @@ namespace SailwindCoop.ModApi
         public static bool IsCrewmate(string modGuid, Guid player) =>
             CoopModApi.TryGetModHandle(modGuid, out var h) && h.Scopes.IsCrewmate(player);
 
+        private static readonly object AuthoritySubSync = new object();
+        private static readonly System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<Delegate, Action<ModStateKeyRef, bool>>> AuthoritySubs =
+            new System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<Delegate, Action<ModStateKeyRef, bool>>>(StringComparer.OrdinalIgnoreCase);
+
         public static bool OnAuthorityChanged(string modGuid, Action<byte, ushort, uint, Guid, string, bool> changed)
         {
             if (changed == null || !CoopModApi.TryGetModHandle(modGuid, out var h)) return false;
-            h.Scopes.AuthorityChanged += (key, granted) => changed((byte)key.Scope, key.BoatIndex, key.ItemId,
-                key.PlayerId, key.SceneKey, granted && h.Scopes.WorldStatus != ModWorldStatus.Inactive);
+            Action<ModStateKeyRef, bool> wrapper = null;
+            lock (AuthoritySubSync)
+            {
+                if (!AuthoritySubs.TryGetValue(h.ModGuid, out var map))
+                    AuthoritySubs[h.ModGuid] = map = new System.Collections.Generic.Dictionary<Delegate, Action<ModStateKeyRef, bool>>();
+                if (map.ContainsKey(changed)) return true;
+                wrapper = (key, granted) => changed((byte)key.Scope, key.BoatIndex, key.ItemId,
+                    key.PlayerId, key.SceneKey, granted && h.Scopes.WorldStatus != ModWorldStatus.Inactive);
+                map[changed] = wrapper;
+            }
+            h.Scopes.AuthorityChanged += wrapper;
+            return true;
+        }
+
+        public static bool OffAuthorityChanged(string modGuid, Action<byte, ushort, uint, Guid, string, bool> changed)
+        {
+            if (changed == null || !CoopModApi.TryGetModHandle(modGuid, out var h)) return false;
+            Action<ModStateKeyRef, bool> wrapper = null;
+            lock (AuthoritySubSync)
+            {
+                if (!AuthoritySubs.TryGetValue(h.ModGuid, out var map) || !map.TryGetValue(changed, out wrapper))
+                    return false;
+                map.Remove(changed);
+                if (map.Count == 0) AuthoritySubs.Remove(h.ModGuid);
+            }
+            h.Scopes.AuthorityChanged -= wrapper;
             return true;
         }
 
