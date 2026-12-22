@@ -11,6 +11,9 @@ internal static partial class Program
         RunM5FencedPackDeliveryTests(root);
         RunM5WorldPackRetirementTests(root);
         RunM5WorldPackActivationTests(root);
+        if (StoppedWorldPackDeliveryArea.SupportsLocalVolume(root))
+            Test("M5 a transferred blocked belt and conflicting mission resolve once for the exact recipient across cold starts",
+                () => M5OwnedTransferRemainder(root));
         Test("M5 owner-bound staged cut carries the same origin and unpaid import remainder in either direction",
             () => M5OwnedPackBothDirections(root));
         Test("M5 neither an operator nor an import recipient can adopt a world or redirect private remainder",
