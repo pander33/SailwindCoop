@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using BepInEx;
+using BepInEx.Configuration;
+using System.Globalization;
 using SailwindCoop.ModBridge;
 using UnityEngine;
 using Bridge = SailwindCoop.ModBridge.CoopModBridge;
@@ -14,7 +16,9 @@ namespace OpenWorldSample
     {
         public const string Id = "examples.sailwind.openworld";
         private const ushort Timer = 1, Visits = 2, WorldDay = 3;
-        private readonly Dictionary<uint, double> _remaining = new Dictionary<uint, double>();
+        private const double DemoDuration = 6;
+        private BoundItemTimers _timers;
+        private ConfigEntry<KeyboardShortcut> _startShortcut, _readShortcut;
         private readonly Dictionary<ushort, int> _visits = new Dictionary<ushort, int>();
         private int _day = -1;
         private Bridge _bridge;
@@ -27,14 +31,19 @@ namespace OpenWorldSample
                 Logger.LogInfo("Open-world scopes unavailable. No shared actions will run.");
                 enabled = false; return;
             }
-            Bridge.BindState(Id, Bridge.ScopeItem, Timer, k => BitConverter.GetBytes(_remaining[k.ItemId]),
-                (k, bytes, elapsed) => {
-                    if (bytes == null) { _remaining.Remove(k.ItemId); return; }
-                    if (bytes.Length != 8) throw new FormatException("Invalid timer");
-                    double atWrite = BitConverter.ToDouble(bytes, 0);
-                    if (double.IsNaN(atWrite) || double.IsInfinity(atWrite) || atWrite < 0) throw new FormatException("Invalid duration");
-                    _remaining[k.ItemId] = Math.Max(0, atWrite - elapsed);
-                }, null, _remaining.Clear);
+            _timers = new BoundItemTimers(ReadWorldHours, item => CanMark(Key.Item(item), Timer));
+            if (!_timers.Bind(Id, Timer))
+            {
+                _timers = null;
+                Logger.LogWarning("Item timer binding unavailable. No timer actions will run.");
+            }
+            else
+            {
+                _startShortcut = Config.Bind("Controls", "StartHeldItemTimer",
+                    new KeyboardShortcut(KeyCode.F7, KeyCode.LeftControl, KeyCode.LeftShift), "Start or reset a six-game-hour timer on your held item.");
+                _readShortcut = Config.Bind("Controls", "ReadHeldItemTimer",
+                    new KeyboardShortcut(KeyCode.F7, KeyCode.LeftControl), "Read the held item's timer without changing it.");
+            }
             Bridge.BindState(Id, Bridge.ScopeVessel, Visits, k => BitConverter.GetBytes(_visits[k.BoatIndex]),
                 (k, bytes, elapsed) => {
                     if (bytes == null) _visits.Remove(k.BoatIndex);
@@ -61,6 +70,7 @@ namespace OpenWorldSample
         private void Ended(string reason)
         {
             ClosePlace();
+            if (_timers != null) _timers.Clear();
             Bridge.SetWorldExecutorReady(Id, false);
         }
 
@@ -79,16 +89,50 @@ namespace OpenWorldSample
                 day != _day && CanMark(Key.Global(), WorldDay)) _day = day;
         }
 
-        // Call these from your own tool/interaction on the game thread. No held/visible item is taken or replaced.
-        public bool StartItemTimer(uint itemId, double gameHours)
+        // The binding measures elapsed time using the global sun and game day. Local solar time
+        // changes with longitude and cannot be used for a timer on a moving ship.
+        private static double ReadWorldHours()
         {
-            if (_bridge == null || double.IsNaN(gameHours) || double.IsInfinity(gameHours) || gameHours <= 0 ||
-                !CanMark(Key.Item(itemId), Timer)) return false;
-            _remaining[itemId] = gameHours; return true;
+            var sun = Sun.sun;
+            if (!Bridge.IsInSession || !sun || GameState.day < 0) return double.NaN;
+            float hour = sun.globalTime;
+            if (!(hour >= 0f && hour <= 24f)) return double.NaN;
+            return GameState.day * 24.0 + hour;
         }
 
-        // This is the last observed remaining duration, not a local-time clock.
-        public bool TryReadTimer(uint itemId, out double remaining) { return _remaining.TryGetValue(itemId, out remaining); }
+        // Game-thread author hooks; these never move the held item, spend money or change its native state.
+        public bool StartItemTimer(uint itemId, double gameHours)
+        {
+            return _timers != null && _timers.TryStart(itemId, gameHours);
+        }
+
+        public bool TryReadTimer(uint itemId, out double remaining)
+        {
+            remaining = 0;
+            return _timers != null && _timers.TryRead(itemId, out remaining);
+        }
+
+        private void Update()
+        {
+            if (_timers == null || !GameState.playing || GameState.currentlyLoading || !Bridge.IsInSession) return;
+            bool start = _startShortcut.Value.IsDown();
+            if ((!start && !_readShortcut.Value.IsDown()) || _bridge.GetExternalUiBlocks() != 0) return;
+            var hand = FindObjectOfType<GoPointer>();
+            var held = hand ? hand.GetHeldItem() : null; uint id;
+            if (!held || !_bridge.TryGetItemId(held, out id) || id == 0)
+            {
+                _bridge.ShowToast("Hold a networked item to use its timer."); return;
+            }
+            if (start)
+            {
+                _bridge.ShowToast(StartItemTimer(id, DemoDuration) ? "Six-game-hour item timer started here; save queued." :
+                    "Cannot start this timer: the item's state or authority is not ready.");
+                return;
+            }
+            double left;
+            _bridge.ShowToast(TryReadTimer(id, out left) ? (left <= 0 ? "Item timer finished." :
+                "Item timer: " + left.ToString("0.00", CultureInfo.InvariantCulture) + " game hours remaining.") : "No item timer available.");
+        }
 
         public bool VisitCurrentBoat()
         {

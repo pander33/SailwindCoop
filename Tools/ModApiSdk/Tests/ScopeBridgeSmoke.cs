@@ -97,6 +97,7 @@ internal static partial class ScopeBridgeSmoke
         callback("Reset").DynamicInvoke();
         Check(applied && reset && !B.MarkChanged(Id, key, 3), "projection forwards elapsed hours; no network writes before admission");
         Check(B.UnbindState(Id, B.ScopeItem, 3) && !bindings.Contains(bindingId), "unbind releases the registered callbacks");
+        VerifyAuthorItemTimers(plugin, handle);
         VerifyWorldOperationBridge(plugin, handle);
 #endif
         return 0;

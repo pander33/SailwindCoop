@@ -1,7 +1,17 @@
 # Open World Sample
 
-A BepInEx 5 client sample using only the source bridge. The elected client records the latest world day. `StartItemTimer(itemId, hours)` saves a timer on one network item; a reloaded observer computes its remaining duration from elapsed game hours. `VisitCurrentBoat()` records a visit on the boat the player stands on, only when that client simulates it. Call these public methods from an interaction or your development console; the sample does not change Sailwind's input bindings. `TryReadTimer` and `TryReadBoatVisits` expose the local projection. `ObservePlace` and `ClosePlace` show the lifetime of a place interest.
+This BepInEx 5 client mod gives a networked item a timer that follows the world's game hours. It uses the SDK source bridge, not a reference to the Co-op DLL.
 
-Build: `dotnet build OpenWorldSample.csproj -c Release -p:GameDir="PATH_TO_SAILWIND"`. Copy only `OpenWorldSample.dll` to a test game's plugins. No installation happens on build. Use a Co-op runtime exposing `HasOpenWorldScopes`; on an older runtime or without Co-op the sample disables itself cleanly.
+### Try it with a held item
 
-This stage exercises scoped state. It deliberately does not implement a local house purchase, virtual wallet or item exchange: those need the negotiated atomic world-operation endpoint. A source build is not live two-group acceptance.
+1. Build with `dotnet build OpenWorldSample.csproj -c Release -p:GameDir="PATH_TO_SAILWIND"`. Copy only `OpenWorldSample.dll` to the test game's plugins. Building does not install anything.
+2. Join a WorldServer and pick up a networked item. Press **Left Ctrl + Left Shift + F7** to start or reset its six-game-hour timer. Only the player currently allowed to write this item's state can start it. The message says the save was queued, not that the server already committed it.
+3. Press **Left Ctrl + F7** to read the held item's timer without changing it. Hand the item to another player using the same sample, or reconnect after the server has stored the timer. The remaining time includes the time spent apart, including skipped game hours. Both shortcuts can be rebound in this sample's BepInEx configuration.
+
+The countdown follows the global sun and day, not the observer's wall clock or local solar time. The binding captures the **remaining duration at the time of the save**, in the same eight-byte format as earlier versions of this sample. On arrival it applies the runtime's elapsed game hours once, then projects from the local world clock. Reads never enqueue a save. Missing clock, missing item and an inactive mod do not invent state. The timer never moves or consumes the item.
+
+### Other hooks for mod authors
+
+`StartItemTimer(itemId, hours)` and `TryReadTimer(itemId, out remaining)` expose the same behavior on the game thread. The elected world executor also records the last world day. `VisitCurrentBoat()` records a visit on the local vessel if this client simulates it; `TryReadBoatVisits` reads the projection. `ObservePlace` and `ClosePlace` show how to open and release place interest.
+
+Requires a Co-op runtime exposing `HasOpenWorldScopes`; without it, the sample disables itself. It is not a house purchase, virtual wallet or item-exchange fallback. A managed test or successful build is not live two-group acceptance.
