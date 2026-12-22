@@ -39,6 +39,7 @@ namespace SailwindCoop.ModApi
                     return false;
 
                 var coop = CoopBehaviour.Instance;
+                if (coop == null) return false;
                 var client = coop.Dedicated;
                 var authority = coop.Authority;
                 if (client == null ||
@@ -102,7 +103,9 @@ namespace SailwindCoop.ModApi
 
         private static void OnWorldOperationPacket(ModPacketReliableMsg msg, NetPeer fromPeer)
         {
-            var client = CoopBehaviour.Instance?.Dedicated;
+            var coop = CoopBehaviour.Instance;
+            if (coop == null) return;
+            var client = coop.Dedicated;
             if (msg.MessageId != ModWorldOperationWire.ResponseId ||
                 msg.RoutingTarget != ModRoutingTarget.ToSpecificPlayer || msg.PeerNetId != 1u ||
                 msg.ScopeRef != 0 || client == null || client.ReceivingUnreliable || !client.IsServerPeer(fromPeer) ||
