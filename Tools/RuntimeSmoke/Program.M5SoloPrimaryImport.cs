@@ -1098,9 +1098,14 @@ internal static partial class Program
         Assert(firstProfileCalls.Length == 1 && firstProfileCalls[0].Name == "ConfirmOnMainThread" &&
             firstProfileCalls[0].DeclaringType.FullName == flow + "/FirstProfile" &&
             methods.Where(m => Calls(m, c => c.DeclaringType.FullName == flow + "/FirstProfile" && c.Name == "ConfirmOnMainThread"))
-                .Select(m => m.DeclaringType.FullName + ":" + m.Name).SequenceEqual(new[] { flow + ":Confirm" }) &&
+                .Select(m => m.DeclaringType.FullName + ":" + m.Name).SequenceEqual(new[] { flow + ":Poll" }) &&
             !Calls(firstProfileCalls[0], c => c.Name == "PrepareForEmbedded" || c.Name == "Stage" || c.Name == "Activate"),
             "Only the explicit preview setup button can call the regular M4 owner initializer; it grants no world action.");
+        var pollOwners = methods.Where(m => Calls(m, c => c.DeclaringType.FullName == flow && c.Name == "Poll"))
+            .Select(m => m.DeclaringType.FullName + ":" + m.Name).ToArray();
+        Assert(pollOwners.SequenceEqual(new[] { "SailwindCoop.Runtime.CoopMenuUI:TickSoloImport" }) &&
+            methods.Where(m => Calls(m, c => c.Name == "TickSoloImport")).Select(m => m.DeclaringType.FullName + ":" + m.Name)
+                .SequenceEqual(new[] { "SailwindCoop.Runtime.CoopBehaviour:Update" }), "Confirmed profile writes never run in OnGUI/Layout.");
         var twoMenus = new[] { "SailwindCoop.Runtime.CoopMenuUI", "SailwindCoop.Runtime.GameMenuUI" };
         foreach (var menu in twoMenus)
             Assert(new[] { "OpenSoloImport", "ConfirmSoloImport" }.All(name => methods.Any(m =>

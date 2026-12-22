@@ -965,7 +965,13 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger.ReportError("[Coop] Avatar catalog tick failed", e, ref _avatarFailures);
             }
 
-            try { _gameMenu?.Tick(); }
+            try
+            {
+                _gameMenu?.Tick();
+#if EMBEDDED_HOST_PREVIEW
+                _menuUI?.TickSoloImport();
+#endif
+            }
             catch (System.Exception e)
             {
                 Plugin.Logger.ReportError("[Coop] Game menu failed", e, ref _gameMenuFailures);

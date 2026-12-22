@@ -22,8 +22,9 @@ namespace SailwindCoop.Runtime
             internal readonly string Text;
             internal readonly Approval Import;
             internal readonly FirstProfile NewProfile;
-            internal Page(Step next, string text, Approval import = null, FirstProfile newProfile = null)
-            { Next = next; Text = text; Import = import; NewProfile = newProfile; }
+            internal readonly FirstProfile.HeldNative Commit;
+            internal Page(Step next, string text, Approval import = null, FirstProfile newProfile = null, FirstProfile.HeldNative commit = null)
+            { Next = next; Text = text; Import = import; NewProfile = newProfile; Commit = commit; }
 
             internal string Action => Next == Step.Inspect ? "Preview this save" :
                 Next == Step.SetUpProfile ? "Set up this co-op profile" : Next == Step.Stage ? "Create private copy" : Next == Step.Deliver ? "Add copy to my worlds" :
@@ -240,7 +241,18 @@ namespace SailwindCoop.Runtime
         }
 
         private bool Live() => !_closed && _selectionCurrent();
-        internal void Close() => _closed = true;
+        internal void Close()
+        {
+            if (_closed) return;
+            _closed = true;
+            var task = _pending;
+            // A dismissed menu is not polled again. Release any held read that
+            // returns from the worker without ever running its key-only commit.
+            if (task != null) task.ContinueWith(finished =>
+            {
+                if (finished.Status == TaskStatus.RanToCompletion) finished.Result.Commit?.Dispose();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
         internal void NextSlot(Page shown)
         {
             if (_closed || Busy || !ReferenceEquals(shown, Current) || shown.Next != Step.Inspect) return;
@@ -261,19 +273,15 @@ namespace SailwindCoop.Runtime
             bool queued = false;
             try
             {
-                if (shown.Next == Step.SetUpProfile)
-                {
-                    if (shown.NewProfile == null) throw new InvalidDataException("Reopen the selected profile setup.");
-                    shown.NewProfile.ConfirmOnMainThread(Slot, _lease, Live);
-                    Current = new Page(Step.Inspect, "Local profile ready. Preview the Solo save again. No world was created or started.");
-                    return;
-                }
+                bool prepareKey = shown.Next == Step.SetUpProfile;
+                if (prepareKey && shown.NewProfile == null) throw new InvalidDataException("Reopen the selected profile setup.");
                 FirstProfile setup = null;
-                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup) : shown.Import.Selected;
+                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup) : shown.Import?.Selected;
                 _pending = Task.Run(() =>
                 {
                     try
                     {
+                        if (prepareKey) return shown.NewProfile.PrepareCommitOnWorker(Live);
                         if (setup != null) return setup.PreviewOnWorker(Live);
                         return shown.Next == Step.Inspect ? source.Inspect(Live) : source.Advance(shown, Live);
                     }
@@ -291,7 +299,20 @@ namespace SailwindCoop.Runtime
             var task = _pending;
             if (task == null || !task.IsCompleted) return;
             _pending = null;
-            if (!_closed) Current = task.GetAwaiter().GetResult();
+            var result = task.GetAwaiter().GetResult();
+            using (result.Commit)
+            {
+                if (_closed) return;
+                if (result.Commit == null) { Current = result; return; }
+                try
+                {
+                    // Only the result of the user's prior explicit setup click
+                    // carries custody. Poll never starts an import or creates a world.
+                    result.NewProfile.ConfirmOnMainThread(result.Commit, Slot, _lease, Live);
+                    Current = new Page(Step.Inspect, "Local profile ready. Preview the Solo save again. No world was created or started.");
+                }
+                catch (Exception ex) { Current = Failure(ex); }
+            }
         }
         private static Page Failure(Exception ex) => new Page(Step.Inspect, "Import not confirmed: " + ex.Message);
     }

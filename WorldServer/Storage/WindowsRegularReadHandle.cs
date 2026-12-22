@@ -79,13 +79,25 @@ namespace SailwindCoop.WorldServer
                     !QueryAttributes(handle, AttributeTagInfoClass, out var tags, (uint)Marshal.SizeOf<AttributeTagInfo>()) ||
                     (tags.Attributes & DirectoryReparseOrDevice) != 0x10 ||
                     !QueryStandard(handle, StandardInfoClass, out var standard, (uint)Marshal.SizeOf<StandardInfo>()) ||
-                    standard.Directory == 0 || standard.DeletePending != 0 || !MatchesFinalName(handle, path) ||
-                    !QueryFileId(handle, 18 /* FileIdInfo */, out var identity, (uint)Marshal.SizeOf<DirectoryFileId>()))
+                    standard.Directory == 0 || standard.DeletePending != 0 || !MatchesFinalName(handle, path))
                     throw new IOException("Cannot retain the exact ordinary local directory. Leave both worlds unchanged.");
-                storageIdentity = identity.Volume.ToString("X16") + identity.Low.ToString("X16") + identity.High.ToString("X16");
+                storageIdentity = ObjectIdentity(handle);
                 return handle;
             }
             catch { handle?.Dispose(); throw; }
+        }
+
+        internal static string NamedFileIdentity(SafeFileHandle handle, string path)
+        {
+            if (!Matches(handle, path)) throw new InvalidDataException("The selected ordinary primary changed.");
+            return ObjectIdentity(handle);
+        }
+
+        private static string ObjectIdentity(SafeFileHandle handle)
+        {
+            if (!QueryFileId(handle, 18 /* FileIdInfo */, out var id, (uint)Marshal.SizeOf<DirectoryFileId>()))
+                throw new IOException("Cannot identify the selected local filesystem object.");
+            return id.Volume.ToString("X16") + id.Low.ToString("X16") + id.High.ToString("X16");
         }
 
         private static bool MatchesFinalName(SafeFileHandle handle, string path)

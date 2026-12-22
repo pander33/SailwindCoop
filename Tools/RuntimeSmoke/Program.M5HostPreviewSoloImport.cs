@@ -121,10 +121,44 @@ internal static partial class Program
             try { M5SoloRefuses(() => Inspect(), "unavailable"); } finally { current.SetValue(null, held); }
             Assert(!File.Exists(f.Key), "Nonempty or no longer held slots never get a key from preview.");
             Inspect();
-            object[] init = { f.ConfigPath, native, true, null };
+            // Construct just the main-thread capture; no game object or personal path
+            // is required to exercise the real worker, file custody and dismissal.
+            var captured = Activator.CreateInstance(type, M5SoloInstance, null, new object[] {
+                M5SoloFixture.Slot, held, null, f.ConfigPath, native, f.Primary, null, null }, null);
+            var read = type.GetMethod("PreviewOnWorker", M5SoloInstance);
+            var verify = type.GetMethod("PrepareCommitOnWorker", M5SoloInstance);
+            var visible = read.Invoke(captured, new object[] { (Func<bool>)(() => true) });
+            var approval = M5SoloField(visible, "NewProfile");
+            object Recheck() => verify.Invoke(approval, new object[] { (Func<bool>)(() => true) });
+            using (var append = new FileStream(f.Primary, FileMode.Append, FileAccess.Write, FileShare.None)) append.WriteByte(11);
+            try { M5SoloRefuses(() => Recheck(), "changed"); } finally { File.WriteAllBytes(f.Primary, before); }
+            string previousPrimary = Path.Combine(f.Root, "previous-fixture-primary");
+            File.Move(f.Primary, previousPrimary); File.WriteAllBytes(f.Primary, before);
+            try { M5SoloRefuses(() => Recheck(), "changed"); }
+            finally { File.Delete(f.Primary); File.Move(previousPrimary, f.Primary); }
+            var pending = Recheck();
+            bool locked = false;
+            try { using var write = new FileStream(f.Primary, FileMode.Open, FileAccess.Write, FileShare.None); }
+            catch (IOException) { locked = true; }
+            Assert(locked && !File.Exists(f.Key), "Reverification keeps the actual native object read-only without creating a key.");
+            var flow = f.Plugin.GetType("SailwindCoop.Runtime.HostPreviewSoloImport", true);
+            var controller = Activator.CreateInstance(flow, M5SoloInstance, null, new object[] {held, (Func<bool>)(() => true), M5SoloFixture.Slot}, null);
+            var completed = typeof(System.Threading.Tasks.Task).GetMethod("FromResult").MakeGenericMethod(pending.GetType()).Invoke(null, new[] { pending });
+            flow.GetField("_pending", M5SoloInstance).SetValue(controller, completed);
+            flow.GetMethod("Close", M5SoloInstance).Invoke(controller, null);
+            using (var released = new FileStream(f.Primary, FileMode.Open, FileAccess.Write, FileShare.None)) { }
+            Assert(!File.Exists(f.Key), "Closing the menu drops even a completed native-file handoff without invoking its owner initializer.");
+            object[] init = { f.ConfigPath, native, true, null, true };
+            f.MakeIdentity(f.Key); byte[] competing = File.ReadAllBytes(f.Key);
+            Assert(!(bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init) && init[3] == null &&
+                File.ReadAllBytes(f.Key).SequenceEqual(competing), "First import never accepts or overwrites a key that appeared after approval.");
+            File.Delete(f.Key);
             Assert((bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init) && init[3] != null && File.Exists(f.Key),
                 "The existing ordinary initializer can create exactly one key in this eligible test profile.");
             M5SoloRefuses(() => Inspect(), "not empty");
+            Assert(!(bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init), "Exact create-only intent cannot adopt its own previous result as a new key.");
+            init[4] = false;
+            Assert((bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init), "The ordinary M4 New flow can still reopen the same existing owner.");
             Assert(before.SequenceEqual(File.ReadAllBytes(f.Primary)) && !Directory.Exists(worlds) && !Directory.Exists(staging),
                 "Setup alone starts no transfer; a fresh Solo preview must select the newly existing identity.");
         }
