@@ -20,6 +20,7 @@ internal static partial class Program
         Test("Random dice settlements conserve money across crashes, limits and shared wallets", () => TestDiceRandomSettlement(root));
         Test("Partial dice payouts keep the outcome and conserve money until the remainder is paid", () => TestDicePartialPayout(root));
         Test("Dice repeats stay harmless after leaving the visible history and the receipt window", () => TestDiceDedupWindow(root));
+        Test("Offline player reset keeps the stakes of an interrupted match and its next refund", () => TestDiceOfflineReset(root));
         Test("Old open dice stakes are refunded without inventing a match", () => TestDiceLegacyEscrow(root));
         Test("Damaged, conflicting and unknown dice storage is refused before the world changes", () => TestDiceDamagedStorage(root));
         Test("Dice history is private to its players and distinct from an unsupported server", () => TestDiceHistoryView(root));
@@ -866,5 +867,35 @@ internal static partial class Program
             Assert(completed > 40 && partial > 3, "the sequence must reach payouts and remainders: " + completed + "/" + partial);
         }
         finally { host.SimulateCrashDispose(); }
+    }
+
+    private static void TestDiceOfflineReset(string root)
+    {
+        string world = NewPlayableWorld(root, "dice-offline-reset");
+        Guid match = Guid.NewGuid();
+        Guid[] players;
+        ServerConfig config;
+        using (var host = OpenDiceWorld(world))
+        {
+            players = SeedDicePlayers(host);
+            config = host.Config;
+            Assert(host.Economy.TryFundDiceMatch(match, Guid.NewGuid(), 0, 0, 10, players, DiceUtc), "fund");
+            host.SimulateCrashDispose();
+        }
+        int code = WorldServerHost.RunOfflineResetPlayer(world, config, players[1].ToString("N"), out _, out string error);
+        Assert(code == 0, "offline reset of a promoted world: " + error);
+        Assert(DiskMarker(world) == DicePlayable && CheckpointWriter.TryLoadLatestValidReadOnly(world, out var stored, out _, out _) &&
+            stored.RequiredDurableFeatures == DicePlayable, "maintenance must not drop the fence");
+        using (var host = OpenDiceWorld(world, writer: false))
+        {
+            Assert(host.Economy.TryGetDiceMatch(match, out var receipt) && receipt.Outcome == DiceMatchOutcome.Cancelled &&
+                DiceCoins(host, players[0]) == 100, "the remaining player is refunded once");
+            Assert(host.Economy.DiceObligation(0) == 10 && host.Economy.HasUnsettledDiceEscrow(), "the removed player's share is held, not lost");
+            host.Database.GetOrCreatePlayer(players[1], "Dicer B", "");
+            int before = DiceCoins(host, players[1]);
+            host.Economy.RecoverDiceEscrows(refundOpen: false, DiceUtc);
+            Assert(DiceCoins(host, players[1]) == before + 10 && !host.Economy.HasUnsettledDiceEscrow(), "the share is paid when that identity returns");
+            host.SimulateCrashDispose();
+        }
     }
 }
