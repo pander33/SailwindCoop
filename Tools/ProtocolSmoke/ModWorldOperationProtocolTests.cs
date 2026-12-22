@@ -19,7 +19,7 @@ internal static class ModWorldOperationProtocolTests
             }}}
         };
         byte[] image = Wire.Encode(q);
-        if (!Wire.TryRead(image,out Wire.Request read) || read.Id != id || read.Created[0].BoatIndex != 0 ||
+        if (!Wire.TryRead(image,out Wire.Request read) || read.Id != id || read.Attempt != q.Attempt || read.Created[0].BoatIndex != 0 ||
             read.Updated[0].Revision != 14 || read.States[0].CreatedIndex != 0 || !read.States[0].Write.Value.SequenceEqual(new byte[]{5,6}))
             failures.Add("Mod world operation changed item identity, data or placement in transit.");
         for (int i = 0; i < image.Length; ++i)
@@ -28,11 +28,14 @@ internal static class ModWorldOperationProtocolTests
             Wire.TryRead(new byte[Wire.MaxBytes + 1], out Wire.Request _)) failures.Add("Oversized or padded operation accepted.");
         var query = new Wire.Request { Id = id, StatusOnly = true };
         if (!Wire.TryRead(Wire.Encode(query),out Wire.Request qr) || !qr.StatusOnly || qr.Id != id) failures.Add("Read-only status query lost its request.");
-        byte[] excess = (byte[])image.Clone(); excess[27] = Wire.Limit + 1;
+        byte[] excess = (byte[])image.Clone(); excess[43] = Wire.Limit + 1;
         if (Wire.TryRead(excess, out Wire.Request _)) failures.Add("More than 16 source items accepted.");
-        var answer = new Wire.Reply {Id = id, Status = OperationReceiptStatus.Applied, Durable = true, Intent = Wire.IntentHash(q), Created = new uint[]{5,8}};
+        var intent = Wire.IntentHash(q); q.Attempt = Guid.NewGuid();
+        if (!intent.SequenceEqual(Wire.IntentHash(q)) || !Wire.TryRead(Wire.EncodeJournalRequest(q),out Wire.Request saved) || saved.Attempt != Guid.Empty)
+            failures.Add("Transport attempts leaked into durable operation identity.");
+        var answer = new Wire.Reply {Id = id, Attempt = q.Attempt, Status = OperationReceiptStatus.Applied, Durable = true, Intent = Wire.IntentHash(q), Created = new uint[]{5,8}};
         byte[] result = Wire.Encode(answer);
-        if (!Wire.TryRead(result,out Wire.Reply rr) || !rr.Durable || !rr.Intent.SequenceEqual(answer.Intent) || !rr.Created.SequenceEqual(answer.Created) ||
+        if (!Wire.TryRead(result,out Wire.Reply rr) || rr.Attempt != q.Attempt || !rr.Durable || !rr.Intent.SequenceEqual(answer.Intent) || !rr.Created.SequenceEqual(answer.Created) ||
             Wire.TryRead(result.Take(result.Length-1).ToArray(),out Wire.Reply _) ||
             Wire.TryRead(result.Concat(new byte[]{0}).ToArray(),out Wire.Reply _)) failures.Add("World operation reply bounds or IDs changed.");
         answer.Durable = false; answer.Intent = Array.Empty<byte>();

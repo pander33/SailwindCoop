@@ -37,6 +37,8 @@ namespace SailwindCoop.Net
         internal sealed class Request
         {
             internal Guid Id;
+            // Correlates one send. Explicit status probes use a fresh attempt, not a new operation.
+            internal Guid Attempt = Guid.NewGuid();
             internal bool StatusOnly;
             internal uint BubbleEpoch;
             internal Item[] Consumed = Array.Empty<Item>(), Updated = Array.Empty<Item>();
@@ -47,6 +49,7 @@ namespace SailwindCoop.Net
         internal sealed class Reply
         {
             internal Guid Id;
+            internal Guid Attempt;
             internal OperationReceiptStatus Status;
             // Durable evidence is an actual recorded terminal decision for this exact intent.
             internal bool Durable;
@@ -62,11 +65,12 @@ namespace SailwindCoop.Net
             using (var sha = SHA256.Create()) return sha.ComputeHash(WriteRequest(r, true));
         }
         internal static byte[] Encode(Request r) => WriteRequest(r, false);
-        private static byte[] WriteRequest(Request r, bool identity)
+        internal static byte[] EncodeJournalRequest(Request r) => WriteRequest(r, false, true);
+        private static byte[] WriteRequest(Request r, bool identity, bool journal = false)
         {
             if (r == null || r.Id == Guid.Empty) throw Bad();
             var w = new NetDataWriter();
-            w.Put(Version); w.Put((byte)(r.StatusOnly ? 1 : 0)); BubbleWire.PutGuid(w, r.Id);
+            w.Put(Version); w.Put((byte)(r.StatusOnly ? 1 : 0)); BubbleWire.PutGuid(w, r.Id); BubbleWire.PutGuid(w, identity || journal ? Guid.Empty : r.Attempt);
             if (r.StatusOnly)
             {
                 if (r.BubbleEpoch != 0 || !Empty(r.Consumed) || !Empty(r.Updated) || !Empty(r.Created) ||
@@ -151,13 +155,13 @@ namespace SailwindCoop.Net
         internal static bool TryRead(byte[] data, out Request value)
         {
             value = null;
-            if (data == null || data.Length < 18 || data.Length > MaxBytes) return false;
+            if (data == null || data.Length < 34 || data.Length > MaxBytes) return false;
             try
             {
                 var r = new NetDataReader(data);
                 if (r.GetByte() != Version) return false;
                 int kind = r.GetByte(); if (kind > 1) return false;
-                var q = new Request { StatusOnly = kind == 1, Id = BubbleWire.ReadGuid(r) };
+                var q = new Request { StatusOnly = kind == 1, Id = BubbleWire.ReadGuid(r), Attempt = BubbleWire.ReadGuid(r) };
                 if (!q.StatusOnly)
                 {
                     q.BubbleEpoch = r.GetUInt(); int region = r.GetByte();
@@ -219,7 +223,7 @@ namespace SailwindCoop.Net
                 !reply.Durable && (reply.Status == OperationReceiptStatus.Applied || reply.Status == OperationReceiptStatus.DuplicateCached) ||
                 reply.Created == null || reply.Created.Length > Limit || reply.Error == null || reply.Error.Length > 120 ||
                 reply.Created.Length > 0 && reply.Status != OperationReceiptStatus.Applied && reply.Status != OperationReceiptStatus.DuplicateCached) throw Bad();
-            var w = new NetDataWriter(); w.Put(Version); BubbleWire.PutGuid(w, reply.Id);
+            var w = new NetDataWriter(); w.Put(Version); BubbleWire.PutGuid(w, reply.Id); BubbleWire.PutGuid(w, reply.Attempt);
             w.Put((byte)reply.Status); w.Put((byte)(reply.Durable ? 1 : 0));
             if (reply.Durable) w.Put(reply.Intent);
             w.Put((byte)reply.Created.Length);
@@ -230,12 +234,12 @@ namespace SailwindCoop.Net
         internal static bool TryRead(byte[] data, out Reply value)
         {
             value = null;
-            if (data == null || data.Length < 21 || data.Length > 600) return false;
+            if (data == null || data.Length < 38 || data.Length > 600) return false;
             try
             {
                 var r = new NetDataReader(data);
                 if (r.GetByte() != Version) return false;
-                var reply = new Reply { Id = BubbleWire.ReadGuid(r), Status = (OperationReceiptStatus)r.GetByte() };
+                var reply = new Reply { Id = BubbleWire.ReadGuid(r), Attempt = BubbleWire.ReadGuid(r), Status = (OperationReceiptStatus)r.GetByte() };
                 byte durable = r.GetByte(); if (durable > 1) return false;
                 reply.Durable = durable != 0;
                 if (reply.Durable) { reply.Intent = new byte[32]; r.GetBytes(reply.Intent, 32); }
