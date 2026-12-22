@@ -204,8 +204,15 @@ namespace SailwindCoop.WorldServer
 
         // Explicit New only. Unlike LoadOrCreate, neither primary nor backup
         // may be present, damaged, inaccessible or recovered into this name.
-        internal static bool TryCreateMissingOwnerKeyFile(string path, Func<bool> ownsSelectedSlot)
+        internal static bool TryCreateMissingOwnerKeyFile(string path, Func<bool> ownsSelectedSlot) =>
+            TryCreateMissingOwnerKeyWithOrigin(path, ownsSelectedSlot, out _, out _);
+
+        // Only public origin information leaves the scoped creation. Never
+        // report an unrelated existing key as one created by this request.
+        internal static bool TryCreateMissingOwnerKeyWithOrigin(string path, Func<bool> ownsSelectedSlot,
+            out Guid actor, out string publicKey)
         {
+            actor = Guid.Empty; publicKey = null;
             if (string.IsNullOrWhiteSpace(path) || ownsSelectedSlot == null ||
                 !ownsSelectedSlot() || !MissingKeyFile(path) || !MissingKeyFile(path + ".bak")) return false;
             ClientIdentity created = GenerateIdentity();
@@ -216,6 +223,7 @@ namespace SailwindCoop.WorldServer
                     if (!ownsSelectedSlot() || !MissingKeyFile(path) || !MissingKeyFile(path + ".bak"))
                         throw new IOException("The empty local owner profile changed before it could be created.");
                 });
+                actor = created.PlayerId; publicKey = ToHex(created.PublicKey);
                 return true;
             }
             finally { Array.Clear(created.PrivateKey, 0, created.PrivateKey.Length); }

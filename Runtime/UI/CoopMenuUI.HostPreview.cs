@@ -125,7 +125,6 @@ namespace SailwindCoop.Runtime
                     : "Saving and stopping your world...";
             }
             if (_previewSetup != null && (!CanOfferHostPreview || !_previewSetup.IsCurrent(_coop))) CloseHostSetup();
-            _previewSetup?.Import?.Poll();
             _previewHosting = RecoveryScope == null && _coop.HasCanonicalOwnerSession && _coop.EmbeddedOwnerPlaying;
             _previewStatus = _previewHosting ? _coop.HostActions.ReadStatus() : default;
             _previewScope = _previewHosting ? _coop.CaptureMainMenuExitApproval() : null;
@@ -156,6 +155,16 @@ namespace SailwindCoop.Runtime
             _previewSetup = null;
             _previewStop = null;
             return open;
+        }
+
+        // A confirmed profile commit belongs in Unity Update, never in the 3D
+        // presentation or the legacy F8 window's OnGUI/Layout snapshot.
+        internal void TickSoloImport()
+        {
+            var setup = _previewSetup;
+            if (setup?.Import == null) return;
+            if (!CanOfferHostPreview || !setup.IsCurrent(_coop)) { CloseSoloImport(setup); return; }
+            setup.Import.Poll();
         }
 
         internal void OpenSoloImport(HostPreviewSetup setup)

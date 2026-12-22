@@ -1933,6 +1933,7 @@ internal static partial class Program
         public NativeDomainContract PendingNativeDomains;
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
+        public bool ReceivedFinalServerDrain;
         public RejectReason LastRejectReason;
         public readonly List<byte[]> ReceivedTemplateChunks = new List<byte[]>();
         public readonly List<RelayStampedEnvelopeMsg> StampedEnvelopes = new List<RelayStampedEnvelopeMsg>();
@@ -2014,6 +2015,10 @@ internal static partial class Program
                         ReceivedAll.Add(rj);
                         LastRejectReason = rj.Reason;
                     }
+                    else if (dt == MsgType.Disconnect && Protocol.ReadBody(dt, info.AdditionalData) is DisconnectMsg stop &&
+                        info.Reason == DisconnectReason.RemoteConnectionClose && info.AdditionalData.EndOfData &&
+                        stop.Reason == DisconnectMsg.WorldServerDrainReason)
+                        ReceivedFinalServerDrain = true;
                 }
             }
             catch { }
@@ -2035,6 +2040,9 @@ internal static partial class Program
                     ReceivedAll.Add(msg);
                     ReceivedChannelMessages.Add((type, channelNumber, msg));
                 }
+                if (msg is DisconnectMsg stop && reader.EndOfData && stop.Reason == DisconnectMsg.WorldServerDrainReason &&
+                    channelNumber == PeerExt.InteractiveChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
+                    ReceivedFinalServerDrain = true;
                 if (msg is HelloExtAckMsg ack)
                 {
                     if (ack.Mode == 0 && AutoCompleteChallenge)

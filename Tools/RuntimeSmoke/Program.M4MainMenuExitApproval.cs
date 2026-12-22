@@ -76,11 +76,12 @@ internal static partial class Program
         var embeddedStop = Find(embedded, "TrySaveAndStopForMainMenu");
         var failure = Find(coopCode, "HandleEmbeddedMenuFailure");
         var recovery = Find(coopCode, "LeaveFailedEmbeddedWorld");
+        var borrowedExit = Find(coopCode, "LeaveTerminatedBorrowedWorld");
         Assert(Calls(exit, "HandleEmbeddedMenuFailure") && Calls(failure, "get_RecoveryRequired") &&
             Calls(failure, "LeaveFailedEmbeddedWorld") && Calls(failure, "get_RetainsHostedWorld") && Calls(failure, "AbortLeaveWorld") &&
             Calls(Find(coopCode, "Update"), "LeaveFailedEmbeddedWorld") &&
-            Calls(recovery, "CommitBoundMainMenuDeparture") && Calls(recovery, "TeardownSession") &&
-            !Calls(recovery, "AbortLeaveWorld") && !Calls(recovery, "StartMenuWorldSave") &&
+            Calls(recovery, "LeaveTerminatedBorrowedWorld") && Calls(borrowedExit, "CommitBoundMainMenuDeparture") && Calls(borrowedExit, "TeardownSession") &&
+            !Calls(borrowedExit, "AbortLeaveWorld") && !Calls(borrowedExit, "StartMenuWorldSave") &&
             Calls(Find(embedded, "TickRealtime"), "StopFailedHost"),
             "terminal recovery must leave the borrowed scene without another save, including between frames");
         var stopTransaction = Find(embedded, "TryRunMenuStop");
@@ -107,7 +108,8 @@ internal static partial class Program
         Assert(CallIndex(finalSample, "get_SessionId") >= 0 &&
             CallIndex(finalSample, "get_SessionId") < CallIndex(finalSample, "TryCaptureEmbeddedOwnerCheckpoint") &&
             CallIndex(finalSample, "TryCaptureEmbeddedOwnerCheckpoint") < direct &&
-            apply?.Parameters.Count == 4 && apply.Parameters[3].ParameterType.FullName == "System.UInt64" &&
+            apply?.Parameters.Count == 5 && apply.Parameters[3].ParameterType.FullName == "System.UInt64" &&
+            apply.Parameters[4].ParameterType.FullName == "SailwindCoop.WorldServer.EmbeddedWallDeckRetention[]" &&
             direct + 1 < sampleIl.Count && sampleIl[direct + 1].OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
             !Calls(finalSample, "FlushToServerNow") && !Calls(finalSample, "GetEmbeddedClientFlushCounters"),
             "the exact captured state and bound session require a successful direct result, not a resubmitted UDP packet or any heartbeat");

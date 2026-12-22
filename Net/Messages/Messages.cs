@@ -371,6 +371,9 @@ namespace SailwindCoop.Net
 
     public sealed class DisconnectMsg : INetMessage
     {
+        // Reserved reason on the existing WorldServer drain packet. Old clients
+        // still display it; the disconnect wire shape is unchanged.
+        internal const string WorldServerDrainReason = "Server draining";
         public string Reason = "";
 
         public MsgType Type => MsgType.Disconnect;

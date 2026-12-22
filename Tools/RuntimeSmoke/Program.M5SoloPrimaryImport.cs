@@ -32,6 +32,8 @@ internal static partial class Program
                 {
                     Test("M5 HostPreview copies only after each explicit action, recovers on reopening and selects ordinary Continue", () =>
                         M5HostPreviewSoloCopy(Fixture("ui")));
+                    Test("M5 HostPreview offers an empty co-op profile without creating a key or importing until separately confirmed", () =>
+                        M5HostPreviewFirstProfile(Fixture("ui-first")));
                     Test("M5 HostPreview refuses changed source, revoked selection and nonliteral slot before creating directories", () =>
                         M5HostPreviewSoloReject(Fixture("ui-refuse")));
                 }
@@ -1091,6 +1093,19 @@ internal static partial class Program
         Assert(methods.Where(m => m.DeclaringType.FullName.StartsWith(flow, StringComparison.Ordinal))
             .All(m => !Calls(m, c => c.Name == "TryStartContinue" || c.Name == "TryStartNew" || c.Name == "TryStartOwner")),
             "An import may not implicitly start a world.");
+        var firstProfileCalls = methods.Where(m => m.DeclaringType.FullName.StartsWith(flow, StringComparison.Ordinal) &&
+            Calls(m, c => c.Name == "TryPrepareExplicitNewOwnerProfile")).ToArray();
+        Assert(firstProfileCalls.Length == 1 && firstProfileCalls[0].Name == "ConfirmOnMainThread" &&
+            firstProfileCalls[0].DeclaringType.FullName == flow + "/FirstProfile" &&
+            methods.Where(m => Calls(m, c => c.DeclaringType.FullName == flow + "/FirstProfile" && c.Name == "ConfirmOnMainThread"))
+                .Select(m => m.DeclaringType.FullName + ":" + m.Name).SequenceEqual(new[] { flow + ":Poll" }) &&
+            !Calls(firstProfileCalls[0], c => c.Name == "PrepareForEmbedded" || c.Name == "Stage" || c.Name == "Activate"),
+            "Only the explicit preview setup button can call the regular M4 owner initializer; it grants no world action.");
+        var pollOwners = methods.Where(m => Calls(m, c => c.DeclaringType.FullName == flow && c.Name == "Poll"))
+            .Select(m => m.DeclaringType.FullName + ":" + m.Name).ToArray();
+        Assert(pollOwners.SequenceEqual(new[] { "SailwindCoop.Runtime.CoopMenuUI:TickSoloImport" }) &&
+            methods.Where(m => Calls(m, c => c.Name == "TickSoloImport")).Select(m => m.DeclaringType.FullName + ":" + m.Name)
+                .SequenceEqual(new[] { "SailwindCoop.Runtime.CoopBehaviour:Update" }), "Confirmed profile writes never run in OnGUI/Layout.");
         var twoMenus = new[] { "SailwindCoop.Runtime.CoopMenuUI", "SailwindCoop.Runtime.GameMenuUI" };
         foreach (var menu in twoMenus)
             Assert(new[] { "OpenSoloImport", "ConfirmSoloImport" }.All(name => methods.Any(m =>

@@ -104,13 +104,16 @@ namespace SailwindCoop.Runtime
             catch (Exception e) when (IsReadFailure(e)) { return false; }
         }
 
-        // Only the explicit ordinary New command reaches this step. Read-only
-        // New/Continue selection still needs a previously available identity.
+        // Explicit owner action only. New may reuse its existing owner; the
+        // separately confirmed first-import action can only create its own new primary.
         internal static bool TryInitializeForExplicitNew(string configDirectory, string saveDirectory,
-            bool mayCreate, out EmbeddedOwnerProfile profile)
+            bool mayCreate, out EmbeddedOwnerProfile profile, bool requireCreated = false,
+            LocalInstanceSlot.Lease expectedLease = null)
         {
             profile = null;
-            var selected = LocalInstanceSlot.ReadActiveOwnerLease();
+            // A separately displayed first-import selection cannot reselect whichever
+            // slot happens to be active by the time the create reservation is acquired.
+            var selected = requireCreated ? expectedLease : LocalInstanceSlot.ReadActiveOwnerLease();
             if (selected == null || string.IsNullOrWhiteSpace(configDirectory)) return false;
 
             using var initialization = LocalInstanceSlot.TryBeginOwnerKeyInitialization(selected);
@@ -120,7 +123,7 @@ namespace SailwindCoop.Runtime
             if (!StillEligible()) return false;
             if (TryRead(configDirectory, out var existing))
             {
-                if (!ReferenceEquals(existing._lease, selected) || !StillEligible()) return false;
+                if (requireCreated || !ReferenceEquals(existing._lease, selected) || !StillEligible()) return false;
                 profile = existing;
                 return true;
             }
@@ -143,6 +146,14 @@ namespace SailwindCoop.Runtime
                     if (!StillEligible()) return false;
                     VerifyKeyLocation(key);
                     return StillEligible();
+                }
+                if (requireCreated)
+                {
+                    if (!IdentityCrypto.TryCreateMissingOwnerKeyWithOrigin(key, OwnsCommitTarget, out var actor, out var publicKey)) return false;
+                    var primary = EmbeddedLocalOwnerPin.ReadExactPrimary(key);
+                    if (!primary.MatchesSelection(key, actor, publicKey) || !StillEligible()) return false;
+                    profile = new EmbeddedOwnerProfile(selected, config, key, primary);
+                    return true;
                 }
                 if (!IdentityCrypto.TryCreateMissingOwnerKeyFile(key, OwnsCommitTarget) ||
                     !TryRead(config, out var created) || !ReferenceEquals(created._lease, selected) ||
@@ -227,15 +238,17 @@ namespace SailwindCoop.Runtime
         internal bool HasCachedEmbeddedOwnerProfile(EmbeddedOwnerProfile profile) =>
             profile != null && profile.IsHeld(Paths.ConfigPath) && profile.Matches(_identity) && PlayerId == profile.PlayerId;
 
-        internal bool TryPrepareExplicitNewOwnerProfile(out EmbeddedOwnerProfile profile)
+        internal bool TryPrepareExplicitNewOwnerProfile(out EmbeddedOwnerProfile profile, bool requireCreated = false,
+            LocalInstanceSlot.Lease expectedLease = null)
         {
             profile = null;
             if (_disposed || IsolatedUnityQa.FixtureBuild || State != DedicatedClientState.Idle) return false;
             // An already cached actor cannot become the author of another key
             // merely because its currently selected file went missing.
             var cached = _identity;
+            if (requireCreated && cached != null) return false;
             if (!EmbeddedOwnerProfile.TryInitializeForExplicitNew(Paths.ConfigPath,
-                    UnityEngine.Application.persistentDataPath, mayCreate: cached == null, out var exact) ||
+                    UnityEngine.Application.persistentDataPath, mayCreate: cached == null, out var exact, requireCreated, expectedLease) ||
                 _disposed || State != DedicatedClientState.Idle || !ReferenceEquals(_identity, cached) ||
                 (cached != null && !HasCachedEmbeddedOwnerProfile(exact))) return false;
             profile = exact;

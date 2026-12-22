@@ -28,6 +28,10 @@ internal static partial class Program
             var startNew = Find(gateway, "TryStartNew");
             var startContinue = Find(gateway, "TryStartContinue");
             var explicitProfile = Find(Runtime("DedicatedClientSession"), "TryPrepareExplicitNewOwnerProfile");
+            // In HostPreview only, the independently confirmed first-profile button may
+            // prepare the ordinary owner identity. It must not reach host start or world creation.
+            var importProfile = Runtime("HostPreviewSoloImport")?.NestedTypes.Single(t => t.Name == "FirstProfile");
+            var importConfirm = importProfile == null ? null : Find(importProfile, "ConfirmOnMainThread");
             var adapter = host.NestedTypes.Single(t => t.Name == "StandardOwnerPreparation");
             var link = host.NestedTypes.Single(t => t.Name == "StandardOwnerLink");
             Assert(!command.IsPublic && !selector.IsPublic && !newCommand.IsPublic && !explicitProfile.IsPublic &&
@@ -35,7 +39,7 @@ internal static partial class Program
                     Calls(m, newCommand.Name) || (m != resume && Calls(m, selector.Name)) ||
                     (m != startNew && Calls(m, create.Name)) || (m != startContinue && Calls(m, resume.Name)) ||
                     (m != newCommand && Calls(m, command.Name)) ||
-                    (m != newCommand && m != create && Calls(m, explicitProfile.Name)) ||
+                    (m != newCommand && m != create && m != importConfirm && Calls(m, explicitProfile.Name)) ||
                     (m != explicitProfile && Calls(m, "TryInitializeForExplicitNew"))) &&
                 Calls(startNew, create.Name) && Calls(startContinue, resume.Name) &&
                 Ordered(resume, selector.Name, "MatchesListing", "TryPrepareStandardEmbeddedOwner", "TryStartPreparedOwner") &&
