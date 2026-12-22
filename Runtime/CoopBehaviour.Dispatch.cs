@@ -213,7 +213,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.EconomicEventsState:
                     EconomicEventsCompat.OnRemote((EconomicEventsStateMsg)msg, fromPeer); break;
                 case MsgType.ThrowingHookPull:
-                    ThrowingHooksCompat.OnPull((ThrowingHookPullMsg)msg, fromPeer); break;
+                    ThrowingHooksCompat.OnPull((ThrowingHookPullMsg)msg); break;
                 case MsgType.SailPaint:
                     SailCustomizationCompat.Receive((SailPaintMsg)msg, fromPeer); break;
                 case MsgType.RadioState:

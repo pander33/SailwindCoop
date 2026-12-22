@@ -4992,6 +4992,7 @@ internal static partial class Program
                 "Active hook lease holder must not be released when a contender tries the same hook");
             Assert(!cap.Sent.Any(p => p.SessionId == leaderSid),
                 "Contender rejection must not forward foreign Update to leader");
+            AssertThrowingHookLeaderRelease(cap, SendMsg, leaderSid, requesterSid, bystanderSid);
 
             cap.Sent.Clear();
             host.OnPeerDisconnected(requesterSid, "throw-disconnect");
