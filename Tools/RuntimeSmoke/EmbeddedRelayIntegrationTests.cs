@@ -14,6 +14,7 @@ internal static class EmbeddedRelayIntegrationTests
 
     internal static void Run(Action<string, Action> test, Action<Action<Assembly>> withRuntimeAssembly)
     {
+        EmbeddedRelayInvitationTests.Run(test);
         test("M6 SteamJoinLink isolates EmbeddedRelay links from legacy Classic SteamPeer and Dedicated UDP links",
             TestSteamJoinLinkEmbeddedRelay);
         test("M6 EmbeddedHostController and DedicatedClientSession wire Steam Relay lifecycle, pump order and isolation",

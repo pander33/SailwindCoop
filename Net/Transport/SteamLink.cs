@@ -85,6 +85,7 @@ namespace SailwindCoop.Net
         public static void Tick()
         {
             if (!Ready) return;
+            if (RelayInvitations.IsWaiting) RelayInvitations.ObserveAccount(InviteAccount);
             try { TickCore(); }
             catch (Exception e) { Plugin.Logger.ReportError("[Steam] Callback pump failed", e, ref _tickFailures); }
         }
@@ -153,6 +154,21 @@ namespace SailwindCoop.Net
         }
 
         private static readonly Func<JoinLinkTarget> _takeDedicatedJoinRequest = TakeDedicatedJoinRequestCore;
+        private static readonly EmbeddedRelayInvitations RelayInvitations = new EmbeddedRelayInvitations();
+        private static ulong InviteAccount => IsInviteAvailable ? MyId : 0UL;
+
+        // Opt-in only. A window is valid for this signed-in account and this particular menu/attempt.
+        // These methods do not initialize Steam, advertise a host, or allow the public join path to dial.
+        internal static EmbeddedRelayInvitations.Window OpenRelayInviteWindow() => RelayInvitations.Open(InviteAccount);
+        internal static void CloseRelayInviteWindow(EmbeddedRelayInvitations.Window window) => RelayInvitations.Close(window);
+        internal static bool TryTakeRelayInvite(EmbeddedRelayInvitations.Window window, out EmbeddedSteamRelayTarget target)
+        {
+            target = default;
+            return RelayInvitations.IsWaiting && RelayInvitations.TryTake(window, InviteAccount, out target);
+        }
+        internal static bool CaptureRelayInvite(ulong invitingAccount, JoinLinkTarget parsed) =>
+            RelayInvitations.IsWaiting && RelayInvitations.Capture(InviteAccount, invitingAccount, parsed);
+        internal static void SupersedeRelayInvite() => RelayInvitations.DiscardPending();
 
         public static bool FailureIsFinal => false;
         public static ulong TakeJoinRequest() => 0UL;
@@ -160,6 +176,7 @@ namespace SailwindCoop.Net
 
         public static void Shutdown()
         {
+            RelayInvitations.Reset();
             if (!Ready) return;
             Ready = false;
             try { ShutdownCore(); } catch { }
@@ -460,7 +477,15 @@ namespace SailwindCoop.Net
                 {
                     Plugin.Logger.LogInfo("[Steam] Dedicated server join requested through Steam: " + friend.Name +
                                           " -> " + parsed.Host + ":" + parsed.Port);
+                    SteamLink.SupersedeRelayInvite();
                     _dedicatedJoinRequest = parsed;
+                    return;
+                }
+                if (parsed.Kind == JoinLinkTargetKind.EmbeddedRelay)
+                {
+                    // A forwarded Relay URL is not the origin of the native callback. Only the
+                    // advertised owner's own warm invite may supersede a previously accepted UDP invite.
+                    if (SteamLink.CaptureRelayInvite(friend.Id, parsed)) _dedicatedJoinRequest = default;
                     return;
                 }
             }
@@ -476,6 +501,7 @@ namespace SailwindCoop.Net
 
         public static void Shutdown()
         {
+            _dedicatedJoinRequest = default;
             if (_dedicatedPresence.HasOwner)
             {
                 try { TryClearDedicatedPresence(); } catch { }

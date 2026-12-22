@@ -278,6 +278,13 @@ internal static partial class Program
             Console.WriteLine("Embedded final character: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--m6-steam-invites-only"))
+        {
+            EmbeddedRelayInvitationTests.Run(Test);
+            RunDedicatedSteamInviteTests();
+            Console.WriteLine("M6 offline Steam invites: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--m6-relay-adapter-only"))
         {
             EmbeddedRelayAdapterTests.Run(Test);
