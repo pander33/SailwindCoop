@@ -500,10 +500,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.GameplayNotice:
                 {
                     var notice = (GameplayNoticeMsg)msg;
-                    if (dedicated) _notifications?.AddWithPlayerNames(notice, SessionGateway.GetPlayerName);
-                    else _notifications?.Add(notice, legacyTransport);
+                    _notifications?.AddWithPlayerNames(notice, SessionGateway.GetPlayerName);
                     Sleep?.OnNotice(notice);
-                    OriginCatchUp.OnNotice(notice, legacyTransport);
+                    OriginCatchUp.OnNotice(notice);
                     break;
                 }
                 case MsgType.SaveSnapshotBegin:

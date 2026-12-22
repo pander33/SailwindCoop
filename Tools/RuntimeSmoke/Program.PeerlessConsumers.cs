@@ -15,6 +15,8 @@ internal static partial class Program
         "PostalExpansionCompat",
         "VittlesCompat",
         "WindTotemSync",
+        "OriginCatchUp",
+        "CoopNotifications",
     };
 
     private static void VerifyPeerlessConsumers()

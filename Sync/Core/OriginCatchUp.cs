@@ -149,7 +149,6 @@ namespace SailwindCoop.Sync
         private static bool IsClient()
         {
             var coop = CoopBehaviour.Instance;
-            var net = coop?.Net;
             return coop != null && coop.PlayingCoop && SessionGateway.IsBubbleMember();
         }
 
@@ -185,7 +184,7 @@ namespace SailwindCoop.Sync
         /// between the two players; a player who came along with the host takes the host's.
         /// It waits for the boat to arrive: until then this player is not where the host is.
         /// </summary>
-        public static void OnNotice(GameplayNoticeMsg msg, CoopNet net)
+        public static void OnNotice(GameplayNoticeMsg msg)
         {
             try
             {
@@ -247,12 +246,7 @@ namespace SailwindCoop.Sync
         {
             var coop = CoopBehaviour.Instance;
             if (coop == null) return;
-            bool p2pHost = coop.Net != null && coop.Net.State == LinkState.Connected &&
-                CoopNet.IsP2PHost(coop.Net) && coop.Net.PeerCount > 0;
-            bool dedicatedLeader = SessionGateway.IsDedicatedPlaying &&
-                SessionGateway.IsBubbleLeader() &&
-                (coop.Dedicated?.Bubbles?.OtherMemberCount ?? 0) > 0;
-            if (!p2pHost && !dedicatedLeader) return;
+            if (!SessionGateway.IsBubbleLeader() || (coop.Dedicated?.Bubbles?.OtherMemberCount ?? 0) <= 0) return;
             coop.CrestWater?.OnHostOriginJump();
             var m = FloatingOriginManager.instance;
             if (m != null && m.shiftDistance > 0f)
@@ -261,10 +255,7 @@ namespace SailwindCoop.Sync
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
                 string steps = Mathf.RoundToInt(offset.x / m.shiftDistance).ToString(inv) + "," +
                                Mathf.RoundToInt(offset.z / m.shiftDistance).ToString(inv);
-                if (p2pHost)
-                    coop.Net.BroadcastNotice(GameplayNoticeKind.OriginOffset, 0, steps);
-                else
-                    coop.Dedicated?.Bubbles?.SendNoticeToOtherMembers(GameplayNoticeKind.OriginOffset, steps);
+                coop.Dedicated.Bubbles.SendNoticeToOtherMembers(GameplayNoticeKind.OriginOffset, steps);
                 Plugin.Logger.LogInfo("[OriginCatchUp] host offset sent: " + steps + " steps");
             }
             if (coop.SavingForJoin) return;
