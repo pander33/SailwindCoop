@@ -47,6 +47,7 @@
     <Compile Include="..\..\Runtime\Diagnostics\PatchHookCatalog.cs" Link="PatchHookCatalog.cs" />
     <Compile Include="..\..\Runtime\Diagnostics\PatchHealth.cs" Link="PatchHealth.cs" />
     <Compile Include="..\..\Runtime\Diagnostics\ClientAcceptanceTelemetry.cs" Link="ClientAcceptanceTelemetry.cs" />
+    <Compile Include="..\..\Runtime\Session\EmbeddedOwnerReconnectPolicy.cs" Link="EmbeddedOwnerReconnectPolicy.cs" />
     <Compile Include="..\..\Sync\World\InteractionActionCatalog.cs" Link="InteractionActionCatalog.cs" />
     <Compile Include="..\..\Sync\World\InteractionContext.cs" Link="InteractionContext.cs" />
     <Compile Include="..\..\Sync\Core\DeferredToggle.cs" Link="DeferredToggle.cs" />

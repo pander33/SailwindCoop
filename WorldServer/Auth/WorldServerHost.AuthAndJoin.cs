@@ -448,7 +448,8 @@ namespace SailwindCoop.WorldServer
 #if EMBEDDED_OWNER_UNITY_QA
             guestStockJoin?.ObserveOrdinaryResult(session, hello, true, playerId, authPubKeyHex, RejectReason.None);
 #endif
-            if (IsSessionLocked && !Identity.IsAdmin(playerId, authPubKeyHex))
+            if (IsSessionLocked && !Identity.IsAdmin(playerId, authPubKeyHex) &&
+                !IsVerifiedEmbeddedOwnerBypassingSessionLock(session, playerId, authPubKeyHex))
             {
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) + ": session is locked by the host.");
                 _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Session is locked by the host.");
@@ -689,7 +690,8 @@ namespace SailwindCoop.WorldServer
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
-            if (IsSessionLocked && !Identity.IsAdmin(playerId, pubHex))
+            if (IsSessionLocked && !Identity.IsAdmin(playerId, pubHex) &&
+                !IsVerifiedEmbeddedOwnerBypassingSessionLock(session, playerId, pubHex))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Session is locked by the host.");
                 _sessionsById.Remove(session.SessionId);
@@ -710,6 +712,17 @@ namespace SailwindCoop.WorldServer
                 , unityQaOriginalOffer, pubHex
 #endif
             );
+        }
+
+        private bool IsVerifiedEmbeddedOwnerBypassingSessionLock(WorldClientSession session, Guid playerId, string pubKeyHex)
+        {
+            if (session == null || playerId == Guid.Empty || string.IsNullOrEmpty(pubKeyHex))
+                return false;
+            if (_embeddedGuestAdmission != null)
+                return _embeddedGuestAdmission.IsArmedOwnerSession(session, playerId, pubKeyHex);
+            if ((_transport as LiteNetLibWorldTransport)?.RequiredLoopbackOwner is EmbeddedWorldOrigin requiredOwner)
+                return requiredOwner.Matches(Database.WorldId, Database.WorldEpoch, playerId, pubKeyHex);
+            return false;
         }
 
         private bool EvaluateFirstClientOfferedSimulationMods(HelloExtMsg hello, ServerModCatalogSnapshot catalog, out string detail)

@@ -147,6 +147,8 @@ namespace SailwindCoop.WorldServer
             if (IsSessionLocked == locked) return;
             IsSessionLocked = locked;
             EmitLog(locked ? "Session locked: new remote peers will be rejected." : "Session opened: accepting new peers.");
+            if (locked && !_disposed && _embeddedGuestAdmission != null)
+                RetirePreviousEmbeddedGuestJoins(_embeddedGuestAdmission);
         }
         public long ReplayedWalRecords { get; private set; }
         private readonly bool _offlineMaintenanceMode;

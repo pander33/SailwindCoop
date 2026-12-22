@@ -356,12 +356,25 @@ namespace SailwindCoop.WorldServer
             return retired.ToArray();
         }
 
+        internal bool IsArmedOwnerSession(WorldClientSession session, Guid player, string publicKey)
+        {
+            var seat = session == null ? null : Find(session.SessionId);
+            return seat?.Owner != null && !seat.ServerRetired &&
+                OwnsOwner(seat.Owner) &&
+                IsExactSession(seat, session) &&
+                ReferenceEquals(seat.Owner.Seat, seat) &&
+                player != Guid.Empty &&
+                player == _origin.OwnerPlayerId &&
+                string.Equals(publicKey, _origin.OwnerPublicKey, StringComparison.Ordinal);
+        }
+
         internal bool IsRetiredGuest(WorldClientSession session)
         {
             var seat = session == null ? null : Find(session.SessionId);
             if (seat?.GuestsOf == null || session.Stage == PeerJoinStage.Playing || !IsExactSession(seat, session))
                 return false;
-            if (!ReferenceEquals(seat.GuestsOf, _published)) return true;
+            if (_host.IsSessionLocked || _host.PreparingStop || !ReferenceEquals(seat.GuestsOf, _published))
+                return true;
             // Never treat a re-entrant ReadProof guard as transport revocation.
             return !_reading && seat.TransportStillAllowed != null && !ReadProof(seat.TransportStillAllowed);
         }
@@ -431,9 +444,10 @@ namespace SailwindCoop.WorldServer
             if (gate == null) return true;
             // Do not redo the signature or retain credentials. At late cuts
             // recheck the same stock ACL/lock used by ModSyncResult.
+            bool allowLocked = !IsSessionLocked || IsVerifiedEmbeddedOwnerBypassingSessionLock(session, player, key);
             if (gate.AllowsAuthenticatedJoin(session, player, key, wantsModCheck) &&
                 (!final || (!Identity.IsBanned(player, key) &&
-                    (Identity.IsAdmin(player, key) || (!IsSessionLocked && Identity.IsWhitelisted(player, key))))))
+                    (Identity.IsAdmin(player, key) || (allowLocked && Identity.IsWhitelisted(player, key))))))
                 return true;
             if (disconnectOnDeny) RefuseRetiredEmbeddedJoin(session);
             return false;

@@ -295,6 +295,55 @@ namespace SailwindCoop.WorldServer
                 return ExecuteCommittedAdminCommand(commandLine, callerSessionId, out postReplyAction);
         }
 
+        internal bool TrySetEmbeddedWorldPaused(bool paused, out bool effectivePaused)
+        {
+            effectivePaused = _paused;
+            if (!CanPumpEmbeddedWorld || PreparingStop || RequiresStorageRecovery || Wal.HasOpenFrame)
+                return false;
+            Action publishEvent;
+            lock (WalTx.SyncRoot)
+            {
+                if (!CanPumpEmbeddedWorld || PreparingStop || RequiresStorageRecovery || Wal.HasOpenFrame)
+                {
+                    effectivePaused = _paused;
+                    return false;
+                }
+                publishEvent = ApplyWorldPausedChangeLocked(paused);
+                effectivePaused = _paused;
+            }
+            publishEvent?.Invoke();
+            effectivePaused = _paused;
+            return CanPumpEmbeddedWorld && !PreparingStop && !RequiresStorageRecovery && effectivePaused == paused;
+        }
+
+        private Action ApplyWorldPausedChangeLocked(bool nextPaused)
+        {
+            if (nextPaused == _paused) return null;
+            _paused = nextPaused;
+            _pauseRevision++;
+            PauseStateMsg pMsg = BuildPauseStateMsg();
+            var targets = new List<uint>();
+            foreach (var sess in _sessionsById.Values)
+            {
+                if (sess.Stage == PeerJoinStage.Playing)
+                    targets.Add(sess.SessionId);
+            }
+            for (int i = 0; i < targets.Count; i++)
+            {
+                if (_sessionsById.TryGetValue(targets[i], out var sess) && sess.Stage == PeerJoinStage.Playing)
+                    _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, pMsg);
+            }
+            if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.WorldPausedChangedEvent>())
+            {
+                bool pausedSnapshot = _paused;
+                return () => Events.Publish(new SailwindCoop.Server.Contracts.WorldPausedChangedEvent
+                {
+                    IsPaused = pausedSnapshot,
+                });
+            }
+            return null;
+        }
+
         private string ExecuteCommittedAdminCommand(string commandLine, uint? callerSessionId, out Action postReplyAction)
         {
             postReplyAction = null;
@@ -523,24 +572,7 @@ namespace SailwindCoop.WorldServer
                     else
                         return "Usage: pause [on|off]";
 
-                    if (nextPaused != _paused)
-                    {
-                        _paused = nextPaused;
-                        _pauseRevision++;
-                        PauseStateMsg pMsg = BuildPauseStateMsg();
-                        foreach (var sess in _sessionsById.Values)
-                        {
-                            if (sess.Stage == PeerJoinStage.Playing)
-                                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, pMsg);
-                        }
-                        if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.WorldPausedChangedEvent>())
-                        {
-                            Events.Publish(new SailwindCoop.Server.Contracts.WorldPausedChangedEvent
-                            {
-                                IsPaused = _paused,
-                            });
-                        }
-                    }
+                    postReplyAction = ApplyWorldPausedChangeLocked(nextPaused);
                     return "Paused=" + _paused;
                 }
 

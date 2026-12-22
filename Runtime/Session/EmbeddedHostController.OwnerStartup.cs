@@ -118,7 +118,10 @@ namespace SailwindCoop.Runtime
         {
             scope = default;
             var client = preparation?.Client;
-            return IsCurrentOwnerPreparation(preparation) && preparation.ConnectTicket == ticket &&
+            bool expectedTicket = _publishedOwnerTicket > 0L
+                ? ticket == _publishedOwnerTicket
+                : preparation?.ConnectTicket == ticket;
+            return IsCurrentOwnerPreparation(preparation) && expectedTicket &&
                 client?.HasCachedEmbeddedOwnerProfile(preparation.Profile) == true &&
                 client.TryReadPublishedOwnerRoute(ticket, _ownerPort, out int localPort, out scope) &&
                 _startCandidates.MatchesOwnerRoute(preparation.Candidate, _ownerPort, localPort, client.PlayerId,
@@ -221,6 +224,7 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
+                OwnerReconnect.Reset();
                 preparation.Client?.Telemetry.AbandonJoinAttempt(preparation.ConnectTicket);
                 exact?.DetachForOwnerRetirement(preparation);
                 OnOwnerDetached(preparation);

@@ -22,10 +22,17 @@ namespace SailwindCoop.Runtime
         internal int Connected { get; }
         internal long CheckpointGeneration { get; }
         internal bool Paused { get; }
+        internal bool Locked { get; }
         internal bool LoopbackOnly { get; }
 
         internal EmbeddedHostStatus(Core core, Owner owner, int udpPort, int playing, int connected,
             long generation, bool paused, bool loopbackOnly)
+            : this(core, owner, udpPort, playing, connected, generation, paused, locked: false, loopbackOnly)
+        {
+        }
+
+        internal EmbeddedHostStatus(Core core, Owner owner, int udpPort, int playing, int connected,
+            long generation, bool paused, bool locked, bool loopbackOnly)
         {
             bool bound = udpPort > 0 && udpPort <= ushort.MaxValue;
             Stage = core switch
@@ -45,6 +52,7 @@ namespace SailwindCoop.Runtime
             Connected = !unavailable ? Math.Max(0, connected) : 0;
             CheckpointGeneration = !unavailable ? Math.Max(0, generation) : 0;
             Paused = !unavailable && paused;
+            Locked = !unavailable && locked;
             LoopbackOnly = loopbackOnly;
         }
 
@@ -76,7 +84,10 @@ namespace SailwindCoop.Runtime
                         LoopbackOnly ? "Loopback " : "", UdpPort, Playing, Connected);
                 if (CheckpointGeneration > 0)
                     header += "\nCheckpoint generation " + CheckpointGeneration.ToString(CultureInfo.InvariantCulture) + ".";
+                if ((Paused || Locked) && !header.EndsWith(".", StringComparison.Ordinal))
+                    header += ".";
                 if (Paused) header += " World paused.";
+                if (Locked) header += " Session locked.";
                 return header;
             }
         }
@@ -91,9 +102,9 @@ namespace SailwindCoop.Runtime
                 else if (core != Core.Draining && host?.PreparingStop == true) core = Core.PreparingStop;
             }
             if (core == Core.Closed || core == Core.RecoveryRequired)
-                return new EmbeddedHostStatus(core, Owner.NotPublished, 0, 0, 0, 0L, false, loopback);
+                return new EmbeddedHostStatus(core, Owner.NotPublished, 0, 0, 0, 0L, false, false, loopback);
             return new EmbeddedHostStatus(core, owner, port, host?.PlayingCount ?? 0, host?.ConnectedPeerCount ?? 0,
-                host?.Checkpoints?.CurrentGeneration ?? 0L, host?.IsPaused == true, loopback);
+                host?.Checkpoints?.CurrentGeneration ?? 0L, host?.IsPaused == true, host?.IsSessionLocked == true, loopback);
         }
     }
 
@@ -104,7 +115,7 @@ namespace SailwindCoop.Runtime
             if (RecoveryRequired) return EmbeddedHostStatus.Core.RecoveryRequired;
             if (_releasing) return EmbeddedHostStatus.Core.Draining;
             bool retained = _startCandidates.HasCandidate || _host != null || _transport != null;
-            if (_menuStopInProgress)
+            if (_menuStopInProgress || OwnerReconnect.Phase == EmbeddedOwnerReconnectPhase.StopRequested)
                 return retained ? EmbeddedHostStatus.Core.PreparingStop : EmbeddedHostStatus.Core.Draining;
             return retained ? EmbeddedHostStatus.Core.Retained : EmbeddedHostStatus.Core.Closed;
         }
@@ -121,7 +132,8 @@ namespace SailwindCoop.Runtime
                     ReferenceEquals(_ownerAttempt, link.Attempt) && IsCurrentOwnerPreparation(link.Owner))
                 {
                     state = EmbeddedHostStatus.Owner.LostPublishedRoute;
-                    if (scenePublished && ReferenceEquals(client, link.Owner.Client) &&
+                    if (OwnerReconnect.Phase != EmbeddedOwnerReconnectPhase.Recovering &&
+                        scenePublished && ReferenceEquals(client, link.Owner.Client) &&
                         MatchesOwnerRoute(link.Owner, ticket, out var route) && route.Equals(_publishedOwnerScope))
                         state = EmbeddedHostStatus.Owner.PublishedRoute;
                 }

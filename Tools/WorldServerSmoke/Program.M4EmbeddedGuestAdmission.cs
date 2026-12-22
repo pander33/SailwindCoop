@@ -53,6 +53,8 @@ internal static partial class Program
             () => TestM4EmbeddedRetiredSpawn(parent));
         Test("M6 Relay source classifier enforces origin isolation, Friends-only LAN refusal, and mid-join revocation",
             () => TestM6EmbeddedRelayClassifierEnforcement(parent));
+        Test("M4 canonical owner controls enforce Lock (preserving playing guests), Pause, manual Checkpoint, and PreparingStop guards",
+            () => TestM4EmbeddedOwnerRuntimeControls(parent));
     }
 
     private static void TestM4EmbeddedGuestPreparation(string parent)
@@ -392,6 +394,163 @@ internal static partial class Program
             Assert(f.Gate.TryReserve(IPAddress.Parse("192.168.1.55"), 41555, out _) == EmbeddedGuestAdmission.Admission.Closed,
                 "direct LAN guest is rejected once LAN policy closes");
         }
+    }
+
+    private static void TestM4EmbeddedOwnerRuntimeControls(string parent)
+    {
+        string dir = Path.Combine(parent, "owner-controls");
+        string key = M4LocalOwner(dir, out Guid ownerId);
+        var pin = EmbeddedLocalOwnerPin.ReadExisting(key);
+        Guid world = Guid.NewGuid();
+        string worldId = world.ToString("N");
+        string worldDir = Path.Combine(dir, "worlds", worldId);
+        var db = WorldDatabase.CreateDefault(worldId);
+        db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+        EmbeddedWorldOrigin.RecordNew(db, ownerId, pin.PublicKey);
+        using (var writer = new CheckpointWriter(worldDir))
+        {
+            writer.AcquireWorldLock();
+            writer.CreateFreshDurableCommandLayout(db.RequiredDurableFeatures);
+            writer.EnsureTemplate();
+            writer.WriteAdminBaseline(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+        }
+        var cfg = new ServerConfig
+        {
+            WorldId = worldId,
+            WorldDirectory = ".",
+            Port = 0,
+            MaxClients = 3,
+            RequireScopedAuthorityV1 = true,
+        };
+        File.WriteAllText(Path.Combine(worldDir, "server.config.json"), cfg.ToJson());
+
+        var selected = EmbeddedOwnedWorld.SelectCurrent(Path.Combine(dir, "worlds"), world, key);
+        using var candidate = new EmbeddedStartCandidates();
+        Assert(candidate.TryPrepare(worldDir, PlayableWorldSelection.ForOwnedWorld(selected), out var ticket) &&
+            candidate.TryOpen(ticket),
+            "prepare and open canonical Embedded candidate");
+
+        // 0. Before bind (unbound candidate), Lock/Pause/Checkpoint must all be refused so
+        //    TrySuppressExtraUnpublishedContinueCheckpoint cannot be defeated by pre-bind writes.
+        Assert(!candidate.TrySetSessionLocked(ticket, true, out _) &&
+               !candidate.TrySetWorldPaused(ticket, true, out _) &&
+               !candidate.TryWriteCheckpoint(ticket, out _, out bool recPreBind, out _) && !recPreBind,
+            "Unbound canonical candidate must refuse Lock, Pause, and manual Checkpoint");
+
+        Assert(candidate.TryBindOwnerLoopbackWithLocalGuests(ticket, ownerId, pin.PublicKey, out int port, out var admission) &&
+            port > 0 && admission != null,
+            "bind canonical Embedded candidate with guest admission");
+
+        // 1. Lock / Unlock toggle closes Relay/guest admission while keeping candidate alive
+        Assert(candidate.CanAcceptEmbeddedRelayGuests(ticket), "unlocked candidate accepts Relay guests");
+        Assert(candidate.TrySetSessionLocked(ticket, locked: true, out bool lockedNow) && lockedNow &&
+            !candidate.CanAcceptEmbeddedRelayGuests(ticket),
+            "TrySetSessionLocked(true) must lock session and close CanAcceptEmbeddedRelayGuests");
+        Assert(candidate.TrySetSessionLocked(ticket, locked: false, out lockedNow) && !lockedNow &&
+            candidate.CanAcceptEmbeddedRelayGuests(ticket),
+            "TrySetSessionLocked(false) must unlock session and restore CanAcceptEmbeddedRelayGuests");
+
+        // 2. Pause / Resume toggle
+        Assert(candidate.TrySetWorldPaused(ticket, paused: true, out bool pausedNow) && pausedNow,
+            "TrySetWorldPaused(true) must pause canonical Embedded world");
+        Assert(candidate.TrySetWorldPaused(ticket, paused: false, out pausedNow) && !pausedNow,
+            "TrySetWorldPaused(false) must resume canonical Embedded world");
+
+        // 3. Manual checkpoint advances generation cleanly
+        Assert(candidate.TryWriteCheckpoint(ticket, out long gen1, out bool rec1, out string err1) &&
+            !rec1 && string.IsNullOrEmpty(err1) && gen1 >= 2L,
+            "TryWriteCheckpoint must advance generation cleanly: " + err1);
+        Assert(candidate.TryWriteCheckpoint(ticket, out long gen2, out bool rec2, out string err2) &&
+            !rec2 && gen2 == gen1 + 1L,
+            "Second TryWriteCheckpoint must advance generation monotonically: " + err2);
+
+        // 4. Stale/foreign ticket is refused for all three controls
+        using var other = new EmbeddedStartCandidates();
+        Assert(!other.TrySetSessionLocked(ticket, true, out _) &&
+               !other.TrySetWorldPaused(ticket, true, out _) &&
+               !other.TryWriteCheckpoint(ticket, out _, out _, out _),
+            "Foreign candidate must reject all owner controls");
+
+        // 5. During PreparingStop, all three controls are refused
+        var stopTarget = candidate.GetMenuStopTarget(ticket);
+        Assert(stopTarget != null && stopTarget.TryPrepare(), "begin reversible menu stop");
+        Assert(!candidate.TrySetSessionLocked(ticket, true, out _) &&
+               !candidate.TrySetWorldPaused(ticket, true, out _) &&
+               !candidate.TryWriteCheckpoint(ticket, out _, out _, out _),
+            "PreparingStop must refuse Lock, Pause, and manual Checkpoint");
+        stopTarget.Cancel();
+        Assert(candidate.TrySetWorldPaused(ticket, true, out pausedNow) && pausedNow,
+            "Cancelling reversible menu stop must restore owner controls");
+
+        // 6. Lock preserves Playing guest B, proactively retires mid-join guest C, rejects new guests,
+        //    AND still allows the verified non-admin canonical Embedded owner A to reconnect while locked!
+        using (var fx = new M4EmbeddedGuestHarness(dir, "live-lock", maximum: 3))
+        {
+            var cIdentity = IdentityCrypto.GenerateIdentity();
+            fx.Host.Identity.AddWhitelist(IdentityCrypto.ToHex(cIdentity.PublicKey));
+
+            var a = fx.PublishFirstOwner(out var link1);
+            Assert(!fx.Host.Identity.IsAdmin(fx.A.PlayerId, IdentityCrypto.ToHex(fx.A.PublicKey)),
+                "Canonical owner A must NOT require AdminIds for lock-bypass reconnect");
+
+            var b = fx.Hello(2, fx.B);
+            fx.Apply(b, fx.ReachFence(b));
+            Assert(b.Stage == PeerJoinStage.Playing && a.Stage == PeerJoinStage.Playing, "A and B both Playing");
+
+            // Guest C starts joining and is mid-join (CheckingMods) when host locks the session
+            var c = fx.Hello(3, cIdentity);
+            Assert(c.Stage == PeerJoinStage.CheckingMods && fx.Host.Sessions.ById.ContainsKey(c.SessionId),
+                "Guest C must be mid-join in CheckingMods before lock");
+
+            // Lock session: B stays Playing, mid-join C is proactively retired, new guest D is rejected
+            fx.Host.SetSessionLocked(true);
+            Assert(b.Stage == PeerJoinStage.Playing && fx.Host.PlayingCount == 2,
+                "Locking session must preserve already-playing guest B");
+            Assert(!fx.Host.Sessions.ById.ContainsKey(c.SessionId),
+                "Locking session must proactively retire mid-join guest C before Playing");
+            Assert(fx.Gate.TryReserve(IPAddress.Loopback, fx.SourcePort(4), out _) == EmbeddedGuestAdmission.Admission.Closed,
+                "Locked session must reject new guest reservation");
+
+            // Pause while A & B are playing broadcasts PauseStateMsg to both via TrySetEmbeddedWorldPaused
+            fx.Transport.Wire.Sent.Clear();
+            Assert(fx.Host.TrySetEmbeddedWorldPaused(true, out bool effPaused) && effPaused && fx.Host.IsPaused &&
+                fx.Count<PauseStateMsg>(a.SessionId) == 1 &&
+                fx.Count<PauseStateMsg>(b.SessionId) == 1,
+                "TrySetEmbeddedWorldPaused must broadcast PauseStateMsg to both A and B");
+            Assert(fx.Host.TrySetEmbeddedWorldPaused(false, out effPaused) && !effPaused && !fx.Host.IsPaused,
+                "TrySetEmbeddedWorldPaused(false) must resume cleanly");
+
+            // Owner A disconnects while session is LOCKED (owner reconnect grace window):
+            // B remains Playing, non-admin canonical owner A reconnects through the locked server,
+            // and guest C remains refused until unlock.
+            fx.Host.OnPeerDisconnected(a.SessionId, "owner-reconnect-drop");
+            fx.Gate.RetireOwner(fx.Lease, link1, 1);
+            Assert(b.Stage == PeerJoinStage.Playing && fx.Host.PlayingCount == 1,
+                "Owner disconnect during reconnect window must keep Playing guest B connected");
+            Assert(fx.Gate.TryReserve(IPAddress.Loopback, fx.SourcePort(4), out _) == EmbeddedGuestAdmission.Admission.Closed,
+                "Guest must remain rejected while owner is reconnecting under lock");
+
+            var link2 = new object();
+            Assert(fx.Gate.TryArmOwner(fx.Lease, link2, 2, fx.SourcePort(4), () => true),
+                "Owner replacement must arm while session is locked");
+            var a2 = fx.Hello(4, fx.A);
+            var a2Fence = fx.ReachFence(a2);
+            fx.Apply(a2, a2Fence);
+            Assert(a2.Stage == PeerJoinStage.Playing && fx.Host.PlayingCount == 2,
+                "Non-admin canonical Embedded owner A must complete reconnect even while session is locked");
+            Assert(fx.Gate.TryPublishOwner(fx.Lease, link2, 2, a2.NetId, a2Fence.Key, () => true),
+                "Reconnected owner A must re-publish cleanly");
+            Assert(fx.Gate.TryReserve(IPAddress.Loopback, fx.SourcePort(3), out _) == EmbeddedGuestAdmission.Admission.Closed,
+                "New guest must still be rejected while lock remains active after owner reconnect");
+
+            // Unlock session: guest C can now reserve a seat
+            fx.Host.SetSessionLocked(false);
+            Assert(fx.Gate.TryReserve(IPAddress.Loopback, fx.SourcePort(3), out var cSeat) == EmbeddedGuestAdmission.Admission.Reserved &&
+                cSeat != null,
+                "Unlocking session must re-open admission for guest C");
+        }
+
+        Assert(candidate.TryCancel(ticket), "release canonical candidate cleanly");
     }
 
     private sealed class M4EmbeddedGuestHarness : IDisposable

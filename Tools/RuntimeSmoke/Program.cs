@@ -292,6 +292,12 @@ internal static partial class Program
             Console.WriteLine("M9 client telemetry: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--m4-owner-controls-only"))
+        {
+            M4OwnerControlsTests.Run(Test);
+            Console.WriteLine("M4 owner controls: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--embedded-manifest-witness-only"))
         {
             string root = Path.Combine(Path.GetTempPath(), "sw-manifest-witness-" + Guid.NewGuid().ToString("N"));
@@ -897,6 +903,7 @@ internal static partial class Program
             EmbeddedRelayLifetimeTests.Run(Test);
             EmbeddedRelayIntegrationTests.Run(Test, WithRuntimeAssembly);
             M9ClientTelemetryTests.Run(Test);
+            M4OwnerControlsTests.Run(Test);
             TunnelTests.Run(Test);
             LanSearchTests.Run(Test);
             Test("a later mod version in the crew is found, an unreadable one is ignored", () => {

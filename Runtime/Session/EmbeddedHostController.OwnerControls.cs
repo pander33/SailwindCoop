@@ -1,0 +1,218 @@
+using System;
+using BepInEx;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+
+namespace SailwindCoop.Runtime
+{
+    public sealed partial class EmbeddedHostController
+    {
+        internal readonly EmbeddedOwnerReconnectPolicy OwnerReconnect = new EmbeddedOwnerReconnectPolicy();
+
+        private bool HasVerifiedPublishedCanonicalOwner(DedicatedClientSession client,
+            out EmbeddedStartCandidates.Ticket ticket)
+        {
+            ticket = null;
+            if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress ||
+                OwnerReconnect.Phase != EmbeddedOwnerReconnectPhase.Idle || !_startCandidates.HasCandidate)
+                return false;
+            var link = _activeOwnerLink;
+            long publishedTicket = _publishedOwnerTicket;
+            if (link == null || !link.Published || publishedTicket <= 0L || link.Ticket != publishedTicket ||
+                link.Port != _ownerPort || _ownerPort <= 0 ||
+                !ReferenceEquals(_ownerAttempt, link.Attempt) || !IsCurrentOwnerPreparation(link.Owner) ||
+                !ReferenceEquals(client, link.Owner.Client) ||
+                !link.IsCurrent(this) || !link.MatchesApproval(this))
+                return false;
+            if (!MatchesOwnerRoute(link.Owner, publishedTicket, out var scope) || !scope.Equals(_publishedOwnerScope))
+                return false;
+            ticket = link.Owner.Candidate;
+            return true;
+        }
+
+        internal bool TrySetCanonicalSessionLocked(DedicatedClientSession client, bool locked, out bool effectiveLocked)
+        {
+            effectiveLocked = false;
+            if (!HasVerifiedPublishedCanonicalOwner(client, out var ticket))
+                return false;
+            return _startCandidates.TrySetSessionLocked(ticket, locked, out effectiveLocked);
+        }
+
+        internal bool TrySetCanonicalWorldPaused(DedicatedClientSession client, bool paused, out bool effectivePaused)
+        {
+            effectivePaused = false;
+            if (!HasVerifiedPublishedCanonicalOwner(client, out var ticket))
+                return false;
+            return _startCandidates.TrySetWorldPaused(ticket, paused, out effectivePaused);
+        }
+
+        internal bool TryWriteCanonicalCheckpoint(DedicatedClientSession client, out long generation, out string error)
+        {
+            generation = 0L;
+            error = "The Embedded world is not in a published owner session.";
+            if (!HasVerifiedPublishedCanonicalOwner(client, out var ticket))
+                return false;
+            if (_startCandidates.TryWriteCheckpoint(ticket, out generation, out bool recoveryRequired, out error))
+                return true;
+            if (recoveryRequired)
+            {
+                RequireRecovery(ticket.WorldDirectory, error);
+                try { TryCancelCanonicalCandidate(ticket); }
+                catch (Exception e) { RequireRecovery(ticket.WorldDirectory, e.Message); }
+            }
+            return false;
+        }
+
+        internal bool TryBeginOwnerReconnectWindow(OwnerLink link,
+            double graceSeconds = EmbeddedOwnerReconnectPolicy.DefaultGraceSeconds)
+        {
+            if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress || link == null ||
+                !link.Published || _publishedOwnerTicket <= 0L || link.Ticket != _publishedOwnerTicket ||
+                !ReferenceEquals(_activeOwnerLink, link) || !ReferenceEquals(_ownerAttempt, link.Attempt) ||
+                !IsCurrentOwnerPreparation(link.Owner) || _ownerPort <= 0 || link.Port != _ownerPort ||
+                !_publishedOwnerScope.IsValid)
+                return false;
+
+            if (!_startCandidates.TryReadOwnerWorldIdentity(link.Owner.Candidate, out string liveWorldId, out ulong liveEpoch) ||
+                liveEpoch != _publishedOwnerScope.WorldEpoch)
+                return false;
+
+            var status = _startCandidates.ReadHostStatus(ReadStatusOfShell(),
+                EmbeddedHostStatus.Owner.LostPublishedRoute, privateLoopback: true);
+            if (status.Stage != EmbeddedHostStage.RecoveringOwner)
+                return false;
+
+            var binding = new EmbeddedOwnerReconnectBinding(
+                link.Owner.Candidate,
+                liveWorldId,
+                liveEpoch,
+                _ownerPort,
+                link.Owner.Profile?.PlayerId ?? Guid.Empty);
+            if (!OwnerReconnect.BeginRecovery(binding, status.Locked, graceSeconds))
+                return false;
+
+            // Lock new guest admissions and withdraw Relay advertising while owner reconnects;
+            // already-playing guests remain connected. Roll back policy if lock fails or throws.
+            bool entered = false;
+            try
+            {
+                if (!_startCandidates.TrySetSessionLocked(link.Owner.Candidate, locked: true, out bool effectiveLocked) ||
+                    !effectiveLocked)
+                    return false;
+                WithdrawSteamRelayOwner(link);
+                entered = true;
+                return true;
+            }
+            finally
+            {
+                if (!entered) OwnerReconnect.Reset();
+            }
+        }
+
+        internal bool TryConfirmOwnerReconnect(OwnerLink newLink, Func<bool> publishedScene = null)
+        {
+            if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress || newLink == null ||
+                !newLink.Published || newLink.Ticket <= _publishedOwnerTicket || _publishedOwnerTicket <= 0L ||
+                !ReferenceEquals(_ownerAttempt, newLink.Attempt) || !IsCurrentOwnerPreparation(newLink.Owner) ||
+                _ownerPort <= 0 || newLink.Port != _ownerPort)
+                return false;
+
+            var client = newLink.Owner.Client;
+            if (client == null || newLink.Owner.Profile == null ||
+                !newLink.Owner.Profile.VerifySelection(newLink.Owner.Candidate.Selection, Paths.ConfigPath) ||
+                !client.HasCachedEmbeddedOwnerProfile(newLink.Owner.Profile) ||
+                !client.TryReadPublishedOwnerRoute(newLink.Ticket, _ownerPort, out int localPort, out var scope) ||
+                !scope.IsValid ||
+                !_startCandidates.MatchesOwnerRoute(newLink.Owner.Candidate, _ownerPort, localPort,
+                    client.PlayerId, client.WorldId, client.AssignedNetId, scope) ||
+                !_startCandidates.HasLiveSelectedOwnerAccess(newLink.Owner.Candidate,
+                    newLink.Owner.Profile.PlayerId, newLink.Owner.Profile.PublicKey) ||
+                !_startCandidates.TryReadOwnerWorldIdentity(newLink.Owner.Candidate, out string liveWorldId, out ulong liveEpoch) ||
+                liveEpoch != scope.WorldEpoch ||
+                !string.Equals(liveWorldId, client.WorldId, StringComparison.Ordinal))
+                return false;
+
+            if ((newLink.Owner.GuestAdmission != null || HasStagedSteamRelay) && publishedScene == null)
+                return false;
+
+            var binding = new EmbeddedOwnerReconnectBinding(
+                newLink.Owner.Candidate,
+                liveWorldId,
+                liveEpoch,
+                _ownerPort,
+                newLink.Owner.Profile.PlayerId);
+            if (!OwnerReconnect.MatchesRecoveryTarget(binding, out bool restoreLockedState))
+                return false;
+
+            var previousLink = _activeOwnerLink;
+            long previousTicket = _publishedOwnerTicket;
+            var previousScope = _publishedOwnerScope;
+
+            _activeOwnerLink = newLink;
+            _publishedOwnerTicket = newLink.Ticket;
+            _publishedOwnerScope = scope;
+            bool attemptedUnlock = false;
+            bool committed = false;
+            try
+            {
+                if (!newLink.IsCurrent(this) || !newLink.MatchesApproval(this) || !newLink.HasPublishedRoute(this))
+                    return false;
+
+                if (newLink.Owner.GuestAdmission != null)
+                {
+                    if (!newLink.TryPublishLocalGuestAdmission(this, publishedScene))
+                        return false;
+                }
+                else if (HasStagedSteamRelay)
+                {
+                    bool RouteCurrent() => publishedScene() && !RecoveryRequired && newLink.Published &&
+                        ReferenceEquals(_activeOwnerLink, newLink) && _publishedOwnerTicket == newLink.Ticket &&
+                        scope.Equals(_publishedOwnerScope) && newLink.HasPublishedRoute(this);
+                    if (!TryConfirmPublishedOwnerRelay(newLink, RouteCurrent))
+                        return false;
+                }
+
+                attemptedUnlock = !restoreLockedState;
+                if (!_startCandidates.TrySetSessionLocked(newLink.Owner.Candidate, restoreLockedState, out bool effectiveLocked) ||
+                    effectiveLocked != restoreLockedState)
+                    return false;
+
+                if (!OwnerReconnect.ConfirmRecovered(binding, out _))
+                    return false;
+
+                committed = true;
+                return true;
+            }
+            finally
+            {
+                if (!committed)
+                {
+                    try
+                    {
+                        try
+                        {
+                            if (ReferenceEquals(_activeOwnerLink, newLink) &&
+                                _publishedOwnerTicket == newLink.Ticket &&
+                                IsCurrentOwnerPreparation(newLink.Owner))
+                            {
+                                _activeOwnerLink = previousLink;
+                                _publishedOwnerTicket = previousTicket;
+                                _publishedOwnerScope = previousScope;
+                            }
+                        }
+                        finally
+                        {
+                            try { WithdrawSteamRelayOwner(newLink); }
+                            finally { newLink.RetireLocalGuestAdmission(); }
+                        }
+                    }
+                    finally
+                    {
+                        if (attemptedUnlock)
+                            _startCandidates.TrySetSessionLocked(newLink.Owner.Candidate, locked: true, out _);
+                    }
+                }
+            }
+        }
+    }
+}
