@@ -21,7 +21,7 @@ function Read-Summary([string]$Path) {
 }
 
 function Save-Example([object]$Example) {
-    $text = ($Example | ConvertTo-Json -Depth 10) + [char]10
+    $text = (ConvertTo-Json -InputObject $Example -Depth 10) + [char]10
     [IO.File]::WriteAllText($casePath, $text, $utf8)
 }
 
@@ -138,6 +138,42 @@ try {
 
     $product = $mod.products[0]
     $offer = $mod.offers[0]
+    $product.kind = @('item')
+    Reject $example 'product.kind' 'a one-element kind array cannot become an elected repair product'
+    $product.kind = $null
+    Reject $example 'product.kind' 'an explicit null product kind is not a string'
+    $product.kind = '  '
+    Reject $example 'product.kind' 'an empty product kind is not a valid selection'
+    $product.kind = 'item'
+
+    $mod.products = ,@($product)
+    Reject $example 'product entry' 'a nested product array cannot supply member values as a product object'
+    $mod.products = @($product)
+    $mod.offers = ,@($offer)
+    Reject $example 'offer entry' 'a nested offer array cannot supply member values as an offer object'
+    $mod.offers = @($offer)
+    $example.mods = ,@($mod)
+    Reject $example 'mod entry' 'a nested mod array is not a catalog package'
+    $example.mods = @($mod)
+    Reject (,$example) 'root object' 'a one-element root array cannot masquerade as a schema 3 object'
+
+    $otherProduct = [pscustomobject]@{ key = 'basic'; boxPrefab = 24571; unitPrefab = 24572; capacity = 8 }
+    $mod.products = @($product, $otherProduct)
+    Save-Example $example
+    Check ((Read-Summary $casePath).configFingerprint -ceq '30e2ef92') 'an omitted kind keeps existing consumable behavior'
+    $recipe.product = 'basic'
+    Reject $example 'single-item product' 'an implicit consumable cannot be a repair target'
+    $recipe.product = 'hand-tool'
+    $mod.products = @($product)
+
+    $mod.prefabFingerprint = @('91585dff')
+    $mod.configFingerprint = @('30e2ef92')
+    Save-Example $example
+    $malformedPins = Read-Summary $casePath
+    Check ($malformedPins.prefabMatch -is [bool] -and !$malformedPins.prefabMatch -and
+        $malformedPins.configMatch -is [bool] -and !$malformedPins.configMatch) 'read-only reporting never accepts an array as a matching pin'
+    $mod.prefabFingerprint = '91585dff'
+    $mod.configFingerprint = '30e2ef92'
     $product.key = 123
     $offer.product = '123'
     $recipe.product = '123'

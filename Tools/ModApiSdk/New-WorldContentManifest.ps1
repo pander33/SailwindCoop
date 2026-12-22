@@ -48,8 +48,13 @@ function Read-Schema3Integer([object]$Value, [string]$Field, [int]$Min, [int]$Ma
     return [int]$number
 }
 
+function Test-CatalogObject([object]$Value) {
+    # The [pscustomobject] type accelerator names PSObject, which can also wrap an array.
+    return $null -ne $Value -and $Value.GetType() -eq [System.Management.Automation.PSCustomObject]
+}
+
 function Get-RepairConfigRow([object]$Recipe, [Collections.Generic.HashSet[string]]$RepairTargets, [string]$Guid) {
-    if ($Recipe -isnot [pscustomobject]) {
+    if (!(Test-CatalogObject $Recipe)) {
         throw "Mod '$Guid': worldOperation must be one complete repair-held-item-v1 recipe object."
     }
     $names = @($Recipe.PSObject.Properties.Name)
@@ -73,6 +78,9 @@ $doc = $rawText | ConvertFrom-Json
 if ($doc.schema -ne 1 -and $doc.schema -ne 2 -and $doc.schema -ne 3) { throw "Unsupported world-content schema '$($doc.schema)'. Expected 1, 2 or 3." }
 $schema3 = $doc.schema -eq 3
 if ($schema3) {
+    # The legacy pipeline unwraps a one-entry root array; new catalogs must keep their actual JSON shape.
+    $rootShape = ConvertFrom-Json -InputObject $rawText -NoEnumerate
+    if (!(Test-CatalogObject $rootShape)) { throw 'Schema 3 requires a JSON root object.' }
     $null = Read-Schema3Integer $doc.schema 'schema' 3 3
     if ($doc.mods -isnot [array]) { throw 'Schema 3 mods must be a JSON array.' }
 }
@@ -83,6 +91,7 @@ $schema3Guids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ord
 $schema3Prefabs = [Collections.Generic.HashSet[int]]::new()
 foreach ($mod in $doc.mods) {
     if ($schema3) {
+        if (!(Test-CatalogObject $mod)) { throw 'Schema 3 mod entry must be a JSON object.' }
         if ($mod.guid -isnot [string]) { throw 'Expected a JSON string for mod.guid.' }
         if ($mod.version -isnot [string] -or [string]::IsNullOrWhiteSpace($mod.version)) {
             throw 'Expected a nonempty JSON string for mod.version.'
@@ -104,11 +113,13 @@ foreach ($mod in $doc.mods) {
     $usedPrefabs = [Collections.Generic.HashSet[int]]::new()
     if ($schema3) { $usedPrefabs = $schema3Prefabs }
     foreach ($p in $mod.products) {
+        if ($schema3 -and !(Test-CatalogObject $p)) { throw 'Schema 3 product entry must be a JSON object.' }
         if ($schema3 -and $p.key -isnot [string]) { throw 'Expected a JSON string for product.key.' }
         $key = [string]$p.key
         $kind = 'consumable'
-        if ($schema3 -and $null -ne $p.PSObject.Properties['kind'] -and $p.kind -is [string] -and [string]::IsNullOrWhiteSpace($p.kind)) {
-            throw "Product '$key' has an empty kind."
+        if ($schema3 -and $null -ne $p.PSObject.Properties['kind'] -and
+            ($p.kind -isnot [string] -or [string]::IsNullOrWhiteSpace($p.kind))) {
+            throw "Product '$key': expected a nonempty JSON string for product.kind."
         }
         if ($doc.schema -ge 2 -and $null -ne $p.PSObject.Properties['kind'] -and ![string]::IsNullOrWhiteSpace([string]$p.kind)) {
             $kind = ([string]$p.kind).Trim().ToLowerInvariant()
@@ -147,6 +158,7 @@ foreach ($mod in $doc.mods) {
     $offerRows = @()
     $offerKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($o in $mod.offers) {
+        if ($schema3 -and !(Test-CatalogObject $o)) { throw 'Schema 3 offer entry must be a JSON object.' }
         if ($schema3 -and $o.key -isnot [string]) { throw 'Expected a JSON string for offer.key.' }
         if ($schema3 -and $o.product -isnot [string]) { throw 'Expected a JSON string for offer.product.' }
         $okey = [string]$o.key
@@ -186,13 +198,19 @@ foreach ($mod in $doc.mods) {
         $mod.configFingerprint = $configHex
     }
 
-    $summary += [ordered]@{
+    $entry = [ordered]@{
         guid = $guid
         prefabFingerprint = $prefabHex
         configFingerprint = $configHex
-        prefabMatch = ($mod.prefabFingerprint -ieq $prefabHex)
-        configMatch = ($mod.configFingerprint -ieq $configHex)
     }
+    if ($schema3) {
+        $entry['prefabMatch'] = $mod.prefabFingerprint -is [string] -and $mod.prefabFingerprint -ieq $prefabHex
+        $entry['configMatch'] = $mod.configFingerprint -is [string] -and $mod.configFingerprint -ieq $configHex
+    } else {
+        $entry['prefabMatch'] = ($mod.prefabFingerprint -ieq $prefabHex)
+        $entry['configMatch'] = ($mod.configFingerprint -ieq $configHex)
+    }
+    $summary += $entry
 
     if ($EmitCSharp) {
         Write-Output "// $guid"
