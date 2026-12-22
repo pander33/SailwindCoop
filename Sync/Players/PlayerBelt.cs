@@ -31,7 +31,6 @@ namespace SailwindCoop.Sync
         /// leaves the ±90..105 deg arm-hang corridor clear so bulky casks do not clip hanging arms.</summary>
         private static readonly float[] SlotAngles = { -135f, -68f, 68f, 135f, 180f };
 
-        private readonly CoopNet _classicNet;
         private readonly PlayerSync _players;
 
         private readonly int[] _sentPrefabs = new int[BeltStateMsg.Slots];
@@ -71,11 +70,8 @@ namespace SailwindCoop.Sync
         private readonly int[] _scanPrefabs = new int[BeltStateMsg.Slots];
         private readonly BeltStateMsg _outboundMsg = new BeltStateMsg();
 
-        internal PlayerBelt(PlayerSync players) : this(null, players) { }
-
-        public PlayerBelt(CoopNet net, PlayerSync players)
+        internal PlayerBelt(PlayerSync players)
         {
-            _classicNet = net;
             _players = players;
             Instance = this;
         }
@@ -128,7 +124,7 @@ namespace SailwindCoop.Sync
                 _localScanTimer = 0f;
                 if (GameState.playing)
                 {
-                    ScanLocalSlots(_scanPrefabs, out byte lit, out _);
+                    TryScanLocalSlots(_scanPrefabs, out byte lit);
                     bool changed = _localView.Lit != lit;
                     for (int i = 0; i < BeltStateMsg.Slots; i++)
                     {
@@ -150,47 +146,56 @@ namespace SailwindCoop.Sync
 
         // local belt
 
-        private static void ScanLocalSlots(int[] prefabs, out byte lit, out bool any)
+        // An unavailable native inventory is not an authoritative empty belt.
+        private static bool TryScanLocalSlots(int[] prefabs, out byte lit)
         {
             Array.Clear(prefabs, 0, prefabs.Length);
             lit = 0;
-            any = false;
             var slots = GPButtonInventorySlot.inventorySlots;
+            bool complete = slots != null && slots.Length >= BeltStateMsg.Slots;
             for (int i = 0; i < BeltStateMsg.Slots && slots != null && i < slots.Length; i++)
             {
-                var item = slots[i] != null ? slots[i].currentItem : null;
+                if (slots[i] == null) { complete = false; continue; }
+                var item = slots[i].currentItem;
                 if (item == null) continue;
                 var saveable = item.GetComponent<SaveablePrefab>();
                 if (saveable == null || saveable.prefabIndex <= 0) continue;
                 prefabs[i] = saveable.prefabIndex;
-                any = true;
                 if (item is ShipItemLight && item.amount >= 1f && item.health > 0f) lit |= (byte)(1 << i);
             }
+            return complete;
+        }
+
+        // WorldServer relays this visual to the current bubble, it does not persist it.
+        // Repeat even the empty snapshot: peers outside the bubble can miss the final clear.
+        private bool SnapshotDue(int[] prefabs, byte lit)
+        {
+            if (!_sentOnce || _repeatTimer >= RepeatSeconds || lit != _sentLit) return true;
+            for (int i = 0; i < BeltStateMsg.Slots; i++)
+                if (prefabs[i] != _sentPrefabs[i]) return true;
+            return false;
         }
 
         private void SendLocal(float dt)
         {
+            if (!SessionGateway.IsGameplayConnected()) return;
             _scanTimer += dt;
             _repeatTimer += dt;
             if (_scanTimer < ScanSeconds) return;
             _scanTimer = 0f;
-            if (!GameState.playing) return;
+            if (!GameState.playing || GameState.currentlyLoading) return;
 
+            uint actor = SessionGateway.LocalNetId();
             var prefabs = _scanPrefabs;
-            ScanLocalSlots(prefabs, out byte lit, out bool any);
-
-            bool changed = !_sentOnce || lit != _sentLit;
-            for (int i = 0; i < BeltStateMsg.Slots && !changed; i++) changed = prefabs[i] != _sentPrefabs[i];
-            if (!changed && !(any && _repeatTimer >= RepeatSeconds)) return;
-
+            if (actor == 0u || !TryScanLocalSlots(prefabs, out byte lit) || !SnapshotDue(prefabs, lit)) return;
+            _outboundMsg.NetId = actor;
+            _outboundMsg.Prefabs = prefabs;
+            _outboundMsg.Lit = lit;
+            SessionGateway.Send(_outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Array.Copy(prefabs, _sentPrefabs, prefabs.Length);
             _sentLit = lit;
             _sentOnce = true;
             _repeatTimer = 0f;
-            _outboundMsg.NetId = SessionGateway.LocalNetId();
-            _outboundMsg.Prefabs = _sentPrefabs;
-            _outboundMsg.Lit = lit;
-            SessionGateway.Send(_outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         // remote belts
@@ -199,29 +204,9 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (CoopNet.IsP2PHost(_classicNet))
-                {
-                    uint sender = _classicNet.PlayerNetIdForPeer(fromPeer);
-                    if (sender == 0) return;
-                    msg.NetId = sender;
-                    _classicNet.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                }
-                else if (!SessionGateway.IsFromServer(fromPeer))
-                {
-                    return;
-                }
-                if (msg.NetId == 0 || msg.NetId == SessionGateway.LocalNetId() || msg.Prefabs == null) return;
-                if (!SessionGateway.IsDedicatedActive && _classicNet?.Role == Role.Client)
-                {
-                    var roster = _classicNet.RosterRaw;
-                    if (roster.Length > 0)
-                    {
-                        bool inRoster = false;
-                        for (int i = 0; i < roster.Length; i++)
-                            if (roster[i].NetId == msg.NetId) { inRoster = true; break; }
-                        if (!inRoster) return;
-                    }
-                }
+                // WorldServer stamps the sending actor and limits delivery to its bubble.
+                if (msg == null || !SessionGateway.IsFromServer(fromPeer) || msg.NetId == 0 ||
+                    msg.NetId == SessionGateway.LocalNetId() || msg.Prefabs == null) return;
                 if (!_views.TryGetValue(msg.NetId, out var view)) _views[msg.NetId] = view = new View();
                 bool changed = view.Lit != msg.Lit;
                 for (int i = 0; i < BeltStateMsg.Slots; i++)
