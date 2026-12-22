@@ -219,9 +219,12 @@ namespace SailwindCoop.Sync
         {
             guestPortable = false;
             var coop = CoopBehaviour.Instance;
-            if (coop == null || !SessionGateway.IsGameplayConnected()) return true;
+            bool live = SessionGateway.IsGameplayConnected();
+            bool inNetworkWorld = SessionGateway.IsGuestWorld();
+            if (coop == null || (!live && !inNetworkWorld)) return true;
             var item = MovableRoot(handle);
             bool portable = HasKemyCompanion(item);
+            if (!live) return !portable;
             bool tell = alwaysNotice || (handle != null && (handle.IsStickyClicked() || handle.IsCliked()));
             if (!PortablePumpTarget.NativeUpdateAllowed(portable, coop.WorldGameplayPaused))
             {

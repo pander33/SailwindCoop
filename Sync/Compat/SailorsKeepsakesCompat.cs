@@ -20,12 +20,10 @@ namespace SailwindCoop.Sync
         public const string Guid = "com.vikingdmike.adornosmod";
         private const string AssemblyName = "AdornosMod";
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => CoopNet.IsP2PHost(Net);
         private static bool StormHost => SessionGateway.IsHostOrBubbleLeader();
         private static bool Client => SessionGateway.IsBubbleMember();
         private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
-            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.SailorsKeepsakes));
+            SessionGateway.HasRemoteModFeature(ModFeatures.SailorsKeepsakes);
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -769,9 +767,6 @@ namespace SailwindCoop.Sync
                     }
                 }
                 finally { _applying = false; }
-
-                if (Host)
-                    SessionGateway.SendMod(msg, ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e)
             {
@@ -897,70 +892,6 @@ namespace SailwindCoop.Sync
                     try { _mLamSujetar?.Invoke(null, new object[] { placed, false }); } catch { }
                     _fLampara?.SetValue(holder, null);
                 }
-            }
-        }
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!Host || !SyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(ModFeatures.SailorsKeepsakes)) return;
-            try
-            {
-                if (_fTodos != null && _fPuestas != null && _fTodos.GetValue(null) is IEnumerable esps)
-                {
-                    foreach (var obj in esps)
-                    {
-                        var holder = obj as ShipItem;
-                        int hid = IdOf(holder);
-                        if (hid == 0) continue;
-                        var arr = _fPuestas.GetValue(holder) as ShipItem[];
-                        if (arr == null) continue;
-                        for (int i = 0; i < arr.Length; i++)
-                        {
-                            int iid = IdOf(arr[i]);
-                            if (iid != 0)
-                                peer.Send(new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = hid, ItemInstanceId = iid, Slot = (sbyte)i }, DeliveryMethod.ReliableOrdered);
-                        }
-                    }
-                }
-                if (_fSoportes != null && _fPuesto != null && _fSoportes.GetValue(null) is IEnumerable sops)
-                {
-                    foreach (var obj in sops)
-                    {
-                        var holder = obj as ShipItem;
-                        int hid = IdOf(holder);
-                        var placed = holder != null ? _fPuesto.GetValue(holder) as ShipItem : null;
-                        int iid = IdOf(placed);
-                        if (hid != 0 && iid != 0)
-                            peer.Send(new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = hid, ItemInstanceId = iid, Slot = 0 }, DeliveryMethod.ReliableOrdered);
-                    }
-                }
-                if (_soporteLamparaType != null && _fLampara != null)
-                {
-                    foreach (var obj in UnityEngine.Object.FindObjectsOfType(_soporteLamparaType))
-                    {
-                        var holder = obj as ShipItem;
-                        int hid = IdOf(holder);
-                        var placed = holder != null ? _fLampara.GetValue(holder) as ShipItem : null;
-                        int iid = IdOf(placed);
-                        if (hid != 0 && iid != 0)
-                            peer.Send(new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = hid, ItemInstanceId = iid, Slot = 0 }, DeliveryMethod.ReliableOrdered);
-                    }
-                }
-                if (_incensoType != null && _pIncensoEncendido != null)
-                {
-                    foreach (var obj in UnityEngine.Object.FindObjectsOfType(_incensoType))
-                    {
-                        var inc = obj as ShipItem;
-                        int hid = IdOf(inc);
-                        if (hid != 0 && (bool)_pIncensoEncendido.GetValue(inc, null))
-                            peer.Send(new KeepsakeStateMsg { Kind = KeepsakeKind.IncenseToggle, HolderInstanceId = hid, Flag = true }, DeliveryMethod.ReliableOrdered);
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] ResyncTo: " + e.Message);
             }
         }
     }

@@ -87,17 +87,12 @@ namespace SailwindCoop.Sync
 
             if (_operationResults.TryGet(msg.Actor, msg.OperationId, out var retained))
             {
-                if (!localInitiated && retained != null)
+                if (!localInitiated && retained != null && SessionGateway.IsDedicatedPlaying && retained.Length > 1)
                 {
-                    if (peer != null)
-                        peer.Send(retained, DeliveryMethod.ReliableOrdered);
-                    else if (SessionGateway.IsDedicatedPlaying && retained.Length > 1)
-                    {
-                        var r = new LiteNetLib.Utils.NetDataReader(retained);
-                        if ((MsgType)r.GetByte() == MsgType.ItemOperationResult &&
-                            Protocol.ReadBody(MsgType.ItemOperationResult, r) is ItemOperationResultMsg decoded)
-                            SessionGateway.Send(decoded, DeliveryMethod.ReliableOrdered);
-                    }
+                    var r = new LiteNetLib.Utils.NetDataReader(retained);
+                    if ((MsgType)r.GetByte() == MsgType.ItemOperationResult &&
+                        Protocol.ReadBody(MsgType.ItemOperationResult, r) is ItemOperationResultMsg decoded)
+                        SessionGateway.Send(decoded, DeliveryMethod.ReliableOrdered);
                 }
                 return;
             }

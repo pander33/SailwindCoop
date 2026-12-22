@@ -26,11 +26,10 @@ namespace SailwindCoop.Sync
         public const string Guid = "com.yourname.playerhome";
         private const string AssemblyName = "PlayerHome";
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => CoopNet.IsP2PHost(Net);
-        private static bool ClientActive => SyncEnabled && SessionGateway.IsDedicatedActive;
+        private static bool ClientActive => SyncEnabled && SessionGateway.IsGuestWorld();
         private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
-            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.PlayerHome));
+            SessionGateway.HasRemoteModFeature(ModFeatures.PlayerHome);
+        private static bool CanSend => Active && SessionGateway.IsGameplayConnected();
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -235,10 +234,11 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_applying || !Active || __0 == null || __state) return;
+                if (_applying || !CanSend || __0 == null || __state) return;
                 if (!(bool)_fHomeOwned.GetValue(__0)) return;
                 string id = IdOf(__0);
                 if (string.IsNullOrEmpty(id)) return;
+                _targetOwnedIds.Add(id);
                 SessionGateway.SendMod(new PlayerHomeStateMsg
                 {
                     ReplaceAll = false,
@@ -256,27 +256,6 @@ namespace SailwindCoop.Sync
             if (!Active || msg == null) return;
             try
             {
-                if (Host)
-                {
-                    if (msg.OwnedIds == null || msg.OwnedIds.Length == 0) return;
-                    var applied = new List<string>(msg.OwnedIds.Length);
-                    foreach (string id in msg.OwnedIds)
-                    {
-                        if (string.IsNullOrEmpty(id)) continue;
-                        if (ApplyClaimLocally(id)) applied.Add(id);
-                    }
-                    if (applied.Count > 0)
-                    {
-                        SaveHostData();
-                        SessionGateway.SendMod(new PlayerHomeStateMsg
-                        {
-                            ReplaceAll = false,
-                            OwnedIds = applied.ToArray(),
-                        }, ModFeatures.PlayerHome, DeliveryMethod.ReliableOrdered);
-                    }
-                    return;
-                }
-
                 if (msg.ReplaceAll)
                 {
                     _targetOwnedIds.Clear();
@@ -298,41 +277,10 @@ namespace SailwindCoop.Sync
 
         public static void Tick()
         {
-            if (!Active || Host || !_pendingApply) return;
+            if (!Active || !_pendingApply) return;
             if (Time.unscaledTime < _nextRetryAt) return;
             _nextRetryAt = Time.unscaledTime + 0.5f;
             TryApplyTargets();
-        }
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!Host || !SyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(ModFeatures.PlayerHome)) return;
-            try
-            {
-                var ids = ReadOwnedIds();
-                peer.Send(new PlayerHomeStateMsg
-                {
-                    ReplaceAll = true,
-                    OwnedIds = ids,
-                }, DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[PlayerHomeCompat] ResyncTo: " + e.Message);
-            }
-        }
-
-        private static string[] ReadOwnedIds()
-        {
-            var plugin = _fInstance.GetValue(null);
-            if (plugin == null) return Array.Empty<string>();
-            var save = _fSave.GetValue(plugin);
-            if (save == null) return Array.Empty<string>();
-            var list = _fOwnedIds.GetValue(save) as List<string>;
-            if (list == null || list.Count == 0) return Array.Empty<string>();
-            return list.Where(s => !string.IsNullOrEmpty(s)).Distinct(StringComparer.Ordinal)
-                       .Take(PlayerHomeStateMsg.MaxIds).ToArray();
         }
 
         private static void TryApplyTargets()
@@ -404,21 +352,6 @@ namespace SailwindCoop.Sync
             }
             finally { _applying = false; }
             return changed;
-        }
-
-        private static void SaveHostData()
-        {
-            try
-            {
-                var plugin = _fInstance.GetValue(null) as BaseUnityPlugin;
-                if (plugin == null || _mModSaveSave == null) return;
-                var save = _fSave.GetValue(plugin);
-                if (save != null) _mModSaveSave.Invoke(null, new object[] { plugin.Info, save });
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[PlayerHomeCompat] SaveHostData: " + e.Message);
-            }
         }
 
         private static string IdOf(object home)

@@ -27,7 +27,6 @@ namespace SailwindCoop.Sync
         private const float PourRetryInterval = 0.1f;
         private const float WaitingPourTimeoutSeconds = 5f;
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         private static bool Active => Feature != ModFeatures.None && SessionGateway.CanReceiveModState() &&
             (Host || SessionGateway.HasRemoteModFeature(Feature));
@@ -384,27 +383,6 @@ namespace SailwindCoop.Sync
             catch (Exception e)
             {
                 Plugin.Logger.LogWarning("[BetterStovesCompat] OnRemote: " + e.Message);
-            }
-        }
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!CoopNet.IsP2PHost(Net) || !SyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(Feature)) return;
-            try
-            {
-                foreach (var comp in UnityEngine.Object.FindObjectsOfType(_soupMugType))
-                {
-                    var mb = comp as MonoBehaviour;
-                    var mug = mb != null ? mb.GetComponent<ShipItemBottle>() : null;
-                    if (mug == null) continue;
-                    var msg = Capture(mug);
-                    if (msg != null) peer.Send(msg, DeliveryMethod.ReliableOrdered);
-                }
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[BetterStovesCompat] ResyncTo: " + e.Message);
             }
         }
     }

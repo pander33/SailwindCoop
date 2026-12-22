@@ -16,16 +16,13 @@ namespace SailwindCoop.Sync
     /// and canvas tarps/tents. Relay client plank repairs, unbundles/pallet cuts, and live tarp snapshots.
     /// Tarp snapshots carry ONLY tarp records (no cargo condition, removed-cargo list or save stamp) and are
     /// applied by rebuilding tarps directly, never through World.Load (whose stale-save check would wipe the
-    /// receiver's mod state). The host re-broadcasts its own tarp set after applying a client's snapshot so
-    /// concurrent edits converge on the host's view; receivers skip snapshots equivalent to what they show.
+    /// receiver's mod state). WorldServer relays snapshots across the bubble; receivers skip equivalent sets.
     /// </summary>
     public static class TentandPlankCompat
     {
         public const string Guid = "DogEggz.TentandPlank";
         private const string AssemblyName = "TentandPlank";
-        private const float ReconcileDelay = 2.5f;
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         private static bool Client => SessionGateway.IsBubbleMember();
         private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
@@ -64,7 +61,6 @@ namespace SailwindCoop.Sync
         private static bool _applying;
         private static ShipItem _lastAuthoredPack;
         private static string _pendingRemote;
-        private static float _reconcileAt = -1f;
         private static bool _broadcastQueued;
 
         public static void Init()
@@ -202,7 +198,6 @@ namespace SailwindCoop.Sync
             _applying = false;
             _lastAuthoredPack = null;
             _pendingRemote = null;
-            _reconcileAt = -1f;
             _broadcastQueued = false;
         }
 
@@ -226,19 +221,6 @@ namespace SailwindCoop.Sync
                     string payload = _pendingRemote;
                     _pendingRemote = null;
                     ApplyPayload(payload);
-                }
-                if (Host && _reconcileAt > 0f && Time.unscaledTime >= _reconcileAt)
-                {
-                    // Wait until the applied snapshot has actually been rebuilt.
-                    if (_tarpWaiting.GetValue(null) != null || !WorldReady())
-                    {
-                        _reconcileAt = Time.unscaledTime + 0.5f;
-                    }
-                    else
-                    {
-                        _reconcileAt = -1f;
-                        BroadcastTarps();
-                    }
                 }
                 if (_broadcastQueued) FlushBroadcast();
             }
@@ -477,12 +459,6 @@ namespace SailwindCoop.Sync
                 {
                     _pendingRemote = msg.Payload;   // latest wins; applied from Tick once the mod's world is ready
                 }
-
-                if (CoopNet.IsP2PHost(Net))
-                {
-                    SessionGateway.SendMod(msg, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered);
-                    _reconcileAt = Time.unscaledTime + ReconcileDelay;
-                }
             }
             catch (Exception e)
             {
@@ -567,22 +543,5 @@ namespace SailwindCoop.Sync
             Corners = _recCorners.GetValue(rec) as float[],
             Turns = _recTurns.GetValue(rec) as float[],
         };
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!CoopNet.IsP2PHost(Net) || !TarpSyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(ModFeatures.TentandPlank)) return;
-            try
-            {
-                if (!WorldReady()) return;
-                string payload = BuildPayload();
-                if (string.IsNullOrEmpty(payload) || !TarpStateMsg.Fits(payload)) return;
-                peer.Send(new TarpStateMsg { Payload = payload }, DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[TentandPlankCompat] ResyncTo: " + e.Message);
-            }
-        }
     }
 }

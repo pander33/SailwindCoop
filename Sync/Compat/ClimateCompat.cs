@@ -82,8 +82,7 @@ namespace SailwindCoop.Sync
             return method;
         }
 
-        private static bool IsClimateAuthoritative =>
-            CoopNet.IsP2PHost(Runtime.CoopBehaviour.Instance?.Net) || SessionGateway.IsEconomyAuthority();
+        private static bool IsClimateAuthoritative => SessionGateway.IsEconomyAuthority();
 
         private bool GuestWorld => SessionGateway.IsConnected() && !IsClimateAuthoritative &&
             SessionGateway.HasRemoteModFeature(ModFeatures.Climate) && GameState.playing && !GameState.currentlyLoading;

@@ -16,9 +16,9 @@ namespace SailwindCoop.Sync
         public const string Guid = "com.skeptic043.sailwind.alarmclock";
         public static bool Ready { get; private set; }
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Active => Ready && SessionGateway.CanReceiveModState() &&
-            (SessionGateway.IsHostOrBubbleLeader() || SessionGateway.HasRemoteModFeature(ModFeatures.AlarmClock));
+            SessionGateway.HasRemoteModFeature(ModFeatures.AlarmClock);
+        private static bool CanSend => Active && SessionGateway.IsGameplayConnected();
 
         private static Type _alarmType;
         private static PropertyInfo _store, _records, _ringer, _isRinging;
@@ -111,7 +111,7 @@ namespace SailwindCoop.Sync
             try
             {
                 var saveable = __state.Saveable;
-                if (!__result || !Active || saveable == null) return;
+                if (!__result || !CanSend || saveable == null) return;
                 var ringer = _ringer.GetValue(__instance, null);
                 if (__state.Ringing && ringer != null && !(bool)_isRinging.GetValue(ringer, null))
                 {
@@ -128,7 +128,7 @@ namespace SailwindCoop.Sync
 
         private static void PublishSetting(Edit edit)
         {
-            if (!Active || edit.Saveable == null) return;
+            if (!CanSend || edit.Saveable == null) return;
             var current = Read(edit.Saveable.instanceId, edit.Saveable.prefabIndex);
             if (current != null && (edit.Previous == null || current.Minute != edit.Previous.Minute ||
                 current.Enabled != edit.Previous.Enabled || !current.NextDue.Equals(edit.Previous.NextDue)))
@@ -143,7 +143,7 @@ namespace SailwindCoop.Sync
                 var sleep = SleepSync.Instance;
                 uint cycle = sleep?.SharedSleepCycle ?? 0;
                 sleep?.WakeFromClockAlarm(Active ? cycle : 0, remote: false);
-                if (!Active || CoopNet.IsP2PHost(Net) || (cycle == 0 && !SessionGateway.IsDedicatedPlaying)) return;
+                if (!CanSend) return;
                 var saveable = __instance.GetComponent<SaveablePrefab>();
                 if (saveable == null || saveable.instanceId <= 0 ||
                     !(ItemSync.Instance?.FindByInstanceId(saveable.instanceId) is ShipItemClock)) return;
@@ -203,21 +203,6 @@ namespace SailwindCoop.Sync
                 }
             }
             catch (Exception e) { Warn("apply alarm state", e); }
-        }
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            try
-            {
-                if (!Active || !CoopNet.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(ModFeatures.AlarmClock)) return;
-                var store = _store.GetValue(null, null);
-                if (store == null) return;
-                if (_records.GetValue(store, null) is IEnumerable records)
-                    foreach (var record in records)
-                        if (record != null)
-                            peer.Send(StateOf(record), DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception e) { Warn("send alarm baseline", e); }
         }
 
         private static void ApplySetting(AlarmClockStateMsg setting, bool host)

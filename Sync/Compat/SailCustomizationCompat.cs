@@ -17,10 +17,8 @@ namespace SailwindCoop.Sync
         public const string Guid = "fluffyjesus.sailwind.sailemblems";
         public static bool Ready { get; private set; }
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => CoopNet.IsP2PHost(Net);
         private static bool Active => Ready && SessionGateway.CanReceiveModState() &&
-            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.SailCustomization));
+            SessionGateway.HasRemoteModFeature(ModFeatures.SailCustomization);
 
         private static Type _stateType;
         private static MethodInfo _of, _set, _encode, _decode, _key;
@@ -65,7 +63,7 @@ namespace SailwindCoop.Sync
         {
             if (!Active || CoopBehaviour.Instance?.PlayingCoop != true || Time.unscaledTime < _scanAt) return;
             if (SessionGateway.IsDedicatedActive && CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession != true) return;
-            if (!Host && !_baselined)
+            if (!_baselined)
             {
                 if (!SessionGateway.IsDedicatedPlaying) return;
                 // Catch-up completed without a SailPaint sidecar on WorldServer (fresh world).
@@ -169,7 +167,6 @@ namespace SailwindCoop.Sync
             {
                 if (message.BaselineEnd)
                 {
-                    if (Host) return;
                     if (CoopBehaviour.Instance?.IsInOwnHostedBubbleWorld == true && Paint.Count == 0)
                     {
                         _baselined = true;
@@ -188,44 +185,11 @@ namespace SailwindCoop.Sync
                     ApplyReceivedPaint();
                     return;
                 }
-                if (Host && !SessionGateway.HasPeerModFeature(ModFeatures.SailCustomization)) return;
                 if (message.Key.Length == 0 || SharedPaint(message.Paint) != message.Paint || !TryDecode(message.Paint, out _)) return;
                 Paint[message.Key] = message.Paint;
                 ApplyPending.Add(message.Key);
-                if (Host)
-                {
-                    Scan();
-                    ApplyReceivedPaint();
-                    SessionGateway.SendMod(message, ModFeatures.SailCustomization, DeliveryMethod.ReliableOrdered);
-                }
             }
             catch (Exception e) { Warn("receive committed paint", e); }
-        }
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!Active || !Host || !SessionGateway.HasPeerModFeature(ModFeatures.SailCustomization)) return;
-            try
-            {
-                var installed = new Dictionary<string, Sail>(StringComparer.Ordinal);
-                Scan(installed);
-                if (_pending.GetValue(null) is IDictionary pending)
-                    foreach (DictionaryEntry item in pending)
-                        if (item.Key is string key && !Paint.ContainsKey(key))
-                            Paint[key] = Encode(item.Value);
-                // A just-rebuilt sail can temporarily be plain. Keep the last authoritative
-                // paint if a scan has already established it or a guest's application is pending.
-                foreach (var pair in installed)
-                    if (!Paint.ContainsKey(pair.Key))
-                        Paint[pair.Key] = ReadCommitted(pair.Value);
-                foreach (var pair in Paint)
-                {
-                    string paint = SharedPaint(pair.Value);
-                    if (paint.Length != 0) Send(pair.Key, paint, peer);
-                }
-                peer.Send(new SailPaintMsg { BaselineEnd = true }, DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception e) { Warn("send paint baseline", e); }
         }
 
         public static void Reset()
@@ -315,11 +279,10 @@ namespace SailwindCoop.Sync
             if (emblem != null) _committed.SetValue(emblem, state);
         }
 
-        private static void Send(string key, string paint, NetPeer peer = null)
+        private static void Send(string key, string paint)
         {
             var msg = new SailPaintMsg { Key = key, Paint = paint };
-            if (peer != null) peer.Send(msg, DeliveryMethod.ReliableOrdered);
-            else SessionGateway.SendMod(msg, ModFeatures.SailCustomization, DeliveryMethod.ReliableOrdered);
+            SessionGateway.SendMod(msg, ModFeatures.SailCustomization, DeliveryMethod.ReliableOrdered);
         }
 
         private static void Warn(string step, Exception e)

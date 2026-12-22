@@ -90,8 +90,10 @@ namespace SailwindCoop.Sync
         {
             __state = default;
             var coop = Runtime.CoopBehaviour.Instance;
-            if (coop == null || !SessionGateway.IsGameplayConnected()) return true;
-            if (InteractionContext.Suppressed)
+            bool inNetworkWorld = SessionGateway.IsGuestWorld();
+            bool live = SessionGateway.IsGameplayConnected();
+            if (coop == null || (!live && !inNetworkWorld)) return true;
+            if (!live || InteractionContext.Suppressed)
             {
                 __result = false;
                 return false;

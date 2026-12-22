@@ -25,7 +25,6 @@ namespace SailwindCoop.Sync
         private static CoopLog.Repeat _faults;
 
         internal static bool Ready { get; private set; }
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Active => Ready && SessionGateway.CanReceiveModState();
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         private static bool Guest => SessionGateway.CanReceiveModState() && !Host &&
@@ -214,13 +213,6 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < length; i++)
                 if (a[i] != b[i]) return false;
             return true;
-        }
-
-        internal static void ResyncTo(NetPeer peer)
-        {
-            if (!Active || !CoopNet.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(ModFeatures.Clothesline)) return;
-            try { peer.Send(Capture(), DeliveryMethod.ReliableOrdered); }
-            catch (Exception error) { Warn(error); }
         }
 
         private static ClotheslineStateMsg Capture()

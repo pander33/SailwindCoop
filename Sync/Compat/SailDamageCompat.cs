@@ -27,10 +27,9 @@ namespace SailwindCoop.Sync
         private const float SendStep = 0.01f;
         private const float Same = 0.0001f;
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
-            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.SailDamage));
+            SessionGateway.HasRemoteModFeature(ModFeatures.SailDamage);
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -316,29 +315,6 @@ namespace SailwindCoop.Sync
             {
                 PatchGuard.Fail(Report, e);
             }
-        }
-
-        /// <summary>Send the joiner stored sail damage, including records for boats outside the host's loaded area.</summary>
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!Active || !CoopNet.IsP2PHost(Net) || Model == null || !SessionGateway.HasPeerModFeature(ModFeatures.SailDamage)) return;
-            var entries = new List<SailDamageEntry>();
-            var seen = new HashSet<string>();
-            foreach (var sail in UnityEngine.Object.FindObjectsOfType<Sail>())
-            {
-                string key = Key(sail);
-                if (key == null || !seen.Add(key)) continue;
-                float[] snap = Snap(sail);
-                if (Differs(snap, Whole, Same)) entries.Add(new SailDamageEntry { Key = key, Values = snap });
-            }
-            if (_pending.GetValue(Model) is Dictionary<string, float[]> pending)
-                foreach (var kvp in pending)
-                    if (seen.Add(kvp.Key) && kvp.Value != null && kvp.Value.Length >= 6)
-                        entries.Add(new SailDamageEntry { Key = kvp.Key, Values = kvp.Value });
-
-            var packet = new SailDamageMsg { ReplaceAll = true, Entries = entries.ToArray() };
-            peer.Send(packet, DeliveryMethod.ReliableOrdered);
-
         }
 
         // Applying incoming damage

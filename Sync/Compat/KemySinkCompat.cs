@@ -101,18 +101,20 @@ namespace SailwindCoop.Sync
             item.GetComponent<T>() ?? item.GetComponentInParent<T>() ?? item.GetComponentInChildren<T>();
 
         internal static bool OwnsBottleClick(ShipItemBottle target, PickupableItem held) =>
-            _bottleRoute && SessionGateway.IsGameplayConnected() && FindSink(target) != null && FindHeld(held) != null;
+            _bottleRoute && (SessionGateway.IsGameplayConnected() || SessionGateway.IsGuestWorld()) &&
+            FindSink(target) != null && FindHeld(held) != null;
 
         private static bool BeforeClick(ShipItem __instance, PickupableItem __0, ref bool __result, bool __runOriginal)
         {
             try
             {
-                if (!__runOriginal || !SessionGateway.IsGameplayConnected()) return true;
+                bool live = SessionGateway.IsGameplayConnected();
+                if (!__runOriginal || (!live && !SessionGateway.IsGuestWorld())) return true;
                 var sink = FindSink(__instance);
                 var held = FindHeld(__0);
                 if (sink == null || held == null) return true;
                 __result = false;
-                if (!InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
+                if (live && !InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
                     Process(sink, held, KemySinkInput.Click);
                 return false;
             }
@@ -127,7 +129,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!SessionGateway.IsGameplayConnected() || ResolveSink(__instance) == null || FindHeld(__1) == null)
+                if ((!SessionGateway.IsGameplayConnected() && !SessionGateway.IsGuestWorld()) ||
+                    ResolveSink(__instance) == null || FindHeld(__1) == null)
                     return true;
                 __result = true;
                 return false;
@@ -143,7 +146,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!__runOriginal || !SessionGateway.IsGameplayConnected()) return true;
+                bool live = SessionGateway.IsGameplayConnected();
+                if (!__runOriginal || (!live && !SessionGateway.IsGuestWorld())) return true;
                 foreach (var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())
                 {
                     if (pointer == null) continue;
@@ -156,7 +160,7 @@ namespace SailwindCoop.Sync
                     var sink = FindSink(target);
                     if (sink == null) continue;
                     __result = true;
-                    if (!InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
+                    if (live && !InteractionContext.Suppressed && !ItemOperationCapture.Absorb())
                         Process(sink, held, KemySinkInput.LookedKettle);
                     return false;
                 }

@@ -93,10 +93,9 @@ namespace SailwindCoop.Sync
 
         private static CoopLog.Repeat _faults;
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         private static bool Active => Ready && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (CoopNet.IsP2PHost(Net) || SessionGateway.HasRemoteModFeature(ModFeatures.SailwindRadio));
+            SessionGateway.HasRemoteModFeature(ModFeatures.SailwindRadio);
         private static bool CanReceiveGuest => Ready && !Host && SessionGateway.CanReceiveModState() &&
             SessionGateway.HasRemoteModFeature(ModFeatures.SailwindRadio);
 
@@ -526,18 +525,6 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Warn("receive radio audio", e); }
         }
 
-        public static void ResyncTo(NetPeer peer)
-        {
-            try
-            {
-                if (!CoopNet.IsP2PHost(Net) || !Active || !_isReady() || peer == null) return;
-                if (!SessionGateway.HasPeerModFeature(ModFeatures.SailwindRadio)) return;
-                var msg = BuildHostSnapshot();
-                peer.Send(msg, DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception e) { Warn("send radio baseline", e); }
-        }
-
         public static void Reset()
         {
             DetachHostTap();
@@ -668,19 +655,6 @@ namespace SailwindCoop.Sync
                     StackedKinds = stackedBytes,
                 });
             }
-        }
-
-        private static RadioStateMsg BuildHostSnapshot()
-        {
-            CaptureHostDevices(out int activeId, out string title, out string artist, out string album);
-            return new RadioStateMsg
-            {
-                ActiveRadioId = activeId,
-                Title = title,
-                Artist = artist,
-                Album = album,
-                Devices = HostDevicesScratch.ToArray(),
-            };
         }
 
         private static bool IsPlayingInList(int activeId, List<RadioDeviceEntry> devices)

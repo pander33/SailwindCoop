@@ -126,21 +126,6 @@ namespace SailwindCoop.Sync
             SessionGateway.SendMod(message, ModFeatures.SeaLife, DeliveryMethod.Unreliable);
         }
 
-        internal static void ResyncTo(NetPeer peer)
-        {
-            var coop = CoopBehaviour.Instance;
-            if (!Enabled || coop == null || !CoopNet.IsP2PHost(coop.Net) || !CoordSpace.Ready ||
-                !SessionGateway.HasPeerModFeature(ModFeatures.SeaLife)) return;
-            try
-            {
-                long tick = coop.SessionClock.ServerTick;
-                Reconcile(tick, coop.SessionRegistry);
-                foreach (var animal in HostAnimals.Values)
-                    peer.Send(SpawnMessage(animal, tick), DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception e) { Warn("resync wildlife", e); }
-        }
-
         private static void Reconcile(long tick, NetRegistry registry)
         {
             if (_plugin == null || !(_natural.GetValue(_plugin) is IList natural)) return;

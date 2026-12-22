@@ -479,7 +479,6 @@ namespace SailwindCoop.Runtime
                                 HouseDoors.Resync();
                                 Interactions.SendInitialHatches();
                                 Items.SendTradeSaleBaseline(fromPeer);
-                                if (!dedicated && CoopNet.IsP2PHost(legacyTransport)) EconomicEventsCompat.ResyncTo(fromPeer);
                                 break;
                         }
                     }
@@ -542,22 +541,7 @@ namespace SailwindCoop.Runtime
                             EconomyOverhaulCompat.SendTraderVisualBaseline(legacyTransport, fromPeer);
                             EconomyOverhaulCompat.SendTraderFleetBaseline(legacyTransport, fromPeer);
                             Items.SendTradeSaleBaseline(fromPeer);
-                            HooksHangMoreCompat.ResyncTo(fromPeer);
-                            SailDamageCompat.ResyncTo(fromPeer);
                             FurstMateCompat.ResyncTo(fromPeer);
-                            BetterStovesCompat.ResyncTo(fromPeer);
-                            ClotheslineCompat.ResyncTo(fromPeer);
-                            BoatColorsCompat.ResyncTo(fromPeer);
-                            TentandPlankCompat.ResyncTo(fromPeer);
-                            SailorsKeepsakesCompat.ResyncTo(fromPeer);
-                            PlayerHomeCompat.ResyncTo(fromPeer);
-                            RandomEncountersCompat.ResyncTo(fromPeer);
-                            SeaLifeCompat.ResyncTo(fromPeer);
-                            LeopardCompat.ResyncTo(fromPeer);
-                            AlarmClockCompat.ResyncTo(fromPeer);
-                            EconomicEventsCompat.ResyncTo(fromPeer);
-                            SailCustomizationCompat.ResyncTo(fromPeer);
-                            RadioCompat.ResyncTo(fromPeer);
                             CustomPaintingsCompat.ResyncTo(fromPeer);
                             Interactions.SendInitialHatches(fromPeer);
                             Sleep.SendBaseline(fromPeer);

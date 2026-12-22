@@ -27,7 +27,6 @@ namespace SailwindCoop.Sync
         public const string Guid = "com.raddude.randomencounters";
         private const string AssemblyName = "RandomEncounters";
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         // True during world load (when SaveLoadManager.LoadModData triggers LoadEncounter before PlayingCoop flips true).
         private static bool ClientInSession => SyncEnabled && SessionGateway.IsDedicatedActive && !Host;
@@ -502,77 +501,6 @@ namespace SailwindCoop.Sync
             catch (Exception e)
             {
                 Plugin.Logger.LogWarning("[RandomEncountersCompat] OnRemote: " + e.Message);
-            }
-        }
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!CoopNet.IsP2PHost(Net) || !SyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(ModFeatures.RandomEncounters)) return;
-            try
-            {
-                peer.Send(new EncounterStateMsg { Kind = EncounterSyncKind.ClearAll }, DeliveryMethod.ReliableOrdered);
-
-                bool fogCleared = _fFogCleared == null || (bool)_fFogCleared.GetValue(null);
-                if (!fogCleared)
-                {
-                    peer.Send(new EncounterStateMsg
-                    {
-                        Kind = EncounterSyncKind.DenseFog,
-                        Flag = true,
-                        Flag2 = _fClearFog != null && (bool)_fClearFog.GetValue(null),
-                        FloatArg = _fCurFogDensity != null ? (float)_fCurFogDensity.GetValue(null) : 0f,
-                    }, DeliveryMethod.ReliableOrdered);
-                }
-
-                var bonanza = GetEncounter("Fishing Bonanza");
-                if (bonanza != null && (bool)_pIsActive.GetValue(bonanza, null))
-                {
-                    float rem = _pTimeRemaining != null ? (float)_pTimeRemaining.GetValue(bonanza, null) : 300f;
-                    peer.Send(new EncounterStateMsg
-                    {
-                        Kind = EncounterSyncKind.FishingBonanza,
-                        Flag = true,
-                        FloatArg = rem,
-                    }, DeliveryMethod.ReliableOrdered);
-                }
-
-                byte stormPhase = ReadHostStormPhase();
-                if (stormPhase != 0)
-                {
-                    peer.Send(new EncounterStateMsg
-                    {
-                        Kind = EncounterSyncKind.IntenseStorm,
-                        Index = stormPhase,
-                    }, DeliveryMethod.ReliableOrdered);
-                }
-
-                if (_fWhaleSpawns != null)
-                {
-                    var list = _fWhaleSpawns.GetValue(null) as IList;
-                    if (list != null)
-                    {
-                        for (int i = 0; i < list.Count && i < 255; i++)
-                        {
-                            var go = list[i] as GameObject;
-                            if (go == null || !go.activeInHierarchy) continue;
-                            Vector3 real = CoordSpace.LocalToReal(go.transform.position);
-                            peer.Send(new EncounterStateMsg
-                            {
-                                Kind = EncounterSyncKind.WhaleSpawn,
-                                Index = (byte)i,
-                                Flag = false,
-                                FloatArg = go.transform.localScale.x,
-                                X = real.x, Y = real.y, Z = real.z,
-                                Ry = go.transform.eulerAngles.y,
-                            }, DeliveryMethod.ReliableOrdered);
-                        }
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[RandomEncountersCompat] ResyncTo: " + e.Message);
             }
         }
 

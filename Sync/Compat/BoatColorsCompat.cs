@@ -20,10 +20,9 @@ namespace SailwindCoop.Sync
         public const string Guid = "com.nandbrew.boatcolors";
         private const string AssemblyName = "BoatColors";
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => CoopNet.IsP2PHost(Net);
         private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
-            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.BoatColors));
+            SessionGateway.HasRemoteModFeature(ModFeatures.BoatColors);
+        private static bool CanSend => Active && SessionGateway.IsGameplayConnected();
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -156,7 +155,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_applying || !Active || string.IsNullOrEmpty(__0)) return;
+                if (_applying || !CanSend || string.IsNullOrEmpty(__0)) return;
                 // Unknown key (boat not cached) changes nothing. Re-applying the current colour is an echo:
                 // BoatColors' EnterBoat postfix loads the boat's colours into its config sliders, whose
                 // SettingChanged calls UpdateColor with the colour already shown.
@@ -183,7 +182,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_applying || !Active || string.IsNullOrEmpty(__0)) return;
+                if (_applying || !CanSend || string.IsNullOrEmpty(__0)) return;
                 var mat = MaterialOf(__0);
                 if (mat == null) return;
                 Color c = mat.color;
@@ -221,36 +220,10 @@ namespace SailwindCoop.Sync
                     }
                     finally { _applying = false; }
                 }
-
-                if (Host)
-                    SessionGateway.SendMod(msg, ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e)
             {
                 Plugin.Logger.LogWarning("[BoatColorsCompat] OnRemote: " + e.Message);
-            }
-        }
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!Host || !SyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(ModFeatures.BoatColors)) return;
-            try
-            {
-                var dict = _boatMats.GetValue(null) as IDictionary;
-                if (dict == null) return;
-                foreach (DictionaryEntry entry in dict)
-                {
-                    string key = entry.Key as string;
-                    var mat = entry.Value as Material;
-                    if (string.IsNullOrEmpty(key) || mat == null) continue;
-                    Color c = mat.color;
-                    peer.Send(new BoatColorStateMsg { Key = key, R = c.r, G = c.g, B = c.b, A = c.a }, DeliveryMethod.ReliableOrdered);
-                }
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[BoatColorsCompat] ResyncTo: " + e.Message);
             }
         }
     }

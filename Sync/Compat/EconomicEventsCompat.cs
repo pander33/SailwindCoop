@@ -15,7 +15,6 @@ namespace SailwindCoop.Sync
     {
         internal const string Guid = "com.raddude.economicevents";
         internal static bool Ready { get; private set; }
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static PropertyInfo _scheduler, _portsWithEvents, _allPorts, _eventsById;
         private static PropertyInfo _port, _event, _start, _end, _eventsUi, _loggedEvents;
         private static Dictionary<int, EconomicEventEntry> _host = new Dictionary<int, EconomicEventEntry>();
@@ -133,21 +132,6 @@ namespace SailwindCoop.Sync
                 Revision = _hostRevision, BaseRevision = previousRevision, Full = previousRevision == 0,
                 Entries = changed.OrderBy(entry => entry.Port).ToArray(),
             }, ModFeatures.EconomicEvents, DeliveryMethod.ReliableOrdered);
-        }
-
-        internal static void ResyncTo(NetPeer peer)
-        {
-            if (!Ready || !CoopNet.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(ModFeatures.EconomicEvents)) return;
-            PatchGuard.Run(() =>
-            {
-                if (_dirty) CaptureAndSend();
-                if (_hostRevision == 0) return;
-                peer.Send(new EconomicEventsStateMsg
-                {
-                    Revision = _hostRevision, Full = true,
-                    Entries = _host.Values.OrderBy(entry => entry.Port).ToArray(),
-                }, DeliveryMethod.ReliableOrdered);
-            }, Report);
         }
 
         internal static void OnAuthorityChanged(bool isAuthority = false)

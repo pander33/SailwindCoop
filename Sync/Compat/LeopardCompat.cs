@@ -26,7 +26,6 @@ namespace SailwindCoop.Sync
         public const string Guid = "com.winter.leopard";
         private const string AssemblyName = "Leopard";
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => SessionGateway.IsHostOrBubbleLeader();
         private static bool ClientActive => SyncEnabled && SessionGateway.CanReceiveModState() &&
             !Host && SessionGateway.HasRemoteModFeature(ModFeatures.Leopard);
@@ -351,7 +350,7 @@ namespace SailwindCoop.Sync
             return null;
         }
 
-        private static void Send(LeopardStateMsg msg, NetPeer except = null)
+        private static void Send(LeopardStateMsg msg)
             => SessionGateway.SendMod(msg, ModFeatures.Leopard, DeliveryMethod.ReliableOrdered);
 
         // Bell
@@ -718,7 +717,7 @@ namespace SailwindCoop.Sync
             {
                 bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(fromPeer);
                 if (serverPush || !Host) HandleOnClient(msg);
-                else HandleOnHost(msg, fromPeer);
+                else HandleOnHost(msg);
             }
             catch (Exception e)
             {
@@ -726,7 +725,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void HandleOnHost(LeopardStateMsg msg, NetPeer fromPeer)
+        private static void HandleOnHost(LeopardStateMsg msg)
         {
             EnsureCached();
             uint actor = SessionGateway.SenderNetId();
@@ -734,7 +733,6 @@ namespace SailwindCoop.Sync
             {
                 case LeopardEventKind.Bell:
                     InvokeBell();
-                    if (CoopNet.IsP2PHost(Net)) Send(msg, except: fromPeer);
                     break;
                 case LeopardEventKind.GunportToggle:
                 {
@@ -861,49 +859,6 @@ namespace SailwindCoop.Sync
                     ApplyClientCutter(msg.Flag, new Vector3(msg.X, msg.Y, msg.Z), new Quaternion(msg.Rx, msg.Ry, msg.Rz, msg.Rw));
                     _remoteOarMask = msg.Extra;
                     break;
-            }
-        }
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!CoopNet.IsP2PHost(Net) || !SyncEnabled || peer == null) return;
-            if (!SessionGateway.HasPeerModFeature(ModFeatures.Leopard)) return;
-            try
-            {
-                EnsureCached();
-                byte gpMask = 0;
-                for (int g = 0; g < 3; g++)
-                {
-                    var td = FirstLiveTrapdoor(GunportList(g));
-                    if (td != null && td.IsOpen()) gpMask |= (byte)(1 << g);
-                }
-                ulong readyMask = 0;
-                if (_cannons != null)
-                {
-                    for (int i = 0; i < _cannons.Length && i < 64; i++)
-                        if (_cannons[i] != null && (bool)_fCannonReady.GetValue(_cannons[i]))
-                            readyMask |= 1UL << i;
-                }
-                bool cutterActive = _fCutterActive != null && (bool)_fCutterActive.GetValue(null);
-                if (cutterActive) EnsureCutterStreamable();
-                var cutter = _fBoat?.GetValue(null) as GameObject;
-                Vector3 real = cutter != null ? CoordSpace.LocalToReal(cutter.transform.position) : Vector3.zero;
-                Quaternion rot = cutter != null ? cutter.transform.rotation : Quaternion.identity;
-
-                peer.Send(new LeopardStateMsg
-                {
-                    Kind = LeopardEventKind.Snapshot,
-                    Index = gpMask,
-                    Flag = cutterActive,
-                    Extra = _hostCombinedOarMask,
-                    ReadyMask = readyMask,
-                    X = real.x, Y = real.y, Z = real.z,
-                    Rx = rot.x, Ry = rot.y, Rz = rot.z, Rw = rot.w,
-                }, DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[LeopardCompat] ResyncTo: " + e.Message);
             }
         }
 

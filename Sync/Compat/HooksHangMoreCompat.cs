@@ -21,10 +21,9 @@ namespace SailwindCoop.Sync
 
         private const float PendingPollInterval = 0.25f;
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => CoopNet.IsP2PHost(Net);
         private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState() &&
-            (Host || SessionGateway.HasRemoteModFeature(ModFeatures.HooksHangMore));
+            SessionGateway.HasRemoteModFeature(ModFeatures.HooksHangMore);
+        private static bool CanSend => Active && SessionGateway.IsGameplayConnected();
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -43,7 +42,6 @@ namespace SailwindCoop.Sync
         private static bool _applying;
 
         private static readonly HookBondTracker _bonds = new HookBondTracker();
-        private static readonly HookBondTracker _classicRequests = new HookBondTracker();
         private static PropertyInfo _positionOffset, _rotationOffset;
         private static float _nextPendingPoll;
 
@@ -124,8 +122,8 @@ namespace SailwindCoop.Sync
                         harmony.Patch(_attachItem, postfix: new HarmonyMethod(attachPost));
                     if (detachPre != null && Harmony.GetPatchInfo(_detachItem)?.Prefixes.Any(p => p.PatchMethod == detachPre) != true)
                         harmony.Patch(_detachItem, prefix: new HarmonyMethod(detachPre));
-                    // HHM 2.3.1 infers attachments from temporary load-time overlaps. Only a Classic host
-                    // loading its own world should infer these; replicas must wait for an explicit bond.
+                    // HHM 2.3.1 infers attachments from temporary load-time overlaps. Only a Solo world
+                    // should infer these; network replicas must wait for an explicit bond.
                     var trigger = AccessTools.Method(_attachableType, "OnTriggerEnter", new[] { typeof(Collider) });
                     var allowTrigger = AccessTools.DeclaredMethod(typeof(HooksHangMoreCompat), nameof(AllowLoadTrigger));
                     if (trigger != null && allowTrigger != null &&
@@ -194,7 +192,6 @@ namespace SailwindCoop.Sync
         public static void Reset()
         {
             _bonds.Clear();
-            _classicRequests.Clear();
             _nextPendingPoll = 0f;
             _applying = false;
         }
@@ -203,7 +200,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!Active || Host || __instance == null) return true;
+                if (!SyncEnabled || (!Active && !SessionGateway.IsGuestWorld()) || __instance == null) return true;
                 var tool = __instance.GetComponent<ShipItem>();
                 return tool == null || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(tool, out _, out _);
             }
@@ -221,23 +218,23 @@ namespace SailwindCoop.Sync
 
         private static void AttachPostfix(Component __instance, PickupableItem item)
         {
-            if (Active) PatchGuard.Run(() => AttachPostfixCore(__instance, item), Report);
+            if (CanSend) PatchGuard.Run(() => AttachPostfixCore(__instance, item), Report);
         }
 
         private static void AttachPostfixCore(Component __instance, PickupableItem item)
         {
-            if (!Active || _applying || item == null || item.held == null) return;
+            if (!CanSend || _applying || item == null || item.held == null) return;
             Send(__instance, item, attached: true);
         }
 
         private static void DetachPrefix(Component __instance)
         {
-            if (Active) PatchGuard.Run(() => DetachPrefixCore(__instance), Report);
+            if (CanSend) PatchGuard.Run(() => DetachPrefixCore(__instance), Report);
         }
 
         private static void DetachPrefixCore(Component __instance)
         {
-            if (!Active || _applying) return;
+            if (!CanSend || _applying) return;
             var item = _attachedItem.GetValue(__instance, null) as PickupableItem;
             if (item == null) return;
 
@@ -250,7 +247,6 @@ namespace SailwindCoop.Sync
         private static void Send(Component holder, PickupableItem item, bool attached)
         {
             if (!TryDescribe(holder, item, attached, out var packet)) return;
-            _classicRequests.CancelPending(packet);
             _bonds.Observe(packet, null, false, Time.unscaledTime);
             Send(packet);
         }
@@ -283,7 +279,7 @@ namespace SailwindCoop.Sync
 
         private static void OnLocalPickupCore(ShipItem item)
         {
-            if (_applying || !Active || item == null || ItemSync.Instance == null ||
+            if (_applying || !CanSend || item == null || ItemSync.Instance == null ||
                 !ItemSync.Instance.TrySharedIdentity(item, out var id, out var prefab)) return;
             if (_bonds.TryGetTool(id, out var packet) && packet.ItemPrefab == prefab)
             {
@@ -296,62 +292,27 @@ namespace SailwindCoop.Sync
             Send(detach);
         }
 
-        /// <summary>Include existing hook attachments when a peer joins. The world snapshot omits anchor attachments.</summary>
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!Active || !Host || !SessionGateway.HasPeerModFeature(ModFeatures.HooksHangMore)) return;
-            peer.Send(new HookAttachmentMsg { Kind = HookAttachmentKind.ClearAll }, DeliveryMethod.ReliableOrdered);
-            var dictionary = AttachedDictionary();
-            if (dictionary == null) return;
-            foreach (DictionaryEntry entry in dictionary)
-                if (TryDescribe(entry.Value as Component, entry.Key as PickupableItem, true, out var packet))
-                    peer.Send(packet, DeliveryMethod.ReliableOrdered);
-        }
-
         // Remote hook updates
 
         public static void OnRemoteAttachment(HookAttachmentMsg packet, NetPeer sender)
         {
             if (!Active) return;
-            if (Host && !SessionGateway.HasPeerModFeature(ModFeatures.HooksHangMore)) return;
-
 
             if (packet.Kind == HookAttachmentKind.ClearAll)
             {
-                if (Host) return;
                 Reset();
                 DetachEverything();
                 return;
             }
 
-            if (Host)
-            {
-                // Both Classic transports: relay immediately when ready. An unresolved guest
-                // proposal must not evict an existing confirmed bond on the host.
-                _classicRequests.CancelPending(packet);
-                if (packet.Attached && !TryApply(packet))
-                {
-                    _classicRequests.Observe(packet, null, true, Time.unscaledTime);
-                    return;
-                }
-                AcceptClassic(packet);
-                return;
-            }
             _bonds.Observe(packet, Release, false, Time.unscaledTime);
             if (packet.Attached) TryApply(packet);
-        }
-
-        private static void AcceptClassic(HookAttachmentMsg packet)
-        {
-            _bonds.Observe(packet, Release, false, Time.unscaledTime);
-            Send(packet); // include the sender in the host's ordered decisions
         }
 
         public static void Tick()
         {
             if (!Active || Time.unscaledTime < _nextPendingPoll) return;
             _nextPendingPoll = Time.unscaledTime + PendingPollInterval;
-            if (Host) _classicRequests.Poll(Time.unscaledTime, TryApply, AcceptClassic);
             _bonds.Poll(Time.unscaledTime, TryApply, null);
         }
 
