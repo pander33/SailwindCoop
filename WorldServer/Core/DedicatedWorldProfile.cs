@@ -12,7 +12,7 @@ namespace SailwindCoop.WorldServer
             DurableWorldFeatures.CompleteNativeConsumptionV1 | DurableWorldFeatures.StrangeMushroomDeliveryV1;
 
         internal static bool IsPlayableLayout(DurableWorldFeatures features) =>
-            (features & ~DurableWorldFeatures.ModWorldOperationsV1) == RequiredFeatures;
+            (features & ~DurableWorldLayout.Promotable) == RequiredFeatures;
 
         internal static void RequireWorldId(string id)
         {

@@ -20,6 +20,9 @@ using UnityEngine;
 internal static partial class Program
 {
     private static int _passed;
+    // --shard=i/n runs every n-th test, so independent processes can share one full run. --only=text selects tests by name.
+    private static int _shard, _shards = 1, _testIndex;
+    private static string _only;
     private static int _failed;
 
     private static void Assert(bool cond, string message)
@@ -29,6 +32,7 @@ internal static partial class Program
 
     private static void Test(string name, Action body)
     {
+        if (_testIndex++ % _shards != _shard || _only != null && name.IndexOf(_only, StringComparison.OrdinalIgnoreCase) < 0) return;
         try
         {
             body();
@@ -259,6 +263,7 @@ internal static partial class Program
         Test("Covered and replayed operation receipts keep their exact result and revision", () => TestExactCheckpointReceipts(tempRoot));
         Test("Ambiguous WAL append and failed apply fence later writes and replay one effect", () => TestWalWriteFaultFence(tempRoot));
         Test("Live replay rejects unknown required WAL facts without publishing a checkpoint", () => TestRequiredWalFacts(tempRoot));
+        RunDiceMatchStorageTests(tempRoot);
         Test("Dice escrow survives WAL replays and backup restore", () => TestDiceEscrowCrashRecovery(tempRoot));
         Test("Dice wallet destinations and safe Embedded export", () => TestDiceWalletDestinationsAndVanillaExport(tempRoot));
         Test("Dedicated trade routing checks world epoch", () => TestDedicatedTradeEpochRouting(tempRoot));
@@ -338,6 +343,17 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        string shard = args.FirstOrDefault(a => a.StartsWith("--shard=", StringComparison.Ordinal));
+        _only = args.FirstOrDefault(a => a.StartsWith("--only=", StringComparison.Ordinal))?.Substring(7);
+        args = args.Where(a => !a.StartsWith("--only=", StringComparison.Ordinal)).ToArray();
+        if (shard != null)
+        {
+            var part = shard.Substring(8).Split('/');
+            _shard = int.Parse(part[0]);
+            _shards = int.Parse(part[1]);
+            if (_shards < 1 || _shard < 0 || _shard >= _shards) throw new ArgumentException("Use --shard=0/4 to --shard=3/4.");
+            args = args.Where(a => a != shard).ToArray();
+        }
         if (args.Length == 1 && args[0] == "--canonical-mission-board-only")
             return RunCanonicalMissionBoardOnly();
         if (args.Length == 1 && args[0] == "--m4-ordinary-pair-only")
@@ -387,6 +403,8 @@ internal static partial class Program
             }
             finally { Directory.Delete(root, true); }
         }
+        if (args.Length == 1 && args[0] == "--dice-storage-only")
+            return RunDiceStorageOnly();
         if (args.Length == 1 && args[0] == "--embedded-origin-only")
         {
             RunEmbeddedWorldOriginTests();

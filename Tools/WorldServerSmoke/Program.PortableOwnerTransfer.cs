@@ -190,7 +190,8 @@ internal static partial class Program
         Reject("\"GoodPrefabIndex\":10", "\"GoodPrefabIndex\":370");
         Reject("\"requiredFeatures\":3", "\"requiredFeatures\":1024"); // Native shelf checkout requires scoped authority.
         Reject("\"requiredFeatures\":3", "\"requiredFeatures\":4096"); // First unassigned feature bit.
-        Reject("\"requiredFeatures\":3", "\"requiredFeatures\":65536"); // Must not wrap the mask.
+        Reject("\"requiredFeatures\":3", "\"requiredFeatures\":131075"); // Unknown wide bit; must not wrap to 3.
+        Reject("\"requiredFeatures\":3", "\"requiredFeatures\":4294967299"); // Must not wrap the 32-bit mask either.
         Reject("\"sourceSchema\":8", "\"sourceSchema\":7");
         Reject("\"DeliveredGoods\":1", "\"DeliveredGoods\":0");
         Reject("\"ExtraValues\":[4,3,2,1,0]", "\"ExtraValues\":[4,3,2,1]");
