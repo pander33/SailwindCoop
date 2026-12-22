@@ -13,6 +13,8 @@ namespace SailwindCoop.WorldServer
         // catalogued single item. It is not a shop offer or an alternative native item source.
         internal sealed class HeldItemRepair
         {
+            // World Content purchases publish Health = 1f (including SingleItem), not 100.
+            private const float FullHealth = 1f;
             private readonly int _prefab, _region, _price;
             internal readonly string FingerprintRow;
 
@@ -28,18 +30,20 @@ namespace SailwindCoop.WorldServer
                 if (c.ToConsume.Length != 0 || c.ToUpdate.Length != 1) return null;
                 var item = c.ToUpdate[0];
                 if (item == null || item.PrefabIndex != _prefab || !item.IsSold ||
-                    !(item.Health >= 0 && item.Health < 100) || item.MissionIndex >= 0 ||
-                    item.HolderPlayerId != c.Player.PlayerId ||
-                    (item.OwnerPlayerId != Guid.Empty && item.OwnerPlayerId != c.Player.PlayerId) ||
-                    (item.OwnerCrewId != Guid.Empty && item.OwnerCrewId != c.Player.CrewId)) return null;
+                    !(item.Health >= 0 && item.Health < FullHealth) || item.MissionIndex >= 0 ||
+                    item.HolderPlayerId != c.Player.PlayerId) return null;
+                bool owned = item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId == c.Player.PlayerId ||
+                    item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId != Guid.Empty && item.OwnerCrewId == c.Player.CrewId;
+                if (!owned) return null;
                 if (item.Placement != ItemPlacementKind.PlayerHand &&
                     (item.Placement != ItemPlacementKind.PlayerBelt ||
-                     Array.IndexOf(c.Player.BeltItemIds, item.ItemId) < 0)) return null;
+                     c.Player.BeltItemIds == null || item.SlotKey >= c.Player.BeltItemIds.Length ||
+                     c.Player.BeltItemIds[item.SlotKey] != item.ItemId)) return null;
 
                 return new Wire.Request
                 {
                     Id = c.RequestId, ChargeRegion = _region, ChargeAmount = _price,
-                    Updated = new[] { new Wire.Item { Id = item.ItemId, Health = 100f } }
+                    Updated = new[] { new Wire.Item { Id = item.ItemId, Health = FullHealth } }
                 };
             }
         }
