@@ -537,6 +537,13 @@ internal static partial class Program
                 Console.WriteLine("WorldServer sleep: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--m2-charts-only"))
+            {
+                Test("Chart and environment bind the real session route without a Classic carrier", VerifyM2ChartEnvironmentRoute);
+                Test("Installed chart data is saved per map prefab and previews are separate", VerifyNativeChartSaveContract);
+                Console.WriteLine("M2 charts: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--fast-reconnect-only"))
             {
                 FastReconnectTests.Run(Test, FindRepoRoot, ResolveGameRootDir, WithRuntimeAssembly);
@@ -1467,18 +1474,7 @@ internal static partial class Program
                 gate.Cancel(10, 21, 10); Assert(!gate.Pending && gate.Version == 5, "technical failure reset known document revision");
                 Assert(!gate.Receive(4, 6, 0, 0, 10, out semantic, out pose), "failure made old document acceptable");
             });
-            Test("installed chart data is saved per map prefab and previews are separate", () => {
-                using (var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath()))
-                {
-                    var types = game.MainModule.Types.ToDictionary(t => t.Name);
-                    Assert(types["SavePrefabData"].Fields.Any(f => f.Name == "chartData" && f.FieldType.Name == "ChartData"), "map document save identity changed");
-                    foreach (string name in new[] { "tempLine", "lines", "points" }) Assert(types["ChartData"].Fields.Any(f => f.Name == name), name + " missing");
-                    Assert(types["MapChart"].Fields.Any(f => f.Name == "originalParent" && f.FieldType.Name == "Transform"), "stable map parent binding changed");
-                    Assert(types["MapChart"].Methods.Single(m => m.Name == "OnActivate").Parameters.Single().ParameterType.Name == "Vector3", "chart final hook changed");
-                    Assert(types["SaveablePrefab"].Methods.Single(m => m.Name == "PrepareSaveData").Body.Instructions.Any(i =>
-                        i.Operand is FieldReference field && field.Name == "chartData" && i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld), "host committed chart would not enter save");
-                }
-            });
+            Test("Installed chart data is saved per map prefab and previews are separate", VerifyNativeChartSaveContract);
             Test("dirt chunks keep a pending stroke protected until the entire result arrives", () => {
                 var chunks = new ChunkAccumulator<byte>(); var gate = new ItemStateGate(); bool semantic, pose;
                 gate.Receive(3, 3, 0, 0, 10, out semantic, out pose); gate.Begin(8);

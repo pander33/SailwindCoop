@@ -14,7 +14,6 @@ namespace SailwindCoop.Sync
     public sealed partial class ChartSync
     {
         public static ChartSync Instance { get; private set; }
-        private readonly CoopNet _classicTransport;
         private readonly NetClock _clock;
         private sealed class Document
         {
@@ -114,11 +113,7 @@ namespace SailwindCoop.Sync
         public string LastAction { get; private set; } = "—";
         private bool IsConnectedSession => SessionGateway.IsGameplayConnected();
 
-        public ChartSync(NetClock clock) : this(null, clock) { }
-        public ChartSync(CoopNet net, NetClock clock) { _classicTransport = net; _clock = clock; Instance = this; }
-
-        private CoopNet ClassicHost => CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true &&
-            CoopNet.IsP2PHost(_classicTransport) ? _classicTransport : null;
+        public ChartSync(NetClock clock) { _clock = clock; Instance = this; }
         internal bool Prepare(MapChart map) {
             if (!IsConnectedSession) return true;
             var doc=Bind(map);
@@ -212,8 +207,7 @@ namespace SailwindCoop.Sync
 
         private bool CanPublishRetainedChart(Document doc)
         {
-            if (!doc.LocallyAuthored || !SessionGateway.IsBubbleLeader()) return false;
-            if (!SessionGateway.IsDedicatedActive) return ClassicHost != null;
+            if (!doc.LocallyAuthored || !SessionGateway.IsDedicatedActive || !SessionGateway.IsBubbleLeader()) return false;
             var coop = CoopBehaviour.Instance;
             var authority = coop?.Authority;
             return doc.AuthorSession != 0 && doc.AuthorSession == coop?.Dedicated?.SessionId &&
@@ -457,25 +451,13 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool AcceptCursorIngress(ChartCursorMsg msg, NetPeer peer)
-        {
-            // WorldServer already relays within the current bubble; never relay a second time.
-            if (SessionGateway.IsFromServer(peer)) return true;
-            var classic = ClassicHost;
-            if (classic == null) return false;
-            uint actor = classic.PlayerNetIdForPeer(peer);
-            if (actor == 0) return false;
-            msg.ActorNetId = actor;
-            DeliveryMethod relayMode = (msg.Flags & ChartCursorMsg.Active) == 0
-                ? DeliveryMethod.ReliableOrdered
-                : DeliveryMethod.Unreliable;
-            classic.RelayExcept(msg, peer, relayMode);
-            return true;
-        }
+        // The current WorldServer already stamps the actor and relays within the bubble.
+        private static bool AcceptCursorIngress(ChartCursorMsg msg, NetPeer peer) =>
+            msg != null && SessionGateway.IsFromServer(peer);
 
         public void OnCursor(ChartCursorMsg msg, NetPeer peer)
         {
-            if (msg == null || !IsConnectedSession || !AcceptCursorIngress(msg, peer)) return;
+            if (!IsConnectedSession || !AcceptCursorIngress(msg, peer)) return;
 
             if (DeckMode && (msg.DeckScope==null || !_documents.TryGetValue(msg.InstanceId,out var target) || !LocalDeck(target,out var basis) || !LocalWitness(basis,msg.DeckScope) || target.Deck?.Accepted?.Witness(msg.DeckScope)!=true)) return;
             if (msg.ActorNetId == 0 || msg.ActorNetId == SessionGateway.LocalNetId()) return;
