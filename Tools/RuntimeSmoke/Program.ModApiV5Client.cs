@@ -76,6 +76,32 @@ internal static partial class Program
         object[] all = { global, farm, boat, item, self, V5Key(asm, "Player", stranger) };
         Assert(farm.Equals(V5Key(asm, "Scene", " farm ")) && !farm.Equals(other) && !global.Equals(default), "Keys compare by content");
 
+        // A server can advertise the endpoint globally, but only the local acknowledgement
+        // decides whether this particular participant may use that mod.
+        Type endpointType = asm.GetType("SailwindCoop.ModApi.ModEndpointRegistry", true);
+        object endpoints = Activator.CreateInstance(endpointType);
+        Type entryType = asm.GetType("SailwindCoop.Net.NegotiatedModApiEntry", true);
+        object endpointDelta = V5New(asm.GetType("SailwindCoop.Net.ModStateDeltaEntry", true),
+            "Value", new byte[] { 1, 1, 0, 9, 0, 0, 0, 1, 0 });
+        void Advertise(uint flags)
+        {
+            object row = V5New(entryType, "ModId", 9u, "SchemaVersion", (ushort)1, "NegotiatedFlags", flags);
+            V5Call(endpoints, "ResetForDedicatedHandshake", V5Array(entryType, row), 5u, me);
+            V5Call(endpoints, "ApplySystemServerEndpointsEntry", endpointDelta);
+        }
+        bool SeesEndpoint() => (bool)V5Call(endpoints, "HasServerEndpoint", 9u) &&
+            (ushort)V5Call(endpoints, "GetServerEndpointSchemaVersion", 9u) == 1 &&
+            (bool)V5Call(endpoints, "HasActiveRemotePeer", 9u, (ushort)1, 5u) &&
+            (bool)V5Call(endpoints, "IsPeerCompatible", 9u, (ushort)1, 1u);
+        Advertise(1u); Assert(SeesEndpoint(), "An optional mod sees its advertised endpoint");
+        Advertise(0x200u | 1u | 0x400u);
+        Assert(!(bool)V5Call(endpoints, "HasServerEndpoint", 9u) &&
+            (ushort)V5Call(endpoints, "GetServerEndpointSchemaVersion", 9u) == 0 &&
+            !(bool)V5Call(endpoints, "HasActiveRemotePeer", 9u, (ushort)1, 5u) &&
+            !(bool)V5Call(endpoints, "IsPeerCompatible", 9u, (ushort)1, 1u),
+            "A later endpoint advertisement cannot reactivate a locally inactive mod");
+        Advertise(1u); Assert(SeesEndpoint(), "A fresh active negotiation restores the endpoint");
+
         // The registered handle: Solo, then a session that has not started yet.
         object scopes = V5Register(asm, "com.smoke.v5scopes").GetType().GetProperty("Scopes").GetValue(V5Register(asm, "com.smoke.v5scopes"));
         bool Handle(object key) => (bool)V5Call(scopes, "IsAuthorityFor", key);
@@ -415,6 +441,29 @@ internal static partial class Program
         local[farm] = new byte[] { 4 }; Mark(farm); Run(2); Wrote("A removed entry starts over", "Scene:farm/1=4?0"); Receipt("Applied", new uint[] { 31u });
         Stored(farm, 32u, null); Run(1); Got("The server removed it", "Scene:farm=-+0");
         Mark(farm); Run(2); Wrote("Nothing to remove");
+
+        // The echoed delete can precede its acknowledgement on another lane. It must not
+        // discard a new local edit that is already waiting behind that transaction.
+        Stored(farm, 33u, V5Stored(34.0, 5)); Run(1); applied.Clear();
+        local.Remove(farm); Assert(Mark(farm), "Remove the old value"); Run(2);
+        Wrote("Remove the old value", "Scene:farm/1=-?33");
+        local[farm] = new byte[] { 6 }; Assert(Mark(farm), "The replacement waits behind the delete");
+        Stored(farm, 34u, null); Receipt("Applied", new uint[] { 34u }); Run(2);
+        Got("An own deletion does not override the replacement");
+        Wrote("The queued replacement recreates the key", "Scene:farm/1=6?0");
+        byte[] oldPayload = (byte[])payloads.Last().Clone();
+        Receipt("Applied", new uint[] { 35u });
+        Stored(farm, 36u, V5Stored(34.0, 7)); Run(1); Got("Another writer updates the value", "Scene:farm=7+0");
+        Stored(farm, 37u, oldPayload); Run(1);
+        Got("A later remote value matching a completed write is not its echo", "Scene:farm=6+0");
+
+        local[farm] = new byte[] { 9 }; Mark(farm); Run(2);
+        Wrote("Submit before another writer", "Scene:farm/1=9?37");
+        byte[] samePayload = (byte[])payloads.Last().Clone();
+        local[farm] = new byte[] { 10 }; Mark(farm);
+        Stored(farm, 38u, samePayload); Receipt("Conflict", new uint[] { 38u }); Run(2);
+        Got("A matching delta from the winning writer is applied after our conflict", "Scene:farm=9+0");
+        Wrote("No second write after losing the race");
 
         // At most sixteen keys in one transaction.
         for (uint i = 100; i < 120; i++) { local[Item(i)] = new byte[] { 1 }; Assert(Mark(Item(i)), "Many keys"); }

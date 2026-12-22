@@ -77,11 +77,16 @@ namespace SailwindCoop.ModApi
         internal bool TryGetNegotiated(uint modId, out NegotiatedModApiEntry entry)
             => _negotiatedServerEndpoints.TryGetValue(modId, out entry);
 
+        // A common endpoint advertisement or another player's inventory cannot enable a locally inactive mod.
+        internal bool IsInactive(uint modId) => _dedicatedSession && TryGetNegotiated(modId, out NegotiatedModApiEntry e) &&
+            ModWorldPolicy.StatusFromFlags(e.NegotiatedFlags) == ModWorldStatus.Inactive;
+
         // A server endpoint and a remote player are distinct capabilities (P2P host = player 1).
         internal void CheckPeerSchemas(uint modId, ushort schemaVersion, uint selfNetId,
             out bool compatible, out bool mismatch)
         {
             compatible = mismatch = false;
+            if (IsInactive(modId)) return;
             foreach (var peer in _peerModSchemasByNetId)
             {
                 if (peer.Key == selfNetId || !peer.Value.TryGetValue(modId, out ushort remote)) continue;
@@ -92,6 +97,7 @@ namespace SailwindCoop.ModApi
 
         public bool HasActiveRemotePeer(uint modId, ushort schemaVersion, uint selfNetId)
         {
+            if (IsInactive(modId)) return false;
             foreach (KeyValuePair<uint, Dictionary<uint, ushort>> kv in _peerModSchemasByNetId)
             {
                 if (kv.Key == selfNetId) continue;
@@ -113,6 +119,7 @@ namespace SailwindCoop.ModApi
 
         public bool HasServerEndpoint(uint modId)
         {
+            if (IsInactive(modId)) return false;
             if (_hasServerEndpointsAdvertisement)
                 return _advertisedServerEndpoints.TryGetValue(modId, out ushort advSchema) && advSchema > 0;
             return _negotiatedServerEndpoints.TryGetValue(modId, out NegotiatedModApiEntry ep) &&
@@ -121,6 +128,7 @@ namespace SailwindCoop.ModApi
 
         public ushort GetServerEndpointSchemaVersion(uint modId)
         {
+            if (IsInactive(modId)) return 0;
             if (_hasServerEndpointsAdvertisement)
                 return _advertisedServerEndpoints.TryGetValue(modId, out ushort advSchema) ? advSchema : (ushort)0;
             if (_negotiatedServerEndpoints.TryGetValue(modId, out NegotiatedModApiEntry ep) &&
@@ -131,7 +139,7 @@ namespace SailwindCoop.ModApi
 
         public bool IsPeerCompatible(uint modId, ushort schemaVersion, uint peerNetId)
         {
-            if (peerNetId == 0u) return false;
+            if (peerNetId == 0u || IsInactive(modId)) return false;
             // Classic's host is an ordinary mod peer; Dedicated/Embedded reserve 1 for the server.
             if (peerNetId == 1u && _dedicatedSession)
             {
@@ -146,7 +154,7 @@ namespace SailwindCoop.ModApi
         }
 
         public ushort PeerSchema(uint netId, uint modId)
-            => _peerModSchemasByNetId.TryGetValue(netId, out Dictionary<uint, ushort> map) &&
+            => !IsInactive(modId) && _peerModSchemasByNetId.TryGetValue(netId, out Dictionary<uint, ushort> map) &&
                map.TryGetValue(modId, out ushort s) ? s : (ushort)0;
 
         public bool IsPeerSchemaMatch(uint netId, uint modId, ushort schemaVersion)

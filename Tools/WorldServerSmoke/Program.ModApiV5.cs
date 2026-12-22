@@ -105,6 +105,7 @@ internal static partial class Program
         var c = IdentityCrypto.GenerateIdentity();
         ModRegistrationRecord critical = MakeModRec(V5Guid, ModRequirementPolicy.WorldCritical, schema: 2);
 
+        critical.Flags |= ModScopeWire.ScopeAwareRegistration;
         // 2. The first visitor cannot impose a mod on an empty world.
         var t = new ModApiSmokeTransport();
         var log = new List<string>();
@@ -114,6 +115,8 @@ internal static partial class Program
             Assert(first != 0 && reject == null, "An unassigned WorldCritical mod does not block its owner: " + reject);
             Assert(V5Negotiated(t, 10, V5Guid) == ModWorldStatus.Inactive && V5StatusList(t, 10)[V5Guid] == ModWorldStatus.Inactive,
                 "Its status is inactive in both the acknowledgement and the list");
+            Assert(V5Ack(t, 10).EffectiveModApis.Single(e => e.ModId == critical.ModId).NegotiatedFlags == ModWorldPolicy.InactiveFlag,
+                "An inactive scope-aware mod has no negotiated write or endpoint capability");
             int ackAt = t.Sent.FindIndex(p => p.SessionId == 10 && p.Msg is HelloExtAckMsg h && h.Mode == 1);
             int listAt = t.Sent.FindIndex(p => p.SessionId == 10 && p.Msg is BubbleControlEnvelopeMsg e &&
                 e.SubType == (ushort)ModBubbleControlSubType.ModWorldStatusList);

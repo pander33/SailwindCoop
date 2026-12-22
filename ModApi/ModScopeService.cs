@@ -271,7 +271,7 @@ namespace SailwindCoop.ModApi
                 {
                     if (!IsInSession) return false;
                     lock (Sync)
-                        return Endpoints.TryGetNegotiated(_owner.ModId, out NegotiatedModApiEntry entry) &&
+                        return !Endpoints.IsInactive(_owner.ModId) && Endpoints.TryGetNegotiated(_owner.ModId, out NegotiatedModApiEntry entry) &&
                             (entry.NegotiatedFlags & ModScopeWire.ScopesNegotiated) != 0u;
                 }
             }

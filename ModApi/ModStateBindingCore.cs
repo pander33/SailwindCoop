@@ -70,7 +70,8 @@ namespace SailwindCoop.ModApi
             internal float RetrySeconds = WriteSeconds;
             internal bool AwaitsServerValue; // A conflict was reported before the winning value arrived.
             internal bool InFlight;
-            internal byte[] Sent;            // Recognizes the own write when the server sends it back.
+            internal byte[] Sent;            // Null is a deletion, and only meaningful while InFlight.
+            internal uint EchoRevision;       // Same payload on the delta lane, not attributed until the receipt.
             internal bool Warned;
 
             public override string ToString() => Key + "/" + KeyId;
@@ -135,7 +136,9 @@ namespace SailwindCoop.ModApi
             if (!IsBound(key.Scope, keyId)) return;
             Entry entry = GetOrAdd(key, keyId);
             if (revision <= entry.Revision) return;
-            bool own = !deleted && entry.Sent != null && value != null && entry.Sent.SequenceEqual(value);
+            bool possibleEcho = entry.InFlight && (deleted ? entry.Sent == null :
+                entry.Sent != null && value != null && entry.Sent.SequenceEqual(value));
+            entry.EchoRevision = possibleEcho ? revision : 0u;
             entry.Revision = revision;
             entry.AwaitsServerValue = false;
             if (!Remember(entry, deleted ? null : value))
@@ -146,7 +149,7 @@ namespace SailwindCoop.ModApi
                 WarnOnce(entry, "has an unknown format. The value is kept and not used.");
                 return;
             }
-            if (own) return;
+            if (possibleEcho) return;
             Forget(entry);
             RequestApply(entry);
         }
@@ -305,6 +308,17 @@ namespace SailwindCoop.ModApi
                 entry.InFlight = false;
                 if (!_entries.TryGetValue(new BoundKey { Key = entry.Key, KeyId = entry.KeyId }, out Entry current) || current != entry) continue;
                 uint? revision = revisions != null && i < revisions.Length ? revisions[i] : (uint?)null;
+                bool applied = status == OperationReceiptStatus.Applied || status == OperationReceiptStatus.DuplicateCached;
+                // Deltas do not carry the writer's id. Until this receipt, an identical remote
+                // edit can look like our own echo. Restore that canonical value if it was not ours.
+                if (entry.EchoRevision != 0 && (!applied || (revision.HasValue && entry.EchoRevision > revision.Value)))
+                {
+                    Forget(entry);
+                    RequestApply(entry);
+                }
+                byte[] sent = entry.Sent;
+                entry.Sent = null;
+                entry.EchoRevision = 0u;
                 switch (status)
                 {
                     case OperationReceiptStatus.Applied:
@@ -313,7 +327,7 @@ namespace SailwindCoop.ModApi
                         entry.Warned = false;
                         if (!revision.HasValue || revision.Value <= entry.Revision) break; // The value itself came first.
                         entry.Revision = revision.Value;
-                        Remember(entry, entry.Sent);
+                        Remember(entry, sent);
                         break;
                     case OperationReceiptStatus.Conflict:
                         if (revision.HasValue && revision.Value == record.Expected[i])

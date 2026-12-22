@@ -280,14 +280,16 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < validatedList.Count; i++)
             {
                 ModRegistrationRecord c = validatedList[i];
-                uint nFlags = 0u;
-                if (plugins != null && plugins.HasEndpoint(c.ModId, out ushort epSchema) && epSchema == c.SchemaVersion)
-                    nFlags |= 1u;
-                // Older protocol-143 builds can pin an arbitrary mod but cannot settle its purchases.
-                if (statuses[i] != ModWorldStatus.Inactive && ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
-                if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
-                nFlags |= ModWorldPolicy.ToFlags(statuses[i]);
-                if ((c.Flags & ModScopeWire.ScopeAwareRegistration) != 0u) nFlags |= ModScopeWire.ScopesNegotiated;
+                uint nFlags = ModWorldPolicy.ToFlags(statuses[i]);
+                if (statuses[i] != ModWorldStatus.Inactive)
+                {
+                    if (plugins != null && plugins.HasEndpoint(c.ModId, out ushort epSchema) && epSchema == c.SchemaVersion)
+                        nFlags |= 1u;
+                    // Older protocol-143 builds can pin an arbitrary mod but cannot settle its purchases.
+                    if (ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
+                    if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
+                    if ((c.Flags & ModScopeWire.ScopeAwareRegistration) != 0u) nFlags |= ModScopeWire.ScopesNegotiated;
+                }
                 negotiated[i] = new NegotiatedModApiEntry
                 {
                     ModId = c.ModId,
