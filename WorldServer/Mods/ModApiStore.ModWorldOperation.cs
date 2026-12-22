@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
@@ -49,8 +50,9 @@ namespace SailwindCoop.WorldServer
         }
 
         // Decode the canonical entries completely before applying any of the world facts. No plugin code runs on replay.
-        internal Action<long, List<ModStateDeltaEntry>> ReplayWorldOperationState(uint mod, int count, byte[] bytes)
+        internal Action<long, List<ModStateDeltaEntry>> ReplayWorldOperationState(uint mod, ModWorldOperationWire.State[] requests, uint[] created, byte[] bytes)
         {
+            int count=requests.Length;
             var list = new List<PreparedOp>(count);
             using (var stream = new MemoryStream(bytes, false))
             using (var r = new BinaryReader(stream))
@@ -67,7 +69,15 @@ namespace SailwindCoop.WorldServer
                         (byte)p.WritePolicy > (byte)ModWritePolicy.ScopeAuthorityOnly || !p.Persistent || p.NewRevision == 0 ||
                         length < 0 || length > ModStateWriteOp.MaxValueBytes || length > stream.Length - stream.Position ||
                         p.Delete && length != 0) throw new InvalidDataException("Invalid durable mod-state entry.");
-                    p.Value = r.ReadBytes(length); list.Add(p);
+                    p.Value = r.ReadBytes(length);
+                    var link=requests[i]; var source=link.Write;
+                    uint entity=link.CreatedIndex.HasValue?created[link.CreatedIndex.Value]:source.EntityUInt;
+                    var expectedKey=CanonicalizeKey(mod,source.Scope,source.KeyId,source.EntityGuid,entity,source.EntitySceneKey,out var keyError);
+                    if(!string.IsNullOrEmpty(keyError) || !p.Key.Equals(expectedKey) || p.SchemaVersion==0 ||
+                        p.Delete!=((source.OpFlags&ModStateOpFlags.Delete)!=0) || !p.Value.SequenceEqual(source.Value) ||
+                        link.CreatedIndex.HasValue && (p.Visibility!=ModVisibility.Public || p.WritePolicy!=ModWritePolicy.ScopeAuthorityOnly))
+                        throw new InvalidDataException("Mod operation state does not match the recorded intent.");
+                    list.Add(p);
                 }
                 if (stream.Position != stream.Length) throw new InvalidDataException("Trailing world mod-state facts.");
             }

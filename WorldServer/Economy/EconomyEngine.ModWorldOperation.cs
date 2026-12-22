@@ -60,11 +60,26 @@ namespace SailwindCoop.WorldServer
                 return null;
             }
             // Only a valid, admitted request with an available ledger can elect a durable outcome.
+            Recipe selected;
+            ModWorldRecipeContext context;
+            byte[] authorityCut;
+            lock(_txLock)
+            {
+                var result=Observe();if(result!=null)return result;
+                if(!_modWorldRecipes.TryGetValue(RecipeKey(mod,schema),out selected) ||
+                    (context=CaptureRecipe(actor,request,out authorityCut))==null)
+                    return Deny("No world rule is available for this operation.");
+            }
+            // Only the server builds executable terms. No author/plugin callback runs under a writer lock.
+            if(!RecipeMatches(selected,context,hash)) return Deny("The world rule does not authorize these terms.");
             bool recordable=false;
             Wire.Reply Stage(out ModWorldFacts candidate)
             {
                 candidate=null; recordable=false;
                 var cached=Observe(); if(cached!=null) return cached;
+                if(!_modWorldRecipes.TryGetValue(RecipeKey(mod,schema),out var current) || !ReferenceEquals(current,selected) ||
+                    CaptureRecipe(actor,request,out var currentCut)==null || !authorityCut.SequenceEqual(currentCut))
+                    return Deny("The world rule or its inputs changed; no operation was recorded.",OperationReceiptStatus.Conflict);
                 if(!_db.Players.TryGetValue(actor,out var p) || p.CurrentNetId!=net ||
                     bubble==null || !bubble.MemberNetIds.Contains(net) || bubble.BubbleEpoch!=request.BubbleEpoch)
                     return Deny("The player's area has changed.",OperationReceiptStatus.Conflict);
@@ -73,7 +88,7 @@ namespace SailwindCoop.WorldServer
                 recordable=true;
                 foreach(var src in request.Consumed.Concat(request.Updated))
                 {
-                    if(!_db.Items.TryGetValue(src.Id,out var item) || item.Placement==ItemPlacementKind.Tombstone ||
+                    if(src.Id>=int.MaxValue || !_db.Items.TryGetValue(src.Id,out var item) || item.Placement==ItemPlacementKind.Tombstone ||
                         item.ItemRevision!=src.Revision || item.ItemRevision==uint.MaxValue ||
                         item.LifecycleRevision==uint.MaxValue) return Deny("An item has changed.",OperationReceiptStatus.Conflict);
                     bool held = (item.Placement==ItemPlacementKind.PlayerHand || item.Placement==ItemPlacementKind.PlayerBelt) &&
@@ -113,11 +128,11 @@ namespace SailwindCoop.WorldServer
                 }
                 for(int i=0;i<f.Created.Length;++i)
                 {
-                    if(f.Created[i]==0 || f.Created[i]>int.MaxValue) return Deny("No available world item ID.");
+                    if(f.Created[i]==0 || f.Created[i]>=int.MaxValue) return Deny("No available world item ID.");
                     var spawn=request.Created[i];
                     if(spawn.BoatIndex.HasValue)
                     {
-                        if(!_db.TryGetVesselByBoatIndex(spawn.BoatIndex.Value,out var v)) return Deny("The selected vessel is not available.");
+                        if(!_db.TryGetVesselByBoatIndex(spawn.BoatIndex.Value,out var v) || v.IsStored) return Deny("The selected vessel is not available.");
                         f.VesselIds[i]=v.VesselId;
                     }
                 }
@@ -138,6 +153,8 @@ namespace SailwindCoop.WorldServer
             {
                 if(!recordable) return result;
                 var cached=Observe();if(cached!=null)return cached;
+                if(!_modWorldRecipes.TryGetValue(RecipeKey(mod,schema),out var current) || !ReferenceEquals(current,selected) ||
+                    CaptureRecipe(actor,request,out var cut)==null || !authorityCut.SequenceEqual(cut))return Deny("The world rule changed.");
                 if(!ModWorldOperationHistory.HasRoom(_db,request.Id)) return Deny("World operation history is full; nothing was applied.");
                 var bytes=Wire.EncodeJournalRequest(request);
                 var facts=EncodeFacts(w=>{w.Write((byte)2);w.Write(mod);w.Write(bytes.Length);w.Write(bytes);});
@@ -225,14 +242,14 @@ namespace SailwindCoop.WorldServer
                     f.SourceAfter[i]=item;
                 }
                 len=b.ReadInt32(); if(len<7 || len>64*1024 || len!=stream.Length-stream.Position) throw new InvalidDataException("Invalid mod state length.");
-                var applyState=mods.ReplayWorldOperationState(f.Mod,f.Request.States.Length,b.ReadBytes(len));
+                var applyState=mods.ReplayWorldOperationState(f.Mod,f.Request.States,f.Created,b.ReadBytes(len));
                 if(!Wire.TryRead(r.Receipt,out Wire.Reply reply) || reply.Status!=OperationReceiptStatus.Applied ||
                     reply.Attempt!=Guid.Empty || !reply.Durable || !f.Hash.SequenceEqual(reply.Intent) || reply.Id!=r.ClientRequestGuid || !reply.Created.SequenceEqual(f.Created) ||
                     f.Created.Any(x=>_db.Items.ContainsKey(x)) ||
                     !_db.Players.ContainsKey(r.PlayerId) || !ModWorldOperationHistory.HasRoom(_db,r.ClientRequestGuid) ||
                     ModWorldOperationHistory.Find(_db,r.PlayerId,f.Mod,r.ClientRequestGuid,null)!=null) throw new InvalidDataException("Invalid mod operation receipt.");
                 for(int i=0;i<f.Created.Length;++i)
-                    if(f.Created[i]==0 || f.Created[i]>int.MaxValue || f.Request.Created[i].BoatIndex.HasValue != (f.VesselIds[i]!=Guid.Empty) ||
+                    if(f.Created[i]==0 || f.Created[i]>=int.MaxValue || f.Request.Created[i].BoatIndex.HasValue != (f.VesselIds[i]!=Guid.Empty) ||
                         f.VesselIds[i]!=Guid.Empty && (!_db.Vessels.TryGetValue(f.VesselIds[i],out var v) || v.BoatIndex!=f.Request.Created[i].BoatIndex.Value))
                         throw new InvalidDataException("Mod operation vessel differs.");
                 var q=f.Request;

@@ -379,10 +379,11 @@ namespace SailwindCoop.WorldServer
             if (msg.MessageId == ModWorldOperationWire.RequestId || msg.MessageId == ModWorldOperationWire.ResponseId)
             {
                 if (msg.MessageId == ModWorldOperationWire.RequestId && msg.RoutingTarget == ModRoutingTarget.ToWorldServer &&
-                    sender.Stage == PeerJoinStage.Playing && WorldOperationRequest != null &&
+                    sender.Stage == PeerJoinStage.Playing && msg.PeerNetId == sender.NetId && msg.ScopeRef == 0 &&
+                    msg.Flags == ModPacketReliableMsg.FlagRequireSchemaMatch && WorldOperationRequest != null &&
                     Array.Exists(sender.EffectiveModApis, m => m != null && m.ModId == msg.ModId &&
                         (m.NegotiatedFlags & ModWorldOperationWire.NegotiatedFlag) != 0) &&
-                    ModWorldOperationWire.TryRead(msg.Payload, out ModWorldOperationWire.Request op))
+                    ModWorldOperationWire.TryRead(msg.Payload, out ModWorldOperationWire.Request op) && msg.BubbleEpoch == op.BubbleEpoch)
                     WorldOperationRequest(sender, msg.ModId, op);
                 else DroppedByAuthorityCount++;
                 return;

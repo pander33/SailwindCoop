@@ -588,6 +588,7 @@ namespace SailwindCoop.WorldServer
 
                 ModCompat = new ServerModCompatCoordinator(Database, Config)
                 {
+                    HasModWorldRecipe = Economy.HasModWorldRecipe,
                     CargoPriceGridActive = _cargoTradeCatalog?.PriceGrid != null,
                     CargoCreditActive = _cargoTradeCatalog?.Credit != null,
                     PairedMarketJournal = offlineMaintenanceMode ? null : new PairedMarketWal(WalTx),
