@@ -82,7 +82,7 @@ internal static partial class Program
             Assert(Count() == 0, "The Playing enum alone does not publish the world");
             committed.SetValue(session, true);
 
-            const string historyUnavailable = "Match history is not available on this WorldServer.";
+            const string historyUnavailable = "Match history unavailable on this server.";
             Assert((string)journal.GetValue(dice) == historyUnavailable, "A server without a history producer must not claim there were no matches");
             Journal("Old server history", stale);
             Assert((string)journal.GetValue(dice) == historyUnavailable, "A retired peer cannot add past results");

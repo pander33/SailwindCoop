@@ -33,7 +33,7 @@ internal static partial class Program
                 "DiceSync is a presentation only, with no legacy host or local settlement");
             var resetDice = Method("DiceSync", "Clear");
             Assert(resetDice.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference field &&
-                field.Name == "JournalText" && Equals(i.Previous.Operand, "Match history is not available on this WorldServer.")),
+                field.Name == "JournalText" && Equals(i.Previous.Operand, "Match history unavailable on this server.")),
                 "world teardown resets the text instead of retaining the prior world's history");
             var tickDice = Method("DiceSync", "Tick");
             var request = Method("DiceSync", "Request");

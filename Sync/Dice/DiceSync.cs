@@ -23,7 +23,7 @@ namespace SailwindCoop.Sync
 		private uint requestId;
 		private bool worldLoaded;
 		private bool _baselineRequested;
-		private const string HistoryUnavailable = "Match history is not available on this WorldServer.";
+		private const string HistoryUnavailable = "Match history unavailable on this server.";
 		// Development builds of protocol 92 kept table places in the save under this key.
 		private const string LegacyTablesKey = "SailwindCoop.DiceTables";
 		public string JournalText = HistoryUnavailable;

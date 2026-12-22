@@ -310,7 +310,7 @@ on the part of the table you are looking at.
 
 - **Set up a table:** hold `G`, choose **Dice table**, look at a level spot on the deck, a pier or
   the ground, turn the table with the mouse wheel and press the pick-up button. The use button cancels.
-  A player has one table at a time, and up to five tables can share a bubble. Setting up a table
+  A player has one table at a time; a new table cannot be placed when five already share the bubble. Setting up a table
   again moves the one you already have unless a party is in progress.
 - **Sit down and start:** look at any part of the table and press the pick-up button to join. Press the cup or **Ready** in close view to say you are
   ready. The party starts by itself as soon as everyone seated is ready (two players or more).
