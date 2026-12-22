@@ -88,7 +88,9 @@ namespace SailwindCoop.ModApi
         internal static bool TryGetSharedGameHours(out double hours)
         {
             hours = 0;
-            var env = CoopBehaviour.Instance?.Env;
+            var coop = CoopBehaviour.Instance;
+            if (coop == null) return false; // Unity can retain the managed shell after its scene object dies.
+            var env = coop.Env;
             return env != null && env.TryGetSharedGameHours(out hours);
         }
 
