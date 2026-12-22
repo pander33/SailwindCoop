@@ -550,6 +550,13 @@ internal static partial class Program
                 Console.WriteLine("M2 boat activity: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--m2-player-pose-only"))
+            {
+                Test("Player pose uses the shared clock, admitted WorldServer and current bubble", VerifyM2VesselPlayerDependencies);
+                PlayerPlaybackTests.Run(Test, Assert);
+                Console.WriteLine("M2 player pose: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--m2-npc-boats-only"))
             {
                 Test("NPC boats use the WorldServer baseline and the composed clock", VerifyWorldServerNpcClock);
@@ -2895,12 +2902,6 @@ internal static partial class Program
                 // After idle keepalives, observed delay must remain ~95 ms rather than climbing to 275 ms.
                 Assert(delayedIdleTick >= 1490 && delayedIdleTick <= 1510, "ObserveIdle inflated playback delay: renderTick=" + delayedIdleTick);
 
-                // Host relay throttling beyond 250 m vs full rate on same boat / within 250 m / immediate edge
-                Assert(PlayerStreamPolicy.ShouldRelayToPeer(false, true, 900000f, 0.05f), "same boat relay throttled");
-                Assert(PlayerStreamPolicy.ShouldRelayToPeer(false, false, 200f * 200f, 0.05f), "<=250 m relay throttled");
-                Assert(!PlayerStreamPolicy.ShouldRelayToPeer(false, false, 300f * 300f, 0.05f), ">250 m distant relay did not throttle");
-                Assert(PlayerStreamPolicy.ShouldRelayToPeer(false, false, 300f * 300f, 0.25f), ">250 m distant relay missed 4 Hz slot");
-                Assert(PlayerStreamPolicy.ShouldRelayToPeer(true, false, 300f * 300f, 0.05f), "frame/emote transition did not bypass distant throttle");
             });
             Test("BilgeWaterVisualMath matches vanilla level, quadratic scale, sunk decay, and hinge anchor alignment", () => {
                 Assert(!BilgeWaterVisualMath.IsRendererEnabled(0f), "0 water enabled renderer");
@@ -3226,10 +3227,10 @@ internal static partial class Program
             });
             Test("PlayerPlaybackClock does not inflate delay after stationary tail into idle keepalive", () => {
                 var ppc = new PlayerPlaybackClock(75.0);
-                ppc.Observe(1000L, 1020.0, 100.0, isStationaryTail: true, throttledIntervalMs: 0.0);
-                ppc.Observe(1050L, 1070.0, 150.0, isStationaryTail: true, throttledIntervalMs: 0.0);
+                ppc.Observe(1000L, 1020.0, 100.0, isStationaryTail: true);
+                ppc.Observe(1050L, 1070.0, 150.0, isStationaryTail: true);
                 // Motion resumes 280 ms later during the post-ActiveTail idle keepalive pause.
-                ppc.Observe(1330L, 1350.0, 430.0, isStationaryTail: false, throttledIntervalMs: 0.0);
+                ppc.Observe(1330L, 1350.0, 430.0, isStationaryTail: false);
                 double rt = ppc.AdvanceExact(1350.0, 430.0, 100f);
                 double delayMs = 1350.0 - rt;
                 Assert(delayMs < 130.0, "post-tail resume spiked playback delay to " + delayMs + " ms");

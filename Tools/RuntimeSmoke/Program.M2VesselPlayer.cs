@@ -24,12 +24,11 @@ internal static partial class Program
         var boatCtor = boat.Methods.Single(m => m.IsConstructor && m.IsPublic);
         var playerCtor = player.Methods.Single(m => m.IsConstructor && m.IsPublic);
         var boatOptional = boat.Methods.Single(m => m.IsConstructor && m.IsAssembly);
-        var playerOptional = player.Methods.Single(m => m.IsConstructor && m.IsAssembly);
         Assert(boatCtor.Parameters.Select(p => p.ParameterType.Name).SequenceEqual(
                 new[] { "NetClock", "NetRegistry" }) &&
             Stores(boatOptional, "_clock") && Stores(boatOptional, "_registry") &&
             playerCtor.Parameters.Select(p => p.ParameterType.Name).SequenceEqual(new[] { "NetClock" }) &&
-            Stores(playerOptional, "_clock"),
+            Stores(playerCtor, "_clock"),
             "boat/player constructors must receive and retain their actual session dependencies");
         Assert(awake.Body.Instructions.Where(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Newobj &&
                 i.Operand is MethodReference member && (member.DeclaringType.Name == "BoatSync" ||
@@ -57,14 +56,23 @@ internal static partial class Program
         Assert(Calls(boat.Methods.Single(m => m.Name == "RefreshHostBoats"), "NetRegistry", "AllocateId") &&
             Calls(boat.Methods.Single(m => m.Name == "EnsureClientBoat"), "NetRegistry", "Register"),
             "registered boat identity still flows through the shared registry on both sides");
-        Assert(Calls(player.Methods.Single(m => m.Name == "SendLocalPose"), "PlayerSync", "TryGetOutboundPoseRoute") &&
-            Calls(player.Methods.Single(m => m.Name == "SendLocalPose"), "PlayerSync", "LocalPoseNetId") &&
-            Calls(player.Methods.Single(m => m.Name == "OnPlayerState"), "PlayerSync", "LocalPoseNetId") &&
-            Calls(player.Methods.Single(m => m.Name == "OnPlayerState"), "PlayerSync", "ClassicPoseRoute") &&
-            Calls(player.Methods.Single(m => m.Name == "LocalPoseNetId"), "SessionGateway", "LocalNetId") &&
+        var sender = player.Methods.Single(m => m.Name == "SendLocalPose");
+        var receiver = player.Methods.Single(m => m.Name == "OnPlayerState");
+        var ingress = player.Methods.Single(m => m.Name == "CanAcceptRemotePose");
+        Assert(Calls(sender, "PlayerSync", "CanSendLocalPose") &&
+            Calls(sender, "SessionGateway", "LocalNetId") && Calls(sender, "DedicatedClientSession", "Send") &&
+            Calls(sender, "SessionGateway", "IsDedicatedKnownVessel") &&
+            Calls(receiver, "PlayerSync", "CanAcceptRemotePose") && Calls(ingress, "SessionGateway", "LocalNetId") &&
+            Calls(ingress, "SessionGateway", "IsFromServer") && Calls(ingress, "BubbleClientController", "HasMember") &&
             Calls(boat.Methods.Single(m => m.Name == "get_ClassicHost"), "SessionGateway", "get_IsDedicatedActive") &&
             Calls(boat.Methods.Single(m => m.Name == "get_ClassicGuest"), "SessionGateway", "get_IsDedicatedActive"),
-            "WorldServer pose identity and unassigned boat authority do not fall back to Classic");
+            "pose identity, sending and acceptance use the current WorldServer and its bubble");
+        Assert(player.Fields.All(field => field.FieldType.Name != "CoopNet") &&
+            MethodsIncludingNested(player).All(m => m.ReturnType.Name != "CoopNet" &&
+                m.Parameters.All(q => q.ParameterType.Name != "CoopNet") &&
+                (!m.HasBody || m.Body.Instructions.All(i => !(i.Operand is MemberReference member) ||
+                    member.DeclaringType?.Name != "CoopNet"))),
+            "player pose composition, sampling and presentation cannot retain the Classic transport");
 
         var controls = module.GetType("SailwindCoop.Sync.ControlsSync");
         var damage = module.GetType("SailwindCoop.Sync.BoatDamageSync");
@@ -144,13 +152,33 @@ internal static partial class Program
         var committed = sessionType.GetField("_joinCommitted", Hidden);
         var projecting = sessionType.GetField("_projectingScopedJoin", Hidden);
         var peerField = sessionType.GetField("_serverPeer", Hidden);
-        var peer = FormatterServices.GetUninitializedObject(peerField.FieldType);
         var connectionState = peerField.FieldType.GetProperty("ConnectionState").PropertyType;
-        peerField.FieldType.GetFields(Hidden | BindingFlags.Public).Single(f => f.FieldType == connectionState)
-            .SetValue(peer, Enum.Parse(connectionState, "Connected"));
-        var outbound = playerType.GetMethod("TryGetOutboundPoseRoute", Hidden);
-        var classicRoute = playerType.GetMethod("ClassicPoseRoute", Hidden);
-        var localId = playerType.GetMethod("LocalPoseNetId", BindingFlags.Static | BindingFlags.NonPublic);
+        object ConnectedPeer()
+        {
+            var result = FormatterServices.GetUninitializedObject(peerField.FieldType);
+            peerField.FieldType.GetFields(Hidden | BindingFlags.Public).Single(f => f.FieldType == connectionState)
+                .SetValue(result, Enum.Parse(connectionState, "Connected"));
+            return result;
+        }
+        var peer = ConnectedPeer();
+        var replacement = ConnectedPeer();
+        var outbound = playerType.GetMethod("CanSendLocalPose", BindingFlags.Static | BindingFlags.NonPublic);
+        var inbound = playerType.GetMethod("CanAcceptRemotePose", Hidden);
+        var localId = asm.GetType("SailwindCoop.Sync.SessionGateway", true).GetMethod("LocalNetId");
+        var bubbles = sessionType.GetProperty("Bubbles").GetValue(session);
+        var bubbleAssign = bubbles.GetType().GetMethod("OnBubbleAssign");
+        var bubbleMsgType = asm.GetType("SailwindCoop.Net.BubbleAssignMsg", true);
+        bool Receives(uint id, object from) => (bool)inbound.Invoke(player, new[] { (object)id, from });
+        void Roster(uint epoch, params uint[] memberIds)
+        {
+            var msg = Activator.CreateInstance(bubbleMsgType);
+            bubbleMsgType.GetField("BubbleId").SetValue(msg, 5u);
+            bubbleMsgType.GetField("BubbleEpoch").SetValue(msg, epoch);
+            bubbleMsgType.GetField("LeaderNetId").SetValue(msg, 77u);
+            bubbleMsgType.GetField("MemberNetIds").SetValue(msg, memberIds);
+            Assert((bool)bubbleAssign.Invoke(bubbles, new[] { msg, (object)77u, true }),
+                "WorldServer roster installed in the actual player session");
+        }
         try
         {
             void CheckPose(string cut, string clientState, bool published = false,
@@ -168,14 +196,10 @@ internal static partial class Program
                     !(bool)boatType.GetProperty("ClassicGuest", Hidden).GetValue(boat) &&
                     (int)boatType.GetProperty("BoatCount").GetValue(boat) == 0,
                     "no legacy role, link or vessel authority without a client assignment at " + cut);
-                bool active = !solo && clientState != "Idle" && clientState != "Failed";
                 uint expectedId = clientState == "Playing" || clientState == "WaitingCatchUp" ? 77u : 0u;
                 assignedId.SetValue(session, expectedId);
-                object[] routeArgs = { solo ? null : session, false, null };
-                Assert((bool)outbound.Invoke(player, routeArgs) == maySend &&
-                    (bool)routeArgs[1] == maySend && routeArgs[2] == null &&
-                    classicRoute.Invoke(player, new object[] { active }) == null &&
-                    (uint)localId.Invoke(null, new object[] { active, null }) == expectedId &&
+                Assert((bool)outbound.Invoke(null, new[] { solo ? null : session }) == maySend &&
+                    (uint)localId.Invoke(null, null) == expectedId &&
                     (int)playerType.GetProperty("RemoteCount").GetValue(player) == 0,
                     "the pose route only sends for the published, connected WorldServer session at " + cut);
             }
@@ -185,7 +209,15 @@ internal static partial class Program
             CheckPose("Catch-up", "WaitingCatchUp", connected: true);
             CheckPose("Provisional Playing", "Playing", receivingSnapshot: true, connected: true);
             CheckPose("Published Playing", "Playing", published: true, connected: true, maySend: true);
+            Roster(4, 77, 88);
+            Assert(!Receives(0, peer) && !Receives(77, peer) && !Receives(89, peer) &&
+                Receives(88, peer) && !Receives(88, replacement), "only a remote actor in the current roster is rendered");
+            Roster(5, 77, 89);
+            Assert(!Receives(88, peer) && Receives(89, peer), "roster departure must beat a late pose");
+            peerField.SetValue(session, replacement);
+            Assert(!Receives(89, peer) && Receives(89, replacement), "a replaced peer cannot drive the current avatar");
             CheckPose("Lost current peer", "Playing", published: true);
+            Assert(!Receives(89, replacement), "the retained world is not a receive route");
             CheckPose("Reconnect", "Connecting", connected: true);
             CheckPose("Failed", "Failed");
             CheckPose("Idle", "Idle");

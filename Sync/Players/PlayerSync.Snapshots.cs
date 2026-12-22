@@ -12,8 +12,8 @@ namespace SailwindCoop.Sync
         internal void SendLocalPose(float unscaledDt)
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
-            if (!TryGetOutboundPoseRoute(ded, out bool dedicatedPlaying, out var classic)) return;
-            if (GameState.currentlyLoading || (dedicatedPlaying && CoopBehaviour.Instance?.Teleport?.JoiningCrewVessel == true))
+            if (!CanSendLocalPose(ded)) return;
+            if (GameState.currentlyLoading || CoopBehaviour.Instance?.Teleport?.JoiningCrewVessel == true)
             {
                 _haveLast = false;
                 return;
@@ -37,8 +37,7 @@ namespace SailwindCoop.Sync
             if (boat != null)
             {
                 boatIndex = ResolveBoatIndex(boat);
-                if (boatIndex == BoatLocator.NoBoat ||
-                    (dedicatedPlaying && !SessionGateway.IsDedicatedKnownVessel(boatIndex)))
+                if (boatIndex == BoatLocator.NoBoat || !SessionGateway.IsDedicatedKnownVessel(boatIndex))
                 {
                     // WorldServer drops CoordFrame.Boat poses for untracked hulls (e.g. unpurchased
                     // showroom boats at harbors) because it has no VesselRecord to derive RealPos from.
@@ -136,7 +135,7 @@ namespace SailwindCoop.Sync
             }
 
             var msg = _outboundPose;
-            msg.NetId = LocalPoseNetId(dedicatedPlaying, classic);
+            msg.NetId = SessionGateway.LocalNetId();
             msg.Tick = tick;
             msg.Frame = frame;
             msg.BoatIndex = boatIndex;
@@ -172,12 +171,7 @@ namespace SailwindCoop.Sync
             _haveSentPose = true;
             _lastPoseSentAt = unscaledNow;
 
-            if (dedicatedPlaying)
-                ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
-            else if (classic?.Role == Role.Host)
-                SendPoseToClients(classic, msg, excludePeer: null);
-            else
-                classic?.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         /// <summary>

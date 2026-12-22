@@ -2,7 +2,7 @@ using System;
 
 namespace SailwindCoop.Sync
 {
-    /// <summary>Monotonic playout for a snapshot stream, including streams relayed by the host.</summary>
+    /// <summary>Monotonic playout for a WorldServer snapshot stream.</summary>
     internal sealed class PlayerPlaybackClock
     {
         private const double ReserveMs = 25;
@@ -21,12 +21,12 @@ namespace SailwindCoop.Sync
         internal PlayerPlaybackClock(double initialReserveMs = 75) => _initialReserveMs = initialReserveMs;
 
         internal void Observe(long tick, long serverNow, long localNow)
-            => Observe(tick, (double)serverNow, (double)localNow, isStationaryTail: false, throttledIntervalMs: 0.0);
+            => Observe(tick, (double)serverNow, (double)localNow, isStationaryTail: false);
 
         internal void Observe(long tick, double serverNow, double localNow)
-            => Observe(tick, serverNow, localNow, isStationaryTail: false, throttledIntervalMs: 0.0);
+            => Observe(tick, serverNow, localNow, isStationaryTail: false);
 
-        internal void Observe(long tick, double serverNow, double localNow, bool isStationaryTail, double throttledIntervalMs = 0.0)
+        internal void Observe(long tick, double serverNow, double localNow, bool isStationaryTail)
         {
             if (_hasSample && tick <= _latestTick) return;
 
@@ -48,10 +48,7 @@ namespace SailwindCoop.Sync
             {
                 // Immediately before this arrival, the previous newest sample was all
                 // we could interpolate up to. Its age includes gaps from loss and jitter.
-                double rawNeeded = throttledIntervalMs > 0.0
-                    ? Math.Max(age + _initialReserveMs, (serverNow - _latestTick) - throttledIntervalMs + ReserveMs)
-                    : (serverNow - _latestTick + ReserveMs);
-                double needed = ClampDelay(rawNeeded);
+                double needed = ClampDelay(serverNow - _latestTick + ReserveMs);
                 if (needed < _observedDelay)
                 {
                     _observedDelay = Math.Max(needed, _observedDelay - silence * ReleaseMsPerMs);

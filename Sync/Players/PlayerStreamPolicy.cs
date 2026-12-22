@@ -3,7 +3,7 @@ using System;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Pure scalar stream policy for <c>PlayerStateMsg</c> idle keepalives and host distant-peer relay throttling.
+    /// Pure scalar stream policy for <c>PlayerStateMsg</c> active deltas and idle keepalives.
     /// Kept Unity-free so <c>Tools/RuntimeSmoke</c> tests it directly.
     /// </summary>
     internal static class PlayerStreamPolicy
@@ -17,8 +17,6 @@ namespace SailwindCoop.Sync
         internal const float IdleMoveSpeedEpsilon = 0.04f;
         internal const float IdleTurnRateEpsilon = 1.5f;
         internal const float IdleHandPosSqEpsilon = 0.0004f;
-        internal const float DistantRelayRadius = 250f;
-        internal const float DistantRelayIntervalSec = 0.25f;
         internal const long StationaryKeepaliveMinGapMs = 90L;
         internal const long StationaryKeepaliveMaxGapMs = 650L;
 
@@ -76,11 +74,5 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        internal static bool ShouldRelayToPeer(bool forceImmediate, bool sameBoat, float distSq, float elapsedSinceLastSec)
-        {
-            if (forceImmediate || sameBoat || distSq <= DistantRelayRadius * DistantRelayRadius)
-                return true;
-            return elapsedSinceLastSec >= DistantRelayIntervalSec;
-        }
     }
 }

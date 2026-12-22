@@ -9,7 +9,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Sends local player poses at the snapshot rate. The host relays poses to the rest of the crew.
+    /// Sends local poses on the admitted session; WorldServer relays them to the current bubble.
     /// Remote avatars interpolate between samples in their world or boat-local frame.
     /// </summary>
     public sealed partial class PlayerSync
@@ -126,7 +126,6 @@ namespace SailwindCoop.Sync
                 return true;
             }
         }
-        private readonly CoopNet _classic;
         private readonly NetClock _clock;
         private readonly Dictionary<uint, RemoteAvatar> _remotes = new Dictionary<uint, RemoteAvatar>();
         // netId -> NPC appearance wire key the remote player chose (default = npc:auto).
@@ -193,28 +192,6 @@ namespace SailwindCoop.Sync
         private float _poseActiveUntil;
         private float _lastPoseSentAt = -999f;
 
-        private struct SenderRelayState
-        {
-            public bool HasState;
-            public CoordFrame Frame;
-            public ushort BoatIndex;
-            public byte Hands;
-            public byte SitFlags;
-            public bool Crouch;
-            public byte Emote;
-            public long EmoteTick;
-        }
-        private readonly Dictionary<uint, SenderRelayState> _senderRelayState = new Dictionary<uint, SenderRelayState>();
-        private readonly Dictionary<ulong, float> _distantPoseSentAt = new Dictionary<ulong, float>();
-        private readonly List<ulong> _distantPruneScratch = new List<ulong>();
-        private System.Func<uint, bool> _poseRecipientFilter;
-        private uint _filterSenderId;
-        private bool _filterForceImmediate;
-        private bool _filterHasRealPos;
-        private CoordFrame _filterSubjectFrame;
-        private ushort _filterSubjectBoat;
-        private Vector3 _filterSubjectRealPos;
-        private float _filterNow;
         private static readonly RaycastHit[] _surfaceHits = new RaycastHit[128];
         private static readonly HarmonyLib.AccessTools.FieldRef<PlayerCrouching, bool> RefCrouching = InitCrouchingRef();
         private static readonly FieldInfo CrouchingField =
@@ -637,31 +614,15 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        public PlayerSync(NetClock clock) : this(clock, null) { }
+        public PlayerSync(NetClock clock)
+            => _clock = clock ?? throw new System.ArgumentNullException(nameof(clock));
 
-        internal PlayerSync(NetClock clock, CoopNet classic)
+        private static bool CanSendLocalPose(DedicatedClientSession session)
         {
-            _classic = classic;
-            _clock = clock ?? throw new System.ArgumentNullException(nameof(clock));
-            _poseRecipientFilter = ShouldRelayPoseToRecipient;
-        }
-
-        private CoopNet ClassicPoseRoute(bool dedicatedActive) =>
-            !dedicatedActive && _classic?.State == LinkState.Connected ? _classic : null;
-
-        private static uint LocalPoseNetId(bool dedicatedActive, CoopNet classic) =>
-            dedicatedActive ? SessionGateway.LocalNetId() : (classic?.MyNetId ?? 0u);
-
-        private bool TryGetOutboundPoseRoute(DedicatedClientSession session, out bool dedicatedPlaying,
-            out CoopNet classic)
-        {
-            var coop = CoopBehaviour.Instance;
-            // Do not sample or consume the pose cadence during provisional
-            // Playing or while the current WorldServer link is being replaced.
-            dedicatedPlaying = session != null && ReferenceEquals(coop?.Dedicated, session) &&
+            // Do not consume the pose cadence during provisional Playing or
+            // while the current WorldServer link is being replaced.
+            return session != null && ReferenceEquals(CoopBehaviour.Instance?.Dedicated, session) &&
                 SessionGateway.IsGameplayConnected();
-            classic = ClassicPoseRoute(session?.IsActive == true);
-            return dedicatedPlaying || classic != null;
         }
 
         private bool IsLocalCrouching()

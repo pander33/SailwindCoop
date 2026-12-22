@@ -11,134 +11,18 @@ namespace SailwindCoop.Sync
     {
         // Inbound: a player pose arrived
 
-        private static bool TryGetPoseRealPos(CoordFrame frame, ushort boatIndex, Vector3 pos, out Vector3 realPos)
+        private bool CanAcceptRemotePose(uint netId, LiteNetLib.NetPeer fromPeer)
         {
-            realPos = Vector3.zero;
-            if (!CoordSpace.Ready) return false;
-            if (frame == CoordFrame.Boat)
-            {
-                Transform boat = BoatLocator.FindByIndex(boatIndex);
-                if (boat == null) return false;
-                realPos = CoordSpace.LocalToReal(boat.TransformPoint(pos));
-                return true;
-            }
-            realPos = pos;
-            return true;
-        }
-
-        private void SendPoseToClients(CoopNet classic, PlayerStateMsg msg, LiteNetLib.NetPeer excludePeer)
-        {
-            if (classic?.Role != Role.Host || classic.State != LinkState.Connected) return;
-            float unscaledNow = Time.unscaledTime;
-            uint senderId = msg.NetId;
-            _senderRelayState.TryGetValue(senderId, out var prev);
-            bool forceImmediate = !prev.HasState ||
-                prev.Frame != msg.Frame ||
-                (msg.Frame == CoordFrame.Boat && prev.BoatIndex != msg.BoatIndex) ||
-                prev.Emote != msg.Emote ||
-                prev.EmoteTick != msg.EmoteTick ||
-                prev.Hands != msg.Hands ||
-                prev.SitFlags != msg.SitFlags ||
-                prev.Crouch != msg.Crouch;
-            _senderRelayState[senderId] = new SenderRelayState
-            {
-                HasState = true,
-                Frame = msg.Frame,
-                BoatIndex = msg.BoatIndex,
-                Hands = msg.Hands,
-                SitFlags = msg.SitFlags,
-                Crouch = msg.Crouch,
-                Emote = msg.Emote,
-                EmoteTick = msg.EmoteTick,
-            };
-
-            _filterSenderId = senderId;
-            _filterForceImmediate = forceImmediate;
-            _filterSubjectFrame = msg.Frame;
-            _filterSubjectBoat = msg.BoatIndex;
-            _filterNow = unscaledNow;
-            _filterHasRealPos = TryGetPoseRealPos(msg.Frame, msg.BoatIndex, msg.Pos, out _filterSubjectRealPos);
-            classic.SendUnreliableFiltered(msg, excludePeer, _poseRecipientFilter);
-        }
-
-        private bool ShouldRelayPoseToRecipient(uint recipientNetId)
-        {
-            ulong pairKey = ((ulong)_filterSenderId << 32) | recipientNetId;
-            if (_filterForceImmediate || !_filterHasRealPos ||
-                !_remotes.TryGetValue(recipientNetId, out var rec) || !rec.HasPoseFrame)
-            {
-                _distantPoseSentAt[pairKey] = _filterNow;
-                return true;
-            }
-
-            bool sameBoat = _filterSubjectFrame == CoordFrame.Boat &&
-                            rec.LastPoseFrame == CoordFrame.Boat &&
-                            _filterSubjectBoat == rec.LastPoseBoatIndex;
-            float distSq = 0f;
-            if (!sameBoat)
-            {
-                if (!rec.HasLastRecvSample ||
-                    !TryGetPoseRealPos(rec.LastRecvSample.Frame, rec.LastRecvSample.BoatIndex, rec.LastRecvSample.Pos, out Vector3 recReal))
-                {
-                    _distantPoseSentAt[pairKey] = _filterNow;
-                    return true;
-                }
-                distSq = (recReal - _filterSubjectRealPos).sqrMagnitude;
-            }
-
-            float elapsed = _distantPoseSentAt.TryGetValue(pairKey, out float lastSent)
-                ? (_filterNow - lastSent)
-                : PlayerStreamPolicy.DistantRelayIntervalSec;
-            if (!PlayerStreamPolicy.ShouldRelayToPeer(_filterForceImmediate, sameBoat, distSq, elapsed))
-                return false;
-
-            _distantPoseSentAt[pairKey] = _filterNow;
-            return true;
-        }
-
-        private double EstimateRelayThrottleMs(in PlayerPoseSample sample)
-        {
-            if (ClassicPoseRoute(SessionGateway.IsDedicatedActive)?.Role != Role.Client) return 0.0;
-            Transform localBody = LocalPlayerBody ?? _localPlayer;
-            if (localBody == null || !CoordSpace.Ready) return 0.0;
-            if (sample.Frame == CoordFrame.Boat)
-            {
-                Transform localBoat = CurrentBoat();
-                ushort localBoatIdx = localBoat != null ? BoatLocator.IndexOf(localBoat) : BoatLocator.NoBoat;
-                if (localBoatIdx != BoatLocator.NoBoat && localBoatIdx == sample.BoatIndex) return 0.0;
-            }
-            if (!TryGetPoseRealPos(sample.Frame, sample.BoatIndex, sample.Pos, out Vector3 sampleReal)) return 0.0;
-            Vector3 localReal = CoordSpace.LocalToReal(localBody.position);
-            const float marginRadiusSq = 235f * 235f;
-            return (sampleReal - localReal).sqrMagnitude > marginRadiusSq
-                ? PlayerStreamPolicy.DistantRelayIntervalSec * 1000.0
-                : 0.0;
+            // A datagram in flight can trail a roster change or a link replacement.
+            // Identity and membership both come from the current WorldServer route.
+            return netId != 0u && netId != SessionGateway.LocalNetId() && !_gone.Contains(netId) &&
+                SessionGateway.IsFromServer(fromPeer) &&
+                CoopBehaviour.Instance.Dedicated.Bubbles.HasMember(netId);
         }
 
         public void OnPlayerState(PlayerStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            bool dedicatedActive = SessionGateway.IsDedicatedActive;
-            var classic = ClassicPoseRoute(dedicatedActive);
-            if (!dedicatedActive && classic == null) return;
-            bool classicHost = classic?.Role == Role.Host;
-            // Legacy host relay is never an alternate route for a WorldServer session.
-            if (classicHost)
-            {
-                if (classic.PlayerNetIdForPeer(fromPeer) != msg.NetId) return;
-                SendPoseToClients(classic, msg, fromPeer);
-            }
-
-            // Never render ourselves.
-            uint myNetId = LocalPoseNetId(dedicatedActive, classic);
-            if (msg.NetId == 0 || msg.NetId == myNetId) return;
-            // In Dedicated mode, drop packets not coming from server/host or targeting actors outside
-            // the current bubble so late Unreliable poses after bubble splits never leave frozen zombies.
-            if (SessionGateway.IsDedicatedPlaying &&
-                (!SessionGateway.IsFromServer(fromPeer) ||
-                 CoopBehaviour.Instance?.Dedicated?.Bubbles?.HasMember(msg.NetId) != true))
-                return;
-            // A pose relayed just before the player left may arrive after the roster that dropped them.
-            if (_gone.Contains(msg.NetId)) return;
+            if (msg == null || !CanAcceptRemotePose(msg.NetId, fromPeer)) return;
 
             var sample = PlayerPoseSample.From(msg);
             if (!_remotes.TryGetValue(msg.NetId, out var a))
@@ -155,8 +39,6 @@ namespace SailwindCoop.Sync
             }
             if (SessionGateway.IsBubbleLeader())
                 BoatAuthority.Instance?.Record(msg, fromPeer);
-            if (classicHost)
-                classic.SetMemberBoat(msg.NetId, msg.Frame == CoordFrame.Boat ? msg.BoatIndex : BoatLocator.NoBoat);
             double localNow = _clock.LocalTimeMs;
             double serverNow = localNow + _clock.OffsetMs;
             bool stationaryKeepalive = a.HasLastRecvSample &&
@@ -170,7 +52,7 @@ namespace SailwindCoop.Sync
                 bool stationaryTail = a.HasLastRecvSample &&
                     sample.Tick - a.LastRecvSample.Tick <= PlayerStreamPolicy.StationaryKeepaliveMinGapMs &&
                     PlayerPoseSample.IsStationaryPose(in a.LastRecvSample, (byte)a.Emote, a.EmoteTick, in sample, msg.Emote, msg.EmoteTick);
-                a.Playback.Observe(sample.Tick, serverNow, localNow, stationaryTail, EstimateRelayThrottleMs(in sample));
+                a.Playback.Observe(sample.Tick, serverNow, localNow, stationaryTail);
             }
             if (!a.History.Push(sample)) return;
             a.LastRecvSample = sample;
@@ -536,17 +418,6 @@ namespace SailwindCoop.Sync
             _remoteAvatarFile.Remove(netId);
             _npcRetryAt.Remove(netId);
             _voiceOrigins.Remove(netId);
-            _senderRelayState.Remove(netId);
-            if (_distantPoseSentAt.Count > 0)
-            {
-                _distantPruneScratch.Clear();
-                foreach (ulong key in _distantPoseSentAt.Keys)
-                    if ((uint)(key >> 32) == netId || (uint)key == netId)
-                        _distantPruneScratch.Add(key);
-                for (int i = 0; i < _distantPruneScratch.Count; i++)
-                    _distantPoseSentAt.Remove(_distantPruneScratch[i]);
-                _distantPruneScratch.Clear();
-            }
             RefreshNpcCollisions();
         }
 
@@ -640,9 +511,6 @@ namespace SailwindCoop.Sync
             _haveSentPose = false;
             _poseActiveUntil = 0f;
             _lastPoseSentAt = -999f;
-            _senderRelayState.Clear();
-            _distantPoseSentAt.Clear();
-            _distantPruneScratch.Clear();
             _handProbe.Clear();
             _emote = EmoteId.None;
         }
