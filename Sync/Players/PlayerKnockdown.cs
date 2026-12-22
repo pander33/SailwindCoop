@@ -76,13 +76,13 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsGameplayConnected() || !CoordSpace.Ready || !GameState.playing ||
                 GameState.currentlyLoading || player == null || coop.Items == null)
             {
-                _tracks.Clear(); _held = null;
+                _tracks.Clear(); _held = null; _hasOriginOffset = false;
                 return;
             }
             Camera cam = coop.Players.PickRenderCamera();
             if (cam == null)
             {
-                _tracks.Clear(); _held = null;
+                _tracks.Clear(); _held = null; _hasOriginOffset = false;
                 return;
             }
             WatchOwnRelease(coop.Items);
@@ -100,7 +100,8 @@ namespace SailwindCoop.Sync
             Vector3 playerPos = player.position;
             Vector3 up = player.up;
             Vector3 low = playerPos - up * (FeetBelow - .2f), high = cam.transform.position;
-            Transform playerBoat = FrameOf(player.parent);
+            Transform playerBody = coop.Players.LocalPlayerBody;
+            Transform playerBoat = playerBody != null ? FrameOf(playerBody.parent) : null;
             Vector3 originOffset = CoordSpace.RealToLocal(Vector3.zero);
             bool shifting = CoordSpace.ShiftingThisFrame ||
                 (_hasOriginOffset && (originOffset - _lastOriginOffset).sqrMagnitude > 1e-10f);

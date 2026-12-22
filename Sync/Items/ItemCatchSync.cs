@@ -405,7 +405,8 @@ namespace SailwindCoop.Sync
                 ShipItem item = _loose[i];
                 if (!IsCatchableItem(coop.Items, item)) continue;
                 if (!_tracks.TryGetValue(item, out Track track) || track.Seen != Time.frameCount) continue;
-                if (track.Speed < ItemCatchGeometry.MinSpeedMps || track.StepDt <= 0f || item.transform.parent != track.Parent) continue;
+                if (track.Speed < ItemCatchGeometry.MinSpeedMps || track.Speed > ItemCatchGeometry.MaxSpeedMps ||
+                    track.StepDt <= 0f || FrameOf(item.transform.parent) != track.Parent) continue;
 
                 Vector3 cur = item.transform.position;
                 Vector3 before = track.Parent != null ? track.Parent.TransformPoint(track.PrevPos) : CoordSpace.RealToLocal(track.PrevPos);
@@ -561,7 +562,8 @@ namespace SailwindCoop.Sync
             if (pointed == null) return true;
             var shipItem = pointed as ShipItem ?? pointed.GetComponent<ShipItem>();
             return shipItem != null && _tracks.TryGetValue(shipItem, out Track t) &&
-                   t.Seen == Time.frameCount && t.Speed >= ItemCatchGeometry.MinSpeedMps;
+                   t.Seen == Time.frameCount &&
+                   t.Speed >= ItemCatchGeometry.MinSpeedMps && t.Speed <= ItemCatchGeometry.MaxSpeedMps;
         }
 
         private static bool HasLineOfSight(Vector3 eye, ShipItem item)

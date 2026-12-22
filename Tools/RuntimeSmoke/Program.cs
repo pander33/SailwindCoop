@@ -3597,8 +3597,17 @@ internal static partial class Program
             var knockdownTick = knockdown.Methods.Single(m => m.Name == "Tick");
             Assert(knockdownTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLooseProjectileItem") &&
                    knockdownTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "FrameOf") &&
+                   knockdownTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_LocalPlayerBody") &&
                    knockdownTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "EvaluateStep"),
-                "PlayerKnockdown.Tick must filter loose items, normalize shifting world frames, and require KnockdownFlight.EvaluateStep");
+                "PlayerKnockdown.Tick must filter loose items, normalize shifting world frames via LocalPlayerBody, and require KnockdownFlight.EvaluateStep");
+
+            var itemCatch = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemCatchSync");
+            var catchUpdate = itemCatch.Methods.Single(m => m.Name == "UpdateTracks");
+            var catchEval = itemCatch.Methods.Single(m => m.Name == "EvaluateCatchWindow");
+            Assert(catchUpdate.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLooseProjectileItem") &&
+                   catchUpdate.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "FrameOf") &&
+                   catchEval.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "FrameOf"),
+                "ItemCatchSync must normalize shifting world frames consistently in both UpdateTracks and EvaluateCatchWindow");
 
             var keepWorldOwned = items.Methods.Single(m => m.Name == "KeepWorldOwned");
             Assert(keepWorldOwned.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
