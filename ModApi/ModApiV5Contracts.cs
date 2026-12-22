@@ -73,6 +73,9 @@ namespace SailwindCoop.ModApi
     /// </summary>
     public sealed class ModStateBinding
     {
+        // Only a calendar-ordered binding opts in. Existing Apply callbacks never wait for a future stamp.
+        internal bool WaitForWriteClock { get; set; }
+
         /// <summary>Returns the complete state of the key, at most 8183 bytes. Null removes the entry.</summary>
         public Func<ModStateKeyRef, byte[]> Capture { get; set; }
 

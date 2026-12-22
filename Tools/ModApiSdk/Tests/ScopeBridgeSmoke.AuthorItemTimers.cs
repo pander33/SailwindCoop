@@ -115,6 +115,65 @@ internal static partial class ScopeBridgeSmoke
         Check(double.IsNaN(otherClock.Now()), "a new client instance cannot inherit an identical ticket number");
         otherClock.Send(15); otherClock.Clear();
         Check(double.IsNaN(otherClock.Now()) && B.UnbindState(Id, B.ScopeItem, key), "teardown clears the shared calendar and unbind releases the sample");
+        VerifyAuthorTimerDeliveryOrder(plugin, handle);
+    }
+
+    // Exercise the runtime's real OnStored -> Tick -> author Apply path. Only scene-object
+    // readiness is supplied by the harness. No sleeps, ticks or writes are synthesized by a mod.
+    private static void VerifyAuthorTimerDeliveryOrder(Assembly plugin, object handle)
+    {
+        const ushort timer = 14, ordinary = 15;
+        const uint item = 77;
+        var clock = new ClockInput(plugin);
+        int writes = 0, legacyCount = 0; double legacyElapsed = -1;
+        var guest = new Timers(clock.Now, id => { writes++; return false; });
+        Check(guest.Bind(Id, timer) &&
+            B.BindState(Id, B.ScopeItem, ordinary, k => null, (k, b, e) => { legacyElapsed = e; legacyCount++; }, k => true, null),
+            "clock-ordered timer and ordinary binding coexist on the same item");
+        var core = handle.GetType().GetField("StateBindings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(handle);
+        var bindings = (IDictionary)core.GetType().GetField("_bindings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(core);
+        uint prefix = (uint)B.ScopeItem << 16;
+        var temporal = bindings[prefix | timer];
+        var ready = temporal.GetType().GetProperty("CanApply");
+        ready.SetValue(temporal, ready.GetValue(bindings[prefix | ordinary], null), null); // As if item 77 were present.
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var stored = core.GetType().GetMethod("OnStored", flags);
+        var tick = core.GetType().GetMethod("Tick", flags);
+        var end = core.GetType().GetMethod("EndSession", flags);
+        object key = plugin.GetType("SailwindCoop.ModApi.ModStateKeyRef", true).GetMethod("Item").Invoke(null, new object[] { item });
+        Func<double, double, byte[]> stamped = (hours, remaining) => {
+            byte[] data = new byte[17]; data[0] = 1;
+            BitConverter.GetBytes(hours).CopyTo(data, 1); BitConverter.GetBytes(remaining).CopyTo(data, 9); return data;
+        };
+        Action<ushort, uint, byte[]> store = (id, rev, data) =>
+            stored.Invoke(core, new object[] { key, id, data, rev, data == null });
+        float realtime = 10;
+        Action<double> pulse = at => { clock.Send(at); tick.Invoke(core, new object[] { clock.Now(), ++realtime }); };
+        double left;
+        pulse(48);
+        store(timer, 1, stamped(50, 2)); store(ordinary, 1, stamped(50, 2));
+        tick.Invoke(core, new object[] { clock.Now(), ++realtime });
+        Check(!guest.TryRead(item, out left) && legacyCount == 1 && legacyElapsed == 0,
+            "a future BulkState stays pending only for the timer; ordinary Apply still gets nonnegative elapsed immediately");
+        pulse(49);
+        Check(!guest.TryRead(item, out left) && writes == 0, "an older Interactive sample cannot anchor this timer early");
+        pulse(50);
+        Check(guest.TryRead(item, out left) && left == 2, "50 + 2 is due at 52 regardless of state/clock lane arrival order");
+        pulse(51.5);
+        Check(guest.TryRead(item, out left) && left == .5, "a clock-ordered Apply subtracts elapsed hours exactly once");
+        pulse(52);
+        Check(guest.TryRead(item, out left) && left == 0, "the timer expires precisely at its writer's deadline");
+        store(timer, 2, stamped(60, 2)); pulse(53);
+        store(timer, 3, null); pulse(53);
+        Check(!guest.TryRead(item, out left), "a newer removal supersedes a future timer without waiting for its old stamp");
+        store(timer, 4, stamped(61, 2)); pulse(72);
+        Check(guest.TryRead(item, out left) && left == 0 && writes == 0, "a sleep jump past a pending timer applies it already expired without writing");
+        store(timer, 5, stamped(100, 8)); pulse(73);
+        end.Invoke(core, null); clock.Rejoin(); pulse(105);
+        Check(!guest.TryRead(item, out left) && writes == 0, "rejoin drops a pending preceding-session clock-ordered value");
+        store(timer, 1, stamped(104, 3)); pulse(105);
+        Check(guest.TryRead(item, out left) && left == 2, "ordinary baseline after rejoin applies from the new session independently");
+        Check(B.UnbindState(Id, B.ScopeItem, timer) && B.UnbindState(Id, B.ScopeItem, ordinary), "both bindings release normally");
     }
 }
 #endif

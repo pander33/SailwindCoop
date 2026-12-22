@@ -276,6 +276,10 @@ namespace SailwindCoop.ModApi
         private void TryApply(Entry entry)
         {
             if (!entry.ApplyPending || !_toApply.Contains(entry)) return; // An earlier callback changed it.
+            // A timer baseline/delta uses a different lane from WorldClockState. Never present
+            // that value (or let a new authority overwrite it) against an earlier confirmed cut.
+            // New revisions, tombstones and EndSession already replace/forget this exact entry.
+            if (entry.Binding.WaitForWriteClock && entry.Exists && _hours < entry.WrittenHours) return;
             bool loaded = false;
             if (!Guarded(entry.Binding, "State.CanApply", b => loaded = b.CanApply != null ? b.CanApply(entry.Key) : _port.IsLoaded(entry.Key)))
             {

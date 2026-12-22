@@ -506,6 +506,21 @@ internal static partial class Program
         V5Call(flushCore, "OnAuthorityChanged", a, false);
         Assert(payloads.Count == beforeFlush + 1 && BitConverter.ToDouble(payloads.Last(), 1) == 14.5 &&
             payloads.Last().Last() == 81, "The immediate capture and header use the new world cut, not the previous tick");
+
+        // A newly assigned owner must not save against a future value that it hasn't applied yet.
+        double projected = -1;
+        var ordered = V5Binding(asm, _ => new byte[] { 95 }, (_, data, elapsed) => projected = elapsed);
+        ordered.GetType().GetProperty("WaitForWriteClock", V5Instance).SetValue(ordered, true);
+        V5Call(flushCore, "Bind", Enumeration("SailwindCoop.Net.ModStateScope", V5Scope(asm, "Item")), (ushort)7, ordered);
+        denied.Remove(a);
+        V5Call(flushCore, "OnStored", a, (ushort)7, V5Stored(50, 93), 1u, false);
+        V5Call(flushCore, "Tick", 48.0, 101f);
+        V5Call(flushCore, "OnAuthorityChanged", a, true);
+        Assert(!(bool)V5Call(flushCore, "MarkChanged", a, (ushort)7) && projected == -1,
+            "The newly assigned holder cannot overwrite a future baseline before its matching clock cut");
+        V5Call(flushCore, "Tick", 51.0, 102f);
+        Assert(projected == 1 && (bool)V5Call(flushCore, "MarkChanged", a, (ushort)7),
+            "After the matching clock the real authority can write and receives the original nonnegative elapsed contract");
         using (var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
             Assert(!V5WithNested(module.MainModule.GetType("SailwindCoop.ModApi.ModStateBindingCore")).SelectMany(t => t.Methods).Where(m => m.HasBody)
                 .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is Mono.Cecil.MemberReference r && r.FullName.Contains("UnityEngine")), "The core needs no game");

@@ -20,7 +20,7 @@ namespace OpenWorldSample
 
         internal bool Bind(string modGuid, ushort keyId)
         {
-            return Bridge.BindState(modGuid, Bridge.ScopeItem, keyId,
+            return Bridge.BindStateAfterWriteClock(modGuid, Bridge.ScopeItem, keyId,
                 k => Capture(k.ItemId), (k, bytes, elapsed) => Apply(k.ItemId, bytes, elapsed), null, Clear);
         }
 

@@ -241,7 +241,7 @@ namespace SailwindCoop.ModBridge
         private static Func<string, string, Vector3, IDisposable> _acquireScene;
         private static Func<string, Guid, bool> _isCrewmate;
         private static Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool> _authorityChanged;
-        private static Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> _bindState;
+        private static Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> _bindState, _bindStateAfterWriteClock;
         private static Func<string, byte, ushort, uint, Guid, string, ushort, bool> _markChanged;
         private static bool _hasOpenWorldScopes;
         private static Func<string, bool> _worldOperationAvailable;
@@ -686,8 +686,26 @@ namespace SailwindCoop.ModBridge
         public static bool BindState(string modGuid, byte scope, ushort keyId, Func<StateKey, byte[]> capture,
             Action<StateKey, byte[], double> apply, Func<StateKey, bool> canApply, Action reset)
         {
-            if (!HasOpenWorldScopes || capture == null || apply == null) return false;
-            return _bindState(modGuid, scope, keyId,
+            if (!HasOpenWorldScopes) return false;
+            return BindStateCore(_bindState, modGuid, scope, keyId, capture, apply, canApply, reset);
+        }
+
+        // Same payload and elapsed game hours as BindState. When the state packet arrives first,
+        // this key remains pending until the local shared calendar reaches its written timestamp.
+        // Returns false if the runtime lacks clock-ordered bindings; never falls back to BindState.
+        public static bool BindStateAfterWriteClock(string modGuid, byte scope, ushort keyId, Func<StateKey, byte[]> capture,
+            Action<StateKey, byte[], double> apply, Func<StateKey, bool> canApply, Action reset)
+        {
+            if (!HasOpenWorldScopes) return false;
+            return BindStateCore(_bindStateAfterWriteClock, modGuid, scope, keyId, capture, apply, canApply, reset);
+        }
+
+        private static bool BindStateCore(Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> bind,
+            string modGuid, byte scope, ushort keyId, Func<StateKey, byte[]> capture,
+            Action<StateKey, byte[], double> apply, Func<StateKey, bool> canApply, Action reset)
+        {
+            if (bind == null || capture == null || apply == null) return false;
+            return bind(modGuid, scope, keyId,
                 (s, b, i, p, k) => capture(StateKeyFromRaw(s, b, i, p, k)),
                 (s, b, i, p, k, data, hours) => apply(StateKeyFromRaw(s, b, i, p, k), data, hours),
                 canApply == null ? (RawCanApply)null : (s, b, i, p, k) => canApply(StateKeyFromRaw(s, b, i, p, k)), reset);
@@ -1929,6 +1947,7 @@ namespace SailwindCoop.ModBridge
                     _isCrewmate = TryBindOptional<Func<string, Guid, bool>>(entryType, "IsCrewmate");
                     _authorityChanged = TryBindOptional<Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool>>(entryType, "OnAuthorityChanged");
                     _bindState = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindState");
+                    _bindStateAfterWriteClock = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindStateAfterWriteClock");
                     _markChanged = TryBindOptional<Func<string, byte, ushort, uint, Guid, string, ushort, bool>>(entryType, "MarkChanged");
                     _hasOpenWorldScopes = _registerSelfSynced != null && _worldStatus != null && _isAuthorityFor != null &&
                         _offerWorldExecutor != null && _acquireScene != null && _isCrewmate != null &&

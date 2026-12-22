@@ -14,7 +14,7 @@ internal static partial class ScopeBridgeSmoke
 
     private static int Main(string[] args)
     {
-        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|scope-only|before-game-hours|current pluginPath-or-- gameDir");
+        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|scope-only|before-game-hours|before-ordered-clock|current pluginPath-or-- gameDir");
         string[] dirs = { args[1] == "-" ? "" : Path.GetDirectoryName(Path.GetFullPath(args[1])),
             Path.Combine(args[2], "Sailwind_Data", "Managed"), Path.Combine(args[2], "BepInEx", "core") };
         AppDomain.CurrentDomain.AssemblyResolve += (s, request) => {
@@ -39,6 +39,14 @@ internal static partial class ScopeBridgeSmoke
         Check(old.ModId != 0 && B.HasBridgeV4 && B.RequiredBridgeApiVersion == 1, "unmodified historical ABI4 source binds and registers");
         Check(old.GetSessionCapabilities().SchemaVersion == 1, "old compiled caller obtains registered schema");
 #else
+        if (mode == "before-ordered-clock")
+        {
+            Check(B.HasSharedGameHours && B.TryCreateSelfSynced(Id, "Old calendar", "1.0", 1, B.PolicyClientOptional, 0, 0) &&
+                !B.BindStateAfterWriteClock(Id, B.ScopeItem, 13, k => null, (k, bytes, hours) => {}, null, null) &&
+                B.BindState(Id, B.ScopeItem, 13, k => null, (k, bytes, hours) => {}, null, null) && B.UnbindState(Id, B.ScopeItem, 13),
+                "old calendar-capable ABI4 preserves ordinary bindings and does not silently opt a timer into an unordered callback");
+            return 0;
+        }
         if (mode == "before-game-hours")
         {
             double previousHours;
@@ -63,6 +71,8 @@ internal static partial class ScopeBridgeSmoke
                 !B.MarkChanged(Id, B.StateKey.Item(1), 1) && B.AcquireScene(Id, "town", default(UnityEngine.Vector3)) == null &&
                 !B.IsCrewmate(Id, Guid.NewGuid()) && !B.SetWorldExecutorReady(Id, true) &&
                 !B.OnAuthorityChanged(Id, (k, granted) => {}), "no missing method throws or creates state");
+            Check(!B.BindStateAfterWriteClock(Id, B.ScopeItem, 3, k => null, (k, bytes, hours) => {}, null, null),
+                "old or missing runtime cannot register a clock-ordered projection");
             Check(!B.HasWorldOperations, "operation bridge cannot bind to an old or absent runtime");
             OperationsUnavailable();
             return 0;

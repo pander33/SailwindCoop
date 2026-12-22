@@ -90,7 +90,14 @@ namespace SailwindCoop.ModApi
         }
 
         public static bool BindState(string modGuid, byte scope, ushort keyId, RawCapture capture, RawApply apply,
-            RawCanApply canApply, Action reset)
+            RawCanApply canApply, Action reset) => BindStateCore(modGuid, scope, keyId, capture, apply, canApply, reset, false);
+
+        // Optional additive ABI-4 entry. Only this binding waits for the receiver's confirmed world clock.
+        public static bool BindStateAfterWriteClock(string modGuid, byte scope, ushort keyId, RawCapture capture, RawApply apply,
+            RawCanApply canApply, Action reset) => BindStateCore(modGuid, scope, keyId, capture, apply, canApply, reset, true);
+
+        private static bool BindStateCore(string modGuid, byte scope, ushort keyId, RawCapture capture, RawApply apply,
+            RawCanApply canApply, Action reset, bool waitForWriteClock)
         {
             if (scope > (byte)ModStateScope.Scene || !CoopModApi.TryGetModHandle(modGuid, out var h)) return false;
             if (capture == null && apply == null && canApply == null && reset == null)
@@ -100,6 +107,7 @@ namespace SailwindCoop.ModApi
             }
             if (capture == null || apply == null) return false;
             h.State.Bind((ModStateScope)scope, keyId, new ModStateBinding {
+                WaitForWriteClock = waitForWriteClock,
                 Capture = k => capture((byte)k.Scope, k.BoatIndex, k.ItemId, k.PlayerId, k.SceneKey),
                 Apply = (k, bytes, hours) => apply((byte)k.Scope, k.BoatIndex, k.ItemId, k.PlayerId, k.SceneKey, bytes, hours),
                 CanApply = canApply == null ? (Func<ModStateKeyRef, bool>)null :
