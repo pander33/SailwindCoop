@@ -1789,9 +1789,19 @@ namespace SailwindCoop.Runtime
             foreach (SpawnOptionDto option in options.Options ?? Array.Empty<SpawnOptionDto>())
             {
                 if (option == null) continue;
-                string label = option.StarterAmount > 0
-                    ? option.Title + " (" + option.HullName + ", +" + option.StarterAmount + ")"
-                    : (string.IsNullOrEmpty(option.HullName) ? option.Title : option.Title + " (" + option.HullName + ")");
+                string label;
+                if (option.StarterAmount > 0)
+                {
+                    string currency = FormatCompactCurrencyLabel(option.CurrencyRegion);
+                    string funds = "+" + option.StarterAmount + (string.IsNullOrEmpty(currency) ? "" : " " + currency);
+                    label = string.IsNullOrEmpty(option.HullName)
+                        ? option.Title + " (" + funds + ")"
+                        : option.Title + " (" + option.HullName + ", " + funds + ")";
+                }
+                else
+                {
+                    label = string.IsNullOrEmpty(option.HullName) ? option.Title : option.Title + " (" + option.HullName + ")";
+                }
                 all.Add(new Entry(label, () =>
                 {
                     // A stale native button must not submit an option against the next offer.

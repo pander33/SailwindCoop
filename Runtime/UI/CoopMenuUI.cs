@@ -1173,7 +1173,10 @@ namespace SailwindCoop.Runtime
                     if (!string.IsNullOrEmpty(opt.Subtitle))
                         GUILayout.Label(opt.Subtitle, _muted);
                     if (opt.StarterAmount > 0)
-                        GUILayout.Label("Starter funds: " + opt.StarterAmount, _cellGood);
+                    {
+                        string currencyName = SafeCurrencyName(opt.CurrencyRegion);
+                        GUILayout.Label("Starter funds: " + opt.StarterAmount + (string.IsNullOrEmpty(currencyName) ? "" : " " + currencyName), _cellGood);
+                    }
                     GUILayout.EndVertical();
                     GUILayout.FlexibleSpace();
                     string btnText = opt.Kind == 1 ? "Join Vessel" : "Start Here";

@@ -1743,6 +1743,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                 Ports = new[] { new MarketPort { Port = 0, Bonus = 0.2f, Supply = new[] { 0f, 42f, 15.5f } } },
             });
 
+            host.Database.Players[idSailor.PlayerId].Currencies[0] = 500;
             var shopRec = host.Economy.BuyShopItem(idSailor.PlayerId, Guid.NewGuid(), 1, "chandlery", 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out _);
             Assert(shopRec.Status == (byte)OperationReceiptStatus.Applied, "Expected BuyShopItem to commit in smoke world");
             var wDeltaRec = host.Economy.ApplyBalanceAdjustment(idSailor.PlayerId, Guid.NewGuid(), 0, -25, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), WalOpKind.WalletDelta);

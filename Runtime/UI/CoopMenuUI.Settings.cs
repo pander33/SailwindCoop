@@ -1062,6 +1062,18 @@ namespace SailwindCoop.Runtime
             catch { return new[] { "AL", "EM", "AE", "FF" }[Math.Max(0, Math.Min(3, index))]; }
         }
 
+        private static string SafeCurrencyName(int index)
+        {
+            if (index < 0 || index > 3) return "";
+            try
+            {
+                string name = PlayerGold.GetCurrencyName(index);
+                if (!string.IsNullOrEmpty(name)) return name;
+            }
+            catch { }
+            return new[] { "Al'Ankh Lions", "Emerald Dragons", "Aestrin Crowns", "Gold Lions" }[index];
+        }
+
         private static string FormatCurrencySummary(int[] values)
         {
             if (values == null || values.Length == 0) return "0";

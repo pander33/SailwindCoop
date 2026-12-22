@@ -224,6 +224,13 @@ namespace SailwindCoop.WorldServer
         public bool TryFindFreeStarterPierBerth(int region, out StarterPierBerth berth)
             => VesselSpawnService.TryFindFreeStarterPierBerth(this, region, out berth);
 
+        private static int[] GetStarterCurrencyForRegion(int region)
+        {
+            if (region == 1) return new[] { 0, 500, 0, 0 };
+            if (region == 2) return new[] { 0, 0, 150, 0 };
+            return new[] { 60, 0, 0, 0 };
+        }
+
         public static void GetRegionStarterSpec(
             int region,
             out ushort primaryBoatIndex,
@@ -242,11 +249,11 @@ namespace SailwindCoop.WorldServer
             boatRot = primaryBerth.BoatRot;
             dockPos = primaryBerth.PlayerDockPos;
             dockRot = primaryBerth.PlayerDockRot;
+            starterCurrency = GetStarterCurrencyForRegion(region);
 
             if (region == 1)
             {
                 primaryBoatIndex = 90;
-                starterCurrency = new[] { 0, 1000, 0, 0 };
                 sceneKey = "Emerald";
                 regionTitle = "Emerald Archipelago";
                 portName = "Crab Beach";
@@ -255,7 +262,6 @@ namespace SailwindCoop.WorldServer
             else if (region == 2)
             {
                 primaryBoatIndex = 40;
-                starterCurrency = new[] { 0, 0, 400, 0 };
                 sceneKey = "Aestrin";
                 regionTitle = "Aestrin";
                 portName = "Siren Song";
@@ -264,7 +270,6 @@ namespace SailwindCoop.WorldServer
             else
             {
                 primaryBoatIndex = 10;
-                starterCurrency = new[] { 500, 0, 0, 0 };
                 sceneKey = "AlAnkh";
                 regionTitle = "Al'Ankh";
                 portName = "Neverdin";
@@ -578,9 +583,7 @@ namespace SailwindCoop.WorldServer
                 Crews[crew.CrewId] = crew;
             }
 
-            int[] starterCurrency = StartRegion == 1 ? new[] { 0, 1000, 0, 0 }
-                                  : StartRegion == 2 ? new[] { 0, 0, 400, 0 }
-                                  : new[] { 500, 0, 0, 0 };
+            int[] starterCurrency = GetStarterCurrencyForRegion(StartRegion);
             if (sharedTreasuryDefault && !deferStarterGrant && !crew.StarterGrantClaimed)
             {
                 for (int i = 0; i < 4; i++)

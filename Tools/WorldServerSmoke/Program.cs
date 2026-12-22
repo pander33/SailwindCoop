@@ -5190,7 +5190,7 @@ internal static partial class Program
                     "Expected Emerald Kakham (sceneIndex 90) in starter world");
                 Assert(Math.Abs(host.Database.TimeOfDay - 10.0f) < 0.01f, "Expected sunny 10:00 TimeOfDay");
                 PlayerRecord p = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "EmeraldSailor", "");
-                Assert(p.Currencies[1] == 1000 && p.CurrentCurrency == 1 && Math.Abs(p.SupportPos.x - 43997.3f) < 1f,
+                Assert(p.Currencies[1] == 500 && p.CurrentCurrency == 1 && Math.Abs(p.SupportPos.x - 43997.3f) < 1f,
                     "Expected Emerald Crab Beach dock spawn and regional currency");
 
                 // 2. Verify P2P connection key triggers structured DedicatedRedirectMarker reject instead of empty refusal
@@ -5641,6 +5641,7 @@ internal static partial class Program
                 new CatchUpAckMsg { SubscriptionId = subId, LastSeq = 1 });
 
             Assert(server.Host.Database.Players.TryGetValue(roller.PlayerId, out PlayerRecord pr), "Expected BetRefund PlayerRecord");
+            pr.Currencies[0] = 500;
             int startGold = pr.Currencies[0];
             Guid dp2 = Guid.NewGuid();
             PlayerRecord pr2 = server.Host.Database.GetOrCreatePlayer(dp2, "DiceMate", "");
@@ -7675,9 +7676,9 @@ internal static partial class Program
                 cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "SwitchTeam", BoolArg = true });
                 PumpUntilAll(() => host.Database.Crews[host.Database.Players[pidA].CrewId].UseSharedTreasury, 5000, host, cA, cB);
                 CrewRecord team = host.Database.Crews[host.Database.Players[pidA].CrewId];
-                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.DepositToTreasury, CurrencyRegion = 0, Amount = 100 });
+                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.DepositToTreasury, CurrencyRegion = 0, Amount = 50 });
                 cA.Send(new CrewMissionRequestMsg { SourceCrewId = team.CrewId, Op = CrewMissionOp.SyncSnapshot, Missions = new[] { new MissionEntry { MissionIndex = 0, GoodPrefabIndex = 42, GoodCount = 2 } } });
-                PumpUntilAll(() => team.Treasury[0] >= 100 && team.SavedMissions.Count == 1, 5000, host, cA, cB);
+                PumpUntilAll(() => team.Treasury[0] >= 50 && team.SavedMissions.Count == 1, 5000, host, cA, cB);
                 host.DrainAndSave();
             }
         }
@@ -7688,7 +7689,7 @@ internal static partial class Program
             {
                 CrewRecord global = host2.Database.Crews[host2.Database.Players[pidA].CrewId];
                 Assert(global.IsGlobalSingleCrew && global.UseSharedTreasury, "Expected reconciled global shared crew");
-                Assert(global.Treasury[0] >= 500, "Expected solo/team funds folded into global treasury");
+                Assert(global.Treasury[0] >= 60, "Expected solo/team funds folded into global treasury");
                 Assert(global.SavedMissions.Count == 1 && global.SavedMissions[0].GoodPrefabIndex == 42, "Expected team missions preserved on switch to single_crew");
                 Assert(host2.ExecuteAdminCommand("crew leave Alpha").Contains("disabled in single_crew"), "Expected admin crew mutations blocked in single_crew");
                 host2.DrainAndSave();
@@ -8131,7 +8132,7 @@ internal static partial class Program
                 c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "TempShared", BoolArg = true });
                 PumpUntilAll(() => host.Database.Crews[pr.CrewId].UseSharedTreasury, 5000, host, c1);
                 int reserveBefore = pr.PersonalReserve[0];
-                Assert(reserveBefore >= 500, "Expected starter gold frozen into PersonalReserve");
+                Assert(reserveBefore >= 60, "Expected starter gold frozen into PersonalReserve");
 
                 // Leave team back to personal wallet, then send a late in-flight shared WalletDelta (bit 31 = 1)
                 c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo });
@@ -8514,9 +8515,9 @@ internal static partial class Program
                 PumpUntilAll(() => host2.PlayingCount == 1, 5000, host2, cC2);
                 Assert(charlieSawSpawnOptions, "Reset player reconnecting with same identity must enter WaitingSpawnChoice");
                 PlayerRecord rebornC = host2.Database.Players[idCharlie.PlayerId];
-                Assert(rebornC.HasCompletedInitialSpawn && rebornC.Currencies[2] == 400 &&
+                Assert(rebornC.HasCompletedInitialSpawn && rebornC.Currencies[2] == 150 &&
                        host2.Database.Vessels[host2.Database.VesselByBoatIndex[40]].OwnerCrewId == rebornC.CrewId,
-                    "Expected Charlie to start fresh in Aestrin with Cog #40 and 400 Francs");
+                    "Expected Charlie to start fresh in Aestrin with Cog #40 and 150 Crowns");
 
                 // Connect Alice & Bob, put them in one explicit team, then reset Alice -> Bob promoted, #10 stays with team.
                 JoinReturningClient(host2, port2, cfg, cA2, "Alice", cC2);
@@ -11814,7 +11815,7 @@ internal static partial class Program
                 PlayerRecord bobPr = host.Database.Players[bobId.PlayerId];
                 Assert(bobPr.CrewId != host.Database.Players[aliceId.PlayerId].CrewId &&
                        !bobPr.StarterBoatGranted &&
-                       bobPr.Currencies[0] == 500 && bobPr.Currencies[2] == 0 && bobPr.CurrentCurrency == 0 &&
+                       bobPr.Currencies[0] == 60 && bobPr.Currencies[2] == 0 && bobPr.CurrentCurrency == 0 &&
                        cB.ReceivedCrewRosters.Last().CanClaimStarterBoat,
                     "Bob must stay in his own solo crew with Al'Ankh currency (not clamped Region 2), StarterBoatGranted=false, and CanClaimStarterBoat=true");
 
