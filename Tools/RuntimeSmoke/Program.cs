@@ -5590,7 +5590,8 @@ internal static partial class Program
                 mr.DeclaringType.FullName.Contains("Dictionary"));
             Assert(removeDeadlineCalls == 1,
                 "ProcessPendingColdWakeups must only remove resolved cold wake-ups (not drop un-awakened boats on timeout), found " + removeDeadlineCalls);
-            foreach (string mName in new[] { "ProcessPendingColdWakeups", "SendFarBoatStatesNow", "CaptureCurrentCheckpoint" })
+            VerifyShipyardCheckpointCapture(bubbleCtrl, shipyardSync);
+            foreach (string mName in new[] { "ProcessPendingColdWakeups", "SendFarBoatStatesNow" })
             {
                 Assert(bubbleCtrl.Methods.Where(m => m.Name == mName && m.HasBody).Any(m =>
                         m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
