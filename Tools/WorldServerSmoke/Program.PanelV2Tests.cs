@@ -236,7 +236,7 @@ internal static partial class Program
             Guid = "com.sailwind.worldmap",
             DisplayName = "WorldMap Mock",
             Version = "2.3.0",
-            ApiVersion = 4,
+            ApiVersion = 1,
             RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
         };
         public SailwindCoop.Server.Contracts.PluginPermission GrantedPermissions => SailwindCoop.Server.Contracts.PluginPermission.All;
@@ -457,7 +457,7 @@ internal static partial class Program
             world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 303, PrefabIndex = 12, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.Container, ParentItemId = 301, VesselId = vessel1, BoatIndex = 1, HolderPlayerId = player1 });
 
             var plugin = (SailwindCoop.Server.Contracts.IServerPlugin)Activator.CreateInstance(pluginType);
-            Assert(plugin.Metadata.ApiVersion == 4, "WorldMapServerPlugin must target API v4");
+            Assert(plugin.Metadata.ApiVersion == 1, "WorldMapServerPlugin must target API v1");
             plugin.OnLoad(world);
             plugin.OnStart(world);
 

@@ -91,8 +91,9 @@ namespace SailwindCoop.Net
             w.Put((byte)r.Created.Length);
             foreach (var s in r.Created)
             {
-                if (s == null || s.PrefabIndex < 0 || !Finite(s.Amount) || !Finite(s.Pos.x) || !Finite(s.Pos.y) ||
-                    !Finite(s.Pos.z) || !Finite(s.Rot.x) || !Finite(s.Rot.y) || !Finite(s.Rot.z) || !Finite(s.Rot.w)) throw Bad();
+                if (s == null || s.PrefabIndex < 0 || !Finite(s.Amount) || s.Amount < 0f ||
+                    !ValidCoord(s.Pos.x) || !ValidCoord(s.Pos.y) || !ValidCoord(s.Pos.z) ||
+                    !Finite(s.Rot.x) || !Finite(s.Rot.y) || !Finite(s.Rot.z) || !Finite(s.Rot.w)) throw Bad();
                 w.Put(s.PrefabIndex); w.Put((byte)(s.BoatIndex.HasValue ? 1 : 0));
                 if (s.BoatIndex.HasValue) w.Put(s.BoatIndex.Value);
                 w.Put(s.Pos.x); w.Put(s.Pos.y); w.Put(s.Pos.z);
@@ -113,6 +114,7 @@ namespace SailwindCoop.Net
 
         private static bool Empty<T>(T[] a) => a != null && a.Length == 0;
         private static bool Finite(float v) => !float.IsInfinity(v) && !float.IsNaN(v);
+        private static bool ValidCoord(float v) => Finite(v) && Math.Abs(v) <= 1e7f;
         private static InvalidDataException Bad() => new InvalidDataException("Invalid mod world operation.");
         private static void ValidateState(State s, int createdCount)
         {
@@ -146,7 +148,8 @@ namespace SailwindCoop.Net
             foreach (var i in a)
             {
                 if (i == null || i.Id == 0 || !ids.Add(i.Id) || updating != (i.Amount.HasValue || i.Health.HasValue) ||
-                    i.Amount.HasValue && !Finite(i.Amount.Value) || i.Health.HasValue && !Finite(i.Health.Value)) throw Bad();
+                    i.Amount.HasValue && (!Finite(i.Amount.Value) || i.Amount.Value < 0f) ||
+                    i.Health.HasValue && (!Finite(i.Health.Value) || i.Health.Value < 0f)) throw Bad();
                 w.Put(i.Id); w.Put(identity ? 0u : i.Revision);
                 if (!updating) continue;
                 w.Put((byte)((i.Amount.HasValue ? 1 : 0) | (i.Health.HasValue ? 2 : 0)));

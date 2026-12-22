@@ -885,7 +885,7 @@ namespace SailwindCoop.ModApi
 
     public static class CoopModApi
     {
-        public const int ApiVersion = 4;
+        public const int ApiVersion = 1;
 
         public static bool IsAvailable => true;
         public static bool IsInSession => ModApiRuntime.IsInSession;

@@ -12,7 +12,7 @@ internal static partial class Program
     private sealed class ShelfTelemetryPlugin : ServerPluginBase
     {
         public override PluginMetadata Metadata { get; } = new PluginMetadata
-        { Guid = "com.smoke.shelftelemetry", DisplayName = "Passive telemetry", Version = "1.0", ApiVersion = 4 };
+        { Guid = "com.smoke.shelftelemetry", DisplayName = "Passive telemetry", Version = "1.0", ApiVersion = 1 };
     }
 
     // Share only the real world/catalogue and scoped peer admission, not either test's execution or assertions.

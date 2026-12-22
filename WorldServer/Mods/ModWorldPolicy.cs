@@ -147,13 +147,13 @@ namespace SailwindCoop.WorldServer
                 string guid = cap?.Guid?.Trim();
                 if (string.IsNullOrEmpty(guid)) continue;
                 bool required = ConfigNames(cfg, guid) ||
-                    cfg.PinFirstClientMods && Array.Exists(_pinnedCaps, p => string.Equals(p.Guid, guid, StringComparison.OrdinalIgnoreCase)) ||
+                    cfg?.PinFirstClientMods == true && Array.Exists(_pinnedCaps, p => string.Equals(p.Guid, guid, StringComparison.OrdinalIgnoreCase)) ||
                     string.Equals(guid, CargoPriceGridProvider.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) && RequiresEconomyOverhaulAdapter(cfg);
                 byGuid[guid] = required ? ModWorldStatus.Required : ModWorldStatus.Optional;
             }
             foreach (ModRegistrationRecord row in registrations ?? Array.Empty<ModRegistrationRecord>())
             {
-                NegotiatedModApiEntry entry = row == null ? null : Array.Find(negotiated ?? Array.Empty<NegotiatedModApiEntry>(), e => e.ModId == row.ModId);
+                NegotiatedModApiEntry entry = row == null ? null : Array.Find(negotiated ?? Array.Empty<NegotiatedModApiEntry>(), e => e != null && e.ModId == row.ModId);
                 if (entry != null) byGuid[ModIdHasher.NormalizeGuid(row.ModGuid)] = ModWorldPolicy.StatusFromFlags(entry.NegotiatedFlags);
             }
             var rows = new List<KeyValuePair<string, ModWorldStatus>>();

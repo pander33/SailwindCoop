@@ -8,7 +8,7 @@ internal static partial class Program
     {
         public override PluginMetadata Metadata { get; } = new PluginMetadata
         {
-            Guid = "com.smoke.compasspolicy", DisplayName = "Compass policy fixture", Version = "1.0", ApiVersion = 4,
+            Guid = "com.smoke.compasspolicy", DisplayName = "Compass policy fixture", Version = "1.0", ApiVersion = 1,
             RequestedPermissions = PluginPermission.WorldRead | PluginPermission.EconomyMutate | PluginPermission.ItemMutate
         };
         internal IServerEventBus Bus { get; private set; }

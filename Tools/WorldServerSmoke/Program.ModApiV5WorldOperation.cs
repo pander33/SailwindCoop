@@ -22,5 +22,13 @@ internal static partial class Program
         Assert(intent.SequenceEqual(ModWorldOperationWire.IntentHash(request)), "Re-observing the world does not change a player's intent.");
         request.ChargeAmount++;
         Assert(!intent.SequenceEqual(ModWorldOperationWire.IntentHash(request)), "A different charge cannot reuse the original receipt.");
+        // Extreme cancelling coordinates and negative amounts must be rejected at wire level.
+        var badSceneEnv = ModScopeWire.WriteSceneRequest(123u, "island.a", 1e38f, -1e38f, 0f, true);
+        Assert(!ModScopeWire.TryReadSceneRequest(badSceneEnv.Payload, out _, out _, out _, out _, out _, out _),
+            "Scene request rejects extreme canceling coordinates that would overflow Distance2.");
+        bool negRejected = false;
+        try { ModWorldOperationWire.Encode(new ModWorldOperationWire.Request { Id = Guid.NewGuid(), Created = new[] { new ModWorldOperationWire.Spawn { PrefabIndex = 80, Amount = -1f, Rot = UnityEngine.Quaternion.identity } } }); }
+        catch (InvalidDataException) { negRejected = true; }
+        Assert(negRejected, "WorldOperation wire rejects negative spawn amount.");
     }
 }

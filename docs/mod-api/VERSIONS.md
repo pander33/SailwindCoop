@@ -5,12 +5,12 @@
 | Contract | Authoritative value |
 |---|---:|
 | SailwindCoop release version | 0.20.0 |
-| Typed client API | 4 |
-| Source bridge runtime ABI | 4 |
+| Typed client API | 1 |
+| Source bridge runtime ABI | 1 |
 | Minimum ABI accepted by the source bridge | 1 |
 | Classic P2P wire protocol (retired) | 142 |
 | Dedicated wire protocol | 143 |
-| Dedicated server plugin API | 4 |
+| Dedicated server plugin API | 1 |
 | Dedicated server Contracts release | 0.20.0 |
 
 The minimum bridge ABI only covers basic binding, not support for optional features.

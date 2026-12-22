@@ -356,7 +356,7 @@ namespace SailwindCoop.Sync
 
         internal static void ClearSettledLoans(HashSet<int> financed)
         {
-            if (!IsClient || !Present) return;
+            if (!IsClient || !Present || !AdapterOn) return;
             try
             {
                 if (_creditCargo == null) _creditCargo = Field("World", "Cargo");

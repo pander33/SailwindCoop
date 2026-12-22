@@ -55,7 +55,7 @@ namespace SailwindCoop.Net
                 var list = new KeyValuePair<string, ModWorldStatus>[count];
                 for (int i = 0; i < count; i++)
                 {
-                    string guid = r.GetString();
+                    string guid = r.GetString(MaxGuidChars);
                     byte status = r.GetByte();
                     if (string.IsNullOrEmpty(guid) || guid.Length > MaxGuidChars || status > (byte)ModWorldStatus.Inactive)
                         return false;
@@ -97,8 +97,7 @@ namespace SailwindCoop.Net
                 y = r.GetFloat();
                 z = r.GetFloat();
                 acquire = r.GetBool();
-                float sum = x + y + z;
-                return r.EndOfData && modId != 0u && sceneKey.Length > 0 && !float.IsNaN(sum) && !float.IsInfinity(sum);
+                return r.EndOfData && modId != 0u && sceneKey.Length > 0 && IsValidCoord(x) && IsValidCoord(y) && IsValidCoord(z);
             }
             catch (Exception)
             {
@@ -164,6 +163,9 @@ namespace SailwindCoop.Net
 
         internal static bool IsScopeAware(ModRegistrationRecord[] mods, uint modId) => mods != null &&
             Array.Exists(mods, m => m != null && m.ModId == modId && (m.Flags & ScopeAwareRegistration) != 0u);
+
+        internal const float MaxCoordAbs = 1e7f;
+        internal static bool IsValidCoord(float v) => !float.IsNaN(v) && !float.IsInfinity(v) && Math.Abs(v) <= MaxCoordAbs;
 
         private static BubbleControlEnvelopeMsg Envelope(ModBubbleControlSubType subType, NetDataWriter w) =>
             new BubbleControlEnvelopeMsg { SubType = (ushort)subType, Payload = w.CopyData() };

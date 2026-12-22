@@ -24,8 +24,8 @@ internal static partial class ScopeBridgeSmoke
 
     private static void VerifyWorldOperationBridge(Assembly plugin, object handle)
     {
-        Check(B.HasWorldOperations && B.BridgeApiVersion == 4 && B.RequiredBridgeApiVersion == 1,
-            "WorldOperation signatures are additive, not an ABI5 upgrade");
+        Check(B.HasWorldOperations && B.BridgeApiVersion == 1 && B.RequiredBridgeApiVersion == 1,
+            "WorldOperation signatures are additive on ABI 1");
         OperationsUnavailable();
         var field = handle.GetType().GetField("WorldOperations", Instance);
         object original = field.GetValue(handle);
