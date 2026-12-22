@@ -24,8 +24,8 @@ internal static partial class ScopeBridgeSmoke
 
     private static void VerifyWorldOperationBridge(Assembly plugin, object handle)
     {
-        Check(B.HasWorldOperations && B.BridgeApiVersion == 4 && B.RequiredBridgeApiVersion == 1,
-            "WorldOperation signatures are additive, not an ABI5 upgrade");
+        Check(B.HasWorldOperations && B.BridgeApiVersion == 1 && B.RequiredBridgeApiVersion == 1,
+            "WorldOperation signatures are additive on ABI 1");
         OperationsUnavailable();
         var field = handle.GetType().GetField("WorldOperations", Instance);
         object original = field.GetValue(handle);
@@ -102,6 +102,31 @@ internal static partial class ScopeBridgeSmoke
             probe.Assigned = true;
             Check(!B.SubmitWorldOperation(Id, id, op, complete) && probe.Sent.Count == 2,
                 "receipt recovery never enables a repeat under the original ID");
+
+            // Bound-state helpers encode the 9-byte BindState envelope through the bridge.
+            Guid boundFailId = Guid.NewGuid();
+            byte[] housePayload = Guid.NewGuid().ToByteArray();
+            byte[] timerPayload = BitConverter.GetBytes(6.0d);
+            var boundOp = new B.WorldOperation().Charge(0, 500);
+            int createdBound = boundOp.CreateOnBoat(101, 3, new Vector3(1, 0, 1), new Quaternion(0, 0, 0, 1));
+            boundOp.PutBoundState(B.StateKey.Scene("harbor_house"), 4, housePayload, 0u)
+                .CreatedItemBoundState(createdBound, 1, timerPayload);
+            probe.SharedHours = null;
+            Check(!B.SubmitWorldOperation(Id, boundFailId, boundOp, complete) && probe.Sent.Count == 2,
+                "PutBoundState refuses cleanly when shared world clock is unavailable");
+            probe.SharedHours = 36.25d;
+            Guid boundOkId = Guid.NewGuid();
+            Check(B.SubmitWorldOperation(Id, boundOkId, boundOp, complete) && probe.Sent.Count == 3,
+                "PutBoundState and CreatedItemBoundState submit through the C# 5 bridge");
+            var boundStates = (Array)Field(probe.Sent[2], "States");
+            byte[] houseWire = (byte[])Field(Field(boundStates.GetValue(0), "Write"), "Value");
+            byte[] timerWire = (byte[])Field(Field(boundStates.GetValue(1), "Write"), "Value");
+            Check(houseWire.Length == 9 + housePayload.Length && houseWire[0] == 1 && BitConverter.ToDouble(houseWire, 1) == 36.25d,
+                "PutBoundState stamps BindState format header and confirmed world hours");
+            Check((byte)Field(boundStates.GetValue(1), "CreatedIndex") == createdBound &&
+                timerWire.Length == 9 + timerPayload.Length && timerWire[0] == 1 &&
+                BitConverter.ToDouble(timerWire, 1) == 36.25d && BitConverter.ToDouble(timerWire, 9) == 6.0d,
+                "CreatedItemBoundState binds timestamped envelope to created item index");
         }
         finally { field.SetValue(handle, original); }
     }
@@ -119,6 +144,7 @@ internal static partial class ScopeBridgeSmoke
         internal readonly List<object> Sent = new List<object>();
         internal bool Ready = true, Negotiated = true, Assigned = true;
         internal long Ticket = 3;
+        internal double? SharedHours = 36.25d;
 
         internal OperationPort(Assembly plugin) : base(plugin.GetType("SailwindCoop.ModApi.IModWorldOperationPort", true))
         {
@@ -149,6 +175,7 @@ internal static partial class ScopeBridgeSmoke
                     case "TryGetRoute": args[1] = Route(); result = Ready && Negotiated && (!(bool)args[0] || Assigned); break;
                     case "ObserveItemRevision": result = (uint)args[1] == 21u ? 17u : 42u; break;
                     case "ToRealShore": var p = (Vector3)args[1]; result = new Vector3(p.x + 100f, p.y, p.z); break;
+                    case "ReadSharedGameHours": result = SharedHours; break;
                     case "get_Now": result = 0d; break;
                     case "Fault": result = null; break;
                     case "TrySend":

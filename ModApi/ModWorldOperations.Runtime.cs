@@ -84,6 +84,13 @@ namespace SailwindCoop.ModApi
                 return CoordSpace.LocalToReal(local);
             }
 
+            public double? ReadSharedGameHours(ModWorldOperationRoute route)
+            {
+                if (!TryGetRoute(true, out var current) || !route.SameCut(current) || !ModApiRuntime.TryGetSharedGameHours(out double hours))
+                    return null;
+                return hours;
+            }
+
             public bool TrySend(ModWorldOperationRoute route, bool statusOnly, byte[] payload)
             {
                 if (!TryGetRoute(!statusOnly, out var current) ||

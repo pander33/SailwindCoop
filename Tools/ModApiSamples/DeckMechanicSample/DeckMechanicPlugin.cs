@@ -7,7 +7,7 @@ using UnityEngine;
 namespace DeckMechanicSample
 {
     /// <summary>
-    /// Zero-dependency Tier 1 sample (CoopModBridge.cs, C# 5.0, ABI v4) demonstrating:
+    /// Zero-dependency Tier 1 sample (CoopModBridge.cs, C# 5.0, ABI 1) demonstrating:
     /// - Deterministic ConfigFingerprint;
     /// - Bubble authority gating (SimulatesBoat, BubbleAuthorityChanged, VesselSimulationAcquired);
     /// - Persistent ScopeVessel state replication;

@@ -605,8 +605,10 @@ namespace SailwindCoop.WorldServer
         public bool RequireVerifiedSteamIdentity;
         public List<string> RequiredModGuids = new List<string>();
         public bool PinFirstClientMods;
-        /// <summary>When false (default), rejects known P2P-only/incompatible mods (Terra Incognita, Scrambled Seas, Ship Shuffle, Vittles, Player Home) unless explicitly listed in RequiredModGuids.</summary>
+        /// <summary>When false (default), rejects known map-override mods (Terra Incognita, Scrambled Seas, Ship Shuffle) unless explicitly listed in RequiredModGuids or self-synced via Mod API.</summary>
         public bool AllowUnsupportedDedicatedMods;
+        /// <summary>When true, restricts Mod API atomic world operations (ModWorldOperationV1) to mods with an explicit server-side recipe. Default false (co-op trust model: structural, custody, wallet, CAS and WAL invariants are always enforced).</summary>
+        public bool RequireModWorldRecipes;
         /// <summary>When true, requires all simulation mods present in the server's client catalog on every joining client.</summary>
         public bool AutoRequireSharedClientMods;
         /// <summary>When true, rejects clients whose simulation mod config entries differ from server client_configs/.</summary>
@@ -779,6 +781,7 @@ namespace SailwindCoop.WorldServer
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
             if (AllowUnsupportedDedicatedMods != defaults.AllowUnsupportedDedicatedMods) dict["AllowUnsupportedDedicatedMods"] = AllowUnsupportedDedicatedMods;
+            if (RequireModWorldRecipes != defaults.RequireModWorldRecipes) dict["RequireModWorldRecipes"] = RequireModWorldRecipes;
             if (AutoRequireSharedClientMods != defaults.AutoRequireSharedClientMods) dict["AutoRequireSharedClientMods"] = AutoRequireSharedClientMods;
             if (EnforceSimulationConfigs != defaults.EnforceSimulationConfigs) dict["EnforceSimulationConfigs"] = EnforceSimulationConfigs;
             if (!string.IsNullOrWhiteSpace(ClientConfigsDirectory)) dict["ClientConfigsDirectory"] = ClientConfigsDirectory.Trim();
@@ -947,6 +950,7 @@ namespace SailwindCoop.WorldServer
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
             cfg.AllowUnsupportedDedicatedMods = SimpleJson.GetBool(map, "AllowUnsupportedDedicatedMods", cfg.AllowUnsupportedDedicatedMods);
+            cfg.RequireModWorldRecipes = SimpleJson.GetBool(map, "RequireModWorldRecipes", cfg.RequireModWorldRecipes);
             cfg.AutoRequireSharedClientMods = SimpleJson.GetBool(map, "AutoRequireSharedClientMods", cfg.AutoRequireSharedClientMods);
             cfg.EnforceSimulationConfigs = SimpleJson.GetBool(map, "EnforceSimulationConfigs", cfg.EnforceSimulationConfigs);
             cfg.ClientConfigsDirectory = (SimpleJson.GetString(map, "ClientConfigsDirectory", cfg.ClientConfigsDirectory) ?? "").Trim();

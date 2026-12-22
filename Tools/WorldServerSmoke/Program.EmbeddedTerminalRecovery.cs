@@ -213,7 +213,7 @@ internal static partial class Program
     private sealed class TerminalRecoveryPlugin : ServerPluginBase, IDisposable
     {
         public override PluginMetadata Metadata { get; } = new PluginMetadata
-        { Guid = "com.smoke.embedded.terminalrecovery", DisplayName = "Terminal recovery probe", Version = "1.0", ApiVersion = 4,
+        { Guid = "com.smoke.embedded.terminalrecovery", DisplayName = "Terminal recovery probe", Version = "1.0", ApiVersion = 1,
             RequestedPermissions = PluginPermission.WorldRead };
         internal readonly List<long> Generations = new List<long>();
         internal int Stops, Unloads;

@@ -52,6 +52,7 @@ namespace SailwindCoop.ModApi
         private readonly List<ModWorldOperationWire.Item> _updated = new List<ModWorldOperationWire.Item>();
         private readonly List<ModWorldOperationWire.Spawn> _created = new List<ModWorldOperationWire.Spawn>();
         private readonly List<ModWorldOperationWire.State> _states = new List<ModWorldOperationWire.State>();
+        private readonly HashSet<int> _boundStateIndices = new HashSet<int>();
         private readonly HashSet<uint> _sources = new HashSet<uint>();
         private bool _sealed;
         private int _chargeRegion = -1, _chargeAmount;
@@ -118,6 +119,44 @@ namespace SailwindCoop.ModApi
             return this;
         }
 
+        /// <summary>
+        /// Writes a CAS-checked value wrapped in the <see cref="ModStateBinding"/> timestamp envelope
+        /// (<c>[byte 1][double worldHours][data]</c>) using the confirmed shared world clock at submit time.
+        /// Safe to target a <c>(scope, keyId)</c> registered with <c>Bind</c>. Creates new keys with
+        /// <see cref="ModWritePolicy.TransactionalCasOnly"/> (so any player can participate in a CAS race on
+        /// an unowned key; existing keys retain their original write policy).
+        /// </summary>
+        public ModWorldOperationBuilder PutBoundState(ModStateKeyRef key, ushort keyId, byte[] data, uint expectedRevision,
+            ModVisibility visibility = ModVisibility.Public)
+        {
+            Open();
+            CheckRoom(_states.Count);
+            if (!IsValidBoundKey(key))
+                throw new ArgumentException("Supply an exact state key.", nameof(key));
+            if (data == null || data.Length > ModStateBindingCore.MaxDataBytes)
+                throw new ArgumentException("Supply a bounded state value (at most " + ModStateBindingCore.MaxDataBytes + " bytes).", nameof(data));
+            if (!Enum.IsDefined(typeof(ModVisibility), visibility))
+                throw new ArgumentOutOfRangeException(nameof(visibility));
+            var tx = new ModStateTransactionBuilder();
+            tx.PutCas(key.Scope, keyId, (byte[])data.Clone(), expectedRevision, key.BoatIndex, key.ItemId, key.PlayerId, key.SceneKey, visibility);
+            _boundStateIndices.Add(_states.Count);
+            _states.Add(new ModWorldOperationWire.State { Write = tx.Ops[0] });
+            return this;
+        }
+
+        private static bool IsValidBoundKey(ModStateKeyRef key)
+        {
+            switch (key.Scope)
+            {
+                case ModStateScope.Global: return true;
+                case ModStateScope.Vessel: return key.BoatIndex != ushort.MaxValue;
+                case ModStateScope.Item: return key.ItemId != 0u;
+                case ModStateScope.Player: return key.PlayerId != Guid.Empty;
+                case ModStateScope.Scene: return !string.IsNullOrEmpty(key.SceneKey);
+                default: return false;
+            }
+        }
+
         public ModWorldOperationBuilder CreatedItemState(int createdIndex, ushort keyId, byte[] value)
         {
             Open();
@@ -137,6 +176,30 @@ namespace SailwindCoop.ModApi
             return this;
         }
 
+        /// <summary>
+        /// Initializes a newly created item's <see cref="ModStateBinding"/> state using the confirmed shared world clock
+        /// at submit time (<c>[byte 1][double worldHours][data]</c>).
+        /// </summary>
+        public ModWorldOperationBuilder CreatedItemBoundState(int createdIndex, ushort keyId, byte[] data)
+        {
+            Open();
+            CheckRoom(_states.Count);
+            if ((uint)createdIndex >= (uint)_created.Count) throw new ArgumentOutOfRangeException(nameof(createdIndex));
+            if (data == null || data.Length > ModStateBindingCore.MaxDataBytes)
+                throw new ArgumentException("Supply a bounded state value (at most " + ModStateBindingCore.MaxDataBytes + " bytes).", nameof(data));
+            _boundStateIndices.Add(_states.Count);
+            _states.Add(new ModWorldOperationWire.State
+            {
+                CreatedIndex = (byte)createdIndex,
+                Write = new ModStateWriteOp
+                {
+                    Scope = ModStateScope.Item, KeyId = keyId, WritePolicy = ModWritePolicy.ScopeAuthorityOnly,
+                    Visibility = ModVisibility.Public, OpFlags = ModStateOpFlags.Persistent, Value = (byte[])data.Clone(),
+                },
+            });
+            return this;
+        }
+
         private void Open()
         {
             if (_sealed) throw new InvalidOperationException("The operation builder is closed.");
@@ -150,7 +213,7 @@ namespace SailwindCoop.ModApi
         internal void Close() => _sealed = true;
 
         internal ModWorldOperationWire.Request Seal(Guid id, uint bubbleEpoch, Func<uint, uint?> revision,
-            Func<Vector3, Vector3> localToReal)
+            Func<Vector3, Vector3> localToReal, Func<double?> readSharedGameHours = null)
         {
             Open();
             Close();
@@ -158,6 +221,14 @@ namespace SailwindCoop.ModApi
             foreach (var item in _updated) ReadRevision(item, revision);
             foreach (var item in _created)
                 if (!item.BoatIndex.HasValue) item.Pos = localToReal(item.Pos);
+            if (_boundStateIndices.Count > 0)
+            {
+                double? hours = readSharedGameHours?.Invoke();
+                if (!hours.HasValue || double.IsNaN(hours.Value) || double.IsInfinity(hours.Value) || hours.Value < 0.0)
+                    throw new InvalidOperationException("Shared world clock is not ready for bound state.");
+                foreach (int idx in _boundStateIndices)
+                    _states[idx].Write.Value = ModStateBindingCore.EncodeEnvelope(hours.Value, _states[idx].Write.Value);
+            }
             return new ModWorldOperationWire.Request
             {
                 Id = id, BubbleEpoch = bubbleEpoch, ChargeRegion = _chargeRegion, ChargeAmount = _chargeAmount,

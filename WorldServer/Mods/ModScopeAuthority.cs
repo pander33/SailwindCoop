@@ -84,6 +84,7 @@ namespace SailwindCoop.WorldServer
             if (held >= MaxScenesPerPlayer) return false;
             // The first visitor names the position. It stays the same until the last one leaves.
             if (place == null) _places[id] = place = new Place { RealPos = realPos };
+            else if (place.Visitors.Count == 0) place.RealPos = realPos;
             place.Visitors.Add(netId);
             return true;
         }
@@ -210,6 +211,7 @@ namespace SailwindCoop.WorldServer
         {
             if (env.SubType == (ushort)ModBubbleControlSubType.SceneAuthorityRequest)
             {
+                if (session == null || session.Stage != PeerJoinStage.Playing) return true;
                 if (ModItemScopeFrame.TryRead(env.Payload, true, out var item))
                 {
                     if (item.View.Actor == session.NetId && item.View.Join.Equals(session.ScopedJoin))
@@ -223,6 +225,7 @@ namespace SailwindCoop.WorldServer
             }
             if (env.SubType == (ushort)ModBubbleControlSubType.WorldExecutorReady)
             {
+                if (session == null || session.Stage != PeerJoinStage.Playing) return true;
                 if (ModScopeWire.TryReadExecutorReady(env.Payload, out uint modId, out bool ready) && HasModId(session.ModApis, modId))
                     _modScopes.SetExecutorReady(modId, session.NetId, ready);
                 return true;

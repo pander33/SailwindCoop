@@ -12,8 +12,8 @@ internal static partial class Program
     {
         Guid run=Guid.NewGuid(), rejectedId=Guid.NewGuid();
         var cfg = new ServerConfig {WorldId="v5-world-operation",WorldName="Transactions",Port=0,UseRealStarterWorld=false,
-            ShareMods=false,DurableCommandWorld=true,DurableNativeConsumptionV1=true,CrewMode=ServerConfig.CrewModeSoloTeams,
-            CheckpointIntervalSeconds=600};
+            ShareMods=false,DurableCommandWorld=true,DurableNativeConsumptionV1=true,RequireModWorldRecipes=true,
+            CrewMode=ServerConfig.CrewModeSoloTeams,CheckpointIntervalSeconds=600};
         var a=IdentityCrypto.GenerateIdentity();var b=IdentityCrypto.GenerateIdentity();
         var registration=MakeModRec(V5Guid,ModRequirementPolicy.ClientOptional);
         registration.Flags |= Wire.RegistrationFlag | ModScopeWire.ScopeAwareRegistration;
@@ -44,6 +44,8 @@ internal static partial class Program
                 return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=1,Consumed=new[]{new Wire.Item{Id=c.ToConsume[0].ItemId}}};
             if(c.ToConsume.Length!=0 || c.ToUpdate.Length!=0) return null;
             if(c.Player.PlayerId==a.PlayerId) return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=2000};
+            if(c.Player.PlayerId==b.PlayerId && c.SelectedBoats.Length==1 && c.SelectedBoats[0]?.Index==boat)
+                return new Wire.Request{Id=id,Created=new[]{new Wire.Spawn{PrefabIndex=80,BoatIndex=boat,Rot=Quaternion.identity,Amount=1}}};
             if(c.Player.PlayerId==b.PlayerId) return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=100,States=new[]{priceState()}};
             return null;
         }
@@ -137,8 +139,15 @@ internal static partial class Program
             Assert(messages.OfType<DespawnObjectMsg>().Any(x=>x.InstanceId==(int)remove) &&
                 messages.OfType<BubbleControlEnvelopeMsg>().Any(x=>x.SubType==NativeConsumptionWire.PublicItem &&
                     NativeConsumptionWire.TryItem(x.Payload,out var u) && u.Item==update && u.Amount==3) &&
+                messages.OfType<SpawnObjectMsg>().Any(x=>x.InstanceId==(int)second && x.Frame==CoordFrame.Boat && x.BoatIndex==boat) &&
                 messages.OfType<ModStateDeltaMsg>().Any(x=>x.Entries.Any(e=>e.KeyId==21)),
-                "Second client saw the removal, non-positional hand update and state change.");
+                "Second client saw the removal, non-positional hand update, boat-framed spawn and state change.");
+            // Same-bubble leader cannot consume another player's held/belt item.
+            const uint sameBubblePeerHeld = 789;
+            host.Database.Items[sameBubblePeerHeld] = new ItemRecord { ItemId=sameBubblePeerHeld, PrefabIndex=89, Placement=ItemPlacementKind.PlayerHand, HolderPlayerId=b.PlayerId };
+            var sameBubbleSteal = Send(10, new Wire.Request { Id=Guid.NewGuid(), BubbleEpoch=epoch, Consumed=new[]{new Wire.Item{Id=sameBubblePeerHeld,Revision=1}}, ChargeRegion=0, ChargeAmount=1 });
+            Assert(sameBubbleSteal.Status==OperationReceiptStatus.Rejected && host.Database.Items[sameBubblePeerHeld].Placement==ItemPlacementKind.PlayerHand && pA.Currencies[0]==500,
+                "Bubble leader cannot consume another player's held item in the same bubble.");
             q.Updated[0].Revision=2;q.BubbleEpoch++;Assert(Send(10,q).Created.SequenceEqual(applied.Created) && pA.Currencies[0]==500,"Retry returns old IDs, no new debit.");
             q.ChargeAmount++; var reused=Send(10,q); Assert(reused.Status==OperationReceiptStatus.Conflict && !reused.Durable,"Different terms, same ID: no receipt for the distinct intent.");
             var compete=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=epoch,ChargeRegion=0,ChargeAmount=100,States=new[]{q.States[0]}};
@@ -183,6 +192,15 @@ internal static partial class Program
             var foreignReq=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=own.BubbleEpoch,Consumed=new[]{new Wire.Item{Id=foreign,Revision=1}},ChargeRegion=0,ChargeAmount=1};
             Assert(Send(10,foreignReq).Status==OperationReceiptStatus.Rejected && host.Database.Items[foreign].Placement==ItemPlacementKind.PlayerHand &&
                 pA.Currencies[0]==500,"No debit or item change for another group's property.");
+            // Remote player cannot create an item on a vessel outside their bubble.
+            var remoteBoatSpawn = new Wire.Request { Id=Guid.NewGuid(), BubbleEpoch=away.BubbleEpoch,
+                Created=new[]{new Wire.Spawn{PrefabIndex=80,BoatIndex=boat,Rot=Quaternion.identity,Amount=1}} };
+            var remoteBoatReply = Send(11, remoteBoatSpawn);
+            Assert(remoteBoatReply.Status==OperationReceiptStatus.Rejected && remoteBoatReply.Error.Contains("vessel"),
+                "Cannot create an item on a vessel outside the actor's bubble: " + remoteBoatReply.Error);
+            // Null config to BuildWorldStatuses must not throw NRE.
+            var nullCfgStatuses = host.ModCompat.BuildWorldStatuses(new[]{new ModCapabilityEntry{Guid=V5Guid,Version="1.0"}}, null, null, null);
+            Assert(nullCfgStatuses != null, "BuildWorldStatuses handles null ServerConfig cleanly.");
         }
         finally {host.SimulateCrashDispose();}
         string dir=Path.Combine(root,cfg.WorldId), mark=Path.Combine(dir,CheckpointWriter.DurableCommandArchiveMarker);
@@ -223,5 +241,208 @@ internal static partial class Program
                 cut==host.Database.LastOperationId,"Read-only status after reconnect needs no new frame.");
         }
         finally {host.Dispose();}
+    }
+
+    private static void ExerciseOpenWorldClientOperations(string root)
+    {
+        var cfg = new ServerConfig { WorldId="v5-open-world-ops", WorldName="OpenWorldOps", Port=0, UseRealStarterWorld=false,
+            ShareMods=false, DurableCommandWorld=true, DurableNativeConsumptionV1=true,
+            CrewMode=ServerConfig.CrewModeSoloTeams, CheckpointIntervalSeconds=600 };
+        Assert(!cfg.RequireModWorldRecipes, "Default ServerConfig enables client-driven world operations without server recipes.");
+        var a = IdentityCrypto.GenerateIdentity();
+        var b = IdentityCrypto.GenerateIdentity();
+        var reg = MakeModRec("examples.sailwind.openworld", ModRequirementPolicy.ClientOptional);
+        reg.Flags |= Wire.RegistrationFlag | ModScopeWire.ScopeAwareRegistration;
+        uint mod = reg.ModId;
+        var t = new ModApiSmokeTransport();
+        var host = V5Host(root, t, null, cfg);
+        ushort boat = host.Database.Vessels.Values.First().BoatIndex;
+        var routes = new System.Collections.Generic.Dictionary<uint, uint>();
+        uint Join(uint sid, ClientIdentity who)
+        {
+            var net = AuthenticateModClient(host, t, sid, who, "OpenSailor" + sid, new[] { reg }, out var rejected, null,
+                gameVersion: "1.0.5", coreFeatures: HelloExtClientFeatures.NativeConsumptionV1, nativeDomains: NativeDomainContract.Meals);
+            Assert(net != 0 && !rejected, "Open-world client admitted.");
+            Assert((V5Ack(t, sid).EffectiveModApis.Single(x => x.ModId == mod).NegotiatedFlags & Wire.NegotiatedFlag) != 0,
+                "Active mod negotiates ModWorldOperation without a server plugin recipe by default.");
+            routes[sid] = net;
+            return net;
+        }
+        Wire.Reply Send(uint sid, Wire.Request q)
+        {
+            int before = t.Sent.Count;
+            q.Attempt = Guid.NewGuid();
+            SendModWireMsg(host, sid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToWorldServer,
+                PeerNetId = routes[sid], BubbleEpoch = q.BubbleEpoch, ModId = mod, MessageId = Wire.RequestId, Payload = Wire.Encode(q) });
+            var packet = t.Sent.Skip(before).Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<ModPacketReliableMsg>()
+                .LastOrDefault(p => p.MessageId == Wire.ResponseId && p.ModId == mod);
+            Assert(packet != null && packet.PeerNetId == 1, "Expected open-world WorldServer reply.");
+            if (!Wire.TryRead(packet.Payload, out Wire.Reply reply) || reply.Attempt != q.Attempt)
+                throw new Exception("Invalid open-world reply.");
+            return reply;
+        }
+        static byte[] Envelope(double hours, byte[] payload)
+        {
+            var buf = new byte[9 + payload.Length];
+            buf[0] = 1;
+            BitConverter.GetBytes(hours).CopyTo(buf, 1);
+            payload.CopyTo(buf, 9);
+            return buf;
+        }
+        Guid exchangeId = Guid.NewGuid();
+        uint[] createdIds;
+        try
+        {
+            uint netA = Join(20, a), netB = Join(21, b);
+            var pA = host.Database.Players[a.PlayerId]; pA.Currencies[0] = 1000; pA.SupportKind = SupportAnchorKind.Shore; pA.SupportPos = Vector3.zero;
+            var pB = host.Database.Players[b.PlayerId]; pB.Currencies[0] = 1000; pB.SupportKind = SupportAnchorKind.Shore; pB.SupportPos = Vector3.zero;
+            host.StepClustering(600000L, forceRun: true);
+            uint epoch = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(netA)).BubbleEpoch;
+
+            // 1. Two-player house purchase race using CAS + bound-state envelope (no server plugin recipe).
+            var houseA = new Wire.Request
+            {
+                Id = Guid.NewGuid(), BubbleEpoch = epoch, ChargeRegion = 0, ChargeAmount = 500,
+                States = new[] { new Wire.State { Write = new ModStateWriteOp {
+                    Scope = ModStateScope.Scene, EntitySceneKey = "gold_rock_cottage", KeyId = 4,
+                    WritePolicy = ModWritePolicy.TransactionalCasOnly,
+                    OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.CheckExpectedRevision,
+                    ExpectedRevision = 0, Value = Envelope(24.0, a.PlayerId.ToByteArray()) } } }
+            };
+            var houseB = new Wire.Request
+            {
+                Id = Guid.NewGuid(), BubbleEpoch = epoch, ChargeRegion = 0, ChargeAmount = 500,
+                States = new[] { new Wire.State { Write = new ModStateWriteOp {
+                    Scope = ModStateScope.Scene, EntitySceneKey = "gold_rock_cottage", KeyId = 4,
+                    WritePolicy = ModWritePolicy.TransactionalCasOnly,
+                    OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.CheckExpectedRevision,
+                    ExpectedRevision = 0, Value = Envelope(24.0, b.PlayerId.ToByteArray()) } } }
+            };
+            var winReply = Send(20, houseA);
+            var loseReply = Send(21, houseB);
+            Assert(winReply.Durable && winReply.Status == OperationReceiptStatus.Applied && pA.Currencies[0] == 500,
+                "First buyer acquires house atomically without a server recipe.");
+            Assert(loseReply.Durable && loseReply.Status == OperationReceiptStatus.Conflict && pB.Currencies[0] == 1000,
+                "Second buyer loses CAS race without spending money.");
+            Assert(host.ModApi.TryGetScene("gold_rock_cottage", mod, 4, out var houseVal, out _) &&
+                houseVal.Length == 25 && houseVal[0] == 1 && BitConverter.ToDouble(houseVal, 1) == 24.0 &&
+                new Guid(houseVal.Skip(9).ToArray()) == a.PlayerId,
+                "Bound-state envelope stored intact for house ownership.");
+
+            // 2. Atomic 1->2 item exchange (consume held item, create one on boat + one on shore, initialize bound timers).
+            const uint srcItem = 910;
+            host.Database.Items[srcItem] = new ItemRecord { ItemId = srcItem, PrefabIndex = 89, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = a.PlayerId };
+            byte[] timerEnvelope = Envelope(24.5, BitConverter.GetBytes(6.0));
+            var exchange = new Wire.Request
+            {
+                Id = exchangeId, BubbleEpoch = epoch,
+                Consumed = new[] { new Wire.Item { Id = srcItem, Revision = 1 } },
+                Created = new[] {
+                    new Wire.Spawn { PrefabIndex = 80, BoatIndex = boat, Pos = new Vector3(1, 0, 1), Rot = Quaternion.identity, Amount = 1f },
+                    new Wire.Spawn { PrefabIndex = 82, Pos = new Vector3(2, 0, 2), Rot = Quaternion.identity, Amount = 1f }
+                },
+                States = new[] {
+                    new Wire.State { CreatedIndex = 0, Write = new ModStateWriteOp { Scope = ModStateScope.Item, KeyId = 1, WritePolicy = ModWritePolicy.ScopeAuthorityOnly, OpFlags = ModStateOpFlags.Persistent, Value = timerEnvelope } },
+                    new Wire.State { CreatedIndex = 1, Write = new ModStateWriteOp { Scope = ModStateScope.Item, KeyId = 1, WritePolicy = ModWritePolicy.ScopeAuthorityOnly, OpFlags = ModStateOpFlags.Persistent, Value = timerEnvelope } }
+                }
+            };
+            var exReply = Send(20, exchange);
+            Assert(exReply.Durable && exReply.Status == OperationReceiptStatus.Applied && exReply.Created.Length == 2,
+                "1->2 item exchange applies cleanly: " + exReply.Error);
+            createdIds = exReply.Created;
+            Assert(host.Database.Items[srcItem].Placement == ItemPlacementKind.Tombstone &&
+                host.Database.Items[createdIds[0]].Placement == ItemPlacementKind.VesselDeck &&
+                host.Database.Items[createdIds[1]].Placement == ItemPlacementKind.WorldShore,
+                "Source tombstoned and both outputs placed in their respective frames.");
+            Assert(host.ModApi.TryGetItem(createdIds[0], mod, 1, out var t0, out _) && t0.SequenceEqual(timerEnvelope) &&
+                host.ModApi.TryGetItem(createdIds[1], mod, 1, out var t1, out _) && t1.SequenceEqual(timerEnvelope),
+                "Both created items carry their bound-state timer envelopes.");
+
+            // 3. Foreign ScopePlayer write under TransactionalCasOnly must be rejected; own ScopePlayer write succeeds.
+            var foreignPlayerOp = new Wire.Request
+            {
+                Id = Guid.NewGuid(), BubbleEpoch = epoch,
+                States = new[] { new Wire.State { Write = new ModStateWriteOp {
+                    Scope = ModStateScope.Player, EntityGuid = b.PlayerId, KeyId = 9,
+                    WritePolicy = ModWritePolicy.TransactionalCasOnly,
+                    OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.CheckExpectedRevision,
+                    ExpectedRevision = 0, Value = Envelope(25.0, new byte[] { 1 }) } } }
+            };
+            var foreignPlayerReply = Send(20, foreignPlayerOp);
+            Assert(foreignPlayerReply.Durable && foreignPlayerReply.Status == OperationReceiptStatus.Rejected &&
+                !host.ModApi.TryGetPlayer(b.PlayerId, mod, 9, out _, out _),
+                "Open WorldOperation cannot write another player's ScopePlayer state.");
+            var ownPlayerOp = new Wire.Request
+            {
+                Id = Guid.NewGuid(), BubbleEpoch = epoch,
+                States = new[] { new Wire.State { Write = new ModStateWriteOp {
+                    Scope = ModStateScope.Player, EntityGuid = a.PlayerId, KeyId = 9,
+                    WritePolicy = ModWritePolicy.TransactionalCasOnly,
+                    OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.CheckExpectedRevision,
+                    ExpectedRevision = 0, Value = Envelope(25.0, new byte[] { 2 }) } } }
+            };
+            var ownPlayerReply = Send(20, ownPlayerOp);
+            Assert(ownPlayerReply.Durable && ownPlayerReply.Status == OperationReceiptStatus.Applied &&
+                host.ModApi.TryGetPlayer(a.PlayerId, mod, 9, out var ownVal, out _) && ownVal.Length == 10 && ownVal[9] == 2,
+                "Player can write their own ScopePlayer bound state in an open WorldOperation.");
+
+            // 4. Subsequent BindState (ScopeAuthorityOnly + CAS) write on a CreatedItemBoundState key
+            // succeeds for the item's scope authority and is rejected for a non-authority peer.
+            Assert(host.ModApi.TryGetItem(createdIds[0], mod, 1, out _, out uint itemRevBefore), "Created item timer exists.");
+            uint itemAuthorityNet = host.ModAuthorityFor(new ModStateKey { Scope = ModStateScope.Item, ModId = mod, EntityUInt = createdIds[0] });
+            Assert(itemAuthorityNet == netA || itemAuthorityNet == netB, "Created boat item has a live scope authority.");
+            uint authSid = itemAuthorityNet == netA ? 20u : 21u;
+            uint nonAuthSid = itemAuthorityNet == netA ? 21u : 20u;
+            OperationReceiptStatus SendBindUpdate(uint sid)
+            {
+                Guid reqId = Guid.NewGuid();
+                SendModWireMsg(host, sid, new ModStateWriteMsg
+                {
+                    ClientRequestGuid = reqId, ModId = mod, WriteMode = ModStateWriteMode.DurableWalTransaction, BubbleEpoch = epoch,
+                    Ops = new[] { new ModStateWriteOp {
+                        Scope = ModStateScope.Item, EntityUInt = createdIds[0], KeyId = 1,
+                        WritePolicy = ModWritePolicy.ScopeAuthorityOnly,
+                        OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.CheckExpectedRevision,
+                        ExpectedRevision = itemRevBefore, Value = Envelope(26.0, BitConverter.GetBytes(4.5)) } }
+                });
+                return (OperationReceiptStatus)t.Sent.Select(p => p.Msg).OfType<OperationReceiptMsg>().Last(r => r.ClientRequestGuid == reqId).Status;
+            }
+            Assert(SendBindUpdate(nonAuthSid) == OperationReceiptStatus.Rejected,
+                "Non-authority peer cannot update a CreatedItemBoundState key.");
+            Assert(SendBindUpdate(authSid) == OperationReceiptStatus.Applied &&
+                host.ModApi.TryGetItem(createdIds[0], mod, 1, out var updatedTimer, out _) && BitConverter.ToDouble(updatedTimer, 9) == 4.5,
+                "Scope authority can update a CreatedItemBoundState key through BindState.");
+
+            // 5. EvaluateClientModApis with null per-call ServerConfig falls back to host config without NRE.
+            Assert(host.ModCompat.EvaluateClientModApis(Guid.NewGuid(), new[] { reg }, null, null, false, out _, out _, out var nullCfgEff) &&
+                (nullCfgEff.Single().NegotiatedFlags & Wire.NegotiatedFlag) != 0,
+                "EvaluateClientModApis handles null per-call ServerConfig without NRE.");
+
+            // 6. When a server recipe IS registered for this mod, it is still strictly enforced even when RequireModWorldRecipes=false.
+            using (host.Economy.RegisterModWorldRecipe(mod, reg.SchemaVersion, c => null))
+            {
+                var blocked = Send(20, new Wire.Request { Id = Guid.NewGuid(), BubbleEpoch = epoch, ChargeRegion = 0, ChargeAmount = 10 });
+                Assert(blocked.Durable && blocked.Status == OperationReceiptStatus.Rejected && pA.Currencies[0] == 500,
+                    "Registered server recipe still strictly overrides trusted client execution.");
+            }
+        }
+        finally { host.SimulateCrashDispose(); }
+
+        // 7. Crash + restart + QueryStatus recovers created IDs and persisted bound state.
+        t = new ModApiSmokeTransport();
+        host = V5Host(root, t, null, cfg);
+        try
+        {
+            Join(22, a);
+            var recovered = Send(22, new Wire.Request { Id = exchangeId, StatusOnly = true });
+            Assert(recovered.Durable && recovered.Status == OperationReceiptStatus.Applied &&
+                recovered.Created.SequenceEqual(createdIds),
+                "Crash replay recovers exact created IDs for open-world 1->2 exchange.");
+            Assert(host.ModApi.TryGetScene("gold_rock_cottage", mod, 4, out var houseVal, out _) &&
+                new Guid(houseVal.Skip(9).ToArray()) == a.PlayerId &&
+                host.ModApi.TryGetItem(createdIds[0], mod, 1, out var t0, out _) && t0[0] == 1 && BitConverter.ToDouble(t0, 9) == 4.5,
+                "Bound state written by open-world operations and updated via BindState survives crash replay.");
+        }
+        finally { host.Dispose(); }
     }
 }

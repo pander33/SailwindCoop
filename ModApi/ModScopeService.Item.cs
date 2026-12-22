@@ -30,7 +30,7 @@ namespace SailwindCoop.ModApi
 			{
 				view = default; body = null;
 				var coop = CoopBehaviour.Instance;
-				if (!IsReady || coop?.Dedicated == null || !_owner.Authority.IsBubbleLeader || coop.Items == null ||
+				if (!IsReady || coop == null || coop.Dedicated == null || !_owner.Authority.IsBubbleLeader || coop.Items == null ||
 					!_owner.Entities.TryGetItem(item, out body) || body == null || _owner.Entities.GetItemSupportBoat(item) != BoatLocator.NoBoat ||
 					!coop.Dedicated.TryReadModItemView(_owner.ModId, item, out view) ||
 					coop.Items.GetTrackedRevision((int) item) != view.Revision) return false;
@@ -72,7 +72,8 @@ namespace SailwindCoop.Runtime
 		internal bool TryReadModItemView(uint modId, uint item, out ModItemScopeView view)
 		{
 			view = default;
-			if (_disposed || !HasPublishedWorldSession || !ReferenceEquals(CoopBehaviour.Instance?.Dedicated, this) ||
+			var coop = CoopBehaviour.Instance;
+			if (_disposed || !HasPublishedWorldSession || coop == null || !ReferenceEquals(coop.Dedicated, this) ||
 				!SupportsScopedAuthorityV1 || !MatchesScopedSession(_scopedJoin) || !IsConnected || _serverPeer == null ||
 				!GameState.playing || GameState.currentlyLoading || !_authority.HasBubbleAssignment || !_authority.IsBubbleLeader ||
 				!ItemLedger.TryGet(item, out var known) || known.IsTombstone || known.Revision == 0 || item == 0 || item > int.MaxValue) return false;

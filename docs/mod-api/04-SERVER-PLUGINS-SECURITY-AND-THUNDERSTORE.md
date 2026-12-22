@@ -2,11 +2,11 @@
 
 [Architecture Overview](README.md) · [Protocol `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Authority & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md)
 
-This document defines the optional **Server Plugin API v4** (`SailwindCoop.Server.Contracts` — `IServerPlugin` / `ServerPluginBase`, recommended) and legacy v1–v3 (`ISailwindServerPlugin`) SDK for the `.NET 10` dedicated daemon (`SailwindCoop.Server`), DoS/anti-dupe quotas and rate limiting, fault containment, and compliance with **Thunderstore** policies and [Tools/scan-strings.ps1](../../Tools/scan-strings.ps1).
+This document defines the optional **Server Plugin API v1** (`SailwindCoop.Server.Contracts` — `IServerPlugin` / `ServerPluginBase`, recommended) and legacy (`ISailwindServerPlugin`) SDK for the `.NET 10` dedicated daemon (`SailwindCoop.Server`), DoS/anti-dupe quotas and rate limiting, fault containment, and compliance with **Thunderstore** policies and [Tools/scan-strings.ps1](../../Tools/scan-strings.ps1).
 
 ---
 
-## 1. Server Plugin Architecture (`SailwindCoop.Server.Contracts` v4 & Legacy v1–v3)
+## 1. Server Plugin Architecture (`SailwindCoop.Server.Contracts` v1 & Legacy)
 
 ### 1.1. Strict Isolation from the Client Plugin
 All dynamic assembly loading lives **exclusively** inside [Server/SailwindCoop.Server.csproj](../../Server/SailwindCoop.Server.csproj) (`HEADLESS_SERVER`, `.NET 10`) via [Server/Plugins/ServerPluginLoader.cs](../../Server/Plugins/ServerPluginLoader.cs). The `Server/` directory is removed from [SailwindCoop.csproj](../../SailwindCoop.csproj) (`<Compile Remove="Server\**\*.cs" />`).
@@ -22,7 +22,7 @@ As a result, the client `SailwindCoop.dll` (both `Full` and `Thunderstore`) cont
 
 Each `.dll` loads inside its own collectible `PluginLoadContext` (`AssemblyLoadContext`) that delegates `SailwindCoop.Server.Contracts`, `SailwindCoop.Server`, and `LiteNetLib` to the host context. V4 plugins support optional sidecar `<Plugin>.plugin.json` manifests, topological dependency ordering (`Metadata.Dependencies`), and two-phase lifecycle (`OnLoad` -> `OnStart` -> `OnStop`).
 
-### 1.3. Recommended SDK: API v4 (`SailwindCoop.Server.Contracts`)
+### 1.3. Recommended SDK: API v1 (`SailwindCoop.Server.Contracts`)
 
 Third-party `.NET 10` plugins should reference **only** `SailwindCoop.Server.Contracts.dll` (zero `SailwindCoop.Server` or `LiteNetLib` references) and subclass `ServerPluginBase`. A ready-to-build starter project lives in [Tools/ServerPluginTemplate/](../../Tools/ServerPluginTemplate/README.md) and the bundled reference plugin is [ServerPlugins/WorldMap/WorldMapServerPlugin.cs](../../ServerPlugins/WorldMap/WorldMapServerPlugin.cs).
 
@@ -36,7 +36,7 @@ public sealed class MyPlugin : ServerPluginBase
         Guid = "com.example.myplugin",
         DisplayName = "My Plugin",
         Version = "1.0.0",
-        ApiVersion = PluginMetadata.CurrentApiVersion, // 4
+        ApiVersion = PluginMetadata.CurrentApiVersion, // 1
         RequestedPermissions = PluginPermission.WorldRead | PluginPermission.CustomCommands | PluginPermission.PanelRpc,
     };
 

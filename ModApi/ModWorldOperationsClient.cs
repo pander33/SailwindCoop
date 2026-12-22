@@ -47,6 +47,7 @@ namespace SailwindCoop.ModApi
         bool TryGetRoute(bool forWrite, out ModWorldOperationRoute route);
         uint? ObserveItemRevision(ModWorldOperationRoute route, uint itemId);
         Vector3 ToRealShore(ModWorldOperationRoute route, Vector3 local);
+        double? ReadSharedGameHours(ModWorldOperationRoute route);
         double Now { get; }
 
         // False proves the request was not handed to the live route. A throw cannot prove that.
@@ -69,6 +70,22 @@ namespace SailwindCoop.ModApi
         private readonly Queue<Guid> _readFenceOrder = new Queue<Guid>();
         private int _pendingWrites, _pendingReads;
         private readonly List<Guid> _finished = new List<Guid>();
+        private string _lastRefusalReason = "";
+        private long _lastRefusalSeq;
+
+        internal int PendingCount => _pending.Count;
+        internal int UnresolvedCount => _unresolved.Count;
+        internal string LastRefusalReason => _lastRefusalReason;
+        internal long LastRefusalSeq => _lastRefusalSeq;
+
+        private void RecordRefusal(string reason)
+        {
+            if (string.IsNullOrEmpty(reason)) return;
+            string clean = reason.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
+            if (clean.Length == 0) return;
+            _lastRefusalReason = clean.Length > 96 ? clean.Substring(0, 96) : clean;
+            _lastRefusalSeq = ModDiagnosticClock.Next();
+        }
 
         private readonly struct History
         {
@@ -133,7 +150,8 @@ namespace SailwindCoop.ModApi
                 // The mod callback can disconnect, change scope or reenter Submit.
                 if (!CurrentBeforeSend(requestId, pending)) return false;
                 var request = builder.Seal(requestId, route.BubbleEpoch,
-                    id => _port.ObserveItemRevision(route, id), p => _port.ToRealShore(route, p));
+                    id => _port.ObserveItemRevision(route, id), p => _port.ToRealShore(route, p),
+                    () => _port.ReadSharedGameHours(route));
                 request.Attempt = pending.Attempt;
                 byte[] payload = ModWorldOperationWire.Encode(request);
                 byte[] intent = ModWorldOperationWire.IntentHash(request);
@@ -142,6 +160,7 @@ namespace SailwindCoop.ModApi
             }
             catch (Exception error)
             {
+                RecordRefusal("world operation build failed");
                 NoteFault("WorldOperationBuild", error);
                 return pending.Sent;
             }
@@ -250,6 +269,11 @@ namespace SailwindCoop.ModApi
 
         internal void Collect(bool ending, List<Action> output)
         {
+            if (ending)
+            {
+                _lastRefusalReason = "";
+                _lastRefusalSeq = 0L;
+            }
             if (_pending.Count == 0) return;
             ModWorldOperationRoute current = default;
             bool readable = !ending && TryRoute(false, out current);
@@ -270,12 +294,15 @@ namespace SailwindCoop.ModApi
                 _finished.Add(id);
                 if (reply == null)
                 {
+                    if (!ending) RecordRefusal("world operation timed out or lost connection");
                     var lost = Unknown(id);
                     output.Add(() => pending.Callback(lost));
                     continue;
                 }
 
                 if (reply.Durable) MarkComplete(id);
+                if (!IsSuccess(reply.Status))
+                    RecordRefusal(string.IsNullOrEmpty(reply.Error) ? ("world operation " + reply.Status) : reply.Error);
                 var result = !reply.Durable && IsTerminal(reply.Status)
                     ? new ModWorldOperationResult(id, OperationReceiptStatus.UnknownOrArchived, null,
                         "No durable receipt. Use QueryStatus with the same request ID. " + reply.Error)

@@ -130,6 +130,14 @@ internal static partial class Program
             w.Leave(31); w.Step();
             Assert(w.Write(30, ModStateScope.Item, 3, item: shore) == applied,
                 "Leaving releases the overlapping item to the remaining leader");
+            // Re-acquiring a scene after the last visitor releases it before Step() re-anchors its position.
+            w.Scene(30, "reanchor", Vector3.zero, acquire: true);
+            w.Scene(30, "reanchor", Vector3.zero, acquire: false);
+            w.Join(32, id[2], far); w.Step(12);
+            w.Scene(32, "reanchor", far, acquire: true);
+            w.Step();
+            Assert(w.Write(32, ModStateScope.Scene, 88, scene: "reanchor") == applied,
+                "Scene re-acquired before Step() after last visitor left updates its anchor position");
         }
         using (var w = new V5World(tempRoot, "v5-scopes"))
         {

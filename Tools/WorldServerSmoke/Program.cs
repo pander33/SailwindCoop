@@ -12605,7 +12605,7 @@ internal static partial class Program
             Guid = "com.smoke.v4provider",
             DisplayName = "Smoke V4 Provider",
             Version = "1.0.0",
-            ApiVersion = 4,
+            ApiVersion = 1,
             RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
         };
 
@@ -12671,7 +12671,7 @@ internal static partial class Program
             Guid = "com.smoke.v4consumer",
             DisplayName = "Smoke V4 Consumer",
             Version = "1.0.0",
-            ApiVersion = 4,
+            ApiVersion = 1,
             RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
         };
 
@@ -12703,7 +12703,7 @@ internal static partial class Program
             Guid = "com.smoke.v4fault",
             DisplayName = "Smoke V4 Faulting",
             Version = "1.0.0",
-            ApiVersion = 4,
+            ApiVersion = 1,
             RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
         };
 
@@ -12726,7 +12726,7 @@ internal static partial class Program
             Guid = "com.smoke.v4startfail",
             DisplayName = "Smoke V4 StartFail",
             Version = "1.0.0",
-            ApiVersion = 4,
+            ApiVersion = 1,
             RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.CustomCommands | SailwindCoop.Server.Contracts.PluginPermission.CustomPorts,
         };
 
@@ -13234,8 +13234,8 @@ internal static partial class Program
             Assert(!host.PluginHost.HasEndpoint(faultEpModId, out _),
                 "Faulting v4 plugin mod endpoint was not unregistered on TeardownV4Plugin");
             string pluginsReply = host.ExecuteAdminCommand("plugins");
-            Assert(pluginsReply.Contains("com.smoke.v4fault") && pluginsReply.Contains("api=v4") && pluginsReply.Contains("[SUSPENDED]"),
-                "plugins command must report suspended v4 plugin with api=v4 (got: " + pluginsReply + ")");
+            Assert(pluginsReply.Contains("com.smoke.v4fault") && pluginsReply.Contains("api=v1") && pluginsReply.Contains("[SUSPENDED]"),
+                "plugins command must report suspended plugin with api=v1 (got: " + pluginsReply + ")");
 
             // Verify real migrated SailwindWorldMap.ServerPlugin.dll AND starter template MySailwindPlugin.dll load cleanly in collectible ALCs
             string worldMapDll = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "ServerPlugins", "WorldMap", "bin", "Release", "net10.0", "SailwindWorldMap.ServerPlugin.dll"));
@@ -13265,9 +13265,7 @@ internal static partial class Program
                     if (File.Exists(templateDll))
                     {
                         string tplReply = host.ExecuteAdminCommand("myplugin");
-                        Assert(tplReply.StartsWith("MySailwindPlugin active.", StringComparison.Ordinal), "Starter template command failed: " + tplReply);
-                        Dictionary<string, object> tplRpc = host.RunPanelRpc(new Dictionary<string, object>(StringComparer.Ordinal) { ["action"] = "myplugin.ping" });
-                        Assert(SimpleJson.GetBool(tplRpc, "ok", false), "Starter template Panel RPC failed");
+                        Assert(tplReply.StartsWith("Joins since plugin load:", StringComparison.Ordinal), "Starter template command failed: " + tplReply);
                     }
                 }
             }

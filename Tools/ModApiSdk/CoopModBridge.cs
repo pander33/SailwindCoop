@@ -9,6 +9,7 @@ using DescribeWorldOperation = System.Action<
     System.Action<uint>, System.Action<uint, float?, float?>,
     System.Action<int, ushort, UnityEngine.Vector3, UnityEngine.Quaternion, float>,
     System.Action<int, UnityEngine.Vector3, UnityEngine.Quaternion, float>, System.Action<int, int>,
+    System.Action<byte, ushort, uint, System.Guid, string, ushort, byte[], uint, byte>, System.Action<int, ushort, byte[]>,
     System.Action<byte, ushort, uint, System.Guid, string, ushort, byte[], uint, byte>, System.Action<int, ushort, byte[]>>;
 
 namespace SailwindCoop.ModBridge
@@ -241,6 +242,10 @@ namespace SailwindCoop.ModBridge
         private static Func<string, string, Vector3, IDisposable> _acquireScene;
         private static Func<string, Guid, bool> _isCrewmate;
         private static Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool> _authorityChanged;
+        private static Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool> _offAuthorityChanged;
+        private static readonly object AuthorityHandlersLock = new object();
+        private static readonly Dictionary<string, Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>>> AuthorityHandlers =
+            new Dictionary<string, Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>>>(StringComparer.OrdinalIgnoreCase);
         private static Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> _bindState, _bindStateAfterWriteClock;
         private static Func<string, ushort, Func<uint, bool>> _openClockOrderedItemView;
         private static Func<string, byte, ushort, uint, Guid, string, ushort, bool> _markChanged;
@@ -677,11 +682,59 @@ namespace SailwindCoop.ModBridge
             return new StateKey { Scope = scope, BoatIndex = boat, ItemId = item, PlayerId = player, SceneKey = scene };
         }
 
-        // Register once for the mod's lifetime. Re-check the exact key before simulating it.
+        // Register once for the mod's lifetime, or pair with OffAuthorityChanged to unsubscribe.
         public static bool OnAuthorityChanged(string modGuid, Action<StateKey, bool> handler)
         {
-            return handler != null && HasOpenWorldScopes && _authorityChanged(modGuid,
-                (s, b, i, p, k, granted) => handler(StateKeyFromRaw(s, b, i, p, k), granted));
+            if (handler == null || string.IsNullOrEmpty(modGuid) || !HasOpenWorldScopes) return false;
+            string key = modGuid.Trim();
+            Action<byte, ushort, uint, Guid, string, bool> raw;
+            bool created = false;
+            lock (AuthorityHandlersLock)
+            {
+                Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>> map;
+                if (!AuthorityHandlers.TryGetValue(key, out map))
+                {
+                    map = new Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>>();
+                    AuthorityHandlers[key] = map;
+                }
+                if (map.ContainsKey(handler)) return true;
+                raw = delegate(byte s, ushort b, uint i, Guid p, string k, bool granted)
+                {
+                    handler(StateKeyFromRaw(s, b, i, p, k), granted);
+                };
+                map[handler] = raw;
+                created = true;
+            }
+            if (_authorityChanged(key, raw)) return true;
+            if (created)
+            {
+                lock (AuthorityHandlersLock)
+                {
+                    Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>> map;
+                    if (AuthorityHandlers.TryGetValue(key, out map))
+                    {
+                        map.Remove(handler);
+                        if (map.Count == 0) AuthorityHandlers.Remove(key);
+                    }
+                }
+            }
+            return false;
+        }
+
+        public static bool OffAuthorityChanged(string modGuid, Action<StateKey, bool> handler)
+        {
+            if (handler == null || string.IsNullOrEmpty(modGuid) || !HasOpenWorldScopes || _offAuthorityChanged == null) return false;
+            string key = modGuid.Trim();
+            Action<byte, ushort, uint, Guid, string, bool> raw;
+            lock (AuthorityHandlersLock)
+            {
+                Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>> map;
+                if (!AuthorityHandlers.TryGetValue(key, out map) || !map.TryGetValue(handler, out raw))
+                    return false;
+                map.Remove(handler);
+                if (map.Count == 0) AuthorityHandlers.Remove(key);
+            }
+            return _offAuthorityChanged(key, raw);
         }
 
         public static bool BindState(string modGuid, byte scope, ushort keyId, Func<StateKey, byte[]> capture,
@@ -740,7 +793,7 @@ namespace SailwindCoop.ModBridge
         {
             // Bounds for the current additive bridge descriptor. The typed runtime remains the authority
             // on the final wire size, native item revisions, coordinates and recipe eligibility.
-            private const int EffectLimit = 16, ValueLimit = 8192, ByteBudget = 16384;
+            private const int EffectLimit = 16, ValueLimit = 8192, BoundHeaderBytes = 9, BoundValueLimit = ValueLimit - BoundHeaderBytes, ByteBudget = 16384;
             private readonly List<Action<Sinks>> _effects = new List<Action<Sinks>>();
             private readonly HashSet<uint> _sources = new HashSet<uint>();
             private int _consumed, _updated, _created, _states, _stateBytes;
@@ -755,6 +808,8 @@ namespace SailwindCoop.ModBridge
                 internal Action<int, int> Charge;
                 internal Action<byte, ushort, uint, Guid, string, ushort, byte[], uint, byte> PutState;
                 internal Action<int, ushort, byte[]> CreatedItemState;
+                internal Action<byte, ushort, uint, Guid, string, ushort, byte[], uint, byte> PutBoundState;
+                internal Action<int, ushort, byte[]> CreatedItemBoundState;
             }
 
             public WorldOperation Consume(uint itemId)
@@ -802,18 +857,42 @@ namespace SailwindCoop.ModBridge
             public WorldOperation PutState(StateKey key, ushort keyId, byte[] value, uint expectedRevision,
                 byte visibility = VisibilityPublic)
             {
-                byte[] detached = AddStateValue(value);
+                byte[] detached = AddStateValue(value, false);
                 _effects.Add(s => s.PutState(key.Scope, key.BoatIndex, key.ItemId, key.PlayerId, key.SceneKey,
                     keyId, detached, expectedRevision, visibility));
                 return this;
             }
 
-            /// <summary>Binds initial state to a previously declared creation, in this operation only.</summary>
+            /// <summary>
+            /// Adds one CAS write wrapped in the BindState timestamp envelope using the confirmed shared world clock.
+            /// Safe to target a (scope, keyId) registered with BindState / BindStateAfterWriteClock.
+            /// </summary>
+            public WorldOperation PutBoundState(StateKey key, ushort keyId, byte[] value, uint expectedRevision,
+                byte visibility = VisibilityPublic)
+            {
+                byte[] detached = AddStateValue(value, true);
+                _effects.Add(s => s.PutBoundState(key.Scope, key.BoatIndex, key.ItemId, key.PlayerId, key.SceneKey,
+                    keyId, detached, expectedRevision, visibility));
+                return this;
+            }
+
+            /// <summary>Binds initial raw state to a previously declared creation, in this operation only.</summary>
             public WorldOperation CreatedItemState(int createdIndex, ushort keyId, byte[] value)
             {
                 if ((uint)createdIndex >= (uint)_created) throw new ArgumentOutOfRangeException("createdIndex");
-                byte[] detached = AddStateValue(value);
+                byte[] detached = AddStateValue(value, false);
                 _effects.Add(s => s.CreatedItemState(createdIndex, keyId, detached));
+                return this;
+            }
+
+            /// <summary>
+            /// Initializes a newly created item's BindState payload using the confirmed shared world clock.
+            /// </summary>
+            public WorldOperation CreatedItemBoundState(int createdIndex, ushort keyId, byte[] value)
+            {
+                if ((uint)createdIndex >= (uint)_created) throw new ArgumentOutOfRangeException("createdIndex");
+                byte[] detached = AddStateValue(value, true);
+                _effects.Add(s => s.CreatedItemBoundState(createdIndex, keyId, detached));
                 return this;
             }
 
@@ -824,13 +903,15 @@ namespace SailwindCoop.ModBridge
                 ++count;
             }
 
-            private byte[] AddStateValue(byte[] value)
+            private byte[] AddStateValue(byte[] value, bool boundEnvelope)
             {
                 CheckRoom(_states);
-                if (value == null || value.Length > ValueLimit || value.Length > ByteBudget - _stateBytes)
+                int maxLen = boundEnvelope ? BoundValueLimit : ValueLimit;
+                int wireLen = value != null ? (value.Length + (boundEnvelope ? BoundHeaderBytes : 0)) : 0;
+                if (value == null || value.Length > maxLen || wireLen > ByteBudget - _stateBytes)
                     throw new ArgumentException("Supply a bounded state value.", "value");
                 ++_states;
-                _stateBytes += value.Length;
+                _stateBytes += wireLen;
                 return CloneBytes(value);
             }
 
@@ -843,10 +924,10 @@ namespace SailwindCoop.ModBridge
             {
                 if (_effects.Count == 0) return null;
                 var steps = _effects.ToArray();
-                return (consume, update, boat, shore, charge, put, init) =>
+                return (consume, update, boat, shore, charge, put, init, putBound, initBound) =>
                 {
                     var sinks = new Sinks { Consume = consume, Update = update, CreateOnBoat = boat, CreateOnShore = shore,
-                        Charge = charge, PutState = put, CreatedItemState = init };
+                        Charge = charge, PutState = put, CreatedItemState = init, PutBoundState = putBound, CreatedItemBoundState = initBound };
                     for (int i = 0; i < steps.Length; i++) steps[i](sinks);
                 };
             }
@@ -1956,6 +2037,7 @@ namespace SailwindCoop.ModBridge
                     _acquireScene = TryBindOptional<Func<string, string, Vector3, IDisposable>>(entryType, "AcquireScene");
                     _isCrewmate = TryBindOptional<Func<string, Guid, bool>>(entryType, "IsCrewmate");
                     _authorityChanged = TryBindOptional<Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool>>(entryType, "OnAuthorityChanged");
+                    _offAuthorityChanged = TryBindOptional<Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool>>(entryType, "OffAuthorityChanged");
                     _bindState = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindState");
                     _bindStateAfterWriteClock = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindStateAfterWriteClock");
                     _openClockOrderedItemView = TryBindOptional<Func<string, ushort, Func<uint, bool>>>(entryType, "OpenClockOrderedItemView");
@@ -2005,93 +2087,86 @@ namespace SailwindCoop.ModBridge
                     _sendMediaStream = Bind<SendMediaStreamDel>(entryType, "SendMediaStream");
                     _registerStreamHandler = Bind<RegisterStreamHandlerDel>(entryType, "RegisterStreamHandler");
                     _runGuarded = Bind<Action<string, Action>>(entryType, "RunGuarded");
-                    if (ver >= 2)
-                    {
-                        _isPeerCompatible = TryBindOptional<IsPeerCompatibleDel>(entryType, "IsPeerCompatible");
-                        _getLocalNetId = TryBindOptional<GetLocalNetIdDel>(entryType, "GetLocalNetId");
-                        _isWorldAuthority = TryBindOptional<IsWorldAuthorityDel>(entryType, "IsWorldAuthority");
-                        _tryGetPlayerRealPos = TryBindOptional<TryGetPlayerRealPosDel>(entryType, "TryGetPlayerRealPos");
-                        _tryGetPlayerName = TryBindOptional<TryGetPlayerNameDel>(entryType, "TryGetPlayerName");
-                        _getSessionPeerNetIds = TryBindOptional<GetSessionPeerNetIdsDel>(entryType, "GetSessionPeerNetIds");
-                        _setInputCapture = TryBindOptional<SetInputCaptureDel>(entryType, "SetInputCapture");
-                        _getExternalUiBlocks = TryBindOptional<GetExternalUiBlocksDel>(entryType, "GetExternalUiBlocks");
-                        _showToast = TryBindOptional<ShowToastDel>(entryType, "ShowToast");
-                        _pickRenderCamera = TryBindOptional<PickRenderCameraDel>(entryType, "PickRenderCamera");
-                        _getLocalBoat = TryBindOptional<GetLocalBoatDel>(entryType, "GetLocalBoat");
-                        _hasBridgeV2 = _isPeerCompatible != null &&
-                                       _getLocalNetId != null &&
-                                       _isWorldAuthority != null &&
-                                       _tryGetPlayerRealPos != null &&
-                                       _tryGetPlayerName != null &&
-                                       _getSessionPeerNetIds != null &&
-                                       _setInputCapture != null &&
-                                       _getExternalUiBlocks != null &&
-                                       _showToast != null &&
-                                       _pickRenderCamera != null &&
-                                       _getLocalBoat != null;
-                    }
-                    if (ver >= 3)
-                    {
-                        _registerKeybind = TryBindOptional<RegisterKeybindDel>(entryType, "RegisterKeybind");
-                        _unregisterKeybind = TryBindOptional<UnregisterKeybindDel>(entryType, "UnregisterKeybind");
-                        _notifyKeybindChanged = TryBindOptional<NotifyKeybindChangedDel>(entryType, "NotifyKeybindChanged");
-                        _hasBridgeV3 = _hasBridgeV2 &&
-                                       _registerKeybind != null &&
-                                       _unregisterKeybind != null &&
-                                       _notifyKeybindChanged != null;
-                    }
-                    if (ver >= 4)
-                    {
-                        _registerCustomPrefabs = TryBindOptional<RegisterCustomPrefabsDel>(entryType, "RegisterCustomPrefabs");
-                        _isBubbleLeader = TryBindOptional<IsBubbleLeaderDel>(entryType, "IsBubbleLeader");
-                        _getBubbleId = TryBindOptional<GetBubbleIdDel>(entryType, "GetBubbleId");
-                        _getBubbleEpoch = TryBindOptional<GetBubbleEpochDel>(entryType, "GetBubbleEpoch");
-                        _getLocalPlayerId = TryBindOptional<GetLocalPlayerIdDel>(entryType, "GetLocalPlayerId");
-                        _getGameCalendar = TryBindOptional<GetGameCalendarDel>(entryType, "GetGameCalendar");
-                        _abortStream = TryBindOptional<AbortStreamDel>(entryType, "AbortStream");
-                        _tryGetVesselId = TryBindOptional<TryGetVesselIdDel>(entryType, "TryGetVesselId");
-                        _getItemSupportBoat = TryBindOptional<GetItemSupportBoatDel>(entryType, "GetItemSupportBoat");
-                        _getAuthoritativeBoatVelocity = TryBindOptional<GetAuthoritativeBoatVelocityDel>(entryType, "GetAuthoritativeBoatVelocity");
-                        _sendRpc = TryBindOptional<SendRpcDel>(entryType, "SendRpc");
-                        _registerRpcHandler = TryBindOptional<RegisterRpcHandlerDel>(entryType, "RegisterRpcHandler");
-                        _submitMultiCas = TryBindOptional<SubmitMultiCasDel>(entryType, "SubmitMultiCas");
-                        _submitMultiCasWithKey = TryBindOptional<SubmitMultiCasWithKeyDel>(entryType, "SubmitMultiCasWithKey");
-                        _queryTransactionStatus = TryBindOptional<QueryTransactionStatusDel>(entryType, "QueryTransactionStatus");
-                        _isTransactionUncertain = TryBindOptional<TransactionUncertainDel>(entryType, "IsTransactionUncertain");
-                        _acknowledgeUncertainTransaction = TryBindOptional<TransactionUncertainDel>(entryType, "AcknowledgeUncertainTransaction");
-                        _setExtendedLifecycleCallbacks = TryBindOptional<SetExtendedLifecycleCallbacksDel>(entryType, "SetExtendedLifecycleCallbacks");
-                        _createInterpolator = TryBindOptional<CreateInterpolatorDel>(entryType, "CreateInterpolator");
-                        _pushInterpolatorSnapshot = TryBindOptional<PushInterpolatorSnapshotDel>(entryType, "PushInterpolatorSnapshot");
-                        _sampleInterpolator = TryBindOptional<SampleInterpolatorDel>(entryType, "SampleInterpolator");
-                        _bindInterpolatorBoat = TryBindOptional<BindInterpolatorBoatDel>(entryType, "BindInterpolatorBoat");
-                        _disposeInterpolator = TryBindOptional<DisposeInterpolatorDel>(entryType, "DisposeInterpolator");
-                        _computeConfigFingerprint = TryBindOptional<ComputeConfigFingerprintDel>(entryType, "ComputeConfigFingerprint");
-                        _declareWorldContentAuto = TryBindOptional<DeclareWorldContentAutoDel>(entryType, "DeclareWorldContentAuto");
-                        _registerNetworkLateTick = TryBindOptional<RegisterNetworkLateTickDel>(entryType, "RegisterNetworkLateTick");
-                        _hasBridgeV4 = _hasBridgeV3 &&
-                                       _registerCustomPrefabs != null &&
-                                       _isBubbleLeader != null &&
-                                       _getBubbleId != null &&
-                                       _getBubbleEpoch != null &&
-                                       _getLocalPlayerId != null &&
-                                       _getGameCalendar != null &&
-                                       _abortStream != null &&
-                                       _tryGetVesselId != null &&
-                                       _getItemSupportBoat != null &&
-                                       _getAuthoritativeBoatVelocity != null &&
-                                       _sendRpc != null &&
-                                       _registerRpcHandler != null &&
-                                       _submitMultiCas != null &&
-                                       _setExtendedLifecycleCallbacks != null &&
-                                       _createInterpolator != null &&
-                                       _pushInterpolatorSnapshot != null &&
-                                       _sampleInterpolator != null &&
-                                       _bindInterpolatorBoat != null &&
-                                       _disposeInterpolator != null &&
-                                       _computeConfigFingerprint != null &&
-                                       _declareWorldContentAuto != null &&
-                                       _registerNetworkLateTick != null;
-                    }
+                    _isPeerCompatible = TryBindOptional<IsPeerCompatibleDel>(entryType, "IsPeerCompatible");
+                    _getLocalNetId = TryBindOptional<GetLocalNetIdDel>(entryType, "GetLocalNetId");
+                    _isWorldAuthority = TryBindOptional<IsWorldAuthorityDel>(entryType, "IsWorldAuthority");
+                    _tryGetPlayerRealPos = TryBindOptional<TryGetPlayerRealPosDel>(entryType, "TryGetPlayerRealPos");
+                    _tryGetPlayerName = TryBindOptional<TryGetPlayerNameDel>(entryType, "TryGetPlayerName");
+                    _getSessionPeerNetIds = TryBindOptional<GetSessionPeerNetIdsDel>(entryType, "GetSessionPeerNetIds");
+                    _setInputCapture = TryBindOptional<SetInputCaptureDel>(entryType, "SetInputCapture");
+                    _getExternalUiBlocks = TryBindOptional<GetExternalUiBlocksDel>(entryType, "GetExternalUiBlocks");
+                    _showToast = TryBindOptional<ShowToastDel>(entryType, "ShowToast");
+                    _pickRenderCamera = TryBindOptional<PickRenderCameraDel>(entryType, "PickRenderCamera");
+                    _getLocalBoat = TryBindOptional<GetLocalBoatDel>(entryType, "GetLocalBoat");
+                    _hasBridgeV2 = _isPeerCompatible != null &&
+                                   _getLocalNetId != null &&
+                                   _isWorldAuthority != null &&
+                                   _tryGetPlayerRealPos != null &&
+                                   _tryGetPlayerName != null &&
+                                   _getSessionPeerNetIds != null &&
+                                   _setInputCapture != null &&
+                                   _getExternalUiBlocks != null &&
+                                   _showToast != null &&
+                                   _pickRenderCamera != null &&
+                                   _getLocalBoat != null;
+
+                    _registerKeybind = TryBindOptional<RegisterKeybindDel>(entryType, "RegisterKeybind");
+                    _unregisterKeybind = TryBindOptional<UnregisterKeybindDel>(entryType, "UnregisterKeybind");
+                    _notifyKeybindChanged = TryBindOptional<NotifyKeybindChangedDel>(entryType, "NotifyKeybindChanged");
+                    _hasBridgeV3 = _hasBridgeV2 &&
+                                   _registerKeybind != null &&
+                                   _unregisterKeybind != null &&
+                                   _notifyKeybindChanged != null;
+
+                    _registerCustomPrefabs = TryBindOptional<RegisterCustomPrefabsDel>(entryType, "RegisterCustomPrefabs");
+                    _isBubbleLeader = TryBindOptional<IsBubbleLeaderDel>(entryType, "IsBubbleLeader");
+                    _getBubbleId = TryBindOptional<GetBubbleIdDel>(entryType, "GetBubbleId");
+                    _getBubbleEpoch = TryBindOptional<GetBubbleEpochDel>(entryType, "GetBubbleEpoch");
+                    _getLocalPlayerId = TryBindOptional<GetLocalPlayerIdDel>(entryType, "GetLocalPlayerId");
+                    _getGameCalendar = TryBindOptional<GetGameCalendarDel>(entryType, "GetGameCalendar");
+                    _abortStream = TryBindOptional<AbortStreamDel>(entryType, "AbortStream");
+                    _tryGetVesselId = TryBindOptional<TryGetVesselIdDel>(entryType, "TryGetVesselId");
+                    _getItemSupportBoat = TryBindOptional<GetItemSupportBoatDel>(entryType, "GetItemSupportBoat");
+                    _getAuthoritativeBoatVelocity = TryBindOptional<GetAuthoritativeBoatVelocityDel>(entryType, "GetAuthoritativeBoatVelocity");
+                    _sendRpc = TryBindOptional<SendRpcDel>(entryType, "SendRpc");
+                    _registerRpcHandler = TryBindOptional<RegisterRpcHandlerDel>(entryType, "RegisterRpcHandler");
+                    _submitMultiCas = TryBindOptional<SubmitMultiCasDel>(entryType, "SubmitMultiCas");
+                    _submitMultiCasWithKey = TryBindOptional<SubmitMultiCasWithKeyDel>(entryType, "SubmitMultiCasWithKey");
+                    _queryTransactionStatus = TryBindOptional<QueryTransactionStatusDel>(entryType, "QueryTransactionStatus");
+                    _isTransactionUncertain = TryBindOptional<TransactionUncertainDel>(entryType, "IsTransactionUncertain");
+                    _acknowledgeUncertainTransaction = TryBindOptional<TransactionUncertainDel>(entryType, "AcknowledgeUncertainTransaction");
+                    _setExtendedLifecycleCallbacks = TryBindOptional<SetExtendedLifecycleCallbacksDel>(entryType, "SetExtendedLifecycleCallbacks");
+                    _createInterpolator = TryBindOptional<CreateInterpolatorDel>(entryType, "CreateInterpolator");
+                    _pushInterpolatorSnapshot = TryBindOptional<PushInterpolatorSnapshotDel>(entryType, "PushInterpolatorSnapshot");
+                    _sampleInterpolator = TryBindOptional<SampleInterpolatorDel>(entryType, "SampleInterpolator");
+                    _bindInterpolatorBoat = TryBindOptional<BindInterpolatorBoatDel>(entryType, "BindInterpolatorBoat");
+                    _disposeInterpolator = TryBindOptional<DisposeInterpolatorDel>(entryType, "DisposeInterpolator");
+                    _computeConfigFingerprint = TryBindOptional<ComputeConfigFingerprintDel>(entryType, "ComputeConfigFingerprint");
+                    _declareWorldContentAuto = TryBindOptional<DeclareWorldContentAutoDel>(entryType, "DeclareWorldContentAuto");
+                    _registerNetworkLateTick = TryBindOptional<RegisterNetworkLateTickDel>(entryType, "RegisterNetworkLateTick");
+                    _hasBridgeV4 = _hasBridgeV3 &&
+                                   _registerCustomPrefabs != null &&
+                                   _isBubbleLeader != null &&
+                                   _getBubbleId != null &&
+                                   _getBubbleEpoch != null &&
+                                   _getLocalPlayerId != null &&
+                                   _getGameCalendar != null &&
+                                   _abortStream != null &&
+                                   _tryGetVesselId != null &&
+                                   _getItemSupportBoat != null &&
+                                   _getAuthoritativeBoatVelocity != null &&
+                                   _sendRpc != null &&
+                                   _registerRpcHandler != null &&
+                                   _submitMultiCas != null &&
+                                   _setExtendedLifecycleCallbacks != null &&
+                                   _createInterpolator != null &&
+                                   _pushInterpolatorSnapshot != null &&
+                                   _sampleInterpolator != null &&
+                                   _bindInterpolatorBoat != null &&
+                                   _disposeInterpolator != null &&
+                                   _computeConfigFingerprint != null &&
+                                   _declareWorldContentAuto != null &&
+                                   _registerNetworkLateTick != null;
                     _bound = true;
                 }
                 catch

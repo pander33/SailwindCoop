@@ -20,7 +20,7 @@ namespace SailwindCoop.ModApi
         private static readonly Dictionary<uint, IModNetInterpolator> BridgeInterps = new Dictionary<uint, IModNetInterpolator>();
         private static uint _nextBridgeInterpId = 1u;
 
-        public const int BridgeApiVersion = 4;
+        public const int BridgeApiVersion = 1;
 
         public static int GetApiVersion() => BridgeApiVersion;
 

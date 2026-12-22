@@ -22,22 +22,51 @@ namespace SailwindCoop.WorldServer
             bool Busy(uint id)
             {
                 if(IsDeckAuthorityPending(itemId:id) || BlocksNativeLampPlacement(id) || IsManagedCarrierItem((int)id)) return true;
+                if(Database.Items.TryGetValue(id,out var item) && item!=null)
+                {
+                    if(HasNonWorldSceneMetadata(item.SceneKey)) return true;
+                    if(item.VesselId!=Guid.Empty && Database.Vessels.TryGetValue(item.VesselId,out var vr) &&
+                        vr!=null && Handovers.HasActiveHandover(vr.BoatIndex)) return true;
+                }
                 foreach(var who in _sessionsById.Values)
                     if(who.BeltWithdrawal?.ItemId==id || who.WaterBeltIntents?.Exists(x=>x.Item==id && x.Until>CurrentLogicMs())==true)
                         return true;
                 return false;
             }
+            bool VesselBusy(ushort boatIndex) => Handovers.HasActiveHandover(boatIndex);
             var result=Economy.TransactModWorldOperation(ModApi,session.PlayerId,session.NetId,bubble,mod,elected.SchemaVersion,
-                q,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Active,Busy,out var change);
+                q,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Active,Busy,out var change,VesselBusy,Config?.RequireModWorldRecipes==true);
             result.Attempt=q.Attempt; // In-memory reply only; stored terminals never contain transport correlation.
             _transport.SendToPeer(session.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
                 new ModPacketReliableMsg {RoutingTarget=ModRoutingTarget.ToSpecificPlayer,PeerNetId=1u,ModId=mod,MessageId=Wire.ResponseId,Payload=Wire.Encode(result)});
             if(change==null)return; // A duplicate or read-only query does not re-send effects.
             if(q.ChargeAmount>0) BroadcastWalletStateToCrew(session.PlayerId);
+            foreach(var held in change.ConsumedHolders) ForgetPublicHandSample(held.Value,held.Key);
             foreach(var x in q.Consumed) PublishItemUpdate(new DespawnObjectMsg{Kind=(byte)NetObjKind.Item,InstanceId=(int)x.Id});
+            foreach(var held in change.UpdatedHolders)
+            {
+                if(Database.Items.TryGetValue(held.ItemId,out var updatedItem) && updatedItem!=null &&
+                    _onlineSessionByPlayerId.TryGetValue(held.HolderPlayerId,out uint holderSid) &&
+                    _sessionsById.TryGetValue(holderSid,out var holderSession) && holderSession?.PublicHands!=null)
+                {
+                    foreach(var sample in holderSession.PublicHands)
+                        if(sample.State.InstanceId==(int)updatedItem.ItemId && sample.State.Revision==held.PreviousRevision)
+                        {
+                            sample.State.Revision=updatedItem.ItemRevision;
+                            sample.State.Amount=updatedItem.Amount;
+                            sample.State.Health=updatedItem.Health;
+                            if(NativeSoupSlice.IsPot(updatedItem.PrefabIndex))
+                            {
+                                if(sample.State.Details==null) sample.State.Details=new ItemDetails();
+                                NativeSoupSlice.CopyRecipe(sample.State.Details,updatedItem.Amount,updatedItem.Health,updatedItem.ExtraValues);
+                            }
+                        }
+                }
+            }
             foreach(var x in q.Updated)
             {
                 var item=Database.Items[x.Id];
+                ObserveOrderedNativeWaterChange(item);
                 var projection=NativeConsumptionWire.EncodeItem(NativeConsumptionWal.Project(Database.WorldEpoch,change.Operation,item));
                 foreach(var target in new List<WorldClientSession>(_sessionsById.Values))
                 {
@@ -50,7 +79,7 @@ namespace SailwindCoop.WorldServer
             foreach(uint id in result.Created)
             {
                 var item=Database.Items[id];Database.Vessels.TryGetValue(item.VesselId,out var v);
-                PublishScopedPluginItemSpawn(item,v,BuildDirectItemSpawnMsg(item,null));
+                PublishScopedPluginItemSpawn(item,v,BuildDirectItemSpawnMsg(item,v));
             }
             BroadcastModDeltas(session.NetId,change.Deltas);
             // A compound update can change the shared wallet as well as a private holder. Until the scoped

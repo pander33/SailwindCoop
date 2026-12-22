@@ -1,0 +1,15 @@
+{
+  "guid": "com.sailwind.worldmap",
+  "displayName": "Sailwind World Map & Economy",
+  "version": "2.3.0",
+  "apiVersion": 1,
+  "permissions": [
+    "WorldRead",
+    "ModNetwork",
+    "ModStateWrite",
+    "CustomCommands",
+    "PanelRpc",
+    "FileStorage"
+  ],
+  "dependencies": []
+}

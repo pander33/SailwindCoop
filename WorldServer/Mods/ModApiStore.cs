@@ -1884,7 +1884,9 @@ namespace SailwindCoop.WorldServer
                     return actorNetId != 0u && ScopeAuthority != null && ScopeAuthority(key) == actorNetId;
 
                 case ModWritePolicy.TransactionalCasOnly:
-                    return playerId != Guid.Empty && durableWal && checkCas;
+                    if (playerId == Guid.Empty || !durableWal || !checkCas) return false;
+                    if (key.Scope == ModStateScope.Player && key.EntityGuid != playerId) return false;
+                    return true;
 
                 case ModWritePolicy.EntityOwnerOnly:
                     if (playerId == Guid.Empty) return false;

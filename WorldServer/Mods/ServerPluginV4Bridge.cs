@@ -97,8 +97,8 @@ namespace SailwindCoop.WorldServer
         {
             if (plugin == null) throw new ArgumentNullException(nameof(plugin));
             PluginMetadata meta = plugin.Metadata ?? throw new InvalidOperationException("Server plugin Metadata must not be null.");
-            if (meta.ApiVersion < 4 || meta.ApiVersion > PluginMetadata.CurrentApiVersion)
-                throw new InvalidOperationException("Unsupported v4 server plugin API version: " + meta.ApiVersion);
+            if (meta.ApiVersion < 1 || meta.ApiVersion > PluginMetadata.CurrentApiVersion)
+                throw new InvalidOperationException("Unsupported server plugin API version: " + meta.ApiVersion);
             if (!ModIdHasher.IsValidModGuid(meta.Guid, allowReservedCoopPrefix: true))
                 throw new InvalidOperationException("Invalid server plugin GUID: " + meta.Guid);
 

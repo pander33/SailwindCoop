@@ -20,6 +20,7 @@ internal static partial class Program
         Assert(view.Contains("com.smoke.diag-adapter" + pending + "adapter if installed"),
             "F8 does not claim that every mod uses an installed built-in adapter");
         Assert(view.Contains("State bindings: none"), "F8 distinguishes no state bindings from cached keys");
+        Assert(view.Contains("Owned scopes: none"), "F8 reports owned scopes summary");
 
         object endpoints = runtime.GetField("Endpoints", V5Static).GetValue(null);
         void ApplyAck(params object[] entries) => V5Call(endpoints, "ResetForDedicatedHandshake",
@@ -69,6 +70,8 @@ internal static partial class Program
                     return true;
                 case "Submit":
                     return request;
+                case "Warn":
+                    return null;
                 default:
                     throw new Exception("Unexpected binding port call " + method);
             }
@@ -113,5 +116,16 @@ internal static partial class Program
         V5Call(core, "EndSession");
         Assert(Format().Contains("State bindings: world=1, vessel=1, item=1, player=1, place=1 | Queued changes: 0 | Awaiting receipts: 0"),
             "world teardown clears this queue without losing next-world registrations");
+        // Oversized payload must record LastRefusalReason and clear on EndSession.
+        object hugeBinding = V5Binding(asm, key => new byte[8184], (key, bytes, hours) => { });
+        Bind("Global", 9, hugeBinding);
+        Assert((bool)V5Call(core, "MarkChanged", V5Key(asm, "Global"), (ushort)9), "oversized binding marks changed");
+        V5Call(core, "Tick", 13d, 10f);
+        string refReason = (string)coreType.GetProperty("LastRefusalReason", V5Instance).GetValue(core);
+        Assert(!string.IsNullOrEmpty(refReason) && refReason.Contains("8183"),
+            "oversized payload records refusal reason for F8 diagnostics: " + refReason);
+        V5Call(core, "EndSession");
+        Assert(string.IsNullOrEmpty((string)coreType.GetProperty("LastRefusalReason", V5Instance).GetValue(core)),
+            "EndSession clears LastRefusalReason");
     });
 }

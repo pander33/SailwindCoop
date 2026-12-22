@@ -2,7 +2,7 @@
   "guid": "com.example.mysailwindplugin",
   "displayName": "My Sailwind Server Plugin",
   "version": "1.0.0",
-  "apiVersion": 4,
+  "apiVersion": 1,
   "permissions": ["WorldRead", "CustomCommands"],
   "dependencies": []
 }

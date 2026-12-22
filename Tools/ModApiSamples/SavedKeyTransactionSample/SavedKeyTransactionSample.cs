@@ -13,7 +13,7 @@ namespace SailwindCoop.Samples.SavedKeyTransaction
     /// Scope boundary:
     /// - ModApi saved-key transactions atomically commit mod-owned state keys (CAS + WAL).
     /// - They do NOT atomically debit vanilla player gold or spawn vanilla items.
-    ///   For vanilla economy/item coupling, use WorldContent or a Dedicated server plugin.
+    ///   For vanilla economy/item coupling, use CoopModBridge.WorldOperation, WorldContent, or a Dedicated server plugin.
     /// - Scope <c>intentFilePath</c> per world and player profile so an unresolved intent
     ///   from World A is never queried against World B.
     /// </summary>

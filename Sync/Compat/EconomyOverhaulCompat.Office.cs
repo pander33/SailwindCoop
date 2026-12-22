@@ -33,9 +33,9 @@ namespace SailwindCoop.Sync
         private static MethodInfo _officeRefresh;
         private static Func<int[]> _readOfficeHouses;
 
-        internal static bool OfficesOn => ResolveOffice();
+        internal static bool OfficesOn => AdapterOn && ResolveOffice();
 
-        internal static bool OfficeWorldReady => ResolveOffice() &&
+        internal static bool OfficeWorldReady => AdapterOn && ResolveOffice() &&
             (_officeWorldReady == null || _officeWorldReady.GetValue(null) is true) && _state.GetValue(null) != null;
 
         private static bool ResolveOffice()

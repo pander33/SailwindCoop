@@ -427,8 +427,8 @@ namespace SailwindCoop.ModApi
             {
                 if (IsSoloWorld) return true;
                 var coop = CoopBehaviour.Instance;
-                return IsInSession && coop?.Authority?.HasBubbleAssignment == true &&
-                    coop.Items?.CanLocalControlItem(itemId) == true;
+                return IsInSession && coop != null && coop.Authority != null && coop.Authority.HasBubbleAssignment &&
+                    coop.Items != null && coop.Items.CanLocalControlItem(itemId);
             }
         }
 
