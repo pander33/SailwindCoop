@@ -60,6 +60,42 @@ namespace SailwindCoop.WorldServer
         private static extern bool SetFileInformationByHandle(SafeFileHandle file, int infoClass,
             byte[] fileInformation, uint bufferSize);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DirectoryFileId { public ulong Volume, Low, High; }
+
+        [DllImport("kernel32.dll", ExactSpelling = true, EntryPoint = "GetFileInformationByHandleEx")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryFileId(SafeFileHandle file, int klass, out DirectoryFileId id, uint size);
+
+        // The entire chain is acquired root-to-leaf. Directory reparse points,
+        // pending deletion and existing incompatible writers are refused, not followed.
+        internal static SafeFileHandle PinOrdinaryDirectory(string path, out string storageIdentity)
+        {
+            var handle = CreateFileW(@"\\?\" + path, 0x81 /* list + attributes */, FileShareReadOnly,
+                IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint | 0x02000000 /* backup semantics */, IntPtr.Zero);
+            try
+            {
+                if (handle == null || handle.IsInvalid || GetFileType(handle) != FileTypeDisk ||
+                    !QueryAttributes(handle, AttributeTagInfoClass, out var tags, (uint)Marshal.SizeOf<AttributeTagInfo>()) ||
+                    (tags.Attributes & DirectoryReparseOrDevice) != 0x10 ||
+                    !QueryStandard(handle, StandardInfoClass, out var standard, (uint)Marshal.SizeOf<StandardInfo>()) ||
+                    standard.Directory == 0 || standard.DeletePending != 0 || !MatchesFinalName(handle, path) ||
+                    !QueryFileId(handle, 18 /* FileIdInfo */, out var identity, (uint)Marshal.SizeOf<DirectoryFileId>()))
+                    throw new IOException("Cannot retain the exact ordinary local directory. Leave both worlds unchanged.");
+                storageIdentity = identity.Volume.ToString("X16") + identity.Low.ToString("X16") + identity.High.ToString("X16");
+                return handle;
+            }
+            catch { handle?.Dispose(); throw; }
+        }
+
+        private static bool MatchesFinalName(SafeFileHandle handle, string path)
+        {
+            var normalized = new StringBuilder(MaximumPath);
+            uint length = GetFinalPathNameByHandleW(handle, normalized, MaximumPath, 0);
+            return length > 0 && length < MaximumPath && string.Equals(normalized.ToString(),
+                @"\\?\" + Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static SafeFileHandle OpenReadForHandleRename(string path)
         {
             if (string.IsNullOrWhiteSpace(path) || Environment.OSVersion.Platform != PlatformID.Win32NT)
@@ -116,10 +152,7 @@ namespace SailwindCoop.WorldServer
                     !QueryStandard(handle, StandardInfoClass, out var standard, (uint)Marshal.SizeOf<StandardInfo>()) ||
                     standard.Directory != 0 || standard.DeletePending != 0 || standard.NumberOfLinks != 1)
                     return false;
-                var normalized = new StringBuilder(MaximumPath);
-                uint length = GetFinalPathNameByHandleW(handle, normalized, MaximumPath, 0);
-                return length > 0 && length < MaximumPath && string.Equals(normalized.ToString(),
-                    @"\\?\" + Path.GetFullPath(expectedPath), StringComparison.OrdinalIgnoreCase);
+                return MatchesFinalName(handle, expectedPath);
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException ||
                 e is NotSupportedException || e is System.Security.SecurityException ||

@@ -34,11 +34,12 @@ namespace SailwindCoop.Server
             foreach (string path in new[] { source, parent, key })
                 if (!StoppedWorldPackProof.SupportsActivationVolume(path))
                     throw new PlatformNotSupportedException("Full delivery requires a local fixed Windows NTFS volume.");
+            using var heldParent = StoppedWorldPackOutputParent.Open(parent);
             StoppedWorldPackPreparation.RequireIndependentStorageParent(parent);
             if (Overlap(source, parent) || Overlap(parent, Path.GetDirectoryName(key)))
                 throw new InvalidDataException("Select a final output parent independent of the source world and owner key directory.");
             using var heldKey = HoldOwnerKey(key, out var owner);
-            var plan = DeliveryPlan.Inspect(source, parent, key, owner, attempt);
+            var plan = DeliveryPlan.Inspect(source, parent, key, owner, attempt, heldParent.Identity);
             if (StoppedWorldPackProof.MarkerExists(parent, Path.GetFileName(plan.Locator)))
                 throw new IOException("This attempt was already reserved. Never overwrite its locator: " + plan.Locator +
                     ". If the final destination exists, use inspect on that exact pair. If it is empty or the final destination was never published, keep the original world and request a new plan.");
@@ -57,6 +58,7 @@ namespace SailwindCoop.Server
             // This create-only, bounded text file is only a locator for a lost
             // reply. It is never consumed as a proof or accepted for authority.
             // A crash before it is durable cannot have published a destination.
+            StoppedWorldPackPreparation.RequireIndependentStorageParent(parent);
             using var locator = new FileStream(plan.Locator, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read,
                 4096, FileOptions.WriteThrough);
             if (!WindowsRegularReadHandle.Matches(locator.SafeFileHandle, plan.Locator))
@@ -94,29 +96,29 @@ namespace SailwindCoop.Server
             private readonly string _config, _origin;
 
             private DeliveryPlan(string source, string parent, string key, EmbeddedLocalOwnerPin owner,
-                Guid attempt, StoppedWorldCopyCut cut)
+                Guid attempt, StoppedWorldCopyCut cut, string parentIdentity)
             {
                 Locator = Path.Combine(parent, ".world-pack-operator-" + attempt.ToString("N") + ".path");
                 World = Guid.ParseExact(cut.WorldId, "N"); _owner = owner.PlayerId; Recipient = cut.PendingRecipient;
                 Epoch = cut.WorldEpoch; Operation = cut.OperationId; Generation = cut.Generation;
                 Fingerprint = cut.Fingerprint; _config = cut.PrimaryConfigDigest; _origin = cut.BindDeliveredImage(Fingerprint);
                 if (_owner != cut.OwnerPlayerId) throw new InvalidDataException("The selected existing key does not own this world.");
-                var terms = string.Join("\n", "SailwindCoop/offline-dedicated-delivery/v1", StoppedWorldPackProof.PathPin(source),
-                    StoppedWorldPackProof.PathPin(parent), StoppedWorldPackProof.PathPin(key), owner.PublicKey,
+                var terms = string.Join("\n", "SailwindCoop/offline-dedicated-delivery/v2", StoppedWorldPackProof.PathPin(source),
+                    StoppedWorldPackProof.PathPin(parent), parentIdentity, StoppedWorldPackProof.PathPin(key), owner.PublicKey,
                     World.ToString("N"), _owner.ToString("N"), (Recipient ?? Guid.Empty).ToString("N"), Epoch.ToString(CultureInfo.InvariantCulture),
                     Generation.ToString(CultureInfo.InvariantCulture), Operation.ToString(CultureInfo.InvariantCulture), Fingerprint,
                     _config, _origin, attempt.ToString("N"), StoppedWorldPackProof.PathPin(Locator));
                 Token = "deliver-dedicated-" + CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(terms));
             }
 
-            internal static DeliveryPlan Inspect(string source, string parent, string key, EmbeddedLocalOwnerPin owner, Guid attempt)
+            internal static DeliveryPlan Inspect(string source, string parent, string key, EmbeddedLocalOwnerPin owner, Guid attempt, string parentIdentity)
             {
                 using var stopped = CheckpointWriter.OpenExistingStoppedWorld(source);
                 stopped.ReadStoppedEmbeddedCurrent(out _, out var current, verifyTemplate: true);
                 var cut = StoppedWorldCopyCut.CaptureForFullTransfer(stopped, current.DurableFingerprint(), key);
                 cut.RequireUnretiredSource();
                 using var origin = cut.HoldSourceOriginForOperation();
-                return new DeliveryPlan(source, parent, key, owner, attempt, cut);
+                return new DeliveryPlan(source, parent, key, owner, attempt, cut, parentIdentity);
             }
 
             internal void RequireSame(StoppedWorldPackPreparation.Intent p)

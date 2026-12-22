@@ -43,6 +43,25 @@ internal static partial class Program
             Cmd("deliver-dedicated", parent, world.OwnerKey, "--attempt", Guid.NewGuid().ToString("N"), "--confirm", token).exit == 1 &&
             !Directory.EnumerateFileSystemEntries(parent).Any() && !Directory.EnumerateFileSystemEntries(other).Any(),
             "Authority, selected location and attempt are preconditions before reserving any new name.");
+        string previousParent = parent + "-original";
+        using (StoppedWorldPackOutputParent.Open(parent))
+        {
+            bool held = false;
+            try { Directory.Move(parent, previousParent); } catch (IOException) { held = true; }
+            Assert(held && Directory.Exists(parent), "Live custody retains the selected parent against an ordinary move.");
+        }
+        Directory.Move(parent, previousParent);
+        Directory.CreateDirectory(parent);
+        string replacementPlan = Good(Cmd("plan-dedicated", parent, world.OwnerKey, "--attempt", attempt)).GetProperty("confirmation").GetString();
+        Assert(replacementPlan != token && Cmd("deliver-dedicated", parent, world.OwnerKey, go).exit == 1 &&
+            !Directory.EnumerateFileSystemEntries(parent).Any(), "Another directory at the same name needs its own consent before the first write.");
+        Directory.Move(parent, previousParent + "-different");
+        Directory.Move(previousParent, parent);
+        string reserved = Path.Combine(other, ".world-pack-stage-" + Guid.NewGuid().ToString("N"));
+        StoppedWorldPackProof.CreateExclusiveOfflineDirectory(reserved);
+        bool collided = false;
+        try { StoppedWorldPackProof.CreateExclusiveOfflineDirectory(reserved); } catch (IOException) { collided = true; }
+        Assert(collided && !Directory.EnumerateFileSystemEntries(reserved).Any(), "Even an empty existing stage cannot be adopted.");
         var delivered = Good(Cmd("deliver-dedicated", parent, world.OwnerKey, go));
         string destination = delivered.GetProperty("destination").GetString();
         var id = delivered.GetProperty("delivery").GetGuid();
