@@ -22,8 +22,8 @@ namespace SailwindCoop.Sync
         private static uint _nextStrikeSeq;
 
         internal static bool SyncEnabled => VikingHornCompat.SyncEnabled || MusicModCompat.SyncEnabled;
-        internal static CoopNet Net => CoopBehaviour.Instance?.Net;
-        internal static bool Active => CoopBehaviour.Instance?.PlayingCoop == true;
+        internal static bool Active => SessionGateway.IsGameplayConnected() &&
+            CoopBehaviour.Instance?.PlayingCoop == true;
         internal static float InstrumentVolume => Plugin.Cfg != null ? Mathf.Clamp01(Plugin.Cfg.CrewMusicVolume.Value) : 1f;
 
         internal static void Apply(Harmony harmony)
@@ -36,12 +36,14 @@ namespace SailwindCoop.Sync
 
         internal static bool Send(ShipItem item, CrewNoteKind kind, int note, bool playing)
         {
-            if (!Active || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(item, out int id, out int prefab))
+            if (!Active) return false;
+            uint actor = SessionGateway.LocalNetId();
+            if (actor == 0u || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(item, out int id, out int prefab))
                 return false;
             RecordActorPlay(0u, kind, playing);
             SessionGateway.Send(new CrewNoteMsg
             {
-                Kind = kind, Actor = SessionGateway.LocalNetId(), ItemInstanceId = id, PrefabIndex = prefab,
+                Kind = kind, Actor = actor, ItemInstanceId = id, PrefabIndex = prefab,
                 Note = note, Playing = playing,
             }, DeliveryMethod.ReliableOrdered);
             return true;
@@ -49,18 +51,8 @@ namespace SailwindCoop.Sync
 
         internal static void Receive(CrewNoteMsg packet, NetPeer from)
         {
-            if (!Active) return;
-            if (CoopNet.IsP2PHost(Net))
-            {
-                packet.Actor = Net.PlayerNetIdForPeer(from);
-                if (packet.Actor == 0) return;
-                Net.RelayExcept(packet, from, DeliveryMethod.ReliableOrdered);
-            }
-            else if (!SessionGateway.IsFromServer(from))
-            {
-                return;
-            }
-            if (packet.Actor == 0 || packet.Actor == SessionGateway.LocalNetId()) return;
+            if (packet == null || !Active || !SessionGateway.IsFromServer(from)) return;
+            if (packet.Actor == 0u || packet.Actor == SessionGateway.LocalNetId()) return;
             RecordActorPlay(packet.Actor, packet.Kind, packet.Playing);
             MusicModCompat.OnRemoteNote(packet);
         }

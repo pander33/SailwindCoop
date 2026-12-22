@@ -7,7 +7,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Broadcasts local player action sounds, polls held pipe audio edges, and relays remote sound events (F3).
+    /// Polls local action sounds and projects sounds routed by the current WorldServer.
     /// </summary>
     public sealed class PlayerActionSoundSync
     {
@@ -17,7 +17,6 @@ namespace SailwindCoop.Sync
 
         public static PlayerActionSoundSync Instance { get; private set; }
 
-        private readonly CoopNet _classic;
         private readonly float[] _lastSentAt = new float[32];
         private bool _wasPipeInhaling;
         private bool _wasPipeSparking;
@@ -37,11 +36,8 @@ namespace SailwindCoop.Sync
         internal bool WasRecentlyHeldLocally(ShipItem item, float maxAgeSec = 5f)
             => item != null && ReferenceEquals(item, _lastHeldItem) && Time.unscaledTime - _lastHeldItemAt <= maxAgeSec;
 
-        public PlayerActionSoundSync() : this(null) { }
-
-        internal PlayerActionSoundSync(CoopNet classic)
+        public PlayerActionSoundSync()
         {
-            _classic = classic;
             Instance = this;
             ResetCooldowns();
         }
@@ -81,26 +77,9 @@ namespace SailwindCoop.Sync
             return actor != 0u;
         }
 
-        private bool TryPrepareIncoming(PlayerSoundMsg msg, NetPeer fromPeer)
-        {
-            if (msg == null) return false;
-
-            var classic = _classic;
-            if (CoopNet.IsP2PHost(classic))
-            {
-                uint actor = classic.PlayerNetIdForPeer(fromPeer);
-                if (actor == 0) return false;
-                msg.ActorNetId = actor;
-                DeliveryMethod method = IsLoop(msg.Kind) ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable;
-                classic.RelayExcept(msg, fromPeer, method);
-            }
-            else if (!SessionGateway.IsGameplayConnected() || !SessionGateway.IsFromServer(fromPeer))
-            {
-                return false;
-            }
-
-            return msg.ActorNetId != 0u && msg.ActorNetId != SessionGateway.LocalNetId();
-        }
+        private static bool TryPrepareIncoming(PlayerSoundMsg msg, NetPeer fromPeer) =>
+            msg != null && SessionGateway.IsGameplayConnected() && SessionGateway.IsFromServer(fromPeer) &&
+            msg.ActorNetId != 0u && msg.ActorNetId != SessionGateway.LocalNetId();
 
         public void OnMessage(PlayerSoundMsg msg, NetPeer fromPeer)
         {

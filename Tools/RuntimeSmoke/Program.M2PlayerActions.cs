@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Serialization;
@@ -14,6 +15,7 @@ internal static partial class Program
         var knock = module.GetType("SailwindCoop.Sync.PlayerKnockdown");
         var item = module.GetType("SailwindCoop.Sync.ItemCatchSync");
         var sound = module.GetType("SailwindCoop.Sync.PlayerActionSoundSync");
+        var music = module.GetType("SailwindCoop.Sync.CrewMusic");
 
         static bool Calls(MethodDefinition method, string type, string name) =>
             method.HasBody && method.Body.Instructions.Any(i => i.Operand is MethodReference called &&
@@ -26,11 +28,19 @@ internal static partial class Program
                 ctor.Parameters.Count == 0),
                 type.Name + " production construction must not depend on Classic");
         }
-        foreach (var type in new[] { knock, item })
+        foreach (var type in new[] { knock, item, sound, music })
         {
             Assert(type.Fields.All(field => field.FieldType.FullName != "SailwindCoop.Net.CoopNet") &&
                 type.Methods.Where(m => m.IsConstructor).All(m => m.Parameters.Count == 0),
                 type.Name + " retains a dead transport dependency");
+        }
+        foreach (var type in new[] { sound, music })
+        {
+            Assert(type.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand).OfType<MethodReference>().All(m =>
+                    m.DeclaringType.FullName != "SailwindCoop.Net.CoopNet" &&
+                    !(m.DeclaringType.Name == "CoopBehaviour" && m.Name == "get_Net")),
+                type.Name + " cannot relay a Classic peer or reach the retired transport");
         }
         Assert(Calls(Find(knock, "Tick"), "SessionGateway", "IsGameplayConnected") &&
             Calls(Find(item, "CanCatchNow"), "SessionGateway", "IsGameplayConnected") &&
@@ -49,14 +59,32 @@ internal static partial class Program
             Calls(outbound, "SessionGateway", "LocalNetId") &&
             Calls(incoming, "SessionGateway", "IsGameplayConnected") &&
             Calls(incoming, "SessionGateway", "IsFromServer") &&
-            Calls(incoming, "CoopNet", "IsP2PHost") &&
+            Calls(incoming, "SessionGateway", "LocalNetId") &&
             Calls(Find(sound, "OnMessage"), "PlayerActionSoundSync", "TryPrepareIncoming"),
-            "network audio requires current gameplay and verified ingress; optional Classic must be an actual host");
+            "native remote audio requires current gameplay, the WorldServer peer, and the self-echo filter");
+        Assert(Calls(Find(music, "get_Active"), "SessionGateway", "IsGameplayConnected") &&
+            Calls(Find(music, "Send"), "SessionGateway", "LocalNetId") &&
+            Calls(Find(music, "Send"), "ItemSync", "TrySharedIdentity") &&
+            Calls(Find(music, "Send"), "SessionGateway", "Send") &&
+            Calls(Find(music, "Receive"), "SessionGateway", "IsFromServer") &&
+            Calls(Find(music, "Receive"), "SessionGateway", "LocalNetId"),
+            "crew instruments reuse the admitted route and shared item IDs; no adapter or asset changes");
+        var service = module.GetType("SailwindCoop.WorldServer.CrewDomainService");
+        foreach (string handler in new[] { "HandlePlayerSound", "HandleCrewNote" })
+        {
+            var path = Find(service, handler);
+            Assert(Calls(path, "WorldServerHost", "BroadcastWithinBubbleInternal") &&
+                path.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
+                    i.Operand is FieldReference field && field.Name == (handler == "HandlePlayerSound" ? "ActorNetId" : "Actor")),
+                handler + " retains the WorldServer's authenticated actor and bubble scope");
+        }
 
         WithRuntimeAssembly(asm =>
         {
             const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            const BindingFlags PrivateStatic = BindingFlags.Static | BindingFlags.NonPublic;
             var type = asm.GetType(sound.FullName, true);
+            var crew = asm.GetType(music.FullName, true);
             var singleton = type.GetProperty("Instance");
             var previous = singleton.GetValue(null);
             var coopType = asm.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
@@ -69,14 +97,28 @@ internal static partial class Program
             var state = sessionType.GetProperty("State");
             var reconnect = coopType.GetField("_fastReconnectInFlight", Hidden);
             var soundMsg = Activator.CreateInstance(asm.GetType("SailwindCoop.Net.PlayerSoundMsg", true));
-            var getActor = type.GetMethod("TryGetLocalNetworkActor", BindingFlags.Static | BindingFlags.NonPublic);
-            var prepare = type.GetMethod("TryPrepareIncoming", Hidden);
+            soundMsg.GetType().GetField("ActorNetId").SetValue(soundMsg, 7u);
+            var crewMsg = Activator.CreateInstance(asm.GetType("SailwindCoop.Net.CrewNoteMsg", true));
+            crewMsg.GetType().GetField("Actor").SetValue(crewMsg, 7u);
+            crewMsg.GetType().GetField("Playing").SetValue(crewMsg, true);
+            var noteKind = crewMsg.GetType().GetField("Kind");
+            noteKind.SetValue(crewMsg, Enum.Parse(noteKind.FieldType, "Strike"));
+            var playStates = (IDictionary)crew.GetField("ActorPlays", PrivateStatic).GetValue(null);
+            var musicActive = crew.GetProperty("Active", PrivateStatic);
+            var musicReceive = crew.GetMethod("Receive", PrivateStatic);
+            var getActor = type.GetMethod("TryGetLocalNetworkActor", PrivateStatic);
+            var prepare = type.GetMethod("TryPrepareIncoming", PrivateStatic);
             try
             {
                 foreach (var action in new[] { knock, item })
                     Assert(Activator.CreateInstance(asm.GetType(action.FullName, true)) != null,
                         action.Name + " must construct without supplying any network transport");
-                var sync = Activator.CreateInstance(type);
+                Activator.CreateInstance(type);
+                Assert((bool)type.GetMethod("IsLoop", PrivateStatic).Invoke(null,
+                    new[] { Enum.Parse(soundMsg.GetType().GetField("Kind").FieldType, "RodReel") }) &&
+                    !(bool)type.GetMethod("IsLoop", PrivateStatic).Invoke(null,
+                    new[] { Enum.Parse(soundMsg.GetType().GetField("Kind").FieldType, "Drink") }),
+                    "keep loop edges on the reliable path, unlike one-shot sounds");
                 foreach (string phase in new[] { "Solo", "Connecting", "LoadingBootstrap", "WaitingCatchUp", "Playing",
                              "Failed", "Idle", "Solo" })
                 {
@@ -86,8 +128,11 @@ internal static partial class Program
                     reconnect.SetValue(coop, phase == "Playing");
                     object[] args = { solo ? null : coop, 0u };
                     Assert(!(bool)getActor.Invoke(null, args) && (uint)args[1] == 0u &&
-                        !(bool)prepare.Invoke(sync, new[] { soundMsg, null }),
+                        !(bool)prepare.Invoke(null, new[] { soundMsg, null }),
                         "staged/unbound and detached callbacks cannot send or project sound at " + phase);
+                    musicReceive.Invoke(null, new[] { crewMsg, null });
+                    Assert(!(bool)musicActive.GetValue(null) && playStates.Count == 0,
+                        "staged/unbound and detached notes cannot start instrument playback at " + phase);
                 }
             }
             finally
