@@ -95,13 +95,90 @@ namespace SailwindCoop.WorldServer
         }
 
         // A newly delivered UUID must not be hidden beyond the browser's cap.
-        internal static void RequireRoomForDelivery(string root)
+        internal static void RequireRoomForDelivery(string root, Guid? ownClaim = null)
         {
-            int entries = 0;
+            const string full = "The selected Owned world list is full. Nothing was replaced.";
+            var worlds = new HashSet<Guid>();
             foreach (string dir in Directory.EnumerateDirectories(root))
-                if (IsWorldLeaf(Path.GetFileName(dir), out _) && ++entries >= MaxListedWorldEntries)
-                    throw new InvalidDataException("The selected Owned world list is full. Nothing was replaced.");
+                if (IsWorldLeaf(Path.GetFileName(dir), out var world) && worlds.Add(world) && worlds.Count >= MaxListedWorldEntries)
+                    throw new InvalidDataException(full);
+            // Claims are per UUID. After publication the UUID counts only once even
+            // if its writer is still closing its delete-on-close claim.
+            foreach (string path in Directory.EnumerateFiles(root, OwnedWorldPublication.ClaimPrefix + "*"))
+            {
+                string leaf = Path.GetFileName(path);
+                if (leaf.StartsWith(OwnedWorldPublication.ClaimPrefix, StringComparison.Ordinal) &&
+                    IsWorldLeaf(leaf.Substring(OwnedWorldPublication.ClaimPrefix.Length), out var world) &&
+                    world != ownClaim && StoppedWorldPackDeliveryArea.IsReservationHeld(path) &&
+                    worlds.Add(world) && worlds.Count >= MaxListedWorldEntries)
+                    throw new InvalidDataException(full);
+            }
         }
+
+        // Called only at the first directory mutation of a confirmed, verified New.
+        // The UUID is counted before the checkpoint constructor runs. Continue
+        // never allocates a slot and no world.lock is acquired under the root lease.
+        internal StoppedWorldPackOutputParent PublishNewDirectory()
+        {
+            if (!IsNew) return null;
+            VerifyNewBeforeOpening();
+            string root = Path.GetDirectoryName(WorldDirectory);
+            bool pinned = StoppedWorldPackProof.SupportsActivationVolume(root);
+#if HEADLESS_SERVER
+            pinned = PinsNewDirectoryForTest ?? pinned;
+#endif
+            StoppedWorldPackOutputParent held = null;
+            if (pinned)
+            {
+                // A substituted drive, an ancestor this user may not list or another
+                // program renaming it does not make an ordinary New unsafe to publish.
+                try { held = StoppedWorldPackOutputParent.OpenForNewRoot(root); }
+                catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException) { }
+            }
+            if (held == null)
+            {
+                PublishNewWithoutPins(root);
+                return null;
+            }
+            try
+            {
+                using (StoppedWorldPackDeliveryArea.ReserveExactSibling(root, WorldDirectory))
+                {
+                    OwnedWorldPublication.PublishNew(root, () => held.CreateAndPinWorld(Guid.ParseExact(WorldId, "N")));
+                }
+#if HEADLESS_SERVER
+                AfterNewDirectoryPublishedForTest?.Invoke();
+#endif
+                held.RequireHeldWorld(WorldDirectory);
+                return held;
+            }
+            catch { held.Dispose(); throw; }
+        }
+
+        // World Pack activation needs verified NTFS renames, an ordinary New does not.
+        // Elsewhere keep the same election and no-replace publication, without the pins.
+        private void PublishNewWithoutPins(string root)
+        {
+            RequireUnlinkedDirectory(root, allowMissing: true);
+            Directory.CreateDirectory(root);
+            RequireUnlinkedDirectory(root, allowMissing: false);
+            using var uuid = StoppedWorldPackDeliveryArea.ReserveExactSibling(root, WorldDirectory);
+            OwnedWorldPublication.PublishNew(root, () =>
+            {
+                if (Directory.Exists(WorldDirectory) || File.Exists(WorldDirectory))
+                    throw new InvalidDataException("This New selection is no longer an empty Embedded directory.");
+                // Directory.Move never replaces an existing name on a single volume.
+                string scratch = Path.Combine(root, ".owned-new-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(scratch);
+                try { Directory.Move(scratch, WorldDirectory); }
+                catch { Directory.Delete(scratch, recursive: false); throw; }
+            });
+        }
+
+#if HEADLESS_SERVER
+        internal Action AfterNewDirectoryPublishedForTest { get; set; }
+        internal bool? PinsNewDirectoryForTest { get; set; }
+#endif
 
         internal static EmbeddedOwnedWorldSummary[] ListSummaries(string privateRoot, string selectedLocalIdentityPath)
         {

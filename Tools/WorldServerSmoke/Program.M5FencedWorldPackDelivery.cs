@@ -71,7 +71,7 @@ internal static partial class Program
             M5FencedDeliveryRefusesReentry(() => copy.DeliverFenced(area, preview));
             M5FencedDeliveryRefusesReentry(area.Dispose);
             M5FencedDeliveryRefusesReentry(() => area.WithExactDestination(preview.Stage, destination,
-                _ => throw new Exception("An inner reservation must not allocate another payload.")));
+                (_, slot) => throw new Exception("An inner reservation must not allocate another payload.")));
             M5ExpectExistingWorldBusy(preview.Source);
             M5ExpectExistingWorldBusy(preview.Stage);
             string key = CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(Path.GetFileName(destination).ToUpperInvariant()));

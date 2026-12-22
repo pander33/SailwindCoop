@@ -22,6 +22,16 @@ internal static partial class Program
             () => M3PreparedOwnerAccessRules(root));
         Test("M4 owned Embedded New and a fresh disk-selected Continue use one writer and no permanent grant",
             () => M4OwnedRestart(root));
+        Test("M5 ordinary New competes for the last Owned slot; a full root still permits Continue",
+            () => M5OwnedNewCapacityRace(root));
+        Test("M5 ordinary New keeps the same slot rules on a volume without directory pins",
+            () => M5OwnedNewWithoutDirectoryPins(root));
+        Test("M5 a second New between the count and the directory cannot take the last Owned slot",
+            () => M5OwnedNewOverlap(root));
+        Test("M5 leftover and contended Owned reservations never block a slot for good",
+            () => M5OwnedLeasesSurviveLeftovers(root));
+        Test("M5 ordinary New does not depend on pinning a busy parent directory",
+            () => M5OwnedNewWithBusyParent(root));
         Test("M4 an interrupted New does not advertise an owner-bound Continue",
             () => M4InterruptedOwnedNew(root));
         Test("M4 foreign owner, wrong root or switched local profile cannot reuse an owned world",
@@ -418,15 +428,15 @@ internal static partial class Program
         var prepared = M4PrepareOwned(selected);
         Assert(!Directory.Exists(selected.WorldDirectory), "New preparation must not create even a staging directory.");
 
-        // Invalid content is detected after the common genesis checkpoint exists.
+        // A pre-existing UUID, even one containing no recognized world state, belongs
+        // to somebody else. Do not initialize a baseline or origin in this directory.
         Directory.CreateDirectory(selected.WorldDirectory);
         File.WriteAllText(Path.Combine(selected.WorldDirectory, WorldContentCatalog.FileName), "{invalid");
-        M4OwnedRefuses(() => { using var failure = prepared.Open(new NullTransport()); });
-        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(selected.WorldDirectory, out var db, out _, out _) &&
-            !db.Sidecars.ContainsKey(EmbeddedWorldOrigin.SidecarKey),
-            "A failed startup may leave a recoverable baseline, never a published origin.");
         var before = M4FileSnapshot(selected.WorldDirectory);
-        M4OwnedRefuses(() => EmbeddedOwnedWorld.SelectCurrent(worlds, Guid.Parse(selected.WorldId), key), "matching Embedded origin");
+        M4OwnedRefuses(() => { using var failure = prepared.Open(new NullTransport()); }, "no longer an empty Embedded directory");
+        Assert(M4SameFiles(selected.WorldDirectory, before), "A failed New must never adopt or write into a competing UUID.");
+        try { EmbeddedOwnedWorld.SelectCurrent(worlds, Guid.Parse(selected.WorldId), key); throw new Exception("An unrelated UUID is not a Continue world."); }
+        catch (Exception ex) when (ex is IOException || ex is InvalidDataException) { }
         Assert(M4SameFiles(selected.WorldDirectory, before), "A rejected Continue must not initialize or repair the world.");
 
         var spare = EmbeddedOwnedWorld.SelectNew(worlds, key);

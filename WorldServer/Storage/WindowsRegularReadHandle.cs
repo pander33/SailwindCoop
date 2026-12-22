@@ -16,6 +16,9 @@ namespace SailwindCoop.WorldServer
         private const uint DirectoryReparseOrDevice = 0x10 | 0x400 | 0x40;
         private const uint GenericRead = 0x80000000u, DeleteAccess = 0x00010000u;
         private const uint FileShareReadOnly = 0x00000001u;
+        // A rename into a directory opens that directory for writing. A pin only has to
+        // refuse a rename or removal of the directory itself, so it withholds DELETE alone.
+        private const uint FileShareReadWrite = 0x00000003u;
         private const uint OpenExisting = 3u;
         private const uint FileFlagOpenReparsePoint = 0x00200000u;
         private const int MaximumPath = 32768;
@@ -70,14 +73,14 @@ namespace SailwindCoop.WorldServer
         // The entire chain is acquired root-to-leaf. Directory reparse points,
         // pending deletion and existing incompatible writers are refused, not followed.
         internal static SafeFileHandle PinOrdinaryDirectory(string path, out string storageIdentity) =>
-            OpenOrdinaryDirectory(path, 0x81 /* list + attributes */, out storageIdentity);
+            OpenOrdinaryDirectory(path, 0x81 /* list + attributes */, FileShareReadWrite, out storageIdentity);
 
         internal static SafeFileHandle OpenDirectoryForSiblingPublication(string path) =>
-            OpenOrdinaryDirectory(path, DeleteAccess | 0x80 /* read attributes */, out _);
+            OpenOrdinaryDirectory(path, DeleteAccess | 0x80 /* read attributes */, FileShareReadOnly, out _);
 
-        private static SafeFileHandle OpenOrdinaryDirectory(string path, uint access, out string storageIdentity)
+        private static SafeFileHandle OpenOrdinaryDirectory(string path, uint access, uint share, out string storageIdentity)
         {
-            var handle = CreateFileW(@"\\?\" + path, access, FileShareReadOnly,
+            var handle = CreateFileW(@"\\?\" + path, access, share,
                 IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint | 0x02000000 /* backup semantics */, IntPtr.Zero);
             try
             {
@@ -105,6 +108,66 @@ namespace SailwindCoop.WorldServer
                 throw new IOException("Cannot identify the selected local filesystem object.");
             return id.Volume.ToString("X16") + id.Low.ToString("X16") + id.High.ToString("X16");
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NtUnicodeString { internal ushort Length, MaximumLength; internal IntPtr Buffer; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NtObjectAttributes
+        {
+            internal uint Length;
+            internal IntPtr Root, Name;
+            internal uint Attributes;
+            internal IntPtr Security, SecurityQos;
+        }
+
+        [DllImport("ntdll.dll", ExactSpelling = true)]
+        private static extern int NtCreateFile(out SafeFileHandle file, uint access, ref NtObjectAttributes attributes,
+            out IoStatusBlock status, IntPtr size, uint fileAttributes, uint share, uint disposition, uint options,
+            IntPtr extendedAttributes, uint extendedLength);
+
+        // FILE_CREATE on a single canonical leaf, relative to a retained directory,
+        // returns the handle for the newly created object in the same operation.
+        // Never open an existing UUID and never release its no-delete share between
+        // publishing the name and the CheckpointWriter taking its ordinary world.lock.
+        internal static SafeFileHandle CreatePinnedWorld(SafeFileHandle parent, Guid world)
+        {
+            if (world == Guid.Empty || parent == null || parent.IsInvalid || parent.IsClosed)
+                throw new InvalidDataException("A currently held Owned root and a world UUID are required.");
+            string leaf = world.ToString("N");
+            IntPtr chars = Marshal.StringToHGlobalUni(leaf), pName = IntPtr.Zero;
+            bool retained = false;
+            try
+            {
+                var unicode = new NtUnicodeString { Length = (ushort)(leaf.Length * 2),
+                    MaximumLength = (ushort)((leaf.Length + 1) * 2), Buffer = chars };
+                pName = Marshal.AllocHGlobal(Marshal.SizeOf<NtUnicodeString>());
+                Marshal.StructureToPtr(unicode, pName, false);
+                parent.DangerousAddRef(ref retained);
+                var attrs = new NtObjectAttributes { Length = (uint)Marshal.SizeOf<NtObjectAttributes>(),
+                    Root = parent.DangerousGetHandle(), Name = pName, Attributes = 0x40 /* OBJ_CASE_INSENSITIVE */ };
+                int rc = NtCreateFile(out var opened, 0x100081 /* synchronize, attributes, list */, ref attrs,
+                    out _, IntPtr.Zero, 0x10, FileShareReadWrite, 2 /* FILE_CREATE */,
+                    0x200021 /* open reparse point, synchronous nonalert, directory */, IntPtr.Zero, 0);
+                if (rc == 0 && opened != null && !opened.IsInvalid) return opened;
+                opened?.Dispose();
+                if (unchecked((uint)rc) == 0xC0000035) // STATUS_OBJECT_NAME_COLLISION
+                    throw new InvalidDataException("This New selection is no longer an empty Embedded directory.");
+                throw new IOException("NTFS could not create and retain the new world directory (NTSTATUS 0x" +
+                    unchecked((uint)rc).ToString("X8") + "). No existing directory was opened.");
+            }
+            finally
+            {
+                if (retained) parent.DangerousRelease();
+                if (pName != IntPtr.Zero) Marshal.FreeHGlobal(pName);
+                Marshal.FreeHGlobal(chars);
+            }
+        }
+
+        internal static bool MatchesHeldDirectory(SafeFileHandle handle, string path) =>
+            handle != null && !handle.IsClosed && !handle.IsInvalid && GetFileType(handle) == FileTypeDisk &&
+            QueryAttributes(handle, AttributeTagInfoClass, out var tags, (uint)Marshal.SizeOf<AttributeTagInfo>()) &&
+            (tags.Attributes & DirectoryReparseOrDevice) == 0x10 && MatchesFinalName(handle, path);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct IoStatusBlock { internal IntPtr Status, Information; }

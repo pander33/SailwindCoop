@@ -281,8 +281,11 @@ namespace SailwindCoop.WorldServer
                     }
                     else
                     {
-                        Checkpoints = prelockedCheckpoints ?? new CheckpointWriter(_worldDir);
-                        Checkpoints.AcquireWorldLock();
+                        using (ownedWorld?.PublishNewDirectory())
+                        {
+                            Checkpoints = prelockedCheckpoints ?? new CheckpointWriter(_worldDir);
+                            Checkpoints.AcquireWorldLock();
+                        }
                         haveCheckpoint = Checkpoints.TryLoadLatestValid(out loadedDb, out checkpointReceipts, out loadedManifest);
                     }
                     if (haveCheckpoint)

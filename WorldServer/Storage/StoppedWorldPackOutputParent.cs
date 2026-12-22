@@ -17,7 +17,13 @@ namespace SailwindCoop.WorldServer
 
         private StoppedWorldPackOutputParent() { }
 
-        internal static StoppedWorldPackOutputParent Open(string exact)
+        internal static StoppedWorldPackOutputParent Open(string exact) => Open(exact, createMissing: false);
+
+        // Only a confirmed ordinary New may create absent parent segments. Each
+        // existing predecessor is pinned before resolving the next single leaf.
+        internal static StoppedWorldPackOutputParent OpenForNewRoot(string exact) => Open(exact, createMissing: true);
+
+        private static StoppedWorldPackOutputParent Open(string exact, bool createMissing)
         {
             if (!StoppedWorldPackProof.SupportsActivationVolume(exact) ||
                 !string.Equals(Path.GetFullPath(exact), exact, EmbeddedLocalOwnerPin.PathComparison))
@@ -31,12 +37,27 @@ namespace SailwindCoop.WorldServer
             {
                 while (chain.Count != 0)
                 {
-                    pin._held.Add(WindowsRegularReadHandle.PinOrdinaryDirectory(chain.Pop(), out string id));
+                    string part = chain.Pop();
+                    if (createMissing && !Directory.Exists(part)) Directory.CreateDirectory(part);
+                    pin._held.Add(WindowsRegularReadHandle.PinOrdinaryDirectory(part, out string id));
                     pin.Identity = id;
                 }
                 return pin;
             }
             catch { pin.Dispose(); throw; }
+        }
+
+        internal void CreateAndPinWorld(Guid world)
+        {
+            if (!IsHeld || world == Guid.Empty) throw new InvalidOperationException("The selected world root is not held.");
+            _held.Add(WindowsRegularReadHandle.CreatePinnedWorld(_held[_held.Count - 1], world));
+        }
+
+        internal void RequireHeldWorld(string path)
+        {
+            if (!IsHeld || !string.Equals(Path.GetDirectoryName(path), DirectoryPath, EmbeddedLocalOwnerPin.PathComparison) ||
+                !WindowsRegularReadHandle.MatchesHeldDirectory(_held[_held.Count - 1], path))
+                throw new InvalidDataException("The published world directory is no longer the selected physical directory.");
         }
 
         public void Dispose()

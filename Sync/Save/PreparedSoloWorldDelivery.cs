@@ -213,16 +213,16 @@ namespace SailwindCoop.Sync
                     Recheck();
                     if (_target.Exists)
                     {
-                        VerifyDelivered();
+                        VerifyDelivered(acceptCompletedActivation: true);
                         return Outcome.AlreadyDelivered;
                     }
                     using var reservation = StoppedWorldPackDeliveryArea.ReserveExactSibling(_target.OwnerRoot, _target.WorldDirectory);
                     if (_target.Exists)
                     {
-                        VerifyDelivered();
+                        VerifyDelivered(acceptCompletedActivation: true);
                         return Outcome.AlreadyDelivered;
                     }
-                    using var capacity = StoppedWorldPackDeliveryArea.ReserveOwnedCapacity(_target.OwnerRoot);
+                    using var slot = OwnedWorldPublication.Reserve(_target.OwnerRoot, _target.WorldId);
                     string mirror = Path.Combine(_target.OwnerRoot, CheckpointWriter.WorldPackStagePrefix + Guid.NewGuid().ToString("N"));
                     StoppedWorldPackProof.CreateReservedSoloStageDirectory(mirror);
                     _image.Mirror(_stage, mirror);
@@ -232,8 +232,7 @@ namespace SailwindCoop.Sync
                         _image.RequireSame(ReadExactImage(candidate, mirror));
                     Recheck();
                     _image.VerifyMirror(mirror);
-                    EmbeddedOwnedWorld.RequireRoomForDelivery(_target.OwnerRoot);
-                    StoppedWorldPackProof.MoveFencedSoloMirror(mirror, _target);
+                    slot.Publish(() => StoppedWorldPackProof.MoveFencedSoloMirror(mirror, _target));
 
                     VerifyDelivered();
                     return Outcome.Delivered;
@@ -321,12 +320,17 @@ namespace SailwindCoop.Sync
                 throw new InvalidDataException("The completed Solo activation changed while verifying the selected destination.");
         }
 
-        private void VerifyDelivered()
+        private void VerifyDelivered(bool acceptCompletedActivation = false)
         {
             try
             {
                 using var delivered = CheckpointWriter.OpenExistingStoppedWorld(_target.WorldDirectory);
-                _image.RequireSame(ReadExactImage(delivered, _target.WorldDirectory));
+                // Only a retry can acknowledge a later phase. Completed activation
+                // independently proves this receipt, profile, world lineage and
+                // private recipient under the destination's ordinary stopped lease.
+                // A just-published mirror must still be the original fenced image.
+                if (!acceptCompletedActivation || !IsAlreadyActive(delivered))
+                    _image.RequireSame(ReadExactImage(delivered, _target.WorldDirectory));
                 Recheck(); // The authoritative stage and the exact delivered path are both held.
             }
             catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
