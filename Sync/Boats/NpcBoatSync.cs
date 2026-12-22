@@ -37,7 +37,6 @@ namespace SailwindCoop.Sync
         public static NpcBoatSync Instance { get; private set; }
 
         private readonly NetClock _clock;
-        private readonly CoopNet _classic;
 
         /// <summary>Частота снапшотов. Корабли ИИ тихоходны, 5 Гц с интерполяцией хватает.</summary>
         public float SendHz = 5f;
@@ -47,8 +46,6 @@ namespace SailwindCoop.Sync
         private const float RotEpsilonDeg = 1f;
         private const float UrgentRadiusSq = 1500f * 1500f;
         private const int BaselineBatchesPerTick = 3;
-        private readonly Dictionary<NetPeer, int> _pendingClassicBaselines = new Dictionary<NetPeer, int>();
-        private readonly List<NetPeer> _classicBaselineKeys = new List<NetPeer>();
         private readonly NetDataWriter _npcBody = new NetDataWriter();
         private int _urgentCursor, _dedicatedBaselineCursor = -1;
         private const int MaxKeepalivePerTick = NpcBoatRouting.LiveKeepaliveLimit;
@@ -126,12 +123,9 @@ namespace SailwindCoop.Sync
         private Runtime.CoopLog.Repeat _hostReport;
         private Runtime.CoopLog.Repeat _clientReport;
 
-        public NpcBoatSync(NetClock clock) : this(clock, null) { }
-
-        internal NpcBoatSync(NetClock clock, CoopNet classic)
+        public NpcBoatSync(NetClock clock)
         {
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
-            _classic = classic;
             Instance = this;
         }
 
@@ -252,23 +246,7 @@ namespace SailwindCoop.Sync
                     InnerPayload = _npcBody.CopyData(),
                 }, method);
             }
-            else SessionGateway.Send(state, method);
-        }
-
-        private bool CanSendClassicBaseline => !SessionGateway.IsDedicatedActive && CoopNet.IsP2PHost(_classic);
-
-        internal void QueueClassicBaseline(NetPeer peer)
-        {
-            if (peer == null || !CanSendClassicBaseline || !_classic.CanPeerExchangeItems(peer)) return;
-            // Keep the queue bounded even in a scene with unavailable native
-            // slots where no baseline can yet be drained.
-            _classicBaselineKeys.Clear();
-            _classicBaselineKeys.AddRange(_pendingClassicBaselines.Keys);
-            foreach (var pending in _classicBaselineKeys)
-                if (pending.ConnectionState != ConnectionState.Connected)
-                    _pendingClassicBaselines.Remove(pending);
-            _classicBaselineKeys.Clear();
-            _pendingClassicBaselines[peer] = 0;
+            else SessionGateway.Send(state, method); // Older WorldServer uses the direct frame.
         }
 
         internal void OnDedicatedProducerChanged()
@@ -286,36 +264,14 @@ namespace SailwindCoop.Sync
 
         private void FlushNpcBaselines(NPCBoatController[] boats)
         {
+            if (!SessionGateway.IsDedicatedPlaying || _dedicatedBaselineCursor < 0) return;
             int budget = BaselineBatchesPerTick;
             int slots = Math.Min(boats.Length, ushort.MaxValue + 1);
-            if (SessionGateway.IsDedicatedPlaying)
-            {
-                if (_dedicatedBaselineCursor < 0) return;
-                DrainNpcBaseline(boats, slots, ref _dedicatedBaselineCursor, ref budget, null);
-                if (_dedicatedBaselineCursor >= slots) _dedicatedBaselineCursor = -1;
-                return;
-            }
-
-            if (!CanSendClassicBaseline || _pendingClassicBaselines.Count == 0) return;
-            _classicBaselineKeys.Clear();
-            _classicBaselineKeys.AddRange(_pendingClassicBaselines.Keys);
-            foreach (var peer in _classicBaselineKeys)
-            {
-                if (peer.ConnectionState != ConnectionState.Connected || !_classic.CanPeerExchangeItems(peer))
-                {
-                    _pendingClassicBaselines.Remove(peer);
-                    continue;
-                }
-                if (budget <= 0) continue;
-                int cursor = _pendingClassicBaselines[peer];
-                DrainNpcBaseline(boats, slots, ref cursor, ref budget, peer);
-                if (cursor >= slots) _pendingClassicBaselines.Remove(peer);
-                else _pendingClassicBaselines[peer] = cursor;
-            }
-            _classicBaselineKeys.Clear();
+            DrainNpcBaseline(boats, slots, ref _dedicatedBaselineCursor, ref budget);
+            if (_dedicatedBaselineCursor >= slots) _dedicatedBaselineCursor = -1;
         }
 
-        private void DrainNpcBaseline(NPCBoatController[] boats, int slots, ref int cursor, ref int budget, NetPeer peer)
+        private void DrainNpcBaseline(NPCBoatController[] boats, int slots, ref int cursor, ref int budget)
         {
             while (cursor < slots && budget > 0)
             {
@@ -328,8 +284,7 @@ namespace SailwindCoop.Sync
                 }
                 if (_batch.Count == 0) continue;
                 var baseline = new NpcBoatStateMsg { Tick = _clock.ServerTick, Boats = _batch.ToArray() };
-                if (peer != null) peer.Send(baseline, DeliveryMethod.ReliableOrdered);
-                else PublishNpcState(baseline, DeliveryMethod.ReliableOrdered);
+                PublishNpcState(baseline, DeliveryMethod.ReliableOrdered);
                 --budget;
             }
         }
@@ -764,8 +719,6 @@ namespace SailwindCoop.Sync
             _actorPositions.Clear();
             _rotateStart = _urgentCursor = 0;
             _dedicatedBaselineCursor = -1;
-            _pendingClassicBaselines.Clear();
-            _classicBaselineKeys.Clear();
             _sendStamp = float.NegativeInfinity;
             NpcBoatLocator.Invalidate();
         }

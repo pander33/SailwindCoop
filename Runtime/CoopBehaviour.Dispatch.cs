@@ -529,7 +529,6 @@ namespace SailwindCoop.Runtime
                         if (ok && netId != 0)
                         {
                             Shipyard.SendBaseline(fromPeer);
-                            NpcBoats.QueueClassicBaseline(fromPeer);
                             FinancedCargo.SendBaseline(fromPeer);
                             EconomyOverhaulCompat.SendTraderVisualBaseline(legacyTransport, fromPeer);
                             EconomyOverhaulCompat.SendTraderFleetBaseline(legacyTransport, fromPeer);
