@@ -460,13 +460,20 @@ internal static partial class Program
             Assert(SimpleJson.GetInt(bPrev, "readyCount", 0) == 2 && SimpleJson.GetString(bPrev, "confirmText", "") == "CONFIRM",
                 "Batch preview of 2 vessels must require CONFIRM");
             string bOp = Guid.NewGuid().ToString("N");
-            var bApply = host.RunPanelRpc(new Row
+            Row bApply;
+            int bRuns = 0;
+            do
             {
-                ["entity"] = "batch", ["mode"] = "apply", ["action"] = "repair",
-                ["ids"] = bIds, ["target"] = new Row { ["entity"] = "vessel" },
-                ["operationId"] = bOp, ["fingerprint"] = SimpleJson.GetString(bPrev, "fingerprint", ""), ["confirm"] = "CONFIRM",
-            });
-            Assert(SimpleJson.GetBool(bApply, "applied", false) && SimpleJson.GetInt(bApply, "appliedCount", 0) == 2, "Batch repair must apply both");
+                bApply = host.RunPanelRpc(new Row
+                {
+                    ["entity"] = "batch", ["mode"] = "apply", ["action"] = "repair",
+                    ["ids"] = bIds, ["target"] = new Row { ["entity"] = "vessel" },
+                    ["operationId"] = bOp, ["fingerprint"] = SimpleJson.GetString(bPrev, "fingerprint", ""), ["confirm"] = "CONFIRM",
+                });
+                // A live batch over its tick budget (a slow disk) defers the rest; the same operation finishes it.
+            } while (SimpleJson.GetBool(bApply, "partial", false) && ++bRuns < 5);
+            Assert(SimpleJson.GetBool(bApply, "applied", false) && !SimpleJson.GetBool(bApply, "partial", false) &&
+                SimpleJson.GetInt(bApply, "appliedCount", 0) == 2, "Batch repair must apply both");
             Assert(mainVessel.HullDamage == 0f && db.Vessels[v2Id].HullDamage == 0f, "Both vessels must be repaired");
 
             // 4. Synchronous live checkpoint RPC (mode="checkpoint")
