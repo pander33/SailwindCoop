@@ -711,13 +711,13 @@ namespace SailwindCoop.WorldServer
                         {
                             table.Game.Seats[idx].Connected = false;
                             table.Game.Cancel();
-                            if (table.StakesPaid && _economy != null)
-                            {
+                            bool staked = table.StakesPaid && _economy != null;
+                            // A refused refund stays with the table, and AdvanceTables asks again and announces it.
+                            // The rest of this disconnect must still run.
+                            changed = TryCloseMatch(table, nowUtcMs);
+                            if (changed && staked)
                                 for (int s = 0; s < table.Game.Seats.Count; s++)
                                     refundedPlayerIds.Add(table.Game.Seats[s].Identity);
-                            }
-                            CloseMatch(table, nowUtcMs);
-                            changed = true;
                         }
                     }
                     if (changed)
@@ -794,8 +794,8 @@ namespace SailwindCoop.WorldServer
             table.MatchOpen = false;
         }
 
-        // For the server loop: one refused table must not stop the others. A failed write is an IOException and still
-        // ends the session; the journal then requires recovery and nothing may be retried in place.
+        // For the server loop and disconnects: one refused table must not stop the rest. A failed write is an
+        // IOException and still ends the session; the journal then requires recovery and nothing may be retried here.
         private bool TryCloseMatch(TableSession table, long nowUtcMs)
         {
             try { CloseMatch(table, nowUtcMs); return true; }

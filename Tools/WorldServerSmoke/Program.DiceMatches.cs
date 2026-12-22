@@ -984,6 +984,19 @@ internal static partial class Program
             Assert(advanced?.Count == 1 && advanced[0].Completed && !host.Economy.HasUnsettledDiceEscrow() &&
                 players.Select(p => DiceCoins(host, p)).OrderBy(c => c).SequenceEqual(new[] { 90, 110 }), "the winner is paid without any player action");
             Assert(host.Dice.AdvanceTables(0, DiceUtc) == null && host.Economy.GetDiceHistory().Count == (linked ? 2 : 1), "settled once");
+
+            // A player who leaves while storage refuses must still be processed to the end.
+            Assert(host.Dice.HandleRequest(players[0], 100, "", 1, DiceReq(table, DiceAction.Remove), DiceUtc), "remove");
+            uint second = StartDice(host.Dice, players, 1, 10);
+            uint shown = host.Dice.MaxRevision;
+            host.Wal.BindDurableCommandGate(() => false, () => host.Database.RequiredDurableFeatures);
+            Assert(host.Dice.HandlePlayerDisconnected(players[1], DiceUtc, out var refunded).Count == 0 && refunded.Count == 0 &&
+                host.Dice.MaxRevision == shown && host.Economy.DiceObligation(0) == 20, "nothing is announced before the refund is stored");
+            host.Wal.BindDurableCommandGate(() => true, () => host.Database.RequiredDurableFeatures);
+            advanced = host.Dice.AdvanceTables(0, DiceUtc);
+            Assert(advanced?.Count == 1 && advanced[0].TableId == second && !host.Economy.HasUnsettledDiceEscrow() &&
+                players.Sum(p => DiceCoins(host, p)) == 200 && host.Economy.GetDiceHistory().Count == (linked ? 2 : 1),
+                "the interrupted match is refunded later and adds no history");
             host.SimulateCrashDispose();
         }
     }
