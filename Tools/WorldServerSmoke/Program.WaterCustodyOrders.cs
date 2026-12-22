@@ -59,8 +59,8 @@ internal static partial class Program
             }
             ItemStateMsg State(int where, uint holder, uint rev, uint sequence) =>
                 new ItemStateMsg { InstanceId = (int)source, PrefabIndex = 40, Revision = rev, InventorySlot = where,
-                    HolderNetId = holder, Sold = true, Amount = 1, Health = 5, RequestId = guestActor ? sequence : 0,
-                    Requester = guestActor ? actor.NetId : 0, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+                    HolderNetId = holder, Sold = true, Amount = 1, Health = 5, RequestId = guestActor ? sequence : 91u,
+                    Requester = guestActor ? actor.NetId : peer.NetId, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
                     Pos = spot, Rot = Quaternion.identity };
             void AssertRow(ItemPlacementKind placement, uint revision, float water)
             {
@@ -118,6 +118,15 @@ internal static partial class Program
                 Send(peer, State(-1, 0, 4, 22)); // A non-simulator cannot publish the transition.
                 Send(leader, staleDrop, PeerExt.BulkStateChannel);
                 if (guestActor) Send(leader, staleDrop);
+                else
+                {
+                    // BuildStateInto may echo the most recent guest's interaction on subsequent leader-local
+                    // snapshots; only the tuple already observed on this own withdrawal can be that carried echo.
+                    var unrelated = State(-1, 0, 4, 22); unrelated.RequestId++;
+                    Send(leader, unrelated);
+                    var wrongActor = State(-1, 0, 4, 22); wrongActor.Requester = uint.MaxValue;
+                    Send(leader, wrongActor);
+                }
                 AssertRow(ItemPlacementKind.PlayerHand, 3, 0);
                 Request(ItemAction.Drop, -1, 22);
                 Send(leader, State(-1, 0, 4, 22));
