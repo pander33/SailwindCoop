@@ -61,11 +61,19 @@ namespace SailwindCoop.Runtime
                 var import = setup.Import;
                 var shown = import.Current;
                 if (shown.Next == HostPreviewSoloImport.Step.Inspect)
+                {
                     rows.Add(new Entry("Solo save: " + CoopSettingsLogic.FormatSaveSlot(import.Slot),
                         () => { import.NextSlot(shown); Refresh(); }, !import.Busy));
+                    rows.Add(new Entry("Resume from clipboard", () =>
+                    { import.PasteRecovery(shown, () => GUIUtility.systemCopyBuffer); Refresh(); }, !import.Busy));
+                }
+                else if (shown.Import != null && shown.Next != HostPreviewSoloImport.Step.Done)
+                    rows.Add(new Entry("Copy recovery code", () =>
+                    { import.CopyRecovery(shown, value => GUIUtility.systemCopyBuffer = value); Refresh(); }, !import.Busy));
                 rows.Add(new Entry("Back to Host", () => { _window.CloseSoloImport(setup); Refresh(); }));
                 primary = new Entry(shown.Action, () => { _window.ConfirmSoloImport(setup, shown); Refresh(); }, !import.Busy);
-                return import.Busy ? "Checking the selected copy..." : shown.Text;
+                return import.Busy ? "Checking the selected copy..." : shown.Text +
+                    (import.RecoveryNotice == null ? "" : "\n" + import.RecoveryNotice);
             }
             string code = setup.Passcode.Length > 0 ? new string('*', Math.Min(16, setup.Passcode.Length)) : "None";
             if (_editingHost != null)

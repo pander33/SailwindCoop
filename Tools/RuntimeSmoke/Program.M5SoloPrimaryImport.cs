@@ -32,6 +32,8 @@ internal static partial class Program
                 {
                     Test("M5 HostPreview copies only after each explicit action, recovers on reopening and selects ordinary Continue", () =>
                         M5HostPreviewSoloCopy(Fixture("ui")));
+                    Test("M5 HostPreview resumes a selected private copy after its native save has changed or disappeared", () =>
+                        M5HostPreviewResumeChangedNative(Fixture("ui-resume")));
                     Test("M5 HostPreview offers an empty co-op profile without creating a key or importing until separately confirmed", () =>
                         M5HostPreviewFirstProfile(Fixture("ui-first")));
                     Test("M5 HostPreview refuses changed source, revoked selection and nonliteral slot before creating directories", () =>
@@ -1086,9 +1088,11 @@ internal static partial class Program
         bool gated = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_HOST_PREVIEW") == "1";
         Assert(prepared != null && !prepared.IsPublic && delivery != null && !delivery.IsPublic &&
             (plugin.MainModule.GetType(flow) != null) == gated &&
-            (gated ? callers.Length == 1 && callers[0].Name == "Advance" && callers[0].DeclaringType.FullName == flow + "/Source"
+            (gated ? callers.Length == 2 && callers.Count(m => m.Name == "Advance" && m.DeclaringType.FullName == flow + "/Source") == 1 &&
+                callers.Count(m => m.Name == "InspectKnownStage" && m.DeclaringType == delivery &&
+                    !Calls(m, c => c.Name == "Deliver" || c.Name == "Activate" || c.Name == "Stage")) == 1
                 : callers.Length == 0),
-            "Only the preview edition's explicitly confirmed file action may reach the ordinary storage service.");
+            "Only a confirmed preview action can mutate; the one recovery entry can only open a verified stage for inspection.");
         if (!gated) return;
         Assert(methods.Where(m => m.DeclaringType.FullName.StartsWith(flow, StringComparison.Ordinal))
             .All(m => !Calls(m, c => c.Name == "TryStartContinue" || c.Name == "TryStartNew" || c.Name == "TryStartOwner")),
@@ -1101,6 +1105,10 @@ internal static partial class Program
                 .Select(m => m.DeclaringType.FullName + ":" + m.Name).SequenceEqual(new[] { flow + ":Poll" }) &&
             !Calls(firstProfileCalls[0], c => c.Name == "PrepareForEmbedded" || c.Name == "Stage" || c.Name == "Activate"),
             "Only the explicit preview setup button can call the regular M4 owner initializer; it grants no world action.");
+        var recoveryCallers = methods.Where(m => Calls(m, c => c.DeclaringType.FullName == delivery.FullName && c.Name == "InspectKnownStage"));
+        Assert(recoveryCallers.Select(m => m.DeclaringType.FullName + ":" + m.Name).SequenceEqual(new[] { flow + "/Source:Recover" }) &&
+            !Calls(recoveryCallers.Single(), c => c.Name == "ReadSourceDigest" || c.Name == "PrepareForEmbedded" || c.Name == "Deliver" || c.Name == "Activate"),
+            "Only the explicit recovery selection reads a staged copy; no native save read or world mutation from it.");
         var pollOwners = methods.Where(m => Calls(m, c => c.DeclaringType.FullName == flow && c.Name == "Poll"))
             .Select(m => m.DeclaringType.FullName + ":" + m.Name).ToArray();
         Assert(pollOwners.SequenceEqual(new[] { "SailwindCoop.Runtime.CoopMenuUI:TickSoloImport" }) &&
@@ -1108,9 +1116,9 @@ internal static partial class Program
                 .SequenceEqual(new[] { "SailwindCoop.Runtime.CoopBehaviour:Update" }), "Confirmed profile writes never run in OnGUI/Layout.");
         var twoMenus = new[] { "SailwindCoop.Runtime.CoopMenuUI", "SailwindCoop.Runtime.GameMenuUI" };
         foreach (var menu in twoMenus)
-            Assert(new[] { "OpenSoloImport", "ConfirmSoloImport" }.All(name => methods.Any(m =>
+            Assert(new[] { "OpenSoloImport", "ConfirmSoloImport", "CopyRecovery", "PasteRecovery" }.All(name => methods.Any(m =>
                 (m.DeclaringType.FullName == menu || m.DeclaringType.FullName.StartsWith(menu + "/", StringComparison.Ordinal)) &&
-                Calls(m, c => c.DeclaringType.FullName == twoMenus[0] && c.Name == name))),
-                "Both real menus share the same gated From Solo actions.");
+                Calls(m, c => c.DeclaringType.FullName == (name == "CopyRecovery" || name == "PasteRecovery" ? flow : twoMenus[0]) && c.Name == name))),
+                "Both actual menus share the same gated From Solo confirmation and explicit clipboard actions.");
     }
 }

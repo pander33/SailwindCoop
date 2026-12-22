@@ -34,7 +34,7 @@ namespace SailwindCoop.Runtime
         // All locations are derived from independently supplied native/profile
         // roots, not from disk receipts, filenames obtained by enumeration or
         // copied private identity data.
-        internal sealed class Source
+        internal sealed partial class Source
         {
             private readonly string _nativeRoot, _primary, _configRoot, _ownerKey, _stageRoot, _ownedRoot;
             private readonly int _slot, _profile;
@@ -57,7 +57,7 @@ namespace SailwindCoop.Runtime
                     throw new InvalidDataException("The selected Solo slot or co-op profile does not match the game.");
             }
 
-            internal static Source FromMenu(int slot, LocalInstanceSlot.Lease lease, out FirstProfile setup)
+            internal static Source FromMenu(int slot, LocalInstanceSlot.Lease lease, out FirstProfile setup, bool allowSetup = true)
             {
                 setup = null;
                 if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot ||
@@ -68,6 +68,7 @@ namespace SailwindCoop.Runtime
                     throw new InvalidDataException(error);
                 if (missing)
                 {
+                    if (!allowSetup) throw new InvalidDataException("This recovery code requires the original local co-op profile.");
                     setup = FirstProfile.Capture(slot, lease, config, UnityEngine.Application.persistentDataPath, SaveSlots.GetSlotSavePath(slot));
                     return null;
                 }
@@ -256,13 +257,18 @@ namespace SailwindCoop.Runtime
         internal void NextSlot(Page shown)
         {
             if (_closed || Busy || !ReferenceEquals(shown, Current) || shown.Next != Step.Inspect) return;
+            RecoveryNotice = null;
             Slot = Slot == CoopSettingsLogic.MaxVanillaSaveSlot ? CoopSettingsLogic.MinSaveSlot : Slot + 1;
             Current = new Page(Step.Inspect, "Preview this Solo save before importing.");
         }
 
-        internal void Confirm(Page shown)
+        internal void Confirm(Page shown) => Dispatch(shown, null);
+
+        private void Dispatch(Page shown, ResumeCode recover)
         {
-            if (Busy || !_selectionCurrent() || _closed || !ReferenceEquals(shown, Current) || shown.Next == Step.Done) return;
+            if (shown == null || Busy || _closed || !_selectionCurrent() || !ReferenceEquals(shown, Current) ||
+                shown.Next == Step.Done || (recover != null && shown.Next != Step.Inspect)) return;
+            RecoveryNotice = null;
             // A closed page can still be releasing a large held input. Never
             // allow reopening the menu to queue more unbounded background jobs.
             if (Interlocked.CompareExchange(ref _workerInUse, 1, 0) != 0)
@@ -276,11 +282,12 @@ namespace SailwindCoop.Runtime
                 bool prepareKey = shown.Next == Step.SetUpProfile;
                 if (prepareKey && shown.NewProfile == null) throw new InvalidDataException("Reopen the selected profile setup.");
                 FirstProfile setup = null;
-                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup) : shown.Import?.Selected;
+                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup, allowSetup: recover == null) : shown.Import?.Selected;
                 _pending = Task.Run(() =>
                 {
                     try
                     {
+                        if (recover != null) return source.Recover(recover, Live);
                         if (prepareKey) return shown.NewProfile.PrepareCommitOnWorker(Live);
                         if (setup != null) return setup.PreviewOnWorker(Live);
                         return shown.Next == Step.Inspect ? source.Inspect(Live) : source.Advance(shown, Live);

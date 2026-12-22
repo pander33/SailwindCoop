@@ -271,11 +271,18 @@ namespace SailwindCoop.Runtime
                 var shown = import.Current;
                 GUILayout.Label("FROM SOLO", _caption);
                 GUILayout.Label(import.Busy ? "Checking the selected copy..." : shown.Text, _text);
+                if (import.RecoveryNotice != null) GUILayout.Label(import.RecoveryNotice, _muted);
                 bool original = GUI.enabled;
                 GUI.enabled = original && !import.Busy;
                 if (shown.Next == HostPreviewSoloImport.Step.Inspect &&
                     GUILayout.Button("Solo save: " + CoopSettingsLogic.FormatSaveSlot(import.Slot), _smallButton))
                     import.NextSlot(shown);
+                if (shown.Next == HostPreviewSoloImport.Step.Inspect &&
+                    GUILayout.Button("Resume from clipboard", _smallButton))
+                    import.PasteRecovery(shown, () => GUIUtility.systemCopyBuffer);
+                else if (shown.Import != null && shown.Next != HostPreviewSoloImport.Step.Done &&
+                    GUILayout.Button("Copy recovery code", _smallButton))
+                    import.CopyRecovery(shown, code => GUIUtility.systemCopyBuffer = code);
                 if (GUILayout.Button(shown.Action, _primaryButton)) ConfirmSoloImport(setup, shown);
                 GUI.enabled = original;
                 if (GUILayout.Button("Back to Host", _smallButton)) CloseSoloImport(setup);

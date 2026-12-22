@@ -14,6 +14,9 @@ namespace SailwindCoop.Sync
     {
         internal enum Outcome { Delivered = 1, AlreadyDelivered = 2 }
         internal enum ActivationOutcome { Activated = 1, AlreadyActive = 2 }
+#if EMBEDDED_HOST_PREVIEW
+        internal enum RecoveryState { Staged, Delivered, Active }
+#endif
 
         internal sealed class Intent
         {
@@ -44,9 +47,8 @@ namespace SailwindCoop.Sync
             {
                 using var file = PreparedSoloWorldImport.OpenPrimary(Path.Combine(stage, StoppedWorldPackProof.SoloImportReceipt));
                 byte[] bytes = ReadBounded(file);
-                var fields = Encoding.ASCII.GetString(bytes).Split('\n');
-                if (fields.Length != 14 || fields[0] != "SWSO2" || fields[13].Length != 0 ||
-                    !CanonicalSlot(fields[1], out int soloSlot) || soloSlot < CoopSettingsLogic.MinSaveSlot ||
+                var fields = Fields(bytes);
+                if (!CanonicalSlot(fields[1], out int soloSlot) || soloSlot < CoopSettingsLogic.MinSaveSlot ||
                     soloSlot > CoopSettingsLogic.MaxVanillaSaveSlot || CoopSettingsLogic.IsDedicatedCoopSlot(soloSlot) ||
                     !CanonicalSlot(fields[2], out int profileSlot) || !LocalInstanceSlot.IsValidSlot(profileSlot) ||
                     Path.GetFileName(identity) != LocalInstanceSlot.FormatSlotFileName("coop_identity.key", profileSlot) ||
@@ -63,6 +65,26 @@ namespace SailwindCoop.Sync
                         throw new InvalidDataException("The selected Solo receipt is not canonical SWSO2 evidence.");
                 return new StagedReceipt(bytes, fields, target.WorldId, selectedOwner);
             }
+
+            private static string[] Fields(byte[] bytes)
+            {
+                var fields = Encoding.ASCII.GetString(bytes).Split('\n');
+                if (fields.Length != 14 || fields[0] != "SWSO2" || fields[13].Length != 0)
+                    throw new InvalidDataException("The selected Solo receipt is not bound to this exact slot, stage, source and Embedded destination.");
+                return fields;
+            }
+
+#if EMBEDDED_HOST_PREVIEW
+            // This string is only an input hint for the existing full validator.
+            // Never take a path, identity, grant or claimed phase from this file.
+            internal static string ReadSourceHint(FileStream held, Guid world, int slot)
+            {
+                var fields = Fields(ReadBounded(held));
+                if (!CanonicalSlot(fields[1], out int actual) || actual != slot || fields[4] != world.ToString("N"))
+                    throw new InvalidDataException("The private copy does not match the selected Solo slot and world.");
+                return StoppedWorldPackProof.Digest(fields[10]);
+            }
+#endif
 
             internal void RequireSame(FileStream file)
             {
@@ -150,6 +172,33 @@ namespace SailwindCoop.Sync
             }
         }
 
+#if EMBEDDED_HOST_PREVIEW
+        // Read-only, detached result. The selected owner and native path are
+        // supplied independently by the current local profile; the recovery
+        // code selects only a UUID at one exact app-owned private staging root.
+        internal static RecoveryState InspectKnownStage(string trustedStagingRoot, string trustedEmbeddedRoot,
+            Guid world, int slot, string expectedNativePathPin, string identity, Func<bool> current, out string digest)
+        {
+            if (current == null || !current() || world == Guid.Empty || slot < CoopSettingsLogic.MinSaveSlot ||
+                slot > CoopSettingsLogic.MaxVanillaSaveSlot) throw new InvalidDataException("Select the original Solo slot and local profile.");
+            string stage = PreparedSoloWorldImport.ReservedStagePath(trustedStagingRoot, world);
+            using var held = PreparedSoloWorldImport.OpenPrimary(Path.Combine(stage, StoppedWorldPackProof.SoloImportReceipt));
+            string source = StagedReceipt.ReadSourceHint(held, world, slot);
+            using var verified = Prepare(stage, trustedEmbeddedRoot, world, source, expectedNativePathPin, identity, current);
+            digest = verified.Preview.SourceDigest.ToLowerInvariant();
+            if (!verified._target.Exists)
+            {
+                verified.RequireCurrentOwner();
+                return RecoveryState.Staged;
+            }
+            using var target = CheckpointWriter.OpenExistingStoppedWorld(verified._target.WorldDirectory);
+            if (verified.IsAlreadyActive(target)) return RecoveryState.Active;
+            verified._image.RequireSame(verified.ReadExactImage(target, verified._target.WorldDirectory));
+            verified.RequireCurrentOwner();
+            return RecoveryState.Delivered;
+        }
+#endif
+
         internal Outcome Deliver(Intent exactPreview)
         {
             lock (_gate)
@@ -210,12 +259,7 @@ namespace SailwindCoop.Sync
                     if (!_target.Exists)
                         throw new InvalidDataException("Deliver the exact fenced Solo destination before activating it.");
                     using var target = CheckpointWriter.OpenExistingStoppedWorld(_target.WorldDirectory);
-                    var completed = SoloActiveProof.ReadIfCompleted(target.RequireSoloImportStoppedLease());
-                    if (completed != null)
-                    {
-                        VerifyCompletedActivation(target, completed);
-                        return ActivationOutcome.AlreadyActive;
-                    }
+                    if (IsAlreadyActive(target)) return ActivationOutcome.AlreadyActive;
 
                     // Hold both stopped leases continuously. The physical
                     // fence is not removed; a single immutable proof rename
@@ -244,6 +288,14 @@ namespace SailwindCoop.Sync
                     finally { _delivering = false; }
                 }
             }
+        }
+
+        private bool IsAlreadyActive(CheckpointWriter target)
+        {
+            var completed = SoloActiveProof.ReadIfCompleted(target.RequireSoloImportStoppedLease());
+            if (completed == null) return false;
+            VerifyCompletedActivation(target, completed);
+            return true;
         }
 
         private void VerifyCompletedActivation(CheckpointWriter target, SoloActiveProof evidence)
