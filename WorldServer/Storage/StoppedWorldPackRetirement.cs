@@ -41,7 +41,22 @@ namespace SailwindCoop.WorldServer
         }
 
         internal static StoppedWorldPackRetirement Prepare(string sourceDirectory, string deliveredDestination,
-            Guid selectedDelivery, string selectedCurrentFingerprint, string selectedLocalIdentityPath)
+            Guid selectedDelivery, string selectedCurrentFingerprint, string selectedLocalIdentityPath) =>
+            PrepareCore(sourceDirectory, deliveredDestination, selectedDelivery, selectedCurrentFingerprint, selectedLocalIdentityPath);
+
+        // A lost response is not authority to repeat a delivery or retire a source. Discover
+        // the ID from the exact published image under both stopped leases, then release them.
+        // The separate retirement operation still requires fresh consent to the returned ID.
+        internal static Guid ReadDeliveredId(string sourceDirectory, string deliveredDestination,
+            string selectedCurrentFingerprint, string selectedLocalIdentityPath)
+        {
+            using var checkedDelivery = PrepareCore(sourceDirectory, deliveredDestination, null,
+                selectedCurrentFingerprint, selectedLocalIdentityPath);
+            return checkedDelivery.Preview.DeliveryId;
+        }
+
+        private static StoppedWorldPackRetirement PrepareCore(string sourceDirectory, string deliveredDestination,
+            Guid? selectedDelivery, string selectedCurrentFingerprint, string selectedLocalIdentityPath)
         {
             string from = StoppedWorldPackPreparation.ResolveNamedDirectory(sourceDirectory);
             string to = StoppedWorldPackPreparation.ResolveNamedDirectory(deliveredDestination);
@@ -63,7 +78,7 @@ namespace SailwindCoop.WorldServer
                 {
                     throw new InvalidDataException("The selected destination has no verified World Pack delivery receipt.", ex);
                 }
-                receipt.MatchPaths(from, to, selectedDelivery, selectedCurrentFingerprint);
+                receipt.MatchPaths(from, to, selectedDelivery ?? receipt.DeliveryId, selectedCurrentFingerprint);
                 var cut = StoppedWorldCopyCut.Capture(source, selectedCurrentFingerprint, selectedLocalIdentityPath);
                 var prepared = new StoppedWorldPackRetirement(source, destination, receipt, cut);
                 prepared.Recheck();

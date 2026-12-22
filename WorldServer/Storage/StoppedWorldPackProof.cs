@@ -39,19 +39,32 @@ namespace SailwindCoop.WorldServer
             SourceConfigPin = Digest(sourceConfig); DestinationConfigPin = Digest(destinationConfig); ImagePin = Digest(image);
         }
 
-        internal static Guid RecordDelivery(CheckpointWriter source, CheckpointWriter destination,
-            StoppedWorldCopyCut cut, StoppedWorldCopyCut.PreparedStage verified, string verifiedImagePin)
+        // Write the proof to an unpublished, fenced payload, but bind it to the final name.
+        // Before the directory rename it cannot authorize retirement; after it the caller
+        // can recover the same delivery ID without writing another receipt.
+        internal static StoppedWorldPackProof SealDelivery(CheckpointWriter source, CheckpointWriter payload,
+            string to, StoppedWorldCopyCut cut, StoppedWorldCopyCut.PreparedStage verified, string verifiedImagePin)
         {
-            string from = source.RequireStoppedWorldLease(), to = destination.RequireStoppedWorldLease();
+            string from = source.RequireStoppedWorldLease(), mirror = payload.RequireStoppedWorldLease();
+            if (!string.Equals(Path.GetDirectoryName(mirror), Path.GetDirectoryName(to), EmbeddedLocalOwnerPin.PathComparison) ||
+                string.Equals(mirror, to, EmbeddedLocalOwnerPin.PathComparison) ||
+                !Path.GetFileName(mirror).StartsWith(CheckpointWriter.WorldPackStagePrefix, StringComparison.Ordinal))
+                throw new InvalidDataException("A verified sibling payload is required before World Pack publication.");
             var receipt = new StoppedWorldPackProof(Guid.NewGuid(), Guid.ParseExact(cut.WorldId, "N"), cut.OwnerPlayerId,
                 cut.PendingRecipient ?? Guid.Empty, cut.WorldEpoch, cut.Generation, cut.OperationId, cut.Fingerprint,
                 PathPin(from), PathPin(to), cut.PrimaryConfigDigest, verified.PrimaryConfigDigest, verifiedImagePin);
-            receipt.PublishNew(to, retired: false, beforePublish: () =>
+            receipt.PublishNew(mirror, retired: false, beforePublish: () =>
             {
                 verified.RecheckOwnerAndPrimaries();
-                StoppedWorldPackCopy.RequireKnownDeliveryFence(destination);
+                StoppedWorldPackCopy.RequireKnownDeliveryFence(payload);
             });
-            return receipt.DeliveryId;
+            return receipt;
+        }
+
+        internal void VerifyDeliveryRecord(string directory)
+        {
+            if (!SameDelivery(ReadRegularProof(Path.Combine(directory, DeliveryMarker), DeliveredKind)))
+                throw new InvalidDataException("The prepared World Pack delivery receipt changed.");
         }
 
         internal void MatchPaths(string source, string destination, Guid selectedDelivery, string selectedFingerprint)

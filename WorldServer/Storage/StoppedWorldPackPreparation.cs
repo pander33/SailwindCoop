@@ -159,13 +159,23 @@ namespace SailwindCoop.WorldServer
                     area.WithExactDestination(Preview.Stage, Preview.Destination, payload =>
                     {
                         _createdCopy.MirrorFencedPayload(_stage, payload);
+                        StoppedWorldPackProof sealedDelivery;
+                        // The exclusive child lease must close before Windows can move the
+                        // directory. The source and originally selected stage stay locked.
+                        using (var mirror = CheckpointWriter.OpenExistingStoppedWorld(payload))
+                        {
+                            var proof = _selected.VerifyStage(mirror);
+                            _createdCopy.RequireExactStagedConfig(proof);
+                            sealedDelivery = StoppedWorldPackProof.SealDelivery(_source, mirror, Preview.Destination,
+                                _selected, proof, _createdCopy.VerifiedDeliveryImagePin());
+                        }
 #if HEADLESS_SERVER
                         BeforeFencedDeliveryRenameForTest?.Invoke(Preview.Destination);
 #endif
                         // The live reservation already required absence. Move
                         // itself is the final atomic no-overwrite check.
                         RecheckHeldEvidence(destinationMustBeAbsent: false);
-                        _createdCopy.VerifyDeliveryImage(payload);
+                        _createdCopy.VerifyDeliveryImage(payload, sealedDelivery);
                         try { AtomicSaveFile.MoveDirectory(payload, Preview.Destination); }
                         catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                         {
@@ -179,11 +189,11 @@ namespace SailwindCoop.WorldServer
                             AfterFencedDestinationLeaseForTest?.Invoke(Preview.Destination);
 #endif
                             RecheckHeldEvidence(destinationMustBeAbsent: false);
-                            _createdCopy.VerifyDeliveryImage(delivered.RequireStoppedWorldLease());
                             var proof = _selected.VerifyStage(delivered);
                             _createdCopy.RequireExactStagedConfig(proof);
-                            deliveryId = StoppedWorldPackProof.RecordDelivery(_source, delivered, _selected, proof,
-                                _createdCopy.VerifiedDeliveryImagePin());
+                            _createdCopy.VerifyDeliveryImage(delivered.RequireStoppedWorldLease(), sealedDelivery);
+                            proof.RecheckOwnerAndPrimaries();
+                            deliveryId = sealedDelivery.DeliveryId;
                         }
                         catch (Exception ex) when (ex is InvalidDataException || ex is IOException || ex is UnauthorizedAccessException)
                         {

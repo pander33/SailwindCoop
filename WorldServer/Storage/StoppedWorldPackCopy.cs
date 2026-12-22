@@ -267,13 +267,17 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        internal void VerifyDeliveryImage(string directory)
+        internal void VerifyDeliveryImage(string directory, StoppedWorldPackProof sealedDelivery = null)
         {
             if (!WalJournal.ListClosedTransferSegments(directory).SequenceEqual(_segments))
                 throw new InvalidDataException("The delivered World Pack's journal inventory differs.");
             var mappedDirectories = _directories
                 .Select(p => Path.Combine(directory, p.Substring(_stage.Length + 1))).ToArray();
-            RequireExactInventory(directory, mappedDirectories);
+            if (sealedDelivery == null)
+                RequireExactInventory(directory, mappedDirectories);
+            else
+                RequireExactInventory(directory, mappedDirectories,
+                    _written.Select(f => f.Relative).Concat(new[] { StoppedWorldPackProof.DeliveryMarker }));
             if (_written.Count == 0 || _written[0].Relative != CheckpointWriter.WorldPackStageMarker)
                 throw new InvalidDataException("The delivered World Pack has no pinned offline fence.");
             for (int i = 1; i < _written.Count; ++i)
@@ -281,6 +285,8 @@ namespace SailwindCoop.WorldServer
                 var file = _written[i];
                 Verify(Path.Combine(directory, file.Relative), file);
             }
+            // A sealed payload carries the exact selected proof at the instant of publication.
+            sealedDelivery?.VerifyDeliveryRecord(directory);
             // Read the fence last, after all potentially long payload hashing.
             Verify(Path.Combine(directory, CheckpointWriter.WorldPackStageMarker), _written[0]);
         }

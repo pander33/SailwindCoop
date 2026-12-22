@@ -16,6 +16,10 @@ internal static partial class Program
             return;
         }
 
+        Test("M5 the published image already has its original delivery ID after a lost response",
+            () => M5FencedDeliveryRecoverAfterPublish(root));
+        Test("M5 a sealed but unpublished delivery cannot be adopted before the directory rename",
+            () => M5FencedDeliveryRecoverBeforePublish(root));
         Test("M5 delivers a distinct, still fenced payload while all authoritative leases remain live",
             () => M5FencedDeliverySuccess(root));
         Test("M5 no-overwrite delivery refuses a destination created at the atomic move",
