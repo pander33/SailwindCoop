@@ -15,6 +15,8 @@ internal static partial class Program
         }
         Test("M5 operator plans a fresh fenced Dedicated delivery without writes and recovers its one immutable attempt",
             () => M5OperatorCliDelivery(root));
+        Test("M5 operator delivers into a free game-profile UUID and Dedicated retirement precedes ordinary Owned Continue",
+            () => M5OperatorCliEmbeddedDelivery(root));
         Test("M5 operator CLI reopens exact stopped evidence and requires separate action-specific confirmations",
             () => M5OperatorCli(root));
         Test("M5 one exact retirement retains the original read-only image and rejects a competing attempt",

@@ -17,6 +17,8 @@ namespace SailwindCoop.Server
             "Offline World Pack (local Windows NTFS; no server or SSH connection).\n" +
             "--world-pack plan-dedicated --source <original> --under <final-parent> --owner-key <primary.key> [--attempt <uuid N>]\n" +
             "--world-pack deliver-dedicated --source <original> --under <final-parent> --owner-key <primary.key> --attempt <uuid N> --confirm <token>\n" +
+            "--world-pack plan-embedded|deliver-embedded --source <original> --under <game-config/SailwindCoop/embedded-worlds> --owner-key <coop_identity[.slot].key> [--attempt <uuid N>] [--confirm <token>]\n" +
+            "For Embedded, use the actual game profile and an unoccupied world UUID. The plan is read-only. Delivery requires both its attempt and confirmation.\n" +
             "The original remains active after delivery. The exact final directory is recorded in a new .path file under the selected parent.\n" +
             "If interrupted, inspect the recorded pair. If it was never published, keep the original and request a new plan; do not adopt unfinished staging.\n" +
             "--world-pack inspect --source <original> --destination <delivered> --owner-key <primary.key>\n" +
@@ -31,7 +33,8 @@ namespace SailwindCoop.Server
             try
             {
                 if (args?.Length >= 2 && string.Equals(args[0], "--world-pack", StringComparison.OrdinalIgnoreCase) &&
-                    (args[1] == "plan-dedicated" || args[1] == "deliver-dedicated"))
+                    (args[1] == "plan-dedicated" || args[1] == "deliver-dedicated" ||
+                     args[1] == "plan-embedded" || args[1] == "deliver-embedded"))
                     return RunDelivery(args, output, error);
                 if (!TryParse(args, out var action, out var values))
                 { error.WriteLine(Usage); return 2; }

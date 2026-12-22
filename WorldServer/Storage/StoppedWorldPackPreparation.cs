@@ -187,11 +187,18 @@ namespace SailwindCoop.WorldServer
                         // The live reservation already required absence. Move
                         // itself is the final atomic no-overwrite check.
                         RecheckHeldEvidence(destinationMustBeAbsent: false);
-                        _createdCopy.VerifyDeliveryImage(payload, sealedDelivery);
-                        try { AtomicSaveFile.MoveDirectory(payload, Preview.Destination); }
-                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                        using (var heldPayload = area.OpenOwnedPayload(payload, Preview.Destination))
                         {
-                            throw new IOException("The local filesystem refused the non-overwriting World Pack move. No existing destination was replaced. Any remaining scratch copy is for offline inspection only.", ex);
+                            _createdCopy.VerifyDeliveryImage(payload, sealedDelivery);
+                            if (heldPayload != null) WindowsRegularReadHandle.PublishOwnedSibling(heldPayload, Preview.WorldId);
+                            else
+                            {
+                                try { AtomicSaveFile.MoveDirectory(payload, Preview.Destination); }
+                                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                                {
+                                    throw new IOException("The local filesystem refused the non-overwriting World Pack move. No existing destination was replaced. Any remaining scratch copy is for offline inspection only.", ex);
+                                }
+                            }
                         }
 
                         try

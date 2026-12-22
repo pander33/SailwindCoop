@@ -69,9 +69,15 @@ namespace SailwindCoop.WorldServer
 
         // The entire chain is acquired root-to-leaf. Directory reparse points,
         // pending deletion and existing incompatible writers are refused, not followed.
-        internal static SafeFileHandle PinOrdinaryDirectory(string path, out string storageIdentity)
+        internal static SafeFileHandle PinOrdinaryDirectory(string path, out string storageIdentity) =>
+            OpenOrdinaryDirectory(path, 0x81 /* list + attributes */, out storageIdentity);
+
+        internal static SafeFileHandle OpenDirectoryForSiblingPublication(string path) =>
+            OpenOrdinaryDirectory(path, DeleteAccess | 0x80 /* read attributes */, out _);
+
+        private static SafeFileHandle OpenOrdinaryDirectory(string path, uint access, out string storageIdentity)
         {
-            var handle = CreateFileW(@"\\?\" + path, 0x81 /* list + attributes */, FileShareReadOnly,
+            var handle = CreateFileW(@"\\?\" + path, access, FileShareReadOnly,
                 IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint | 0x02000000 /* backup semantics */, IntPtr.Zero);
             try
             {
@@ -98,6 +104,32 @@ namespace SailwindCoop.WorldServer
             if (!QueryFileId(handle, 18 /* FileIdInfo */, out var id, (uint)Marshal.SizeOf<DirectoryFileId>()))
                 throw new IOException("Cannot identify the selected local filesystem object.");
             return id.Volume.ToString("X16") + id.Low.ToString("X16") + id.High.ToString("X16");
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoStatusBlock { internal IntPtr Status, Information; }
+
+        [DllImport("ntdll.dll", ExactSpelling = true)]
+        private static extern int NtSetInformationFile(SafeFileHandle file, out IoStatusBlock status,
+            byte[] information, uint length, int informationClass);
+
+        // FILE_RENAME_INFORMATION, simple-name form (not a Win32 relative path):
+        // RootDirectory=NULL means the open object's current directory, not the
+        // process cwd. The zero first byte means no replace. No directory grants
+        // are widened; failure is final. Only a fixed-format world UUID is legal.
+        internal static void PublishOwnedSibling(SafeFileHandle payload, Guid world)
+        {
+            if (world == Guid.Empty || payload == null || payload.IsInvalid || payload.IsClosed)
+                throw new InvalidDataException("A verified sibling payload and a world UUID are required.");
+            byte[] leaf = Encoding.Unicode.GetBytes(world.ToString("N"));
+            int lengthOffset = IntPtr.Size * 2, nameOffset = lengthOffset + sizeof(uint);
+            byte[] info = new byte[nameOffset + leaf.Length + 2];
+            Buffer.BlockCopy(BitConverter.GetBytes((uint)leaf.Length), 0, info, lengthOffset, sizeof(uint));
+            Buffer.BlockCopy(leaf, 0, info, nameOffset, leaf.Length);
+            int result = NtSetInformationFile(payload, out _, info, (uint)info.Length, 10 /* FileRenameInformation */);
+            if (result != 0)
+                throw new IOException("NTFS refused the non-overwriting same-directory publication (NTSTATUS 0x" +
+                    unchecked((uint)result).ToString("X8") + "). Keep the original world.");
         }
 
         private static bool MatchesFinalName(SafeFileHandle handle, string path)

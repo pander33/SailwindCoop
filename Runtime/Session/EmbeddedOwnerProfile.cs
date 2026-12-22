@@ -15,7 +15,7 @@ namespace SailwindCoop.Runtime
         internal readonly string KeyPath;
         internal Guid PlayerId => _pin.PlayerId;
         internal string PublicKey => _pin.PublicKey;
-        internal string WorldRoot => Path.Combine(_configDirectory, "SailwindCoop", "embedded-worlds");
+        internal string WorldRoot => EmbeddedLocalProfilePaths.WorldsUnder(_configDirectory);
 
         private EmbeddedOwnerProfile(LocalInstanceSlot.Lease lease, string directory, string path,
             EmbeddedLocalOwnerPin pin)

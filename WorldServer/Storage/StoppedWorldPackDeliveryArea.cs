@@ -11,12 +11,15 @@ namespace SailwindCoop.WorldServer
         private readonly object _gate = new object();
         private FileStream _lease;
         private bool _operationActive;
+        private readonly StoppedWorldPackOutputParent _ownedParent;
+        private readonly string _ownedDestination;
         internal string DirectoryPath { get; }
 
-        private StoppedWorldPackDeliveryArea(string directory, FileStream lease)
+        private StoppedWorldPackDeliveryArea(string directory, FileStream lease,
+            StoppedWorldPackOutputParent ownedParent = null, string ownedDestination = null)
         {
             DirectoryPath = directory;
-            _lease = lease;
+            _lease = lease; _ownedParent = ownedParent; _ownedDestination = ownedDestination;
         }
 
         internal static bool SupportsLocalVolume(string directory)
@@ -40,6 +43,23 @@ namespace SailwindCoop.WorldServer
             return new StoppedWorldPackDeliveryArea(directory, lease);
         }
 
+        // Unlike a private Dedicated spool, the actual Owned browser reads its
+        // existing configured root. Keep the separately acquired directory chain
+        // held; this create-only lease can publish only the selected world UUID.
+        internal static StoppedWorldPackDeliveryArea ForOwnedWorld(StoppedWorldPackOutputParent parent,
+            string selectedKey, Guid world)
+        {
+            if (parent == null || !parent.IsHeld || world == Guid.Empty)
+                throw new InvalidDataException("A currently held existing Owned world root and a world UUID are required.");
+            string root = parent.DirectoryPath;
+            EmbeddedLocalProfilePaths.RequireSelectedWorldRoot(root, selectedKey);
+            string destination = Path.Combine(root, world.ToString("N"));
+            EmbeddedOwnedWorld.RequireRoomForDelivery(root);
+            if (Exists(destination)) throw new IOException("That world UUID is already present. No existing world was moved or replaced.");
+            var lease = OpenNewReservation(Path.Combine(root, ".world-pack-operator-area-" + world.ToString("N") + ".lease"));
+            return new StoppedWorldPackDeliveryArea(root, lease, parent, destination);
+        }
+
         internal string CreateEmptyStage()
         {
             lock (_gate)
@@ -56,10 +76,12 @@ namespace SailwindCoop.WorldServer
             {
                 RequireIdle();
                 RequireActive();
-                if (Path.GetDirectoryName(stage) != DirectoryPath || Path.GetDirectoryName(destination) != DirectoryPath)
+                if (Path.GetDirectoryName(stage) != DirectoryPath || Path.GetDirectoryName(destination) != DirectoryPath ||
+                    (_ownedDestination != null && !string.Equals(destination, _ownedDestination, StringComparison.Ordinal)))
                     throw new InvalidDataException("The selected stage and destination must be exact siblings in this owned delivery area.");
                 if (Exists(destination))
                     throw new IOException("The proposed World Pack destination already exists. Nothing was replaced.");
+                if (_ownedDestination != null) EmbeddedOwnedWorld.RequireRoomForDelivery(DirectoryPath);
                 var elected = ReserveExactSibling(DirectoryPath, destination);
 
                 _operationActive = true;
@@ -74,6 +96,22 @@ namespace SailwindCoop.WorldServer
                 }
                 finally { _operationActive = false; }
             }
+        }
+
+        // Only the canonical Embedded UUID needs a same-parent native rename.
+        // Lock the exact payload before its final inventory read; any later
+        // name is only the new single leaf, never an address to re-resolve.
+        internal Microsoft.Win32.SafeHandles.SafeFileHandle OpenOwnedPayload(string payload, string destination)
+        {
+            if (_ownedDestination == null) return null;
+            RequireActive();
+            string leaf = Path.GetFileName(payload);
+            if (!_operationActive || _ownedDestination != destination ||
+                Path.GetDirectoryName(payload) != DirectoryPath ||
+                !leaf.StartsWith(CheckpointWriter.WorldPackStagePrefix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(leaf.Substring(CheckpointWriter.WorldPackStagePrefix.Length), "N", out var id) || id == Guid.Empty)
+                throw new InvalidDataException("Only a verified payload and the elected Owned sibling can be published.");
+            return WindowsRegularReadHandle.OpenDirectoryForSiblingPublication(payload);
         }
 
         // Also used by the private Solo handoff into its independently
@@ -99,7 +137,7 @@ namespace SailwindCoop.WorldServer
 
         private void RequireActive()
         {
-            if (_lease == null) throw new InvalidOperationException("The owned World Pack delivery area is no longer active.");
+            if (_lease == null || (_ownedParent != null && !_ownedParent.IsHeld)) throw new InvalidOperationException("The owned World Pack delivery area is no longer active.");
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(DirectoryPath, allowMissing: false);
         }
 

@@ -87,6 +87,22 @@ namespace SailwindCoop.WorldServer
 
         private const int MaxListedWorldEntries = 256;
 
+        private static bool IsWorldLeaf(string leaf, out Guid world)
+        {
+            world = Guid.Empty;
+            return leaf != null && leaf.Length == 32 && Guid.TryParseExact(leaf, "N", out world) &&
+                world != Guid.Empty && string.Equals(leaf, world.ToString("N"), StringComparison.Ordinal);
+        }
+
+        // A newly delivered UUID must not be hidden beyond the browser's cap.
+        internal static void RequireRoomForDelivery(string root)
+        {
+            int entries = 0;
+            foreach (string dir in Directory.EnumerateDirectories(root))
+                if (IsWorldLeaf(Path.GetFileName(dir), out _) && ++entries >= MaxListedWorldEntries)
+                    throw new InvalidDataException("The selected Owned world list is full. Nothing was replaced.");
+        }
+
         internal static EmbeddedOwnedWorldSummary[] ListSummaries(string privateRoot, string selectedLocalIdentityPath)
         {
             if (string.IsNullOrWhiteSpace(privateRoot) || string.IsNullOrWhiteSpace(selectedLocalIdentityPath))
@@ -115,9 +131,7 @@ namespace SailwindCoop.WorldServer
                 if (results.Count >= MaxListedWorldEntries)
                     break;
                 string leaf = Path.GetFileName(candidateDir);
-                if (string.IsNullOrEmpty(leaf) || leaf.Length != 32 ||
-                    !Guid.TryParseExact(leaf, "N", out Guid worldGuid) || worldGuid == Guid.Empty ||
-                    !string.Equals(leaf, worldGuid.ToString("N"), StringComparison.Ordinal))
+                if (!IsWorldLeaf(leaf, out Guid worldGuid))
                     continue;
 
                 results.Add(InspectSummary(candidateDir, worldGuid, leaf, fullKey, existingOwner));
@@ -182,21 +196,14 @@ namespace SailwindCoop.WorldServer
                 var config = ServerConfig.ReadRequiredPrimaryConfig(configPath, canonicalDedicated: true, out _);
                 if (!string.IsNullOrWhiteSpace(config.WorldName))
                     worldName = config.WorldName;
-                if (PlayableWorldStartup.RequiresStandaloneForServerPlugins(config))
-                    throw new InvalidDataException("Server plugins require the standalone Dedicated server.");
-                if (config.RequireVerifiedSteamIdentity)
-                    throw new InvalidDataException("Worlds requiring verified Steam identity require the standalone Dedicated server.");
+                RequireEmbeddedShell(config);
                 if (!string.Equals(config.WorldId, worldId, StringComparison.Ordinal) ||
                     !config.PointsAtWorld(configPath, candidateDir))
                     throw new InvalidDataException("The Embedded world's primary configuration does not match this world.");
                 DedicatedWorldProfile.RejectRawImport(config);
                 PlayableWorldStartup.ValidateRules(candidateDir, config);
 
-                var identityStore = new IdentityStore(config);
-                if (identityStore.IsBanned(owner.PlayerId, owner.PublicKey) ||
-                    (!identityStore.IsWhitelisted(owner.PlayerId, owner.PublicKey) &&
-                     !identityStore.IsAdmin(owner.PlayerId, owner.PublicKey)))
-                    throw new InvalidDataException("The selected local profile is not permitted by this world's access list.");
+                RequireOwnerAccess(config, owner);
 
                 owner.RequireUnchanged();
                 owner.RequireExistingOrigin(db);
@@ -229,6 +236,22 @@ namespace SailwindCoop.WorldServer
                 return new EmbeddedOwnedWorldSummary(worldGuid, worldId, worldName,
                     generation, gameDay, timeOfDay, isSolo, isTransfer, canContinue: false, refusalReason: detail);
             }
+        }
+
+        internal static void RequireEmbeddedShell(ServerConfig config)
+        {
+            if (PlayableWorldStartup.RequiresStandaloneForServerPlugins(config))
+                throw new InvalidDataException("Server plugins require the standalone Dedicated server.");
+            if (config.RequireVerifiedSteamIdentity)
+                throw new InvalidDataException("Worlds requiring verified Steam identity require the standalone Dedicated server.");
+        }
+
+        internal static void RequireOwnerAccess(ServerConfig config, EmbeddedLocalOwnerPin owner)
+        {
+            var acl = new IdentityStore(config);
+            if (acl.IsBanned(owner.PlayerId, owner.PublicKey) ||
+                (!acl.IsWhitelisted(owner.PlayerId, owner.PublicKey) && !acl.IsAdmin(owner.PlayerId, owner.PublicKey)))
+                throw new InvalidDataException("The selected local profile is not permitted by this world's access list.");
         }
 
         internal static EmbeddedOwnedWorld SelectCurrent(string privateRoot, Guid selectedWorldId, string selectedLocalIdentityPath)

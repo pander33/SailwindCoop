@@ -12,7 +12,7 @@ namespace SailwindCoop.Runtime
     /// </summary>
     public static class LocalInstanceSlot
     {
-        private const int MaxSlots = 64;
+        private const int MaxSlots = WorldServer.EmbeddedLocalProfilePaths.SlotCount;
         public const int MaxUiSlots = 16;
 
         public struct StartupOptions
@@ -162,15 +162,8 @@ namespace SailwindCoop.Runtime
 
         internal static bool IsValidSlot(int slot) => slot >= 0 && slot < MaxSlots;
 
-        public static string FormatSlotFileName(string fileName, int slot)
-        {
-            if (slot <= 0 || string.IsNullOrEmpty(fileName)) return fileName;
-            string dir = Path.GetDirectoryName(fileName);
-            string stem = Path.GetFileNameWithoutExtension(fileName);
-            string ext = Path.GetExtension(fileName);
-            string formatted = stem + "." + slot + ext;
-            return string.IsNullOrEmpty(dir) ? formatted : Path.Combine(dir, formatted);
-        }
+        public static string FormatSlotFileName(string fileName, int slot) =>
+            WorldServer.EmbeddedLocalProfilePaths.FormatSlotFileName(fileName, slot);
 
         public static StartupOptions ParseCommandLineArgs(string[] args)
         {

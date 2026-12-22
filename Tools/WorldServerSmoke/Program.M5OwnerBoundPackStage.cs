@@ -31,10 +31,19 @@ internal static partial class Program
         internal readonly long Generation;
 
         internal M5OwnedPackFixture(string root, bool pending = true, bool bound = true, bool hasOrigin = true,
-            Action<WorldServerHost> beforeStop = null)
+            Action<WorldServerHost> beforeStop = null, int? gameProfileSlot = null)
         {
             Root = Path.Combine(root, Guid.NewGuid().ToString("N"));
-            OwnerKey = M4LocalOwner(Root, out Owner);
+            if (gameProfileSlot.HasValue)
+            {
+                string profile = Path.Combine(Root, "cfg", "SailwindCoop");
+                Directory.CreateDirectory(profile);
+                OwnerKey = Path.Combine(profile, EmbeddedLocalProfilePaths.FormatSlotFileName("coop_identity.key", gameProfileSlot.Value));
+                var fixture = IdentityCrypto.LoadOrCreateKeyFile(OwnerKey);
+                Owner = fixture.PlayerId;
+                Array.Clear(fixture.PrivateKey, 0, fixture.PrivateKey.Length);
+            }
+            else OwnerKey = M4LocalOwner(Root, out Owner);
             OtherKey = M4LocalOwner(Root, out Recipient);
             // The common Embedded New writer, with a fake transport only, publishes the real origin.
             var selected = EmbeddedOwnedWorld.SelectNew(Path.Combine(Root, "embedded"), OwnerKey);

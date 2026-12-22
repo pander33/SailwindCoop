@@ -12,6 +12,8 @@ namespace SailwindCoop.WorldServer
     {
         private readonly List<SafeFileHandle> _held = new List<SafeFileHandle>();
         internal string Identity { get; private set; }
+        internal string DirectoryPath { get; private set; }
+        internal bool IsHeld => _held.Count != 0;
 
         private StoppedWorldPackOutputParent() { }
 
@@ -24,7 +26,7 @@ namespace SailwindCoop.WorldServer
             for (var dir = new DirectoryInfo(exact); dir.Parent != null; dir = dir.Parent)
                 chain.Push(dir.FullName);
             if (chain.Count == 0) throw new InvalidDataException("Select a named output directory, not the volume root.");
-            var pin = new StoppedWorldPackOutputParent();
+            var pin = new StoppedWorldPackOutputParent { DirectoryPath = exact };
             try
             {
                 while (chain.Count != 0)

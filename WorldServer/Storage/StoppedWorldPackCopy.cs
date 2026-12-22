@@ -450,11 +450,13 @@ namespace SailwindCoop.WorldServer
             });
         }
 
-        private ServerConfig ReadPortablePrimaryConfig()
+        private ServerConfig ReadPortablePrimaryConfig() => ReadPortablePrimaryConfig(_source, _sourceConfigDigest);
+
+        internal static ServerConfig ReadPortablePrimaryConfig(string source, string configDigest)
         {
-            var config = ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(_source, ConfigName), canonicalDedicated: true,
+            var config = ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(source, ConfigName), canonicalDedicated: true,
                 out string digest, out var fields);
-            if (digest != _sourceConfigDigest)
+            if (digest != configDigest)
                 throw new InvalidDataException("The selected source primary configuration changed.");
             // Keep the ordinary access lists; do not silently open a former
             // private server or carry a reusable secret to another machine.
@@ -465,7 +467,7 @@ namespace SailwindCoop.WorldServer
                 config.PinFirstClientMods || config.RequiredModGuids.Count != 0 ||
                 !string.IsNullOrWhiteSpace(SimpleJson.GetString(fields, "ClientModsDirectory", "")))
                 throw new InvalidDataException("This World Pack copy needs an explicit dependency transfer before copying a modded world.");
-            RequireNoLooseTransferInputs(_source);
+            RequireNoLooseTransferInputs(source);
             return config;
         }
 
