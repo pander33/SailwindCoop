@@ -21,6 +21,8 @@ namespace SailwindCoop.Server
             "For Embedded, use the actual game profile and an unoccupied world UUID. The plan is read-only. Delivery requires both its attempt and confirmation.\n" +
             "The original remains active after delivery. The exact final directory is recorded in a new .path file under the selected parent.\n" +
             "If interrupted, inspect the recorded pair. If it was never published, keep the original and request a new plan; do not adopt unfinished staging.\n" +
+            "--world-pack recover --source <original> --under <original-final-parent> --owner-key <primary.key> --attempt <uuid N>\n" +
+            "recover verifies one named destination from a lost delivery reply without changing files or authorizing any action; it does not search for worlds.\n" +
             "--world-pack inspect --source <original> --destination <delivered> --owner-key <primary.key>\n" +
             "--world-pack retire|activate --source <original> --destination <delivered> --owner-key <primary.key> --confirm <token>\n" +
             "Select the exact published destination, not a staging directory. inspect only verifies; it also recovers a lost delivery ID.\n" +
@@ -36,6 +38,8 @@ namespace SailwindCoop.Server
                     (args[1] == "plan-dedicated" || args[1] == "deliver-dedicated" ||
                      args[1] == "plan-embedded" || args[1] == "deliver-embedded"))
                     return RunDelivery(args, output, error);
+                if (args?.Length >= 2 && string.Equals(args[0], "--world-pack", StringComparison.OrdinalIgnoreCase) && args[1] == "recover")
+                    return Recover(args, output, error);
                 if (!TryParse(args, out var action, out var values))
                 { error.WriteLine(Usage); return 2; }
                 string source = Literal(values["--source"]), destination = Literal(values["--destination"]);
@@ -47,6 +51,12 @@ namespace SailwindCoop.Server
                     if (!StoppedWorldPackProof.SupportsActivationVolume(path))
                         throw new PlatformNotSupportedException("This World Pack operation requires a local fixed Windows NTFS volume.");
                 using var ownerFile = HoldOwnerKey(key, out var owner);
+                if (action == "inspect")
+                {
+                    var pair = InspectStoppedPair(source, destination, key, owner);
+                    pair.Cut.Show(output, pair.State, pair.Complete);
+                    return 0;
+                }
                 var proof = ReadHint(source, destination, out bool retired);
                 // WDP1/WRP1 store canonical uppercase hex; the existing checkpoint
                 // selector compares the normal lowercase DurableFingerprint text.
@@ -59,9 +69,6 @@ namespace SailwindCoop.Server
                     var p = ready.Preview;
                     if (!ready.MatchesSelectedDelivery(proof)) throw new InvalidDataException("The selected activation changed while inspecting.");
                     var plan = new ConfirmedCut(proof, p.Owner, owner, source, destination, key, "activate");
-                    bool done = p.ConfirmsExistingActivation;
-                    if (action == "inspect")
-                    { plan.Show(output, done ? "activated" : "source-retired", done); return 0; }
                     plan.Require(action, values["--confirm"]);
                     var result = ready.Activate(p);
                     plan.Show(output, result == StoppedWorldPackActivation.Outcome.AlreadyCommitted ? "already-activated" : "activated", true);
@@ -72,7 +79,6 @@ namespace SailwindCoop.Server
                     var p = ready.Preview;
                     if (!ready.MatchesSelectedDelivery(proof)) throw new InvalidDataException("The selected delivery changed while inspecting.");
                     var plan = new ConfirmedCut(proof, p.Owner, owner, source, destination, key, "retire");
-                    if (action == "inspect") { plan.Show(output, "destination-fenced", false); return 0; }
                     plan.Require(action, values["--confirm"]);
                     ready.Retire(p);
                     // Do not suggest a cached activation token. A fresh inspect
@@ -165,6 +171,21 @@ namespace SailwindCoop.Server
                 if (!string.Equals(requested, _action, StringComparison.Ordinal) ||
                     !string.Equals(confirmation, _token, StringComparison.Ordinal))
                     throw new InvalidDataException("This action or confirmation does not match the currently verified transfer. Run inspect again.");
+            }
+
+            // A locator is not a signed/per-attempt receipt. Return only the
+            // independently verified pair, never consent for a later mutation.
+            internal void ShowRecovered(TextWriter output, string state, Guid attempt, Guid expectedWorld)
+            {
+                if (_proof.WorldId != expectedWorld)
+                    throw new InvalidDataException("The selected source world changed during recovery. No result was confirmed.");
+                output.WriteLine(JsonSerializer.Serialize(new { state, source = _source, destination = _destination,
+                    locatorAttempt = attempt.ToString("N"), attemptProven = false,
+                    world = _proof.WorldId, owner = _proof.Owner, pendingRecipient = _proof.Recipient == Guid.Empty ? (Guid?)null : _proof.Recipient,
+                    delivery = _proof.DeliveryId, epoch = _proof.Epoch, generation = _proof.Generation,
+                    operation = _proof.Operation, fingerprint = _proof.Fingerprint,
+                    next = state == "activated" ? null : "inspect",
+                    note = "Only this source/destination pair and phase were verified. The locator does not prove which command created it. No change was made." }));
             }
 
             internal void Show(TextWriter output, string state, bool complete) =>

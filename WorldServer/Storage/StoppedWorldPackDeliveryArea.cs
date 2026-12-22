@@ -8,6 +8,7 @@ namespace SailwindCoop.WorldServer
     // another process's on-disk marker does not grant this in-memory lease.
     internal sealed class StoppedWorldPackDeliveryArea : IDisposable
     {
+        internal const string SpoolPrefix = ".world-pack-delivery-area-";
         private readonly object _gate = new object();
         private FileStream _lease;
         private bool _operationActive;
@@ -36,7 +37,7 @@ namespace SailwindCoop.WorldServer
             if (!SupportsLocalVolume(root))
                 throw new PlatformNotSupportedException("Fenced World Pack delivery is only verified on a local fixed Windows volume.");
             StoppedWorldPackPreparation.RequireIndependentStorageParent(root);
-            string directory = ReserveNewChild(root, ".world-pack-delivery-area-");
+            string directory = ReserveNewChild(root, SpoolPrefix);
             // On the supported Windows route this open child prevents a
             // rename of the spool itself. Move only a separate sibling payload.
             var lease = OpenNewReservation(Path.Combine(directory, ".delivery-area.lease"));

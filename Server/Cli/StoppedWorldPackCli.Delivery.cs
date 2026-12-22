@@ -123,7 +123,7 @@ namespace SailwindCoop.Server
             private DeliveryPlan(string source, string parent, string key, EmbeddedLocalOwnerPin owner,
                 Guid attempt, StoppedWorldCopyCut cut, string parentIdentity, StoppedWorldPackPreparation.TargetShell shell)
             {
-                Locator = Path.Combine(parent, ".world-pack-operator-" + attempt.ToString("N") + ".path");
+                Locator = LocatorPath(parent, attempt);
                 _shell = shell;
                 World = Guid.ParseExact(cut.WorldId, "N"); _owner = owner.PlayerId; Recipient = cut.PendingRecipient;
                 Epoch = cut.WorldEpoch; Operation = cut.OperationId; Generation = cut.Generation;

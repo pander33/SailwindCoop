@@ -17,6 +17,8 @@ internal static partial class Program
             () => M5OperatorCliDelivery(root));
         Test("M5 operator delivers into a free game-profile UUID and Dedicated retirement precedes ordinary Owned Continue",
             () => M5OperatorCliEmbeddedDelivery(root));
+        Test("M5 read-only locator recovery verifies a real pair, not an attempt or a new mutation",
+            () => M5OperatorCliLostReply(root));
         Test("M5 operator CLI reopens exact stopped evidence and requires separate action-specific confirmations",
             () => M5OperatorCli(root));
         Test("M5 one exact retirement retains the original read-only image and rejects a competing attempt",

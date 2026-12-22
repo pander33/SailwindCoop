@@ -128,6 +128,8 @@ internal static partial class Program
         M5StageRefuses(() => EmbeddedOwnedWorld.SelectCurrent(owned, world.WorldId, key), "staged offline");
         Assert(M5OrdinaryStartup(source).WorldDirectory == source, "Before retirement the source is the playable Dedicated endpoint.");
         Bad("deliver-embedded", owned, key, go);
+        Assert(M5VerifiedRecovery(source, owned, key, attempt).GetProperty("delivery").GetGuid() == delivery,
+            "An Embedded locator resolves to its exact profile root, not a random spool.");
         var beforeRetire = Good("inspect", destination);
         Assert(beforeRetire.GetProperty("delivery").GetGuid() == delivery, "Ordinary inspect recovers the delivered pair after a lost reply.");
         Good("retire", destination, "--confirm", beforeRetire.GetProperty("confirmation").GetString());

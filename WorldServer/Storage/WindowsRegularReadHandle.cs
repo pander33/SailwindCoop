@@ -140,6 +140,21 @@ namespace SailwindCoop.WorldServer
                 @"\\?\" + Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
         }
 
+        // For untrusted on-disk locator text, do not follow a link even to
+        // open it. Validate the single ordinary file before reading any bytes.
+        internal static SafeFileHandle OpenExactReadOnly(string path)
+        {
+            var handle = CreateFileW(@"\\?\" + Path.GetFullPath(path), GenericRead, FileShareReadOnly,
+                IntPtr.Zero, OpenExisting, FileFlagOpenReparsePoint, IntPtr.Zero);
+            try
+            {
+                if (!Matches(handle, path))
+                    throw new IOException("The named locator is missing, busy or not a single ordinary file. No delivery was confirmed.");
+                return handle;
+            }
+            catch { handle?.Dispose(); throw; }
+        }
+
         internal static SafeFileHandle OpenReadForHandleRename(string path)
         {
             if (string.IsNullOrWhiteSpace(path) || Environment.OSVersion.Platform != PlatformID.Win32NT)
