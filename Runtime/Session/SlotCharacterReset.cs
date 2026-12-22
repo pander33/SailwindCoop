@@ -135,7 +135,7 @@ namespace SailwindCoop.Runtime
         // (including backups and unfinished writes of this very file) still blocks New.
         internal static bool IsEmptyForNewOwner(string configDirectory, string saveDirectory, int slot)
         {
-            var files = BuildPlan(configDirectory, saveDirectory, slot);
+            var files = BuildPlan(configDirectory, saveDirectory, slot, requireOrdinaryEntries: true);
             if (files.Count == 0) return true;
             if (files.Count != 1) return false;
             string display = Path.Combine(configDirectory,
@@ -171,10 +171,16 @@ namespace SailwindCoop.Runtime
                 guid != Guid.Empty;
         }
 
-        private static List<string> BuildPlan(string configDirectory, string saveDirectory, int slot)
+        private static List<string> BuildPlan(string configDirectory, string saveDirectory, int slot,
+            bool requireOrdinaryEntries = false)
         {
             var files = new List<string>();
             var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // An empty-profile proof cannot omit a malformed named staging entry, even
+            // when it is a directory. Reset still archives exactly its original file set.
+            IEnumerable<string> Enumerate(string directory, string pattern) => requireOrdinaryEntries
+                ? Directory.EnumerateFileSystemEntries(directory, pattern)
+                : Directory.EnumerateFiles(directory, pattern);
             void Add(string path)
             {
                 if (!Exists(path, out FileAttributes flags)) return;
@@ -189,7 +195,7 @@ namespace SailwindCoop.Runtime
                 Add(basename);
                 Add(basename + ".bak");
                 Add(basename + ".tmp");
-                foreach (string temp in Directory.EnumerateFiles(directory, name + ".*.tmp"))
+                foreach (string temp in Enumerate(directory, name + ".*.tmp"))
                     if (Path.GetFileName(temp).StartsWith(name + ".", StringComparison.OrdinalIgnoreCase) &&
                         temp.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
                         Add(temp);
@@ -203,7 +209,7 @@ namespace SailwindCoop.Runtime
                 AddFamily(saveDirectory, guest);
                 for (int n = 1; n <= 5; n++)
                     AddFamily(saveDirectory, LocalInstanceSlot.FormatSlotFileName("slot6_backup" + n + ".save", slot));
-                foreach (string candidate in Directory.EnumerateFiles(saveDirectory, guest + ".*"))
+                foreach (string candidate in Enumerate(saveDirectory, guest + ".*"))
                 {
                     string name = Path.GetFileName(candidate);
                     if (name.StartsWith(guest + ".coopsave-", StringComparison.OrdinalIgnoreCase) ||

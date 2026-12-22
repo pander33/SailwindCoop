@@ -111,6 +111,10 @@ internal static partial class Program
                     File.WriteAllBytes(display + ".interrupted.tmp", displayBytes);
                     Assert(!Initialize(out _) && !File.Exists(key), "a staged display write is still recovery evidence");
                     File.Delete(display + ".interrupted.tmp");
+                    Directory.CreateDirectory(display + ".interrupted.tmp");
+                    Assert(!Initialize(out _) && !File.Exists(key),
+                        "a directory in the temporary identity family is malformed, not an empty slot");
+                    Directory.Delete(display + ".interrupted.tmp");
                     File.WriteAllBytes(stale, known);
                     Assert(!Initialize(out _) && !File.Exists(key), "a valid display does not mask an actual character save");
                     File.Delete(stale);
@@ -156,7 +160,7 @@ internal static partial class Program
                 foreach (string file in new[] { marker, stale, key, backup, display, alias, display + ".bak",
                     display + ".interrupted.tmp", racingKey, racingKey + ".bak", Path.Combine(locks, "slot-2.lock") })
                     if (File.Exists(file)) File.Delete(file);
-                foreach (string dir in new[] { locks, saves, profiles, config, root })
+                foreach (string dir in new[] { display + ".interrupted.tmp", locks, saves, profiles, config, root })
                     if (Directory.Exists(dir)) Directory.Delete(dir);
             }
         });
