@@ -107,10 +107,13 @@ namespace SailwindCoop.Runtime
         // Explicit owner action only. New may reuse its existing owner; the
         // separately confirmed first-import action can only create its own new primary.
         internal static bool TryInitializeForExplicitNew(string configDirectory, string saveDirectory,
-            bool mayCreate, out EmbeddedOwnerProfile profile, bool requireCreated = false)
+            bool mayCreate, out EmbeddedOwnerProfile profile, bool requireCreated = false,
+            LocalInstanceSlot.Lease expectedLease = null)
         {
             profile = null;
-            var selected = LocalInstanceSlot.ReadActiveOwnerLease();
+            // A separately displayed first-import selection cannot reselect whichever
+            // slot happens to be active by the time the create reservation is acquired.
+            var selected = requireCreated ? expectedLease : LocalInstanceSlot.ReadActiveOwnerLease();
             if (selected == null || string.IsNullOrWhiteSpace(configDirectory)) return false;
 
             using var initialization = LocalInstanceSlot.TryBeginOwnerKeyInitialization(selected);
@@ -235,7 +238,8 @@ namespace SailwindCoop.Runtime
         internal bool HasCachedEmbeddedOwnerProfile(EmbeddedOwnerProfile profile) =>
             profile != null && profile.IsHeld(Paths.ConfigPath) && profile.Matches(_identity) && PlayerId == profile.PlayerId;
 
-        internal bool TryPrepareExplicitNewOwnerProfile(out EmbeddedOwnerProfile profile, bool requireCreated = false)
+        internal bool TryPrepareExplicitNewOwnerProfile(out EmbeddedOwnerProfile profile, bool requireCreated = false,
+            LocalInstanceSlot.Lease expectedLease = null)
         {
             profile = null;
             if (_disposed || IsolatedUnityQa.FixtureBuild || State != DedicatedClientState.Idle) return false;
@@ -244,7 +248,7 @@ namespace SailwindCoop.Runtime
             var cached = _identity;
             if (requireCreated && cached != null) return false;
             if (!EmbeddedOwnerProfile.TryInitializeForExplicitNew(Paths.ConfigPath,
-                    UnityEngine.Application.persistentDataPath, mayCreate: cached == null, out var exact, requireCreated) ||
+                    UnityEngine.Application.persistentDataPath, mayCreate: cached == null, out var exact, requireCreated, expectedLease) ||
                 _disposed || State != DedicatedClientState.Idle || !ReferenceEquals(_identity, cached) ||
                 (cached != null && !HasCachedEmbeddedOwnerProfile(exact))) return false;
             profile = exact;

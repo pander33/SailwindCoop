@@ -40,7 +40,7 @@ internal static partial class Program
             IDisposable held = null;
             bool Initialize(out object value, bool mayCreate = true)
             {
-                object[] args = { config, saves, mayCreate, null, false };
+                object[] args = { config, saves, mayCreate, null, false, null };
                 bool ok = (bool)Invoke(profileType, null, "TryInitializeForExplicitNew", args);
                 value = args[3];
                 return ok;

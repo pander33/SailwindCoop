@@ -113,7 +113,7 @@ namespace SailwindCoop.Runtime
                     !Source.SamePath(_primary.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar), SaveSlots.GetSlotSavePath(slot)))
                     throw new InvalidDataException("The selected Solo slot or co-op profile changed. Preview it again.");
                 RequireFresh(slot, _lease, _config, _native, _primary);
-                if (!current() || !_client.TryPrepareExplicitNewOwnerProfile(out var ready, requireCreated: true) || ready == null ||
+                if (!current() || !_client.TryPrepareExplicitNewOwnerProfile(out var ready, requireCreated: true, expectedLease: _lease) || ready == null ||
                     !ready.IsHeld(_config) || !current())
                     throw new InvalidDataException("The profile could not be prepared as a new local identity. Reopen its current state.");
             }

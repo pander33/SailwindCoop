@@ -148,16 +148,30 @@ internal static partial class Program
             flow.GetMethod("Close", M5SoloInstance).Invoke(controller, null);
             using (var released = new FileStream(f.Primary, FileMode.Open, FileAccess.Write, FileShare.None)) { }
             Assert(!File.Exists(f.Key), "Closing the menu drops even a completed native-file handoff without invoking its owner initializer.");
-            object[] init = { f.ConfigPath, native, true, null, true };
+            object[] init = { f.ConfigPath, native, true, null, true, held };
+            object[] different = { locks, 4, null, "" };
+            Assert((bool)slots.GetMethod("TryAcquireSpecificInDirectory", M5SoloStatic).Invoke(null, different), "A second disposable lease is available.");
+            using ((IDisposable)different[2])
+            {
+                current.SetValue(null, different[2]);
+                try
+                {
+                    Assert(!(bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init) && init[3] == null &&
+                        !File.Exists(f.Key) && !File.Exists(Path.Combine(Path.GetDirectoryName(f.Key), "coop_identity.4.key")),
+                        "The strict initializer cannot allocate in the newly selected slot using another slot's approval.");
+                }
+                finally { current.SetValue(null, held); }
+            }
             f.MakeIdentity(f.Key); byte[] competing = File.ReadAllBytes(f.Key);
             Assert(!(bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init) && init[3] == null &&
                 File.ReadAllBytes(f.Key).SequenceEqual(competing), "First import never accepts or overwrites a key that appeared after approval.");
             File.Delete(f.Key);
-            Assert((bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init) && init[3] != null && File.Exists(f.Key),
-                "The existing ordinary initializer can create exactly one key in this eligible test profile.");
+            using ((IDisposable)M5SoloField(Recheck(), "Commit"))
+                Assert((bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init) && init[3] != null && File.Exists(f.Key),
+                    "The existing ordinary initializer can create exactly one key for the pinned native file and selected original lease.");
             M5SoloRefuses(() => Inspect(), "not empty");
             Assert(!(bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init), "Exact create-only intent cannot adopt its own previous result as a new key.");
-            init[4] = false;
+            init[4] = false; init[5] = null;
             Assert((bool)profile.GetMethod("TryInitializeForExplicitNew", M5SoloStatic).Invoke(null, init), "The ordinary M4 New flow can still reopen the same existing owner.");
             Assert(before.SequenceEqual(File.ReadAllBytes(f.Primary)) && !Directory.Exists(worlds) && !Directory.Exists(staging),
                 "Setup alone starts no transfer; a fresh Solo preview must select the newly existing identity.");
