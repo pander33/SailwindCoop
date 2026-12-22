@@ -154,6 +154,7 @@ internal static partial class Program
         Test("Tarps and offline reference capture use their separate WorldServer and Solo routes", VerifyM2CompatibilityRoutes);
         Test("Normal client root and Dedicated join labels do not require Classic", VerifyM2RootWithoutClassic);
         Test("M2 auxiliary projections use session dependencies without a Classic transport", VerifyM2AuxiliarySessionInputs);
+        Test("Dice tables apply only the current WorldServer's canonical projection", VerifyWorldServerDiceClient);
         Test("M2 native and F8 menus use only WorldServer snapshots and session diagnostics", VerifyM2MenuSessionInputs);
         Test("Co-op report and water dump use only the correct WorldServer link and current bubble", VerifyWorldServerReport);
         Test("Two same-role water exports at the same time never replace each other", VerifyWaterReportsDoNotReplaceEachOther);
@@ -557,6 +558,14 @@ internal static partial class Program
             {
                 Test("Distant boat activity uses the current WorldServer pose route", VerifyM2BoatAuthorityRoute);
                 Console.WriteLine("M2 boat activity: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--worldserver-dice-only"))
+            {
+                Test("M2 auxiliary projections use session dependencies without a Classic transport", VerifyM2AuxiliarySessionInputs);
+                Test("Dice tables apply only the current WorldServer's canonical projection", VerifyWorldServerDiceClient);
+                DiceTests.Run(Test);
+                Console.WriteLine("WorldServer dice client: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--m2-player-pose-only"))

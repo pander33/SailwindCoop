@@ -434,7 +434,7 @@ internal static partial class Program
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
         if (!authorExampleOnly && !modOperationOnly && !atomicIntentOnly && !atomicBoundMissionOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly &&
-            !args.Contains("--house-doors-only") && !args.Contains("--player-pose-routing-only") && !args.Contains("--forage-only") && !args.Contains("--npc-routing-only") && !args.Contains("--worldserver-sleep-only") && !args.Contains("--playable-startup-only") && !args.Contains("--crew-backup-only") &&
+            !args.Contains("--house-doors-only") && !args.Contains("--worldserver-dice-only") && !args.Contains("--player-pose-routing-only") && !args.Contains("--forage-only") && !args.Contains("--npc-routing-only") && !args.Contains("--worldserver-sleep-only") && !args.Contains("--playable-startup-only") && !args.Contains("--crew-backup-only") &&
             !args.Contains("--mod-bonds-only") && !args.Contains("--atomic-catalog-closure-only") && !args.Contains("--atomic-catalog-promotion-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
             !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly && !nativeCharacterStreamsOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
@@ -705,6 +705,12 @@ internal static partial class Program
                 Test("WorldServer owns sleep across awake joins, departures, and pending crew invitations", () => TestWorldServerSleepAdmission(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--worldserver-dice-only"))
+            {
+                Test("Dice tables, disconnect, rematch and owner reconnect", TestAuditDiceLifecycle);
+                Test("Admitted WorldServer players can play both dice modes with viewer-scoped hands", () => TestWorldServerDiceRoute(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--player-pose-routing-only"))
             {
                 RunWorldServerPlayerPoseRouting(tempRoot);
@@ -731,6 +737,7 @@ internal static partial class Program
                 RunDedicatedParityTests(tempRoot);
                 RunAtomicIntentTests(tempRoot);
                 Test("Dice tables, disconnect, rematch and owner reconnect", TestAuditDiceLifecycle);
+                Test("Admitted WorldServer players can play both dice modes with viewer-scoped hands", () => TestWorldServerDiceRoute(tempRoot));
                 Test("Keepsake deduplication and pending painting lifecycle", TestAuditModStorage);
                 Test("Server config restores backup without losing fields or changing strict reads", () => VerifySaveAudit(tempRoot));
                 Test("Item recovery, handover membership and survey geometry", AuditWorldRecovery);

@@ -226,7 +226,6 @@ namespace SailwindCoop.Runtime
                     CustomPaintingsCompat.OnImageRequest((PaintingImageRequestMsg)msg, fromPeer); break;
                 case MsgType.PaintingImageChunk:
                     CustomPaintingsCompat.OnImageChunk((PaintingImageChunkMsg)msg, fromPeer); break;
-                case MsgType.DiceRequest:
                 case MsgType.DiceState:
                 case MsgType.DiceResult:
                 case MsgType.DiceBaseline:
@@ -538,7 +537,6 @@ namespace SailwindCoop.Runtime
                             Interactions.SendInitialHatches(fromPeer);
                             Missions.SendBaseline(fromPeer);
                             Shop.SendBaseline(fromPeer);
-                            Dice.SendBaseline(netId);
                             SailwindCoop.ModApi.ModApiRuntime.OnP2PClientReady(netId, fromPeer);
                             ResendBoatState();
                             legacyTransport.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);

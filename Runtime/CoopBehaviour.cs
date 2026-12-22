@@ -407,7 +407,7 @@ namespace SailwindCoop.Runtime
             };
 
             Authority = new CoopSessionContext();
-            Dice = new DiceSync(SessionClock, SessionRegistry);
+            Dice = new DiceSync(SessionClock);
             Knockdown = new PlayerKnockdown();
             ItemCatch = new ItemCatchSync();
             PlayerSounds = new PlayerActionSoundSync();
@@ -478,7 +478,7 @@ namespace SailwindCoop.Runtime
             Offices = new OfficeStateSync();
             Shipyard = new ShipyardSync();
             Shipyard.Dispatch = OnGameMessage;
-            Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); Dice.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); WorldAudioOcclusion.Clear(); };
+            Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); WorldAudioOcclusion.Clear(); };
             SaveTransfer = new SaveTransferSync() { CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot };
             SaveTransfer.OnSendCompleted += doneNetId => Net?.SetMemberState(doneNetId, MemberJoinState.LoadingWorld);
             SaveTransfer.OnSendFailed += failedNetId =>

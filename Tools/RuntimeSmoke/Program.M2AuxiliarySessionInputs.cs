@@ -23,12 +23,22 @@ internal static partial class Program
             var awake = Method("CoopBehaviour", "Awake");
             var diceNew = awake.Body.Instructions.Single(i => i.OpCode.Code == Code.Newobj &&
                 i.Operand is MethodReference call && call.DeclaringType.Name == "DiceSync");
-            Assert(diceNew.Previous.OpCode.Code == Code.Ldnull &&
-                Calls(awake, "CoopBehaviour", "get_SessionClock") && Calls(awake, "CoopBehaviour", "get_SessionRegistry"),
-                "the WorldServer runtime must create DiceSync without a Classic transport");
-            foreach (string entry in new[] { "Tick", "InvalidateHull", "PlayerLeft", "SendBaseline", "Receive", "Request" })
-                Assert(Calls(Method("DiceSync", entry), "DiceSync", "get_IsLegacyHost"),
-                    entry + " must guard legacy Dice mutations behind its explicit optional host");
+            var diceCtor = (MethodReference)diceNew.Operand;
+            Assert(diceCtor.Parameters.Count == 1 && diceCtor.Parameters[0].ParameterType.Name == "NetClock" &&
+                diceNew.Previous.Operand is MethodReference clock && clock.Name == "get_SessionClock",
+                "the Dice presentation receives the real shared clock and no transport or registry");
+            Assert(!dice.Fields.Any(f => f.FieldType.Name == "CoopNet" || f.FieldType.Name == "NetRegistry") &&
+                dice.Methods.Where(m => m.HasBody).All(m => m.Body.Instructions.All(i => !(i.Operand is MemberReference member) ||
+                    member.DeclaringType?.Name != "CoopNet" && member.DeclaringType?.Name != "WalletSync")),
+                "DiceSync is a presentation only, with no legacy host or local settlement");
+            var tickDice = Method("DiceSync", "Tick");
+            var request = Method("DiceSync", "Request");
+            var receive = Method("DiceSync", "Receive");
+            Assert(Calls(tickDice, "NetClock", "get_ServerTick") &&
+                Calls(tickDice, "SessionGateway", "IsGameplayConnected") && Calls(tickDice, "SessionGateway", "Send") &&
+                Calls(request, "SessionGateway", "IsGameplayConnected") && Calls(request, "SessionGateway", "Send") &&
+                Calls(receive, "SessionGateway", "IsFromServer"),
+                "baseline and input wait for the real Playing session; projections require the current peer");
 
             Assert(!overlay.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
                 Calls(Method("DebugOverlay", "RefreshSnapshot"), "SessionGateway", "IsConnected"),
