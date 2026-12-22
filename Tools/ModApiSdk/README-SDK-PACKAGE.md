@@ -23,7 +23,7 @@ Requirements: a .NET SDK, a local copy of Sailwind, and BepInEx 5. On first buil
    The starter shows how to report structured status using TryCreate and GetSessionCapabilities.
    SessionStarted is a lifecycle notification, not permission to change world state.
 
-For scoped gameplay, start with the [open-world sample](../ModApiSamples/OpenWorldSample/README.md) and [the compatibility guide](../../docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md). The optional scope capability is independent of support for operations that also change money or items.
+For scoped gameplay, start with the [open-world sample](../ModApiSamples/OpenWorldSample/README.md) and [the compatibility guide](../../docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md). The sample includes an item timer, UUID-scoped vessel visits and a calendar counter written by the world's executor. Counter reads use the optional confirmed binding view; they never claim that a queued write has reached the server. The optional scope capability is independent of support for operations that also change money or items.
 
 ### Migrating an existing mod to Dedicated
 

@@ -39,6 +39,12 @@ internal static partial class ScopeBridgeSmoke
         Check(old.ModId != 0 && B.HasBridgeV4 && B.RequiredBridgeApiVersion == 1, "unmodified historical ABI4 source binds and registers");
         Check(old.GetSessionCapabilities().SchemaVersion == 1, "old compiled caller obtains registered schema");
 #else
+        if (mode == "before-confirmed-view")
+        {
+            Check(B.HasClockOrderedItemView && !B.HasConfirmedBindingView && B.OpenConfirmedBindingView(Id, B.ScopeGlobal, 3) == null,
+                "previous runtime retains item support; no fabricated confirmed counters");
+            return 0;
+        }
         if (mode == "before-item-view")
         {
             Check(B.HasSharedGameHours && B.TryCreateSelfSynced(Id, "Old ordered binding", "1.0", 1, B.PolicyClientOptional, 0, 0) &&
@@ -131,6 +137,7 @@ internal static partial class ScopeBridgeSmoke
             B.AcquireScene(Id, "huge_pos", new UnityEngine.Vector3(1e38f, 0f, 0f)) == null,
             "AcquireScene rejects non-finite or out-of-range coordinates");
         VerifyAuthorItemTimers(plugin, handle);
+        VerifyAuthorCounters(plugin);
         VerifyWorldOperationBridge(plugin, handle);
 #endif
         return 0;

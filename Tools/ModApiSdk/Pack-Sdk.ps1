@@ -44,6 +44,7 @@ $files = [ordered]@{
     'Samples/LanternCrate/README.md' = 'Tools/ModApiSamples/LanternCrate/README.md'
     'Samples/LanternCrate/world-content.v1.json' = 'Tools/ModApiSamples/LanternCrate/world-content.v1.json'
     'Samples/OpenWorldSample/OpenWorldSample.csproj' = 'Tools/ModApiSamples/OpenWorldSample/OpenWorldSample.csproj'
+    'Samples/OpenWorldSample/BoundWorldCounters.cs' = 'Tools/ModApiSamples/OpenWorldSample/BoundWorldCounters.cs'
     'Samples/OpenWorldSample/BoundItemTimers.cs' = 'Tools/ModApiSamples/OpenWorldSample/BoundItemTimers.cs'
     'Samples/OpenWorldSample/OpenWorldPlugin.cs' = 'Tools/ModApiSamples/OpenWorldSample/OpenWorldPlugin.cs'
     'Samples/OpenWorldSample/README.md' = 'Tools/ModApiSamples/OpenWorldSample/README.md'

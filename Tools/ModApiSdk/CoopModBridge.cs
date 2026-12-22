@@ -248,6 +248,7 @@ namespace SailwindCoop.ModBridge
             new Dictionary<string, Dictionary<Action<StateKey, bool>, Action<byte, ushort, uint, Guid, string, bool>>>(StringComparer.OrdinalIgnoreCase);
         private static Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> _bindState, _bindStateAfterWriteClock;
         private static Func<string, ushort, Func<uint, bool>> _openClockOrderedItemView;
+        private static Func<string, byte, ushort, Func<ushort, uint, Guid, string, Tuple<byte[], bool>>> _openConfirmedBindingView;
         private static Func<string, byte, ushort, uint, Guid, string, ushort, bool> _markChanged;
         private static bool _hasOpenWorldScopes;
         private static Func<string, bool> _worldOperationAvailable;
@@ -761,6 +762,19 @@ namespace SailwindCoop.ModBridge
         public static Func<uint, bool> OpenClockOrderedItemView(string modGuid, ushort keyId)
         {
             return HasClockOrderedItemView ? _openClockOrderedItemView(modGuid, keyId) : null;
+        }
+
+        public static bool HasConfirmedBindingView { get { return HasOpenWorldScopes && _openConfirmedBindingView != null; } }
+
+        // Open after SessionStarted on a BindStateAfterWriteClock registration. The reader returns
+        // null while unavailable (including a future stamp), otherwise a detached server-observed
+        // payload (null: no value observed) and whether a local write is queued/in flight.
+        public static Func<StateKey, Tuple<byte[], bool>> OpenConfirmedBindingView(string modGuid, byte scope, ushort keyId)
+        {
+            if (!HasConfirmedBindingView) return null;
+            var raw = _openConfirmedBindingView(modGuid, scope, keyId);
+            if (raw == null) return null;
+            return k => k.Scope == scope ? raw(k.BoatIndex, k.ItemId, k.PlayerId, k.SceneKey) : null;
         }
 
         private static bool BindStateCore(Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> bind,
@@ -2041,6 +2055,7 @@ namespace SailwindCoop.ModBridge
                     _bindState = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindState");
                     _bindStateAfterWriteClock = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindStateAfterWriteClock");
                     _openClockOrderedItemView = TryBindOptional<Func<string, ushort, Func<uint, bool>>>(entryType, "OpenClockOrderedItemView");
+                    _openConfirmedBindingView = TryBindOptional<Func<string, byte, ushort, Func<ushort, uint, Guid, string, Tuple<byte[], bool>>>>(entryType, "OpenConfirmedBindingView");
                     _markChanged = TryBindOptional<Func<string, byte, ushort, uint, Guid, string, ushort, bool>>(entryType, "MarkChanged");
                     _hasOpenWorldScopes = _registerSelfSynced != null && _worldStatus != null && _isAuthorityFor != null &&
                         _offerWorldExecutor != null && _acquireScene != null && _isCrewmate != null &&

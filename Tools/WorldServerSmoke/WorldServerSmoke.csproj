@@ -29,6 +29,10 @@
     <Compile Include="..\..\ModApi\ModItemScopeClient.cs" Link="ModItemScopeClient.cs" />
     <Compile Include="..\..\Sync\Items\ItemStateGate.cs" Link="Sync\ItemStateGate.cs" />
     <Compile Include="..\..\Sync\Items\ItemResultProgress.cs" Link="Sync\ItemResultProgress.cs" />
+    <!-- The public author samples run unchanged over the real binding core and server. -->
+    <Compile Include="..\..\ModApi\ModStateBindingCore.cs" Link="ModStateBindingCore.cs" />
+    <Compile Include="..\..\ModApi\ModApiV5Contracts.cs" Link="ModApiV5Contracts.cs" />
+    <Compile Include="..\ModApiSamples\OpenWorldSample\BoundWorldCounters.cs" Link="Sample\BoundWorldCounters.cs" />
     <Compile Include="..\..\Sync\Items\ClassicCarrierAccess.cs" Link="ClassicCarrierAccess.cs" />
     <ProjectReference Include="..\..\Server\SailwindCoop.Server.csproj" />
     <Reference Include="LiteNetLib">

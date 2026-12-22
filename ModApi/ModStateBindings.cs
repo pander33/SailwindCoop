@@ -94,6 +94,25 @@ namespace SailwindCoop.ModApi
             return env != null && env.TryGetSharedGameHours(out hours);
         }
 
+        // Open on SessionStarted (before the first clock packet is fine). A later join on the
+        // same client, or the same world opened by a replacement client, cannot revive this view.
+        internal static Func<double?> OpenSessionBindingClock()
+        {
+            var coop = CoopBehaviour.Instance;
+            if (coop == null) return null;
+            var client = coop.Dedicated;
+            if (client == null || !client.IsConnected || string.IsNullOrEmpty(client.WorldId)) return null;
+            var ticket = client.JoinTicket;
+            var world = client.WorldId;
+            return () =>
+            {
+                var current = CoopBehaviour.Instance;
+                if (current == null || !ReferenceEquals(current.Dedicated, client) || !client.IsConnected ||
+                    client.JoinTicket != ticket || client.WorldId != world) return null;
+                return CurrentBindingClockCut();
+            };
+        }
+
         private static double? CurrentBindingClockCut() =>
             TryGetSharedGameHours(out double hours) ? (double?)hours : null;
 

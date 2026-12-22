@@ -153,6 +153,17 @@ namespace SailwindCoop.ModApi
                 h.Scopes.WorldStatus != ModWorldStatus.Inactive && ModApiRuntime.TryGetSharedGameHours(out _));
         }
 
+        // Optional additive ABI-4 view of a confirmed, ordered bound value. No mod callback,
+        // mutation or authority inquiry is made by reading it.
+        public static Func<ushort, uint, Guid, string, Tuple<byte[], bool>> OpenConfirmedBindingView(string modGuid, byte scope, ushort keyId)
+        {
+            if (scope > (byte)ModStateScope.Scene || !CoopModApi.TryGetModHandle(modGuid, out var h) ||
+                !(h is ModApiRuntime.ModHandle owner)) return null;
+            var read = owner.StateBindings.OpenConfirmedBindingView((ModStateScope)scope, keyId, ModApiRuntime.OpenSessionBindingClock());
+            if (read == null) return null;
+            return (boat, item, player, scene) => TryScopeKey(scope, boat, item, player, scene, out var key) ? read(key) : null;
+        }
+
         public static bool MarkChanged(string modGuid, byte scope, ushort boat, uint item, Guid player, string scene, ushort keyId) =>
             CoopModApi.TryGetModHandle(modGuid, out var h) && h.Scopes.WorldStatus != ModWorldStatus.Inactive &&
             TryScopeKey(scope, boat, item, player, scene, out var key) && h.State.MarkChanged(key, keyId);

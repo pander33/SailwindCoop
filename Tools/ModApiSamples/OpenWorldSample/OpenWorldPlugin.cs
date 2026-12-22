@@ -15,15 +15,15 @@ namespace OpenWorldSample
     public sealed class OpenWorldPlugin : BaseUnityPlugin
     {
         public const string Id = "examples.sailwind.openworld";
-        private const ushort Timer = 1, Visits = 2, WorldDay = 3, HouseOwner = 4;
+        private const ushort Timer = 1, HouseOwner = 4;
         private const double DemoDuration = 6;
         private const int HousePrice = 500;
         private BoundItemTimers _timers;
         private ConfigEntry<KeyboardShortcut> _startShortcut, _readShortcut;
-        private readonly Dictionary<ushort, int> _visits = new Dictionary<ushort, int>();
         private readonly Dictionary<string, Guid> _houseOwners = new Dictionary<string, Guid>(StringComparer.Ordinal);
         private readonly Dictionary<Guid, string> _pendingOps = new Dictionary<Guid, string>();
-        private int _day = -1;
+        private ConfigEntry<KeyboardShortcut> _visitShortcut, _counterShortcut;
+        private BoundWorldCounters _counters;
         private Bridge _bridge;
         private IDisposable _place;
 
@@ -47,13 +47,6 @@ namespace OpenWorldSample
                 _readShortcut = Config.Bind("Controls", "ReadHeldItemTimer",
                     new KeyboardShortcut(KeyCode.F7, KeyCode.LeftControl), "Read the held item's timer without changing it.");
             }
-            Bridge.BindState(Id, Bridge.ScopeVessel, Visits, k => { int n; return _visits.TryGetValue(k.BoatIndex, out n) ? BitConverter.GetBytes(n) : null; },
-                (k, bytes, elapsed) => {
-                    if (bytes == null) _visits.Remove(k.BoatIndex);
-                    else _visits[k.BoatIndex] = NonNegativeInt(bytes);
-                }, null, _visits.Clear);
-            Bridge.BindState(Id, Bridge.ScopeGlobal, WorldDay, k => BitConverter.GetBytes(_day),
-                (k, bytes, elapsed) => _day = bytes == null ? -1 : NonNegativeInt(bytes), null, () => _day = -1);
             Bridge.BindState(Id, Bridge.ScopeScene, HouseOwner,
                 k => { Guid owner; return _houseOwners.TryGetValue(k.SceneKey, out owner) && owner != Guid.Empty ? owner.ToByteArray() : null; },
                 (k, bytes, elapsed) => {
@@ -61,25 +54,57 @@ namespace OpenWorldSample
                     else if (bytes.Length == 16) _houseOwners[k.SceneKey] = new Guid(bytes);
                     else throw new FormatException("Invalid house owner GUID");
                 }, null, _houseOwners.Clear);
+            if (Bridge.HasConfirmedBindingView)
+            {
+                _visitShortcut = Config.Bind("Controls", "VisitCurrentVessel", new KeyboardShortcut(KeyCode.F6, KeyCode.LeftControl, KeyCode.LeftShift), "Record one visit on the boat you simulate.");
+                _counterShortcut = Config.Bind("Controls", "ReadWorldCounters", new KeyboardShortcut(KeyCode.F6, KeyCode.LeftControl), "Read the observed vessel visits and completed world days.");
+                Bridge.OnAuthorityChanged(Id, ChangedAuthority);
+                _bridge.VesselSimulationReleased += ReleasedBoat;
+                _bridge.BubbleAuthorityChanged += ChangedBubble;
+            }
             _bridge.SessionStarted += Started;
             _bridge.SessionEnded += Ended;
             _bridge.NetworkTick += TickWorld;
         }
 
-        private static int NonNegativeInt(byte[] bytes)
+        private void ChangedAuthority(Key key, bool granted)
         {
-            if (bytes.Length != 4 || BitConverter.ToInt32(bytes, 0) < 0) throw new FormatException("Invalid counter");
-            return BitConverter.ToInt32(bytes, 0);
+            if (!granted && _counters != null) _counters.Released(key);
+        }
+
+        private void ReleasedBoat(ushort index, Guid vessel, string reason)
+        {
+            if (_counters != null) _counters.Released(Key.Vessel(index));
+        }
+
+        private void ChangedBubble(uint id, uint epoch, uint leader, bool leads, bool wasLeader, string reason)
+        {
+            if (_counters != null) _counters.VesselTopologyChanged();
+        }
+
+        private Guid CurrentVessel(ushort index)
+        {
+            Guid vessel;
+            return _bridge.TryGetVesselId(index, out vessel) ? vessel : Guid.Empty;
         }
 
         private void Started(byte topology, uint netId, Guid playerId, bool leader, bool worldAuthority)
         {
-            Bridge.SetWorldExecutorReady(Id, true); // An offer, not an assignment.
+            if (_counters != null) { _counters.Stop(); _counters = null; }
+            if (BoundWorldCounters.RunsIn(topology) && Bridge.HasConfirmedBindingView)
+            {
+                var counters = new BoundWorldCounters(Id, CurrentVessel,
+                    k => Bridge.IsInSession && Bridge.GetWorldStatus(Id) != Bridge.WorldInactive && Bridge.IsAuthorityFor(Id, k),
+                    (k, id) => Bridge.MarkChanged(Id, k, id));
+                if (counters.Start()) _counters = counters;
+            }
+            Bridge.SetWorldExecutorReady(Id, _counters != null); // An offer, not an assignment.
         }
 
         private void Ended(string reason)
         {
             ClosePlace();
+            if (_counters != null) { _counters.Stop(); _counters = null; }
             if (_timers != null) _timers.Clear();
             Bridge.SetWorldExecutorReady(Id, false);
         }
@@ -94,11 +119,7 @@ namespace OpenWorldSample
 
         private void TickWorld(float dt)
         {
-            double hours; int nativeDay; float localHour; bool paused;
-            if (!Bridge.TryGetSharedGameHours(out hours) ||
-                !Bridge.GetGameCalendar(out nativeDay, out localHour, out paused) || paused) return;
-            int day = (int)Math.Floor(hours / 24.0);
-            if (day != _day && CanMark(Key.Global(), WorldDay)) _day = day;
+            if (_counters != null) _counters.ObserveCalendar(ReadWorldHours());
         }
 
         // The source bridge returns the same accepted world-clock cut as state binding headers.
@@ -123,7 +144,21 @@ namespace OpenWorldSample
 
         private void Update()
         {
-            if (_timers == null || !GameState.playing || GameState.currentlyLoading || !Bridge.IsInSession) return;
+            if (!GameState.playing || GameState.currentlyLoading || !Bridge.IsInSession) return;
+            if (_counters != null && (_visitShortcut.Value.IsDown() || _counterShortcut.Value.IsDown()) && _bridge.GetExternalUiBlocks() == 0)
+            {
+                if (_visitShortcut.Value.IsDown())
+                    _bridge.ShowToast(VisitCurrentBoat() ? "Vessel visit queued for the server." : "Cannot record a visit: vessel, authority or state is not ready.");
+                else
+                {
+                    ushort boat; int visits, days;
+                    string count = TryGetLocalBoatIndex(out boat) && TryReadBoatVisits(boat, out visits) ? visits.ToString(CultureInfo.InvariantCulture) : "not observed";
+                    string calendar = _counters.TryReadDays(out days) ? days.ToString(CultureInfo.InvariantCulture) : "not observed";
+                    _bridge.ShowToast("Vessel visits: " + count + ". Completed world days: " + calendar + ".");
+                }
+                return;
+            }
+            if (_timers == null) return;
             bool start = _startShortcut.Value.IsDown();
             if ((!start && !_readShortcut.Value.IsDown()) || _bridge.GetExternalUiBlocks() != 0) return;
             var hand = FindObjectOfType<GoPointer>();
@@ -143,17 +178,23 @@ namespace OpenWorldSample
                 "Item timer: " + left.ToString("0.00", CultureInfo.InvariantCulture) + " game hours remaining.") : "Item timer unavailable or still syncing.");
         }
 
-        public bool VisitCurrentBoat()
+        private bool TryGetLocalBoatIndex(out ushort index)
         {
-            if (_bridge == null) return false;
-            Transform boat = _bridge.GetLocalBoat(); ushort index;
-            if (boat == null || !_bridge.TryGetBoatIndex(boat, out index)) return false;
-            int visits; _visits.TryGetValue(index, out visits);
-            if (visits == int.MaxValue || !CanMark(Key.Vessel(index), Visits)) return false;
-            _visits[index] = visits + 1; return true;
+            index = 0;
+            Transform boat = _bridge == null ? null : _bridge.GetLocalBoat();
+            return boat != null && _bridge.TryGetBoatIndex(boat, out index);
         }
 
-        public bool TryReadBoatVisits(ushort index, out int visits) { return _visits.TryGetValue(index, out visits); }
+        public bool VisitCurrentBoat()
+        {
+            ushort index;
+            return _counters != null && TryGetLocalBoatIndex(out index) && _counters.TryVisit(index);
+        }
+
+        public bool TryReadBoatVisits(ushort index, out int visits)
+        {
+            visits = 0; return _counters != null && _counters.TryReadBoat(index, out visits);
+        }
 
         public bool ObservePlace(string stableSceneKey, Vector3 localPosition)
         {
@@ -271,8 +312,9 @@ namespace OpenWorldSample
             Ended("unload");
             _pendingOps.Clear();
             Bridge.UnbindState(Id, Bridge.ScopeItem, Timer);
-            Bridge.UnbindState(Id, Bridge.ScopeVessel, Visits);
-            Bridge.UnbindState(Id, Bridge.ScopeGlobal, WorldDay);
+            Bridge.OffAuthorityChanged(Id, ChangedAuthority);
+            _bridge.VesselSimulationReleased -= ReleasedBoat;
+            _bridge.BubbleAuthorityChanged -= ChangedBubble;
             Bridge.UnbindState(Id, Bridge.ScopeScene, HouseOwner);
         }
     }

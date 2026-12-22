@@ -30,6 +30,7 @@ internal static partial class Program
         Test("Mod API v5: a self-synchronizing mod replaces the built-in adapter", () => TestModApiV5SelfSynced(tempRoot));
         Test("Mod API v5: one player owns the world, each place and each loose item", () => TestModApiV5ScopeAuthority(tempRoot));
         Test("Mod API v5: two groups keep one last value through meeting, parting and a crash", () => TestModApiV5TwoGroups(tempRoot));
+        Test("Mod API v5: the author sample counts visits and days once through merge, split, handover and a crash", () => TestModApiV5AuthorCounters(tempRoot));
     }
 
     private static void TestLegacyOperationMessages()

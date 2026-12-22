@@ -159,6 +159,25 @@ namespace SailwindCoop.ModApi
                 (e.Exists || e.Dirty || e.InFlight);
         }
 
+        // The returned view owns a registration, not a scope name. It observes server deltas or
+        // accepted receipts, never Capture data waiting in the client's write queue.
+        internal Func<ModStateKeyRef, Tuple<byte[], bool>> OpenConfirmedBindingView(ModStateScope scope,
+            ushort keyId, Func<double?> currentSessionClock)
+        {
+            uint id = BindingId(scope, keyId);
+            if (currentSessionClock == null || !_bindings.TryGetValue(id, out var owner) || !owner.WaitForWriteClock) return null;
+            return key =>
+            {
+                double? cut = currentSessionClock();
+                if (key.Scope != scope || !cut.HasValue || !_bindings.TryGetValue(id, out var here) || here != owner) return null;
+                if (!_entries.TryGetValue(new BoundKey { Key = key, KeyId = keyId }, out var e))
+                    return Tuple.Create<byte[], bool>(null, false); // Nothing observed; a first write still compares revision zero.
+                if (e.Binding != owner || e.ApplyPending || e.UnknownFormat || e.AwaitsServerValue ||
+                    (e.Exists && !(cut.Value >= e.WrittenHours))) return null;
+                return Tuple.Create(e.Exists ? (byte[])e.Data.Clone() : null, e.Dirty || e.InFlight);
+            };
+        }
+
         private bool SameCut(Entry entry, uint revision) =>
             _entries.TryGetValue(new BoundKey { Key = entry.Key, KeyId = entry.KeyId }, out var here) &&
             ReferenceEquals(here, entry) && here.Revision == revision;

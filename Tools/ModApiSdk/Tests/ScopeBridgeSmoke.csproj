@@ -11,6 +11,7 @@
     <Reference Include="UnityEngine"><HintPath>$(Managed)/UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(Managed)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="netstandard"><HintPath>$(Managed)/netstandard.dll</HintPath><Private>false</Private></Reference>
+    <Compile Include="../../ModApiSamples/OpenWorldSample/BoundWorldCounters.cs" Link="Sample/BoundWorldCounters.cs" Condition="'$(LegacyConsumer)' != 'true'"/>
     <Compile Include="../../ModApiSamples/OpenWorldSample/BoundItemTimers.cs" Link="Sample/BoundItemTimers.cs" Condition="'$(LegacyConsumer)' != 'true'"/>
     <Compile Include="$(BridgeSource)" Link="CoopModBridge.cs"/>
   </ItemGroup>

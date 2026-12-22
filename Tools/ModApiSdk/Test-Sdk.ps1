@@ -38,6 +38,7 @@ $required = @(
     'Samples/LanternCrate/world-content.v1.json',
     'Samples/OpenWorldSample/OpenWorldSample.csproj',
     'Samples/OpenWorldSample/BoundItemTimers.cs',
+    'Samples/OpenWorldSample/BoundWorldCounters.cs',
     'Samples/OpenWorldSample/OpenWorldPlugin.cs',
     'Samples/OpenWorldSample/README.md',
     'docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md',
