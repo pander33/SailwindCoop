@@ -9,12 +9,13 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class EconomyEngine
     {
-        private const string DiceEscrowKey = "dice_escrow";
+        internal const string DiceEscrowKey = "dice_escrow";
         private const uint DiceEscrowV1 = 0x44455331; // DES1
+        private const uint DiceEscrowV2 = 0x44455332; // DES2: DES1 plus the match each entry belongs to
         private const byte LegacyDiceEscrowWalTag = 13;
         private const byte DiceEscrowWalTag = 14;
         private const int MaxDiceEscrows = 256;
-        private const int MaxDiceEscrowBytes = 8 + MaxDiceEscrows * (19 + DiceGame.MaxSeats * 36);
+        private const int MaxDiceEscrowBytes = 8 + MaxDiceEscrows * (36 + DiceGame.MaxSeats * 36);
 
         private sealed class DiceClaim
         {
@@ -28,6 +29,9 @@ namespace SailwindCoop.WorldServer
             public byte Currency;
             public bool Closing;
             public DiceClaim[] Claims;
+            // Empty in DES1 and in stakes carried over from it: such an entry never becomes a recorded match.
+            public Guid MatchId;
+            public byte Mode;
         }
 
         internal enum DiceWalletKind : byte { Personal = 0, Treasury = 1, Reserve = 2 }
@@ -91,6 +95,9 @@ namespace SailwindCoop.WorldServer
         }
 
         internal bool TryFundDiceEscrow(Guid id, byte currency, int stake, Guid[] players, long utcMs)
+            => TryFundDice(id, currency, stake, players, utcMs, Guid.Empty, 0);
+
+        private bool TryFundDice(Guid id, byte currency, int stake, Guid[] players, long utcMs, Guid matchId, byte mode)
         {
             lock (_txLock)
             {
@@ -99,7 +106,7 @@ namespace SailwindCoop.WorldServer
                     players.Contains(Guid.Empty) || players.Distinct().Count() != players.Length)
                     return false;
                 var current = GetDiceEscrows();
-                if (current.ContainsKey(id) || current.Count >= MaxDiceEscrows)
+                if (!CanOpenDiceEscrow(current, id, matchId))
                     return false;
 
                 foreach (Guid pid in players)
@@ -117,7 +124,7 @@ namespace SailwindCoop.WorldServer
 
                 // Re-read post-hook balances. Several seats may use the same treasury.
                 current = GetDiceEscrows();
-                if (current.ContainsKey(id) || current.Count >= MaxDiceEscrows) return false;
+                if (!CanOpenDiceEscrow(current, id, matchId)) return false;
                 var changes = new Dictionary<int[], DiceBalance>();
                 var claims = new DiceClaim[players.Length];
                 for (int i = 0; i < players.Length; i++)
@@ -133,11 +140,15 @@ namespace SailwindCoop.WorldServer
                     claims[i] = new DiceClaim { Player = pid, Crew = crew?.CrewId ?? Guid.Empty, Amount = stake };
                 }
 
+                // A world with match storage takes no stakes it could not link to a result.
+                bool linked = UsesDiceMatches;
+                if (linked && (matchId == Guid.Empty || !DiceMatchStore.HasRoom(_db) || !PrepareDiceMatchWrite())) return false;
                 var next = new Dictionary<Guid, DiceEscrow>(current)
                 {
-                    [id] = new DiceEscrow { Currency = currency, Claims = claims }
+                    [id] = new DiceEscrow { Currency = currency, Claims = claims, MatchId = linked ? matchId : Guid.Empty, Mode = linked ? mode : (byte)0 }
                 };
-                var receipt = CommitDiceEscrow(next, currency, changes.Values.ToArray(), utcMs);
+                var receipt = linked ? CommitDiceMatch(DiceMatchAction.Fund, next, currency, changes.Values.ToArray(), null, utcMs)
+                    : CommitDiceEscrow(next, currency, changes.Values.ToArray(), utcMs);
                 foreach (Guid pid in players)
                     NotifyCommittedEconomyOp(receipt, WalOpKind.DiceSettle, pid, -1, -stake, currency, 0, 0, utcMs);
                 return true;
@@ -168,7 +179,40 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private bool CanOpenDiceEscrow(Dictionary<Guid, DiceEscrow> current, Guid id, Guid matchId) =>
+            !current.ContainsKey(id) && current.Count < MaxDiceEscrows && (matchId == Guid.Empty ||
+                current.Values.All(e => e.MatchId != matchId) && !DiceMatchStore.TryFind(_db, matchId, out _, out _));
+
         private bool CloseDiceEscrowLocked(Guid id, DiceEscrow escrow, Guid[] winners, long utcMs)
+        {
+            if (!escrow.Closing && escrow.MatchId != Guid.Empty)
+            {
+                if (winners != null) throw new InvalidOperationException("Linked dice stakes are paid only by the result of their match.");
+                return CancelDiceMatchLocked(id, escrow, utcMs);
+            }
+            var next = new Dictionary<Guid, DiceEscrow>(GetDiceEscrows());
+            StageDiceClose(id, escrow, winners, next, out DiceBalance[] changes, out List<DiceClaim> credited);
+            if (escrow.Closing && credited.Count == 0) return false;
+            OperationReceiptMsg receipt;
+            if (DiceMatchStore.IsEnabled(_db))
+            {
+                if (!PrepareDiceMatchWrite()) return false;
+                receipt = CommitDiceMatch(DiceMatchAction.Release, next, escrow.Currency, changes, null, utcMs);
+            }
+            else receipt = CommitDiceEscrow(next, escrow.Currency, changes, utcMs);
+            NotifyDiceCredits(receipt, credited, escrow.Currency, utcMs);
+            return credited.Count != 0;
+        }
+
+        private void NotifyDiceCredits(OperationReceiptMsg receipt, List<DiceClaim> credited, byte currency, long utcMs)
+        {
+            foreach (DiceClaim claim in credited)
+                NotifyCommittedEconomyOp(receipt, WalOpKind.DiceSettle, claim.Player, -1, claim.Amount, currency, 0, 0, utcMs);
+        }
+
+        // Pays what the target wallets can take now. The rest stays as a closing entry in the next set.
+        private void StageDiceClose(Guid id, DiceEscrow escrow, Guid[] winners, Dictionary<Guid, DiceEscrow> next,
+            out DiceBalance[] balances, out List<DiceClaim> credited)
         {
             DiceClaim[] targets = escrow.Claims;
             if (!escrow.Closing && winners != null && winners.Length > 0 &&
@@ -187,7 +231,7 @@ namespace SailwindCoop.WorldServer
 
             var changes = new Dictionary<int[], DiceBalance>();
             var pending = new List<DiceClaim>();
-            var credited = new List<DiceClaim>();
+            credited = new List<DiceClaim>();
             foreach (DiceClaim claim in targets)
             {
                 // Refund or settle into the funding wallet, even if the member switched
@@ -221,16 +265,12 @@ namespace SailwindCoop.WorldServer
                 credited.Add(claim);
             }
 
-            if (escrow.Closing && credited.Count == 0) return false;
-            var next = new Dictionary<Guid, DiceEscrow>(GetDiceEscrows());
             if (pending.Count == 0)
                 next.Remove(id);
             else
-                next[id] = new DiceEscrow { Closing = true, Currency = escrow.Currency, Claims = pending.ToArray() };
-            var receipt = CommitDiceEscrow(next, escrow.Currency, changes.Values.ToArray(), utcMs);
-            foreach (DiceClaim claim in credited)
-                NotifyCommittedEconomyOp(receipt, WalOpKind.DiceSettle, claim.Player, -1, claim.Amount, escrow.Currency, 0, 0, utcMs);
-            return credited.Count != 0;
+                next[id] = new DiceEscrow { Closing = true, Currency = escrow.Currency, Claims = pending.ToArray(),
+                    MatchId = escrow.MatchId, Mode = escrow.Mode };
+            balances = changes.Values.ToArray();
         }
 
         private int[] DiceTargetWallet(Guid id, DiceWalletKind kind)
@@ -246,44 +286,56 @@ namespace SailwindCoop.WorldServer
             if (_diceEscrows == null)
             {
                 _db.Sidecars.TryGetValue(DiceEscrowKey, out byte[] bytes);
-                _diceEscrows = DecodeDiceEscrows(bytes);
+                _diceEscrows = DecodeDiceEscrows(bytes, out _);
             }
             return _diceEscrows;
         }
 
+        private static byte[] EncodeDiceEscrows(Dictionary<Guid, DiceEscrow> set, bool linked) => EncodeFacts(bw =>
+        {
+            bw.Write(linked ? DiceEscrowV2 : DiceEscrowV1);
+            bw.Write(set.Count);
+            foreach (var kv in set.OrderBy(e => e.Key))
+            {
+                bw.Write(kv.Key.ToByteArray());
+                bw.Write(kv.Value.Currency);
+                bw.Write(kv.Value.Closing);
+                if (linked)
+                {
+                    bw.Write(kv.Value.MatchId.ToByteArray());
+                    bw.Write(kv.Value.Mode);
+                }
+                bw.Write((byte)kv.Value.Claims.Length);
+                foreach (DiceClaim claim in kv.Value.Claims)
+                {
+                    bw.Write(claim.Player.ToByteArray());
+                    bw.Write(claim.Crew.ToByteArray());
+                    bw.Write(claim.Amount);
+                }
+            }
+        });
+
+        private static void WriteDiceBalances(BinaryWriter bw, DiceBalance[] changes)
+        {
+            bw.Write((byte)changes.Length);
+            foreach (DiceBalance b in changes)
+            {
+                bw.Write(b.Id.ToByteArray());
+                bw.Write((byte)b.Kind);
+                bw.Write(b.After);
+            }
+        }
+
         private OperationReceiptMsg CommitDiceEscrow(Dictionary<Guid, DiceEscrow> next, byte currency, DiceBalance[] changes, long utcMs)
         {
-            byte[] updated = EncodeFacts(bw =>
-            {
-                bw.Write(DiceEscrowV1);
-                bw.Write(next.Count);
-                foreach (var kv in next.OrderBy(e => e.Key))
-                {
-                    bw.Write(kv.Key.ToByteArray());
-                    bw.Write(kv.Value.Currency);
-                    bw.Write(kv.Value.Closing);
-                    bw.Write((byte)kv.Value.Claims.Length);
-                    foreach (DiceClaim claim in kv.Value.Claims)
-                    {
-                        bw.Write(claim.Player.ToByteArray());
-                        bw.Write(claim.Crew.ToByteArray());
-                        bw.Write(claim.Amount);
-                    }
-                }
-            });
+            byte[] updated = EncodeDiceEscrows(next, linked: false);
             byte[] facts = EncodeFacts(bw =>
             {
                 bw.Write(DiceEscrowWalTag);
                 bw.Write(updated.Length);
                 bw.Write(updated);
                 bw.Write(currency);
-                bw.Write((byte)changes.Length);
-                foreach (DiceBalance b in changes)
-                {
-                    bw.Write(b.Id.ToByteArray());
-                    bw.Write((byte)b.Kind);
-                    bw.Write(b.After);
-                }
+                WriteDiceBalances(bw, changes);
             });
             var receipt = CommitAndReceipt(WalOpKind.DiceEscrow, Guid.Empty, Guid.NewGuid(), utcMs, facts, Array.Empty<byte>(),
                 opId => ApplyDiceEscrowWrite(next, updated, currency, changes, opId));
@@ -294,6 +346,12 @@ namespace SailwindCoop.WorldServer
 
         private void ApplyDiceEscrowWrite(Dictionary<Guid, DiceEscrow> next, byte[] bytes, byte currency, DiceBalance[] changes, ulong opId)
         {
+            StoreDiceEscrows(next, bytes, currency, changes, money: true);
+            AdvanceOp(opId);
+        }
+
+        private void StoreDiceEscrows(Dictionary<Guid, DiceEscrow> next, byte[] bytes, byte currency, DiceBalance[] changes, bool money)
+        {
             foreach (DiceBalance b in changes)
                 b.Wallet[currency] = b.After;
             if (next.Count == 0)
@@ -301,22 +359,34 @@ namespace SailwindCoop.WorldServer
             else
                 _db.Sidecars[DiceEscrowKey] = bytes;
             _diceEscrows = next;
-            unchecked { _diceSaveRevision++; }
-            AdvanceOp(opId);
+            if (money) unchecked { _diceSaveRevision++; }
         }
 
         private void ReplayDiceEscrow(BinaryReader reader, WalRecord record, byte tag)
         {
             if (record.OpKind != (ushort)WalOpKind.DiceEscrow)
                 throw new InvalidDataException("Invalid dice escrow WAL type.");
+            if (DiceMatchStore.IsEnabled(_db))
+                throw new InvalidDataException("A released dice record cannot follow linked dice storage.");
             int size = reader.ReadInt32();
             if (size < 8 || size > MaxDiceEscrowBytes || size > reader.BaseStream.Length - reader.BaseStream.Position)
                 throw new InvalidDataException("Invalid dice escrow WAL length.");
             byte[] bytes = reader.ReadBytes(size);
-            var next = DecodeDiceEscrows(bytes);
+            var next = DecodeDiceEscrows(bytes, out bool linked);
             byte currency = reader.ReadByte();
+            if (linked || currency >= 4) throw new InvalidDataException("Invalid dice escrow WAL balances.");
+            // Tag 13 wrote a Boolean, with false always meaning physical Currencies;
+            // old WAL must not re-route that mutation according to current membership.
+            var changes = ReadDiceBalances(reader, tag == LegacyDiceEscrowWalTag ? DiceWalletKind.Treasury : DiceWalletKind.Reserve);
+            if (reader.BaseStream.Position != reader.BaseStream.Length)
+                throw new InvalidDataException("Invalid dice escrow WAL balances.");
+            ApplyDiceEscrowWrite(next, bytes, currency, changes, record.OperationId);
+        }
+
+        private DiceBalance[] ReadDiceBalances(BinaryReader reader, DiceWalletKind lastKind)
+        {
             int count = reader.ReadByte();
-            if (currency >= 4 || count > DiceGame.MaxSeats || reader.BaseStream.Length - reader.BaseStream.Position != count * 21L)
+            if (count > DiceGame.MaxSeats || reader.BaseStream.Length - reader.BaseStream.Position < count * 21L)
                 throw new InvalidDataException("Invalid dice escrow WAL balances.");
             var changes = new DiceBalance[count];
             var wallets = new HashSet<int[]>();
@@ -324,21 +394,19 @@ namespace SailwindCoop.WorldServer
             {
                 Guid target = new Guid(reader.ReadBytes(16));
                 byte rawKind = reader.ReadByte();
-                // Tag 13 wrote a Boolean, with false always meaning physical Currencies;
-                // old WAL must not re-route that mutation according to current membership.
-                if (rawKind > (tag == LegacyDiceEscrowWalTag ? (byte)DiceWalletKind.Treasury : (byte)DiceWalletKind.Reserve))
-                    throw new InvalidDataException("Unknown dice escrow wallet in WAL.");
+                if (rawKind > (byte)lastKind) throw new InvalidDataException("Unknown dice escrow wallet in WAL.");
                 var kind = (DiceWalletKind)rawKind;
                 int after = reader.ReadInt32();
                 int[] wallet = DiceTargetWallet(target, kind);
                 if (wallet == null || !wallets.Add(wallet)) throw new InvalidDataException("Missing or repeated dice escrow wallet in WAL.");
                 changes[i] = new DiceBalance { Id = target, Kind = kind, After = after, Wallet = wallet };
             }
-            ApplyDiceEscrowWrite(next, bytes, currency, changes, record.OperationId);
+            return changes;
         }
 
-        private static Dictionary<Guid, DiceEscrow> DecodeDiceEscrows(byte[] bytes)
+        private static Dictionary<Guid, DiceEscrow> DecodeDiceEscrows(byte[] bytes, out bool linked)
         {
+            linked = false;
             var entries = new Dictionary<Guid, DiceEscrow>();
             if (bytes == null) return entries;
             if (bytes.Length < 8 || bytes.Length > MaxDiceEscrowBytes)
@@ -346,16 +414,31 @@ namespace SailwindCoop.WorldServer
             using (var stream = new MemoryStream(bytes, false))
             using (var reader = new BinaryReader(stream))
             {
-                if (reader.ReadUInt32() != DiceEscrowV1)
+                uint version = reader.ReadUInt32();
+                linked = version == DiceEscrowV2;
+                if (!linked && version != DiceEscrowV1)
                     throw new InvalidDataException("Unsupported dice escrow checkpoint version.");
                 int count = reader.ReadInt32();
-                if (count < 0 || count > MaxDiceEscrows || count * 55L > stream.Length - stream.Position)
+                if (count < 0 || count > MaxDiceEscrows || count * (linked ? 72L : 55L) > stream.Length - stream.Position)
                     throw new InvalidDataException("Invalid dice escrow count.");
+                var matches = new HashSet<Guid>();
                 for (int i = 0; i < count; i++)
                 {
                     Guid id = new Guid(reader.ReadBytes(16));
                     byte currency = reader.ReadByte();
-                    bool closing = reader.ReadBoolean();
+                    byte state = reader.ReadByte();
+                    if (linked && state > 1) throw new InvalidDataException("Invalid dice escrow state.");
+                    bool closing = state != 0;
+                    Guid match = Guid.Empty;
+                    byte mode = 0;
+                    if (linked)
+                    {
+                        if (stream.Length - stream.Position < 18) throw new InvalidDataException("Truncated dice escrow entry.");
+                        match = new Guid(reader.ReadBytes(16));
+                        mode = reader.ReadByte();
+                        if (mode > 1 || match == Guid.Empty && mode != 0 || match == id || match != Guid.Empty && !matches.Add(match))
+                            throw new InvalidDataException("Invalid or repeated dice match link.");
+                    }
                     int claimCount = reader.ReadByte();
                     if (id == Guid.Empty || entries.ContainsKey(id) || currency >= 4 ||
                         claimCount < (closing ? 1 : 2) || claimCount > DiceGame.MaxSeats || claimCount * 36L > stream.Length - stream.Position)
@@ -372,7 +455,10 @@ namespace SailwindCoop.WorldServer
                             throw new InvalidDataException("Invalid dice escrow claimant.");
                         claims[j] = new DiceClaim { Player = player, Crew = crew, Amount = amount };
                     }
-                    entries.Add(id, new DiceEscrow { Currency = currency, Closing = closing, Claims = claims });
+                    // One stake per seat is what links the claims to a recorded result.
+                    if (match != Guid.Empty && !closing && claims.Any(c => c.Amount != claims[0].Amount))
+                        throw new InvalidDataException("Unequal stakes in a linked dice escrow.");
+                    entries.Add(id, new DiceEscrow { Currency = currency, Closing = closing, Claims = claims, MatchId = match, Mode = mode });
                 }
                 if (stream.Position != stream.Length) throw new InvalidDataException("Extra dice escrow checkpoint bytes.");
             }

@@ -44,6 +44,7 @@
     <Compile Include="..\Sync\Save\TradeWorldIdentity.cs" Link="Sync\Save\TradeWorldIdentity.cs" />
     <Compile Include="..\Sync\Save\SaveCompression.cs" Link="Sync\Save\SaveCompression.cs" />
     <Compile Include="..\Sync\Dice\DiceGame.cs" Link="Sync\Dice\DiceGame.cs" />
+    <Compile Include="..\Sync\Dice\DiceJournal.cs" Link="Sync\Dice\DiceJournal.cs" />
     <Compile Include="..\Sync\Dice\LiarDiceGame.cs" Link="Sync\Dice\LiarDiceGame.cs" />
     <Compile Include="..\Sync\Bubbles\IAuthorityContext.cs" Link="Sync\Bubbles\IAuthorityContext.cs" />
     <Compile Include="..\Sync\Bubbles\CoopSessionContext.cs" Link="Sync\Bubbles\CoopSessionContext.cs" />
