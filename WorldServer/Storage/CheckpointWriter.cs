@@ -611,7 +611,8 @@ namespace SailwindCoop.WorldServer
             bool catalog, bool verifyEmbeddedStop, byte[] stoppedBefore, Action beforeCommit = null)
         {
             // The common staged file is flushed before the single rename
-            // boundary. A stopped Embedded world cannot retry an unknown rename.
+            // boundary. A stopped Embedded world cannot retry an unknown rename,
+            // only one that provably left the old pointer in place.
             AtomicSaveFile.WriteStaged(_currentManifestPath, s => s.Write(bytes, 0, bytes.Length), staged =>
             {
                 beforeCommit?.Invoke();
@@ -622,7 +623,8 @@ namespace SailwindCoop.WorldServer
                 try
                 {
                     if (verifyEmbeddedStop)
-                        AtomicSaveFile.CommitOnce(staged, _currentManifestPath, preserveBackup, replaceExisting: original != null);
+                        AtomicSaveFile.CommitUnchanged(staged, _currentManifestPath, preserveBackup, replaceExisting: original != null,
+                            () => { beforeCommit?.Invoke(); return CurrentPointerStillMatches(original); });
                     else
                         AtomicSaveFile.Commit(staged, _currentManifestPath, preserveBackup);
                 }

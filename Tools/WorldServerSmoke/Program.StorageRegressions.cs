@@ -21,6 +21,8 @@ internal static partial class Program
             () => TestDirectoryPublicationRetry(root));
         Test("Embedded final save repairs a primary pointer that was already damaged at open",
             () => TestEmbeddedStopAfterBackupOpen(root));
+        Test("Embedded stop waits out a briefly open pointer and never overwrites a changed one",
+            () => TestEmbeddedStopBrieflyLockedPointer(root));
         Test("Embedded final save still fences a damaged pointer that changed after open",
             () => TestEmbeddedStopAfterBackupOpenChanged(root));
     }
@@ -201,6 +203,45 @@ internal static partial class Program
             current.Generation == saved, "the primary pointer is repaired by the final save");
         var backup = GenerationManifest.FromJson(File.ReadAllText(pointer + ".bak"));
         Assert(backup.Generation == opened, "the damaged bytes never replace the good backup");
+    }
+
+    private static void TestEmbeddedStopBrieflyLockedPointer(string root)
+    {
+        if (!OperatingSystem.IsWindows()) return; // Only Windows refuses to replace an open file.
+        foreach (bool replaced in new[] { false, true })
+        {
+            string world = Path.Combine(root, "stop-brief-lock-" + replaced);
+            string pointer = Path.Combine(world, "current.manifest");
+            var cfg = new ServerConfig { WorldId = "stop-brief-lock-" + replaced, UseRealStarterWorld = false, PauseWhenEmpty = false };
+            using var host = new WorldServerHost(world, new MainMenuExitTransport(), cfg);
+            host.EmbeddedOwnerPlayerId = Guid.NewGuid();
+            host.WriteEmbeddedCheckpoint();
+            long opened = host.WriteEmbeddedCheckpoint().Generation;
+            byte[] foreign = File.ReadAllBytes(pointer).Append((byte)' ').ToArray();
+            System.Threading.Tasks.Task release = null;
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = () =>
+            {
+                // Like a scanner: others may read the file, nobody may replace it. In the second case the
+                // file is also different once it is free, so the stop must not publish over it.
+                var scanner = new FileStream(pointer, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+                release = System.Threading.Tasks.Task.Run(() =>
+                {
+                    System.Threading.Thread.Sleep(90);
+                    if (replaced) { scanner.Write(foreign, 0, foreign.Length); scanner.Flush(); }
+                    scanner.Dispose();
+                });
+            };
+            bool stopped = host.TryPrepareMenuStop() && host.TrySaveAndDrainEmbeddedForMenu(null, out _);
+            release.Wait();
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = null;
+            if (replaced)
+                Assert(!stopped && host.RequiresStorageRecovery && File.ReadAllBytes(pointer).SequenceEqual(foreign),
+                    "a pointer changed between two attempts is never overwritten");
+            else
+                Assert(stopped && !host.RequiresStorageRecovery && host.Checkpoints.CurrentGeneration > opened &&
+                    CheckpointWriter.TryLoadCurrentValidReadOnly(world, out _, out _, out var current) &&
+                    current.Generation == host.Checkpoints.CurrentGeneration, "a briefly open pointer does not fail the stop");
+        }
     }
 
     private static void TestEmbeddedStopAfterBackupOpenChanged(string root)

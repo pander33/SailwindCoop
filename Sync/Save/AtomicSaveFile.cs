@@ -386,6 +386,28 @@ namespace SailwindCoop.Sync
                 File.Move(stagedPath, path);
         }
 
+        // Retries only a refusal that provably changed nothing: the staged file is still here and the target is
+        // still the caller's old one, both after the failure and again after the pause. A scanner or indexer that
+        // has just opened the target blocks its replacement for a moment on Windows.
+        internal static void CommitUnchanged(string stagedPath, string path, bool preserveBackup, bool replaceExisting,
+            Func<bool> targetUnchanged)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    CommitOnce(stagedPath, path, preserveBackup, replaceExisting);
+                    return;
+                }
+                catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) &&
+                    attempt < DirectoryRetryDelaysMs.Length && File.Exists(stagedPath) && targetUnchanged())
+                {
+                    Thread.Sleep(DirectoryRetryDelaysMs[attempt]);
+                    if (!targetUnchanged()) throw;
+                }
+            }
+        }
+
         internal static void CommitVanillaSlot(string stagedPath, string path)
         {
             using (AcquireVanillaSlotWriter(path))
