@@ -220,6 +220,20 @@ internal static class DedicatedItemTests
             Check(!Calls("NotifyDrop").Contains(gate) && !Calls("NotifyPickup").Contains(gate) &&
                 Calls("IsLooseHandoverItem").Contains("CanEnterPendingDynamic"),
                 "the guard must not block explicit player actions or add mounted hooks to loose handover");
+            var retain = Calls("TryObserveRetainedEmbeddedWall");
+            Check(retain.Contains(gate) && retain.Contains("GuardsNativeLampPlacement") &&
+                retain.Contains("CaptureSnapshot") && retain.Contains("get_ItemLedger") &&
+                !retain.Any(n => n.StartsWith("set_") || n == "SetPositionAndRotation" || n == "Send"),
+                "the Embedded fallback can observe a current passive wall, but cannot move or publish it");
+
+            var bubbles = plugin.MainModule.GetType("SailwindCoop.Sync.BubbleClientController");
+            var periodic = bubbles.Methods.Single(m => m.Name == "CaptureCurrentCheckpoint").Body.Instructions;
+            var embedded = bubbles.Methods.Single(m => m.Name == "CaptureEmbeddedOwnerCheckpoint").Body.Instructions;
+            Check(periodic.Any(i => i.Operand is MethodReference called && called.Name == "CaptureCheckpoint" &&
+                    i.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldnull) &&
+                embedded.Any(i => i.Operand is MethodReference called && called.Name == "CaptureCheckpoint" &&
+                    i.Previous.OpCode.Code != Mono.Cecil.Cil.Code.Ldnull),
+                "only the Embedded in-process checkpoint capture collects retention witnesses");
         });
 
         test("A blocked first deck spawn resumes only for its original item under current authority", () =>
@@ -509,7 +523,10 @@ internal static class DedicatedItemTests
                   Calls("TryApplyItemState", "PlacementPending") &&
                   Calls("BroadcastSpawn", "PlacementPending") &&
                   Calls("BroadcastDespawn", "PlacementPending") &&
-                  Calls("IsSharedSaveableItem", "TryGet") &&
+                  Calls("IsSharedSaveableItem", "HasResolvedSharedDeckPlacement") &&
+                  Calls("TryObserveRetainedEmbeddedWall", "HasResolvedSharedDeckPlacement") &&
+                  items.Methods.Single(m => m.Name == "HasResolvedSharedDeckPlacement").Body.Instructions.Count(
+                      i => i.Operand is MethodReference called && called.Name == "TryGet") == 2 &&
                   Calls("ReconcileDedicatedBootstrapItemsInPlace", "FreezePendingStoredReplica") &&
                   Calls("ReconcileDedicatedBootstrapItemsInPlace", "BootstrapAttachmentReady") &&
                   Calls("ReconcileBootstrapMembership", "FreezePendingStoredReplica") &&
