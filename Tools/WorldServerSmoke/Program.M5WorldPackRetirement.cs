@@ -13,6 +13,8 @@ internal static partial class Program
             Console.WriteLine("SKIP M5 source retirement: requires a local fixed Windows test volume.");
             return;
         }
+        Test("M5 operator plans a fresh fenced Dedicated delivery without writes and recovers its one immutable attempt",
+            () => M5OperatorCliDelivery(root));
         Test("M5 operator CLI reopens exact stopped evidence and requires separate action-specific confirmations",
             () => M5OperatorCli(root));
         Test("M5 one exact retirement retains the original read-only image and rejects a competing attempt",

@@ -13,7 +13,7 @@ namespace SailwindCoop.WorldServer
 
         internal sealed class Intent
         {
-            internal readonly string Source, Stage, Destination, Fingerprint;
+            internal readonly string Source, Stage, Destination, Fingerprint, SourceConfigDigest, SourceLineage;
             internal readonly TargetShell Shell;
             internal readonly Guid WorldId, OwnerPlayerId;
             internal readonly ulong WorldEpoch, OperationId;
@@ -32,6 +32,8 @@ namespace SailwindCoop.WorldServer
                 Generation = cut.Generation;
                 OperationId = cut.OperationId;
                 Fingerprint = cut.Fingerprint;
+                SourceConfigDigest = cut.PrimaryConfigDigest;
+                SourceLineage = cut.BindDeliveredImage(Fingerprint);
                 PendingRecipient = cut.PendingRecipient;
             }
         }
@@ -41,6 +43,7 @@ namespace SailwindCoop.WorldServer
         private readonly StoppedWorldCopyCut _selected;
         private readonly StoppedWorldCopyCut.PreparedStage _verified;
         private readonly StoppedWorldPackCopy _createdCopy;
+        private readonly bool _requireUnretiredSource;
         private bool _operationActive;
         internal Intent Preview { get; }
 #if HEADLESS_SERVER
@@ -49,13 +52,14 @@ namespace SailwindCoop.WorldServer
 #endif
 
         private StoppedWorldPackPreparation(CheckpointWriter source, CheckpointWriter stage, StoppedWorldCopyCut selected,
-            StoppedWorldCopyCut.PreparedStage verified, Intent preview, StoppedWorldPackCopy createdCopy)
+            StoppedWorldCopyCut.PreparedStage verified, Intent preview, StoppedWorldPackCopy createdCopy, bool requireUnretiredSource)
         {
             _source = source;
             _stage = stage;
             _selected = selected;
             _verified = verified;
             _createdCopy = createdCopy;
+            _requireUnretiredSource = requireUnretiredSource;
             Preview = preview;
         }
 
@@ -71,9 +75,15 @@ namespace SailwindCoop.WorldServer
             => PrepareCore(sourceDirectory, emptyStageDirectory, proposedDestination, shell,
                 selectedCurrentFingerprint, selectedLocalIdentityPath, createCopy: true);
 
+        // A user-facing transfer is stricter than copying an inert stage for inspection.
+        internal static StoppedWorldPackPreparation CreateVerifiedActiveSourceStage(string sourceDirectory, string emptyStageDirectory,
+            string proposedDestination, TargetShell shell, string selectedCurrentFingerprint, string selectedLocalIdentityPath)
+            => PrepareCore(sourceDirectory, emptyStageDirectory, proposedDestination, shell,
+                selectedCurrentFingerprint, selectedLocalIdentityPath, createCopy: true, requireUnretiredSource: true);
+
         private static StoppedWorldPackPreparation PrepareCore(string sourceDirectory, string stagedDirectory,
             string proposedDestination, TargetShell shell, string selectedCurrentFingerprint, string selectedLocalIdentityPath,
-            bool createCopy)
+            bool createCopy, bool requireUnretiredSource = false)
         {
             string source = ResolveNamedDirectory(sourceDirectory);
             string stage = ResolveNamedDirectory(stagedDirectory);
@@ -88,6 +98,7 @@ namespace SailwindCoop.WorldServer
             {
                 sourceLease = CheckpointWriter.OpenExistingStoppedWorld(source);
                 var cut = StoppedWorldCopyCut.CaptureForFullTransfer(sourceLease, selectedCurrentFingerprint, selectedLocalIdentityPath);
+                if (requireUnretiredSource) cut.RequireUnretiredSource();
                 if (shell == TargetShell.Embedded &&
                     !string.Equals(Path.GetFileName(destination), cut.WorldId, StringComparison.Ordinal))
                     throw new InvalidDataException("An Embedded destination must be named for the selected world UUID.");
@@ -106,7 +117,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("This staged configuration requires server plugins and a Dedicated destination.");
                 RequirePrivateLayout(source, stage, destination);
                 return new StoppedWorldPackPreparation(sourceLease, stageLease, cut, verified,
-                    new Intent(source, stage, destination, shell, cut), copy);
+                    new Intent(source, stage, destination, shell, cut), copy, requireUnretiredSource);
             }
             catch
             {
@@ -242,6 +253,7 @@ namespace SailwindCoop.WorldServer
             RequirePrivateLayout(Preview.Source, Preview.Stage, Preview.Destination, destinationMustBeAbsent);
             _createdCopy?.RecheckFiles();
             _verified.Recheck();
+            if (_requireUnretiredSource) _selected.RequireUnretiredSource();
             RequirePrivateLayout(Preview.Source, Preview.Stage, Preview.Destination, destinationMustBeAbsent);
         }
 

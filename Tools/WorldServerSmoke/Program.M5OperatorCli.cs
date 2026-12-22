@@ -7,6 +7,86 @@ using SailwindCoop.WorldServer;
 
 internal static partial class Program
 {
+    private static void M5OperatorCliDelivery(string root)
+    {
+        var world = new M5OwnedPackFixture(root);
+        string parent = Path.Combine(root, "cli-out-" + Guid.NewGuid().ToString("N"));
+        string other = Path.Combine(root, "cli-other-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(parent); Directory.CreateDirectory(other);
+        byte[] key = File.ReadAllBytes(world.OwnerKey);
+        var original = M4FileSnapshot(world.Source);
+        (int exit, string text) Cmd(string verb, string where, string owner, params string[] tail)
+        {
+            using var output = new StringWriter(); using var errors = new StringWriter();
+            var args = new[] { "--world-pack", verb, "--source", world.Source,
+                verb == "inspect" ? "--destination" : "--under", where, "--owner-key", owner }.Concat(tail).ToArray();
+            int rc = StoppedWorldPackCli.Run(args, output, errors);
+            return (rc, rc == 0 ? output.ToString() : errors.ToString());
+        }
+        JsonElement Good((int exit, string text) response)
+        {
+            Assert(response.exit == 0, "CLI delivery: " + response.text);
+            using var doc = JsonDocument.Parse(response.text); return doc.RootElement.Clone();
+        }
+        var preview = Good(Cmd("plan-dedicated", parent, world.OwnerKey));
+        var attempt = preview.GetProperty("attempt").GetString();
+        var token = preview.GetProperty("confirmation").GetString();
+        var locator = preview.GetProperty("locator").GetString();
+        Assert(preview.GetProperty("world").GetGuid() == world.WorldId && preview.GetProperty("owner").GetGuid() == world.Owner &&
+            preview.GetProperty("pendingRecipient").GetGuid() == world.Recipient &&
+            Good(Cmd("plan-dedicated", parent, world.OwnerKey, "--attempt", attempt)).GetProperty("confirmation").GetString() == token &&
+            !Directory.EnumerateFileSystemEntries(parent).Any(), "The stable plan creates no file or directory under the selected output.");
+        string[] go = { "--attempt", attempt, "--confirm", token };
+        Assert(Cmd("deliver-dedicated", other, world.OwnerKey, go).exit == 1 &&
+            Cmd("deliver-dedicated", parent, world.OtherKey, go).exit == 1 &&
+            Cmd("deliver-dedicated", parent, world.OwnerKey, "--confirm", token).exit == 2 &&
+            Cmd("deliver-dedicated", parent, world.OwnerKey, "--attempt", Guid.NewGuid().ToString("N"), "--confirm", token).exit == 1 &&
+            !Directory.EnumerateFileSystemEntries(parent).Any() && !Directory.EnumerateFileSystemEntries(other).Any(),
+            "Authority, selected location and attempt are preconditions before reserving any new name.");
+        var delivered = Good(Cmd("deliver-dedicated", parent, world.OwnerKey, go));
+        string destination = delivered.GetProperty("destination").GetString();
+        var id = delivered.GetProperty("delivery").GetGuid();
+        Assert(Path.GetDirectoryName(Path.GetDirectoryName(destination)) == parent && Path.GetFileName(destination) == world.WorldId.ToString("N") &&
+            File.ReadAllText(locator) == destination + "\n" && id != Guid.Empty && delivered.GetProperty("next").GetString() == "inspect" &&
+            M4SameFiles(world.Source, original) && key.SequenceEqual(File.ReadAllBytes(world.OwnerKey)) &&
+            !File.Exists(Path.Combine(world.Source, StoppedWorldPackProof.RetirementMarker)) &&
+            !File.Exists(Path.Combine(destination, StoppedWorldPackProof.ActivatedMarker)),
+            "Delivery leaves the original playable, publishes a distinct fenced copy, and durably locates it without copying any private key.");
+        var outputContents = M4FileSnapshot(parent);
+        Assert(Cmd("deliver-dedicated", parent, world.OwnerKey, go).exit == 1 &&
+            Good(Cmd("inspect", destination, world.OwnerKey)).GetProperty("delivery").GetGuid() == id && M4SameFiles(parent, outputContents),
+            "Lost output is recoverable from the known local path via ordinary proof inspection; retry never creates another result.");
+        string foreign = Guid.NewGuid().ToString("N");
+        string occupied = Path.Combine(parent, ".world-pack-operator-" + foreign + ".path");
+        File.WriteAllText(occupied, "preexisting locator is not authority");
+        Assert(Cmd("plan-dedicated", parent, world.OwnerKey, "--attempt", foreign).exit == 1 &&
+            File.ReadAllText(occupied) == "preexisting locator is not authority",
+            "A preexisting unrelated locator is not overwritten or interpreted as a grant.");
+
+        // The separate, author-approved transfer cannot use the older copy-of-an-inert-stage route.
+        using var a = StoppedWorldPackDeliveryArea.CreateUnder(other);
+        string nextStage = a.CreateEmptyStage();
+        string nextTarget = Path.Combine(a.DirectoryPath, world.WorldId.ToString("N"));
+        bool refused = false;
+        try
+        {
+            using var invalid = StoppedWorldPackPreparation.CreateVerifiedActiveSourceStage(destination, nextStage, nextTarget,
+                StoppedWorldPackPreparation.TargetShell.Dedicated, world.Fingerprint, world.OwnerKey);
+        }
+        catch (InvalidDataException) { refused = true; }
+        Assert(refused && !Directory.EnumerateFileSystemEntries(nextStage).Any() && !Directory.Exists(nextTarget),
+            "A destination already fenced before re-opening the original cannot become the source of a user transfer.");
+
+        using var live = StoppedWorldPackPreparation.CreateVerifiedActiveSourceStage(world.Source, nextStage, nextTarget,
+            StoppedWorldPackPreparation.TargetShell.Dedicated, world.Fingerprint, world.OwnerKey);
+        live.BeforeFencedDeliveryRenameForTest = ignored => File.WriteAllText(Path.Combine(world.Source,
+            StoppedWorldPackProof.RetirementMarker), "fixture: external marker appeared after staged verification");
+        refused = false;
+        try { live.DeliverFenced(a, live.Preview); }
+        catch (InvalidDataException) { refused = true; }
+        Assert(refused && !Directory.Exists(nextTarget), "The commit point rechecks the original writer fence after copying.");
+    }
+
     private static void M5OperatorCli(string root)
     {
         var f = new M5RetirementFixture(root);

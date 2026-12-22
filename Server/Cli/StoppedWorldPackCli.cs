@@ -11,10 +11,14 @@ namespace SailwindCoop.Server
     // An operator may run the tool; this does not make them the saved world's
     // owner. Open both stopped worlds and validate the selected owner, cut and
     // image anew on every command. This is not a remote migration or a server.
-    internal static class StoppedWorldPackCli
+    internal static partial class StoppedWorldPackCli
     {
         private const string Usage =
             "Offline World Pack (local Windows NTFS; no server or SSH connection).\n" +
+            "--world-pack plan-dedicated --source <original> --under <final-parent> --owner-key <primary.key> [--attempt <uuid N>]\n" +
+            "--world-pack deliver-dedicated --source <original> --under <final-parent> --owner-key <primary.key> --attempt <uuid N> --confirm <token>\n" +
+            "The original remains active after delivery. The exact final directory is recorded in a new .path file under the selected parent.\n" +
+            "If interrupted, inspect the recorded pair. If it was never published, keep the original and request a new plan; do not adopt unfinished staging.\n" +
             "--world-pack inspect --source <original> --destination <delivered> --owner-key <primary.key>\n" +
             "--world-pack retire|activate --source <original> --destination <delivered> --owner-key <primary.key> --confirm <token>\n" +
             "Select the exact published destination, not a staging directory. inspect only verifies; it also recovers a lost delivery ID.\n" +
@@ -24,10 +28,13 @@ namespace SailwindCoop.Server
         internal static int Run(string[] args, TextWriter output, TextWriter error)
         {
             if (args?.Length == 2 && args[1] == "--help") { output.WriteLine(Usage); return 0; }
-            if (!TryParse(args, out var action, out var values))
-            { error.WriteLine(Usage); return 2; }
             try
             {
+                if (args?.Length >= 2 && string.Equals(args[0], "--world-pack", StringComparison.OrdinalIgnoreCase) &&
+                    (args[1] == "plan-dedicated" || args[1] == "deliver-dedicated"))
+                    return RunDelivery(args, output, error);
+                if (!TryParse(args, out var action, out var values))
+                { error.WriteLine(Usage); return 2; }
                 string source = Literal(values["--source"]), destination = Literal(values["--destination"]);
                 string key = Literal(values["--owner-key"]);
                 if (string.Equals(source, destination, EmbeddedLocalOwnerPin.PathComparison) ||
@@ -36,13 +43,7 @@ namespace SailwindCoop.Server
                 foreach (string path in new[] { source, destination, key })
                     if (!StoppedWorldPackProof.SupportsActivationVolume(path))
                         throw new PlatformNotSupportedException("This World Pack operation requires a local fixed Windows NTFS volume.");
-                EmbeddedOwnedWorld.RequireUnlinkedDirectory(Path.GetDirectoryName(key), allowMissing: false);
-                if (!CheckpointWriter.IsRegularCheckpointEntry(key))
-                    throw new InvalidDataException("A literal existing local owner key primary is required.");
-                using var ownerFile = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (!WindowsRegularReadHandle.Matches(ownerFile.SafeFileHandle, key))
-                    throw new InvalidDataException("Select the exact ordinary, unlinked local owner key.");
-                var owner = EmbeddedLocalOwnerPin.ReadHeldPrimary(ownerFile);
+                using var ownerFile = HoldOwnerKey(key, out var owner);
                 var proof = ReadHint(source, destination, out bool retired);
                 // WDP1/WRP1 store canonical uppercase hex; the existing checkpoint
                 // selector compares the normal lowercase DurableFingerprint text.
@@ -81,6 +82,23 @@ namespace SailwindCoop.Server
                 ex is ArgumentException || ex is NotSupportedException || ex is InvalidOperationException ||
                 ex is FormatException || ex is OverflowException || ex is System.Security.SecurityException)
             { error.WriteLine("World Pack: " + ex.Message); return 1; }
+        }
+
+        private static FileStream HoldOwnerKey(string key, out EmbeddedLocalOwnerPin owner)
+        {
+            EmbeddedOwnedWorld.RequireUnlinkedDirectory(Path.GetDirectoryName(key), allowMissing: false);
+            if (!Path.GetExtension(key).Equals(".key", StringComparison.OrdinalIgnoreCase) ||
+                !CheckpointWriter.IsRegularCheckpointEntry(key))
+                throw new InvalidDataException("A literal existing local owner key primary is required.");
+            var file = new FileStream(key, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
+            {
+                if (!WindowsRegularReadHandle.Matches(file.SafeFileHandle, key))
+                    throw new InvalidDataException("Select the exact ordinary, unlinked local owner key.");
+                owner = EmbeddedLocalOwnerPin.ReadHeldPrimary(file);
+                return file;
+            }
+            catch { file.Dispose(); throw; }
         }
 
         private static bool TryParse(string[] args, out string action, out Dictionary<string, string> values)
