@@ -2,6 +2,7 @@
 .SYNOPSIS
     Runs the full local build and smoke-test verification pipeline for SailwindCoop.
 .DESCRIPTION
+    First fails if product code gained Classic P2P references (Check-ClassicUsage.ps1).
     Builds Debug (unless -SkipDebug), Thunderstore (+ scan-strings), Full Release
     (into the checkout, without changing the installed game), DevConsole, SailwindCoop.Server,
     then runs ProtocolSmoke, RuntimeSmoke, WorldServerSmoke, CompatSmoke, and git diff --check.
@@ -40,6 +41,10 @@ function Invoke-Step {
 $psExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
 
 try {
+    Invoke-Step 'Classic P2P references' {
+        & $psExe -NoProfile -ExecutionPolicy Bypass -File Tools\Check-ClassicUsage.ps1
+    }
+
     if (-not $SkipDebug) {
         Invoke-Step 'Build Full (Debug)' {
             dotnet build SailwindCoop.csproj -c Debug -p:OutputPath=bin\Debug\ --nologo

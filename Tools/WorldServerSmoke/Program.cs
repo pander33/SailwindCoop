@@ -118,6 +118,7 @@ internal static partial class Program
         Test("Private Embedded owner reaches canonical spawn commit without scene readiness", () => TestEmbeddedOwnerSpawnCut(tempRoot));
         RunEmbeddedWorldOriginTests();
         RunEmbeddedOwnedWorldTests(tempRoot);
+        RunStorageRegressionTests(tempRoot);
         RunM5OwnedPackStageTests(tempRoot);
         Test("Fresh Dedicated profile admits verified native domains without a hard patch-version gate", () => TestNativeDomainAdmission(tempRoot));
         AtomicCatalogCases.Run(Test, tempRoot);
@@ -554,6 +555,12 @@ internal static partial class Program
             if (args.Contains("--mod-bonds-only"))
             {
                 RunModBondTests(tempRoot);
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--storage-regressions-only"))
+            {
+                RunStorageRegressionTests(tempRoot);
+                Console.WriteLine("Storage regressions: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--embedded-menu-exit-only"))

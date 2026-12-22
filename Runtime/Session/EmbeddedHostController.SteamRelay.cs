@@ -55,7 +55,7 @@ namespace SailwindCoop.Runtime
                     return false;
                 _relayAttempt = attempt;
 
-                Func<EmbeddedRelayAdapter.Binding, bool> effectivePolicy = guestPolicy ?? (_ => true);
+                Func<EmbeddedRelayAdapter.Binding, bool> effectivePolicy = ResolveRelayGuestPolicy(relayOnly, guestPolicy);
                 bool ClassifyGuest(IPAddress address, int port, out EmbeddedGuestAdmission.GuestTransportLease lease)
                 {
                     lease = default;
@@ -104,6 +104,10 @@ namespace SailwindCoop.Runtime
                 }
             }
         }
+
+        // Friends only without a friend check must not silently admit everyone.
+        internal static Func<EmbeddedRelayAdapter.Binding, bool> ResolveRelayGuestPolicy(bool relayOnly,
+            Func<EmbeddedRelayAdapter.Binding, bool> guestPolicy) => guestPolicy ?? (_ => !relayOnly);
 
         private static bool SafePolicyCheck(Func<EmbeddedRelayAdapter.Binding, bool> policy,
             EmbeddedRelayAdapter.Binding binding)

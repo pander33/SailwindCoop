@@ -1,0 +1,216 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using SailwindCoop.Sync;
+using SailwindCoop.WorldServer;
+
+internal static partial class Program
+{
+    private static void RunStorageRegressionTests(string root)
+    {
+        Test("Dedicated creates, saves and reopens a durable world reached through a linked folder",
+            () => TestDurableWorldThroughLinkedParent(root));
+        Test("Dedicated creates and reopens a durable world whose own folder is a link",
+            () => TestDurableWorldThroughLinkedRoot(root));
+        Test("Durable world refuses a checkpoint folder replaced by a link",
+            () => TestDurableWorldRefusesLinkedGeneration(root));
+        Test("Directory publication waits out a brief file lock and never replaces a target",
+            () => TestDirectoryPublicationRetry(root));
+        Test("Embedded final save repairs a primary pointer that was already damaged at open",
+            () => TestEmbeddedStopAfterBackupOpen(root));
+        Test("Embedded final save still fences a damaged pointer that changed after open",
+            () => TestEmbeddedStopAfterBackupOpenChanged(root));
+    }
+
+    private static ServerConfig DurableLinkFixtureConfig(string id) => new ServerConfig
+    {
+        WorldId = id, Port = 0, RequireScopedAuthorityV1 = true, DurableCommandWorld = true,
+        ShareMods = false, PauseWhenEmpty = false, CheckpointIntervalSeconds = 600,
+    };
+
+    // A junction needs no administrator rights on Windows.
+    private static void CreateFixtureDirectoryLink(string link, string target)
+    {
+        if (!OperatingSystem.IsWindows()) { Directory.CreateSymbolicLink(link, target); return; }
+        var start = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        foreach (string arg in new[] { "/c", "mklink", "/J", link, target }) start.ArgumentList.Add(arg);
+        using var process = Process.Start(start);
+        process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        Assert(process.ExitCode == 0 && (File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0,
+            "the fixture junction must exist");
+    }
+
+    private static void TestDurableWorldThroughLinkedParent(string root)
+    {
+        string real = Path.Combine(root, "linked-parent-real");
+        string link = Path.Combine(root, "linked-parent");
+        Directory.CreateDirectory(real);
+        CreateFixtureDirectoryLink(link, real);
+        try
+        {
+            string world = Path.Combine(link, "world");
+            var cfg = DurableLinkFixtureConfig("durable-through-link");
+            long generation;
+            using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+            {
+                host.WriteEmbeddedCheckpoint();
+                generation = host.WriteEmbeddedCheckpoint().Generation;
+                Assert(host.TryFinalizeShutdown(out string error), "stop through the link: " + error);
+            }
+            using (var reopened = new WorldServerHost(world, new NullTransport(), cfg))
+                Assert(reopened.Checkpoints.CurrentGeneration >= generation, "the same world reopens through the link");
+            Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out _, out _, out _),
+                "a read-only check accepts the same path");
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    private static void TestDurableWorldThroughLinkedRoot(string root)
+    {
+        string real = Path.Combine(root, "linked-root-real");
+        string world = Path.Combine(root, "linked-root");
+        Directory.CreateDirectory(real);
+        if (OperatingSystem.IsLinux()) File.SetUnixFileMode(real, (UnixFileMode)0x1c0); // 0700
+        CreateFixtureDirectoryLink(world, real);
+        try
+        {
+            var cfg = DurableLinkFixtureConfig("durable-linked-root");
+            using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+            {
+                host.WriteEmbeddedCheckpoint();
+                Assert(host.TryFinalizeShutdown(out string error), "stop the linked world: " + error);
+            }
+            using (new WorldServerHost(world, new NullTransport(), cfg)) { }
+
+            string[] Images(string pattern) => Directory.GetDirectories(root, "linked-root" + pattern);
+            string image = Images(".before-pro6-*").Single();
+            if (OperatingSystem.IsLinux())
+                Assert(File.GetUnixFileMode(Path.Combine(image, "world")) == (UnixFileMode)0x1c0,
+                    "the backup keeps the private mode of the real folder, not the mode of the link");
+            Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out _, out _, out var current), "the linked world loads");
+            WorldStorageService.BackupBeforeUpgrade(world, current);
+            Assert(Images(".before-v*").Length == 1, "the copy before a format upgrade accepts the same folder");
+
+            // Only the world folder itself may be a link.
+            Directory.Delete(image, recursive: true);
+            string inner = Path.Combine(real, "inner-link");
+            string outside = Path.Combine(root, "linked-root-outside");
+            Directory.CreateDirectory(outside);
+            CreateFixtureDirectoryLink(inner, outside);
+            try
+            {
+                bool refused = false;
+                try { using var invalid = new WorldServerHost(world, new NullTransport(), cfg); }
+                catch (IOException) { refused = true; }
+                Assert(refused && Images(".before-pro6-*").Length == 0, "a link inside the world still stops the backup");
+            }
+            finally { Directory.Delete(inner); }
+        }
+        finally { Directory.Delete(world); }
+    }
+
+    private static void TestDurableWorldRefusesLinkedGeneration(string root)
+    {
+        string world = Path.Combine(root, "linked-generation");
+        var cfg = DurableLinkFixtureConfig("linked-generation");
+        long generation;
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            generation = host.WriteEmbeddedCheckpoint().Generation;
+            Assert(host.TryFinalizeShutdown(out string error), "stop the fixture: " + error);
+            generation = host.Checkpoints.CurrentGeneration;
+        }
+        void RefusesWhenLinked(string entry)
+        {
+            string moved = Path.Combine(root, "linked-generation-moved-" + Path.GetFileName(entry));
+            Directory.Move(entry, moved);
+            CreateFixtureDirectoryLink(entry, moved);
+            try { M4OwnedRefuses(() => { using var invalid = new WorldServerHost(world, new NullTransport(), cfg); }, "not links"); }
+            finally { Directory.Delete(entry); Directory.Move(moved, entry); }
+        }
+        RefusesWhenLinked(Path.Combine(world, "generations", generation.ToString("D6")));
+        RefusesWhenLinked(Path.Combine(world, "generations"));
+        using var healthy = new WorldServerHost(world, new NullTransport(), cfg);
+    }
+
+    private static void TestDirectoryPublicationRetry(string root)
+    {
+        string source = Path.Combine(root, "publish-source"), target = Path.Combine(root, "publish-target");
+        Directory.CreateDirectory(source);
+        string file = Path.Combine(source, "image.bin");
+        File.WriteAllText(file, "verified");
+        if (OperatingSystem.IsWindows())
+        {
+            var held = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var release = Task.Run(() => { Thread.Sleep(200); held.Dispose(); });
+            AtomicSaveFile.MoveDirectory(source, target);
+            release.Wait();
+        }
+        else AtomicSaveFile.MoveDirectory(source, target);
+        Assert(!Directory.Exists(source) && File.ReadAllText(Path.Combine(target, "image.bin")) == "verified",
+            "a briefly locked image is published once the lock ends");
+
+        Directory.CreateDirectory(source);
+        File.WriteAllText(file, "second");
+        bool refused = false;
+        var elapsed = Stopwatch.StartNew();
+        try { AtomicSaveFile.MoveDirectory(source, target); } catch (IOException) { refused = true; }
+        Assert(refused && elapsed.ElapsedMilliseconds < 200 && File.ReadAllText(file) == "second" &&
+            File.ReadAllText(Path.Combine(target, "image.bin")) == "verified",
+            "an existing target is refused at once and stays unchanged");
+    }
+
+    private static string BackupOpenFixture(string root, string id, out ServerConfig cfg, out long generation)
+    {
+        string world = Path.Combine(root, id);
+        cfg = new ServerConfig { WorldId = id, UseRealStarterWorld = false, PauseWhenEmpty = false };
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            host.WriteEmbeddedCheckpoint();
+            host.WriteEmbeddedCheckpoint();
+            Assert(host.TryFinalizeShutdown(out string error), "stop the fixture: " + error);
+            generation = host.Checkpoints.CurrentGeneration;
+        }
+        string pointer = Path.Combine(world, "current.manifest");
+        File.Copy(pointer, pointer + ".bak", overwrite: true);
+        File.WriteAllText(pointer, "damaged");
+        return world;
+    }
+
+    private static void TestEmbeddedStopAfterBackupOpen(string root)
+    {
+        string world = BackupOpenFixture(root, "stop-after-backup-open", out var cfg, out long opened);
+        string pointer = Path.Combine(world, "current.manifest");
+        long saved;
+        using (var host = new WorldServerHost(world, new MainMenuExitTransport(), cfg))
+        {
+            host.EmbeddedOwnerPlayerId = Guid.NewGuid();
+            host.OnPeerConnected(1, "backup pointer fixture");
+            Assert(host.Checkpoints.CurrentGeneration == opened && File.ReadAllText(pointer) == "damaged",
+                "opening from the backup leaves the damaged primary for this test");
+            Assert(host.TryPrepareMenuStop() && host.TrySaveAndDrainEmbeddedForMenu(null, out string error) &&
+                !host.RequiresStorageRecovery, "a normal stop must save, not require recovery");
+            saved = host.Checkpoints.CurrentGeneration;
+            Assert(saved > opened && host.TryFinalizeShutdown(out _), "the final generation is published once");
+        }
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(world, out _, out _, out var current) &&
+            current.Generation == saved, "the primary pointer is repaired by the final save");
+        var backup = GenerationManifest.FromJson(File.ReadAllText(pointer + ".bak"));
+        Assert(backup.Generation == opened, "the damaged bytes never replace the good backup");
+    }
+
+    private static void TestEmbeddedStopAfterBackupOpenChanged(string root)
+    {
+        string world = BackupOpenFixture(root, "stop-after-backup-changed", out var cfg, out _);
+        using var host = new WorldServerHost(world, new MainMenuExitTransport(), cfg);
+        host.EmbeddedOwnerPlayerId = Guid.NewGuid();
+        host.OnPeerConnected(1, "changed pointer fixture");
+        File.WriteAllText(Path.Combine(world, "current.manifest"), "changed by something else");
+        Assert(host.TryPrepareMenuStop() && !host.TrySaveAndDrainEmbeddedForMenu(null, out _) &&
+            host.RequiresStorageRecovery, "a pointer that changed after open is still an uncertain cut");
+    }
+}

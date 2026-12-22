@@ -11,7 +11,7 @@ Thunderstore description, the commit message and the tag. No Russian section in 
 host and join, the main settings, troubleshooting. Gameplay detail goes to `MULTIPLAYER_GUIDE.md`.
 
 1. **Check that the tree is what ships.**
-   - Run `pwsh Tools/verify-all.ps1` (runs `Debug`, `Thunderstore` + `scan-strings.ps1`, `Full Release`,
+   - Run `pwsh Tools/verify-all.ps1` (runs `Check-ClassicUsage.ps1`, `Debug`, `Thunderstore` + `scan-strings.ps1`, `Full Release`,
      `DevConsole`, `Server/SailwindCoop.Server.csproj`, `ProtocolSmoke`, `RuntimeSmoke`,
      `WorldServerSmoke`, `CompatSmoke.ps1`, and `git diff --check`): 0 errors, 0 warnings, all pass.
    - `dotnet run --project Server/SailwindCoop.Server.csproj -c Release -- --smoke-boot`: exits 0 cleanly.

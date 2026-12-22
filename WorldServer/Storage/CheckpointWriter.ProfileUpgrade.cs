@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Security.Cryptography;
+using SailwindCoop.Sync;
 
 namespace SailwindCoop.WorldServer
 {
@@ -111,6 +112,9 @@ namespace SailwindCoop.WorldServer
             if (OperatingSystem.IsLinux())
             {
                 // Preserve ordinary permissions, not privileged execution bits. No ownership or ACL transfer.
+                // A linked world folder has its own useless 0777 mode; copy the mode of the real folder.
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    path = Directory.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? path;
                 return (int)(File.GetUnixFileMode(path) & (UnixFileMode)0x3ff);
             }
 #endif
@@ -290,7 +294,8 @@ namespace SailwindCoop.WorldServer
 
             void Walk(BinaryWriter writer, string dir, string relative)
             {
-                RegularProfileEntry(dir);
+                // The live world folder itself may be a link; nothing inside it, and no backup, may.
+                if (!readLiveSource || relative.Length != 0) RegularProfileEntry(dir);
                 writer.Write(ProfilePermissions(dir));
                 var entries = Directory.GetFileSystemEntries(dir);
                 Array.Sort(entries, StringComparer.Ordinal);
@@ -399,7 +404,7 @@ namespace SailwindCoop.WorldServer
                     InventoryLabel + ImageDigest(Staging) + "\n";
                 WriteFileDurable(Path.Combine(Staging, CompleteImageName), Encoding.UTF8.GetBytes(info));
                 SyncStorageDirectory(Staging);
-                Directory.Move(Staging, retained);
+                AtomicSaveFile.MoveDirectory(Staging, retained);
                 Staging = null;
                 SyncStorageDirectory(Path.GetDirectoryName(retained));
                 return retained;
@@ -498,7 +503,7 @@ namespace SailwindCoop.WorldServer
 
             void Tree(string from, string to, string relative)
             {
-                RegularProfileEntry(from);
+                if (relative.Length != 0) RegularProfileEntry(from); // The world folder itself may be a link.
                 CreatePrivateProfileDirectory(to);
                 foreach (string entry in Directory.GetFileSystemEntries(from))
                 {

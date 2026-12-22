@@ -6,7 +6,6 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.ExceptionServices;
-using System.Text;
 using BepInEx;
 using HarmonyLib;
 using SailwindCoop.Runtime;
@@ -28,6 +27,11 @@ namespace SailwindCoop.Sync
         private static Guid _world;
         private static bool _dedicatedSession;
         private static string _dedicatedProfilePath;
+        // The primary file was unreadable at load, so the next save must not rotate it over the good backup.
+        private static bool _dedicatedKeepBackup;
+        private static bool _dedicatedReadFailing;
+        private static float _nextDedicatedRead;
+        private const float DedicatedReadRetrySeconds = 5f;
         private static int _paidDay = -1;
         private static int _hostDay = -1, _runningSalaryDay = -1;
 
@@ -142,15 +146,22 @@ namespace SailwindCoop.Sync
                 }
                 if (_world != Guid.Empty && _world != world)
                     Reset();
+                if (Time.unscaledTime < _nextDedicatedRead) return;
 
                 PatchGuard.Run(() =>
                 {
                     var manager = _manager.GetValue(null);
                     if (manager == null) return;
+                    _nextDedicatedRead = Time.unscaledTime + DedicatedReadRetrySeconds;
                     string path = DedicatedProfilePath(Application.persistentDataPath, LocalInstanceSlot.CurrentSlot, world, dedicated.PlayerId);
-                    var profile = LoadDedicatedProfile(path);
-                    _previous = Capture(manager);
-                    _previousManager = manager;
+                    // Stay unbound until the profile is really known: an unbound session never saves over it.
+                    if (!LoadDedicatedProfile(path, out var profile)) return;
+                    if (!ReferenceEquals(_previousManager, manager))
+                    {
+                        // A retry after a failed Restore must not record that half-restored crew as the original.
+                        _previous = Capture(manager);
+                        _previousManager = manager;
+                    }
                     Restore(manager, profile);
                     _paidDay = Math.Max(profile.PaidDay, _hostDay >= 0 ? _hostDay : GameState.day);
                     _world = world;
@@ -194,38 +205,35 @@ namespace SailwindCoop.Sync
             return Path.Combine(rootDir, prefix + "." + world.ToString("N") + "." + playerId.ToString("N") + ".json");
         }
 
-        private static CrewProfile LoadDedicatedProfile(string path)
+        private static bool LoadDedicatedProfile(string path, out CrewProfile profile)
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return new CrewProfile();
-            try
+            var result = VirtualCrewProfileFile.Read(path, json => JsonUtility.FromJson<CrewProfile>(json),
+                out profile, out bool recovered, out Exception error);
+            if (error != null && !_dedicatedReadFailing) Report(error);
+            _dedicatedReadFailing = result == VirtualCrewProfileFile.ReadResult.Retry;
+            if (_dedicatedReadFailing) return false;
+            if (result == VirtualCrewProfileFile.ReadResult.Damaged)
             {
-                string json = File.ReadAllText(path, Encoding.UTF8);
-                return !string.IsNullOrEmpty(json) ? (JsonUtility.FromJson<CrewProfile>(json) ?? new CrewProfile()) : new CrewProfile();
+                VirtualCrewProfileFile.SetAside(path);
+                Plugin.Logger.LogWarning("[Virtual Crew] Both copies of the crew profile are damaged. They were kept as *.damaged-* next to " +
+                    path + " and a new profile was started.");
             }
-            catch (Exception e)
-            {
-                Report(e);
-                return new CrewProfile();
-            }
+            _dedicatedKeepBackup = recovered;
+            if (profile == null) profile = new CrewProfile();
+            return true;
         }
 
         private static void SaveDedicatedProfile(string path, CrewProfile profile)
         {
             if (string.IsNullOrEmpty(path) || profile == null) return;
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-            string tmp = path + ".tmp";
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonUtility.ToJson(profile));
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                fs.Write(bytes, 0, bytes.Length);
-                fs.Flush(true);
-            }
-            if (File.Exists(path)) File.Replace(tmp, path, null);
-            else File.Move(tmp, path);
+            VirtualCrewProfileFile.Write(path, JsonUtility.ToJson(profile), _dedicatedKeepBackup);
+            _dedicatedKeepBackup = false;
         }
 
         private static bool IsActiveProfileSession() => _dedicatedSession || ItemSync.Instance?.IsClientSession == true;
+
+        private static bool AwaitingDedicatedProfile() => _profileReady && !_dedicatedSession &&
+            SessionGateway.IsDedicatedActive && CoopBehaviour.Instance?.IsInOwnHostedBubbleWorld != true;
 
         private struct PayAttempt
         {
@@ -238,6 +246,8 @@ namespace SailwindCoop.Sync
             __state = default;
             try
             {
+                // The crew on screen is not this world's crew until the profile is read. Do not pay it.
+                if (AwaitingDedicatedProfile()) return false;
                 if (!_profileReady || !IsActiveProfileSession()) return true;
                 if (_world == Guid.Empty || _runningSalaryDay <= _paidDay) return false;
                 var wallet = WalletSync.WalletForProfile;
@@ -359,6 +369,8 @@ namespace SailwindCoop.Sync
             _world = Guid.Empty;
             _dedicatedSession = false;
             _dedicatedProfilePath = null;
+            _dedicatedKeepBackup = _dedicatedReadFailing = false;
+            _nextDedicatedRead = 0f;
             _paidDay = -1;
             _hostDay = _runningSalaryDay = -1;
         }

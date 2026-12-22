@@ -110,6 +110,30 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        // After CancelForStop or an expired window there is no owner route left for the
+        // menu approval, so the ordinary save-and-exit cannot run. Save and stop here.
+        internal bool TryFinishOwnerReconnectStop(out string error)
+        {
+            error = "There is no cancelled owner reconnect to finish.";
+            if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress ||
+                !OwnerReconnect.TryReadStopTarget(out var target) ||
+                !(target.CandidateToken is EmbeddedStartCandidates.Ticket ticket) || !_startCandidates.OwnsCandidate(ticket))
+                return false;
+            try
+            {
+                // Releasing the candidate writes the final checkpoint before it drops the writer lock.
+                if (!TryCancelCanonicalCandidate(ticket)) return false;
+            }
+            catch (Exception e)
+            {
+                error = RecoveryRequired ? RecoveryMessage : e.Message;
+                return false;
+            }
+            OwnerReconnect.Reset();
+            error = "";
+            return true;
+        }
+
         internal bool TryConfirmOwnerReconnect(OwnerLink newLink, Func<bool> publishedScene = null)
         {
             if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress || newLink == null ||

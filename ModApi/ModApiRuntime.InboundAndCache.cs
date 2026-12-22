@@ -272,12 +272,10 @@ namespace SailwindCoop.ModApi
             {
                 if (sendRejection && fromPeer != null)
                 {
-                    bool isStatusQuery = msg.WriteMode == ModStateWriteMode.DurableWalTransaction &&
-                        (msg.Ops == null || msg.Ops.Length == 0);
                     fromPeer.Send(new OperationReceiptMsg
                     {
                         ClientRequestGuid = msg.ClientRequestGuid,
-                        Status = (byte)(isStatusQuery ? OperationReceiptStatus.UnknownOrArchived : OperationReceiptStatus.Rejected),
+                        Status = (byte)OperationReceiptStatus.Rejected,
                         ResultPayload = Encoding.UTF8.GetBytes("ModStateWrite rate limit exceeded."),
                     }, DeliveryMethod.ReliableOrdered);
                 }

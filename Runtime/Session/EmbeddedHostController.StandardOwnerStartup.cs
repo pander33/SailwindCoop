@@ -1,5 +1,6 @@
 using System;
 using BepInEx;
+using SailwindCoop.Net;
 using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 
@@ -74,7 +75,8 @@ namespace SailwindCoop.Runtime
                     return false;
                 if (_audience == StandardOwnerAudience.SteamRelayOnly)
                 {
-                    if (!host.TryStageSteamRelay(Candidate, port, _guestAdmission, relayOnly: true))
+                    if (!host.TryStageSteamRelay(Candidate, port, _guestAdmission, relayOnly: true,
+                            guestPolicy: guest => guest != null && SteamLink.IsCurrentFriend(guest.Account)))
                         return false;
                 }
                 return true;
@@ -85,10 +87,10 @@ namespace SailwindCoop.Runtime
                 host._startCandidates.TryDescribeOwnerLoopback(Candidate, out int bound) && bound == port
                     ? new StandardOwnerLink(this, attempt, port, ticket) : null;
 
-            private static void ConfigureStandardOwnerCatalog(ServerModSharing sharing) =>
+            private void ConfigureStandardOwnerCatalog(ServerModSharing sharing) =>
                 sharing.ConfigureExplicitHostPlugins(Paths.PluginPath, ModSync.LoadedPlugins, ModSync.Excluded,
 #if !THUNDERSTORE
-                    () => false, // M3 is the single local owner; never advertise or serve guest files.
+                    () => SharesModFiles(_audience, Plugin.Cfg?.ShareMods != null && Plugin.Cfg.ShareMods.Value),
 #endif
                     () => ModSync.ReadSettings("Host"));
         }
@@ -128,6 +130,12 @@ namespace SailwindCoop.Runtime
                 return ok;
             }
         }
+
+#if !THUNDERSTORE
+        // A world without guests has nobody to serve. Everyone else follows the owner's setting.
+        internal static bool SharesModFiles(StandardOwnerAudience audience, bool shareMods) =>
+            shareMods && audience != StandardOwnerAudience.OwnerOnly;
+#endif
 
         internal static bool IsValidStandardOwnerStartOptions(StandardOwnerAudience audience,
             EmbeddedLanBindConfig lanConfig)

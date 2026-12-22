@@ -205,6 +205,20 @@ namespace SailwindCoop.Runtime
             else AbortLeaveWorld(error, returningToMenu: true);
         }
 
+        // The owner link is already gone, so there is no menu approval to capture.
+        internal bool TryEndStoppedOwnerReconnect(out string error)
+        {
+            error = "Wait for loading, recovery or saving to finish, then try again.";
+            if (_leavingWorld || _waitingForOwnSave) return false;
+            if (EmbeddedHost.TryFinishOwnerReconnectStop(out error))
+            {
+                LeaveFailedEmbeddedWorld("The hosted world was saved and stopped. Returning to the main menu.");
+                return true;
+            }
+            if (EmbeddedHost.RecoveryRequired) LeaveFailedEmbeddedWorld(EmbeddedHost.RecoveryMessage);
+            return false;
+        }
+
         // A terminal storage failure can also occur between frames, without
         // a menu approval. The borrowed scene must never resume as Solo.
         private void LeaveFailedEmbeddedWorld(string message)

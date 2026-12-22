@@ -469,6 +469,27 @@ internal static partial class Program
                 statusMiss.OperationId == 0UL && host.Database.LastOperationId == opBeforeQuery,
                 "Missing/evicted receipt status query must return UnknownOrArchived with zero mutation");
 
+            // A rate-limited status query says nothing about the receipt: Rejected leaves the client fence as it is.
+            var busyQuery = new ModStateWriteMsg
+            {
+                ClientRequestGuid = Guid.NewGuid(),
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                Ops = Array.Empty<ModStateWriteOp>(),
+            };
+            OperationReceiptMsg limited = null;
+            for (int i = 0; i < 5000 && limited == null; i++)
+            {
+                t.Sent.Clear();
+                SendModWireMsg(host, 41u, busyQuery);
+                var reply = t.Sent.Last(p => p.SessionId == 41u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+                if (Encoding.UTF8.GetString(reply.ResultPayload ?? Array.Empty<byte>()).Contains("rate limit")) limited = reply;
+            }
+            Assert(limited != null && limited.Status == (byte)OperationReceiptStatus.Rejected &&
+                host.Database.LastOperationId == opBeforeQuery,
+                "A rate-limited status query must return Rejected, not UnknownOrArchived");
+            host.ModRouter.OnPeerDisconnected(41u, 0u); // Give the fixture peer a fresh quota.
+
             // M7 §7.2.1: Reusing the same ClientRequestGuid with different parameters returns Conflict (no mutation).
             t.Sent.Clear();
             SendModWireMsg(host, 40u, new ModStateWriteMsg

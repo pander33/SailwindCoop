@@ -187,6 +187,17 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        /// <summary>The exact world that a cancelled or expired reconnect still has to save and stop.</summary>
+        internal bool TryReadStopTarget(out EmbeddedOwnerReconnectBinding target)
+        {
+            lock (_sync)
+            {
+                bool stop = _phase == EmbeddedOwnerReconnectPhase.StopRequested;
+                target = stop ? _binding : default;
+                return stop;
+            }
+        }
+
         internal void Reset()
         {
             lock (_sync) ResetLocked();

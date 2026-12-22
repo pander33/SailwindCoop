@@ -88,6 +88,8 @@ namespace SailwindCoop.WorldServer
         private readonly string _previousManifestPath;
         private FileStream _lockStream;
         private long _nextGeneration = 1;
+        private bool _openedFromRecoveryPointer;
+        private byte[] _primaryPointerAtRecoveryOpen;
         private byte[] _templateBytes = Array.Empty<byte>();
         private string _templateSha256 = "";
         private bool _disposed;
@@ -203,7 +205,11 @@ namespace SailwindCoop.WorldServer
                     alternative.Generation.ToString("D6", CultureInfo.InvariantCulture));
                 string worldStatePath = Path.Combine(genDir, "world-state.bin");
                 if (!File.Exists(worldStatePath)) continue;
-                EmbeddedOwnedWorld.RequireUnlinkedDirectory(genDir, allowMissing: false);
+                // The operator may keep the whole world behind a link. Only the
+                // entries inside it must be ordinary; owned Embedded worlds check
+                // their complete path separately.
+                if (!IsOrdinaryDirectory(Path.GetDirectoryName(genDir)) || !IsOrdinaryDirectory(genDir))
+                    throw new InvalidDataException("Checkpoint folders inside a durable world must be regular directories, not links.");
                 if (!IsRegularCheckpointEntry(worldStatePath))
                     throw new InvalidDataException("Checkpoint world-state file must be a regular local file.");
                 using (var stream = new FileStream(worldStatePath, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -214,6 +220,9 @@ namespace SailwindCoop.WorldServer
                 }
             }
         }
+
+        private static bool IsOrdinaryDirectory(string path) =>
+            (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
 
         // A completed offline copy still has the source UUID and epoch. Never
         // open a writer on it by changing the path or supplying an explicit
@@ -518,8 +527,17 @@ namespace SailwindCoop.WorldServer
                     // A legacy empty world may not yet have a current pointer.
                     // Otherwise only this writer's exact verified primary is
                     // a reversible rollback point; a backup is not that cut.
-                    bool known = stoppedBefore == null ? CurrentGeneration == 0 :
-                        primaryWasGood && oldCurrent.Generation == CurrentGeneration &&
+                    // The exception is a primary that was already unusable when
+                    // this writer opened: the backup it verified then is the cut,
+                    // as long as nobody has touched the primary since.
+                    bool openedFromBackup = _openedFromRecoveryPointer && !primaryWasGood &&
+                        SamePointerBytes(_primaryPointerAtRecoveryOpen, stoppedBefore);
+                    if (openedFromBackup &&
+                        (!TryReadVerifiedRecoveryPointer(_currentManifestPath + ".bak", verifiedTemplateHash, out oldCurrent) ||
+                         oldCurrent.Generation != CurrentGeneration))
+                        TryReadVerifiedRecoveryPointer(_previousManifestPath, verifiedTemplateHash, out oldCurrent);
+                    bool known = stoppedBefore == null && !openedFromBackup ? CurrentGeneration == 0 :
+                        (primaryWasGood || openedFromBackup) && oldCurrent != null && oldCurrent.Generation == CurrentGeneration &&
                         oldCurrent.WorldId == manifest.WorldId && oldCurrent.LastOperationId <= manifest.LastOperationId;
                     if (!known || !CurrentPointerStillMatches(stoppedBefore))
                         throw LatchPointerUncertainty(manifest, new IOException("The previous hosted current pointer did not verify."));
@@ -563,6 +581,8 @@ namespace SailwindCoop.WorldServer
                 throw LatchPointerUncertainty(manifest, ex);
             }
             _nextGeneration = gen + 1;
+            _openedFromRecoveryPointer = false;
+            _primaryPointerAtRecoveryOpen = null;
             _observedAtomicContentCheckpointPin = stagedAtomicContentPin;
 
             if (oldCurrent != null && (!previousWasGood || oldPrevious.Generation < oldCurrent.Generation))
@@ -639,11 +659,24 @@ namespace SailwindCoop.WorldServer
         {
             try
             {
-                byte[] visible = ReadCurrentPointerOrMissing();
-                return expected == null ? visible == null :
-                    visible != null && System.Linq.Enumerable.SequenceEqual(expected, visible);
+                return SamePointerBytes(expected, ReadCurrentPointerOrMissing());
             }
             catch { return false; } // Cannot prove an unchanged pointer.
+        }
+
+        private static bool SamePointerBytes(byte[] expected, byte[] visible) => expected == null ? visible == null :
+            visible != null && System.Linq.Enumerable.SequenceEqual(expected, visible);
+
+        // Remember the unusable primary, so a later final save can tell "still the
+        // same damaged file" from "someone published here meanwhile".
+        private void ObserveRecoveryOpen()
+        {
+            try
+            {
+                _primaryPointerAtRecoveryOpen = ReadCurrentPointerOrMissing();
+                _openedFromRecoveryPointer = true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException) { }
         }
 
         private void SyncCatalogDirectory(string path)
@@ -856,6 +889,8 @@ namespace SailwindCoop.WorldServer
             receipts = new List<OperationReceiptRecord>();
             loadedManifest = null;
             LoadedFromPreviousFallback = false;
+            _openedFromRecoveryPointer = false;
+            _primaryPointerAtRecoveryOpen = null;
             _observedAtomicContentCheckpointPin = null;
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
 
@@ -873,6 +908,7 @@ namespace SailwindCoop.WorldServer
                 // being the "current" path for ordinary storage purposes.
                 if (fromLiteralPrimary)
                     _observedAtomicContentCheckpointPin = FingerprintAtomicContentCheckpoint(loadedManifest);
+                else ObserveRecoveryOpen();
                 return true;
             }
 
@@ -886,6 +922,7 @@ namespace SailwindCoop.WorldServer
                 AtomicCatalogCheckpoint.VerifyPacks(_worldDir, db);
                 LoadedFromPreviousFallback = true;
                 _nextGeneration = loadedManifest.Generation + 1;
+                ObserveRecoveryOpen();
                 return true;
             }
             if (catalogFailure != null) throw catalogFailure;

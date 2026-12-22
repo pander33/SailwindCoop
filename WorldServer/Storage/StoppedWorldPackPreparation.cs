@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using SailwindCoop.Sync;
 
 namespace SailwindCoop.WorldServer
 {
@@ -165,7 +166,7 @@ namespace SailwindCoop.WorldServer
                         // itself is the final atomic no-overwrite check.
                         RecheckHeldEvidence(destinationMustBeAbsent: false);
                         _createdCopy.VerifyDeliveryImage(payload);
-                        try { Directory.Move(payload, Preview.Destination); }
+                        try { AtomicSaveFile.MoveDirectory(payload, Preview.Destination); }
                         catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                         {
                             throw new IOException("The local filesystem refused the non-overwriting World Pack move. No existing destination was replaced. Any remaining scratch copy is for offline inspection only.", ex);

@@ -62,7 +62,7 @@ namespace SailwindCoop.Sync
                     CleanRefusedStage(parent, "." + baseName + "-staging-" + suffix, stage);
                     throw new InvalidDataException("The loaded Solo save changed. Reopen the menu to export it.");
                 }
-                Directory.Move(stage, target);
+                AtomicSaveFile.MoveDirectory(stage, target);
             }
             try { Promote(destination); }
             catch (IOException) when (destination == preferred && PathExists(preferred))

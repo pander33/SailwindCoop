@@ -4,6 +4,7 @@ using System.IO;
 using System.Diagnostics;
 using System.Linq;
 using System.Security.Cryptography;
+using SailwindCoop.Sync;
 
 namespace SailwindCoop.WorldServer
 {
@@ -146,7 +147,7 @@ namespace SailwindCoop.WorldServer
 
             void Copy(string dir, string dest)
             {
-                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                if (dir != source && (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("Cannot verify linked checkpoint or operations directory.");
                 foreach (string file in Directory.GetFiles(dir))
                 {
@@ -190,7 +191,7 @@ namespace SailwindCoop.WorldServer
                     if (!string.Equals(IdentityCrypto.ToHex(hash.ComputeHash(file)), verified.TemplateSha256, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException("Pre-upgrade template checksum mismatch.");
                 }
-                Directory.Move(staging, target);
+                AtomicSaveFile.MoveDirectory(staging, target);
             }
             catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
             {

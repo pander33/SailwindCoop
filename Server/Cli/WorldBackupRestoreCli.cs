@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Server
@@ -199,10 +200,10 @@ namespace SailwindCoop.Server
                         parentCut.ParentLineage != AtomicIntentWal.ReadLineage(db) || parentCut.ParentCut != verified.LastOperationId ||
                         parentCut.Generation != verified.Generation) throw new InvalidDataException("Historical fork provenance verification failed.");
                     WalTransactionService.CreateStandardReplayRouter(published, null, new ReceiptCache(), null, null, true);
-                    Directory.Move(forkDir, target);
+                    AtomicSaveFile.MoveDirectory(forkDir, target);
                     return fresh;
                 }
-                Directory.Move(stage, target); // Atomic publication in the same parent; never replaces a directory.
+                AtomicSaveFile.MoveDirectory(stage, target); // Atomic publication in the same parent; never replaces a directory.
                 return verified;
             }
             finally

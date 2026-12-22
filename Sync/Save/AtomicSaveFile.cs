@@ -13,6 +13,7 @@ namespace SailwindCoop.Sync
     internal static class AtomicSaveFile
     {
         private static readonly int[] RetryDelaysMs = { 5, 15, 35, 75 };
+        private static readonly int[] DirectoryRetryDelaysMs = { 5, 15, 35, 75, 150, 300, 600 };
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool FlushFileBuffers(SafeFileHandle hFile);
@@ -29,6 +30,27 @@ namespace SailwindCoop.Sync
                 catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) && attempt < RetryDelaysMs.Length)
                 {
                     Thread.Sleep(RetryDelaysMs[attempt]);
+                }
+            }
+        }
+
+        // Publishes a finished directory. A scanner or indexer that has just opened
+        // one of its files blocks the rename for a moment on Windows. Never merges
+        // into or replaces an existing target: that refusal is final.
+        internal static void MoveDirectory(string source, string target)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    Directory.Move(source, target);
+                    return;
+                }
+                catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) &&
+                    attempt < DirectoryRetryDelaysMs.Length && Directory.Exists(source) &&
+                    !Directory.Exists(target) && !File.Exists(target))
+                {
+                    Thread.Sleep(DirectoryRetryDelaysMs[attempt]);
                 }
             }
         }

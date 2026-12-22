@@ -72,6 +72,7 @@
     <Compile Include="..\..\Sync\Core\SnapshotBuffer.cs" Link="SnapshotBuffer.cs" />
     <Compile Include="..\..\Sync\Core\SupportHistory.cs" Link="SupportHistory.cs" />
     <Compile Include="..\..\Sync\Compat\ModCompatMath.cs" Link="ModCompatMath.cs" />
+    <Compile Include="..\..\Sync\Compat\VirtualCrewProfileFile.cs" Link="VirtualCrewProfileFile.cs" />
     <Compile Include="..\..\Net\NetClock.cs" Link="Net\NetClock.cs" />
     <Compile Include="..\..\Sync\Players\PlayerPlaybackClock.cs" Link="PlayerPlaybackClock.cs" />
     <Compile Include="..\..\Sync\Players\PoseSupportOrder.cs" Link="PoseSupportOrder.cs" />

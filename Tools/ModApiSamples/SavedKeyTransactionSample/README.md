@@ -14,10 +14,10 @@ This zero-dependency C# 5.0 sample demonstrates the public **saved-key ModApi tr
 2. **Persist before send:** Generate a stable `Guid clientRequestKey` and durably persist the key together with its canonical parameters (flushed and atomically replaced on disk) **before** calling `SubmitMultiCasWithKey`. Fail closed if an existing intent file is corrupt.
 3. **Handle receipt statuses:**
    - `ReceiptApplied` (`0`) / `ReceiptDuplicateCached` (`1`): Committed exactly once on the server; clear the local intent record.
-   - `ReceiptRejected` (`2`): Pre-commit validation/policy rejection (no WAL write); safe to clear and inform the user.
+   - `ReceiptRejected` (`2`): Pre-commit validation/policy rejection (no WAL write); safe to clear and inform the user. As the answer to a **status query** it only means "ask again later" (for example, a rate limit): it says nothing about the original transaction, so keep the intent record.
    - `ReceiptConflict` (`3`): Either a CAS revision race (`revs.Length > 0`, returning current revisions; no commit occurred) OR reuse of the same `ClientRequestGuid` with different parameters or by a different mod (`revs.Length == 0`).
    - `ReceiptPending` (`5`): This `(ModId, ClientRequestGuid)` is already in flight locally; wait for the active attempt instead of re-sending.
-   - `ReceiptUnknownOrArchived` (`4`): Timeout, disconnect, rate-limited status query, or missing/evicted receipt. SailwindCoop marks the key **uncertain** for the current world (`IsTransactionUncertain(key) == true`) and blocks automatic re-submission across reconnects.
+   - `ReceiptUnknownOrArchived` (`4`): Timeout, disconnect, or missing/evicted receipt. SailwindCoop marks the key **uncertain** for the current world (`IsTransactionUncertain(key) == true`) and blocks automatic re-submission across reconnects.
 4. **Recover without double-execution:** After reconnecting to the **same** world (while `CoopModBridge.IsInSession` is `true`), call `QueryTransactionStatus(key, onStatus)` (read-only 0-op `DurableWalTransaction`).
    - If the server still holds the receipt (including after a crash + WAL replay or checkpoint reload), it returns `ReceiptDuplicateCached` with the exact `OperationId` and `Revisions[]` and clears the uncertain fence.
    - If the server returns `ReceiptUnknownOrArchived`, do not automatically submit a new key; inspect authoritative replicated state first, then call `AcknowledgeUncertainTransaction(key)` to retire the key. Never treat a lost reply, rate-limit, or archived receipt as proof that the operation failed.

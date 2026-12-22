@@ -15,6 +15,7 @@ internal static class M4OwnerControlsTests
         test("M4 EmbeddedOwnerReconnectPolicy enforces exact binding, rejects late post-deadline recovery, and expires monotonically", TestOwnerReconnectPolicy);
         test("M4 EmbeddedHostController wires canonical Lock, Pause, Checkpoint, reconnect swap, and Locked status observation", TestCompiledOwnerControlsWiring);
         test("M4 EmbeddedHostActionGateway keeps PublicHost gated off, routes through canonical controller, and wires LanGuests", TestWave7HostActionsAndLanConfig);
+        test("Embedded guests are offered mod files only when the owner shares them; Friends only needs a friend check", TestGuestSharingAndFriendPolicy);
     }
 
     private static void TestOwnerReconnectPolicy()
@@ -142,6 +143,38 @@ internal static class M4OwnerControlsTests
             "EmbeddedHostController status projections must reflect OwnerReconnect Recovering/StopRequested phases");
     }
 
+    private static void TestGuestSharingAndFriendPolicy()
+    {
+        const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+        Program.WithRuntimeAssembly(asm =>
+        {
+            var host = asm.GetType("SailwindCoop.Runtime.EmbeddedHostController");
+            var audience = host.GetNestedType("StandardOwnerAudience", all);
+            bool Shares(string who, bool setting) => (bool)host.GetMethod("SharesModFiles", all)
+                .Invoke(null, new[] { Enum.Parse(audience, who), setting });
+            Assert(!Shares("OwnerOnly", true), "a world without guests never offers files");
+            foreach (string who in new[] { "LocalGuests", "LanGuests", "SteamRelayOnly" })
+                Assert(Shares(who, true) && !Shares(who, false), who + " must follow the owner's ShareMods setting");
+
+            var resolve = host.GetMethod("ResolveRelayGuestPolicy", all);
+            bool Allows(bool relayOnly) => (bool)((Delegate)resolve.Invoke(null, new object[] { relayOnly, null }))
+                .DynamicInvoke(new object[] { null });
+            Assert(!Allows(true) && Allows(false), "Friends only without a friend check must refuse every relay guest");
+            Assert(!(bool)asm.GetType("SailwindCoop.Net.SteamLink").GetMethod("IsCurrentFriend", all)
+                .Invoke(null, new object[] { 76561198000000001UL }), "no Steam session means no confirmed friend");
+        });
+
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var prep = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController")
+            .NestedTypes.Single(t => t.Name == "StandardOwnerPreparation");
+        var bodies = prep.Methods.Concat(prep.NestedTypes.SelectMany(t => t.Methods)).Where(m => m.HasBody)
+            .SelectMany(m => m.Body.Instructions).Select(i => (i.Operand as MemberReference)?.Name).ToList();
+        Assert(bodies.Contains("IsCurrentFriend"), "the relay-only start must pass the Steam friend check");
+        Assert(bodies.Contains("SharesModFiles") && bodies.Contains("ShareMods"),
+            "the guest catalog must read the owner's ShareMods setting");
+    }
+
     private static void TestWave7HostActionsAndLanConfig()
     {
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
@@ -180,6 +213,7 @@ internal static class M4OwnerControlsTests
                Calls(saveEnd, "get_HasCanonicalOwnerSession") &&
                Calls(saveEnd, "get_RecoveryRequired") &&
                Calls(saveEnd, "get_Phase") &&
+               Calls(saveEnd, "TryEndStoppedOwnerReconnect") &&
                Calls(saveEnd, "CaptureMainMenuExitApproval") &&
                Calls(saveEnd, "TryReturnToMainMenu"),
             "EmbeddedHostActionGateway must route all host actions through canonical controller with recovery/reconnect guards");

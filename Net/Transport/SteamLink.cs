@@ -133,6 +133,10 @@ namespace SailwindCoop.Net
         internal static SteamInviteFriend[] GetInviteFriends() =>
             Ready ? Guarded(GetInviteFriendsCore, null) : null;
 
+        /// <summary>True only while Steam itself confirms this account as a friend.</summary>
+        internal static bool IsCurrentFriend(ulong steamId) =>
+            Ready && steamId != 0UL && Guarded(() => IsCurrentFriendCore(steamId), false);
+
         internal static bool TrySendDedicatedInvite(string connect, ulong friendId) =>
             Ready && Guarded(() => SendDedicatedInviteCore(connect, friendId), false);
 
@@ -210,6 +214,8 @@ namespace SailwindCoop.Net
             SteamNative.ReleaseOwnedDedicated(owner);
         [MethodImpl(MethodImplOptions.NoInlining)] private static SteamInviteFriend[] GetInviteFriendsCore() =>
             SteamNative.GetInviteFriends();
+        [MethodImpl(MethodImplOptions.NoInlining)] private static bool IsCurrentFriendCore(ulong steamId) =>
+            SteamNative.IsCurrentFriend(steamId);
         [MethodImpl(MethodImplOptions.NoInlining)] private static bool SendDedicatedInviteCore(string connect, ulong friendId) =>
             SteamNative.SendDedicatedInvite(connect, friendId);
     }
@@ -426,6 +432,8 @@ namespace SailwindCoop.Net
             });
             return friends.ToArray();
         }
+
+        public static bool IsCurrentFriend(ulong steamId) => SteamClient.IsValid && new Friend(steamId).IsFriend;
 
         public static bool SendDedicatedInvite(string connect, ulong friendId)
         {

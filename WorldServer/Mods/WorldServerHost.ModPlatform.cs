@@ -24,13 +24,13 @@ namespace SailwindCoop.WorldServer
             {
                 if (msg.ClientRequestGuid != Guid.Empty)
                 {
-                    bool isStatusQuery = msg.WriteMode == ModStateWriteMode.DurableWalTransaction &&
-                        (msg.Ops == null || msg.Ops.Length == 0);
+                    // Rejected also answers a status query: the server did not look the
+                    // receipt up, so it must not report it as unknown or archived.
                     _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, new OperationReceiptMsg
                     {
                         OperationId = 0UL,
                         ClientRequestGuid = msg.ClientRequestGuid,
-                        Status = (byte)(isStatusQuery ? OperationReceiptStatus.UnknownOrArchived : OperationReceiptStatus.Rejected),
+                        Status = (byte)OperationReceiptStatus.Rejected,
                         DomainRevision = Database.DomainRevision,
                         ResultPayload = Encoding.UTF8.GetBytes("ModStateWrite rate limit exceeded."),
                     });

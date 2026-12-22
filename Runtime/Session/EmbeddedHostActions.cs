@@ -108,6 +108,9 @@ namespace SailwindCoop.Runtime
         {
             error = "";
             var host = _coop.EmbeddedHost;
+            if (host != null && !host.RecoveryRequired &&
+                host.OwnerReconnect.Phase == EmbeddedOwnerReconnectPhase.StopRequested)
+                return _coop.TryEndStoppedOwnerReconnect(out error);
             if (host == null || !_coop.HasCanonicalOwnerSession)
             {
                 error = "No active canonical Embedded host session to save and end.";

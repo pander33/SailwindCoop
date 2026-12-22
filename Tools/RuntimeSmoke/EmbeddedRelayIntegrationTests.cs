@@ -288,6 +288,31 @@ internal static class EmbeddedRelayIntegrationTests
                         !(bool)hostType.GetProperty("SteamRelayActive", all).GetValue(host, null),
                         "candidate cancellation retires Steam Relay and resets SteamFriendsOnly");
                 }
+
+                // Cancelling an owner reconnect must lead to a saved, released world, not to a dead end.
+                owned = ownedType.GetMethod("SelectCurrent", all).Invoke(null, new object[] { worldsRoot, worldGuid, keyPath });
+                selection = selType.GetMethod("ForOwnedWorld", all).Invoke(null, new[] { owned });
+                using (var host = (IDisposable)Activator.CreateInstance(hostType))
+                {
+                    object[] prepArgs = { worldDir, selection, null };
+                    Assert((bool)hostType.GetMethod("TryPrepareCanonicalCandidate", all).Invoke(host, prepArgs) &&
+                        (bool)hostType.GetMethod("TryOpenCanonicalCandidate", all).Invoke(host, new[] { prepArgs[2] }),
+                        "open the reconnect fixture");
+                    object policy = hostType.GetField("OwnerReconnect", all).GetValue(host);
+                    var bindingType = assembly.GetType("SailwindCoop.Runtime.EmbeddedOwnerReconnectBinding", true);
+                    object target = Activator.CreateInstance(bindingType, new object[] { prepArgs[2], worldId, 1UL, 7777, ownerId });
+                    var stop = hostType.GetMethod("TryFinishOwnerReconnectStop", all);
+                    object[] stopArgs = { null };
+                    Assert(!(bool)stop.Invoke(host, stopArgs), "no reconnect, nothing to stop");
+                    Assert((bool)policy.GetType().GetMethod("BeginRecovery", all).Invoke(policy, new object[] { target, false, 60.0 }) &&
+                        !(bool)stop.Invoke(host, stopArgs), "a reconnect that is still waiting is not stopped behind the owner's back");
+                    Assert((bool)policy.GetType().GetMethod("CancelForStop", all).Invoke(policy, null) &&
+                        (bool)stop.Invoke(host, stopArgs), "a cancelled reconnect saves and stops: " + stopArgs[0]);
+                    Assert(policy.GetType().GetProperty("Phase", all).GetValue(policy, null).ToString() == "Idle" &&
+                        !(bool)hostType.GetProperty("RecoveryRequired", all).GetValue(host, null),
+                        "the controller is ready for another start");
+                    using (File.Open(Path.Combine(worldDir, "world.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                }
             });
         }
         finally

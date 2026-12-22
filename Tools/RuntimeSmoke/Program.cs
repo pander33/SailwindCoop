@@ -295,6 +295,7 @@ internal static partial class Program
         if (args.Contains("--m4-owner-controls-only"))
         {
             M4OwnerControlsTests.Run(Test);
+            VirtualCrewProfileFileTests.Run(Test);
             Console.WriteLine("M4 owner controls: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
@@ -904,6 +905,7 @@ internal static partial class Program
             EmbeddedRelayIntegrationTests.Run(Test, WithRuntimeAssembly);
             M9ClientTelemetryTests.Run(Test);
             M4OwnerControlsTests.Run(Test);
+            VirtualCrewProfileFileTests.Run(Test);
             TunnelTests.Run(Test);
             LanSearchTests.Run(Test);
             Test("a later mod version in the crew is found, an unreadable one is ignored", () => {

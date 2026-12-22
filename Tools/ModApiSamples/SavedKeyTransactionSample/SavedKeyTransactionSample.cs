@@ -277,7 +277,7 @@ namespace SailwindCoop.Samples.SavedKeyTransaction
 
             if (status == CoopModBridge.ReceiptUnknownOrArchived)
             {
-                // UnknownOrArchived may indicate eviction/absence, timeout, or rate-limiting.
+                // UnknownOrArchived may indicate eviction/absence or a timeout. (A rate limit answers Rejected, below.)
                 // Never treat it as proof of non-execution; require explicit state reconciliation.
                 _active.Phase = PendingPhase.ArchivedRequiresReconcile;
                 PersistIntent(_intentFilePath, _active);

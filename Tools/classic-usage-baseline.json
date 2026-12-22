@@ -1,0 +1,14 @@
+{
+  "CoopNet": 208,
+  "Role.Host/Client": 140,
+  "IsP2PHost": 58,
+  "IsP2PClientOrDedicated": 0,
+  "RelayBubbleOrP2P": 0,
+  "_legacyIsHost": 0,
+  "LegacyP2P": 16,
+  "ClassicP2PVersion": 13,
+  "P2PConnectionKeyPrefix": 4,
+  "DedicatedRedirectMarker": 3,
+  "SW_REDIRECT_DEDICATED": 1,
+  "ClassicLanCarrierAuth": 15
+}
