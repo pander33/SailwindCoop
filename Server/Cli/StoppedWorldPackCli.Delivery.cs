@@ -38,7 +38,11 @@ namespace SailwindCoop.Server
                     throw new PlatformNotSupportedException("Full delivery requires a local fixed Windows NTFS volume.");
             using var heldParent = StoppedWorldPackOutputParent.Open(parent);
             StoppedWorldPackPreparation.RequireIndependentStorageParent(parent);
-            if (embedded) EmbeddedLocalProfilePaths.RequireSelectedWorldRoot(parent, key);
+            if (embedded)
+            {
+                EmbeddedLocalProfilePaths.RequireSelectedWorldRoot(parent, key);
+                EmbeddedOwnedWorld.RequireBrowsableIdentityEntries(key);
+            }
             if (Overlap(source, parent) || (!embedded && Overlap(parent, Path.GetDirectoryName(key))))
                 throw new InvalidDataException("Select a final output parent independent of the source world and owner key directory.");
             using var heldKey = HoldOwnerKey(key, out var owner);

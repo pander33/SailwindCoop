@@ -117,8 +117,7 @@ namespace SailwindCoop.WorldServer
             string keyDir = Path.GetDirectoryName(fullKey);
             if (!string.IsNullOrWhiteSpace(keyDir))
                 RequireUnlinkedDirectory(keyDir, allowMissing: true);
-            RequireRegularIdentityFileIfPresent(fullKey);
-            RequireRegularIdentityFileIfPresent(fullKey + ".bak");
+            RequireBrowsableIdentityEntries(fullKey);
 
             // Listing NEVER mints an identity key or creates any directories/files.
             if (!File.Exists(fullKey) && !File.Exists(fullKey + ".bak"))
@@ -146,6 +145,12 @@ namespace SailwindCoop.WorldServer
                 return string.Compare(a.WorldId, b.WorldId, StringComparison.Ordinal);
             });
             return results.ToArray();
+        }
+
+        internal static void RequireBrowsableIdentityEntries(string fullKey)
+        {
+            RequireRegularIdentityFileIfPresent(fullKey);
+            RequireRegularIdentityFileIfPresent(fullKey + ".bak");
         }
 
         private static void RequireRegularIdentityFileIfPresent(string path)

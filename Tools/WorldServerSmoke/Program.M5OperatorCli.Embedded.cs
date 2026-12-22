@@ -50,6 +50,9 @@ internal static partial class Program
         string renamed = Path.Combine(Path.GetDirectoryName(key), "coop_identity.02.key");
         File.Copy(key, renamed); Bad("plan-embedded", owned, renamed);
         Bad("plan-embedded", owned, world.OtherKey);
+        Directory.CreateDirectory(key + ".bak");
+        Bad("plan-embedded", owned, key);
+        Directory.Move(key + ".bak", Path.Combine(other, "synthetic-invalid-profile-backup"));
         string configPath = Path.Combine(source, "server.config.json");
         byte[] savedConfig = File.ReadAllBytes(configPath);
         try

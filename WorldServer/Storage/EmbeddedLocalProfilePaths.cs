@@ -30,7 +30,8 @@ namespace SailwindCoop.WorldServer
             string config = string.IsNullOrEmpty(profile) ? null : Path.GetDirectoryName(profile);
             if (string.IsNullOrEmpty(config) ||
                 !string.Equals(Path.GetFileName(profile), ProfileFolder, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(WorldsUnder(config), selectedRoot, EmbeddedLocalOwnerPin.PathComparison))
+                !string.Equals(WorldsUnder(config), selectedRoot, Path.DirectorySeparatorChar == '\\'
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 throw new InvalidDataException("Select the existing SailwindCoop/embedded-worlds directory next to this game profile.");
             string leaf = Path.GetFileName(keyPrimary);
             for (int slot = 0; slot < SlotCount; slot++)
