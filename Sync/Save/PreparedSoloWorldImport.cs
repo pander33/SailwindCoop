@@ -11,7 +11,7 @@ namespace SailwindCoop.Sync
 {
     // Private from-Solo authoring only. An explicit exact preview creates a
     // stopped, permanently fenced candidate, not an ordinary or network host.
-    // No production menu or CLI calls this path.
+    // Only an explicitly confirmed HostPreview import uses this in a game client.
     internal sealed class PreparedSoloWorldImport : IDisposable
     {
         private const int MaxSourceBytes = 128 * 1024 * 1024;
@@ -283,7 +283,7 @@ namespace SailwindCoop.Sync
                     throw new InvalidDataException("The stopped Solo import contains another generation.");
         }
 
-        private static string ReservedStagePath(string root, Guid world) =>
+        internal static string ReservedStagePath(string root, Guid world) =>
             Path.Combine(root, CheckpointWriter.WorldPackStagePrefix + world.ToString("N"));
 
         private static void CreateFencedStage(string exactStage)
@@ -326,7 +326,7 @@ namespace SailwindCoop.Sync
             throw new InvalidDataException("The selected primary handle must be the exact regular, unlinked local file.");
         }
 
-        private static string ReadSourceDigest(FileStream primary)
+        internal static string ReadSourceDigest(FileStream primary)
         {
             RequireSourceLength(primary);
             primary.Position = 0;
@@ -375,6 +375,12 @@ namespace SailwindCoop.Sync
 
         private static void RequireSeparateRoot(string stagingRoot, string source, string key)
         {
+            RequireDistinctInputRoots(stagingRoot, source, key);
+            StoppedWorldPackPreparation.RequireIndependentStorageParent(stagingRoot);
+        }
+
+        internal static void RequireDistinctInputRoots(string stagingRoot, string source, string key)
+        {
             string root = stagingRoot + Path.DirectorySeparatorChar;
             foreach (string original in new[] { source, key })
             {
@@ -384,7 +390,6 @@ namespace SailwindCoop.Sync
                     originals.StartsWith(root, EmbeddedLocalOwnerPin.PathComparison))
                     throw new InvalidDataException("The private staging folder must be separate from the original Solo slot and identity folders.");
             }
-            StoppedWorldPackPreparation.RequireIndependentStorageParent(stagingRoot);
         }
 
         internal static Guid StageWorldId(int slot, Guid owner, string digest) =>

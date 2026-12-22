@@ -1,0 +1,111 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+
+internal static partial class Program
+{
+    // Only the generated fixture and ordinary storage code are used. The
+    // Unity-only path resolver is deliberately not called by these tests.
+    private static object M5PreviewSource(M5SoloFixture f, string primary = null, int slot = M5SoloFixture.Slot, string pinnedPublicKey = null)
+    {
+        Type t = f.Plugin.GetType("SailwindCoop.Runtime.HostPreviewSoloImport+Source", true);
+        object pin = f.Core("EmbeddedLocalOwnerPin").GetMethod("ReadExactPrimary", M5SoloStatic).Invoke(null, new object[] { f.Key });
+        string publicKey = (string)pin.GetType().GetProperty("PublicKey", M5SoloInstance).GetValue(pin, null);
+        return Activator.CreateInstance(t, M5SoloInstance, null, new object[] { slot, M5SoloFixture.ProfileSlot,
+            Path.GetDirectoryName(f.Primary), primary ?? f.Primary, f.ConfigPath, f.Key, f.Owner, pinnedPublicKey ?? publicKey,
+            Path.Combine(f.ConfigPath, "SailwindCoop", "embedded-worlds") }, null);
+    }
+
+    private static object M5PreviewInspect(object s, Func<bool> current = null) =>
+        s.GetType().GetMethod("Inspect", M5SoloInstance).Invoke(s, new object[] { current ?? (Func<bool>)(() => true) });
+    private static object M5PreviewAdvance(object s, object p, Func<bool> current = null) =>
+        s.GetType().GetMethod("Advance", M5SoloInstance).Invoke(s, new object[] { p, current ?? (Func<bool>)(() => true) });
+    private static string M5PreviewNext(object p) => M5SoloField(p, "Next").ToString();
+
+    // Feed the real menu controller an already generated read-only preview.
+    // Two clicks on the same displayed page must not advance twice or fan out.
+    private static object M5PreviewClick(M5SoloFixture f, object page)
+    {
+        var flow = f.Plugin.GetType("SailwindCoop.Runtime.HostPreviewSoloImport", true);
+        object ui = Activator.CreateInstance(flow, M5SoloInstance, null, new object[] {
+            null, (Func<bool>)(() => true), M5SoloFixture.Slot }, null);
+        var displayed = flow.GetProperty("Current", M5SoloInstance);
+        displayed.SetValue(ui, page, null);
+        var confirm = flow.GetMethod("Confirm", M5SoloInstance);
+        confirm.Invoke(ui, new[] { page }); confirm.Invoke(ui, new[] { page });
+        var busy = flow.GetProperty("Busy", M5SoloInstance);
+        var poll = flow.GetMethod("Poll", M5SoloInstance);
+        Assert(System.Threading.SpinWait.SpinUntil(() => {
+            poll.Invoke(ui, null); return !(bool)busy.GetValue(ui, null);
+        }, TimeSpan.FromSeconds(15)), "The bounded detached import worker must finish.");
+        object result = displayed.GetValue(ui, null);
+        confirm.Invoke(ui, new[] { page });
+        Assert(!(bool)busy.GetValue(ui, null) && ReferenceEquals(result, displayed.GetValue(ui, null)),
+            "A stale action may not confirm the next step.");
+        flow.GetMethod("Close", M5SoloInstance).Invoke(ui, null);
+        confirm.Invoke(ui, new[] { result });
+        Assert(!(bool)busy.GetValue(ui, null), "A closed page cannot dispatch another action.");
+        return result;
+    }
+
+    private static void M5HostPreviewSoloCopy(M5SoloFixture f)
+    {
+        var s = M5PreviewSource(f);
+        string staging = Path.Combine(f.ConfigPath, "solo-import-staging");
+        string owned = Path.Combine(f.ConfigPath, "SailwindCoop", "embedded-worlds");
+        var p = M5PreviewInspect(s);
+        Assert(M5PreviewNext(p) == "Stage" && !Directory.Exists(staging) && !Directory.Exists(owned),
+            "Opening a first preview must not even create the import directories.");
+        Guid id = (Guid)M5SoloField(M5SoloField(p, "Import"), "WorldId");
+        var staged = M5PreviewClick(f, p);
+        Assert(M5PreviewNext(staged) == "Deliver" && Directory.GetDirectories(staging).Length == 1 &&
+            !Directory.EnumerateFileSystemEntries(owned).Any(), "Stage creates only the private copy.");
+        s = M5PreviewSource(f);
+        var recovered = M5PreviewInspect(s);
+        Assert(M5PreviewNext(recovered) == "Deliver", "A fresh confirmation can reopen the exact staged copy.");
+        object delivered;
+        using (var blockOriginal = new FileStream(f.Primary, FileMode.Open, FileAccess.Read, FileShare.None))
+            delivered = M5PreviewAdvance(s, recovered);
+        Assert(M5PreviewNext(delivered) == "Activate" && Directory.Exists(Path.Combine(owned, id.ToString("N"))),
+            "Delivery does not reopen the native slot or grant active ownership.");
+        M5SoloRejectHosting(f, owned, id);
+        s = M5PreviewSource(f);
+        var ready = M5PreviewInspect(s);
+        Assert(M5PreviewNext(ready) == "Activate", "A fresh preview can resume a delivered, still fenced copy.");
+        object done;
+        using (var blockOriginal = new FileStream(f.Primary, FileMode.Open, FileAccess.Read, FileShare.None))
+            done = M5PreviewClick(f, ready);
+        Assert(M5PreviewNext(done) == "Done", "Only the last explicit confirmation activates the copied world.");
+        var list = (Array)f.Core("EmbeddedOwnedWorld").GetMethod("ListSummaries", M5SoloStatic)
+            .Invoke(null, new object[] { owned, f.Key });
+        Assert(list.Length == 1 && (Guid)list.GetValue(0).GetType().GetProperty("WorldGuid", M5SoloInstance)
+            .GetValue(list.GetValue(0), null) == id, "The newly activated copy is discoverable in ordinary Owned Continue.");
+        var s2 = M5PreviewSource(f);
+        Assert(M5PreviewNext(M5PreviewAdvance(s2, M5PreviewInspect(s2))) == "Done" &&
+            Directory.GetDirectories(owned).Length == 1, "A lost final reply can be verified without making another world.");
+        f.AssertOriginals();
+    }
+
+    private static void M5HostPreviewSoloReject(M5SoloFixture f)
+    {
+        var s = M5PreviewSource(f);
+        string staging = Path.Combine(f.ConfigPath, "solo-import-staging");
+        string owned = Path.Combine(f.ConfigPath, "SailwindCoop", "embedded-worlds");
+        M5SoloRefuses(() => M5PreviewSource(f, f.Primary + ".bak"), "does not match");
+        M5SoloRefuses(() => M5PreviewSource(f, Path.Combine(Path.GetDirectoryName(f.Primary),
+            "unused", "..", Path.GetFileName(f.Primary))), "does not match");
+        M5SoloRefuses(() => M5PreviewSource(f, slot: 6), "ordinary Solo");
+        M5SoloRefuses(() => M5PreviewInspect(M5PreviewSource(f, pinnedPublicKey: new string('a', 64))), "identity changed");
+        M5SoloRefuses(() => M5PreviewInspect(s, () => false), "changed");
+        var p = M5PreviewInspect(s);
+        M5SoloRefuses(() => M5PreviewAdvance(s, p, () => false), "changed");
+        M5SoloRefuses(() => M5PreviewAdvance(M5PreviewSource(f), p), "exact Solo import");
+        byte[] before = File.ReadAllBytes(f.Primary);
+        using (var change = new FileStream(f.Primary, FileMode.Append, FileAccess.Write, FileShare.None)) change.WriteByte(72);
+        try { M5SoloRefuses(() => M5PreviewAdvance(s, p), "changed after preview"); }
+        finally { File.WriteAllBytes(f.Primary, before); }
+        Assert(!Directory.Exists(staging) && !Directory.Exists(owned), "No action with stale or foreign approval creates even an empty directory.");
+        f.AssertOriginals();
+    }
+}
