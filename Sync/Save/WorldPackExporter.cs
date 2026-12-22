@@ -229,7 +229,7 @@ namespace SailwindCoop.Sync
             db.GameDay = Math.Max(1, source.day);
             VanillaExportState.CaptureCurrencyRates(db, source.currencyRates);
             VanillaExportState.CaptureModData(db, source.modData);
-            neutralTemplate = BuildNeutralTemplateBytes(rawSourceBytes, source);
+            neutralTemplate = BuildNeutralTemplateBytes(rawSourceBytes, source, intendedPrivateRecipient != Guid.Empty);
             afterTemplate?.Invoke();
             db.IsNewWorld = false;
             db.StartRegion = (source.currentCurrency >= 0 && source.currentCurrency <= 2) ? source.currentCurrency : 0;
@@ -730,7 +730,7 @@ namespace SailwindCoop.Sync
             return SaveSlots.GetSlotSavePath(slot);
         }
 
-        private static byte[] BuildNeutralTemplateBytes(byte[] rawSourceBytes, SaveContainer source)
+        private static byte[] BuildNeutralTemplateBytes(byte[] rawSourceBytes, SaveContainer source, bool approvedSoloStage)
         {
             byte[] templateBytes = rawSourceBytes;
             if ((templateBytes == null || templateBytes.Length == 0) && source != null)
@@ -742,7 +742,10 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            SaveContainer clone = ClientBootstrapSynthesizer.DeserializeOrCreateTemplate(templateBytes);
+            // A privately approved Solo import is detached: malformed input must
+            // never substitute a live Unity scene (including on the I/O worker).
+            SaveContainer clone = approvedSoloStage ? ReadTrustedLocalSave(templateBytes)
+                : ClientBootstrapSynthesizer.DeserializeOrCreateTemplate(templateBytes);
             ClientBootstrapSynthesizer.ResetPersonalState(clone);
             // Keep the genuine world clock and scene baseline, not the source
             // player's condition or old personal day sheets in a guest template.

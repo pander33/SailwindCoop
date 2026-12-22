@@ -28,6 +28,13 @@ internal static partial class Program
             WithVanillaSaveTypes((plugin, saveContainer) =>
             {
                 M5SoloFixture Fixture(string name) => new M5SoloFixture(plugin, saveContainer, Path.Combine(root, name));
+                if (Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_HOST_PREVIEW") == "1")
+                {
+                    Test("M5 HostPreview copies only after each explicit action, recovers on reopening and selects ordinary Continue", () =>
+                        M5HostPreviewSoloCopy(Fixture("ui")));
+                    Test("M5 HostPreview refuses changed source, revoked selection and nonliteral slot before creating directories", () =>
+                        M5HostPreviewSoloReject(Fixture("ui-refuse")));
+                }
                 Test("M5 Solo candidate is a canonical, private checked genesis with an idempotent restart", () =>
                     M5SoloCheckGenesis(Fixture("canonical")));
                 Test("M5 Solo staging binds the exact future Embedded destination and neither migrates nor activates a stage", () =>
@@ -62,7 +69,7 @@ internal static partial class Program
                 Test("M5 Solo actual origin-bound private import grants only the WAL-backed remainder after restart", () =>
                     M5SoloVerifyClaimAcrossRestart(Fixture("restart")));
             });
-            Test("M5 Solo staging has no public menu, startup, writer or reverse save caller", VerifyM5SoloNoRuntimeCaller);
+            Test("M5 Solo staging only has the explicitly gated HostPreview consumer, never shipping/startup", VerifyM5SoloNoRuntimeCaller);
             Console.WriteLine("M5 private Solo import: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
@@ -1063,17 +1070,32 @@ internal static partial class Program
     private static void VerifyM5SoloNoRuntimeCaller()
     {
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
-        var methods = plugin.MainModule.Types.SelectMany(t => t.Methods).Where(m => m.HasBody).ToArray();
+        var methods = plugin.MainModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody).ToArray();
         var prepared = plugin.MainModule.GetType("SailwindCoop.Sync.PreparedSoloWorldImport");
         var delivery = plugin.MainModule.GetType("SailwindCoop.Sync.PreparedSoloWorldDelivery");
         bool Calls(MethodDefinition m, Func<MethodReference, bool> predicate) =>
             m.Body.Instructions.Any(i => i.Operand is MethodReference call && predicate(call));
+        var callers = methods.Where(m => Calls(m, c =>
+            (c.DeclaringType.FullName == prepared.FullName &&
+                (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded")) ||
+            (c.DeclaringType.FullName == delivery.FullName &&
+                (c.Name == "Prepare" || c.Name == "Deliver" || c.Name == "Activate")))).ToArray();
+        const string flow = "SailwindCoop.Runtime.HostPreviewSoloImport";
+        bool gated = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_HOST_PREVIEW") == "1";
         Assert(prepared != null && !prepared.IsPublic && delivery != null && !delivery.IsPublic &&
-            !methods.Any(m => Calls(m, c =>
-                (c.DeclaringType.FullName == prepared.FullName &&
-                    (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded")) ||
-                (c.DeclaringType.FullName == delivery.FullName &&
-                    (c.Name == "Prepare" || c.Name == "Deliver" || c.Name == "Activate")))),
-            "No ordinary session, direct writer, menu or reverse operation invokes private Solo staging.");
+            (plugin.MainModule.GetType(flow) != null) == gated &&
+            (gated ? callers.Length == 1 && callers[0].Name == "Advance" && callers[0].DeclaringType.FullName == flow + "/Source"
+                : callers.Length == 0),
+            "Only the preview edition's explicitly confirmed file action may reach the ordinary storage service.");
+        if (!gated) return;
+        Assert(methods.Where(m => m.DeclaringType.FullName.StartsWith(flow, StringComparison.Ordinal))
+            .All(m => !Calls(m, c => c.Name == "TryStartContinue" || c.Name == "TryStartNew" || c.Name == "TryStartOwner")),
+            "An import may not implicitly start a world.");
+        var twoMenus = new[] { "SailwindCoop.Runtime.CoopMenuUI", "SailwindCoop.Runtime.GameMenuUI" };
+        foreach (var menu in twoMenus)
+            Assert(new[] { "OpenSoloImport", "ConfirmSoloImport" }.All(name => methods.Any(m =>
+                (m.DeclaringType.FullName == menu || m.DeclaringType.FullName.StartsWith(menu + "/", StringComparison.Ordinal)) &&
+                Calls(m, c => c.DeclaringType.FullName == twoMenus[0] && c.Name == name))),
+                "Both real menus share the same gated From Solo actions.");
     }
 }

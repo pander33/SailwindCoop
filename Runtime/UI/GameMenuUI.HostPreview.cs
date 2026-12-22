@@ -54,6 +54,17 @@ namespace SailwindCoop.Runtime
         private string HostSetup(List<Entry> rows, out Entry primary)
         {
             var setup = _window.PreviewSetup;
+            if (setup.Import != null)
+            {
+                var import = setup.Import;
+                var shown = import.Current;
+                if (shown.Next == HostPreviewSoloImport.Step.Inspect)
+                    rows.Add(new Entry("Solo save: " + CoopSettingsLogic.FormatSaveSlot(import.Slot),
+                        () => { import.NextSlot(shown); Refresh(); }, !import.Busy));
+                rows.Add(new Entry("Back to Host", () => { _window.CloseSoloImport(setup); Refresh(); }));
+                primary = new Entry(shown.Action, () => { _window.ConfirmSoloImport(setup, shown); Refresh(); }, !import.Busy);
+                return import.Busy ? "Checking the selected copy..." : shown.Text;
+            }
             string code = setup.Passcode.Length > 0 ? new string('*', Math.Min(16, setup.Passcode.Length)) : "None";
             if (_editingHost != null)
             {
@@ -78,6 +89,7 @@ namespace SailwindCoop.Runtime
                 return "LAN / VPN · Includes the owner. The world's player limit still applies.";
             }
             rows.Add(new Entry("World: " + Clip(setup.Choice, RowWidth - 7), () => Change(setup.NextWorld)));
+            rows.Add(new Entry("From Solo...", () => Change(() => _window.OpenSoloImport(setup))));
             rows.Add(new Entry("Access: " + setup.Access, () => Change(setup.NextAccess)));
             rows.Add(new Entry("Passcode: " + code, () => Change(() => EditHostField(setup, false))));
             if (setup.Lan)

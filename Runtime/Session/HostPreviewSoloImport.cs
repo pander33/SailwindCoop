@@ -1,0 +1,273 @@
+#if EMBEDDED_HOST_PREVIEW
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using BepInEx;
+using SailwindCoop.Sync;
+using SailwindCoop.WorldServer;
+
+namespace SailwindCoop.Runtime
+{
+    // One instance per open setup. The only live caller supplies a numbered
+    // vanilla slot, never a path. Unity and the profile UI are sampled on the
+    // main thread. The worker uses files, DTOs and the same exact lease only.
+    internal sealed class HostPreviewSoloImport
+    {
+        internal enum Step { Inspect, Stage, Deliver, Activate, Done }
+
+        internal sealed class Page
+        {
+            internal readonly Step Next;
+            internal readonly string Text;
+            internal readonly Approval Import;
+            internal Page(Step next, string text, Approval import = null)
+            { Next = next; Text = text; Import = import; }
+
+            internal string Action => Next == Step.Inspect ? "Preview this save" :
+                Next == Step.Stage ? "Create private copy" : Next == Step.Deliver ? "Add copy to my worlds" :
+                Next == Step.Activate ? "Activate this world" : "Show in my worlds";
+        }
+
+        // All locations are derived from independently supplied native/profile
+        // roots, not from disk receipts, filenames obtained by enumeration or
+        // copied private identity data.
+        internal sealed class Source
+        {
+            private readonly string _nativeRoot, _primary, _configRoot, _ownerKey, _stageRoot, _ownedRoot;
+            private readonly int _slot, _profile;
+            private readonly Guid _owner;
+            private readonly string _publicKey;
+
+            private Source(int slot, int profile, string nativeRoot, string nativeSlot, string config,
+                string ownerKey, Guid owner, string publicKey, string ownedRoot)
+            {
+                if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot ||
+                    !LocalInstanceSlot.IsValidSlot(profile) || owner == Guid.Empty)
+                    throw new InvalidDataException("Select an ordinary Solo slot and an existing local co-op profile.");
+                _slot = slot; _profile = profile; _owner = owner; _publicKey = publicKey;
+                _nativeRoot = CanonicalRoot(nativeRoot); _configRoot = CanonicalRoot(config);
+                _primary = Path.Combine(_nativeRoot, "slot" + Number(slot) + ".save");
+                _ownerKey = Path.Combine(_configRoot, "SailwindCoop", LocalInstanceSlot.FormatSlotFileName("coop_identity.key", profile));
+                _ownedRoot = Path.Combine(Path.GetDirectoryName(_ownerKey), "embedded-worlds");
+                _stageRoot = Path.Combine(_configRoot, "solo-import-staging");
+                if (!SamePath(_primary, nativeSlot) || !SamePath(_ownerKey, ownerKey) || !SamePath(_ownedRoot, ownedRoot))
+                    throw new InvalidDataException("The selected Solo slot or co-op profile does not match the game.");
+            }
+
+            internal static Source FromMenu(int slot, LocalInstanceSlot.Lease lease)
+            {
+                if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot ||
+                    !LocalInstanceSlot.IsActiveOwnerLease(lease))
+                    throw new InvalidDataException("Select an ordinary Solo slot and the current local profile.");
+                string config = Paths.ConfigPath;
+                if (!EmbeddedOwnerProfile.TryReadForListing(config, out var owner, out bool missing, out string error))
+                    throw new InvalidDataException(error);
+                if (missing || owner == null || !owner.IsHeld(config))
+                    throw new InvalidDataException("This local co-op profile has no existing identity. Set it up before importing a Solo save.");
+                return new Source(slot, lease.Slot, UnityEngine.Application.persistentDataPath, SaveSlots.GetSlotSavePath(slot),
+                    config, owner.KeyPath, owner.PlayerId, owner.PublicKey, owner.WorldRoot);
+            }
+
+            private static string Number(int n) => n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            private static string CanonicalRoot(string path)
+            {
+                if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
+                    throw new InvalidDataException("The native slot and local profile directories must be available.");
+                string canonical = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!SamePath(canonical, path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)))
+                    throw new InvalidDataException("A literal native slot and profile directory is required.");
+                return canonical;
+            }
+            private static bool SamePath(string exact, string observed) => !string.IsNullOrWhiteSpace(observed) &&
+                Path.IsPathRooted(observed) && string.Equals(exact, observed.Replace(Path.AltDirectorySeparatorChar,
+                    Path.DirectorySeparatorChar), EmbeddedLocalOwnerPin.PathComparison);
+
+            private void CheckInputs()
+            {
+                if (!StoppedWorldPackProof.SupportsActivationVolume(_primary) || !StoppedWorldPackProof.SupportsActivationVolume(_ownerKey) ||
+                    !StoppedWorldPackProof.SupportsActivationVolume(_stageRoot))
+                    throw new PlatformNotSupportedException("From Solo requires local Windows NTFS storage.");
+                // Do not create import roots under the native save directory,
+                // or inside an unrelated identity/world directory.
+                PreparedSoloWorldImport.RequireDistinctInputRoots(_stageRoot, _primary, _ownerKey);
+                string nativePrefix = _nativeRoot + Path.DirectorySeparatorChar;
+                string ownedPrefix = _ownedRoot + Path.DirectorySeparatorChar;
+                if (ownedPrefix.StartsWith(nativePrefix, EmbeddedLocalOwnerPin.PathComparison) ||
+                    nativePrefix.StartsWith(ownedPrefix, EmbeddedLocalOwnerPin.PathComparison))
+                    throw new InvalidDataException("Choose a local profile separate from the native save directory.");
+                // Do not touch the private roots on inspection, not even to create them.
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(_stageRoot, allowMissing: true);
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(_ownedRoot, allowMissing: true);
+                StoppedWorldPackPreparation.RequireIndependentStorageParent(_configRoot);
+                StoppedWorldPackPreparation.RequireIndependentStorageParent(Path.GetDirectoryName(_ownerKey));
+            }
+
+            private FileStream HoldOwner()
+            {
+                var key = PreparedSoloWorldImport.OpenPrimary(_ownerKey);
+                try
+                {
+                    if (!EmbeddedLocalOwnerPin.ReadHeldPrimary(key).MatchesSelection(_ownerKey, _owner, _publicKey))
+                        throw new InvalidDataException("The selected co-op identity changed. Preview the save again.");
+                    return key;
+                }
+                catch { key.Dispose(); throw; }
+            }
+
+            private string SourceDigest()
+            {
+                using var native = PreparedSoloWorldImport.OpenPrimary(_primary);
+                return PreparedSoloWorldImport.ReadSourceDigest(native);
+            }
+
+            internal Page Inspect(Func<bool> current)
+            {
+                Require(current); CheckInputs();
+                using var owner = HoldOwner();
+                string digest = SourceDigest();
+                Guid id = PreparedSoloWorldImport.StageWorldId(_slot, _owner, digest);
+                var a = new Approval(this, id, digest, StoppedWorldPackProof.PathPin(_primary));
+                string stage = PreparedSoloWorldImport.ReservedStagePath(_stageRoot, id);
+                string target = Path.Combine(_ownedRoot, id.ToString("N"));
+                CheckpointWriter.RequireSoloImportPathBudget(stage);
+                CheckpointWriter.RequireSoloImportPathBudget(target);
+                CheckpointWriter.RequireSoloImportPathBudget(PreparedSoloWorldImport.ReservedStagePath(_ownedRoot, id));
+                // Existence chooses which *confirmation* to offer. Every command
+                // independently verifies the exact receipt and image before writing.
+                bool staged = StoppedWorldPackProof.MarkerExists(_stageRoot, Path.GetFileName(stage));
+                bool delivered = StoppedWorldPackProof.MarkerExists(_ownedRoot, Path.GetFileName(target));
+                Require(current);
+                string details = CoopSettingsLogic.FormatSaveSlot(_slot) + " to local co-op profile " + Number(_profile + 1) +
+                    ". World " + id.ToString("N").Substring(0, 8) + ". ";
+                if (delivered) return new Page(Step.Activate, details + "A destination already exists. Verify it and activate only this copy.", a);
+                if (staged) return new Page(Step.Deliver, details + "A private stage already exists. Verify and add only this copy.", a);
+                return new Page(Step.Stage, details + "Your Solo save stays untouched. Create a separate private copy?", a);
+            }
+
+            internal Page Advance(Page page, Func<bool> current)
+            {
+                Require(current);
+                var a = page.Import;
+                if (a == null || !ReferenceEquals(a.Selected, this)) throw new InvalidDataException("Confirm this exact Solo import.");
+                // The exact primary path, actor AND public key accepted during
+                // preview must remain pinned across the whole confirmed action.
+                using var owner = HoldOwner();
+                if (page.Next == Step.Stage)
+                {
+                    CheckInputs();
+                    if (SourceDigest() != a.Digest)
+                        throw new InvalidDataException("The Solo save changed after preview. Preview it again.");
+                    // Only this explicit confirmation can create the two app-owned
+                    // parent directories. The storage layer reserves the actual
+                    // stage without replacing pre-existing content.
+                    EnsureRoot(_stageRoot, current); EnsureRoot(_ownedRoot, current);
+                    using var planned = PreparedSoloWorldImport.PrepareForEmbedded(_nativeRoot, _primary, _slot,
+                        _configRoot, _profile, _owner, _stageRoot, "Solo " + CoopSettingsLogic.FormatSaveSlot(_slot),
+                        _ownedRoot, current);
+                    var p = planned.Preview;
+                    if (p.WorldId != a.WorldId || p.SourceDigest != a.Digest || p.SourcePathPin != a.PathPin)
+                        throw new InvalidDataException("The Solo save changed after preview. Preview it again.");
+                    planned.Stage(p);
+                    return new Page(Step.Deliver, "Private copy verified. Add it to this profile's worlds?", a);
+                }
+                if (page.Next != Step.Deliver && page.Next != Step.Activate)
+                    throw new InvalidOperationException("There is no confirmed import action to run.");
+                // The verified stage now owns the input: neither delivery nor
+                // activation needs to re-read (or lock) the original Solo slot.
+                using var next = PreparedSoloWorldDelivery.Prepare(PreparedSoloWorldImport.ReservedStagePath(_stageRoot, a.WorldId),
+                    _ownedRoot, a.WorldId, a.Digest, a.PathPin, _ownerKey, current);
+                if (next.Preview.Owner != _owner) throw new InvalidDataException("The import recipient changed.");
+                if (page.Next == Step.Deliver)
+                {
+                    next.Deliver(next.Preview);
+                    return new Page(Step.Activate, "Copy delivered. Activate this world for ordinary Continue?", a);
+                }
+                next.Activate(next.Preview);
+                return new Page(Step.Done, "World ready. Select Continue when you want to host. No server has started.", a);
+            }
+
+            private static void EnsureRoot(string directory, Func<bool> current)
+            {
+                Require(current);
+                StoppedWorldPackPreparation.RequireIndependentStorageParent(Path.GetDirectoryName(directory));
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(directory, allowMissing: true);
+                Require(current);
+                Directory.CreateDirectory(directory);
+                StoppedWorldPackPreparation.RequireIndependentStorageParent(directory);
+            }
+
+            private static void Require(Func<bool> current)
+            {
+                if (current == null || !current()) throw new InvalidDataException("The slot or profile changed. Reopen From Solo.");
+            }
+        }
+
+        internal sealed class Approval
+        {
+            internal readonly Source Selected;
+            internal readonly Guid WorldId;
+            internal readonly string Digest, PathPin;
+            internal Approval(Source selected, Guid world, string digest, string pathPin)
+            { Selected = selected; WorldId = world; Digest = digest; PathPin = pathPin; }
+        }
+
+        private readonly LocalInstanceSlot.Lease _lease;
+        private readonly Func<bool> _selectionCurrent;
+        private volatile bool _closed;
+        private static int _workerInUse;
+        private Task<Page> _pending;
+        internal Page Current { get; private set; }
+        internal int Slot { get; private set; }
+        internal bool Busy => _pending != null;
+        internal HostPreviewSoloImport(LocalInstanceSlot.Lease lease, Func<bool> selectionCurrent, int initialSlot)
+        {
+            _lease = lease; _selectionCurrent = selectionCurrent;
+            Slot = initialSlot >= CoopSettingsLogic.MinSaveSlot && initialSlot <= CoopSettingsLogic.MaxVanillaSaveSlot
+                ? initialSlot : CoopSettingsLogic.MinSaveSlot;
+            Current = new Page(Step.Inspect, "Choose a Solo save to preview. Nothing will be written.");
+        }
+
+        private bool Live() => !_closed && _selectionCurrent();
+        internal void Close() => _closed = true;
+        internal void NextSlot(Page shown)
+        {
+            if (_closed || Busy || !ReferenceEquals(shown, Current) || shown.Next != Step.Inspect) return;
+            Slot = Slot == CoopSettingsLogic.MaxVanillaSaveSlot ? CoopSettingsLogic.MinSaveSlot : Slot + 1;
+            Current = new Page(Step.Inspect, "Preview this Solo save before importing.");
+        }
+
+        internal void Confirm(Page shown)
+        {
+            if (Busy || !_selectionCurrent() || _closed || !ReferenceEquals(shown, Current) || shown.Next == Step.Done) return;
+            // A closed page can still be releasing a large held input. Never
+            // allow reopening the menu to queue more unbounded background jobs.
+            if (Interlocked.CompareExchange(ref _workerInUse, 1, 0) != 0)
+            {
+                Current = new Page(shown.Next, "Another Solo operation is finishing. Try again shortly.", shown.Import);
+                return;
+            }
+            try
+            {
+                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease) : shown.Import.Selected;
+                _pending = Task.Run(() =>
+                {
+                    try { return shown.Next == Step.Inspect ? source.Inspect(Live) : source.Advance(shown, Live); }
+                    catch (Exception ex) { return Failure(ex); }
+                    finally { Interlocked.Exchange(ref _workerInUse, 0); }
+                });
+            }
+            catch (Exception ex) { Interlocked.Exchange(ref _workerInUse, 0); Current = Failure(ex); }
+        }
+
+        internal void Poll()
+        {
+            var task = _pending;
+            if (task == null || !task.IsCompleted) return;
+            _pending = null;
+            if (!_closed) Current = task.GetAwaiter().GetResult();
+        }
+        private static Page Failure(Exception ex) => new Page(Step.Inspect, "Import not confirmed: " + ex.Message);
+    }
+}
+#endif

@@ -14,6 +14,8 @@ namespace SailwindCoop.Runtime
         private readonly LocalInstanceSlot.Lease _lease;
         private readonly int _revision;
         private int _index;
+        internal LocalInstanceSlot.Lease Lease => _lease;
+        internal HostPreviewSoloImport Import;
         internal Audience Audience { get; private set; }
         internal bool Lan => Audience == Audience.LanGuests;
         internal bool Advertise;
@@ -45,6 +47,14 @@ namespace SailwindCoop.Runtime
         {
             _index = (_index + 1) % (_worlds.Length + 1);
             Passcode = "";
+        }
+
+        internal bool SelectImported(Guid id)
+        {
+            for (int i = 0; i < _worlds.Length; ++i)
+                if (_worlds[i].WorldGuid == id && _worlds[i].CanContinue)
+                { _index = i + 1; return true; }
+            return false;
         }
 
         internal void NextAccess()
@@ -115,6 +125,7 @@ namespace SailwindCoop.Runtime
                     : "Saving and stopping your world...";
             }
             if (_previewSetup != null && (!CanOfferHostPreview || !_previewSetup.IsCurrent(_coop))) CloseHostSetup();
+            _previewSetup?.Import?.Poll();
             _previewHosting = RecoveryScope == null && _coop.HasCanonicalOwnerSession && _coop.EmbeddedOwnerPlaying;
             _previewStatus = _previewHosting ? _coop.HostActions.ReadStatus() : default;
             _previewScope = _previewHosting ? _coop.CaptureMainMenuExitApproval() : null;
@@ -135,16 +146,48 @@ namespace SailwindCoop.Runtime
         internal bool CloseHostSetup()
         {
             bool open = _previewSetup != null || _previewStop != null;
-            if (_previewSetup != null) _previewSetup.Passcode = "";
+            if (_previewSetup != null)
+            {
+                _previewSetup.Passcode = "";
+                _previewSetup.Import?.Close();
+            }
             _previewSetup = null;
             _previewStop = null;
             return open;
         }
 
+        internal void OpenSoloImport(HostPreviewSetup setup)
+        {
+            if (setup == null || !ReferenceEquals(_previewSetup, setup) || setup.Import != null ||
+                !CanOfferHostPreview || !setup.IsCurrent(_coop)) return;
+            setup.Import = new HostPreviewSoloImport(setup.Lease, () => setup.IsCurrent(_coop), SaveSlots.currentSlot);
+        }
+
+        internal void ConfirmSoloImport(HostPreviewSetup setup, HostPreviewSoloImport.Page shown)
+        {
+            if (setup == null || !ReferenceEquals(_previewSetup, setup) || !CanOfferHostPreview ||
+                !setup.IsCurrent(_coop) || setup.Import == null || !ReferenceEquals(setup.Import.Current, shown)) return;
+            if (shown.Next != HostPreviewSoloImport.Step.Done) { setup.Import.Confirm(shown); return; }
+            // Refresh the ordinary owner listing and select its exact new UUID.
+            // Never call a startup or admission API as part of import.
+            var id = shown.Import.WorldId;
+            OpenHostSetup();
+            if (_previewSetup?.SelectImported(id) != true)
+                _status = "The imported world is not available in the current profile. Reopen Host to refresh.";
+        }
+
+        internal bool CloseSoloImport(HostPreviewSetup setup)
+        {
+            if (setup == null || !ReferenceEquals(setup, _previewSetup) || setup.Import == null) return false;
+            setup.Import.Close();
+            setup.Import = null;
+            return true;
+        }
+
         internal void StartHostPreview(HostPreviewSetup setup)
         {
             if (setup == null || !ReferenceEquals(_previewSetup, setup) || !CanOfferHostPreview ||
-                !setup.IsCurrent(_coop) || !setup.TryOptions(out var config)) return;
+                setup.Import != null || !setup.IsCurrent(_coop) || !setup.TryOptions(out var config)) return;
             string passcode = setup.Passcode;
             CloseHostSetup();
             try
@@ -207,7 +250,24 @@ namespace SailwindCoop.Runtime
         {
             var setup = _previewSetup;
             GUILayout.Label("HOST WORLD", _caption);
+            if (setup.Import != null)
+            {
+                var import = setup.Import;
+                var shown = import.Current;
+                GUILayout.Label("FROM SOLO", _caption);
+                GUILayout.Label(import.Busy ? "Checking the selected copy..." : shown.Text, _text);
+                bool original = GUI.enabled;
+                GUI.enabled = original && !import.Busy;
+                if (shown.Next == HostPreviewSoloImport.Step.Inspect &&
+                    GUILayout.Button("Solo save: " + CoopSettingsLogic.FormatSaveSlot(import.Slot), _smallButton))
+                    import.NextSlot(shown);
+                if (GUILayout.Button(shown.Action, _primaryButton)) ConfirmSoloImport(setup, shown);
+                GUI.enabled = original;
+                if (GUILayout.Button("Back to Host", _smallButton)) CloseSoloImport(setup);
+                return;
+            }
             if (GUILayout.Button("World: " + setup.Choice, _smallButton)) setup.NextWorld();
+            if (GUILayout.Button("From Solo...", _smallButton)) OpenSoloImport(setup);
             if (GUILayout.Button("Access: " + setup.Access, _smallButton)) setup.NextAccess();
             GUILayout.Label(setup.Details, _muted);
             if (setup.Lan)
