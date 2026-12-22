@@ -381,8 +381,19 @@ namespace SailwindCoop.Net
             internal Window(ulong recipient) { Recipient = recipient; }
         }
 
+        // A displayed destination is not permission to dial. It remains scoped to the same
+        // receiver/menu even after the inbox has been consumed and cannot be taken again.
+        internal sealed class Review
+        {
+            internal readonly Window Receiver;
+            internal readonly EmbeddedSteamRelayTarget Target;
+            internal Review(Window receiver, EmbeddedSteamRelayTarget target)
+            { Receiver = receiver; Target = target; }
+        }
+
         private Window _window;
         private EmbeddedSteamRelayTarget _pending;
+        private Review _review;
         internal bool IsWaiting => _window != null;
 
         internal Window Open(ulong recipient)
@@ -407,7 +418,7 @@ namespace SailwindCoop.Net
 
         internal bool Capture(ulong recipient, ulong invitingAccount, JoinLinkTarget parsed)
         {
-            if (!ObserveAccount(recipient) || parsed.Kind != JoinLinkTargetKind.EmbeddedRelay ||
+            if (!ObserveAccount(recipient) || _review != null || parsed.Kind != JoinLinkTargetKind.EmbeddedRelay ||
                 invitingAccount == recipient || invitingAccount != parsed.HostSteamId ||
                 !EmbeddedSteamRelayTarget.TryCreate(invitingAccount, parsed.Port, out var target))
                 return false;
@@ -415,19 +426,38 @@ namespace SailwindCoop.Net
             return true;
         }
 
-        internal bool TryTake(Window window, ulong recipient, out EmbeddedSteamRelayTarget target)
+        internal bool IsCurrent(Window window, ulong recipient) =>
+            window != null && ReferenceEquals(window, _window) && ObserveAccount(recipient);
+
+        internal bool IsCurrentReview(Review review, ulong recipient) =>
+            review != null && ReferenceEquals(review, _review) && IsCurrent(review.Receiver, recipient);
+
+        internal bool TryReview(Window window, ulong recipient, out Review review)
         {
-            target = default;
-            if (window == null || !ReferenceEquals(window, _window) || !ObserveAccount(recipient) || !_pending.IsValid)
-                return false;
-            target = _pending;
-            Reset(); // One handoff. Continuing/reconnecting belongs to EmbeddedRelayClient, not this inbox.
+            review = null;
+            if (!IsCurrent(window, recipient) || _review != null || !_pending.IsValid) return false;
+            _review = review = new Review(window, _pending);
+            _pending = default;
             return true;
         }
 
-        // The user subsequently picked a normal Dedicated UDP invite. It has its own existing consumer.
-        internal void DiscardPending() => _pending = default;
-        internal void Reset() { _window = null; _pending = default; }
+        internal bool TryTake(Window window, ulong recipient, out EmbeddedSteamRelayTarget target)
+        {
+            target = default;
+            if (!TryReview(window, recipient, out var review)) return false;
+            target = review.Target;
+            Reset(); // Continuing/reconnecting belongs to EmbeddedRelayClient, not this inbox.
+            return true;
+        }
+
+        // A later normal Dedicated UDP invite wins even if this menu already displayed a Relay destination.
+        internal void DiscardPending()
+        {
+            if (_review != null) Reset();
+            else _pending = default;
+        }
+
+        internal void Reset() { _window = null; _pending = default; _review = null; }
     }
 }
 #endif

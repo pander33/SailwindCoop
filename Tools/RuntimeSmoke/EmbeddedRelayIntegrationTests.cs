@@ -557,6 +557,42 @@ internal static class EmbeddedRelayInvitationTests
             inbox.Reset();
             Check(!inbox.IsWaiting && !inbox.TryTake(last, Other, out _), "shutdown discards all pending state");
         });
+        test("M6 a title invite review exposes a typed exact destination once, without a join handoff", () =>
+        {
+            var inbox = new EmbeddedRelayInvitations();
+            var prior = inbox.Open(Recipient);
+            var active = inbox.Open(Recipient);
+            Check(!inbox.TryReview(active, Recipient, out _) &&
+                !inbox.Capture(Recipient, Other, Relay(Owner, 31)), "unverified or absent invites cannot appear in the preview");
+            Check(inbox.Capture(Recipient, Owner, Relay(Owner, 31)) &&
+                !inbox.TryReview(prior, Other, out _), "a stale menu cannot take or retire the native choice");
+            Check(inbox.TryReview(active, Recipient, out var review) && ReferenceEquals(review.Receiver, active) &&
+                review.Target.Account == Owner && review.Target.VirtualPort == 31 &&
+                inbox.IsCurrentReview(review, Recipient), "private review keeps the verified typed target");
+            Check(!inbox.TryReview(active, Recipient, out _) && !inbox.TryTake(active, Recipient, out _) &&
+                !inbox.Capture(Recipient, Other, Relay(Other, 32)) && review.Target.Account == Owner,
+                "viewing consumes only the one approved invitation; another late callback cannot retarget it");
+            inbox.DiscardPending();
+            Check(!inbox.IsCurrentReview(review, Recipient) && !inbox.TryTake(active, Recipient, out _),
+                "an accepted UDP invite supersedes even an already displayed Relay review");
+        });
+        test("M6 title review is lost on menu departure or account replacement without disturbing a successor", () =>
+        {
+            var inbox = new EmbeddedRelayInvitations();
+            var active = inbox.Open(Recipient);
+            Check(inbox.Capture(Recipient, Owner, Relay(Owner, 7)), "first accepted native choice");
+            Check(inbox.TryReview(active, Recipient, out var first), "first review available");
+            Check(!inbox.IsCurrentReview(first, 0) && !inbox.IsCurrentReview(first, Recipient),
+                "a departed account cannot reuse the displayed invitation");
+            var successor = inbox.Open(Other);
+            inbox.Close(active);
+            Check(inbox.IsCurrent(successor, Other) && inbox.Capture(Other, Owner, Relay(Owner, 8)),
+                "late departure only closes its own menu generation");
+            Check(inbox.TryReview(successor, Other, out var second), "independent later choice");
+            inbox.Close(successor);
+            Check(!inbox.IsCurrentReview(second, Other) && !inbox.TryTake(successor, Other, out _),
+                "Back/cancel has no replay or connect result");
+        });
         test("M6 shipped Steam callback routes Relay and UDP separately without dialing, hosting or starting Steam", () =>
         {
             using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());

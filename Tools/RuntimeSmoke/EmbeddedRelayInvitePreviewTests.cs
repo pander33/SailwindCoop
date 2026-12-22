@@ -106,6 +106,33 @@ internal static class EmbeddedRelayInvitePreviewTests
                     "no Steam picker work while Solo setup owns the menu: " + method);
         });
 
+        test("M6 typed inbound review lives only in the private Co-op title page and cannot dial", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var game = dll.MainModule.Types.Single(t => t.Name == "GameMenuUI");
+            var link = dll.MainModule.Types.Single(t => t.Name == "SteamLink");
+            bool preview = IsPreview(dll);
+            string[] viewMethods = { "OpenRelayJoinPreview", "RefreshRelayJoinPreview", "RelayJoinPreview" };
+            Check(viewMethods.All(name => game.Methods.Any(m => m.Name == name) == preview) &&
+                link.Methods.Any(m => m.Name == "TryReviewRelayInvite") == preview, "inbound join review is not present in public assemblies");
+            if (!preview) return;
+            var open = Find(game, viewMethods[0]);
+            var refresh = Find(game, viewMethods[1]);
+            var draw = Find(game, viewMethods[2]);
+            Check(Calls(open).Contains("CanUseRelayJoinPreview") && Calls(open).Contains("ReadActiveOwnerLease") &&
+                Calls(open).Contains("OpenRelayInviteWindow") &&
+                Calls(refresh).Contains("IsActiveOwnerLease") && Calls(refresh).Contains("IsCurrentRelayInviteReview") &&
+                Calls(refresh).Contains("TryReviewRelayInvite") && Calls(Find(game, "JoinList")).Contains("RelayJoinPreview"),
+                "only an explicit menu action may stage the verified invite; read all context again before displaying it");
+            foreach (string method in new[] { "Back", "ResetPageState", "ShowPage", "OpenSettings" })
+                Check(Calls(Find(game, method)).Contains("CloseRelayJoinPreview"), "leave discards the active review: " + method);
+            var methods = new[] { open, refresh, draw, Find(link, "TryReviewRelayInvite") };
+            Check(methods.SelectMany(Calls).All(name => name != "EnsureReady" && name != "RequestWorldJoin" &&
+                name != "TryBeginEmbeddedRelaySession" && name != "StartDedicatedClientSession" &&
+                name != "JoinUniversal" && name != "TrySendRelayInvite"),
+                "no connection, startup, outgoing invite or raw address action comes from the displayed route");
+        });
+
         test("M6 HostPreview friend pages use a stable explicit recipient with sanitized text", () =>
         {
             // This preview model is managed data only; it needs no Steam, Unity instance or repo/game lookup.

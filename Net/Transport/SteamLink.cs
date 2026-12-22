@@ -176,6 +176,15 @@ namespace SailwindCoop.Net
             RelayInvitations.IsWaiting && RelayInvitations.Capture(InviteAccount, invitingAccount, parsed);
         internal static void SupersedeRelayInvite() => RelayInvitations.DiscardPending();
 
+#if EMBEDDED_HOST_PREVIEW
+        internal static bool IsCurrentRelayInviteWindow(EmbeddedRelayInvitations.Window window) =>
+            RelayInvitations.IsCurrent(window, InviteAccount);
+        internal static bool IsCurrentRelayInviteReview(EmbeddedRelayInvitations.Review review) =>
+            RelayInvitations.IsCurrentReview(review, InviteAccount);
+        internal static bool TryReviewRelayInvite(EmbeddedRelayInvitations.Window window, out EmbeddedRelayInvitations.Review review) =>
+            RelayInvitations.TryReview(window, InviteAccount, out review);
+#endif
+
         // Call after the exact Embedded owner and its real Steam listener are ready. The picker
         // can use the existing GetInviteFriends; only a deliberate click calls TrySendRelayInvite.
         internal static bool TryOpenRelayInviteOffer(EmbeddedRelayLifetime lifetime, EmbeddedRelayLifetime.OwnerPermit permit,

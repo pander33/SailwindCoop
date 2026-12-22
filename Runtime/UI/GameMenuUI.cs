@@ -595,6 +595,7 @@ namespace SailwindCoop.Runtime
         private void ResetPageState()
         {
 #if EMBEDDED_HOST_PREVIEW
+            CloseRelayJoinPreview();
             EndHostField();
             _lanOptions = null;
             _window?.CloseHostSetup();
@@ -1226,6 +1227,7 @@ namespace SailwindCoop.Runtime
         private void ShowPage(Place place)
         {
 #if EMBEDDED_HOST_PREVIEW
+            CloseRelayJoinPreview();
             _window?.CloseHostSetup();
 #endif
             if (_settings != null && _settings.Open) _settings.ClosePage();
@@ -1257,6 +1259,7 @@ namespace SailwindCoop.Runtime
             if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
             if (_crewSubPageOpen) { _teams.Cancel(); _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
 #if EMBEDDED_HOST_PREVIEW
+            if (CloseRelayJoinPreview()) { Refresh(); return; }
             if (_editingHost != null) { EndHostField(); Refresh(); return; }
             if (_lanOptions != null) { _lanOptions = null; Refresh(); return; }
             if (_window.CloseHostSetup()) { Refresh(); return; }
@@ -1290,6 +1293,7 @@ namespace SailwindCoop.Runtime
         {
             if (_place == Place.Closed) return;
 #if EMBEDDED_HOST_PREVIEW
+            CloseRelayJoinPreview();
             _window.CloseHostSetup();
 #endif
             _typing = false;
@@ -1593,6 +1597,7 @@ namespace SailwindCoop.Runtime
             _refreshAt = Time.unscaledTime + 0.2f;
             _window.RefreshView();
 #if EMBEDDED_HOST_PREVIEW
+            RefreshRelayJoinPreview();
             if (_editingHost != null && !ReferenceEquals(_editingHost, _window.PreviewSetup)) EndHostField();
             if (!ReferenceEquals(_lanOptions, _window.PreviewSetup)) _lanOptions = null;
 #endif
@@ -2329,6 +2334,7 @@ namespace SailwindCoop.Runtime
         {
 #if EMBEDDED_HOST_PREVIEW
             if (!world && _window.PreviewSetup != null) return HostSetup(rows, out primary);
+            if (!world && _relayJoinWindow != null) return RelayJoinPreview(out primary);
 #endif
 #if !THUNDERSTORE
             bool canJoin = PatchHealth.Blocker == null && !_coop.LeavingWorld && !_window.ViewRestartPending;
@@ -2368,7 +2374,9 @@ namespace SailwindCoop.Runtime
             var fixedRows = new List<Entry>();
 #if EMBEDDED_HOST_PREVIEW
             if (!_typing && !world && _window.CanOfferHostPreview)
-                fixedRows.Add(new Entry("Host a world", () => { _window.OpenHostSetup(); Refresh(); }, canJoin));
+                fixedRows.Add(new Entry("Host a world", () => { CloseRelayJoinPreview(); _window.OpenHostSetup(); Refresh(); }, canJoin));
+            if (!_typing && !world && canJoin && CanUseRelayJoinPreview())
+                fixedRows.Add(new Entry("Receive Steam invite...", OpenRelayJoinPreview));
 #endif
             string field = _typing ? (_typedText ?? "") : (_window.UniversalJoinField ?? "");
             string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
