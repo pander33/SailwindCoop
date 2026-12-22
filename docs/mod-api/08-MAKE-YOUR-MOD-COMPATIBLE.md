@@ -28,7 +28,38 @@ Keep `GameState.modData` or your `ModSave` serializer for actual Solo worlds. In
 
 ## 4. Money and shared items
 
-A mod-state binding cannot atomically debit a wallet, consume an item and issue two outputs. Neither can an RPC timeout or two successive state writes. Until a runtime provides the full world-operation capability and the current world negotiates it, **leave paid interactions unavailable**. Do not replace them with a local debit or retry a purchase under a fresh request ID. When testing the operation-capable path, require one stored request ID, one applied result and a status lookup after reconnect; compare the wallet, item IDs and mod state together.
+A mod-state binding cannot atomically debit a wallet, consume an item and issue two outputs. Neither can an RPC timeout or two successive state writes. **Leave paid interactions unavailable** unless the current world negotiates a server rule for that action. Do not use a local debit as a fallback.
+
+### Optional example: repair one catalogued tool
+
+This is a narrow operator opt-in, not a generic action provider. On a disposable **standalone Dedicated** world using the durable Native Consumption profile, prepare a `world-content.v1.json` with top-level `schema: 3`. The server must support schema 3 and the mod-operation lane; an older runtime or a world using the experimental Atomic Intent lane cannot use this recipe. Nothing is enabled merely by upgrading the client or server.
+
+```json
+{
+  "schema": 3,
+  "mods": [{
+    "guid": "examples.sailwind.repair",
+    "version": "1.0.0",
+    "schema": 1,
+    "configFingerprint": "30e2ef92",
+    "prefabFingerprint": "91585dff",
+    "products": [{ "kind": "item", "key": "hand-tool", "boxPrefab": 24570 }],
+    "offers": [{
+      "key": "tool-gold-rock", "product": "hand-tool", "port": 0, "currency": 0,
+      "price": 80, "restockMs": 120000, "x": -43645.439, "y": 2.797, "z": -44054.786
+    }],
+    "worldOperation": { "kind": "repair-held-item-v1", "product": "hand-tool", "currency": 0, "price": 17 }
+  }]
+}
+```
+
+1. Use your own BepInEx GUID and an unused, stable prefab slot. The example slot conflicts with LanternCrate; do not load both unchanged. Register your client as `PolicyWorldCritical` with the exact catalog version, mod schema and pins. Declare and bind your one-item template before joining, using the same box/unit slot and capacity `1`. The author catalog provides the product and purchase offer; it does not supply a game model or a wear mechanic.
+2. Before installing your authoring copy, run `pwsh -File ./New-WorldContentManifest.ps1 -ManifestPath ./world-content.v1.json -UpdateInPlace -EmitCSharp` from the SDK folder. This updates the authoring copy and prints the registration constants. The config pin covers the normal offers plus `@repair-held-item-v1|<product>|<currency>|<price>`; the prefab pin is unchanged by the recipe. Without `-UpdateInPlace`, the tool only reads. The server still validates the entire catalog, including slots and merchant placement.
+3. With the new test server stopped, place the prepared file in its **world directory** before that world first pins content. The server pins the exact file bytes; keep it with backups. Do not regenerate, reformat or replace a file in a world that already pinned a catalog. All clients joining this test world need the matching package.
+4. On the game thread, wait for the optional `HasWorldOperations` SDK capability and `IsWorldOperationAvailable(modGuid)`. Offer repair only with the confirmed terms. For this example the whole request is `new CoopModBridge.WorldOperation().Update(itemId, health: 1f).Charge(0, 17)`. It describes a worn (`0 <= health < 1`), sold non-mission item of that package that the player or their crew owns, held in their hand or recorded in their exact belt slot. A fresh or public item, an item owned by someone else, or a stale belt association is not eligible. No local repair, debit, item creation, or mod-state write is part of this recipe.
+5. Persist a fresh request ID together with the world and player profile before sending a player-confirmed action. `SubmitWorldOperation` returning true means the request may have been sent, not that it was committed. After a lost reply, reconnect and call the read-only `QueryWorldOperation` with the same ID. Pending or unknown is not a reason to submit again or mint a new ID. Only a confirmed result and the ordinary WorldServer projection establish the new health and balance.
+
+The managed fixture models item wear; it is not evidence that a Unity tool can become worn or that the repair passed live play. House purchases and one-to-two item exchanges still need their own validated server rules.
 
 ## 5. Check on a real world
 

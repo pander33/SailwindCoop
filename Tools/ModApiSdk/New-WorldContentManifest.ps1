@@ -35,37 +35,91 @@ function Get-RowFingerprint([string[]]$Rows) {
     return Get-Crc32 $bytes
 }
 
+# Schema 3 fields are inputs to an elected recipe. Unlike [int] coercion,
+# this accepts only bounded JSON numbers with no rounding or string parsing.
+function Read-Schema3Integer([object]$Value, [string]$Field, [int]$Min, [int]$Max) {
+    if ($Value -isnot [int] -and $Value -isnot [long] -and $Value -isnot [double] -and $Value -isnot [decimal]) {
+        throw "Expected a JSON integer for $Field."
+    }
+    $number = [double]$Value
+    if (!($number -ge $Min -and $number -le $Max -and $number -eq [Math]::Truncate($number))) {
+        throw "Invalid integer $Field (expected $Min..$Max)."
+    }
+    return [int]$number
+}
+
+function Get-RepairConfigRow([object]$Recipe, [Collections.Generic.HashSet[string]]$RepairTargets, [string]$Guid) {
+    if ($Recipe -isnot [pscustomobject]) {
+        throw "Mod '$Guid': worldOperation must be one complete repair-held-item-v1 recipe object."
+    }
+    $names = @($Recipe.PSObject.Properties.Name)
+    if ($names.Count -ne 4 -or $names -cnotcontains 'kind' -or $names -cnotcontains 'product' -or
+        $names -cnotcontains 'currency' -or $names -cnotcontains 'price' -or
+        $Recipe.kind -isnot [string] -or $Recipe.kind -cne 'repair-held-item-v1') {
+        throw "Mod '$Guid': expected exactly kind, product, currency and price for repair-held-item-v1."
+    }
+    if ($Recipe.product -isnot [string] -or $Recipe.product -cnotmatch '\A[a-z0-9_-]{1,48}\z' -or !$RepairTargets.Contains($Recipe.product)) {
+        throw "Mod '$Guid': repair requires a single-item product of this package, with the same box and unit slot."
+    }
+    $currency = Read-Schema3Integer $Recipe.currency 'worldOperation.currency' 0 3
+    $price = Read-Schema3Integer $Recipe.price 'worldOperation.price' 1 10000000
+    return [string]::Format([Globalization.CultureInfo]::InvariantCulture,
+        '@repair-held-item-v1|{0}|{1}|{2}', $Recipe.product, $currency, $price)
+}
+
 $fullPath = (Resolve-Path -LiteralPath $ManifestPath).Path
 $rawText = [IO.File]::ReadAllText($fullPath)
 $doc = $rawText | ConvertFrom-Json
-if ($doc.schema -ne 1 -and $doc.schema -ne 2) { throw "Unsupported world-content schema '$($doc.schema)'. Expected 1 or 2." }
+if ($doc.schema -ne 1 -and $doc.schema -ne 2 -and $doc.schema -ne 3) { throw "Unsupported world-content schema '$($doc.schema)'. Expected 1, 2 or 3." }
+$schema3 = $doc.schema -eq 3
+if ($schema3) {
+    $null = Read-Schema3Integer $doc.schema 'schema' 3 3
+    if ($doc.mods -isnot [array]) { throw 'Schema 3 mods must be a JSON array.' }
+}
 if (!$doc.mods -or $doc.mods.Count -eq 0) { throw 'Manifest contains no mods.' }
 
 $summary = @()
 foreach ($mod in $doc.mods) {
     $guid = [string]$mod.guid
     if ([string]::IsNullOrWhiteSpace($guid)) { throw 'Mod entry is missing guid.' }
+    if ($schema3 -and ($mod.products -isnot [array] -or $mod.offers -isnot [array])) {
+        throw "Mod '$guid': schema 3 products and offers must be JSON arrays."
+    }
     if (!$mod.products -or $mod.products.Count -eq 0) { throw "Mod '$guid' has no products." }
     if (!$mod.offers -or $mod.offers.Count -eq 0) { throw "Mod '$guid' has no offers." }
 
     $productRows = @()
     $productKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $repairTargets = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $usedPrefabs = [Collections.Generic.HashSet[int]]::new()
     foreach ($p in $mod.products) {
         $key = [string]$p.key
         $kind = 'consumable'
+        if ($schema3 -and $null -ne $p.PSObject.Properties['kind'] -and $p.kind -is [string] -and [string]::IsNullOrWhiteSpace($p.kind)) {
+            throw "Product '$key' has an empty kind."
+        }
         if ($doc.schema -ge 2 -and $null -ne $p.PSObject.Properties['kind'] -and ![string]::IsNullOrWhiteSpace([string]$p.kind)) {
             $kind = ([string]$p.kind).Trim().ToLowerInvariant()
             if ($kind -ne 'consumable' -and $kind -ne 'item' -and $kind -ne 'cargo') {
                 throw "Product '$key' has unknown kind '$kind' (expected consumable, item, or cargo)."
             }
         }
-        $box = [int]$p.boxPrefab
-        $hasUnit = ($null -ne $p.PSObject.Properties['unitPrefab'] -and $null -ne $p.unitPrefab)
-        $unit = if ($kind -eq 'consumable' -or $hasUnit) { [int]$p.unitPrefab } else { $box }
-        $hasCap = ($null -ne $p.PSObject.Properties['capacity'] -and $null -ne $p.capacity)
-        $cap = if ($kind -eq 'item' -and !$hasCap) { 1 } else { [int]$p.capacity }
-        if ($key -notmatch '^[a-z0-9_-]{1,48}$') { throw "Invalid product key '$key' in '$guid'." }
+        $hasUnit = $null -ne $p.PSObject.Properties['unitPrefab'] -and $null -ne $p.unitPrefab
+        $hasCap = $null -ne $p.PSObject.Properties['capacity'] -and $null -ne $p.capacity
+        if ($schema3) {
+            $box = Read-Schema3Integer $p.boxPrefab 'product.boxPrefab' 24568 32767
+            $unit = if ($kind -eq 'consumable' -or $null -ne $p.PSObject.Properties['unitPrefab']) {
+                Read-Schema3Integer $p.unitPrefab 'product.unitPrefab' 24568 32767
+            } else { $box }
+            $cap = if ($kind -eq 'item' -and $null -eq $p.PSObject.Properties['capacity']) { 1 } else {
+                Read-Schema3Integer $p.capacity 'product.capacity' 1 64
+            }
+        } else {
+            $box = [int]$p.boxPrefab
+            $unit = if ($kind -eq 'consumable' -or $hasUnit) { [int]$p.unitPrefab } else { $box }
+            $cap = if ($kind -eq 'item' -and !$hasCap) { 1 } else { [int]$p.capacity }
+        }
+        if ($key -notmatch '^[a-z0-9_-]{1,48}$' -or ($schema3 -and $key -cnotmatch '\A[a-z0-9_-]{1,48}\z')) { throw "Invalid product key '$key' in '$guid'." }
         if (!$productKeys.Add($key)) { throw "Duplicate product key '$key' in '$guid'." }
         if ($box -lt 24568 -or $box -gt 32767 -or $unit -lt 24568 -or $unit -gt 32767 -or ($kind -eq 'consumable' -and $box -eq $unit)) {
             throw "Product '$key' prefabs ($box, $unit) must be within 24568..32767 (and distinct for consumable)."
@@ -74,6 +128,7 @@ foreach ($mod in $doc.mods) {
             throw "Duplicate prefab slot in '$guid'."
         }
         if ($cap -lt 1 -or $cap -gt 64) { throw "Product '$key' capacity ($cap) must be in 1..64." }
+        if ($schema3 -and $kind -eq 'item' -and $box -eq $unit) { $null = $repairTargets.Add($key) }
         $productRows += ('{0}:{1}:{2}:{3}' -f $key, $box, $unit, $cap)
     }
 
@@ -82,17 +137,29 @@ foreach ($mod in $doc.mods) {
     foreach ($o in $mod.offers) {
         $okey = [string]$o.key
         $pkey = [string]$o.product
-        $port = [int]$o.port
-        $cur = [int]$o.currency
-        $price = [int]$o.price
-        $restock = [int]$o.restockMs
-        if ($okey -notmatch '^[a-z0-9_-]{1,48}$') { throw "Invalid offer key '$okey' in '$guid'." }
+        if ($schema3) {
+            $port = Read-Schema3Integer $o.port 'offer.port' 0 32767
+            $cur = Read-Schema3Integer $o.currency 'offer.currency' 0 3
+            $price = Read-Schema3Integer $o.price 'offer.price' 1 10000000
+            $restock = Read-Schema3Integer $o.restockMs 'offer.restockMs' 1000 120000
+        } else {
+            $port = [int]$o.port
+            $cur = [int]$o.currency
+            $price = [int]$o.price
+            $restock = [int]$o.restockMs
+        }
+        if ($okey -notmatch '^[a-z0-9_-]{1,48}$' -or ($schema3 -and $okey -cnotmatch '\A[a-z0-9_-]{1,48}\z')) { throw "Invalid offer key '$okey' in '$guid'." }
         if (!$offerKeys.Add($okey)) { throw "Duplicate offer key '$okey' in '$guid'." }
         if (!$productKeys.Contains($pkey)) { throw "Offer '$okey' references unknown product '$pkey'." }
         if ($cur -lt 0 -or $cur -gt 3) { throw "Offer '$okey' currency ($cur) must be 0..3." }
         if ($price -lt 1 -or $price -gt 10000000) { throw "Offer '$okey' price ($price) out of range." }
         if ($restock -lt 1000) { throw "Offer '$okey' restockMs ($restock) must be >= 1000." }
         $offerRows += ('{0}:{1}:{2}:{3}:{4}:{5}' -f $okey, $pkey, $port, $cur, $price, $restock)
+    }
+
+    $recipe = $mod.PSObject.Properties['worldOperation']
+    if ($schema3 -and $null -ne $recipe) {
+        $offerRows += Get-RepairConfigRow $recipe.Value $repairTargets $guid
     }
 
     $prefabFp = Get-RowFingerprint $productRows

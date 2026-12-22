@@ -1,0 +1,146 @@
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$tool = Join-Path $PSScriptRoot '../New-WorldContentManifest.ps1'
+$legacy = Join-Path $PSScriptRoot '../../ModApiSamples/LanternCrate/world-content.v1.json'
+$guide = Join-Path $PSScriptRoot '../../../docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md'
+$utf8 = [Text.UTF8Encoding]::new($false)
+$casePath = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'sailwind-world-content-' + [Guid]::NewGuid().ToString('N') + '.json')
+$caseHandle = [IO.File]::Open($casePath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+$caseHandle.Dispose()
+
+function Check([bool]$Condition, [string]$Label) {
+    if (!$Condition) { throw $Label }
+    Write-Output "PASS: $Label"
+}
+
+function Read-Summary([string]$Path) {
+    & $tool -ManifestPath $Path | ConvertFrom-Json
+}
+
+function Save-Example([object]$Example) {
+    $text = ($Example | ConvertTo-Json -Depth 10) + [char]10
+    [IO.File]::WriteAllText($casePath, $text, $utf8)
+}
+
+function Reject([object]$Example, [string]$Message, [string]$Label) {
+    Save-Example $Example
+    $before = [IO.File]::ReadAllText($casePath)
+    $refusal = $null
+    try { & $tool -ManifestPath $casePath -UpdateInPlace | Out-Null }
+    catch { $refusal = $_.Exception.Message }
+    Check ($null -ne $refusal -and $refusal.Contains($Message) -and
+        [IO.File]::ReadAllText($casePath) -ceq $before) $Label
+}
+
+try {
+    $oldText = [IO.File]::ReadAllText($legacy)
+    $legacyPins = Read-Summary $legacy
+    Check ($legacyPins.prefabFingerprint -ceq 'a699734b' -and $legacyPins.configFingerprint -ceq 'ebd35d16' -and
+        $legacyPins.prefabMatch -and $legacyPins.configMatch -and [IO.File]::ReadAllText($legacy) -ceq $oldText) 'schema 1 pins and default read-only behavior stay unchanged'
+
+    $guideText = [IO.File]::ReadAllText($guide)
+    $exampleFence = [string]([char]96) * 3
+    $block = [regex]::Match($guideText, '(?s)' + $exampleFence + 'json\s*(\{.*?\})\s*' + $exampleFence)
+    if (!$block.Success) { throw 'The documented manual manifest is missing.' }
+    [IO.File]::WriteAllText($casePath, $block.Groups[1].Value, $utf8)
+    $guidePins = Read-Summary $casePath
+    Check ($guidePins.prefabMatch -and $guidePins.configMatch) 'the documented author manifest validates without rewriting'
+
+    # Same product, offer and default parameters as the dedicated portable-repair server fixture.
+    $mod = [pscustomobject][ordered]@{
+        guid = 'examples.sailwind.repair'
+        version = '1.0.0'
+        schema = 1
+        configFingerprint = 'b26b15db'
+        prefabFingerprint = '91585dff'
+        products = @([pscustomobject]@{ kind = 'item'; key = 'hand-tool'; boxPrefab = 24570 })
+        offers = @([pscustomobject]@{
+            key = 'tool-gold-rock'; product = 'hand-tool'; port = 0; currency = 0
+            price = 80; restockMs = 120000; x = -43645.439; y = 2.797; z = -44054.786
+        })
+    }
+    $example = [pscustomobject][ordered]@{ schema = 2; mods = @($mod) }
+    Save-Example $example
+    $without = Read-Summary $casePath
+    Check ($without.prefabFingerprint -ceq '91585dff' -and $without.configFingerprint -ceq 'b26b15db' -and
+        $without.prefabMatch -and $without.configMatch) 'schema 2 item layout and offer pins are unchanged'
+
+    $example.schema = 3
+    Save-Example $example
+    $noOptIn = Read-Summary $casePath
+    Check ($noOptIn.prefabMatch -and $noOptIn.configMatch) 'schema 3 without an explicit recipe does not elect terms'
+
+    $recipe = [pscustomobject]@{ kind = 'repair-held-item-v1'; product = 'hand-tool'; currency = 0; price = 17 }
+    $mod | Add-Member -NotePropertyName worldOperation -NotePropertyValue $recipe
+    Save-Example $example
+    $prior = [IO.File]::ReadAllText($casePath)
+    $proposed = Read-Summary $casePath
+    Check ($proposed.configFingerprint -ceq '30e2ef92' -and !$proposed.configMatch -and $proposed.prefabMatch -and
+        [IO.File]::ReadAllText($casePath) -ceq $prior) 'opt-in pins the exact terms, changes only the config pin and does not write by default'
+
+    $emitted = (& $tool -ManifestPath $casePath -UpdateInPlace -EmitCSharp) -join [char]10
+    $checked = Read-Summary $casePath
+    $rewritten = [IO.File]::ReadAllText($casePath) | ConvertFrom-Json
+    Check ($checked.configMatch -and $checked.prefabMatch -and $rewritten.mods[0].worldOperation.price -eq 17 -and
+        $emitted.Contains('const uint ConfigFingerprint = 0x30e2ef92u;') -and
+        $emitted.Contains('const uint PrefabFingerprint = 0x91585dffu;')) 'rewrite and emitted registration constants agree'
+    $recipe.price = 18
+    Save-Example $example
+    Check ((Read-Summary $casePath).configFingerprint -ceq 'e86f8a3a') 'a new recipe price changes the same canonical pin'
+    $recipe.price = 17
+    $recipe.currency = 1
+    Save-Example $example
+    Check ((Read-Summary $casePath).configFingerprint -ceq '1acad7f0') 'changing the recipe currency also changes the pin'
+    $recipe.currency = 0
+
+    $recipe.kind = 'repair-held-item-v2'
+    Reject $example 'repair-held-item-v1' 'an unknown recipe kind is refused before a rewrite'
+    $recipe.kind = 'repair-held-item-v1'
+    $recipe | Add-Member -NotePropertyName extra -NotePropertyValue 1
+    Reject $example 'repair-held-item-v1' 'a recipe cannot add a fifth field'
+    $recipe.PSObject.Properties.Remove('extra')
+    $mod.worldOperation = @($recipe)
+    Reject $example 'repair-held-item-v1' 'a one-element array is not a recipe object'
+    $mod.worldOperation = $null
+    Reject $example 'repair-held-item-v1' 'null cannot act as an explicit recipe'
+    $mod.worldOperation = $recipe
+
+    $recipe.product = 'Hand-Tool'
+    Reject $example 'single-item product' 'recipe product identity is case-sensitive'
+    $recipe.product = 'missing-tool'
+    Reject $example 'single-item product' 'recipe cannot reference another package or an undeclared product'
+    $recipe.product = 'hand-tool'
+    $mod.products[0].kind = 'cargo'
+    $mod.products[0] | Add-Member -NotePropertyName capacity -NotePropertyValue 1
+    Reject $example 'single-item product' 'recipe cannot treat cargo as a repair tool'
+    $mod.products[0].kind = 'item'
+    $mod.products[0] | Add-Member -NotePropertyName unitPrefab -NotePropertyValue 24571
+    Reject $example 'single-item product' 'the repair target cannot have different box and unit slots'
+    $mod.products[0].PSObject.Properties.Remove('unitPrefab')
+
+    $recipe.price = '17'
+    Reject $example 'price' 'a quoted price is not a JSON number'
+    $recipe.price = 17.25
+    Reject $example 'price' 'a fractional price is never rounded into a pin'
+    $recipe.price = 0
+    Reject $example 'price' 'the scope has no zero-price repair'
+    $recipe.price = 10000001
+    Reject $example 'price' 'price above the server limit is refused'
+    $recipe.price = 17
+    $recipe.currency = 4
+    Reject $example 'currency' 'unknown wallet currency is refused'
+    $recipe.currency = $false
+    Reject $example 'currency' 'a boolean is not a wallet region'
+    $recipe.currency = 0
+
+    $example.schema = 2
+    Save-Example $example
+    Check ((Read-Summary $casePath).configFingerprint -ceq 'b26b15db') 'legacy schema does not interpret the new field'
+    $example.schema = '3'
+    Reject $example 'schema' 'schema 3 must be explicitly numeric'
+} finally {
+    [IO.File]::Delete($casePath)
+}
