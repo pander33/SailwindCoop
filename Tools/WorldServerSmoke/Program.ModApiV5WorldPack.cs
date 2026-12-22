@@ -8,6 +8,84 @@ using Wire = SailwindCoop.Net.ModWorldOperationWire;
 
 internal static partial class Program
 {
+    private static uint AdmitOwnedWorldMod(WorldServerHost host, ModApiSmokeTransport transport, uint sid,
+        ClientIdentity identity, ModRegistrationRecord mod, byte extraMode = 0)
+    {
+        void FinishScopedJoin()
+        {
+            var stage = host.Sessions.ById[sid].Stage;
+            if (stage == PeerJoinStage.WaitingSpawnChoice)
+            {
+                var choices = transport.Sent.Where(x => x.SessionId == sid).Select(x => x.Msg).OfType<SpawnOptionsMsg>().Single();
+                var choice = choices.Options.First(x => x.Kind == 0);
+                SendModWireMsg(host, sid, new SpawnSelectMsg
+                    { OptionId = choice.OptionId, Kind = choice.Kind, Region = choice.Region, VesselId = choice.VesselId });
+            }
+            BubbleControlEnvelopeMsg Received(ScopedAuthorityOp op) => transport.Sent.Where(x => x.SessionId == sid)
+                .Select(x => x.Msg).OfType<BubbleControlEnvelopeMsg>().Single(x => x.SubType == (ushort)op);
+            Assert(ScopedAuthorityWire.TryKey(Received(ScopedAuthorityOp.JoinBegin), out var join) &&
+                join.Session == sid && join.WorldEpoch == host.Database.WorldEpoch, "Expected the server's real baseline cut.");
+            ScopedSceneReady(host, join);
+            var barriers = transport.Sent.Where(x => x.SessionId == sid && x.Msg is CatchUpBarrierMsg).ToArray();
+            var spawn = transport.Sent.Where(x => x.SessionId == sid).Select(x => x.Msg).OfType<SpawnGrantMsg>().Single();
+            Assert(ScopedAuthorityWire.TryFence(Received(ScopedAuthorityOp.JoinFence), out var fence) && fence.Key.Equals(join) &&
+                barriers.Length == 3 && barriers.All(x => x.Channel == ((CatchUpBarrierMsg)x.Msg).ChannelIndex &&
+                    ((CatchUpBarrierMsg)x.Msg).SubscriptionId == join.Subscription) &&
+                fence.MatchesSpawn(spawn.BubbleId, spawn.BubbleEpoch, spawn.CatchUpBarrierSeq),
+                "The received grant and typed fence agree with all three barrier lanes.");
+            ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+            Assert(Received(ScopedAuthorityOp.LiveGranted) != null, "The ordinary join publishes a live grant.");
+        }
+        var net = AuthenticateModClient(host, transport, sid, identity, "World Pack owner", new[] { mod }, out var refused,
+            extraMode: extraMode, gameVersion: "1.0.5", nativeDomains: NativeDomainContract.All, coreFeatures: ScopedTestFeatures |
+                HelloExtClientFeatures.NativeConsumptionV1 | HelloExtClientFeatures.AtomicNativeWaterV1 |
+                HelloExtClientFeatures.ExactMoneyOffers | HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1,
+            configureSignedHello: (hello, challenge) =>
+            {
+                hello.DeckCharts = true;
+                hello.CompleteNativeConsumption = true;
+                hello.NativeWaterReceiptV3 = challenge.HasCurrentNativeWaterContract;
+                hello.SupportsInteractiveSpawn = true;
+            }, finishScopedBootstrap: FinishScopedJoin);
+        Assert(net != 0 && !refused && host.Sessions.ById[sid].Stage == PeerJoinStage.Playing &&
+            (V5Ack(transport,sid).EffectiveModApis.Single(x => x.ModId == mod.ModId).NegotiatedFlags & Wire.NegotiatedFlag) != 0,
+            "The real owner is admitted for the installed recipe: " +
+            string.Join("; ", transport.Disconnects.Select(x => x.Detail)));
+        return net;
+    }
+
+    private static string TransferOwnedModWorld(string root, string source, string worldId, string fingerprint, string key)
+    {
+        string dest;
+        Guid delivery;
+        using (var area = StoppedWorldPackDeliveryArea.CreateUnder(root))
+        {
+            dest = Path.Combine(area.DirectoryPath, Guid.Parse(worldId).ToString("N"));
+            using var prepare = StoppedWorldPackPreparation.CreateVerifiedStage(source, area.CreateEmptyStage(), dest,
+                StoppedWorldPackPreparation.TargetShell.Dedicated, fingerprint, key);
+            delivery = prepare.DeliverFenced(area, prepare.Preview);
+        }
+        using (var retire = StoppedWorldPackRetirement.Prepare(source, dest, delivery, fingerprint, key))
+            retire.Retire(retire.Preview);
+        using (var activate = StoppedWorldPackActivation.Prepare(source, dest, delivery, fingerprint, key))
+            activate.Activate(activate.Preview);
+        M5StageRefuses(() => M5OrdinaryStartup(source), "retired for transfer");
+        return dest;
+    }
+
+    private static Wire.Reply ExchangeWorldOperation(WorldServerHost host, ModApiSmokeTransport transport, uint sid,
+        uint net, uint modId, Wire.Request request)
+    {
+        int before = transport.Sent.Count;
+        SendModWireMsg(host, sid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToWorldServer,
+            PeerNetId = net, BubbleEpoch = request.BubbleEpoch, ModId = modId, MessageId = Wire.RequestId, Payload = Wire.Encode(request) });
+        var packet = transport.Sent.Skip(before).Where(x => x.SessionId == sid).Select(x => x.Msg).OfType<ModPacketReliableMsg>()
+            .Single(x => x.ModId == modId && x.MessageId == Wire.ResponseId);
+        if (!Wire.TryRead(packet.Payload, out Wire.Reply r) || r.Id != request.Id || r.Attempt != request.Attempt)
+            throw new InvalidDataException("Expected a correlated world operation reply.");
+        return r;
+    }
+
     // Run the two normal shell opens and the physical stopped-world transfer. Only the packet
     // carrier and the installed mod recipe are fixtures; no session stage or receipt is injected.
     private static void TestModWorldOperationWorldPack(string parent)
@@ -34,58 +112,10 @@ internal static partial class Program
         var intent = Wire.IntentHash(proposed);
         uint created = 0;
 
-        uint Admit(WorldServerHost host, ModApiSmokeTransport transport, uint sid)
-        {
-            void FinishScopedJoin()
-            {
-                var stage = host.Sessions.ById[sid].Stage;
-                if (stage == PeerJoinStage.WaitingSpawnChoice)
-                {
-                    var choices = transport.Sent.Where(x => x.SessionId == sid).Select(x => x.Msg).OfType<SpawnOptionsMsg>().Single();
-                    var choice = choices.Options.First(x => x.Kind == 0);
-                    SendModWireMsg(host, sid, new SpawnSelectMsg
-                        { OptionId = choice.OptionId, Kind = choice.Kind, Region = choice.Region, VesselId = choice.VesselId });
-                }
-                BubbleControlEnvelopeMsg Received(ScopedAuthorityOp op) => transport.Sent.Where(x => x.SessionId == sid)
-                    .Select(x => x.Msg).OfType<BubbleControlEnvelopeMsg>().Single(x => x.SubType == (ushort)op);
-                Assert(ScopedAuthorityWire.TryKey(Received(ScopedAuthorityOp.JoinBegin), out var join) &&
-                    join.Session == sid && join.WorldEpoch == host.Database.WorldEpoch, "Expected the server's real baseline cut.");
-                ScopedSceneReady(host, join);
-                var barriers = transport.Sent.Where(x => x.SessionId == sid && x.Msg is CatchUpBarrierMsg).ToArray();
-                var spawn = transport.Sent.Where(x => x.SessionId == sid).Select(x => x.Msg).OfType<SpawnGrantMsg>().Single();
-                Assert(ScopedAuthorityWire.TryFence(Received(ScopedAuthorityOp.JoinFence), out var fence) && fence.Key.Equals(join) &&
-                    barriers.Length == 3 && barriers.All(x => x.Channel == ((CatchUpBarrierMsg)x.Msg).ChannelIndex &&
-                        ((CatchUpBarrierMsg)x.Msg).SubscriptionId == join.Subscription) &&
-                    fence.MatchesSpawn(spawn.BubbleId, spawn.BubbleEpoch, spawn.CatchUpBarrierSeq),
-                    "The received grant and typed fence agree with all three barrier lanes.");
-                ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
-                Assert(Received(ScopedAuthorityOp.LiveGranted) != null, "The ordinary join publishes a live grant.");
-            }
-            var net = AuthenticateModClient(host, transport, sid, identity, "World Pack owner", new[] { mod }, out var refused,
-                gameVersion: "1.0.5", nativeDomains: NativeDomainContract.All, coreFeatures: ScopedTestFeatures |
-                    HelloExtClientFeatures.NativeConsumptionV1 | HelloExtClientFeatures.AtomicNativeWaterV1 |
-                    HelloExtClientFeatures.ExactMoneyOffers | HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1,
-                configureSignedHello: (hello, challenge) =>
-                {
-                    hello.DeckCharts = true;
-                    hello.CompleteNativeConsumption = true;
-                    hello.NativeWaterReceiptV3 = challenge.HasCurrentNativeWaterContract;
-                    hello.SupportsInteractiveSpawn = true;
-                }, finishScopedBootstrap: FinishScopedJoin);
-            Assert(net != 0 && !refused && host.Sessions.ById[sid].Stage == PeerJoinStage.Playing &&
-                (V5Ack(transport,sid).EffectiveModApis.Single(x => x.ModId == mod.ModId).NegotiatedFlags & Wire.NegotiatedFlag) != 0,
-                "The real owner is admitted for the installed recipe: " +
-                string.Join("; ", transport.Disconnects.Select(x => x.Detail)));
-            return net;
-        }
         Wire.Reply Send(WorldServerHost host, ModApiSmokeTransport transport, uint sid, uint net, Wire.Request request)
         {
-            int before = transport.Sent.Count;
-            SendModWireMsg(host, sid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToWorldServer,
-                PeerNetId = net, BubbleEpoch = request.BubbleEpoch, ModId = mod.ModId, MessageId = Wire.RequestId, Payload = Wire.Encode(request) });
-            var packet = transport.Sent.Skip(before).Where(x => x.SessionId == sid).Select(x => x.Msg).OfType<ModPacketReliableMsg>()
-                .Single(x => x.ModId == mod.ModId && x.MessageId == Wire.ResponseId);
-            if (!Wire.TryRead(packet.Payload, out Wire.Reply r) || r.Id != id || r.Attempt != request.Attempt ||
+            var r = ExchangeWorldOperation(host, transport, sid, net, mod.ModId, request);
+            if (r.Id != id ||
                 !r.Durable || !r.Intent.SequenceEqual(intent) || r.Status != OperationReceiptStatus.Applied || r.Created.Length != 1)
                 throw new InvalidDataException("Expected the original durable mod receipt: " + r?.Status + " " + r?.Error);
             return r;
@@ -104,7 +134,7 @@ internal static partial class Program
             using (var seed = PlayableWorldStartup.PrepareEmbedded(source, PlayableWorldSelection.ForOwnedWorld(choice)).Open(transport))
             using (seed.Economy.RegisterModWorldRecipe(mod.ModId, mod.SchemaVersion, c => Recipe(c.RequestId)))
             {
-                uint net = Admit(seed, transport, 40);
+                uint net = AdmitOwnedWorldMod(seed, transport, 40, identity, mod);
                 var player = seed.Database.Players[owner];
                 seed.Economy.ResolveActiveWallet(player, out _)[0] = 100;
                 seed.StepClustering(500000L, forceRun: true);
@@ -117,26 +147,13 @@ internal static partial class Program
                 (current.RequiredDurableFeatures & DurableWorldFeatures.ModWorldOperationsV1) != 0 &&
                 ModWorldOperationHistory.Find(snapshot, owner, mod.ModId, id, intent)?.Created?.Single() == created,
                 "An actual closed checkpoint and durable private receipt exist before delivery.");
-            string fingerprint = current.DurableFingerprint(), dest;
-            Guid delivery;
-            using (var area = StoppedWorldPackDeliveryArea.CreateUnder(root))
-            {
-                dest = Path.Combine(area.DirectoryPath, Guid.Parse(worldId).ToString("N"));
-                using var prepare = StoppedWorldPackPreparation.CreateVerifiedStage(source, area.CreateEmptyStage(), dest,
-                    StoppedWorldPackPreparation.TargetShell.Dedicated, fingerprint, key);
-                delivery = prepare.DeliverFenced(area, prepare.Preview);
-            }
-            using (var retire = StoppedWorldPackRetirement.Prepare(source, dest, delivery, fingerprint, key))
-                retire.Retire(retire.Preview);
-            using (var activate = StoppedWorldPackActivation.Prepare(source, dest, delivery, fingerprint, key))
-                activate.Activate(activate.Preview);
-            M5StageRefuses(() => M5OrdinaryStartup(source), "retired for transfer");
+            string dest = TransferOwnedModWorld(root, source, worldId, current.DurableFingerprint(), key);
             var targetTransport = new ModApiSmokeTransport();
             using var target = M5OrdinaryStartup(dest).Open(targetTransport);
             Assert(target.Database.WorldId == worldId && target.Database.WorldEpoch == snapshot.WorldEpoch,
                 "The activated destination is the same world and epoch.");
             using var provider = target.Economy.RegisterModWorldRecipe(mod.ModId, mod.SchemaVersion, c => Recipe(c.RequestId));
-            uint targetNet = Admit(target, targetTransport, 41);
+            uint targetNet = AdmitOwnedWorldMod(target, targetTransport, 41, identity, mod);
             CheckWorld(target);
             ulong cut = target.Database.LastOperationId;
             var recovered = Send(target, targetTransport, 41, targetNet, new Wire.Request { Id = id, StatusOnly = true });

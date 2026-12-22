@@ -43,6 +43,11 @@ namespace SailwindCoop.WorldServer
                 if (WriteAndPruneCheckpoint(adminBaseline: true) == null)
                     throw new IOException("Unable to checkpoint the world content catalog.");
             }
+            // Only a parsed, exact pinned catalog reaches this point. Both launch shells use this
+            // composition; nothing is loaded from a guest or from a managed plugin assembly.
+            foreach (var package in catalog.Mods.Values)
+                if (package.Repair != null)
+                    Economy.RegisterModWorldRecipe(package.Registration.ModId, package.Registration.SchemaVersion, package.Repair.Build);
             _worldContent = catalog;
             EmitLog("[Mods] Pinned World Content v" + catalog.SchemaVersion + " catalog loaded.");
         }
