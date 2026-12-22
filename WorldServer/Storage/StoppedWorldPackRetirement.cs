@@ -28,6 +28,7 @@ namespace SailwindCoop.WorldServer
         private CheckpointWriter _source, _destination;
         private bool _operationActive;
         internal Intent Preview { get; }
+        internal bool MatchesSelectedDelivery(StoppedWorldPackProof hint) => hint != null && _receipt.SameDelivery(hint);
 #if HEADLESS_SERVER
         internal Action BeforeFencePublicationForTest { get; set; }
         internal Action AfterFencePublicationForTest { get; set; }

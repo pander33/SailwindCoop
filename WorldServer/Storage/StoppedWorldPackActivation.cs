@@ -4,8 +4,7 @@ using Phase = SailwindCoop.WorldServer.StoppedWorldPackProof.ActivationPhase;
 
 namespace SailwindCoop.WorldServer
 {
-    // Private stopped-world transaction. There is deliberately no runtime or
-    // operator CLI caller. The ordinary startup gate never activates anything.
+    // A verified, separately confirmed offline action. Ordinary startup never activates anything.
     internal sealed class StoppedWorldPackActivation : IDisposable
     {
         internal enum Outcome { Committed = 1, AlreadyCommitted = 2 }
@@ -35,6 +34,7 @@ namespace SailwindCoop.WorldServer
         private CheckpointWriter _source, _destination;
         private bool _operationActive;
         internal Intent Preview { get; }
+        internal bool MatchesSelectedDelivery(StoppedWorldPackProof hint) => hint != null && _receipt.SameDelivery(hint);
 #if HEADLESS_SERVER
         internal Action AfterFenceRetentionForTest { get; set; }
         internal Action BeforeFinalRenameForTest { get; set; }
