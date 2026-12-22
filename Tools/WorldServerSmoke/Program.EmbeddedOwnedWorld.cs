@@ -289,14 +289,24 @@ internal static partial class Program
                 e.SubType == (ushort)ScopedAuthorityOp.LeasePrepare && ScopedAuthorityWire.TryLease(e, out var issued) &&
                 issued.Vessel == deckBoat.VesselId && issued.Holder.Equals(aScope) &&
                 issued.Bubble == a.BubbleId && issued.Epoch == a.BubbleEpoch && a.LeaderNetId == a.AssignedNetId;
-            Wait(a, () => a.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Any(OfferForCurrentBoat), "owner vessel lease");
-            Assert(ScopedAuthorityWire.TryLease(a.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Last(OfferForCurrentBoat),
-                out var lease), "take the exact current lease offered to A");
-            Wait(a, () => a.ReceivedAll.OfType<VesselHandoverSnapshotMsg>().Any(lease.MatchesSnapshot), "owner vessel snapshot");
-            a.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
-            Wait(a, () => a.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Any(e =>
-                e.SubType == (ushort)ScopedAuthorityOp.LeaseGranted && ScopedAuthorityWire.TryLease(e, out var granted) &&
-                granted.Equals(lease)), "owner scope grants the vessel");
+            // B's arrival moves the bubble to a new epoch, so the offer A already holds may be withdrawn. Like the
+            // real client, answer every newer offer; only the current one can be granted.
+            ScopedLease lease = default;
+            bool answered = false;
+            Wait(a, () =>
+            {
+                var offer = a.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().LastOrDefault(OfferForCurrentBoat);
+                if (offer != null && ScopedAuthorityWire.TryLease(offer, out var latest) && !(answered && latest.Equals(lease)) &&
+                    a.ReceivedAll.OfType<VesselHandoverSnapshotMsg>().Any(latest.MatchesSnapshot))
+                {
+                    lease = latest;
+                    answered = true;
+                    a.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
+                }
+                return answered && a.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Any(e =>
+                    e.SubType == (ushort)ScopedAuthorityOp.LeaseGranted && ScopedAuthorityWire.TryLease(e, out var granted) &&
+                    granted.Equals(lease));
+            }, "owner scope grants the vessel");
 
             var checkpoint = new BubbleCheckpointMsg
             {
