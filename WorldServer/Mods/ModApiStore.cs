@@ -948,6 +948,11 @@ namespace SailwindCoop.WorldServer
                 // scope authority. No other write, existing row, or guessed entity ID may use this exception.
                 bool newlyCreated = creatingRows != null && creatingRows.Contains(op) && existing == null &&
                     !hasStagedMeta && key.Scope == ModStateScope.Item && !isDelete;
+                if (creatingRows != null && creatingRows.Contains(op) && !newlyCreated)
+                {
+                    receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Conflict, "The new item's mod state key is not empty.");
+                    return false;
+                }
                 if (!newlyCreated && !AuthorizeClientWrite(playerId, actorNetId, senderBubble, senderIsBubbleLeader, senderBubbleEpoch, msg.BubbleEpoch, effectivePolicy, key, durableWal, checkCas))
                 {
                     receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Write policy denies modification.");

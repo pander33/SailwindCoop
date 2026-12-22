@@ -1328,7 +1328,8 @@ namespace SailwindCoop.WorldServer
                 modId == ModStateStore.SystemPeerDirectoryModId ||
                 modId == SystemServerEndpointsModId ||
                 messageId == ModConsumable.RequestId ||
-                messageId == ModConsumable.ResponseId;
+                messageId == ModConsumable.ResponseId || messageId == ModWorldOperationWire.RequestId ||
+                messageId == ModWorldOperationWire.ResponseId;
 
             public void SendModPacketToPeer(uint targetNetId, uint modId, ushort messageId, byte[] payload, bool reliable = true)
             {

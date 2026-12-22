@@ -10,7 +10,7 @@ namespace SailwindCoop.WorldServer
     {
         private void HandleModWorldOperation(WorldClientSession session,uint mod,Wire.Request q)
         {
-            if (session?.Stage != PeerJoinStage.Playing || q==null) return;
+            if (session?.Stage != PeerJoinStage.Playing || q==null || q.Attempt==Guid.Empty) return;
             var elected=Array.Find(session.EffectiveModApis,m=>m!=null && m.ModId==mod && (m.NegotiatedFlags&Wire.NegotiatedFlag)!=0);
             if(elected==null) return;
             Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId,out var bubble);
@@ -19,9 +19,17 @@ namespace SailwindCoop.WorldServer
                 (q.StatusOnly || !IsPaused && !IsDraining && bubble!=null &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId,out var current) && ReferenceEquals(bubble,current) &&
                     session.PendingTeleportVesselId==Guid.Empty && session.PendingTeleportGuardUntilMs<=CurrentLogicMs());
-            bool Busy(uint id) => IsDeckAuthorityPending(itemId:id) || BlocksNativeLampPlacement(id) || IsManagedCarrierItem((int)id);
+            bool Busy(uint id)
+            {
+                if(IsDeckAuthorityPending(itemId:id) || BlocksNativeLampPlacement(id) || IsManagedCarrierItem((int)id)) return true;
+                foreach(var who in _sessionsById.Values)
+                    if(who.BeltWithdrawal?.ItemId==id || who.WaterBeltIntents?.Exists(x=>x.Item==id && x.Until>CurrentLogicMs())==true)
+                        return true;
+                return false;
+            }
             var result=Economy.TransactModWorldOperation(ModApi,session.PlayerId,session.NetId,bubble,mod,elected.SchemaVersion,
                 q,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Active,Busy,out var change);
+            result.Attempt=q.Attempt; // In-memory reply only; stored terminals never contain transport correlation.
             _transport.SendToPeer(session.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
                 new ModPacketReliableMsg {RoutingTarget=ModRoutingTarget.ToSpecificPlayer,PeerNetId=1u,ModId=mod,MessageId=Wire.ResponseId,Payload=Wire.Encode(result)});
             if(change==null)return; // A duplicate or read-only query does not re-send effects.
@@ -45,7 +53,8 @@ namespace SailwindCoop.WorldServer
                 PublishScopedPluginItemSpawn(item,v,BuildDirectItemSpawnMsg(item,null));
             }
             BroadcastModDeltas(session.NetId,change.Deltas);
-            if(RequiresScopedAuthorityV1) Economy.ObserveProjectedJoinWrite(change.Operation,session.PlayerId);
+            // A compound update can change the shared wallet as well as a private holder. Until the scoped
+            // join journal can prove every audience, an overlapping join takes its normal fresh snapshot.
         }
     }
 }

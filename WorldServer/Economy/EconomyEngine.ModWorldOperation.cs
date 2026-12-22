@@ -32,6 +32,7 @@ namespace SailwindCoop.WorldServer
             internal byte[] Hash, StateBytes;
             internal uint[] Created;
             internal Guid[] VesselIds;
+            internal ItemRecord[] SourceAfter;
             internal Guid WalletCrew;
             internal int WalletAfter;
             internal ModStateStore.WorldStateStage State;
@@ -58,15 +59,18 @@ namespace SailwindCoop.WorldServer
                     return Deny("This world does not support durable mod operations.");
                 return null;
             }
+            // Only a valid, admitted request with an available ledger can elect a durable outcome.
+            bool recordable=false;
             Wire.Reply Stage(out ModWorldFacts candidate)
             {
-                candidate=null;
+                candidate=null; recordable=false;
                 var cached=Observe(); if(cached!=null) return cached;
                 if(!_db.Players.TryGetValue(actor,out var p) || p.CurrentNetId!=net ||
                     bubble==null || !bubble.MemberNetIds.Contains(net) || bubble.BubbleEpoch!=request.BubbleEpoch)
                     return Deny("The player's area has changed.",OperationReceiptStatus.Conflict);
-                if(!ModWorldOperationHistory.HasRoom(_db,request.Id,request.Created.Length))
+                if(!ModWorldOperationHistory.HasRoom(_db,request.Id))
                     return Deny("World operation history is full; nothing was applied.");
+                recordable=true;
                 foreach(var src in request.Consumed.Concat(request.Updated))
                 {
                     if(!_db.Items.TryGetValue(src.Id,out var item) || item.Placement==ItemPlacementKind.Tombstone ||
@@ -78,7 +82,7 @@ namespace SailwindCoop.WorldServer
                         return Deny("The player is not responsible for this item.");
                     if(item.MissionIndex>=0 || IsBoundFreightItem(item) || !item.IsSold ||
                         item.AtomicMissionRecoveryFence || item.AtomicMissionFenceRevision!=0 || item.AtomicMissionFenceLifecycle!=0 ||
-                        busy(src.Id) || _db.IsNativeLampSocketEndpoint(src.Id) || item.NativeSocketReleaseRevision!=0)
+                        busy(src.Id) || item.NativeWall.HasValue || item.NativeSocket!=NativeSocketKind.None || _db.IsNativeLampSocketEndpoint(src.Id) || item.NativeSocketReleaseRevision!=0)
                         return Deny("The item is reserved by another operation.");
                 }
                 // Refuse to orphan attached children. Reparenting them is a separate world action.
@@ -86,6 +90,27 @@ namespace SailwindCoop.WorldServer
                     request.Consumed.Any(x=>x.Id==i.ParentItemId))) return Deny("Remove attached items first.");
                 var f=new ModWorldFacts{Mod=mod,Request=request,Hash=hash,Created=PeekNextItemIds(request.Created.Length),
                     VesselIds=new Guid[request.Created.Length]};
+                f.SourceAfter = new ItemRecord[request.Consumed.Length+request.Updated.Length];
+                int sourceIndex=0;
+                foreach(var x in request.Consumed.Concat(request.Updated))
+                {
+                    var item=_db.Items[x.Id].Clone();item.ItemRevision++;item.LastTickUtcMs=now;
+                    if(sourceIndex<request.Consumed.Length)
+                    {
+                        item.Placement=ItemPlacementKind.Tombstone;item.VesselId=Guid.Empty;item.HolderPlayerId=Guid.Empty;
+                        item.ParentItemId=0;item.TombstoneReason="ModWorldOperation";item.LifecycleRevision++;
+                    }
+                    else
+                    {
+                        if(x.Amount.HasValue)item.Amount=x.Amount.Value;
+                        if(x.Health.HasValue)item.Health=x.Health.Value;
+                        if(item.ExtraValues==null || item.ExtraValues.Length!=5 ||
+                            !NativeConsumptionWal.Project(_db.WorldEpoch,1,item).Valid)
+                            return Deny("This item does not support a replicated scalar update.");
+                        item.NativeConsumeRevision=item.ItemRevision;
+                    }
+                    f.SourceAfter[sourceIndex++]=item;
+                }
                 for(int i=0;i<f.Created.Length;++i)
                 {
                     if(f.Created[i]==0 || f.Created[i]>int.MaxValue) return Deny("No available world item ID.");
@@ -109,27 +134,41 @@ namespace SailwindCoop.WorldServer
                 f.StateBytes=f.State.Facts;
                 candidate=f; return null;
             }
+            Wire.Reply FinishRefusal(Wire.Reply result)
+            {
+                if(!recordable) return result;
+                var cached=Observe();if(cached!=null)return cached;
+                if(!ModWorldOperationHistory.HasRoom(_db,request.Id)) return Deny("World operation history is full; nothing was applied.");
+                var bytes=Wire.EncodeJournalRequest(request);
+                var facts=EncodeFacts(w=>{w.Write((byte)2);w.Write(mod);w.Write(bytes.Length);w.Write(bytes);});
+                if((_db.RequiredDurableFeatures & DurableWorldFeatures.ModWorldOperationsV1)==0) FenceModOperations(_db);
+                if(!_wal.CanWriteDurableFeature(DurableWorldFeatures.ModWorldOperationsV1)) return Deny("World storage cannot commit this operation.");
+                result.Durable=true; result.Intent=(byte[])hash.Clone();
+                WalTx.CommitAndReceiptLocked(WalOpKind.ModWorldOperationV1,actor,request.Id,now,facts,Wire.Encode(result),
+                    op=>ModWorldOperationHistory.Record(_db,actor,mod,hash,result));
+                return result;
+            }
             ModWorldFacts preview;
-            lock(_txLock){var denied=Stage(out preview);if(denied!=null)return denied;}
+            lock(_txLock){var denied=Stage(out preview);if(denied!=null)return FinishRefusal(denied);}
             // User/plugin policy can re-enter; it never runs inside the transaction or WAL reducer. Re-stage after it returns.
             if(PluginHooks!=null)
             {
                 var policy=PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext {PlayerId=actor,ActorNetId=net,
                     OpKind=WalOpKind.ModWorldOperationV1,TotalCostOrDelta=-request.ChargeAmount,CurrencyIndex=request.ChargeRegion});
-                if(policy.IsDenied) return Deny(LimitModReason(policy.Reason));
+                if(policy.IsDenied) { lock(_txLock) return FinishRefusal(Deny(LimitModReason(policy.Reason))); }
                 foreach(var h in preview.State.Hooks)
                 {
                     policy=PluginHooks.EvaluateBeforeModStateWrite(h);
-                    if(policy.IsDenied) return Deny(LimitModReason(policy.Reason));
+                    if(policy.IsDenied) { lock(_txLock) return FinishRefusal(Deny(LimitModReason(policy.Reason))); }
                 }
             }
             lock(_txLock)
             {
-                var denied=Stage(out var f); if(denied!=null)return denied;
+                var denied=Stage(out var f); if(denied!=null)return FinishRefusal(denied);
                 if(!f.Created.SequenceEqual(preview.Created) || f.WalletCrew!=preview.WalletCrew || f.WalletAfter!=preview.WalletAfter ||
                     !f.VesselIds.SequenceEqual(preview.VesselIds) || !f.StateBytes.SequenceEqual(preview.StateBytes))
-                    return Deny("World state changed while preparing this operation.",OperationReceiptStatus.Conflict);
-                var result=new Wire.Reply {Id=request.Id, Status=OperationReceiptStatus.Applied, Created=f.Created};
+                    return FinishRefusal(Deny("World state changed while preparing this operation.",OperationReceiptStatus.Conflict));
+                var result=new Wire.Reply {Id=request.Id, Status=OperationReceiptStatus.Applied, Durable=true,Intent=(byte[])f.Hash.Clone(),Created=f.Created};
                 var facts=EncodeModWorldFacts(f);
                 if((_db.RequiredDurableFeatures & DurableWorldFeatures.ModWorldOperationsV1)==0) FenceModOperations(_db);
                 if(!_wal.CanWriteDurableFeature(DurableWorldFeatures.ModWorldOperationsV1)) return Deny("World storage cannot commit this operation.");
@@ -142,9 +181,10 @@ namespace SailwindCoop.WorldServer
 
         private static string LimitModReason(string text) => string.IsNullOrEmpty(text)?"Operation refused.":text.Length>120?text.Substring(0,120):text;
         private static byte[] EncodeModWorldFacts(ModWorldFacts f) => EncodeFacts(w=>{
-            w.Write((byte)1); w.Write(f.Mod); byte[] q=Wire.Encode(f.Request); w.Write(q.Length); w.Write(q);
+            w.Write((byte)1); w.Write(f.Mod); byte[] q=Wire.EncodeJournalRequest(f.Request); w.Write(q.Length); w.Write(q);
             w.Write(f.WalletCrew.ToByteArray()); w.Write(f.WalletAfter);
             for(int i=0;i<f.Created.Length;++i){w.Write(f.Created[i]);w.Write(f.VesselIds[i].ToByteArray());}
+            foreach(var item in f.SourceAfter) WorldDatabase.WriteItem(w,item,7);
             w.Write(f.StateBytes.Length);w.Write(f.StateBytes);
         });
 
@@ -155,23 +195,42 @@ namespace SailwindCoop.WorldServer
             using(var stream=new MemoryStream(r.Facts,false))
             using(var b=new BinaryReader(stream))
             {
-                if(b.ReadByte()!=1) throw new InvalidDataException("Unknown mod operation facts version.");
+                int version=b.ReadByte(); if(version!=1 && version!=2) throw new InvalidDataException("Unknown mod operation facts version.");
                 var f=new ModWorldFacts {Mod=b.ReadUInt32()}; int len=b.ReadInt32();
                 if(f.Mod==0 || len<18 || len>Wire.MaxBytes || !Wire.TryRead(b.ReadBytes(len),out f.Request) ||
-                    f.Request.StatusOnly || f.Request.Id!=r.ClientRequestGuid) throw new InvalidDataException("Invalid mod operation WAL request.");
-                f.Hash=Wire.IntentHash(f.Request); f.WalletCrew=new Guid(b.ReadBytes(16)); f.WalletAfter=b.ReadInt32();
+                    f.Request.StatusOnly || f.Request.Attempt!=Guid.Empty || f.Request.Id!=r.ClientRequestGuid) throw new InvalidDataException("Invalid mod operation WAL request.");
+                f.Hash=Wire.IntentHash(f.Request);
+                if(version==2)
+                {
+                    if(stream.Position!=stream.Length || !Wire.TryRead(r.Receipt,out Wire.Reply noEffect) ||
+                        noEffect.Attempt!=Guid.Empty || !noEffect.Durable || !noEffect.Intent.SequenceEqual(f.Hash) || noEffect.Id!=r.ClientRequestGuid || (noEffect.Status!=OperationReceiptStatus.Conflict && noEffect.Status!=OperationReceiptStatus.Rejected))
+                        throw new InvalidDataException("Invalid no-effect mod operation.");
+                    _db.Sidecars[DurableWorldLayout.FeatureSidecar]=DurableWorldLayout.Encode(_db.RequiredDurableFeatures|DurableWorldFeatures.ModWorldOperationsV1);
+                    ModWorldOperationHistory.Record(_db,r.PlayerId,f.Mod,f.Hash,noEffect);
+                    return;
+                }
+                f.WalletCrew=new Guid(b.ReadBytes(16)); f.WalletAfter=b.ReadInt32();
                 f.Created=new uint[f.Request.Created.Length];f.VesselIds=new Guid[f.Created.Length];
                 for(int i=0;i<f.Created.Length;++i){f.Created[i]=b.ReadUInt32(); f.VesselIds[i]=new Guid(b.ReadBytes(16));}
+                var sources=f.Request.Consumed.Concat(f.Request.Updated).ToArray();
+                f.SourceAfter=new ItemRecord[sources.Length];
+                for(int i=0;i<sources.Length;i++)
+                {
+                    var item=WorldDatabase.ReadItem(b,7); var x=sources[i]; bool removed=i<f.Request.Consumed.Length;
+                    if(item.ItemId!=x.Id || item.ItemRevision!=checked(x.Revision+1) || item.MissionIndex>=0 || !item.IsSold ||
+                        removed!=(item.Placement==ItemPlacementKind.Tombstone) || removed && (item.HolderPlayerId!=Guid.Empty || item.ParentItemId!=0) ||
+                        x.Amount.HasValue&&item.Amount!=x.Amount.Value || x.Health.HasValue&&item.Health!=x.Health.Value)
+                        throw new InvalidDataException("Invalid authoritative mod operation item.");
+                    if(!removed)item.NativeConsumeRevision=item.ItemRevision;
+                    f.SourceAfter[i]=item;
+                }
                 len=b.ReadInt32(); if(len<7 || len>64*1024 || len!=stream.Length-stream.Position) throw new InvalidDataException("Invalid mod state length.");
                 var applyState=mods.ReplayWorldOperationState(f.Mod,f.Request.States.Length,b.ReadBytes(len));
                 if(!Wire.TryRead(r.Receipt,out Wire.Reply reply) || reply.Status!=OperationReceiptStatus.Applied ||
-                    reply.Id!=r.ClientRequestGuid || !reply.Created.SequenceEqual(f.Created) ||
-                    !PeekNextItemIds(f.Created.Length).SequenceEqual(f.Created) ||
-                    !_db.Players.ContainsKey(r.PlayerId) || !ModWorldOperationHistory.HasRoom(_db,r.ClientRequestGuid,f.Created.Length) ||
+                    reply.Attempt!=Guid.Empty || !reply.Durable || !f.Hash.SequenceEqual(reply.Intent) || reply.Id!=r.ClientRequestGuid || !reply.Created.SequenceEqual(f.Created) ||
+                    f.Created.Any(x=>_db.Items.ContainsKey(x)) ||
+                    !_db.Players.ContainsKey(r.PlayerId) || !ModWorldOperationHistory.HasRoom(_db,r.ClientRequestGuid) ||
                     ModWorldOperationHistory.Find(_db,r.PlayerId,f.Mod,r.ClientRequestGuid,null)!=null) throw new InvalidDataException("Invalid mod operation receipt.");
-                foreach(var item in f.Request.Consumed.Concat(f.Request.Updated))
-                    if(!_db.Items.TryGetValue(item.Id,out var existing) || existing.Placement==ItemPlacementKind.Tombstone ||
-                        existing.ItemRevision!=item.Revision) throw new InvalidDataException("Mod operation item preimage differs.");
                 for(int i=0;i<f.Created.Length;++i)
                     if(f.Created[i]==0 || f.Created[i]>int.MaxValue || f.Request.Created[i].BoatIndex.HasValue != (f.VesselIds[i]!=Guid.Empty) ||
                         f.VesselIds[i]!=Guid.Empty && (!_db.Vessels.TryGetValue(f.VesselIds[i],out var v) || v.BoatIndex!=f.Request.Created[i].BoatIndex.Value))
@@ -182,15 +241,15 @@ namespace SailwindCoop.WorldServer
                     int[] wallet=f.WalletCrew==Guid.Empty?_db.Players[r.PlayerId].Currencies:
                         _db.Crews.TryGetValue(f.WalletCrew,out var c)?c.Treasury:null;
                     if(wallet==null || wallet.Length<=q.ChargeRegion || f.WalletAfter<0 ||
-                        (long)f.WalletAfter+q.ChargeAmount!=wallet[q.ChargeRegion]) throw new InvalidDataException("Mod operation wallet preimage differs.");
+                        (long)f.WalletAfter+q.ChargeAmount>int.MaxValue) throw new InvalidDataException("Mod operation wallet preimage differs.");
                 }
                 else if(f.WalletAfter!=0 || f.WalletCrew!=Guid.Empty) throw new InvalidDataException("Unexpected wallet facts.");
                 _db.Sidecars[DurableWorldLayout.FeatureSidecar]=DurableWorldLayout.Encode(_db.RequiredDurableFeatures|DurableWorldFeatures.ModWorldOperationsV1);
-                ApplyModWorldFacts(r.PlayerId,r.UtcMs,f,applyState,null);
+                ApplyModWorldFacts(r.PlayerId,r.UtcMs,f,applyState,null,true);
             }
         }
 
-        private void ApplyModWorldFacts(Guid actor,long now,ModWorldFacts f,Action<long,List<ModStateDeltaEntry>> applyState,List<ModStateDeltaEntry> deltas)
+        private void ApplyModWorldFacts(Guid actor,long now,ModWorldFacts f,Action<long,List<ModStateDeltaEntry>> applyState,List<ModStateDeltaEntry> deltas,bool replay=false)
         {
             var q=f.Request;
             if(q.ChargeAmount>0)
@@ -198,21 +257,25 @@ namespace SailwindCoop.WorldServer
                 int[] w=f.WalletCrew==Guid.Empty?_db.Players[actor].Currencies:_db.Crews[f.WalletCrew].Treasury;
                 w[q.ChargeRegion]=f.WalletAfter;
             }
-            foreach(var x in q.Consumed)
+            foreach(var row in f.SourceAfter)
             {
-                var prev=_db.Items[x.Id];
-                if(prev.Placement==ItemPlacementKind.PlayerBelt && _db.Players.TryGetValue(prev.HolderPlayerId,out var owner) && owner.BeltItemIds!=null)
-                    for(int i=0;i<owner.BeltItemIds.Length;++i) if(owner.BeltItemIds[i]==x.Id) owner.BeltItemIds[i]=0;
-                ApplyPluginDespawnItem(x.Id);
-                prev.TombstoneReason="ModWorldOperation"; prev.ItemRevision++; prev.LastTickUtcMs=now;
+                bool removed=row.Placement==ItemPlacementKind.Tombstone;
+                if(removed && !replay)ApplyPluginDespawnItem(row.ItemId);
+                if(removed)
+                {
+                    foreach(var p in _db.Players.Values)
+                        if(p.BeltItemIds!=null)
+                            for(int i=0;i<p.BeltItemIds.Length;++i) if(p.BeltItemIds[i]==row.ItemId)p.BeltItemIds[i]=0;
+                }
+                else if (replay && row.Placement==ItemPlacementKind.PlayerBelt &&
+                    _db.Players.TryGetValue(row.HolderPlayerId,out var owner) && owner.BeltItemIds!=null && row.SlotKey<owner.BeltItemIds.Length)
+                    owner.BeltItemIds[row.SlotKey]=row.ItemId;
+                // Custody, pose and native observations can change between checkpoints without a separate WAL
+                // frame. Replay installs the captured postimage; it must not re-run a current-session precondition.
+                _db.Items[row.ItemId]=row;
+                if(row.ItemId>=_db.NextItemId)_db.NextItemId=row.ItemId+1;
             }
-            foreach(var x in q.Updated)
-            {
-                var existing=_db.Items[x.Id];
-                if(x.Amount.HasValue) existing.Amount=x.Amount.Value;
-                if(x.Health.HasValue) existing.Health=x.Health.Value;
-                existing.ItemRevision++; existing.LastTickUtcMs=now; existing.NativeConsumeRevision=existing.ItemRevision;
-            }
+
             for(int i=0;i<f.Created.Length;++i)
             {
                 var s=q.Created[i]; var vessel=f.VesselIds[i];
@@ -223,7 +286,7 @@ namespace SailwindCoop.WorldServer
                 item.LastConfirmedPos=s.Pos; item.LastConfirmedRot=item.LocalRot;
             }
             applyState(now,deltas);
-            ModWorldOperationHistory.Record(_db,actor,f.Mod,q.Id,f.Hash,f.Created);
+            ModWorldOperationHistory.Record(_db,actor,f.Mod,f.Hash,new Wire.Reply {Id=q.Id,Status=OperationReceiptStatus.Applied, Durable=true,Intent=(byte[])f.Hash.Clone(),Created=f.Created});
         }
     }
 }
