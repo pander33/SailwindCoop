@@ -70,6 +70,7 @@ namespace SailwindCoop.WorldServer
         DeckChart = 40,
         NativeShelfCheckoutV1 = 41,
         AtomicIntentV1 = 42,
+        ModWorldOperationV1 = 43,
     }
 
     public sealed class VesselRecord

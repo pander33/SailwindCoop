@@ -292,6 +292,7 @@ namespace SailwindCoop.WorldServer
                 case WalOpKind.DeckChart: return DurableWorldFeatures.DeckCharts;
                 case WalOpKind.NativeWaterV1: return DurableWorldFeatures.NativeWaterV1;
                 case WalOpKind.NativeShelfCheckoutV1: return DurableWorldFeatures.NativeShelfCheckoutV1;
+                case WalOpKind.ModWorldOperationV1: return DurableWorldFeatures.ModWorldOperationsV1;
                 case WalOpKind.AtomicIntentV1: return DurableWorldFeatures.AtomicIntentV1;
                 case WalOpKind.HandTransferV1: return DurableWorldFeatures.HandTransfersV1;
                 case WalOpKind.NativeWallV1: return DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.NativeWallsV1;

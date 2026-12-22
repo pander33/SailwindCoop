@@ -91,7 +91,8 @@ internal static partial class Program
         ModCapabilityEntry[] capabilities = null, byte extraMode = 0, string gameVersion = "",
         string cargoAssembly = "", string cargoSettings = "", HelloExtClientFeatures coreFeatures = HelloExtClientFeatures.None,
         string carrierGame = "", string carrierEo = "", string carrierSettings = "", Action beforeCatchUpAck = null,
-        string nativeRescueGame = "", string nativeRescueScene = "", string nativeOnsenGame = "", string nativeOnsenScene = "", string nativeCaulkCatalog = "")
+        string nativeRescueGame = "", string nativeRescueScene = "", string nativeOnsenGame = "", string nativeOnsenScene = "", string nativeCaulkCatalog = "",
+        NativeDomainContract nativeDomains = NativeDomainContract.None)
     {
         host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
         SendModWireMsg(host, sid, new HelloExtMsg
@@ -114,7 +115,7 @@ internal static partial class Program
             CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
             NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
             NativeOnsenGameAssembly = nativeOnsenGame, NativeOnsenSceneDigest = nativeOnsenScene,
-            NativeCaulkCatalogDigest = nativeCaulkCatalog,
+            NativeCaulkCatalogDigest = nativeCaulkCatalog, NativeDomains = nativeDomains,
             WorldId = host.Config.WorldId,
             PlayerName = name,
             GameBuild = gameVersion,

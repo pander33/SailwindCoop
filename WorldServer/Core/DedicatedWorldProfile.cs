@@ -11,6 +11,9 @@ namespace SailwindCoop.WorldServer
             DurableWorldFeatures.DeckCharts | DurableWorldFeatures.ScopedAuthorityV1 |
             DurableWorldFeatures.CompleteNativeConsumptionV1 | DurableWorldFeatures.StrangeMushroomDeliveryV1;
 
+        internal static bool IsPlayableLayout(DurableWorldFeatures features) =>
+            (features & ~DurableWorldFeatures.ModWorldOperationsV1) == RequiredFeatures;
+
         internal static void RequireWorldId(string id)
         {
             if (!Guid.TryParse(id, out var guid) || guid == Guid.Empty)
@@ -53,7 +56,7 @@ namespace SailwindCoop.WorldServer
         // still requires validating the selected checkpoint and its marker.
         internal static bool HasCurrentMarker(string directory) =>
             CheckpointWriter.HasDurableCommandLayoutIn(directory) &&
-            DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(directory)) == RequiredFeatures;
+            IsPlayableLayout(DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(directory)));
 
         private const string RawImportRefusal =
             "Raw vanilla save import is disabled for Dedicated worlds. Use Sailwind's F8 > Settings > " +
@@ -97,7 +100,7 @@ namespace SailwindCoop.WorldServer
         internal static void RequirePlayableCheckpoint(WorldDatabase db, GenerationManifest manifest)
         {
             if (!db.IsDurableCommandWorld || manifest.VerifiedWorldStateVersion != WorldDatabase.DurableCommandSchemaVersion ||
-                db.RequiredDurableFeatures != RequiredFeatures || manifest.RequiredDurableFeatures != RequiredFeatures ||
+                !IsPlayableLayout(db.RequiredDurableFeatures) || manifest.RequiredDurableFeatures != db.RequiredDurableFeatures ||
                 !string.Equals(db.WorldId, manifest.WorldId, StringComparison.Ordinal))
                 throw Incompatible();
             RequireWorldId(db.WorldId);

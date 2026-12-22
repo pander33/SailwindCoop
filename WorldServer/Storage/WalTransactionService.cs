@@ -75,6 +75,7 @@ namespace SailwindCoop.WorldServer
             EconomyEngine economy, ModStateStore modApi, bool readOnlyMode, IAtomicDomainReducer fixtureDomain)
         {
             var walTx = new WalTransactionService(db, wal, receipts, readOnlyMode);
+            if (economy != null && modApi != null) walTx.RegisterReplayHandler(new ModWorldOperationReplay(economy, modApi));
             walTx.RegisterReplayHandler(new OfficeWagesWal(walTx));
             walTx.RegisterReplayHandler(new RentalWal(walTx));
             walTx.RegisterReplayHandler(new PairedMarketWal(walTx));

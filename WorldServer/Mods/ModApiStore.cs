@@ -812,108 +812,8 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
 
-                // Stage validation across all operations atomically before mutating state or high-water revisions
-                var stagedRevisions = new Dictionary<ModStateKey, uint>();
-                var stagedMeta = new Dictionary<ModStateKey, KeyValuePair<ModVisibility, ModWritePolicy>>();
-                var stagedKeyQuota = new Dictionary<ModStateKey, StagedKeyQuotaState>();
-                var stagedEntityKeyDeltas = new Dictionary<ModEntityQuotaKey, int>();
-                var prepared = new List<PreparedOp>(msg.Ops.Length);
-                var conflictRevisions = new uint[msg.Ops.Length];
-                long batchByteDelta = 0L;
-                int batchNewDictEntries = 0;
-                uint stagedModHighWater = _highWaterRevisionByMod.TryGetValue(msg.ModId, out uint prevModHw) ? prevModHw : 0u;
-
-                for (int i = 0; i < msg.Ops.Length; i++)
-                {
-                    ModStateWriteOp op = msg.Ops[i];
-                    if (op == null)
-                    {
-                        receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Null op in ModStateWrite.");
-                        return false;
-                    }
-
-                    bool isDelete = (op.OpFlags & ModStateOpFlags.Delete) != 0;
-                    bool checkCas = (op.OpFlags & ModStateOpFlags.CheckExpectedRevision) != 0;
-                    bool persistent = (op.OpFlags & ModStateOpFlags.Persistent) != 0;
-                    byte[] val = isDelete ? Array.Empty<byte>() : (op.Value ?? Array.Empty<byte>());
-                    if (val.Length > ModStateWriteOp.MaxValueBytes)
-                    {
-                        receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Value exceeds 8192 bytes.");
-                        return false;
-                    }
-
-                    ModStateKey key = CanonicalizeKey(msg.ModId, op.Scope, op.KeyId, op.EntityGuid, op.EntityUInt, op.EntitySceneKey, out string canonError);
-                    if (!string.IsNullOrEmpty(canonError))
-                    {
-                        receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, canonError);
-                        return false;
-                    }
-
-                    _entries.TryGetValue(key, out StoredModEntry existing);
-                    bool hasStagedMeta = stagedMeta.TryGetValue(key, out KeyValuePair<ModVisibility, ModWritePolicy> prevMeta);
-                    ModVisibility effectiveVisibility = existing != null ? existing.Visibility : (hasStagedMeta ? prevMeta.Key : op.Visibility);
-                    ModWritePolicy effectivePolicy = existing != null ? existing.WritePolicy : (hasStagedMeta ? prevMeta.Value : op.WritePolicy);
-
-                    if (!AuthorizeClientWrite(playerId, actorNetId, senderBubble, senderIsBubbleLeader, senderBubbleEpoch, msg.BubbleEpoch, effectivePolicy, key, durableWal, checkCas))
-                    {
-                        receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Write policy denies modification.");
-                        return false;
-                    }
-
-                    if (checkCas)
-                    {
-                        uint currentRev = stagedRevisions.TryGetValue(key, out uint sRev)
-                            ? sRev
-                            : ((existing != null && !existing.Deleted) ? existing.Revision : 0u);
-                        if (op.ExpectedRevision != currentRev)
-                        {
-                            for (int r = 0; r < msg.Ops.Length; r++)
-                            {
-                                ModStateWriteOp rop = msg.Ops[r];
-                                if (rop == null) continue;
-                                ModStateKey rk = CanonicalizeKey(msg.ModId, rop.Scope, rop.KeyId, rop.EntityGuid, rop.EntityUInt, rop.EntitySceneKey, out _);
-                                conflictRevisions[r] = (_entries.TryGetValue(rk, out StoredModEntry re) && !re.Deleted) ? re.Revision : 0u;
-                            }
-                            receipt = new OperationReceiptMsg
-                            {
-                                OperationId = 0UL,
-                                ClientRequestGuid = msg.ClientRequestGuid,
-                                Status = (byte)OperationReceiptStatus.Conflict,
-                                DomainRevision = _db.DomainRevision,
-                                ResultPayload = EncodeTransactionResultPayload(conflictRevisions),
-                            };
-                            return false;
-                        }
-                    }
-
-                    if (!CheckKeyQuotasLocked(key, isDelete, val.Length, out string quotaError, stagedKeyQuota, stagedEntityKeyDeltas, ref batchByteDelta, ref batchNewDictEntries))
-                    {
-                        receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, quotaError);
-                        return false;
-                    }
-
-                    uint baselineRev = stagedRevisions.TryGetValue(key, out uint priorStaged)
-                        ? priorStaged
-                        : ((existing != null && !existing.Deleted) ? existing.Revision : 0u);
-                    uint nextRev = Math.Max(stagedModHighWater, baselineRev) + 1u;
-                    if (nextRev == 0u) nextRev = 1u;
-                    stagedModHighWater = nextRev;
-                    stagedRevisions[key] = nextRev;
-                    if (!hasStagedMeta && existing == null && !isDelete)
-                        stagedMeta[key] = new KeyValuePair<ModVisibility, ModWritePolicy>(effectiveVisibility, effectivePolicy);
-
-                    prepared.Add(new PreparedOp
-                    {
-                        Key = key,
-                        SchemaVersion = modSchema,
-                        Visibility = effectiveVisibility,
-                        WritePolicy = effectivePolicy,
-                        Persistent = persistent,
-                        Delete = isDelete,
-                        Value = val,
-                        NewRevision = nextRev,
-                    });
-                }
+                if (!TryStageClientOpsLocked(playerId, actorNetId, senderBubble, senderIsBubbleLeader,
+                    senderBubbleEpoch, msg, modSchema, durableWal, null, out var prepared, out receipt)) return false;
 
                 uint[] newRevs = new uint[prepared.Count];
                 for (int i = 0; i < prepared.Count; i++)
@@ -995,6 +895,120 @@ namespace SailwindCoop.WorldServer
                 }
                 return true;
             }
+        }
+
+        private bool TryStageClientOpsLocked(Guid playerId, uint actorNetId, ActiveBubble senderBubble,
+            bool senderIsBubbleLeader, uint senderBubbleEpoch, ModStateWriteMsg msg, ushort modSchema,
+            bool durableWal, HashSet<ModStateWriteOp> creatingRows, out List<PreparedOp> prepared, out OperationReceiptMsg receipt)
+        {
+            receipt = null;
+            // Stage validation across all operations atomically before mutating state or high-water revisions
+            var stagedRevisions = new Dictionary<ModStateKey, uint>();
+            var stagedMeta = new Dictionary<ModStateKey, KeyValuePair<ModVisibility, ModWritePolicy>>();
+            var stagedKeyQuota = new Dictionary<ModStateKey, StagedKeyQuotaState>();
+            var stagedEntityKeyDeltas = new Dictionary<ModEntityQuotaKey, int>();
+            prepared = new List<PreparedOp>(msg.Ops.Length);
+            var conflictRevisions = new uint[msg.Ops.Length];
+            long batchByteDelta = 0L;
+            int batchNewDictEntries = 0;
+            uint stagedModHighWater = _highWaterRevisionByMod.TryGetValue(msg.ModId, out uint prevModHw) ? prevModHw : 0u;
+
+            for (int i = 0; i < msg.Ops.Length; i++)
+            {
+                ModStateWriteOp op = msg.Ops[i];
+                if (op == null)
+                {
+                    receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Null op in ModStateWrite.");
+                    return false;
+                }
+
+                bool isDelete = (op.OpFlags & ModStateOpFlags.Delete) != 0;
+                bool checkCas = (op.OpFlags & ModStateOpFlags.CheckExpectedRevision) != 0;
+                bool persistent = (op.OpFlags & ModStateOpFlags.Persistent) != 0;
+                byte[] val = isDelete ? Array.Empty<byte>() : (op.Value ?? Array.Empty<byte>());
+                if (val.Length > ModStateWriteOp.MaxValueBytes)
+                {
+                    receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Value exceeds 8192 bytes.");
+                    return false;
+                }
+
+                ModStateKey key = CanonicalizeKey(msg.ModId, op.Scope, op.KeyId, op.EntityGuid, op.EntityUInt, op.EntitySceneKey, out string canonError);
+                if (!string.IsNullOrEmpty(canonError))
+                {
+                    receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, canonError);
+                    return false;
+                }
+
+                _entries.TryGetValue(key, out StoredModEntry existing);
+                bool hasStagedMeta = stagedMeta.TryGetValue(key, out KeyValuePair<ModVisibility, ModWritePolicy> prevMeta);
+                ModVisibility effectiveVisibility = existing != null ? existing.Visibility : (hasStagedMeta ? prevMeta.Key : op.Visibility);
+                ModWritePolicy effectivePolicy = existing != null ? existing.WritePolicy : (hasStagedMeta ? prevMeta.Value : op.WritePolicy);
+
+                // The initial row of an item allocated in this exact operation has no pre-existing
+                // scope authority. No other write, existing row, or guessed entity ID may use this exception.
+                bool newlyCreated = creatingRows != null && creatingRows.Contains(op) && existing == null &&
+                    !hasStagedMeta && key.Scope == ModStateScope.Item && !isDelete;
+                if (!newlyCreated && !AuthorizeClientWrite(playerId, actorNetId, senderBubble, senderIsBubbleLeader, senderBubbleEpoch, msg.BubbleEpoch, effectivePolicy, key, durableWal, checkCas))
+                {
+                    receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, "Write policy denies modification.");
+                    return false;
+                }
+
+                if (checkCas)
+                {
+                    uint currentRev = stagedRevisions.TryGetValue(key, out uint sRev)
+                        ? sRev
+                        : ((existing != null && !existing.Deleted) ? existing.Revision : 0u);
+                    if (op.ExpectedRevision != currentRev)
+                    {
+                        for (int r = 0; r < msg.Ops.Length; r++)
+                        {
+                            ModStateWriteOp rop = msg.Ops[r];
+                            if (rop == null) continue;
+                            ModStateKey rk = CanonicalizeKey(msg.ModId, rop.Scope, rop.KeyId, rop.EntityGuid, rop.EntityUInt, rop.EntitySceneKey, out _);
+                            conflictRevisions[r] = (_entries.TryGetValue(rk, out StoredModEntry re) && !re.Deleted) ? re.Revision : 0u;
+                        }
+                        receipt = new OperationReceiptMsg
+                        {
+                            OperationId = 0UL,
+                            ClientRequestGuid = msg.ClientRequestGuid,
+                            Status = (byte)OperationReceiptStatus.Conflict,
+                            DomainRevision = _db.DomainRevision,
+                            ResultPayload = EncodeTransactionResultPayload(conflictRevisions),
+                        };
+                        return false;
+                    }
+                }
+
+                if (!CheckKeyQuotasLocked(key, isDelete, val.Length, out string quotaError, stagedKeyQuota, stagedEntityKeyDeltas, ref batchByteDelta, ref batchNewDictEntries))
+                {
+                    receipt = MakeReceipt(msg.ClientRequestGuid, OperationReceiptStatus.Rejected, quotaError);
+                    return false;
+                }
+
+                uint baselineRev = stagedRevisions.TryGetValue(key, out uint priorStaged)
+                    ? priorStaged
+                    : ((existing != null && !existing.Deleted) ? existing.Revision : 0u);
+                uint nextRev = Math.Max(stagedModHighWater, baselineRev) + 1u;
+                if (nextRev == 0u) nextRev = 1u;
+                stagedModHighWater = nextRev;
+                stagedRevisions[key] = nextRev;
+                if (!hasStagedMeta && existing == null && !isDelete)
+                    stagedMeta[key] = new KeyValuePair<ModVisibility, ModWritePolicy>(effectiveVisibility, effectivePolicy);
+
+                prepared.Add(new PreparedOp
+                {
+                    Key = key,
+                    SchemaVersion = modSchema,
+                    Visibility = effectiveVisibility,
+                    WritePolicy = effectivePolicy,
+                    Persistent = persistent,
+                    Delete = isDelete,
+                    Value = val,
+                    NewRevision = nextRev,
+                });
+            }
+            return true;
         }
 
         public void ApplyWalReplay(WalRecord record)

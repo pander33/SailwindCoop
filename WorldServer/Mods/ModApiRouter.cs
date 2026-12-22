@@ -50,6 +50,7 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class ModApiRouter
     {
+        internal Action<WorldClientSession, uint, ModWorldOperationWire.Request> WorldOperationRequest;
         internal Action<WorldClientSession, ModConsumable.Request> ConsumableRequest;
         internal Func<uint, bool> IsWorldContentMod;
         internal Action<WorldClientSession, uint, ModConsumable.Request> WorldContentRequest;
@@ -375,6 +376,18 @@ namespace SailwindCoop.WorldServer
                 if (v.IsDenied) return;
             }
 
+            if (msg.MessageId == ModWorldOperationWire.RequestId || msg.MessageId == ModWorldOperationWire.ResponseId)
+            {
+                if (msg.MessageId == ModWorldOperationWire.RequestId && msg.RoutingTarget == ModRoutingTarget.ToWorldServer &&
+                    sender.Stage == PeerJoinStage.Playing && WorldOperationRequest != null &&
+                    Array.Exists(sender.EffectiveModApis, m => m != null && m.ModId == msg.ModId &&
+                        (m.NegotiatedFlags & ModWorldOperationWire.NegotiatedFlag) != 0) &&
+                    ModWorldOperationWire.TryRead(msg.Payload, out ModWorldOperationWire.Request op))
+                    WorldOperationRequest(sender, msg.ModId, op);
+                else DroppedByAuthorityCount++;
+                return;
+            }
+
             // Consume only the reserved opcodes of this negotiated product. Never relay
             // client-supplied acknowledgements or forward requests to another player.
             if (msg.ModId == ModConsumable.ModId &&
@@ -504,6 +517,9 @@ namespace SailwindCoop.WorldServer
                 DroppedByAuthorityCount++;
                 return;
             }
+
+            if (msg.MessageId == ModWorldOperationWire.RequestId || msg.MessageId == ModWorldOperationWire.ResponseId)
+            { DroppedByAuthorityCount++; return; }
 
             if ((msg.ModId == ModConsumable.ModId || IsWorldContentMod?.Invoke(msg.ModId) == true) &&
                 (msg.MessageId == ModConsumable.RequestId || msg.MessageId == ModConsumable.ResponseId))
