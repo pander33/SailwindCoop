@@ -316,9 +316,10 @@ namespace SailwindCoop.WorldServer
                 Checkpoints = Storage.Checkpoints;
                 Receipts = Storage.Receipts;
                 Wal = Storage.Wal;
-                Wal.BindDurableCommandGate(() => Database?.IsDurableCommandWorld == true &&
-                    Checkpoints.CurrentGeneration > 0 && Checkpoints.HasDurableCommandLayout &&
-                    !_offlineMaintenanceMode && !_disposed && !IsDraining, () => Database.RequiredDurableFeatures);
+                bool DurableLayoutOpen() => Database?.IsDurableCommandWorld == true &&
+                    Checkpoints.CurrentGeneration > 0 && Checkpoints.HasDurableCommandLayout && !_offlineMaintenanceMode;
+                Wal.BindDurableCommandGate(() => DurableLayoutOpen() && !_disposed && !IsDraining,
+                    () => Database.RequiredDurableFeatures, DurableLayoutOpen);
 
                 Identity = new IdentityStore(Config, steamResolver);
                 Clusterer = new BubbleClusterer();
@@ -490,6 +491,8 @@ namespace SailwindCoop.WorldServer
                 ModApi.ServerPluginDeltaEmitted += BroadcastServerPluginDelta;
                 ModApi.ScopeAuthority = ModAuthorityFor;
                 Economy.FenceModOperations = Checkpoints.FenceModWorldOperations;
+                Economy.FenceDiceMatches = Checkpoints.FenceDiceMatches;
+                Economy.DiceLog = EmitLog;
                 ModRouter = new ModApiRouter(_transport, PluginHost)
                 {
                     WorldOperationRequest = HandleModWorldOperation,
@@ -516,6 +519,7 @@ namespace SailwindCoop.WorldServer
                 ReplayedWalRecords = WalTx.ReplayAll(walStartup.Replay);
                 if (ReplayedWalRecords != walStartup.Replay.Count || Database.LastOperationId != Wal.LastOperationId)
                     throw new InvalidDataException("Operation replay did not reach the expected checkpoint watermark.");
+                Economy.ValidateDiceStorage();
                 // A missing config may lose its publish race even after the
                 // locked recheck. Do not repair WAL or create rollback/fence
                 // artifacts until that non-overwriting publication succeeds.
@@ -742,6 +746,7 @@ namespace SailwindCoop.WorldServer
                 Economy.RecoverDiceEscrows(refundOpen: false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             }
             FlushDiceWalletNotices();
+            FlushDiceHistoryNotices();
             ModRouter?.PumpMaintenance(logicNowMs);
 
             if (PluginHost != null && PluginHost.PluginCount > 0)

@@ -41,7 +41,7 @@ namespace SailwindCoop.WorldServer
                 { "TemplateSha256", TemplateSha256 ?? "" },
             };
             if (RequiredDurableFeatures != DurableWorldFeatures.None)
-                dict["RequiredDurableFeatures"] = (int)RequiredDurableFeatures;
+                dict["RequiredDurableFeatures"] = (long)RequiredDurableFeatures;
             return SimpleJson.SerializeObject(dict);
         }
 
@@ -54,8 +54,9 @@ namespace SailwindCoop.WorldServer
             var m = new GenerationManifest();
             m.WorldId = SimpleJson.GetString(map, "WorldId", "");
             m.SchemaVersion = SimpleJson.GetInt(map, "SchemaVersion", WorldDatabase.CurrentSchemaVersion);
-            int requiredFeatures = SimpleJson.GetInt(map, "RequiredDurableFeatures", 0);
-            if (requiredFeatures < 0 || requiredFeatures > ushort.MaxValue) throw new InvalidDataException("Invalid checkpoint feature mask.");
+            // Keep bits this build does not know: the layout check must refuse them, not fall back to an older cut.
+            long requiredFeatures = SimpleJson.GetLong(map, "RequiredDurableFeatures", 0L);
+            if (requiredFeatures < 0 || requiredFeatures > uint.MaxValue) throw new InvalidDataException("Invalid checkpoint feature mask.");
             m.RequiredDurableFeatures = (DurableWorldFeatures)requiredFeatures;
             m.Generation = SimpleJson.GetLong(map, "Generation", 0L);
             m.ServerTick = SimpleJson.GetLong(map, "ServerTick", 0L);

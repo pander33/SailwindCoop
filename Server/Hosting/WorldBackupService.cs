@@ -98,7 +98,8 @@ namespace SailwindCoop.Server
                 if (_host.Database.IsDurableCommandWorld)
                 {
                     byte[] marker = CheckpointWriter.ReadVerifiedDurableCommandMarker(world);
-                    if (DurableWorldLayout.Decode(marker) != manifest.RequiredDurableFeatures)
+                    // An interrupted promotion legitimately leaves the marker ahead of this cut.
+                    if (!DurableWorldLayout.MarkerCovers(DurableWorldLayout.Decode(marker), manifest.RequiredDurableFeatures))
                         throw new InvalidDataException("Layout marker changed during backup.");
                     inputs.Add((CheckpointWriter.DurableCommandArchiveMarker, new MemoryStream(marker, false),
                         Convert.ToHexString(SHA256.HashData(marker))));

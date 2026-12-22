@@ -930,7 +930,7 @@ namespace SailwindCoop.WorldServer
 
         public bool TryGetSidecarBlob(string sidecarKey, out byte[] payload)
         {
-            if (string.IsNullOrEmpty(sidecarKey) || EmbeddedWorldOrigin.IsReserved(sidecarKey) || ModWorldOperationHistory.IsReserved(sidecarKey) || _db == null)
+            if (string.IsNullOrEmpty(sidecarKey) || EmbeddedWorldOrigin.IsReserved(sidecarKey) || ModWorldOperationHistory.IsReserved(sidecarKey) || DiceMatchStore.IsReserved(sidecarKey) || _db == null)
             {
                 payload = null;
                 return false;
@@ -940,7 +940,7 @@ namespace SailwindCoop.WorldServer
 
         public bool SetCustomSidecar(string sidecarKey, byte[] payload)
         {
-            if (string.IsNullOrEmpty(sidecarKey) || EmbeddedWorldOrigin.IsReserved(sidecarKey) || ModWorldOperationHistory.IsReserved(sidecarKey) || _db == null) return false;
+            if (string.IsNullOrEmpty(sidecarKey) || EmbeddedWorldOrigin.IsReserved(sidecarKey) || ModWorldOperationHistory.IsReserved(sidecarKey) || DiceMatchStore.IsReserved(sidecarKey) || _db == null) return false;
             if (payload == null)
             {
                 _db.Sidecars.Remove(sidecarKey);

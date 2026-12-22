@@ -656,9 +656,21 @@ Domain notes:
   The table itself is not persisted.
   `Runtime/Dice/DiceTableInput.cs` maps cup, dice and score-board inputs; the gesture wheel starts
   placement. `Runtime/Dice/DiceCloseUp.cs` is a local camera view, with separate normal and Liar inputs.
-  **Completed match history is not available in WorldServer yet.** The client can display a compatible
-  `DiceJournalMsg` from its current server. The old `DiceJournal.SaveKey` and reader remain for data
-  compatibility; WorldServer does not write or import the legacy local `coop_dice_<id>.dat` file.
+  **Stakes and results** (`WorldServer/Economy/EconomyEngine.DiceEscrow.cs`, `EconomyEngine.DiceMatches.cs`,
+  `WorldServer/Storage/DiceMatchStore.cs`): held stakes live in the `dice_escrow` sidecar. A world with the
+  `DiceMatchesV1` feature also links them to the `MatchId` and writes `WalOpKind.DiceMatchV1` (44): one record
+  holds the result, the remaining obligations and the final balances. `ServerDiceEngine.CloseMatch` is the only
+  way a match ends. `dice_match_ledger` keeps the last 16384 decisions to answer repeats; `dice_match_history`
+  keeps the last 200 completed matches. A repeat older than the ledger cannot pay either: money leaves only an
+  open escrow with the same `MatchId`. A stopping server still settles held stakes (`WalJournal.CanSettleDurableFeature`)
+  but takes no new ones. Each player is sent only their own matches, as `DiceJournalMsg`.
+  **The writer is off:** `EconomyEngine.DiceMatchWriterEnabled` is false and has no config entry. The first
+  stake or result written with it publishes a world marker that every older server binary refuses, and there is
+  no way back except a backup made before that moment. A world without the feature sends no history, so the
+  client shows it as unavailable. A new promotable storage feature goes into `DurableWorldLayout.Promotable`
+  and is published with `CheckpointWriter.FenceOptionalFeature`.
+  The old `DiceJournal.SaveKey` and reader remain for data compatibility; WorldServer does not write or import
+  the legacy local `coop_dice_<id>.dat` file.
   Visual maintenance: `Runtime/Dice/DiceVisuals.cs` owns the 8 × 128 px face atlas and procedural
   meshes, `Runtime/Dice/DiceBoard.cs` the score board, and `Runtime/Dice/DiceGameMaterials.cs` the game-material source.
   Keep atlas indexing consistent with its 1024 × 128 layout. Roll/cup animation, writing/coin

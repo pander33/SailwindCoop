@@ -5,7 +5,10 @@ using System.Text;
 namespace SailwindCoop.WorldServer
 {
     [Flags]
-    public enum DurableWorldFeatures : ushort
+    // The first 16 values are frozen in manifests and markers of released worlds. Readers up to plugin 0.20.0
+    // refuse a manifest mask above 65535 and any marker line they do not know, so a wider value is also a
+    // downgrade fence. Append only; the durable name of a feature is its marker line, not its number.
+    public enum DurableWorldFeatures : uint
     {
         None = 0,
         RescueV1 = 1,
@@ -24,6 +27,7 @@ namespace SailwindCoop.WorldServer
         AtomicCatalogClosureV1 = 8192,
         PaidVesselServiceV1 = 16384,
         ModWorldOperationsV1 = 32768,
+        DiceMatchesV1 = 65536,
     }
 
     /// <summary>
@@ -66,18 +70,23 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.AtomicCatalogClosureV1, "ATOMIC-CATALOG-CLOSURE-1\n"),
             new FeatureStamp(DurableWorldFeatures.PaidVesselServiceV1, "PAID-VESSEL-SERVICE-1\n"),
             new FeatureStamp(DurableWorldFeatures.ModWorldOperationsV1, "MOD-WORLD-OPERATIONS-1\n"),
+            new FeatureStamp(DurableWorldFeatures.DiceMatchesV1, "DICE-MATCHES-1\n"),
         };
 
-        // This is the one feature that may first be elected on an already playable world.
-        // The disk downgrade fence may lead an older checkpoint, but never trail a checkpoint.
+        // Features that may first be elected on an already playable world, in any order. The disk downgrade
+        // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1;
+
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
-            marker == checkpoint || marker == (checkpoint | DurableWorldFeatures.ModWorldOperationsV1);
+            (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
             if ((features & (DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.AtomicIntentV1)) ==
                     (DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.AtomicIntentV1))
                 throw new InvalidDataException("Mod operations and the experimental intent layout cannot share a writer.");
+            if ((features & DurableWorldFeatures.DiceMatchesV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
+                throw new InvalidDataException("Durable dice matches and the experimental intent layout cannot share a writer.");
             if ((features & (DurableWorldFeatures.AtomicCatalogClosureV1 | DurableWorldFeatures.PaidVesselServiceV1)) != 0 &&
                     (features & DurableWorldFeatures.AtomicIntentV1) == 0 ||
                 (features & (DurableWorldFeatures.NativeShelfCheckoutV1 | DurableWorldFeatures.AtomicIntentV1)) != 0 &&

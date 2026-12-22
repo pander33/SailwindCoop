@@ -68,6 +68,7 @@ namespace SailwindCoop.WorldServer
             ulong through = replay.Count > 0 ? replay[replay.Count - 1].OperationId : manifest.LastOperationId;
             if (transaction.ReplayAll(replay) != replay.Count || db.LastOperationId != through)
                 throw new InvalidDataException("Operation replay did not reach the expected watermark.");
+            economy.ValidateDiceStorage();
             if (economy.HasUnsettledDiceEscrow())
                 throw new InvalidDataException("Finish or refund outstanding dice stakes before preparing a transfer.");
 

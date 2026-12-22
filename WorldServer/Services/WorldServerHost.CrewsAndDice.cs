@@ -105,6 +105,7 @@ namespace SailwindCoop.WorldServer
                 Revision = maxRev,
                 Tables = tableIds,
             });
+            SendDiceHistoryToSession(sess);
         }
 
         private void BroadcastDiceTableState(uint bubbleId, uint tableId, bool syncSeatedWallets, bool sendBaseline = false)
@@ -148,6 +149,22 @@ namespace SailwindCoop.WorldServer
                     }
                 }
             }
+        }
+
+        // Says nothing when this world keeps no history: the client then shows it as unavailable, not as empty.
+        private void SendDiceHistoryToSession(WorldClientSession sess)
+        {
+            string text = Economy.BuildDiceHistoryText(sess.PlayerId);
+            if (text != null)
+                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceJournalMsg { Text = text });
+        }
+
+        private void FlushDiceHistoryNotices()
+        {
+            foreach (Guid player in Economy.TakeDiceHistoryNotices())
+                if (_onlineSessionByPlayerId.TryGetValue(player, out uint id) && _sessionsById.TryGetValue(id, out var session) &&
+                    session.Stage == PeerJoinStage.Playing)
+                    SendDiceHistoryToSession(session);
         }
 
         private void FlushDiceWalletNotices()

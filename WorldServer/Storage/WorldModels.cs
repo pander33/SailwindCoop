@@ -71,6 +71,9 @@ namespace SailwindCoop.WorldServer
         NativeShelfCheckoutV1 = 41,
         AtomicIntentV1 = 42,
         ModWorldOperationV1 = 43,
+        // Dice stakes, results and remainders linked to a MatchId. Requires DurableWorldFeatures.DiceMatchesV1;
+        // kinds 10 and 22 keep their released facts and are never written with this content.
+        DiceMatchV1 = 44,
     }
 
     public sealed class VesselRecord
