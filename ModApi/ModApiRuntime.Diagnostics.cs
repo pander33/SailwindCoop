@@ -211,7 +211,10 @@ namespace SailwindCoop.ModApi
             {
                 text.Append("solo");
             }
-            else if (view.Status == "Disabled")
+            else if (!view.IsReady ||
+                (view.Topology != SessionTopology.Dedicated && view.Topology != SessionTopology.EmbeddedBubble) ||
+                !Endpoints.TryGetNegotiated(handle.ModId, out NegotiatedModApiEntry eff) ||
+                (eff.NegotiatedFlags & ModScopeWire.ScopesNegotiated) == 0u)
             {
                 text.Append("none");
             }

@@ -84,6 +84,7 @@ namespace SailwindCoop.WorldServer
             if (held >= MaxScenesPerPlayer) return false;
             // The first visitor names the position. It stays the same until the last one leaves.
             if (place == null) _places[id] = place = new Place { RealPos = realPos };
+            else if (place.Visitors.Count == 0) place.RealPos = realPos;
             place.Visitors.Add(netId);
             return true;
         }

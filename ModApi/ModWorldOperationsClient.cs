@@ -80,7 +80,9 @@ namespace SailwindCoop.ModApi
         private void RecordRefusal(string reason)
         {
             if (string.IsNullOrEmpty(reason)) return;
-            _lastRefusalReason = reason.Length > 96 ? reason.Substring(0, 96) : reason;
+            string clean = reason.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
+            if (clean.Length == 0) return;
+            _lastRefusalReason = clean.Length > 96 ? clean.Substring(0, 96) : clean;
             _lastRefusalSeq = ModDiagnosticClock.Next();
         }
 
@@ -156,6 +158,7 @@ namespace SailwindCoop.ModApi
             }
             catch (Exception error)
             {
+                RecordRefusal("world operation build failed");
                 NoteFault("WorldOperationBuild", error);
                 return pending.Sent;
             }

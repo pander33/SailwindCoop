@@ -55,6 +55,11 @@ namespace SailwindCoop.WorldServer
                             sample.State.Revision=updatedItem.ItemRevision;
                             sample.State.Amount=updatedItem.Amount;
                             sample.State.Health=updatedItem.Health;
+                            if(NativeSoupSlice.IsPot(updatedItem.PrefabIndex))
+                            {
+                                if(sample.State.Details==null) sample.State.Details=new ItemDetails();
+                                NativeSoupSlice.CopyRecipe(sample.State.Details,updatedItem.Amount,updatedItem.Health,updatedItem.ExtraValues);
+                            }
                         }
                 }
             }
