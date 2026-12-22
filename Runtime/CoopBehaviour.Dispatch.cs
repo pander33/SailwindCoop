@@ -175,7 +175,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.PetRequest:
                     FurstMateCompat.Receive((PetMessage)msg, fromPeer); break;
                 case MsgType.PostalBoardRequest:
-                    PostalExpansionCompat.OnBoardRequest((PostalBoardRequestMsg)msg, fromPeer); break;
+                    PostalExpansionCompat.OnBoardRequest((PostalBoardRequestMsg)msg); break;
                 case MsgType.PostalBoard:
                     PostalExpansionCompat.OnBoard((PostalBoardMsg)msg); break;
                 case MsgType.ClotheslineRequest:
@@ -187,7 +187,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.OvenDoorRequest:
                     BetterStovesDoorCompat.OnRequest((OvenDoorRequestMsg)msg, fromPeer); break;
                 case MsgType.VittlesAction:
-                    VittlesCompat.OnAction((VittlesActionMsg)msg, fromPeer); break;
+                    VittlesCompat.OnAction((VittlesActionMsg)msg); break;
                 case MsgType.VittlesPourRequest:
                     BetterStovesCompat.OnVittlesPour((VittlesPourRequestMsg)msg, fromPeer); break;
                 case MsgType.SoupMugState:
@@ -213,7 +213,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.EconomicEventsState:
                     EconomicEventsCompat.OnRemote((EconomicEventsStateMsg)msg, fromPeer); break;
                 case MsgType.ThrowingHookPull:
-                    ThrowingHooksCompat.OnPull((ThrowingHookPullMsg)msg, fromPeer); break;
+                    ThrowingHooksCompat.OnPull((ThrowingHookPullMsg)msg); break;
                 case MsgType.SailPaint:
                     SailCustomizationCompat.Receive((SailPaintMsg)msg, fromPeer); break;
                 case MsgType.RadioState:
@@ -324,7 +324,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.OrbState:
                     WindTotem.OnOrbState((OrbStateMsg)msg, fromPeer); break;
                 case MsgType.DirtRequest:
-                    Dirt.OnRequest((DirtRequestMsg)msg, fromPeer); break;
+                    Dirt.OnRequest((DirtRequestMsg)msg); break;
                 case MsgType.DirtState:
                     Dirt.OnState((DirtStateMsg)msg, fromPeer); break;
                 case MsgType.ChartRequest:
@@ -349,7 +349,7 @@ namespace SailwindCoop.Runtime
                     Items.OnItemExtraState((ItemExtraStateMsg)msg, fromPeer);
                     break;
                 case MsgType.WindRequest:
-                    WindTotem.OnWindRequest((WindRequestMsg)msg, fromPeer);
+                    WindTotem.OnWindRequest((WindRequestMsg)msg);
                     break;
                 case MsgType.FishCatch:
                     Items.OnFishCatch((FishCatchMsg)msg, fromPeer);
@@ -500,10 +500,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.GameplayNotice:
                 {
                     var notice = (GameplayNoticeMsg)msg;
-                    if (dedicated) _notifications?.AddWithPlayerNames(notice, SessionGateway.GetPlayerName);
-                    else _notifications?.Add(notice, legacyTransport);
+                    _notifications?.AddWithPlayerNames(notice, SessionGateway.GetPlayerName);
                     Sleep?.OnNotice(notice);
-                    OriginCatchUp.OnNotice(notice, legacyTransport);
+                    OriginCatchUp.OnNotice(notice);
                     break;
                 }
                 case MsgType.SaveSnapshotBegin:

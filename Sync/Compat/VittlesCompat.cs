@@ -35,7 +35,6 @@ namespace SailwindCoop.Sync
         private static uint _nextRequest;
         private static bool _replaying;
         private static CoopLog.Repeat _faults;
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Guest => SessionGateway.IsBubbleMember();
         internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(BetterStovesCompat.VittlesGuid); private set => _adapterReady = value; }
         private static bool _adapterReady;
@@ -149,6 +148,14 @@ namespace SailwindCoop.Sync
             _nextRetry = 0f;
             _replaying = false;
             _faults = default;
+        }
+
+        /// <summary>An action still waiting for its item belongs to the simulator that accepted it.</summary>
+        internal static void OnAuthorityChanged()
+        {
+            _waiting.Clear();
+            _waitingScratch.Clear();
+            _nextRetry = 0f;
         }
 
         internal static void ForgetActor(uint actor)
@@ -453,7 +460,7 @@ namespace SailwindCoop.Sync
             catch (Exception error) { Warn(error); return false; }
         }
 
-        internal static void OnAction(VittlesActionMsg msg, NetPeer peer)
+        internal static void OnAction(VittlesActionMsg msg)
         {
             if (!Ready || !SessionGateway.IsHostOrBubbleLeader() || CoopBehaviour.Instance?.PlayingCoop != true ||
                 !SessionGateway.HasPeerModFeature(ModFeatures.VittlesSoup)) return;

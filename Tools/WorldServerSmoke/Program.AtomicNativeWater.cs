@@ -58,6 +58,7 @@ internal static partial class Program
     private static void RunNativeWaterSmoke(string root)
     {
         RunDurableNativeWaterTests(root);
+        RunWaterCustodyVariants(root);
         foreach (bool guest in new[] { false, true })
         {
             Test("Water custody: pour, stow, withdraw, drop and pickup before ACK; guest=" + guest,

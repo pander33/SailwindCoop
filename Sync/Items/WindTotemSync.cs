@@ -35,7 +35,6 @@ namespace SailwindCoop.Sync
         private bool IsClientSession => SessionGateway.IsBubbleMember() && SessionGateway.IsGameplayConnected();
 
         internal WindTotemSync(NetClock clock) { _clock = clock; Instance = this; }
-        public WindTotemSync(CoopNet net) : this(net?.Clock) { }
 
         public void Tick(float dt)
         {
@@ -85,7 +84,7 @@ namespace SailwindCoop.Sync
         private Vector3 _sentWind;
         private bool _haveSentWind;
 
-        public void OnWindRequest(WindRequestMsg msg, LiteNetLib.NetPeer fromPeer)
+        public void OnWindRequest(WindRequestMsg msg)
         {
             if (!SessionGateway.IsBubbleLeader()) return;
             uint actor = SessionGateway.SenderNetId(); if (actor == 0) return;

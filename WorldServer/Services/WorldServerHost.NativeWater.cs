@@ -26,6 +26,7 @@ namespace SailwindCoop.WorldServer
             // Only a published withdrawal in this session/lease can authorize a subsequent
             // placement while the independent water after-image is still unobserved.
             internal uint WithdrawalHolderSession, WithdrawalLeaderSession;
+            internal uint WithdrawalEchoRequester, WithdrawalEchoRequest;
             internal Scope WithdrawalScope;
         }
 
@@ -576,6 +577,7 @@ namespace SailwindCoop.WorldServer
                 }
                 fence.PrivateBeltRevision = item.ItemRevision;
                 fence.WithdrawalScope = default;
+                fence.WithdrawalEchoRequester = fence.WithdrawalEchoRequest = 0;
                 fence.AwaitingRoute = false;
                 _parkedNativeWater.Remove(item.ItemId);
             }
@@ -589,6 +591,11 @@ namespace SailwindCoop.WorldServer
                 fence.PrivateBeltRevision = 0;
                 fence.WithdrawalHolderSession = holder.SessionId;
                 fence.WithdrawalLeaderSession = leader.SessionId;
+                // A local leader has no move request of its own. The native collector can keep
+                // echoing the previous guest request on this item even after its withdrawal.
+                bool retainedEcho = holder == leader && state.Requester != 0 && state.RequestId != 0;
+                fence.WithdrawalEchoRequester = retainedEcho ? state.Requester : 0;
+                fence.WithdrawalEchoRequest = retainedEcho ? state.RequestId : 0;
                 fence.WithdrawalScope = new Scope(Database.WorldEpoch, bubble.BubbleId, bubble.BubbleEpoch, leader.NetId);
                 fence.AwaitingRoute = true;
                 _parkedNativeWater.Add(item.ItemId);
@@ -620,7 +627,9 @@ namespace SailwindCoop.WorldServer
                 current.LeaderNetId != leader.NetId || !_sessionsById.TryGetValue(fence.WithdrawalHolderSession, out var owner) ||
                 !TryGetNativeWaterMembers(owner, fence.WithdrawalScope, out _) ||
                 (wasHeld ? item.HolderPlayerId != owner.PlayerId : state.HolderNetId != owner.NetId)) return false;
-            if (owner == leader) return state.Requester == 0 || state.Requester == owner.NetId;
+            if (owner == leader) return state.Requester == 0 || state.Requester == owner.NetId ||
+                (fence.WithdrawalEchoRequester != 0 && fence.WithdrawalEchoRequest != 0 &&
+                 state.Requester == fence.WithdrawalEchoRequester && state.RequestId == fence.WithdrawalEchoRequest);
             if (owner.WaterMoveIntents == null) return false;
             var action = wasHeld ? ItemAction.Drop : ItemAction.Pickup;
             long now = CurrentLogicMs();

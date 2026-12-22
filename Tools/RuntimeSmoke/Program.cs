@@ -137,6 +137,9 @@ internal static partial class Program
         DedicatedLinkProbeTests.Run(Test, Assert);
         Test("Dedicated mod check survives and ends on the actual session route without Classic transport", VerifyM2ModSessionRoute);
         RunNativeWallWitnessTests(ResolveGameRootDir(FindRepoRoot()));
+        Test("Migrated consumers have no second route through the retired peer transport", VerifyPeerlessConsumers);
+        Test("Postal Expansion board follows the crew journal and the current simulator", VerifyPostalBoardFollowsTheSimulator);
+        Test("Waiting Vittles actions end with their player and simulator", VerifyWaitingVittlesActionsEndWithTheirCrew);
         Test("Anchor and mooring pose streams use the exact current session clock", TestAnchorageSessionClock);
         Test("Dedicated cold and in-place joins reconcile only unchanged own belt items", TestDedicatedColdBeltRepair);
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);

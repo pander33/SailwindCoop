@@ -3,11 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using LiteNetLib;
 using SailwindCoop.Net;
+using SailwindCoop.Runtime;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
-    /// <summary>Host-owned, saved dirt textures. Input requests and quiet texture updates are separate.</summary>
+    /// <summary>The bubble simulator paints addressed surfaces; WorldServer routes requests and quiet texture updates.</summary>
     public sealed class DirtSync
     {
         public static DirtSync Instance { get; private set; }
@@ -42,7 +43,8 @@ namespace SailwindCoop.Sync
             internal byte[] Png;
             internal uint Revision = 1;
             internal bool Dirty;
-            internal bool NeedsCapture;
+            internal bool NeedsCapture, NeedsBaseline;
+            internal float NextBaselineRetry;
             internal float LastSent = float.NegativeInfinity;
             // Latest request per actor still owed an acknowledgement in the next coalesced texture.
             internal readonly Dictionary<uint, KeyValuePair<uint, DirtOutcome>> Acks = new Dictionary<uint, KeyValuePair<uint, DirtOutcome>>();
@@ -54,6 +56,7 @@ namespace SailwindCoop.Sync
             internal readonly ChunkAccumulator<byte> Chunks = new ChunkAccumulator<byte>();
             internal DirtStateMsg Header;
             internal string Key;
+            internal int Count, Next, PartSize;
             internal byte[] Ready;
         }
         private readonly Dictionary<long, Surface> _surfaces = new Dictionary<long, Surface>();
@@ -62,9 +65,11 @@ namespace SailwindCoop.Sync
         private readonly HashSet<long> _pendingRefitCleans = new HashSet<long>();
         private uint _nextRequest;
         private float _scanTimer;
+        private DedicatedClientSession _textureClient;
+        private long _textureTicket;
+        private uint _textureBubble, _textureEpoch, _textureLeader, _textureLocal;
         public string LastAction { get; private set; } = "—";
         public DirtSync() { Instance = this; }
-        public DirtSync(CoopNet net, Func<bool> guestWorldLoaded) : this() { }
         internal bool Connected => SessionGateway.IsConnected();
         private bool WorldReady => Connected && GameState.playing && !GameState.currentlyLoading;
         internal bool IsClient => SessionGateway.IsBubbleMember() && WorldReady;
@@ -204,10 +209,12 @@ namespace SailwindCoop.Sync
         }
         public void Tick(float dt)
         {
+            ObserveTextureRoute();
             if (!WorldReady) return;
             float scanInterval = (_pendingRefitCleans.Count != 0 || _surfaces.Count == 0) ? 0.5f : 2.0f;
             _scanTimer += dt;
-            if (_scanTimer >= scanInterval)
+            bool scan = _scanTimer >= scanInterval;
+            if (scan)
             {
                 _scanTimer = 0;
                 if (_pendingRefitCleans.Count != 0) _pendingRefitCleans.RemoveWhere(RetryRefitClean);
@@ -227,6 +234,12 @@ namespace SailwindCoop.Sync
             foreach (var surface in _surfaces.Values)
             {
                 if (surface.Target == null) continue;
+                if (scan && isMember && surface.NeedsBaseline && !surface.Gate.Pending &&
+                    Time.unscaledTime >= surface.NextBaselineRetry && SessionGateway.IsGameplayConnected())
+                {
+                    RequestBaseline(surface); // read-only recovery, never resubmit a stroke
+                    surface.NextBaselineRetry = Time.unscaledTime + 5f;
+                }
                 if (isLeader && surface.Dirty && Time.unscaledTime - surface.LastSent >= SendInterval) Flush(surface);
                 if (isMember && _incoming.TryGetValue(surface.Key, out var incoming) && incoming.Ready != null &&
                     Apply(surface, incoming.Header, incoming.Ready)) _incoming.Remove(surface.Key);
@@ -235,7 +248,7 @@ namespace SailwindCoop.Sync
         private const float SendInterval = 0.25f;
         private void Flush(Surface surface)
         {
-            if (surface.NeedsCapture)
+            if (surface.NeedsCapture || surface.Png == null)
             {
                 bool changed;
                 try { changed = Capture(surface); }
@@ -261,12 +274,19 @@ namespace SailwindCoop.Sync
                     return;
                 }
             }
-            if (surface.Acks.Count == 0) { Send(surface, null); return; }
-            foreach (var ack in new List<KeyValuePair<uint, KeyValuePair<uint, DirtOutcome>>>(surface.Acks))
-                Send(surface, null, ack.Key, ack.Value.Key, ack.Value.Value);
-            surface.Acks.Clear();
+            if (surface.Acks.Count == 0) Send(surface);
+            else
+            {
+                foreach (var ack in new List<KeyValuePair<uint, KeyValuePair<uint, DirtOutcome>>>(surface.Acks))
+                    Send(surface, ack.Key, ack.Value.Key, ack.Value.Value);
+                surface.Acks.Clear();
+            }
+            // Only a scheduled flush consumes dirty work. Answering a baseline or duplicate
+            // request broadcasts the current image but must not consume queued stroke receipts.
+            surface.Dirty = false;
+            surface.LastSent = Time.unscaledTime;
         }
-        public void OnRequest(DirtRequestMsg msg, NetPeer peer)
+        public void OnRequest(DirtRequestMsg msg)
         {
             if (!SessionGateway.IsBubbleLeader()) return;
             uint actor = SessionGateway.SenderNetId(); if (actor == 0) return;
@@ -275,10 +295,10 @@ namespace SailwindCoop.Sync
             { SessionGateway.Send(new DirtStateMsg { SceneIndex = msg.SceneIndex, SurfaceIndex = msg.SurfaceIndex, Requester = actor, RequestId = msg.RequestId,
                 Outcome = DirtOutcome.MissingObject }, DeliveryMethod.ReliableOrdered); return; }
             FinishPendingRefitClean(surface);
-            if (msg.Action == DirtAction.Baseline) { Capture(surface); Send(surface, peer); return; }
+            if (msg.Action == DirtAction.Baseline) { Capture(surface); Send(surface); return; }
             var result = new Result();
             if (!surface.Operations.TryBegin(actor, msg.RequestId, result, out var previous))
-            { if (surface.NeedsCapture) Capture(surface); Send(surface, peer, actor, msg.RequestId, previous.Outcome); return; }
+            { if (surface.NeedsCapture || surface.Png == null) Capture(surface); Send(surface, actor, msg.RequestId, previous.Outcome); return; }
             try
             {
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -299,7 +319,7 @@ namespace SailwindCoop.Sync
                 surface.Dirty = true;
             }
         }
-        private void Send(Surface surface, NetPeer peer, uint actor = 0, uint request = 0, DirtOutcome outcome = DirtOutcome.Applied)
+        private static void Send(Surface surface, uint actor = 0, uint request = 0, DirtOutcome outcome = DirtOutcome.Applied)
         {
             int total = surface.Png.Length;
             int chunks = Math.Max(1, (total + 4095) / 4096);
@@ -314,28 +334,89 @@ namespace SailwindCoop.Sync
                     Outcome = outcome, Chunk = (ushort)i, Chunks = (ushort)chunks, Png = slice };
                 SessionGateway.Send(msg, DeliveryMethod.ReliableOrdered);
             }
-            if (peer == null) { surface.Dirty = false; surface.LastSent = Time.unscaledTime; }
         }
+        // BubbleAssign and raw texture chunks use separate reliable lanes. Fence buffered
+        // bytes at a locally observed cut, without guessing who authored a later raw frame.
+        private void ObserveTextureRoute()
+        {
+            var coop = CoopBehaviour.Instance;
+            var client = coop?.Dedicated;
+            var auth = coop?.Authority;
+            bool assigned = client != null && auth?.HasBubbleAssignment == true;
+            long ticket = client?.JoinTicket ?? 0;
+            uint bubble = assigned ? auth.ActiveBubbleId : 0, epoch = assigned ? auth.ActiveBubbleEpoch : 0,
+                leader = assigned ? auth.LeaderNetId : 0, local = assigned ? auth.LocalNetId : 0;
+            if (ReferenceEquals(_textureClient, client) && _textureTicket == ticket && _textureBubble == bubble &&
+                _textureEpoch == epoch && _textureLeader == leader && _textureLocal == local) return;
+            bool producerChanged = !ReferenceEquals(_textureClient, client) || _textureTicket != ticket ||
+                _textureBubble != bubble || _textureLeader != leader || _textureLocal != local;
+            foreach (var surface in _surfaces.Values)
+            {
+                bool unconfirmed = producerChanged && surface.Gate.Pending;
+                // Every simulator numbers its own textures, so the previous count cannot judge its images.
+                if (producerChanged) surface.Gate.Clear();
+                if (assigned && leader == local)
+                {
+                    // A stroke the departed simulator never confirmed is ours to publish now.
+                    // A missing image alone may only mean that its baseline has not arrived yet.
+                    if (unconfirmed) surface.Dirty = surface.NeedsCapture = true;
+                }
+                else if (assigned && surface.Dirty)
+                {
+                    // Our unsent strokes are not in the successor's texture; take its image instead.
+                    surface.Dirty = surface.NeedsCapture = false;
+                    surface.Acks.Clear();
+                    unconfirmed = true;
+                }
+                if (!unconfirmed && !_incoming.ContainsKey(surface.Key)) continue;
+                surface.NextBaselineRetry = 0f;
+                surface.NeedsBaseline = true;
+            }
+            _incoming.Clear();
+            _textureClient = client; _textureTicket = ticket; _textureBubble = bubble;
+            _textureEpoch = epoch; _textureLeader = leader; _textureLocal = local;
+        }
+
         public void OnState(DirtStateMsg msg, NetPeer peer)
         {
-            if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsFromServer(peer)) return;
+            ObserveTextureRoute();
+            if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsFromServer(peer) || msg?.Png == null) return;
             long address = SurfaceKey(msg.SceneIndex, msg.SurfaceIndex);
             _surfaces.TryGetValue(address, out var surface);
             if (msg.Outcome == DirtOutcome.MissingObject || (msg.Outcome == DirtOutcome.Fault && msg.Png.Length == 0))
             {
-                surface?.Gate.Cancel(msg.Requester, msg.RequestId, SessionGateway.LocalNetId());
+                uint local = SessionGateway.LocalNetId();
+                surface?.Gate.Cancel(msg.Requester, msg.RequestId, local);
+                if (surface != null && msg.RequestId == 0 && msg.Requester == local)
+                    surface.NeedsBaseline = false; // explicit terminal answer to our read-only baseline
                 // A failed lookup or request does not supersede a complete authoritative texture.
                 Plugin.Logger.LogWarning("[DirtSync] host outcome=" + msg.Outcome + " scene=" + msg.SceneIndex + " request=" + msg.RequestId); return;
             }
             if (surface != null && !Eligible(surface, msg)) return;
-            if (!_incoming.TryGetValue(address, out var incoming)) _incoming[address] = incoming = new Incoming();
-            if (incoming.Header != null && unchecked((int)(msg.Revision - incoming.Header.Revision)) < 0) return;
+            _incoming.TryGetValue(address, out var incoming);
+            if (incoming != null && unchecked((int)(msg.Revision - incoming.Header.Revision)) < 0) return;
             string key = msg.Revision + ":" + msg.Requester + ":" + msg.RequestId + ":" + (byte)msg.Outcome;
-            if (incoming.Key != key) { incoming.Key = key; incoming.Ready = null; }
+            // Each sender emits one zero-based, reliable ordered sequence per image. A repeated
+            // first chunk starts a fresh image even when revision and receipt did not change.
+            if (msg.Chunk == 0 && msg.Chunks >= 1 && msg.Chunks <= DirtStateMsg.MaxChunks &&
+                msg.Png.Length > 0 && msg.Png.Length <= ushort.MaxValue)
+                _incoming[address] = incoming = new Incoming { Key = key, Count = msg.Chunks, PartSize = msg.Png.Length };
+            if (incoming == null || incoming.Key != key || incoming.Count != msg.Chunks ||
+                incoming.Next != msg.Chunk || msg.Chunk >= msg.Chunks ||
+                msg.Png.Length == 0 || msg.Png.Length > incoming.PartSize ||
+                (msg.Chunk + 1 < msg.Chunks && msg.Png.Length != incoming.PartSize))
+            {
+                if (incoming?.Ready != null) return;
+                _incoming.Remove(address);
+                if (surface != null) surface.NeedsBaseline = true;
+                return;
+            }
+            incoming.Next++;
             incoming.Header = msg;
             byte[] complete = incoming.Chunks.Add(key, msg.Chunk, msg.Chunks, msg.Png);
             if (complete == null) return;
             incoming.Ready = complete;
+            if (surface != null) surface.NeedsBaseline = false;
             if (WorldReady && surface != null && Apply(surface, msg, complete)) _incoming.Remove(address);
         }
         private bool Eligible(Surface surface, DirtStateMsg msg) => unchecked((int)(msg.Revision - surface.Gate.Version)) >= 0 &&
@@ -364,7 +445,11 @@ namespace SailwindCoop.Sync
             return true;
         }
         public void Clear()
-        { _surfaces.Clear(); _byTarget.Clear(); _incoming.Clear(); _pendingRefitCleans.Clear(); _nextRequest = 0; _scanTimer = 0; LastAction = "—"; }
+        {
+            _surfaces.Clear(); _byTarget.Clear(); _incoming.Clear(); _pendingRefitCleans.Clear();
+            _textureClient = null; _textureTicket = 0; _textureBubble = _textureEpoch = _textureLeader = _textureLocal = 0;
+            _nextRequest = 0; _scanTimer = 0; LastAction = "—";
+        }
 
         internal void ApplyRefitClean(int scene, int index)
         {

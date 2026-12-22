@@ -33,12 +33,6 @@ namespace SailwindCoop.Runtime
 			_entries.Add(new Entry { Text = text.Trim(), ExpiresAt = now + lifetimeSec });
 		}
 
-		public void Add(GameplayNoticeMsg msg, CoopNet net)
-		{
-			if (msg == null) return;
-			AddWithPlayerNames(msg, net == null ? null : net.GetPlayerName);
-		}
-
 		internal void AddWithPlayerNames(GameplayNoticeMsg msg, System.Func<uint, string> playerName)
 		{
 			if (msg == null) return;
