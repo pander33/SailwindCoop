@@ -95,12 +95,53 @@ namespace SailwindCoop.WorldServer
         }
 
         // A newly delivered UUID must not be hidden beyond the browser's cap.
-        internal static void RequireRoomForDelivery(string root)
+        internal static void RequireRoomForDelivery(string root, Guid? ownClaim = null)
         {
-            int entries = 0;
+            const string full = "The selected Owned world list is full. Nothing was replaced.";
+            var worlds = new HashSet<Guid>();
             foreach (string dir in Directory.EnumerateDirectories(root))
-                if (IsWorldLeaf(Path.GetFileName(dir), out _) && ++entries >= MaxListedWorldEntries)
-                    throw new InvalidDataException("The selected Owned world list is full. Nothing was replaced.");
+                if (IsWorldLeaf(Path.GetFileName(dir), out var world) && worlds.Add(world) && worlds.Count >= MaxListedWorldEntries)
+                    throw new InvalidDataException(full);
+            // Claims are per UUID. After publication the UUID counts only once even
+            // if its writer is still closing its delete-on-close claim.
+            foreach (string path in Directory.EnumerateFiles(root, OwnedWorldPublication.ClaimPrefix + "*"))
+            {
+                string leaf = Path.GetFileName(path);
+                if (leaf.StartsWith(OwnedWorldPublication.ClaimPrefix, StringComparison.Ordinal) &&
+                    IsWorldLeaf(leaf.Substring(OwnedWorldPublication.ClaimPrefix.Length), out var world) &&
+                    world != ownClaim && worlds.Add(world) && worlds.Count >= MaxListedWorldEntries)
+                    throw new InvalidDataException(full);
+            }
+        }
+
+        // Called only at the first directory mutation of a confirmed, verified New.
+        // The UUID is counted before the checkpoint constructor runs. Continue
+        // never allocates a slot and no world.lock is acquired under the root lease.
+        internal void PublishNewDirectory()
+        {
+            if (!IsNew) return;
+            VerifyNewBeforeOpening();
+            string root = Path.GetDirectoryName(WorldDirectory);
+            RequireUnlinkedDirectory(root, allowMissing: true);
+            Directory.CreateDirectory(root);
+            RequireUnlinkedDirectory(root, allowMissing: false);
+            using var uuid = StoppedWorldPackDeliveryArea.ReserveExactSibling(root, WorldDirectory);
+            OwnedWorldPublication.PublishNew(root, () =>
+            {
+                if (Directory.Exists(WorldDirectory) || File.Exists(WorldDirectory))
+                    throw new InvalidDataException("This New selection is no longer an empty Embedded directory.");
+                if (StoppedWorldPackDeliveryArea.SupportsLocalVolume(WorldDirectory))
+                    StoppedWorldPackProof.CreateExclusiveOfflineDirectory(WorldDirectory);
+                else
+                {
+                    // Directory.Move is a no-replace operation on a single volume;
+                    // retain ordinary (non-transfer) New on other local platforms.
+                    string scratch = Path.Combine(root, ".owned-new-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(scratch);
+                    try { Directory.Move(scratch, WorldDirectory); }
+                    catch { Directory.Delete(scratch, recursive: false); throw; }
+                }
+            });
         }
 
         internal static EmbeddedOwnedWorldSummary[] ListSummaries(string privateRoot, string selectedLocalIdentityPath)

@@ -71,7 +71,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        internal void WithExactDestination(string stage, string destination, Action<string> operation)
+        internal void WithExactDestination(string stage, string destination, Action<string, OwnedWorldPublication> operation)
         {
             lock (_gate)
             {
@@ -82,7 +82,6 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("The selected stage and destination must be exact siblings in this owned delivery area.");
                 if (Exists(destination))
                     throw new IOException("The proposed World Pack destination already exists. Nothing was replaced.");
-                using var capacity = _ownedDestination == null ? null : ReserveOwnedCapacity(DirectoryPath);
                 var elected = ReserveExactSibling(DirectoryPath, destination);
 
                 _operationActive = true;
@@ -92,7 +91,9 @@ namespace SailwindCoop.WorldServer
                     {
                         if (Exists(destination))
                             throw new IOException("The proposed World Pack destination already exists. Nothing was replaced.");
-                        operation(ReserveNewChild(DirectoryPath, CheckpointWriter.WorldPackStagePrefix));
+                        using var slot = _ownedDestination == null ? null : OwnedWorldPublication.Reserve(
+                            DirectoryPath, Guid.ParseExact(Path.GetFileName(destination), "N"));
+                        operation(ReserveNewChild(DirectoryPath, CheckpointWriter.WorldPackStagePrefix), slot);
                     }
                 }
                 finally { _operationActive = false; }
@@ -115,23 +116,30 @@ namespace SailwindCoop.WorldServer
             return WindowsRegularReadHandle.OpenDirectoryForSiblingPublication(payload);
         }
 
-        // Two different UUID reservations do not protect the last visible browser slot.
-        // Share this lease across From Solo and World Pack until publication finishes.
-        internal static FileStream ReserveOwnedCapacity(string root)
+        // All three producers take this fail-fast root lease only to elect a capacity
+        // claim or to publish its UUID, never for a mirror, checkpoint or world lifetime.
+        internal static FileStream LockOwnedCapacity(string root, bool finishingClaim = false)
         {
             string reservation = Path.Combine(root, ".owned-delivery-capacity.lease");
-            FileStream lease;
-            try { lease = OpenNewReservation(reservation); }
-            catch (IOException ex) when (Exists(reservation))
+            var wait = finishingClaim ? System.Diagnostics.Stopwatch.StartNew() : null;
+            while (true)
             {
-                throw new IOException("Another delivery has reserved this owner profile. Retry when it finishes.", ex);
+                try { return OpenNewReservation(reservation); }
+                catch (IOException ex) when (IsReservationContention(ex) || Exists(reservation))
+                {
+                    if (wait == null || wait.ElapsedMilliseconds >= 500)
+                        throw new IOException("Another delivery has reserved this owner profile. Retry when it finishes.", ex);
+                    // An already prepared mirror can outlast an unrelated short
+                    // election. No world.lock is acquired while this root is held.
+                    System.Threading.Thread.Sleep(5);
+                }
             }
-            try
-            {
-                EmbeddedOwnedWorld.RequireRoomForDelivery(root);
-                return lease;
-            }
-            catch { lease.Dispose(); throw; }
+        }
+
+        private static bool IsReservationContention(IOException error)
+        {
+            int code = error.HResult & 0xFFFF;
+            return code == 32 || code == 80 || code == 183;
         }
 
         // Also used by the private Solo handoff into its independently

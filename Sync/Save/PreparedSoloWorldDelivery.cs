@@ -222,7 +222,7 @@ namespace SailwindCoop.Sync
                         VerifyDelivered();
                         return Outcome.AlreadyDelivered;
                     }
-                    using var capacity = StoppedWorldPackDeliveryArea.ReserveOwnedCapacity(_target.OwnerRoot);
+                    using var slot = OwnedWorldPublication.Reserve(_target.OwnerRoot, _target.WorldId);
                     string mirror = Path.Combine(_target.OwnerRoot, CheckpointWriter.WorldPackStagePrefix + Guid.NewGuid().ToString("N"));
                     StoppedWorldPackProof.CreateReservedSoloStageDirectory(mirror);
                     _image.Mirror(_stage, mirror);
@@ -232,8 +232,7 @@ namespace SailwindCoop.Sync
                         _image.RequireSame(ReadExactImage(candidate, mirror));
                     Recheck();
                     _image.VerifyMirror(mirror);
-                    EmbeddedOwnedWorld.RequireRoomForDelivery(_target.OwnerRoot);
-                    StoppedWorldPackProof.MoveFencedSoloMirror(mirror, _target);
+                    slot.Publish(() => StoppedWorldPackProof.MoveFencedSoloMirror(mirror, _target));
 
                     VerifyDelivered();
                     return Outcome.Delivered;

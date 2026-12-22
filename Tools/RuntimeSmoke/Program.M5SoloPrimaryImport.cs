@@ -336,8 +336,26 @@ internal static partial class Program
         using (var busy = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
             M5SoloRefuses(() => f.Deliver(busy), "Another delivery has reserved");
         Assert(!Directory.Exists(cut.Destination), "Two distinct deliveries cannot take the last place.");
-        using (var retry = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
-            Assert(f.Deliver(retry) == "Delivered", "The last free slot is usable.");
+        var newOwned = f.Core("EmbeddedOwnedWorld").GetMethod("SelectNew", M5SoloStatic).Invoke(null, new object[] { cut.Root, f.Key });
+        var newSelection = f.Core("PlayableWorldSelection").GetMethod("ForOwnedWorld", M5SoloStatic).Invoke(null, new[] { newOwned });
+        var newDirectory = (string)newOwned.GetType().GetProperty("WorldDirectory", M5SoloInstance).GetValue(newOwned, null);
+        var newLaunch = f.Core("PlayableWorldStartup").GetMethod("PrepareEmbedded", M5SoloStatic).Invoke(null, new[] { newDirectory, newSelection });
+        bool interposed = false;
+        bool TryNewWhileCopying()
+        {
+            if (!interposed && Directory.EnumerateDirectories(cut.Root, ".world-pack-stage-*").Any())
+            {
+                interposed = true;
+                using (new FileStream(Path.Combine(cut.Root, ".owned-delivery-capacity.lease"), FileMode.CreateNew,
+                    FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose)) { }
+                M5SoloRefuses(() => { using var blocked = M5SoloOpenOrdinaryOwner(f, newLaunch); }, "world list is full");
+            }
+            return true;
+        }
+        using (var retry = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin, TryNewWhileCopying))
+            Assert(f.Deliver(retry) == "Delivered", "The elected Solo delivery publishes at capacity.");
+        Assert(interposed && !Directory.Exists(newDirectory) && Directory.GetFileSystemEntries(cut.Root).Length == 256,
+            "An ordinary prepared New cannot consume the slot reserved for Solo or leave scratch.");
         using (var check = f.PrepareDelivery(cut.Stage, cut.Root, cut.World, cut.Digest, cut.SourcePathPin))
             Assert(f.Deliver(check) == "AlreadyDelivered", "An existing destination requires no extra slot.");
         f.AssertOriginals();

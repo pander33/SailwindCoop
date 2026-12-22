@@ -168,7 +168,7 @@ namespace SailwindCoop.WorldServer
                         throw new InvalidDataException("Fenced delivery needs an app-owned area and a verified stage created by this preparation.");
                     RecheckHeldEvidence(destinationMustBeAbsent: true);
                     Guid deliveryId = Guid.Empty;
-                    area.WithExactDestination(Preview.Stage, Preview.Destination, payload =>
+                    area.WithExactDestination(Preview.Stage, Preview.Destination, (payload, slot) =>
                     {
                         _createdCopy.MirrorFencedPayload(_stage, payload);
                         StoppedWorldPackProof sealedDelivery;
@@ -190,7 +190,7 @@ namespace SailwindCoop.WorldServer
                         using (var heldPayload = area.OpenOwnedPayload(payload, Preview.Destination))
                         {
                             _createdCopy.VerifyDeliveryImage(payload, sealedDelivery);
-                            if (heldPayload != null) WindowsRegularReadHandle.PublishOwnedSibling(heldPayload, Preview.WorldId);
+                            if (heldPayload != null) slot.Publish(() => WindowsRegularReadHandle.PublishOwnedSibling(heldPayload, Preview.WorldId));
                             else
                             {
                                 try { AtomicSaveFile.MoveDirectory(payload, Preview.Destination); }

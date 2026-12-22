@@ -102,9 +102,19 @@ internal static partial class Program
             area.CreateEmptyStage(), destination, StoppedWorldPackPreparation.TargetShell.Embedded,
             p.GetProperty("fingerprint").GetString(), key))
         {
-            bool parentMoved = false, collisionRefused = false;
+            string[] fillers = Enumerable.Range(0, 255).Select(_ => Directory.CreateDirectory(
+                Path.Combine(owned, Guid.NewGuid().ToString("N"))).FullName).ToArray();
+            var competing = EmbeddedOwnedWorld.SelectNew(owned, key);
+            var newLaunch = M4PrepareOwned(competing);
+            bool parentMoved = false, collisionRefused = false, newRefused = false;
             candidate.BeforeFencedDeliveryRenameForTest = selected =>
             {
+                // The verified pack still owns the last slot, not the root lock.
+                using (new FileStream(Path.Combine(owned, ".owned-delivery-capacity.lease"), FileMode.CreateNew,
+                    FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.DeleteOnClose)) { }
+                M4OwnedRefuses(() => { using var stop = newLaunch.Open(new NullTransport()); }, "world list is full");
+                newRefused = !Directory.Exists(competing.WorldDirectory);
+                Directory.Delete(fillers[0], recursive: false); // free another slot for the unrelated native collision test below
                 try { Directory.Move(owned, Path.Combine(other, "unexpected-parent-move")); parentMoved = true; }
                 catch (IOException) { }
                 Directory.CreateDirectory(selected);
@@ -112,17 +122,23 @@ internal static partial class Program
             };
             try { candidate.DeliverFenced(area, candidate.Preview); }
             catch (IOException) { collisionRefused = true; }
-            Assert(!parentMoved && collisionRefused && Directory.GetFileSystemEntries(destination).Length == 1 &&
+            Assert(newRefused && !parentMoved && collisionRefused && Directory.GetFileSystemEntries(destination).Length == 1 &&
                 File.ReadAllText(Path.Combine(destination, "kept.txt")) == "preserve" && M4SameFiles(source, sourceBefore),
-                "Late collision must retain the real parent and original world; no replace or fallback to a different target.");
+                "A prepared New cannot claim the last slot; even an unrelated late collision is never replaced.");
+            foreach (string filler in fillers.Skip(1)) Directory.Delete(filler, recursive: false);
         }
         Directory.Move(destination, Path.Combine(other, "synthetic-late-collision"));
+        var lastSlot = Enumerable.Range(0, 255).Select(_ => Directory.CreateDirectory(
+            Path.Combine(owned, Guid.NewGuid().ToString("N"))).FullName).ToArray();
         var delivered = Good("deliver-embedded", owned, go);
         var delivery = delivered.GetProperty("delivery").GetGuid();
         Assert(delivery != Guid.Empty && delivered.GetProperty("destination").GetString() == destination &&
             File.ReadAllText(p.GetProperty("locator").GetString()) == destination + "\n" &&
             Directory.GetDirectories(owned).Count(x => Path.GetFileName(x) == id) == 1 && M4SameFiles(source, sourceBefore),
             "Only the selected browser location is published, and the original Dedicated writer remains unchanged.");
+        Assert(M5VerifiedRecovery(source, owned, key, attempt).GetProperty("delivery").GetGuid() == delivery,
+            "Recovering the exact prior pack receipt at 256 never allocates another slot.");
+        foreach (string filler in lastSlot) Directory.Delete(filler, recursive: false);
         var fenced = EmbeddedOwnedWorld.ListSummaries(owned, key).Single();
         Assert(fenced.WorldGuid == world.WorldId && !fenced.CanContinue, "A delivered UUID must not be a playable second writer.");
         M5StageRefuses(() => EmbeddedOwnedWorld.SelectCurrent(owned, world.WorldId, key), "staged offline");
