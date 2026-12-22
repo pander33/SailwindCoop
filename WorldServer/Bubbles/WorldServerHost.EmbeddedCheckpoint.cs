@@ -46,13 +46,14 @@ namespace SailwindCoop.WorldServer
 
         internal bool TryApplyEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint,
             PlayerCharacterStateMsg character, ulong expectedSession, EmbeddedWallDeckRetention[] retainedWalls,
-            out EmbeddedOwnerSaveRefusal refusal)
+            out EmbeddedOwnerSaveRefusal refusal, EmbeddedWorldOrigin ownerOrigin = null, ScopedJoinKey ownerScope = default)
         {
+            bool retainingWalls = retainedWalls?.Length > 0;
             refusal = EmbeddedOwnerSaveRefusal.WorldState;
             if (_disposed || IsDraining || _finalDrainPhase != FinalDrainPhase.NotStarted ||
                 playerId == Guid.Empty || expectedSession == 0 || character == null ||
                 (EmbeddedOwnerPlayerId != Guid.Empty && !HasEmbeddedOwner(playerId)) ||
-                (retainedWalls?.Length > 0 && (checkpoint == null || !RequiresScopedAuthorityV1 || !HasEmbeddedOwner(playerId))))
+                (retainingWalls && (checkpoint == null || !RequiresScopedAuthorityV1)))
                 return false;
 
             lock (WalTx.SyncRoot)
@@ -64,6 +65,12 @@ namespace SailwindCoop.WorldServer
                     (RequiresScopedAuthorityV1 && (!peer.ScopedGrantSent || !peer.ScopedJoin.IsValid ||
                         peer.ScopedJoin.Run != _scopedRunId || peer.ScopedJoin.Session != bound ||
                         peer.ScopedJoin.WorldEpoch != Database.WorldEpoch))) return false;
+
+                if (retainingWalls && !CanRetainEmbeddedOwnerWallEvidence(peer, ownerOrigin, ownerScope))
+                {
+                    refusal = EmbeddedOwnerSaveRefusal.OwnerSession;
+                    return false;
+                }
                 refusal = EmbeddedOwnerSaveRefusal.Bubble;
                 if (!Clusterer.CurrentBubbles.TryGetValue(peer.Routing.BubbleId, out var bubble) ||
                     bubble.BubbleEpoch != peer.Routing.BubbleEpoch || !bubble.MemberNetIds.Contains(peer.NetId) ||
@@ -82,6 +89,22 @@ namespace SailwindCoop.WorldServer
                 foreach (var apply in writes) apply();
                 return true;
             }
+        }
+
+        private bool CanRetainEmbeddedOwnerWallEvidence(WorldClientSession peer, EmbeddedWorldOrigin origin, ScopedJoinKey scope)
+        {
+            // The older save/export entry has a shell-assigned owner ID. A
+            // canonical candidate instead proves ownership from its actual
+            // listener, durable origin and the exact authenticated Playing cut.
+            if (origin == null) return HasEmbeddedOwner(peer.PlayerId);
+            if (!PreparingStop || !(_transport is LiteNetLibWorldTransport transport) ||
+                !transport.IsBoundEmbeddedOwnerLoopback || !ReferenceEquals(transport.RequiredLoopbackOwner, origin) ||
+                !origin.Matches(Database.WorldId, Database.WorldEpoch, peer.PlayerId, peer.IdentityPubKeyHex) ||
+                scope.Session != peer.SessionId || !MatchesEmbeddedOwnerSession(peer.PlayerId, peer.IdentityPubKeyHex,
+                    Database.WorldId, peer.NetId, scope) ||
+                !Database.Sidecars.TryGetValue(EmbeddedWorldOrigin.SidecarKey, out var bytes) ||
+                !EmbeddedWorldOrigin.TryDecode(bytes, out var savedOrigin)) return false;
+            return savedOrigin.Matches(Database.WorldId, Database.WorldEpoch, peer.PlayerId, peer.IdentityPubKeyHex);
         }
 
         private bool TryPlanEmbeddedCheckpoint(WorldClientSession peer, ActiveBubble bubble, BubbleCheckpointMsg cp,

@@ -15,7 +15,7 @@ internal static partial class Program
     {
         Test("M3 ordinary loopback accepts only the selected owner across New and cold Continue",
             () => M3OwnerLoopbackRestart(root));
-        Test("M4 explicit physical loopback shares the ordinary listener only after the scoped owner is published",
+        Test("M4 physical loopback admits guests only after owner publication and saves from that exact owner",
             () => M4EmbeddedGuestLoopback(root));
         Test("M3 prepared owner access and catalog cannot mutate a denied or obsolete world",
             () => M3PreparedOwnerAccessRules(root));
@@ -140,10 +140,19 @@ internal static partial class Program
             var db = WorldDatabase.CreateDefault(worldId);
             db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
             EmbeddedWorldOrigin.RecordNew(db, playerA, aPublic);
+            var deckBoat = db.Vessels.Values.Single(v => v.PrefabIndex == 101);
+            var map = new ItemRecord
+            {
+                ItemId = db.AllocateItemId(), PrefabIndex = 116, VesselId = deckBoat.VesselId,
+                Placement = ItemPlacementKind.VesselDeck, ItemRevision = 1, LocalPos = new Vector3(.4f, 1f, 2f)
+            };
+            db.Items.Add(map.ItemId, map);
             foreach (Guid actor in new[] { playerA, playerB })
             {
                 var profile = db.GetOrCreatePlayer(actor, "Loopback sailor", "npc:auto|scoped");
-                profile.SupportKind = SupportAnchorKind.Shore;
+                profile.SupportKind = SupportAnchorKind.Vessel;
+                profile.SupportVesselId = deckBoat.VesselId;
+                profile.SupportBoatIndex = deckBoat.BoatIndex;
                 profile.SupportPos = Vector3.zero;
                 profile.HasCompletedInitialSpawn = true;
             }
@@ -273,8 +282,55 @@ internal static partial class Program
             Assert(bScope.Session != aScope.Session && bScope.WorldEpoch == aScope.WorldEpoch &&
                 b.AssignedNetId != a.AssignedNetId && PublishedRoute() && !b.WasDisconnected,
                 "both distinct scoped actors actually receive Playing on the single bound listener");
-            admission.RetireOwner(ticket, ownedLink, 1);
-            Assert(candidate.TryCancel(ticket) && !candidate.HasCandidate, "release the exact prior writer and listener once");
+            // Ordinary scoped boat readiness, including the latest epoch after B
+            // joins. No QA writer flags/legacy Embedded owner ID are assigned.
+            bool OfferForCurrentBoat(BubbleControlEnvelopeMsg e) =>
+                e.SubType == (ushort)ScopedAuthorityOp.LeasePrepare && ScopedAuthorityWire.TryLease(e, out var issued) &&
+                issued.Vessel == deckBoat.VesselId && issued.Holder.Equals(aScope) &&
+                issued.Bubble == a.BubbleId && issued.Epoch == a.BubbleEpoch && a.LeaderNetId == a.AssignedNetId;
+            Wait(a, () => a.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Any(OfferForCurrentBoat), "owner vessel lease");
+            Assert(ScopedAuthorityWire.TryLease(a.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Last(OfferForCurrentBoat),
+                out var lease), "take the exact current lease offered to A");
+            Wait(a, () => a.ReceivedAll.OfType<VesselHandoverSnapshotMsg>().Any(lease.MatchesSnapshot), "owner vessel snapshot");
+            a.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
+            Wait(a, () => a.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Any(e =>
+                e.SubType == (ushort)ScopedAuthorityOp.LeaseGranted && ScopedAuthorityWire.TryLease(e, out var granted) &&
+                granted.Equals(lease)), "owner scope grants the vessel");
+
+            var checkpoint = new BubbleCheckpointMsg
+            {
+                BubbleId = lease.Bubble, BubbleEpoch = lease.Epoch, Tick = lease.SampleTick + 1,
+                ScopedStamps = new[] { new ScopedPoseStamp(lease) },
+                Vessels = new[] { new VesselCheckpointDto
+                {
+                    VesselId = lease.Vessel, BoatIndex = lease.Boat, Generation = lease.Generation,
+                    RealPos = deckBoat.RealPos, Rot = deckBoat.Rot
+                } }
+            };
+            var retained = new[] { new EmbeddedWallDeckRetention(map.ItemId, map.PrefabIndex, map.VesselId, map.ItemRevision,
+                map.LocalPos + new Vector3(.000012f, 0f, 0f), map.LocalRot, map.Health, map.Amount) };
+            var character = new PlayerCharacterStateMsg
+            {
+                Food = 74f, ConsumeEpoch = aScope.WorldEpoch, ConsumeSession = aScope.Session, ConsumeSequence = 1
+            };
+            var stop = candidate.GetMenuStopTarget(ticket);
+            Assert(stop.TryPrepare() && !candidate.TrySaveOwner(ticket, bScope, checkpoint, character, retained, out _, out var foreign) &&
+                foreign == EmbeddedOwnerSaveRefusal.OwnerSession && !stop.HasConfirmedDrain,
+                "a Playing guest on the same bound listener cannot present the selected owner's retained map");
+            stop.Cancel();
+            Assert(stop.TryPrepare() && !candidate.TrySaveOwner(ticket, aScope, checkpoint, character, null, out _, out var missing) &&
+                missing == EmbeddedOwnerSaveRefusal.DeckCoverage && !stop.HasConfirmedDrain,
+                "the selected owner cannot save without accounting for the canonical map");
+            stop.Cancel();
+            Assert(stop.TryPrepare(), "prepare the still-current owned stop");
+            Assert(candidate.TrySaveOwner(ticket, aScope, checkpoint, character, retained, out var error, out var refusal) &&
+                stop.HasConfirmedDrain, "canonical scoped owner retained the stationary map: " + refusal + " / " + error);
+            Assert(candidate.TryCancel(ticket) && !candidate.HasCandidate, "release the exact saved writer and listener once");
+            Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(directory, out var saved, out _, out var cut) &&
+                cut.Generation > owned.Generation && saved.Players[playerA].Food == 74f &&
+                saved.Items[map.ItemId].LocalPos.Equals(map.LocalPos) && saved.Items[map.ItemId].LocalRot.Equals(map.LocalRot) &&
+                saved.Items[map.ItemId].ItemRevision == map.ItemRevision,
+                "confirmed stop persisted the exact actor and unchanged map in a new checkpoint");
         }
         finally
         {

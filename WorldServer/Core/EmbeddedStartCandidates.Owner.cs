@@ -168,8 +168,8 @@ namespace SailwindCoop.WorldServer
                     origin.WorldId.ToString("N"), owner.NetId, scope)) return false;
             EmbeddedWorldOrigin.RequireExisting(Database, origin.OwnerPlayerId, origin.OwnerPublicKey);
             Wal.EnsureCheckpointable();
-            if (!TryApplyEmbeddedClientFlush(origin.OwnerPlayerId, vessels, character, scope.Session, retainedWalls, out refusal))
-                return false;
+            if (!TryApplyEmbeddedClientFlush(origin.OwnerPlayerId, vessels, character, scope.Session, retainedWalls,
+                out refusal, origin, scope)) return false;
             long generation = Checkpoints.CurrentGeneration;
             if (!TrySaveAndDrainForMenu(hasOwner: true, stageVanilla: null, out error)) return false;
             if (Checkpoints.CurrentGeneration <= generation)
