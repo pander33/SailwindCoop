@@ -581,6 +581,12 @@ internal static partial class Program
                 Console.WriteLine("M2 NPC boats: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--furstmate-only"))
+            {
+                Test("FurstMate keeps the negotiated WorldServer route and leaves Solo's load untouched", VerifyM2CompatSessionClock);
+                Console.WriteLine("FurstMate: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--fast-reconnect-only"))
             {
                 FastReconnectTests.Run(Test, FindRepoRoot, ResolveGameRootDir, WithRuntimeAssembly);

@@ -14,7 +14,7 @@ namespace SailwindCoop.Sync
 {
     /// <summary>
     /// Shares pets from Dixiecapt's FurstMate 0.9.6. Reflection bindings follow the released DLL.
-    /// The host or bubble leader runs pet AI. Guests render its poses and events and send interactions back to it.
+    /// The WorldServer bubble leader runs pet AI. Guests render relayed poses and send interactions through WorldServer.
     /// Missing bindings disable pet synchronization.
     /// </summary>
     public static partial class FurstMateCompat
@@ -26,25 +26,13 @@ namespace SailwindCoop.Sync
         private static bool _syncEnabled;
 
         private static NetClock Clock => CoopBehaviour.Instance?.SessionClock;
-        private static bool IsClassicHost
-        {
-            get
-            {
-                var coop = CoopBehaviour.Instance;
-                return coop != null && !coop.HasDedicatedSceneOrTransition && CoopNet.IsP2PHost(coop.Net);
-            }
-        }
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (SessionGateway.IsHostOrBubbleLeader() || SessionGateway.HasRemoteModFeature(ModFeatures.FurstMate));
         private static bool Guest => SyncEnabled &&
             (CoopBehaviour.Instance?.PlayingCoop == true || SessionGateway.IsDedicatedCatchingUp) &&
             !SessionGateway.IsHostOrBubbleLeader() &&
             SessionGateway.HasRemoteModFeature(ModFeatures.FurstMate);
         private static bool GuestWorld => SyncEnabled && !Host &&
             SessionGateway.HasRemoteModFeature(ModFeatures.FurstMate) &&
-            (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true ||
-             SessionGateway.IsDedicatedCatchingUp ||
-             Guest);
+            (SessionGateway.IsDedicatedCatchingUp || Guest);
         private static bool Host => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
             SessionGateway.IsHostOrBubbleLeader();
 
@@ -657,23 +645,6 @@ namespace SailwindCoop.Sync
                 _nextPose = now + PoseInterval;
                 try { SendPoses(); } catch (Exception e) { Plugin.Logger.LogWarning("[FurstMateCompat] Pose send failed: " + e.Message); }
             }
-        }
-
-        public static void ResyncTo(NetPeer peer)
-        {
-            if (!SyncEnabled || !IsClassicHost || !SessionGateway.HasPeerModFeature(ModFeatures.FurstMate)) return;
-            var clock = Clock;
-            if (clock == null) return;
-            var world = HostPurchaseWorld();
-            peer.Send(CreateMessage(clock, MsgDogPurchaseWorld, w => w.Write(world.ToByteArray())), DeliveryMethod.ReliableOrdered);
-            _nextWorld = 0f;
-            _lastWorldHomes = null;
-        }
-
-        internal static void PrepareHostSave(NetPeer peer)
-        {
-            if (SyncEnabled && IsClassicHost && SessionGateway.HasPeerModFeature(ModFeatures.FurstMate))
-                HostPurchaseWorld();
         }
     }
 

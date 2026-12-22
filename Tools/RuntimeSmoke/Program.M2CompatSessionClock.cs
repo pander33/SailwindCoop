@@ -35,12 +35,23 @@ internal static partial class Program
         Require(pets.NestedTypes.Single(t => t.Name == "PetPlayback"), "Apply", "NetClock", "get_ServerTimeMs");
         Require(pets, "Send", "SessionGateway", "SendMod");
         Require(pets, "ReplyDogPurchase", "SessionGateway", "Send");
-        foreach (var method in new[] { "Send", "ReplyDogPurchase", "ResyncTo" })
+        foreach (var method in new[] { "Send", "ReplyDogPurchase" })
         {
             Require(pets, method, "FurstMateCompat", "get_Clock");
             Require(pets, method, "FurstMateCompat", "CreateMessage");
         }
-        Require(pets, "get_IsClassicHost", "CoopBehaviour", "get_HasDedicatedSceneOrTransition");
+        Require(pets, "get_Host", "SessionGateway", "IsHostOrBubbleLeader");
+        Require(pets, "get_GuestWorld", "FurstMateCompat", "get_SyncEnabled");
+        Require(pets, "get_GuestWorld", "FurstMateCompat", "get_Host");
+        Require(pets, "get_GuestWorld", "SessionGateway", "get_IsDedicatedCatchingUp");
+        Require(pets, "get_GuestWorld", "SessionGateway", "HasRemoteModFeature");
+        Require(pets, "GuestSkipPrefix", "FurstMateCompat", "get_GuestWorld");
+        Assert(Find(pets, "GuestSkipPrefix").Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ceq),
+            "without a negotiated guest world the vendor's original load runs");
+        Assert(!pets.Methods.Any(m => m.Name == "get_IsClassicHost" || m.Name == "ResyncTo" || m.Name == "PrepareHostSave") &&
+            !Find(pets, "get_GuestWorld").Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                call.DeclaringType.Name == "SaveTransferSync"),
+            "pet bootstrap belongs to negotiated WorldServer catch-up, not a local save transfer");
         Require(coop, "ResetClientSession", "NetClock", "Reset");
         Require(coop, "TeardownSession", "FurstMateCompat", "Reset");
         Require(coop, "TeardownSession", "BetterNpcBoatsCompat", "Reset");

@@ -532,7 +532,6 @@ namespace SailwindCoop.Runtime
                             EconomyOverhaulCompat.SendTraderVisualBaseline(legacyTransport, fromPeer);
                             EconomyOverhaulCompat.SendTraderFleetBaseline(legacyTransport, fromPeer);
                             Items.SendTradeSaleBaseline(fromPeer);
-                            FurstMateCompat.ResyncTo(fromPeer);
                             CustomPaintingsCompat.ResyncTo(fromPeer);
                             Missions.SendBaseline(fromPeer);
                             Shop.SendBaseline(fromPeer);
@@ -667,7 +666,6 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
 
-            FurstMateCompat.PrepareHostSave(peer);
             Items.PrepareTradeSaleWorld(peer);
             System.Guid liveSessionGuid = EnsureHostLiveSessionGuid();
             while (SaveLoadManager.instance != null)

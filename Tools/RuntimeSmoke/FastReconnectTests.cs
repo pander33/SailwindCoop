@@ -500,8 +500,10 @@ internal static class FastReconnectTests
                 "CoopStatus.InSession must gate on !ClientAwaitingWorldSync without PendingJoinLeavesHostCopy bypass");
             Assert(Calls(Method(furst, "get_Guest"), "get_PlayingCoop") &&
                 Calls(Method(furst, "GuestSkipPrefix"), "get_GuestWorld") &&
-                Calls(Method(furst, "get_GuestWorld"), "get_LoadingHostWorld"),
-                "FurstMateCompat.Guest must gate on PlayingCoop while GuestSkipPrefix suppresses host-world loads via GuestWorld");
+                Calls(Method(furst, "get_GuestWorld"), "get_IsDedicatedCatchingUp") &&
+                Calls(Method(furst, "get_GuestWorld"), "HasRemoteModFeature") &&
+                !Calls(Method(furst, "get_GuestWorld"), "get_LoadingHostWorld"),
+                "Pet guest hooks remain gated by a negotiated WorldServer scope, without suppressing a standalone save load");
             Assert(Calls(Method(modSyncType, "get_VerifiedIdenticalMods"), "AreModListsIdentical"),
                 "ModSync.VerifiedIdenticalMods must use ModCatalog.AreModListsIdentical");
             var preSaveInst = Method(savePatches, "PreSaveGame").Body.Instructions.ToList();
