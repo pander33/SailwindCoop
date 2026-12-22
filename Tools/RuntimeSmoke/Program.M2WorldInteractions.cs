@@ -265,6 +265,22 @@ internal static partial class Program
                     Observed(60, 77); partials.Clear();
                     Assign(44u, 15u); Part(279, 1, 2, new byte[] { 9 });
                     Assert(NeedsBaseline(), "a stroke the departed simulator never confirmed is replaced by the successor's texture");
+
+                    // Strokes in flight during a leader change must not stay on one machine.
+                    object Field(string name) => bound.GetType().GetField(name, hidden).GetValue(bound);
+                    void Set(string name, object value) => bound.GetType().GetField(name, hidden).SetValue(bound, value);
+                    Set("Png", null); Set("Dirty", false);
+                    Assign(19u, 16u); Receive(280, stale);
+                    Assert(!(bool)Field("Dirty"), "a promoted guest without a baseline does not overwrite the crew's texture");
+                    Assign(44u, 17u); Part(282, 1, 2, new byte[] { 9 }); Observed(61, 78);
+                    Assign(19u, 18u); Receive(280, stale);
+                    Assert((bool)Field("Dirty"), "a promoted guest publishes the stroke its departed simulator never confirmed");
+                    Set("Png", new byte[] { 1 }); Set("NeedsCapture", true); Set("NeedsBaseline", false);
+                    var acks = (IDictionary)Field("Acks");
+                    acks.Add(20u, Activator.CreateInstance(acks.GetType().GetGenericArguments()[1]));
+                    Assign(45u, 19u); Part(281, 1, 2, new byte[] { 9 });
+                    Assert(!(bool)Field("Dirty") && !(bool)Field("NeedsCapture") && acks.Count == 0 && NeedsBaseline(),
+                        "a demoted simulator drops its unsent texture work and asks its successor for the current texture");
                 }
                 finally { dirtInstance.SetValue(null, oldDirt); }
             }

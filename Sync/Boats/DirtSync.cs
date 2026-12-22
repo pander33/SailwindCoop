@@ -355,6 +355,19 @@ namespace SailwindCoop.Sync
                 bool unconfirmed = producerChanged && surface.Gate.Pending;
                 // Every simulator numbers its own textures, so the previous count cannot judge its images.
                 if (producerChanged) surface.Gate.Clear();
+                if (assigned && leader == local)
+                {
+                    // A stroke the departed simulator never confirmed is ours to publish now.
+                    // A missing image alone may only mean that its baseline has not arrived yet.
+                    if (unconfirmed) surface.Dirty = surface.NeedsCapture = true;
+                }
+                else if (assigned && surface.Dirty)
+                {
+                    // Our unsent strokes are not in the successor's texture; take its image instead.
+                    surface.Dirty = surface.NeedsCapture = false;
+                    surface.Acks.Clear();
+                    unconfirmed = true;
+                }
                 if (!unconfirmed && !_incoming.ContainsKey(surface.Key)) continue;
                 surface.NextBaselineRetry = 0f;
                 surface.NeedsBaseline = true;
