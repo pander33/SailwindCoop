@@ -290,12 +290,14 @@ namespace SailwindCoop.WorldServer
             string receiptPath = Path.Combine(path, SoloImportReceipt);
             if (!CheckpointWriter.IsRegularCheckpointEntry(fencePath) || !CheckpointWriter.IsRegularCheckpointEntry(receiptPath))
                 throw new InvalidDataException("Only the exact unactivated Solo delivery may commit.");
-            // Hold both the physical fence and the exact receipt handle (with FileShare.Delete
-            // so NTFS MoveFileExW can atomically rename the exact bound receipt while denying writers).
+            // Hold both the physical fence and the exact receipt handle with FILE_SHARE_READ ONLY
+            // (denying concurrent writers, deleters, and renamers) and rename through the verified handle
+            // via SetFileInformationByHandle(FileRenameInfo, ReplaceIfExists=false).
             using var heldFence = new FileStream(fencePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var heldReceipt = new FileStream(receiptPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var receiptHandle = WindowsRegularReadHandle.OpenReadForHandleRename(receiptPath);
+            using var heldReceipt = new FileStream(receiptHandle, FileAccess.Read);
             if (!WindowsRegularReadHandle.Matches(heldFence.SafeFileHandle, fencePath) ||
-                !WindowsRegularReadHandle.Matches(heldReceipt.SafeFileHandle, receiptPath))
+                !WindowsRegularReadHandle.Matches(receiptHandle, receiptPath))
                 throw new InvalidDataException("Only the exact single-link unactivated Solo delivery may commit.");
             StoppedWorldPackCopy.RequireKnownFence(path, CheckpointWriter.WorldPackStageMarker);
             if (heldReceipt.Length != expectedReceiptBytes.Length)
@@ -313,9 +315,9 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("The exact destination-bound Solo receipt changed before activation.");
             beforeCommit?.Invoke();
             if (!WindowsRegularReadHandle.Matches(heldFence.SafeFileHandle, fencePath) ||
-                !WindowsRegularReadHandle.Matches(heldReceipt.SafeFileHandle, receiptPath))
+                !WindowsRegularReadHandle.Matches(receiptHandle, receiptPath))
                 throw new InvalidDataException("The exact destination-bound Solo receipt changed before activation.");
-            MoveProofThrough(receiptPath, Path.Combine(path, ActivatedMarker));
+            WindowsRegularReadHandle.RenameNoOverwrite(receiptHandle, Path.Combine(path, ActivatedMarker));
         }
 
         private static void MoveProofThrough(string source, string destination)

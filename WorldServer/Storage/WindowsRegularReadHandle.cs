@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -11,8 +12,12 @@ namespace SailwindCoop.WorldServer
     internal static class WindowsRegularReadHandle
     {
         private const uint FileTypeDisk = 1;
-        private const int StandardInfoClass = 1, AttributeTagInfoClass = 9;
+        private const int StandardInfoClass = 1, FileRenameInfoClass = 3, AttributeTagInfoClass = 9;
         private const uint DirectoryReparseOrDevice = 0x10 | 0x400 | 0x40;
+        private const uint GenericRead = 0x80000000u, DeleteAccess = 0x00010000u;
+        private const uint FileShareReadOnly = 0x00000001u;
+        private const uint OpenExisting = 3u;
+        private const uint FileFlagOpenReparsePoint = 0x00200000u;
         private const int MaximumPath = 32768;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -45,6 +50,59 @@ namespace SailwindCoop.WorldServer
         [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
         private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file,
             [Out] StringBuilder path, uint capacity, uint flags);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string fileName, uint desiredAccess, uint shareMode,
+            IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle file, int infoClass,
+            byte[] fileInformation, uint bufferSize);
+
+        internal static SafeFileHandle OpenReadForHandleRename(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || Environment.OSVersion.Platform != PlatformID.Win32NT)
+                throw new PlatformNotSupportedException("Handle-based atomic rename requires Windows NTFS.");
+            var handle = CreateFileW(@"\\?\" + Path.GetFullPath(path),
+                GenericRead | DeleteAccess, FileShareReadOnly, IntPtr.Zero,
+                OpenExisting, FileFlagOpenReparsePoint, IntPtr.Zero);
+            if (handle == null || handle.IsInvalid)
+            {
+                int err = Marshal.GetLastWin32Error();
+                handle?.Dispose();
+                throw new IOException("Could not open exact proof file exclusively for handle rename.",
+                    new Win32Exception(err));
+            }
+            return handle;
+        }
+
+        internal static void RenameNoOverwrite(SafeFileHandle handle, string destinationPath)
+        {
+            if (handle == null || handle.IsClosed || handle.IsInvalid ||
+                string.IsNullOrWhiteSpace(destinationPath) ||
+                Environment.OSVersion.Platform != PlatformID.Win32NT)
+                throw new InvalidDataException("Invalid handle or destination for atomic proof rename.");
+
+            string extendedDest = @"\\?\" + Path.GetFullPath(destinationPath);
+            byte[] nameBytes = Encoding.Unicode.GetBytes(extendedDest);
+            // FILE_RENAME_INFO layout:
+            //   x64: [0]=ReplaceIfExists (0), [1..7]=pad, [8..15]=RootDirectory (0), [16..19]=FileNameLength, [20..]=FileName + NUL
+            //   x86: [0]=ReplaceIfExists (0), [1..3]=pad, [4..7]=RootDirectory (0),  [8..11]=FileNameLength,  [12..]=FileName + NUL
+            int headerSize = IntPtr.Size == 8 ? 20 : 12;
+            int lengthOffset = IntPtr.Size == 8 ? 16 : 8;
+            byte[] buffer = new byte[headerSize + nameBytes.Length + 2];
+            buffer[0] = 0; // ReplaceIfExists = FALSE (no overwrite)
+            byte[] lenBytes = BitConverter.GetBytes((uint)nameBytes.Length);
+            Buffer.BlockCopy(lenBytes, 0, buffer, lengthOffset, 4);
+            Buffer.BlockCopy(nameBytes, 0, buffer, headerSize, nameBytes.Length);
+            if (!SetFileInformationByHandle(handle, FileRenameInfoClass, buffer, (uint)buffer.Length))
+            {
+                throw new IOException(
+                    "The local filesystem did not confirm the no-overwrite World Pack transition. Inspect the existing evidence before retrying.",
+                    new Win32Exception(Marshal.GetLastWin32Error()));
+            }
+        }
 
         internal static bool Matches(SafeFileHandle handle, string expectedPath)
         {

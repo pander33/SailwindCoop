@@ -258,7 +258,9 @@ namespace SailwindCoop.WorldServer
             private static Written ReadExactFile(string root, string name, long limit)
             {
                 string path = Path.Combine(root, name);
-                using var file = OpenRegularRead(path);
+                using var file = string.Equals(name, StoppedWorldPackProof.SoloImportReceipt, StringComparison.Ordinal)
+                    ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)
+                    : OpenRegularRead(path);
                 if (!WindowsRegularReadHandle.Matches(file.SafeFileHandle, path) || file.Length > limit)
                     throw new InvalidDataException("An exact stopped Solo image entry is linked or exceeds its copy limit.");
                 return new Written { Relative = name, Length = file.Length, Digest = Hash(file) };
