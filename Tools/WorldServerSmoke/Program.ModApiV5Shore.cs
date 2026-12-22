@@ -88,7 +88,7 @@ internal static partial class Program
 			!ModScopeWire.TryReadAuthorityChanged(frame, out _, out _, out _, out _) &&
 			!ModScopeWire.TryReadSceneRequest(first.Reply(ModItemScopePhase.Watch, 0, 0).Pack().Payload, out _, out _, out _, out _, out _, out _),
 			"Exact direction/length discriminates the item variant from old readers");
-		Move(71, 1725); Step(8); now += 1100;
+		Move(71, 1725); Step(8); now += ModItemScopeFrame.LeaseMs + 1;
 		var withdrawn = Replies(70).Single(x => x.Phase == ModItemScopePhase.Withdraw);
 		a.Receive(withdrawn, View(70), bodyA, now, f => Submit(70, f)); a.Receive(first, View(70), bodyA, now, f => Submit(70, f));
 		Assert(!Read(a, 70, bodyA) && !Read(b, 71, bodyB), "Handover withdraws old grant; late prior grant cannot resurrect it");
@@ -110,10 +110,29 @@ internal static partial class Program
 		b.Receive(fresh, View(72), bodyB, now, f => Submit(72, f));
 		Assert(!Read(b, 72, bodyB) && !View(72).Join.Equals(fresh.View.Join), "Same player and same native body still require the new scoped admission");
 		var rejoin = Confirm(b, 72, bodyB);
+		record.Placement = ItemPlacementKind.PlayerHand; record.HolderPlayerId = idB.PlayerId; Step(1);
+		var hand = Replies(72).Single(x => x.Phase == ModItemScopePhase.Withdraw);
+		b.Receive(hand, View(72), bodyB, now, f => Submit(72, f));
+		Assert(!Read(b, 72, bodyB), "A shore proof does not transfer to another placement, even under the same leader");
+		record.Placement = ItemPlacementKind.WorldShore; record.HolderPlayerId = Guid.Empty;
+		now += 1100; Assert(!Read(b, 72, bodyB), "Returning to shore needs a fresh grant");
+		rejoin = Confirm(b, 72, bodyB);
 		record.Placement = ItemPlacementKind.Tombstone; Step(1);
 		var removed = Replies(72).Single(x => x.Phase == ModItemScopePhase.Withdraw);
 		b.Receive(removed, View(72), bodyB, now, f => Submit(72, f));
 		Assert(!Read(b, 72, bodyB), "A removed item cannot keep authority");
+
+		// Polling at frame rate must not cancel an in-flight handshake on a slow route.
+		var slow = new ModItemScopeClient();
+		var requests = new List<ModItemScopeFrame>();
+		bool SlowRead(long t) => slow.Read(rejoin.View, bodyB, true, t, requests.Add);
+		Assert(!SlowRead(0) && !SlowRead(1200) && requests.Count == 1, "A pending request has its full lease window");
+		var delayed = requests[0].Reply(ModItemScopePhase.Offer, 93, 1);
+		slow.Receive(delayed, rejoin.View, bodyB, 1300, requests.Add);
+		Assert(!SlowRead(2200) && requests.Count == 2 && requests[1].Phase == ModItemScopePhase.Ack,
+			"Keep the current offer and acknowledgement until the original request expires");
+		slow.Receive(requests[1].Reply(ModItemScopePhase.Grant, 93, 1), rejoin.View, bodyB, 2400, requests.Add);
+		Assert(SlowRead(2400) && !SlowRead(3001), "A slow confirmation is still bounded by the originating request");
 
 		// Bounds are deterministic and independent of simulation speed or Unity time.
 		var slots = new ModItemScopeSubscriptions(); var readerBook = new ModItemScopeClient(); var sample = rejoin.View;

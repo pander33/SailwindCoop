@@ -15,6 +15,7 @@ namespace SailwindCoop.ModApi
 			internal object Body;
 			internal ModItemScopeFrame Frame;
 			internal long Used, Sent, ValidUntil;
+			internal bool Waiting;
 			internal ulong Ticket;
 			internal uint Life;
 		}
@@ -27,6 +28,7 @@ namespace SailwindCoop.ModApi
 		internal bool Contains(uint id) => _items.ContainsKey(id);
 		internal void Prune(long now)
 		{
+			if (_items.Count == 0) return;
 			foreach (var id in _items.Where(p => now - p.Value.Used >= ModItemScopeFrame.InterestMs).Select(p => p.Key).ToArray())
 				_items.Remove(id);
 		}
@@ -51,10 +53,12 @@ namespace SailwindCoop.ModApi
 				_items.Add(view.Item, e);
 			}
 			if (explicitInterest) e.Used = now;
-			if (now - e.Sent >= ModItemScopeFrame.RenewMs)
+			// An in-flight WATCH/ACK needs the whole bounded request window. Polling a slow
+			// connection faster than its RTT must not supersede each reply before it arrives.
+			if (now - e.Sent >= (e.Waiting ? ModItemScopeFrame.LeaseMs : ModItemScopeFrame.RenewMs))
 			{
 				if (e.Frame.Sequence == ulong.MaxValue) { Forget(view.Item); return false; }
-				e.Sent = now; e.Frame.Sequence++;
+				e.Sent = now; e.Frame.Sequence++; e.Waiting = true;
 				// A lost/aged confirmation restarts the exchange, never extends a cached grant.
 				if (e.ValidUntil <= now) { e.Ticket = 0; e.Life = 0; }
 				e.Frame = e.Frame.Reply(e.Ticket == 0 ? ModItemScopePhase.Watch : ModItemScopePhase.Ack, e.Ticket, e.Life);
@@ -71,7 +75,7 @@ namespace SailwindCoop.ModApi
 			{
 				// In-flight renewal cannot hide withdrawal of the active generation.
 				if (e.Ticket == incoming.Ticket && e.Life == incoming.Life)
-				{ e.Ticket = 0; e.Life = 0; e.ValidUntil = 0; }
+				{ e.Ticket = 0; e.Life = 0; e.ValidUntil = 0; e.Waiting = false; }
 				return;
 			}
 			if (e.Frame.Sequence != incoming.Sequence || now - e.Sent >= ModItemScopeFrame.LeaseMs ||
@@ -85,7 +89,7 @@ namespace SailwindCoop.ModApi
 			else if (incoming.Phase == ModItemScopePhase.Grant && e.Frame.Phase == ModItemScopePhase.Ack &&
 				e.Ticket == incoming.Ticket && e.Life == incoming.Life)
 			{
-				e.ValidUntil = e.Sent + ModItemScopeFrame.LeaseMs;
+				e.ValidUntil = e.Sent + ModItemScopeFrame.LeaseMs; e.Waiting = false;
 			}
 		}
 	}

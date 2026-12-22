@@ -93,7 +93,7 @@ namespace SailwindCoop.WorldServer
 					(e.NegotiatedFlags & ModScopeWire.ScopesNegotiated) != 0) ||
 				!Database.Items.TryGetValue(v.Item, out var item) || item.Placement == ItemPlacementKind.Tombstone ||
 				item.ItemRevision != v.Revision || item.PrefabIndex != v.Prefab || item.LifecycleRevision == 0 ||
-				ItemAuthority(v.Mod, v.Item) != v.Actor) return false;
+				ItemAuthority(v.Mod, v.Item, shoreOnly: true) != v.Actor) return false;
 			life = item.LifecycleRevision;
 			return true;
 		}

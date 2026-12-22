@@ -84,9 +84,12 @@ namespace SailwindCoop.ModApi
         {
             bool now = key.Scope == ModStateScope.Item && !_port.IsSolo && _port.IsReady && Shore != null
                 ? Shore.ReadItem(key.ItemId, true) : Evaluate(key);
+            // The network budget belongs to actual shore watches. Never ration
+            // on-vessel notifications or silently grant an untracked shore key.
+            bool retain = key.Scope != ModStateScope.Item || Shore == null || _port.IsSolo ||
+                _port.IsReady && Shore.RetainsItem(key.ItemId);
             lock (_gate)
-                if (!_reported.ContainsKey(key) && (key.Scope != ModStateScope.Item ||
-                    _reported.Keys.Count(k => k.Scope == ModStateScope.Item) < ModItemScopeFrame.PerPeer)) _reported[key] = now;
+                if (retain && !_reported.ContainsKey(key)) _reported[key] = now;
             return now;
         }
 

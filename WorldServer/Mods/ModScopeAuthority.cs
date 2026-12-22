@@ -269,9 +269,10 @@ namespace SailwindCoop.WorldServer
             return 0u;
         }
 
-        private uint ItemAuthority(uint modId, uint itemId)
+        private uint ItemAuthority(uint modId, uint itemId, bool shoreOnly = false)
         {
             if (ModApi == null || !ModApi.TryResolveItemContext(itemId, out _, out ushort boatIndex, out Guid holder)) return 0u;
+            if (shoreOnly && (holder != Guid.Empty || boatIndex != 0)) return 0u;
             if (holder != Guid.Empty)
                 return _onlineSessionByPlayerId.TryGetValue(holder, out uint sid) && _sessionsById.TryGetValue(sid, out WorldClientSession s) &&
                     Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out ActiveBubble group) ? group.LeaderNetId : 0u;

@@ -112,7 +112,7 @@ internal static partial class Program
         Assert(all.All(Handle), "Solo owns everything again");
 
         // The same service with a stand-in for the game and the server.
-        bool solo = false, ready = false, simulates = false, ownsItem = false;
+        bool solo = false, ready = false, simulates = false, ownsItem = false, deckOwned = false;
         var sent = new List<string>();
         var queue = new Queue<Action>();
         Type portType = asm.GetType("SailwindCoop.ModApi.IModScopePort", true);
@@ -126,7 +126,7 @@ internal static partial class Program
                 case "get_SimulatedBoats": return simulates ? new ushort[] { 3 } : new ushort[0];
                 case "SimulatesBoat": return simulates && (ushort)args[0] == 3;
                 case "ItemExists": return true;
-                case "ControlsItem": return ownsItem && (uint)args[0] == 77u;
+                case "ControlsItem": return ownsItem && (uint)args[0] == 77u || deckOwned && (uint)args[0] >= 1000u && (uint)args[0] < 1064u;
                 case "IsCrewmate": return (Guid)args[0] == mate;
                 case "ToReal": return args[0];
                 case "Post": queue.Enqueue((Action)args[0]); return null;
@@ -217,6 +217,15 @@ internal static partial class Program
         V5Call(service, "SetWorldExecutorReady", true); // Too fast for the server to have chosen somebody else.
         ExpectSent("Ready again", "ready=True");
         Expect("The grant is still valid", "world+");
+
+        // The network budget is for shore watches, never ordinary on-vessel
+        // notifications; mod bindings must see every retained item's transition.
+        for (uint id = 1000; id < 1064; id++)
+            Assert(!Owns(V5Key(asm, "Item", id)), "Observed vessel item starts unowned");
+        deckOwned = true;
+        Expect("All 64 on-vessel keys report acquisition", Enumerable.Repeat("?+", 64).ToArray());
+        deckOwned = false;
+        Expect("All 64 on-vessel keys report withdrawal", Enumerable.Repeat("?-", 64).ToArray());
 
         solo = true;
         Assert(all.All(Owns), "Solo owns everything");
