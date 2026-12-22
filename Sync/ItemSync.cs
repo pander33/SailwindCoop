@@ -377,11 +377,49 @@ namespace SailwindCoop.Sync
                 var e = _items[i];
                 if (e.HolderNetId != 0 || e.InventorySlot >= 0) continue;
                 if (isClient && e.PuppetSettled) continue;
+                if (isClient && e.RemotePose != null &&
+                    (e.RemotePose.CrateId != 0 || e.RemotePose.CargoPort >= 0 || e.RemotePose.Attached || e.RemotePose.Nailed))
+                    continue;
                 if (isHost && !e.HostMoving && now >= e.HostMovingUntil) continue;
-                if (e.Item == null || !ReferenceEquals(e.Item.held, null)) continue;
-                if (!e.Item.gameObject.activeInHierarchy) continue;
+                if (e.Item == null || InStove(e)) continue;
+                if (!IsLooseProjectileItem(e.Item, e.Saveable)) continue;
                 into.Add(e.Item);
             }
+        }
+
+        /// <summary>True only when an item is genuinely loose in the world (not held, stored in a
+        /// crate/cart/belt/box/stove, attached to a surface/hook, nailed, unsold, or hidden on layer 26).</summary>
+        internal static bool IsLooseProjectileItem(ShipItem item, SaveablePrefab saveable = null)
+        {
+            if (item == null || !ReferenceEquals(item.held, null) || !item.gameObject.activeInHierarchy) return false;
+            if (!item.sold || item.nailed || item.gameObject.layer == 26) return false;
+            var irb = item.itemRigidbodyC;
+            if (irb == null || irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null)
+                return false;
+            if (saveable == null)
+            {
+                saveable = item.Getsaveable();
+                if (saveable == null) saveable = item.GetComponent<SaveablePrefab>();
+            }
+            if (saveable != null && saveable.currentCrateId != 0) return false;
+            if (ItemComponents.InStove(item)) return false;
+            try
+            {
+                if (item.GetCurrentInventorySlot() >= 0) return false;
+            }
+            catch { return false; }
+            return true;
+        }
+
+        /// <summary>Normalizes the shifting world root to <c>null</c> so callers treat world-parented
+        /// transforms identically to unparented ones (via <see cref="CoordSpace"/> real coordinates).</summary>
+        internal static Transform FrameOf(Transform parent)
+        {
+            if (parent == null) return null;
+            Transform world = Refs.shiftingWorld != null
+                ? Refs.shiftingWorld
+                : (FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null);
+            return ReferenceEquals(parent, world) ? null : parent;
         }
 
         internal void SetSaveBaseline(IEnumerable<SavePrefabData> saved)

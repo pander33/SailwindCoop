@@ -66,6 +66,8 @@ namespace SailwindCoop.Sync
         private int _lastTrackFrame = -1;
         private int _lastEvalFrame = -1;
         private float _lastReachAt;
+        private bool _hasOriginOffset;
+        private Vector3 _lastOriginOffset;
 
         public bool Enabled = true;
 
@@ -87,6 +89,7 @@ namespace SailwindCoop.Sync
                 _pendingCatch = null;
                 _windowUntil = 0f;
                 _windowPointer = null;
+                _hasOriginOffset = false;
                 return;
             }
 
@@ -98,6 +101,7 @@ namespace SailwindCoop.Sync
                 _pendingCatch = null;
                 _windowUntil = 0f;
                 _windowPointer = null;
+                _hasOriginOffset = false;
                 return;
             }
 
@@ -261,6 +265,7 @@ namespace SailwindCoop.Sync
             _lastTrackFrame = -1;
             _lastEvalFrame = -1;
             _lastReachAt = 0f;
+            _hasOriginOffset = false;
         }
 
         private void WatchOwnRelease(ItemSync items)
@@ -288,17 +293,22 @@ namespace SailwindCoop.Sync
             }
 
             float time = Time.time;
+            Vector3 originOffset = CoordSpace.RealToLocal(Vector3.zero);
+            bool shifting = CoordSpace.ShiftingThisFrame ||
+                (_hasOriginOffset && (originOffset - _lastOriginOffset).sqrMagnitude > 1e-10f);
+            _lastOriginOffset = originOffset;
+            _hasOriginOffset = true;
             const float watchSqr = WatchMetres * WatchMetres;
 
             for (int i = 0; i < _loose.Count; i++)
             {
                 ShipItem item = _loose[i];
-                if (item == null) continue;
+                if (!ItemSync.IsLooseProjectileItem(item)) continue;
                 Transform t = item.transform;
                 Vector3 now = t.position;
                 if ((now - eyePos).sqrMagnitude > watchSqr) continue;
 
-                Transform parent = t.parent;
+                Transform parent = ItemSync.FrameOf(t.parent);
                 Vector3 framed = parent != null ? t.localPosition : CoordSpace.LocalToReal(now);
                 if (!_tracks.TryGetValue(item, out Track last))
                 {
@@ -313,7 +323,7 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
-                if (last.Parent != parent || last.Seen != frame - 1)
+                if (shifting || last.Parent != parent || last.Seen != frame - 1)
                 {
                     last.Parent = parent;
                     last.Pos = framed;
@@ -335,6 +345,19 @@ namespace SailwindCoop.Sync
                         last.StepDt = 0f;
                         last.PrevPos = framed;
                     }
+                    if (elapsed > 0.2f)
+                        last.Time = time;
+                    continue;
+                }
+
+                if (elapsed > 0.2f)
+                {
+                    last.Pos = framed;
+                    last.PrevPos = framed;
+                    last.Time = time;
+                    last.StepDt = 0f;
+                    last.Seen = frame;
+                    last.Speed = 0f;
                     continue;
                 }
 
@@ -342,6 +365,14 @@ namespace SailwindCoop.Sync
                 if ((now - before).sqrMagnitude < 1e-8f)
                 {
                     last.Seen = frame;
+                    if (time - last.VelTime > 0.1f)
+                    {
+                        last.Speed = 0f;
+                        last.StepDt = 0f;
+                        last.PrevPos = framed;
+                    }
+                    if (elapsed > 0.2f)
+                        last.Time = time;
                     continue;
                 }
 
@@ -385,7 +416,8 @@ namespace SailwindCoop.Sync
                 ShipItem item = _loose[i];
                 if (!IsCatchableItem(coop.Items, item)) continue;
                 if (!_tracks.TryGetValue(item, out Track track) || track.Seen != Time.frameCount) continue;
-                if (track.Speed < ItemCatchGeometry.MinSpeedMps || track.StepDt <= 0f || item.transform.parent != track.Parent) continue;
+                if (track.Speed < ItemCatchGeometry.MinSpeedMps || track.Speed > ItemCatchGeometry.MaxSpeedMps ||
+                    track.StepDt <= 0f || ItemSync.FrameOf(item.transform.parent) != track.Parent) continue;
 
                 Vector3 cur = item.transform.position;
                 Vector3 before = track.Parent != null ? track.Parent.TransformPoint(track.PrevPos) : CoordSpace.RealToLocal(track.PrevPos);
@@ -522,14 +554,9 @@ namespace SailwindCoop.Sync
 
         private static bool IsCatchableItem(ItemSync items, ShipItem item)
         {
-            if (items == null || item == null || !item.sold || item.nailed || item.unclickable) return false;
-            if (!ReferenceEquals(item.held, null) || !item.gameObject.activeInHierarchy) return false;
+            if (items == null || !ItemSync.IsLooseProjectileItem(item) || item.unclickable) return false;
             if (items.HeldByRemotePlayer(item)) return false;
-            if (ItemComponents.InStove(item)) return false;
             if (items.IsPendingChopOutput(item) || items.IsPendingConversionTarget(item)) return false;
-            var irb = item.GetItemRigidbody();
-            if (irb != null && (irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null))
-                return false;
             return true;
         }
 
@@ -542,7 +569,8 @@ namespace SailwindCoop.Sync
             if (pointed == null) return true;
             var shipItem = pointed as ShipItem ?? pointed.GetComponent<ShipItem>();
             return shipItem != null && _tracks.TryGetValue(shipItem, out Track t) &&
-                   t.Seen == Time.frameCount && t.Speed >= ItemCatchGeometry.MinSpeedMps;
+                   t.Seen == Time.frameCount &&
+                   t.Speed >= ItemCatchGeometry.MinSpeedMps && t.Speed <= ItemCatchGeometry.MaxSpeedMps;
         }
 
         private static bool HasLineOfSight(Vector3 eye, ShipItem item)
