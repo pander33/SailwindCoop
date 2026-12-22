@@ -537,6 +537,45 @@ internal static partial class Program
         Journal("facts truncated", b => b.Take(b.Length - 3).ToArray());
         Journal("facts trailing", b => b.Append((byte)0).ToArray());
 
+        // Stakes of an open match may leave the set only together with the result of that match.
+        string played = NewPlayableWorld(root, "dice-swap");
+        Guid swap = Guid.NewGuid(), swapEscrow = Guid.NewGuid();
+        Guid[] pair;
+        using (var host = OpenDiceWorld(played))
+        {
+            pair = SeedDicePlayers(host);
+            Assert(host.Economy.TryFundDiceMatch(swap, swapEscrow, 1, 0, 10, pair, DiceUtc), "seed swap");
+            host.SimulateCrashDispose();
+        }
+        string silent = Path.Combine(root, "dice-swap-silent"), foreign = Path.Combine(root, "dice-swap-foreign");
+        CopyLayoutDirectory(played, silent);
+        CopyLayoutDirectory(played, foreign);
+        CheckpointWriter.TryLoadLatestValidReadOnly(played, out var swapDb, out _, out var swapManifest);
+        byte[] Payout(byte action, DiceMatchResult result) => WalFactsCodec.EncodeFacts(w =>
+        {
+            w.Write((byte)1);
+            w.Write(action);
+            w.Write(8); // an empty DES2 set: every stake is gone
+            w.Write(0x44455332u);
+            w.Write(0);
+            w.Write((byte)0);
+            w.Write((byte)1);
+            w.Write(pair[1].ToByteArray());
+            w.Write((byte)0);
+            w.Write(110);
+            if (result != null) DiceMatchStore.Write(w, result);
+        });
+        foreach (var (copy, facts) in new[] { (silent, Payout(3, null)), (foreign, Payout(2, DiceResult(Guid.NewGuid(), Guid.Empty, pair))) })
+        {
+            using (var raw = new WalJournal(copy))
+            {
+                raw.OpenAndScan(swapManifest.LastOperationId, out _);
+                raw.BindDurableCommandGate(() => true, () => DicePlayable);
+                raw.Append(new WalRecord { OpKind = finish.OpKind, ClientRequestGuid = Guid.NewGuid(), UtcMs = 1, Facts = facts });
+            }
+            Refused("stakes paid without their own result", copy);
+        }
+
         // A torn last frame is an ordinary interrupted append: the decision before it stands.
         string torn = NewPlayableWorld(root, "dice-torn");
         Guid m = Guid.NewGuid(), escrow = Guid.NewGuid();
