@@ -13,6 +13,7 @@ internal static partial class Program
     {
         "ThrowingHooksCompat",
         "PostalExpansionCompat",
+        "VittlesCompat",
     };
 
     private static void VerifyPeerlessConsumers()
@@ -68,6 +69,30 @@ internal static partial class Program
                 "requests the departed simulator never answered do not hold the board or a waiting letter");
         });
     }
+
+    private static void VerifyWaitingVittlesActionsEndWithTheirCrew() => WithRuntimeAssembly(asm =>
+    {
+        const BindingFlags hidden = BindingFlags.Static | BindingFlags.Instance | BindingFlags.NonPublic;
+        var vittles = asm.GetType("SailwindCoop.Sync.VittlesCompat", true);
+        var waiting = (IDictionary)vittles.GetField("_waiting", hidden).GetValue(null);
+        var action = vittles.GetNestedType("WaitingAction", BindingFlags.NonPublic);
+        void Queue(uint actor)
+        {
+            var row = Activator.CreateInstance(action, true);
+            action.GetField("Actor", hidden).SetValue(row, actor);
+            waiting.Add(((ulong)actor << 32) | 1u, row);
+        }
+        Queue(17); Queue(19);
+        vittles.GetMethod("ForgetActor", hidden).Invoke(null, new object[] { 17u });
+        Assert(waiting.Count == 1 && waiting.Contains(((ulong)19 << 32) | 1u), "a departed player's action does not run later");
+        vittles.GetMethod("OnAuthorityChanged", hidden).Invoke(null, null);
+        Assert(waiting.Count == 0, "a simulator that returns later does not replay what it left unfinished");
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            foreach (string name in new[] { "ForgetActor", "OnAuthorityChanged" })
+                Assert(plugin.MainModule.Types.Where(t => t.Name == "CoopBehaviour" || t.Name == "ItemSync").SelectMany(WithNested)
+                    .SelectMany(t => t.Methods).Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                        call.DeclaringType.Name == "VittlesCompat" && call.Name == name)), "the session never calls Vittles " + name);
+    });
 
     private static IEnumerable<TypeDefinition> WithNested(TypeDefinition type) =>
         new[] { type }.Concat(type.NestedTypes.SelectMany(WithNested));

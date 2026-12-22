@@ -559,6 +559,7 @@ namespace SailwindCoop.Runtime
                 ClimateCompat.OnAuthorityChanged();
                 Storms?.ResetClientResync();
                 BetterStovesCompat.OnAuthorityChanged();
+                VittlesCompat.OnAuthorityChanged();
                 PostalExpansionCompat.OnAuthorityChanged();
                 SailDamageCompat.OnAuthorityChanged();
                 RandomEncountersCompat.OnAuthorityChanged();

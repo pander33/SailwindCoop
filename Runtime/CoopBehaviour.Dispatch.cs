@@ -187,7 +187,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.OvenDoorRequest:
                     BetterStovesDoorCompat.OnRequest((OvenDoorRequestMsg)msg, fromPeer); break;
                 case MsgType.VittlesAction:
-                    VittlesCompat.OnAction((VittlesActionMsg)msg, fromPeer); break;
+                    VittlesCompat.OnAction((VittlesActionMsg)msg); break;
                 case MsgType.VittlesPourRequest:
                     BetterStovesCompat.OnVittlesPour((VittlesPourRequestMsg)msg, fromPeer); break;
                 case MsgType.SoupMugState:
