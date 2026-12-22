@@ -392,8 +392,7 @@ namespace SailwindCoop.WorldServer
         public void RegisterHandlers(PacketDispatcher dispatcher)
         {
             if (dispatcher == null) return;
-            dispatcher.RegisterDecoded(MsgType.ModPacketReliable, (in PacketDispatchContext ctx) =>
-                HandleModPacketReliable(ctx.Session, (ModPacketReliableMsg)ctx.Message, ctx.LogicNowMs));
+            dispatcher.RegisterDecoded(MsgType.ModPacketReliable, HandleModPacketReliable);
             dispatcher.RegisterDecoded(MsgType.ModPacketUnreliable, (in PacketDispatchContext ctx) =>
                 HandleModPacketUnreliable(ctx.Session, (ModPacketUnreliableMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.ModStateWrite, (in PacketDispatchContext ctx) =>
@@ -402,11 +401,20 @@ namespace SailwindCoop.WorldServer
                 HandleModStreamChunk(ctx.Session, (ModStreamChunkMsg)ctx.Message, ctx.LogicNowMs));
         }
 
-        private void HandleModPacketReliable(WorldClientSession session, ModPacketReliableMsg modRel, long logicNowMs)
+        // Only the transaction request has an exact lane contract. Keep other Mod API routes
+        // on their existing behavior and enforce this before the authoritative router/writer.
+        internal static bool MatchesReliableModIngressLane(ushort messageId, byte channel, DeliveryMethod method) =>
+            messageId != ModWorldOperationWire.RequestId ||
+            (channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered);
+
+        private void HandleModPacketReliable(in PacketDispatchContext ctx)
         {
-            if (session.Stage != PeerJoinStage.Playing) return;
+            var session = ctx.Session;
+            var modRel = (ModPacketReliableMsg)ctx.Message;
+            if (session.Stage != PeerJoinStage.Playing ||
+                !MatchesReliableModIngressLane(modRel.MessageId, ctx.Channel, ctx.Method)) return;
             _host.Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble relBubble);
-            _host.ModRouter?.RouteReliablePacket(session, session.ModApis, relBubble, _host.SessionsByNetIdInternal, s => s.ModApis, modRel, logicNowMs);
+            _host.ModRouter?.RouteReliablePacket(session, session.ModApis, relBubble, _host.SessionsByNetIdInternal, s => s.ModApis, modRel, ctx.LogicNowMs);
         }
 
         private void HandleModPacketUnreliable(WorldClientSession session, ModPacketUnreliableMsg modUnrel, long logicNowMs)

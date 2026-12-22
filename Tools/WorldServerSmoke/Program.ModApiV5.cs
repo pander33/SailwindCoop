@@ -14,6 +14,7 @@ internal static partial class Program
 
     private static void RunModApiV5Tests(string tempRoot)
     {
+        Test("Mod API v5: only world operation requests have the fixed ordered interactive ingress", TestModWorldOperationIngressLane);
         Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));
         if (StoppedWorldPackProof.SupportsActivationVolume(tempRoot))
             Test("M5/M7: an owned World Pack preserves a mod purchase and its queryable receipt", () => TestModWorldOperationWorldPack(tempRoot));
@@ -25,6 +26,19 @@ internal static partial class Program
         Test("Mod API v5: a self-synchronizing mod replaces the built-in adapter", () => TestModApiV5SelfSynced(tempRoot));
         Test("Mod API v5: one player owns the world, each place and each loose item", () => TestModApiV5ScopeAuthority(tempRoot));
         Test("Mod API v5: two groups keep one last value through meeting, parting and a crash", () => TestModApiV5TwoGroups(tempRoot));
+    }
+
+    private static void TestModWorldOperationIngressLane()
+    {
+        foreach (DeliveryMethod method in Enum.GetValues(typeof(DeliveryMethod)))
+            for (byte channel = 0; channel < PeerExt.ChannelCount; channel++)
+            {
+                bool exact = channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered;
+                Assert(ModPlatformDomainService.MatchesReliableModIngressLane(ModWorldOperationWire.RequestId, channel, method) == exact,
+                    "The world operation request must match the writer's exact lane.");
+                Assert(ModPlatformDomainService.MatchesReliableModIngressLane(7, channel, method),
+                    "The world operation lane rule must not change ordinary mod packet routing.");
+            }
     }
 
     private static ModCapabilityEntry V5Cap(string guid, string version = "1.0.0", ulong flags = 0UL) =>
