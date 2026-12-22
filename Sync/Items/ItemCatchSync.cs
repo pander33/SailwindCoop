@@ -80,6 +80,7 @@ namespace SailwindCoop.Sync
                 _pendingCatch = null;
                 _windowUntil = 0f;
                 _windowPointer = null;
+                _hasOriginOffset = false;
                 return;
             }
 
@@ -91,6 +92,7 @@ namespace SailwindCoop.Sync
                 _pendingCatch = null;
                 _windowUntil = 0f;
                 _windowPointer = null;
+                _hasOriginOffset = false;
                 return;
             }
 
@@ -296,7 +298,7 @@ namespace SailwindCoop.Sync
                 Vector3 now = t.position;
                 if ((now - eyePos).sqrMagnitude > watchSqr) continue;
 
-                Transform parent = FrameOf(t.parent);
+                Transform parent = ItemSync.FrameOf(t.parent);
                 Vector3 framed = parent != null ? t.localPosition : CoordSpace.LocalToReal(now);
                 if (!_tracks.TryGetValue(item, out Track last))
                 {
@@ -353,6 +355,14 @@ namespace SailwindCoop.Sync
                 if ((now - before).sqrMagnitude < 1e-8f)
                 {
                     last.Seen = frame;
+                    if (time - last.VelTime > 0.1f)
+                    {
+                        last.Speed = 0f;
+                        last.StepDt = 0f;
+                        last.PrevPos = framed;
+                    }
+                    if (elapsed > 0.2f)
+                        last.Time = time;
                     continue;
                 }
 
@@ -367,15 +377,6 @@ namespace SailwindCoop.Sync
             }
 
             if ((frame & 31) == 0) Forget(frame);
-        }
-
-        private static Transform FrameOf(Transform parent)
-        {
-            if (parent == null) return null;
-            Transform world = Refs.shiftingWorld != null
-                ? Refs.shiftingWorld
-                : (FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null);
-            return ReferenceEquals(parent, world) ? null : parent;
         }
 
         private void Forget(int frame)
@@ -406,7 +407,7 @@ namespace SailwindCoop.Sync
                 if (!IsCatchableItem(coop.Items, item)) continue;
                 if (!_tracks.TryGetValue(item, out Track track) || track.Seen != Time.frameCount) continue;
                 if (track.Speed < ItemCatchGeometry.MinSpeedMps || track.Speed > ItemCatchGeometry.MaxSpeedMps ||
-                    track.StepDt <= 0f || FrameOf(item.transform.parent) != track.Parent) continue;
+                    track.StepDt <= 0f || ItemSync.FrameOf(item.transform.parent) != track.Parent) continue;
 
                 Vector3 cur = item.transform.position;
                 Vector3 before = track.Parent != null ? track.Parent.TransformPoint(track.PrevPos) : CoordSpace.RealToLocal(track.PrevPos);
@@ -542,14 +543,9 @@ namespace SailwindCoop.Sync
 
         private static bool IsCatchableItem(ItemSync items, ShipItem item)
         {
-            if (items == null || item == null || !item.sold || item.nailed || item.unclickable) return false;
-            if (!ReferenceEquals(item.held, null) || !item.gameObject.activeInHierarchy) return false;
+            if (items == null || !ItemSync.IsLooseProjectileItem(item) || item.unclickable) return false;
             if (items.HeldByRemotePlayer(item)) return false;
-            if (ItemComponents.InStove(item)) return false;
             if (items.IsPendingChopOutput(item) || items.IsPendingConversionTarget(item)) return false;
-            var irb = item.GetItemRigidbody();
-            if (irb != null && (irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null))
-                return false;
             return true;
         }
 

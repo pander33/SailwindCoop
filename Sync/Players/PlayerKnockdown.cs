@@ -101,7 +101,7 @@ namespace SailwindCoop.Sync
             Vector3 up = player.up;
             Vector3 low = playerPos - up * (FeetBelow - .2f), high = cam.transform.position;
             Transform playerBody = coop.Players.LocalPlayerBody;
-            Transform playerBoat = playerBody != null ? FrameOf(playerBody.parent) : null;
+            Transform playerBoat = playerBody != null ? ItemSync.FrameOf(playerBody.parent) : null;
             Vector3 originOffset = CoordSpace.RealToLocal(Vector3.zero);
             bool shifting = CoordSpace.ShiftingThisFrame ||
                 (_hasOriginOffset && (originOffset - _lastOriginOffset).sqrMagnitude > 1e-10f);
@@ -118,7 +118,7 @@ namespace SailwindCoop.Sync
                 Transform t = item.transform;
                 Vector3 now = t.position;
                 if ((now - playerPos).sqrMagnitude > watchSqr) continue;
-                Transform parent = FrameOf(t.parent);
+                Transform parent = ItemSync.FrameOf(t.parent);
                 Vector3 framed = parent != null ? t.localPosition : CoordSpace.LocalToReal(now);
                 Transform boatFrame = playerBoat != null && !ReferenceEquals(parent, playerBoat) ? playerBoat : null;
                 Vector3 boatPos = boatFrame != null ? boatFrame.InverseTransformPoint(now) : Vector3.zero;
@@ -516,15 +516,6 @@ namespace SailwindCoop.Sync
             _moved = false;
             if (_movedCamera != null) { _movedCamera.transform.localPosition = _savedPosition; _movedCamera.transform.localRotation = _savedRotation; }
             _movedCamera = null;
-        }
-
-        private static Transform FrameOf(Transform parent)
-        {
-            if (parent == null) return null;
-            Transform world = Refs.shiftingWorld != null
-                ? Refs.shiftingWorld
-                : (FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null);
-            return ReferenceEquals(parent, world) ? null : parent;
         }
 
         private static Quaternion Rot(Transform t) => t != null ? t.rotation : Quaternion.identity;

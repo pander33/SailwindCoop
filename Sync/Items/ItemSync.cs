@@ -715,6 +715,17 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        /// <summary>Normalizes the shifting world root to <c>null</c> so callers treat world-parented
+        /// transforms identically to unparented ones (via <see cref="CoordSpace"/> real coordinates).</summary>
+        internal static Transform FrameOf(Transform parent)
+        {
+            if (parent == null) return null;
+            Transform world = Refs.shiftingWorld != null
+                ? Refs.shiftingWorld
+                : (FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null);
+            return ReferenceEquals(parent, world) ? null : parent;
+        }
+
         internal void SetSaveBaseline(IEnumerable<SavePrefabData> saved)
         {
             ClearDeferredBootstrapSpawns();
