@@ -662,7 +662,8 @@ Domain notes:
   holds the result, the remaining obligations and the final balances. `ServerDiceEngine.CloseMatch` is the only
   way a match ends. `dice_match_ledger` keeps the last 16384 decisions to answer repeats; `dice_match_history`
   keeps the last 200 completed matches. A repeat older than the ledger cannot pay either: money leaves only an
-  open escrow with the same `MatchId`. Each player is sent only their own matches, as `DiceJournalMsg`.
+  open escrow with the same `MatchId`. A stopping server still settles held stakes (`WalJournal.CanSettleDurableFeature`)
+  but takes no new ones. Each player is sent only their own matches, as `DiceJournalMsg`.
   **The writer is off:** `EconomyEngine.DiceMatchWriterEnabled` is false and has no config entry. The first
   stake or result written with it publishes a world marker that every older server binary refuses, and there is
   no way back except a backup made before that moment. A world without the feature sends no history, so the

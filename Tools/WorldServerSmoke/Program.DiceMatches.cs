@@ -913,9 +913,9 @@ internal static partial class Program
 
     private static void TestDiceDrain(string root)
     {
-        foreach (bool linked in new[] { true, false })
+        foreach (var (linked, menu) in new[] { (true, false), (false, false), (true, true), (false, true) })
         {
-            string world = NewPlayableWorld(root, "dice-drain-" + linked);
+            string world = NewPlayableWorld(root, "dice-drain-" + linked + menu);
             Guid[] players;
             Guid finished, open;
             using (var host = OpenDiceWorld(world, linked))
@@ -935,12 +935,19 @@ internal static partial class Program
                 host.ExecuteAdminCommand("drain off");
                 open = Match(StartDice(host.Dice, players, 1, 10));
                 Assert(host.Economy.DiceObligation(0) == 20, "stakes are open at the stop");
-                Assert(host.TryFinalizeShutdown(out string error), "the stop must complete: " + error);
+                string error;
+                if (menu)
+                {
+                    // The menu stop saves first and refunds afterwards, so its refund is left to the journal.
+                    host.EmbeddedOwnerPlayerId = players[0];
+                    Assert(host.TryPrepareMenuStop() && host.TrySaveAndDrainEmbeddedForMenu(null, out error), "the menu stop must complete");
+                }
+                else Assert(host.TryFinalizeShutdown(out error), "the stop must complete: " + error);
             }
             using (var host = OpenDiceWorld(world, writer: false))
             {
-                Assert(host.ReplayedWalRecords == 0 && !host.Economy.HasUnsettledDiceEscrow() &&
-                    players.Sum(p => DiceCoins(host, p)) == 200, "the final checkpoint already holds the refund");
+                Assert(menu == (host.ReplayedWalRecords != 0) && !host.Economy.HasUnsettledDiceEscrow() &&
+                    players.Sum(p => DiceCoins(host, p)) == 200, "the refund is saved once, by the final checkpoint or the journal");
                 if (linked)
                     Assert(host.Economy.TryGetDiceMatch(finished, out var a) && a.Outcome == DiceMatchOutcome.Completed &&
                         host.Economy.TryGetDiceMatch(open, out var b) && b.Outcome == DiceMatchOutcome.Cancelled &&
