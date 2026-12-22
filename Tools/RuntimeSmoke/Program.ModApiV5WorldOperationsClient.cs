@@ -11,7 +11,10 @@ internal static partial class Program
         Test("Mod API v5 client builds one bounded operation with observed revisions and stable coordinates", VerifyWorldOperationBuilder);
         Test("Mod API v5 client resolves the same receipt after reconnect without replaying a purchase", VerifyWorldOperationReconnect);
         Test("Mod API v5 client fences preparation, teardown and ambiguous send failures", VerifyWorldOperationSendBoundaries);
-        Test("Mod API v5 client bounds pending and unresolved requests without evicting an uncertain ID", VerifyWorldOperationCapacity);
+        Test("Mod API v5 client only settles a durably proven result for the exact exchange and intent", VerifyWorldOperationReceiptEvidence);
+        Test("Mod API v5 client isolates read-only recovery from pending and uncertain writes", VerifyWorldOperationReadBudget);
+        Test("Mod API v5 client scopes unresolved writes and frees room on a durable no-effect receipt", VerifyWorldOperationCapacity);
+        Test("Mod API v5 client bounds the process lifetime without evicting an unresolved write", VerifyWorldOperationLifetimeBudget);
         Test("Mod API v5 client publishes only a negotiated WorldServer route and keeps Solo unavailable", VerifyWorldOperationLiveWiring);
     }
 
@@ -105,13 +108,30 @@ internal static partial class Program
             foreach (Action invoke in Collect(ending)) invoke();
         }
 
-        internal bool Reply(Guid id, string status, object route, params uint[] created)
+        internal Guid LastAttempt => (Guid)Field(Packets.Last(), "Attempt");
+
+        internal byte[] WrittenIntent(Guid id)
         {
+            object request = Packets.FirstOrDefault(x => (Guid)Field(x, "Id") == id && !(bool)Field(x, "StatusOnly"));
+            return request == null ? new byte[32] :
+                (byte[])_wire.GetMethod("IntentHash", V5Static).Invoke(null, new[] { request });
+        }
+
+        internal bool Reply(Guid id, string status, object route, params uint[] created) => ReplyWithEvidence(id, status, route,
+            status != "UnknownOrArchived" && status != "Pending", created: created);
+
+        internal bool ReplyWithEvidence(Guid id, string status, object route, bool durable,
+            Guid? attempt = null, byte[] intent = null, uint[] created = null)
+        {
+            var lastRequest = Packets.LastOrDefault(x => (Guid)Field(x, "Id") == id);
             object reply = Activator.CreateInstance(_reply, true);
             _reply.GetField("Id", V5Instance).SetValue(reply, id);
+            _reply.GetField("Attempt", V5Instance).SetValue(reply, attempt ?? (lastRequest == null ? Guid.Empty : (Guid)Field(lastRequest, "Attempt")));
             var outcome = _reply.GetField("Status", V5Instance);
             outcome.SetValue(reply, Enum.Parse(outcome.FieldType, status));
-            _reply.GetField("Created", V5Instance).SetValue(reply, created);
+            _reply.GetField("Durable", V5Instance).SetValue(reply, durable);
+            _reply.GetField("Intent", V5Instance).SetValue(reply, intent ?? (durable ? WrittenIntent(id) : Array.Empty<byte>()));
+            _reply.GetField("Created", V5Instance).SetValue(reply, created ?? Array.Empty<uint>());
             return (bool)V5Call(_client, "Observe", route, reply);
         }
 
@@ -161,7 +181,7 @@ internal static partial class Program
         object F(object o, string key) => WorldOperationProbe.Field(o, key);
         var created = (Array)F(request, "Created");
         var states = (Array)F(request, "States");
-        Assert((Guid)F(request, "Id") == id && (uint)F(request, "BubbleEpoch") == p.BubbleEpoch &&
+        Assert((Guid)F(request, "Id") == id && (Guid)F(request, "Attempt") != Guid.Empty && (uint)F(request, "BubbleEpoch") == p.BubbleEpoch &&
             (uint)F(((Array)F(request, "Consumed")).GetValue(0), "Revision") == 17 &&
             (uint)F(((Array)F(request, "Updated")).GetValue(0), "Revision") == 42 &&
             (int)F(request, "ChargeAmount") == 500 && (int)F(request, "ChargeRegion") == 2,
@@ -205,6 +225,7 @@ internal static partial class Program
         Assert(p.Query(id) && p.Packets.Count == 2 && !p.Available, "status is allowed on the live route even while the next bubble is not assigned");
         object query = p.Packets[1];
         Assert((bool)WorldOperationProbe.Field(query, "StatusOnly") && (Guid)WorldOperationProbe.Field(query, "Id") == id &&
+            (Guid)WorldOperationProbe.Field(query, "Attempt") != (Guid)WorldOperationProbe.Field(p.Packets[0], "Attempt") &&
             (uint)WorldOperationProbe.Field(query, "BubbleEpoch") == 0 &&
             ((Array)WorldOperationProbe.Field(query, "Created")).Length == 0, "only the saved request ID was read");
         Assert(!p.Reply(id, "Applied", old, 77) && !p.Reply(Guid.NewGuid(), "Applied", p.Route, 77) &&
@@ -259,6 +280,59 @@ internal static partial class Program
         Assert(p.LastStatus == "UnknownOrArchived", "a callback queued before a route replacement cannot project the old receipt");
     });
 
+    private static void VerifyWorldOperationReceiptEvidence() => WithRuntimeAssembly(asm =>
+    {
+        var p = new WorldOperationProbe(asm);
+        Guid id = Guid.NewGuid();
+        Assert(p.Charge(id), "one user-directed operation");
+        Guid writeAttempt = p.LastAttempt;
+        p.TimeoutTick();
+        Assert(p.LastStatus == "UnknownOrArchived" && p.Query(id), "lost outcome only permits a fresh status exchange");
+        Guid readAttempt = p.LastAttempt;
+        byte[] otherIntent = p.WrittenIntent(id);
+        otherIntent[0] ^= 1;
+        Assert(readAttempt != writeAttempt && !p.ReplyWithEvidence(id, "Pending", p.Route, false, writeAttempt) &&
+            !p.ReplyWithEvidence(id, "Applied", p.Route, true, writeAttempt) &&
+            !p.ReplyWithEvidence(id, "Applied", p.Route, false) &&
+            !p.ReplyWithEvidence(id, "Applied", p.Route, true, intent: otherIntent),
+            "stale exchange, missing durable evidence and different terms do not complete the current receipt");
+        Assert(p.ReplyWithEvidence(id, "Rejected", p.Route, false), "a transient response is only a hint for the current exchange");
+        p.Tick();
+        Assert(p.LastStatus == "UnknownOrArchived" && !p.Charge(id) && p.Query(id), "non-durable rejection is not the final result");
+        Assert(p.LastAttempt != readAttempt && !p.ReplyWithEvidence(id, "UnknownOrArchived", p.Route, false, readAttempt) &&
+            p.Reply(id, "Conflict", p.Route), "only the new exchange can resolve the recorded conflict");
+        p.Tick();
+        Assert(p.LastStatus == "Conflict" && !p.Charge(id) && p.Packets.Count == 3,
+            "durable no-effect is definitive but cannot be replayed as a new charge");
+    });
+
+    private static void VerifyWorldOperationReadBudget() => WithRuntimeAssembly(asm =>
+    {
+        var p = new WorldOperationProbe(asm);
+        Guid lastRead = Guid.Empty;
+        for (int group = 0; group < 9; ++group)
+        {
+            var reads = new List<Guid>();
+            for (int i = 0; i < 16; ++i)
+            {
+                Guid id = Guid.NewGuid(); reads.Add(id);
+                lastRead = id;
+                Assert(p.Query(id), "cold status request uses its own pending window");
+            }
+            Assert(!p.Query(Guid.NewGuid()), "cold status concurrency is bounded");
+            if (group == 0)
+            {
+                for (int i = 0; i < 16; ++i) Assert(p.Charge(Guid.NewGuid()), "read queue did not occupy a write slot");
+                Assert(!p.Charge(Guid.NewGuid()), "write concurrency is independently bounded");
+            }
+            foreach (Guid read in reads) Assert(p.Reply(read, "UnknownOrArchived", p.Route), "only read unknown records");
+            p.Tick();
+            Assert(!p.Charge(reads[0]), "a recent recovery key is not a new command key");
+        }
+        p.TimeoutTick();
+        Assert(!p.Charge(lastRead) && p.Charge(Guid.NewGuid()), "cold reads do not permanently block new writes or authorize resubmitting a recovery key");
+    });
+
     private static void VerifyWorldOperationCapacity() => WithRuntimeAssembly(asm =>
     {
         var p = new WorldOperationProbe(asm);
@@ -279,9 +353,38 @@ internal static partial class Program
         Assert(p.Query(ids[0]) && p.Reply(ids[0], "UnknownOrArchived", p.Route), "queries for existing keys remain possible at capacity");
         p.Tick();
         Assert(!p.Charge(Guid.NewGuid()), "archived receipt is not proof of no mutation");
-        Assert(p.Query(ids[0]) && p.Reply(ids[0], "DuplicateCached", p.Route), "server resolves the same key");
+        Assert(p.Query(Guid.NewGuid()), "cold status remains available while all write slots are unresolved");
+        Assert(p.Query(ids[0]) && p.Reply(ids[0], "Rejected", p.Route), "server resolves the same key with durable no-effect");
         p.Tick();
         Assert(!p.Charge(ids[0]) && p.Charge(Guid.NewGuid()), "definitive receipt frees capacity without reusing its key");
+        p.Epoch++;
+        Assert(!p.Query(ids[1]) && !p.Charge(ids[1]) && p.Charge(Guid.NewGuid()),
+            "old unresolved keys cannot cross epochs, but an abandoned epoch cannot fill the new one");
+    });
+
+    private static void VerifyWorldOperationLifetimeBudget() => WithRuntimeAssembly(asm =>
+    {
+        var p = new WorldOperationProbe(asm);
+        Guid firstWorld = p.World, firstId = Guid.NewGuid();
+        for (int world = 0; world < 8; ++world)
+        {
+            for (int group = 0; group < 8; ++group)
+            {
+                for (int i = 0; i < 16; ++i)
+                    Assert(p.Charge(world == 0 && group == 0 && i == 0 ? firstId : Guid.NewGuid()), "scoped pending write");
+                p.TimeoutTick();
+            }
+            p.World = Guid.NewGuid();
+        }
+        Assert(p.Packets.Count == 1024 && !p.Charge(Guid.NewGuid()) && p.Query(Guid.NewGuid()),
+            "lifetime cap stops only new writes and never silently evicts ambiguity");
+        p.Tick(ending: true);
+        p.World = firstWorld;
+        Assert(!p.Charge(firstId) && p.Query(firstId) && p.Reply(firstId, "Conflict", p.Route),
+            "the original scope can still resolve the oldest key at lifetime capacity");
+        p.Tick();
+        p.World = Guid.NewGuid();
+        Assert(p.Charge(Guid.NewGuid()), "a durable conflict frees one process write slot");
     });
 
     private static void VerifyWorldOperationLiveWiring()

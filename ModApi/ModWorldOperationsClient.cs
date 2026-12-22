@@ -54,13 +54,17 @@ namespace SailwindCoop.ModApi
     // Main-thread state. Never retains command bytes or mod builders for resending.
     internal sealed class ModWorldOperationsClient : IModWorldOperations
     {
-        internal const int PendingLimit = 16, UnresolvedLimit = 128, RecentLimit = 256;
+        internal const int PendingLimit = 16, UnresolvedLimit = 128, LifetimeUnresolvedLimit = 1024, RecentLimit = 256;
+        private const int ReadFenceLimit = 256;
         internal const double DeadlineSeconds = 30;
         private readonly IModWorldOperationPort _port;
         private readonly Dictionary<Guid, Pending> _pending = new Dictionary<Guid, Pending>();
         private readonly Dictionary<Guid, History> _unresolved = new Dictionary<Guid, History>();
         private readonly Dictionary<Guid, History> _recent = new Dictionary<Guid, History>();
         private readonly Queue<Guid> _recentOrder = new Queue<Guid>();
+        private readonly Dictionary<Guid, History> _readFences = new Dictionary<Guid, History>();
+        private readonly Queue<Guid> _readFenceOrder = new Queue<Guid>();
+        private int _pendingWrites, _pendingReads;
         private readonly List<Guid> _finished = new List<Guid>();
 
         private readonly struct History
@@ -69,11 +73,23 @@ namespace SailwindCoop.ModApi
             private readonly Guid _world, _player;
             private readonly ulong _epoch;
             private readonly int _profile;
-            internal readonly int? CreatedCount;
-            internal History(ModWorldOperationRoute route, int? count)
+            private readonly byte[] _intent; // Digest, never the serialized command.
+            private readonly int _createdCount;
+            internal History(ModWorldOperationRoute route, byte[] intent, int createdCount = 0)
             {
                 _world = route.World; _epoch = route.Epoch; _player = route.Player; _profile = route.Profile;
-                CreatedCount = count;
+                _intent = intent;
+                _createdCount = createdCount;
+            }
+
+            internal bool MatchesReceipt(ModWorldOperationWire.Reply reply)
+            {
+                if (_intent == null) return true; // Recovery of a key not written by this game process.
+                if (IsSuccess(reply.Status) && _createdCount != reply.Created.Length) return false;
+                if (reply.Intent == null || _intent.Length != reply.Intent.Length) return false;
+                for (int i = 0; i < _intent.Length; ++i)
+                    if (_intent[i] != reply.Intent[i]) return false;
+                return true;
             }
             internal bool Matches(ModWorldOperationRoute route) => route.World == _world && route.Epoch == _epoch &&
                 route.Player == _player && route.Profile == _profile;
@@ -82,6 +98,7 @@ namespace SailwindCoop.ModApi
         private sealed class Pending
         {
             internal ModWorldOperationRoute Route;
+            internal Guid Attempt;
             internal Action<ModWorldOperationResult> Callback;
             internal double Deadline;
             internal bool StatusOnly, Sent;
@@ -100,8 +117,8 @@ namespace SailwindCoop.ModApi
         public bool Submit(Guid requestId, Action<ModWorldOperationBuilder> build, Action<ModWorldOperationResult> onResult)
         {
             if (requestId == Guid.Empty || build == null || onResult == null || !TryRoute(true, out var route) ||
-                _pending.Count >= PendingLimit || _unresolved.Count >= UnresolvedLimit ||
-                _pending.ContainsKey(requestId) || _unresolved.ContainsKey(requestId) || _recent.ContainsKey(requestId))
+                _pendingWrites >= PendingLimit || _pending.ContainsKey(requestId) ||
+                TryGetHistory(requestId, out _) || !HasWriteRoom(route))
                 return false;
 
             var pending = Begin(requestId, route, onResult, statusOnly: false);
@@ -113,9 +130,11 @@ namespace SailwindCoop.ModApi
                 if (!CurrentBeforeSend(requestId, pending)) return false;
                 var request = builder.Seal(requestId, route.BubbleEpoch,
                     id => _port.ObserveItemRevision(route, id), p => _port.ToRealShore(route, p));
+                request.Attempt = pending.Attempt;
                 byte[] payload = ModWorldOperationWire.Encode(request);
-                if (!CurrentBeforeSend(requestId, pending) || _unresolved.Count >= UnresolvedLimit) return false;
-                return HandOff(requestId, pending, payload, new History(route, request.Created.Length));
+                byte[] intent = ModWorldOperationWire.IntentHash(request);
+                if (!CurrentBeforeSend(requestId, pending) || !HasWriteRoom(route)) return false;
+                return HandOff(requestId, pending, payload, new History(route, intent, request.Created.Length));
             }
             catch (Exception error)
             {
@@ -132,17 +151,19 @@ namespace SailwindCoop.ModApi
         public bool QueryStatus(Guid requestId, Action<ModWorldOperationResult> onResult)
         {
             if (requestId == Guid.Empty || onResult == null || !TryRoute(false, out var route) ||
-                _pending.Count >= PendingLimit || _pending.ContainsKey(requestId))
+                _pendingReads >= PendingLimit || _pending.ContainsKey(requestId))
                 return false;
             var pending = Begin(requestId, route, onResult, statusOnly: true);
             try
             {
-                bool known = _unresolved.TryGetValue(requestId, out var history) || _recent.TryGetValue(requestId, out history);
-                if (known ? !history.Matches(route) : _unresolved.Count >= UnresolvedLimit) return false;
-                // The caller can supply a key saved in an earlier game process. This can only read.
-                byte[] payload = ModWorldOperationWire.Encode(new ModWorldOperationWire.Request { Id = requestId, StatusOnly = true });
+                bool known = TryGetHistory(requestId, out var history);
+                if (known && !history.Matches(route)) return false;
+                // A saved key from another game process is a read, not an uncertain local write.
+                byte[] payload = ModWorldOperationWire.Encode(new ModWorldOperationWire.Request
+                { Id = requestId, Attempt = pending.Attempt, StatusOnly = true });
                 if (!CurrentBeforeSend(requestId, pending)) return false;
-                return HandOff(requestId, pending, payload, known ? (History?)null : new History(route, null));
+                if (!known) Remember(requestId, new History(route, null), _readFences, _readFenceOrder, ReadFenceLimit);
+                return HandOff(requestId, pending, payload, null);
             }
             finally
             {
@@ -152,9 +173,24 @@ namespace SailwindCoop.ModApi
 
         private Pending Begin(Guid id, ModWorldOperationRoute route, Action<ModWorldOperationResult> callback, bool statusOnly)
         {
-            var pending = new Pending { Route = route, Callback = callback, StatusOnly = statusOnly };
+            var pending = new Pending { Route = route, Attempt = Guid.NewGuid(), Callback = callback, StatusOnly = statusOnly };
             _pending.Add(id, pending);
+            if (statusOnly) ++_pendingReads; else ++_pendingWrites;
             return pending;
+        }
+
+        private bool TryGetHistory(Guid id, out History history) => _unresolved.TryGetValue(id, out history) ||
+            _recent.TryGetValue(id, out history) || _readFences.TryGetValue(id, out history);
+
+        private bool HasWriteRoom(ModWorldOperationRoute route)
+        {
+            // One abandoned world/profile cannot spend the next one's allowance. An independent
+            // process cap still fails closed rather than evicting an ambiguous mutation.
+            if (_unresolved.Count >= LifetimeUnresolvedLimit) return false;
+            int scoped = 0;
+            foreach (var history in _unresolved.Values)
+                if (history.Matches(route) && ++scoped >= UnresolvedLimit) return false;
+            return true;
         }
 
         private bool CurrentBeforeSend(Guid id, Pending pending) =>
@@ -184,8 +220,9 @@ namespace SailwindCoop.ModApi
 
         private void RemovePending(Guid id, Pending pending)
         {
-            if (_pending.TryGetValue(id, out var existing) && ReferenceEquals(existing, pending))
-                _pending.Remove(id);
+            if (!_pending.TryGetValue(id, out var existing) || !ReferenceEquals(existing, pending)) return;
+            _pending.Remove(id);
+            if (pending.StatusOnly) --_pendingReads; else --_pendingWrites;
         }
 
         // Called only for a reply on the WorldServer's specific-player route. No application of item or
@@ -193,12 +230,15 @@ namespace SailwindCoop.ModApi
         internal bool Observe(ModWorldOperationRoute route, ModWorldOperationWire.Reply reply)
         {
             if (reply == null || !_pending.TryGetValue(reply.Id, out var pending) || !pending.Sent ||
-                pending.Reply != null || !pending.Route.SameSession(route)) return false;
+                pending.Reply != null || pending.Attempt != reply.Attempt || !pending.Route.SameSession(route)) return false;
 
-            if ((reply.Status == OperationReceiptStatus.Applied || reply.Status == OperationReceiptStatus.DuplicateCached) &&
-                (_unresolved.TryGetValue(reply.Id, out var known) || _recent.TryGetValue(reply.Id, out known)) &&
-                known.CreatedCount.HasValue && known.CreatedCount.Value != reply.Created.Length)
-                return false;
+            if (reply.Durable)
+            {
+                if (!IsTerminal(reply.Status) || reply.Intent?.Length != 32 || reply.Created == null ||
+                    TryGetHistory(reply.Id, out var known) && (!known.Matches(route) || !known.MatchesReceipt(reply)))
+                    return false;
+            }
+            else if (IsSuccess(reply.Status)) return false; // The wire never promises success without a recorded receipt.
 
             pending.Reply = reply;
             return true;
@@ -231,14 +271,16 @@ namespace SailwindCoop.ModApi
                     continue;
                 }
 
-                if (reply.Status == OperationReceiptStatus.Applied || reply.Status == OperationReceiptStatus.DuplicateCached ||
-                    !pending.StatusOnly && reply.Status == OperationReceiptStatus.Rejected)
-                    MarkComplete(id);
-                var result = new ModWorldOperationResult(id, reply.Status, reply.Created, reply.Error);
+                if (reply.Durable) MarkComplete(id);
+                var result = !reply.Durable && IsTerminal(reply.Status)
+                    ? new ModWorldOperationResult(id, OperationReceiptStatus.UnknownOrArchived, null,
+                        "No durable receipt. Use QueryStatus with the same request ID. " + reply.Error)
+                    : new ModWorldOperationResult(id, reply.Status, reply.Created, reply.Error);
                 output.Add(() => pending.Callback(TryRoute(false, out var delivery) && pending.Route.SameSession(delivery)
                     ? result : Unknown(id)));
             }
-            foreach (Guid id in _finished) _pending.Remove(id);
+            foreach (Guid id in _finished)
+                if (_pending.TryGetValue(id, out var pending)) RemovePending(id, pending);
             _finished.Clear();
         }
 
@@ -246,10 +288,22 @@ namespace SailwindCoop.ModApi
         {
             if (!_unresolved.TryGetValue(id, out var history)) return;
             _unresolved.Remove(id);
-            if (_recent.Count >= RecentLimit) _recent.Remove(_recentOrder.Dequeue());
-            _recent.Add(id, history);
-            _recentOrder.Enqueue(id);
+            Remember(id, history, _recent, _recentOrder, RecentLimit);
         }
+
+        private static void Remember(Guid id, History value, Dictionary<Guid, History> entries, Queue<Guid> order, int limit)
+        {
+            if (entries.ContainsKey(id)) return;
+            if (entries.Count >= limit) entries.Remove(order.Dequeue());
+            entries.Add(id, value);
+            order.Enqueue(id);
+        }
+
+        private static bool IsSuccess(OperationReceiptStatus status) => status == OperationReceiptStatus.Applied ||
+            status == OperationReceiptStatus.DuplicateCached;
+
+        private static bool IsTerminal(OperationReceiptStatus status) => IsSuccess(status) ||
+            status == OperationReceiptStatus.Rejected || status == OperationReceiptStatus.Conflict;
 
         private void NoteFault(string site, Exception error)
         {

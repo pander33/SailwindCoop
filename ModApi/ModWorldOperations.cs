@@ -14,14 +14,15 @@ namespace SailwindCoop.ModApi
 
         /// <summary>
         /// Builds and queues one operation. Use a new request ID for each player-authorized operation and keep it
-        /// until the result is resolved. False means nothing was queued. A timeout or disconnect is not a rejection:
-        /// query the original ID, never submit the purchase again. Call from the game thread.
+        /// with its world and player profile until a definitive receipt is recovered, including across restarts.
+        /// False means nothing was queued. Timeout, disconnect, Pending and UnknownOrArchived never authorize a
+        /// second submission: query the original ID instead. Call from the game thread.
         /// </summary>
         bool Submit(Guid requestId, Action<ModWorldOperationBuilder> build, Action<ModWorldOperationResult> onResult);
 
         /// <summary>
         /// Reads an earlier receipt in the same world and player profile, including after reconnecting.
-        /// UnknownOrArchived does not prove that the operation was never applied.
+        /// UnknownOrArchived does not prove that the operation was never applied. Call from the game thread.
         /// </summary>
         bool QueryStatus(Guid requestId, Action<ModWorldOperationResult> onResult);
     }
