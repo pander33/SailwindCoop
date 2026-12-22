@@ -92,7 +92,8 @@ internal static partial class Program
         string cargoAssembly = "", string cargoSettings = "", HelloExtClientFeatures coreFeatures = HelloExtClientFeatures.None,
         string carrierGame = "", string carrierEo = "", string carrierSettings = "", Action beforeCatchUpAck = null,
         string nativeRescueGame = "", string nativeRescueScene = "", string nativeOnsenGame = "", string nativeOnsenScene = "", string nativeCaulkCatalog = "",
-        NativeDomainContract nativeDomains = NativeDomainContract.None)
+        NativeDomainContract nativeDomains = NativeDomainContract.None, Action<HelloExtMsg, HelloExtAckMsg> configureSignedHello = null,
+        Action finishScopedBootstrap = null)
     {
         host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
         SendModWireMsg(host, sid, new HelloExtMsg
@@ -107,7 +108,7 @@ internal static partial class Program
         Assert(ack0 != null, "Expected Mode 0 HelloExtAck for " + name);
         byte[] sig = IdentityCrypto.Sign(id.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, host.Config.WorldId, id.PublicKey, ack0.ChallengeOrAck));
 
-        SendModWireMsg(host, sid, new HelloExtMsg
+        var signedHello = new HelloExtMsg
         {
             ProtocolVersion = Protocol.Version,
             RequestedMode = (byte)(1 | extraMode),
@@ -126,7 +127,9 @@ internal static partial class Program
             CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
             Capabilities = capabilities ?? Array.Empty<ModCapabilityEntry>(),
             ClientModApis = clientModApis ?? Array.Empty<ModRegistrationRecord>(),
-        });
+        };
+        configureSignedHello?.Invoke(signedHello, ack0);
+        SendModWireMsg(host, sid, signedHello);
 
         rejected = transport.Disconnects.Any(d => d.SessionId == sid);
         var rej = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is RejectMsg).Msg as RejectMsg;
@@ -140,6 +143,11 @@ internal static partial class Program
         Assert(ack1 != null && ack1.AssignedNetId != 0u, "Expected Mode 1 HelloExtAck with AssignedNetId for " + name);
 
         SendModWireMsg(host, sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+        if (finishScopedBootstrap != null)
+        {
+            finishScopedBootstrap();
+            return ack1.AssignedNetId;
+        }
         SendModWireMsg(host, sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
         var barrier = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
         Assert(barrier != null, "Expected CatchUpBarrier for " + name);
