@@ -125,6 +125,16 @@ internal static partial class Program
         M4OwnedRefuses(() => { using var bad = StartNew(); }, "unrelated file");
         Assert(File.ReadAllText(foreign) == "not a lease", "A file with content is never taken over.");
         File.Delete(foreign);
+        File.WriteAllBytes(foreign, Array.Empty<byte>());
+        File.SetAttributes(foreign, FileAttributes.ReadOnly);
+        try
+        {
+            using (StoppedWorldPackDeliveryArea.LockOwnedCapacity(worlds)) { }
+            throw new Exception("A protected lock file cannot be taken over.");
+        }
+        catch (IOException ex) { Assert(ex.Message.Contains(foreign) && !ex.Message.Contains("reserved"), "The refusal names the file, not another delivery."); }
+        File.SetAttributes(foreign, FileAttributes.Normal);
+        File.Delete(foreign);
 
         // Release and election overlap: a lease in deletion must read as contention.
         int locks = 0;
