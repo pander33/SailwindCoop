@@ -176,7 +176,12 @@ namespace SailwindCoop.WorldServer
         }
 
         internal bool ApplyFinalCharacterState(WorldClientSession session, PlayerCharacterStateMsg snapshot, bool departing)
+            => TryApplyFinalCharacterState(session, snapshot, departing, out _);
+
+        private bool TryApplyFinalCharacterState(WorldClientSession session, PlayerCharacterStateMsg snapshot,
+            bool departing, out EmbeddedOwnerSaveRefusal refusal)
         {
+            refusal = EmbeddedOwnerSaveRefusal.CharacterRecovery;
             if (snapshot == null) return false;
             lock (WalTx.SyncRoot)
             {
@@ -189,8 +194,8 @@ namespace SailwindCoop.WorldServer
                         !IsNewRescueSample(snapshot.RecoverySequence, cursor.CharacterSequence)) return false;
                 }
                 else if (snapshot.RecoveryEpoch != 0) return false;
-                if (!ApplyPlayerCharacterState(session, snapshot, CurrentLogicMs(),
-                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ignoreThrottle: true,
+                if (!ReducePlayerCharacterState(session, snapshot, CurrentLogicMs(),
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ignoreThrottle: true, out refusal,
                     skipReputation: departing, stampedNativeRescue: cursor != null)) return false;
                 if (cursor != null) cursor.CharacterSequence = snapshot.RecoverySequence;
                 return true;

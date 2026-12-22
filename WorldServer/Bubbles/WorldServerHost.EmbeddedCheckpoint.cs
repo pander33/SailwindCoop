@@ -6,6 +6,16 @@ using UnityEngine;
 
 namespace SailwindCoop.WorldServer
 {
+    // Fixed local-only diagnostics for an explicit Save & Stop. No account,
+    // instance, pose or inventory data is carried into the host log.
+    internal enum EmbeddedOwnerSaveRefusal : byte
+    {
+        None, Candidate, Origin, OwnerSession, WorldState, PlayingPeer, Bubble,
+        CheckpointPresence, CheckpointShape, VesselLease, VesselEligibility, VesselOrder,
+        DeckState, DeckOrder, WallRetention, DeckCoverage,
+        CharacterRecovery, CharacterSession, CharacterConsumption, CharacterMushroom
+    }
+
     // Private in-process witness from a current Embedded owner. It is not a
     // checkpoint message: UDP/Steam cannot supply it and it never writes a pose.
     internal readonly struct EmbeddedWallDeckRetention
@@ -32,7 +42,13 @@ namespace SailwindCoop.WorldServer
         // Never send this capture as a heartbeat, or acknowledge it by counters.
         internal bool ApplyDirectEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint,
             PlayerCharacterStateMsg character, ulong expectedSession, EmbeddedWallDeckRetention[] retainedWalls = null)
+            => TryApplyEmbeddedClientFlush(playerId, checkpoint, character, expectedSession, retainedWalls, out _);
+
+        internal bool TryApplyEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint,
+            PlayerCharacterStateMsg character, ulong expectedSession, EmbeddedWallDeckRetention[] retainedWalls,
+            out EmbeddedOwnerSaveRefusal refusal)
         {
+            refusal = EmbeddedOwnerSaveRefusal.WorldState;
             if (_disposed || IsDraining || _finalDrainPhase != FinalDrainPhase.NotStarted ||
                 playerId == Guid.Empty || expectedSession == 0 || character == null ||
                 (EmbeddedOwnerPlayerId != Guid.Empty && !HasEmbeddedOwner(playerId)) ||
@@ -41,45 +57,51 @@ namespace SailwindCoop.WorldServer
 
             lock (WalTx.SyncRoot)
             {
+                refusal = EmbeddedOwnerSaveRefusal.PlayingPeer;
                 if (!_onlineSessionByPlayerId.TryGetValue(playerId, out uint bound) || bound != expectedSession ||
                     !_sessionsById.TryGetValue(bound, out var peer) || peer.PlayerId != playerId ||
                     peer.SessionId != bound || peer.Stage != PeerJoinStage.Playing ||
                     (RequiresScopedAuthorityV1 && (!peer.ScopedGrantSent || !peer.ScopedJoin.IsValid ||
                         peer.ScopedJoin.Run != _scopedRunId || peer.ScopedJoin.Session != bound ||
-                        peer.ScopedJoin.WorldEpoch != Database.WorldEpoch)) ||
-                    !Clusterer.CurrentBubbles.TryGetValue(peer.Routing.BubbleId, out var bubble) ||
+                        peer.ScopedJoin.WorldEpoch != Database.WorldEpoch))) return false;
+                refusal = EmbeddedOwnerSaveRefusal.Bubble;
+                if (!Clusterer.CurrentBubbles.TryGetValue(peer.Routing.BubbleId, out var bubble) ||
                     bubble.BubbleEpoch != peer.Routing.BubbleEpoch || !bubble.MemberNetIds.Contains(peer.NetId) ||
                     peer.Routing.IsBubbleLeader != (bubble.LeaderNetId == peer.NetId)) return false;
 
                 bool owesVessels = peer.Routing.IsBubbleLeader && bubble.SimulatedBoatIndices.Count != 0;
+                refusal = EmbeddedOwnerSaveRefusal.CheckpointPresence;
                 if (owesVessels != (checkpoint != null)) return false;
-                if (checkpoint == null) return ApplyFinalCharacterState(peer, character, departing: false);
+                if (checkpoint == null) return TryApplyFinalCharacterState(peer, character, departing: false, out refusal);
 
                 // Build the write set before consuming the character sequence or
                 // changing any vessel. The game loop and the shared writer own this cut.
                 var writes = new List<Action>();
-                if (!TryPlanEmbeddedCheckpoint(peer, bubble, checkpoint, retainedWalls, writes) ||
-                    !ApplyFinalCharacterState(peer, character, departing: false)) return false;
+                if (!TryPlanEmbeddedCheckpoint(peer, bubble, checkpoint, retainedWalls, writes, out refusal) ||
+                    !TryApplyFinalCharacterState(peer, character, departing: false, out refusal)) return false;
                 foreach (var apply in writes) apply();
                 return true;
             }
         }
 
         private bool TryPlanEmbeddedCheckpoint(WorldClientSession peer, ActiveBubble bubble, BubbleCheckpointMsg cp,
-            EmbeddedWallDeckRetention[] retainedWalls, List<Action> writes)
+            EmbeddedWallDeckRetention[] retainedWalls, List<Action> writes, out EmbeddedOwnerSaveRefusal refusal)
         {
+            refusal = EmbeddedOwnerSaveRefusal.CheckpointShape;
             if (cp.Vessels == null || cp.SettledItems == null || cp.Tick < 0 ||
                 cp.BubbleId != bubble.BubbleId || cp.BubbleEpoch != bubble.BubbleEpoch ||
                 cp.Vessels.Length != bubble.SimulatedBoatIndices.Count ||
                 cp.Vessels.Length > BubbleCheckpointMsg.MaxVessels || cp.SettledItems.Length > BubbleCheckpointMsg.MaxItems ||
-                (retainedWalls?.Length ?? 0) > BubbleCheckpointMsg.MaxItems - cp.SettledItems.Length ||
-                !VerifyScopedCheckpoint(peer, cp, cp.ScopedStamps)) return false;
+                (retainedWalls?.Length ?? 0) > BubbleCheckpointMsg.MaxItems - cp.SettledItems.Length) return false;
+            refusal = EmbeddedOwnerSaveRefusal.VesselLease;
+            if (!VerifyScopedCheckpoint(peer, cp, cp.ScopedStamps)) return false;
 
             long now = CurrentLogicMs();
             var requiredBoats = new HashSet<ushort>(bubble.SimulatedBoatIndices);
             var expectedVessels = new HashSet<Guid>();
             foreach (var dto in cp.Vessels)
             {
+                refusal = EmbeddedOwnerSaveRefusal.VesselEligibility;
                 if (!ValidVesselCheckpointValues(dto) || !requiredBoats.Remove(dto.BoatIndex) ||
                     !expectedVessels.Add(dto.VesselId) || dto.VesselId == Guid.Empty ||
                     !Database.TryGetVesselByBoatIndex(dto.BoatIndex, out var vessel) ||
@@ -91,6 +113,7 @@ namespace SailwindCoop.WorldServer
                 var head = GetVesselPoseHead(vessel, peer.NetId);
                 bool sameMotion = head.HasMotion && head.MotionTick == cp.Tick;
                 bool sameDetails = head.HasDetails && head.DetailsTick == cp.Tick;
+                refusal = EmbeddedOwnerSaveRefusal.VesselOrder;
                 if ((head.HasMotion && head.MotionTick > cp.Tick) || (head.HasDetails && head.DetailsTick > cp.Tick) ||
                     (sameMotion && (!MatchesVesselMotion(vessel, dto.RealPos, dto.Rot, dto.LinearVel) ||
                         head.HasAngularAtMotionTick && !vessel.AngularVel.Equals(dto.AngularVel))) ||
@@ -101,6 +124,7 @@ namespace SailwindCoop.WorldServer
                 if (!sameMotion || !head.HasAngularAtMotionTick || !sameDetails)
                     writes.Add(() => ApplyCheckpointVessel(vessel, peer.NetId, cp.Tick, dto));
             }
+            refusal = EmbeddedOwnerSaveRefusal.CheckpointShape;
             if (requiredBoats.Count != 0) return false;
 
             var requiredItems = new HashSet<uint>();
@@ -111,6 +135,7 @@ namespace SailwindCoop.WorldServer
             var suppliedItems = new HashSet<uint>();
             foreach (var si in cp.SettledItems)
             {
+                refusal = EmbeddedOwnerSaveRefusal.DeckState;
                 if (si == null || si.ItemId == 0 || !suppliedItems.Add(si.ItemId) ||
                     !expectedVessels.Contains(si.VesselId) || !Database.Items.TryGetValue(si.ItemId, out var item) || item == null)
                     return false;
@@ -126,6 +151,7 @@ namespace SailwindCoop.WorldServer
                 bool sameStream = item.LastLoosePose.Matches(cp.BubbleId, cp.BubbleEpoch, peer.NetId, revision);
                 if (sameStream && item.LastLoosePose.SampleTick >= cp.Tick)
                 {
+                    refusal = EmbeddedOwnerSaveRefusal.DeckOrder;
                     if (item.LastLoosePose.SampleTick > cp.Tick || !item.LocalPos.Equals(si.LocalPos) ||
                         !SameEmbeddedRotation(item.LocalRot, si.LocalRot) || item.Nailed != si.Nailed ||
                         (!waterFence && (item.NativeConsumeRevision == 0 || si.ItemRevision > item.NativeConsumeRevision) &&
@@ -143,13 +169,20 @@ namespace SailwindCoop.WorldServer
             {
                 foreach (var wall in retainedWalls)
                 {
+                    refusal = EmbeddedOwnerSaveRefusal.WallRetention;
                     if (!suppliedItems.Add(wall.ItemId) || !requiredItems.Remove(wall.ItemId) ||
                         !Database.Items.TryGetValue(wall.ItemId, out var item) || !MatchesRetainedEmbeddedWall(item, wall) ||
                         (item.LastLoosePose.Matches(cp.BubbleId, cp.BubbleEpoch, peer.NetId, wall.Revision) &&
                             item.LastLoosePose.SampleTick > cp.Tick)) return false;
                 }
             }
-            return requiredItems.Count == 0;
+            if (requiredItems.Count != 0)
+            {
+                refusal = EmbeddedOwnerSaveRefusal.DeckCoverage;
+                return false;
+            }
+            refusal = EmbeddedOwnerSaveRefusal.None;
+            return true;
         }
 
         private static bool MatchesRetainedEmbeddedWall(ItemRecord item, EmbeddedWallDeckRetention wall)

@@ -23,7 +23,14 @@ namespace SailwindCoop.WorldServer
             bool ignoreThrottle,
             bool skipReputation = false,
             bool stampedNativeRescue = false)
+            => ReducePlayerCharacterState(session, charState, logicNowMs, wallNowMs, ignoreThrottle,
+                out _, skipReputation, stampedNativeRescue);
+
+        private bool ReducePlayerCharacterState(WorldClientSession session, PlayerCharacterStateMsg charState,
+            long logicNowMs, long wallNowMs, bool ignoreThrottle, out EmbeddedOwnerSaveRefusal refusal,
+            bool skipReputation, bool stampedNativeRescue)
         {
+            refusal = EmbeddedOwnerSaveRefusal.CharacterSession;
             if (session == null || charState == null ||
                 session.NativeRescue != null && !stampedNativeRescue ||
                 session.Stage != PeerJoinStage.Playing ||
@@ -34,8 +41,10 @@ namespace SailwindCoop.WorldServer
             if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord charPr) || charPr == null)
                 return false;
 
-            if (!AcceptConsumeCharacterSample(session, charState) ||
-                !AcceptMushroomProgress(session.PlayerId, charState, wallNowMs)) return false;
+            refusal = EmbeddedOwnerSaveRefusal.CharacterConsumption;
+            if (!AcceptConsumeCharacterSample(session, charState)) return false;
+            refusal = EmbeddedOwnerSaveRefusal.CharacterMushroom;
+            if (!AcceptMushroomProgress(session.PlayerId, charState, wallNowMs)) return false;
             session.LastCharStateLogicMs = logicNowMs;
             charPr.Food = ClampFiniteNeed(charState.Food, 0f, 200f, charPr.Food);
             charPr.FoodDebt = ClampFiniteNeed(charState.FoodDebt, 0f, 200f, charPr.FoodDebt);
@@ -73,6 +82,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
             session.CharStatesApplied++;
+            refusal = EmbeddedOwnerSaveRefusal.None;
             return true;
         }
 

@@ -32,7 +32,14 @@ namespace SailwindCoop.Runtime
                     !CanSample()) return false;
                 // The exact scoped update goes directly to the single writer.
                 // Neither a periodic acknowledgment nor a queued send is proof.
-                return _startCandidates.TrySaveOwner(candidate, scope, vessels, character, retainedWalls, out failure);
+                bool saved = _startCandidates.TrySaveOwner(candidate, scope, vessels, character, retainedWalls,
+                    out failure, out var refusal);
+                if (!saved && refusal != EmbeddedOwnerSaveRefusal.None)
+                {
+                    try { Plugin.Logger?.LogWarning("[EmbeddedHost] Final owner checkpoint rejected: " + refusal + "."); }
+                    catch { } // A failed log must not change the reversible stop outcome.
+                }
+                return saved;
             }
             return TryRunMenuStop(_startCandidates.GetMenuStopTarget(candidate), candidate.WorldDirectory, WriteStop,
                 () => ReleaseCanonicalCandidate(candidate), out error);

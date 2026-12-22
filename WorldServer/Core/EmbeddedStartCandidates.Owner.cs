@@ -81,12 +81,14 @@ namespace SailwindCoop.WorldServer
         }
 
         internal bool TrySaveOwner(Ticket ticket, ScopedJoinKey scope, BubbleCheckpointMsg vessels,
-            PlayerCharacterStateMsg character, EmbeddedWallDeckRetention[] retainedWalls, out string error)
+            PlayerCharacterStateMsg character, EmbeddedWallDeckRetention[] retainedWalls, out string error,
+            out EmbeddedOwnerSaveRefusal refusal)
         {
+            refusal = EmbeddedOwnerSaveRefusal.Candidate;
             error = "The Embedded server is not ready to save.";
             if (!OwnsCandidate(ticket) || _transport?.IsBoundEmbeddedOwnerLoopback != true ||
                 !_host.PreparingStop || !_host.CanPumpEmbeddedWorld || !scope.IsValid) return false;
-            return _host.TrySaveEmbeddedOwner(_transport.RequiredLoopbackOwner, scope, vessels, character, retainedWalls, out error);
+            return _host.TrySaveEmbeddedOwner(_transport.RequiredLoopbackOwner, scope, vessels, character, retainedWalls, out error, out refusal);
         }
 
         internal bool TryPollOwner(Ticket ticket, Func<bool> ownsAttempt)
@@ -153,17 +155,21 @@ namespace SailwindCoop.WorldServer
             session.NetId == netId && session.PlayerId == player && session.IdentityPubKeyHex == publicKey;
 
         internal bool TrySaveEmbeddedOwner(EmbeddedWorldOrigin origin, ScopedJoinKey scope,
-            BubbleCheckpointMsg vessels, PlayerCharacterStateMsg character, EmbeddedWallDeckRetention[] retainedWalls, out string error)
+            BubbleCheckpointMsg vessels, PlayerCharacterStateMsg character, EmbeddedWallDeckRetention[] retainedWalls,
+            out string error, out EmbeddedOwnerSaveRefusal refusal)
         {
+            refusal = EmbeddedOwnerSaveRefusal.Origin;
             error = "The final owner state could not be applied. Wait for synchronization and try again.";
             if (!PreparingStop || character == null || origin == null ||
-                !ReferenceEquals((_transport as LiteNetLibWorldTransport)?.RequiredLoopbackOwner, origin) ||
-                !_sessionsById.TryGetValue(scope.Session, out var owner) ||
+                !ReferenceEquals((_transport as LiteNetLibWorldTransport)?.RequiredLoopbackOwner, origin)) return false;
+            refusal = EmbeddedOwnerSaveRefusal.OwnerSession;
+            if (!_sessionsById.TryGetValue(scope.Session, out var owner) ||
                 !MatchesEmbeddedOwnerSession(origin.OwnerPlayerId, origin.OwnerPublicKey,
                     origin.WorldId.ToString("N"), owner.NetId, scope)) return false;
             EmbeddedWorldOrigin.RequireExisting(Database, origin.OwnerPlayerId, origin.OwnerPublicKey);
             Wal.EnsureCheckpointable();
-            if (!ApplyDirectEmbeddedClientFlush(origin.OwnerPlayerId, vessels, character, scope.Session, retainedWalls)) return false;
+            if (!TryApplyEmbeddedClientFlush(origin.OwnerPlayerId, vessels, character, scope.Session, retainedWalls, out refusal))
+                return false;
             long generation = Checkpoints.CurrentGeneration;
             if (!TrySaveAndDrainForMenu(hasOwner: true, stageVanilla: null, out error)) return false;
             if (Checkpoints.CurrentGeneration <= generation)

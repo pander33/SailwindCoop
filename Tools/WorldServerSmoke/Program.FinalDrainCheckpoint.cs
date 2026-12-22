@@ -131,8 +131,12 @@ internal static partial class Program
         var firstPos = ship.RealPos;
         var noDeck = Capture();
         noDeck.SettledItems = Array.Empty<SettledItemPoseDto>();
-        Assert(!Apply(null) && !Apply(noDeck) && player.Food != 71f && ship.RealPos.Equals(firstPos),
-            "missing vessel or required deck sample is reversible before any writer runs");
+        bool Diagnose(BubbleCheckpointMsg cp, PlayerCharacterStateMsg sample, EmbeddedOwnerSaveRefusal expected) =>
+            !host.TryApplyEmbeddedClientFlush(peer.PlayerId, cp, sample, sid, null, out var why) && why == expected;
+        Assert(Diagnose(null, needs, EmbeddedOwnerSaveRefusal.CheckpointPresence) &&
+               Diagnose(noDeck, needs, EmbeddedOwnerSaveRefusal.DeckCoverage) &&
+               player.Food != 71f && ship.RealPos.Equals(firstPos),
+            "an exact local diagnostic distinguishes missing vessel or required deck without a write");
         var missing = Capture();
         missing.Vessels = missing.Vessels.Take(1).ToArray();
         missing.ScopedStamps = missing.ScopedStamps.Take(1).ToArray();
@@ -159,9 +163,12 @@ internal static partial class Program
         superseded.ScopedStamps[0] = new ScopedPoseStamp(new ScopedLease(held.Holder, held.Vessel, held.Boat,
             held.Generation, held.Bubble, held.Epoch, held.Transfer + 1, held.SampleTick));
         Assert(!Apply(superseded), "same session, epoch and vessel generation do not excuse a different lease transfer");
-        Assert(!host.ApplyDirectEmbeddedClientFlush(peer.PlayerId, Capture(),
-                new PlayerCharacterStateMsg { RecoveryEpoch = 444 }, sid) && ship.RealPos.Equals(firstPos),
-            "rejected character proof leaves a preflighted vessel write set untouched");
+        Assert(Diagnose(Capture(), new PlayerCharacterStateMsg { RecoveryEpoch = 444 }, EmbeddedOwnerSaveRefusal.CharacterRecovery) &&
+               Diagnose(Capture(), new PlayerCharacterStateMsg { ConsumeEpoch = 444 }, EmbeddedOwnerSaveRefusal.CharacterConsumption) &&
+               Diagnose(Capture(), new PlayerCharacterStateMsg { MushroomOperation = 444, MushroomRemaining = .25f },
+                   EmbeddedOwnerSaveRefusal.CharacterMushroom) &&
+               player.Food != 71f && ship.RealPos.Equals(firstPos),
+            "the rejecting character subsystem is identified without applying the staged poses");
 
         var incompleteHeartbeat = Capture();
         incompleteHeartbeat.Tick = tick - 1;
@@ -181,7 +188,8 @@ internal static partial class Program
         Assert(host.IsPaused && Apply(Capture()),
             "a fresh exact character capture can confirm unchanged ship and item state while the server is paused");
         var conflict = Capture(); conflict.Vessels[0].RudderInput = -.5f;
-        Assert(!Apply(conflict), "conflicting details cannot overwrite the same committed tick");
+        Assert(Diagnose(conflict, needs, EmbeddedOwnerSaveRefusal.VesselOrder),
+            "the local diagnostic distinguishes a same-tick vessel conflict without overwriting it");
         var itemConflict = Capture(); itemConflict.SettledItems[0].LocalPos = Vector3.zero;
         Assert(!Apply(itemConflict) && !deck.LocalPos.Equals(Vector3.zero), "same-tick deck conflict cannot overwrite");
 
