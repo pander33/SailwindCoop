@@ -47,6 +47,7 @@ namespace SailwindCoop.ModApi
         bool TryGetRoute(bool forWrite, out ModWorldOperationRoute route);
         uint? ObserveItemRevision(ModWorldOperationRoute route, uint itemId);
         Vector3 ToRealShore(ModWorldOperationRoute route, Vector3 local);
+        double? ReadSharedGameHours(ModWorldOperationRoute route);
         double Now { get; }
 
         // False proves the request was not handed to the live route. A throw cannot prove that.
@@ -149,7 +150,8 @@ namespace SailwindCoop.ModApi
                 // The mod callback can disconnect, change scope or reenter Submit.
                 if (!CurrentBeforeSend(requestId, pending)) return false;
                 var request = builder.Seal(requestId, route.BubbleEpoch,
-                    id => _port.ObserveItemRevision(route, id), p => _port.ToRealShore(route, p));
+                    id => _port.ObserveItemRevision(route, id), p => _port.ToRealShore(route, p),
+                    () => _port.ReadSharedGameHours(route));
                 request.Attempt = pending.Attempt;
                 byte[] payload = ModWorldOperationWire.Encode(request);
                 byte[] intent = ModWorldOperationWire.IntentHash(request);

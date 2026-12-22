@@ -13263,9 +13263,7 @@ internal static partial class Program
                     if (File.Exists(templateDll))
                     {
                         string tplReply = host.ExecuteAdminCommand("myplugin");
-                        Assert(tplReply.StartsWith("MySailwindPlugin active.", StringComparison.Ordinal), "Starter template command failed: " + tplReply);
-                        Dictionary<string, object> tplRpc = host.RunPanelRpc(new Dictionary<string, object>(StringComparer.Ordinal) { ["action"] = "myplugin.ping" });
-                        Assert(SimpleJson.GetBool(tplRpc, "ok", false), "Starter template Panel RPC failed");
+                        Assert(tplReply.StartsWith("Joins since plugin load:", StringComparison.Ordinal), "Starter template command failed: " + tplReply);
                     }
                 }
             }

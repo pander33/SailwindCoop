@@ -37,7 +37,7 @@ probe a raw network object, or infer permission from a role or a session-start c
 | --- | --- |
 | Local HUD, menus or cosmetic effects | Use `PolicyClientOptional` for optional display integrations. Keep display safely local if a peer lacks the mod; on an unsupported runtime hide only the integration. A mod marked optional can still be subject to the server's ordinary inventory policy. |
 | Replicates mod data or adds shared prefabs | Use `PolicySessionSymmetric` for paired behavior and `PolicyWorldCritical` when persisted content needs matching support. Keep the GUID, schema, stable content IDs and relevant fingerprints aligned; register the prefab catalog before joining and wait for the applicable capability and baseline before reading or writing shared state. The [LanternCrate example](../ModApiSamples/LanternCrate/README.md) shows the existing World Content v1 path in compatible Dedicated builds, including a pinned catalog and `WorldContentReady`. A server may require matching content to enter the world. |
-| Changes gameplay, native physics or the economy | Send an intent to a **supported server-side handler**, not a client-side state edit. The server must check permission, current ownership/custody and the operation's rules, and commit authoritative effects before clients project them. LanternCrate uses an existing, limited catalog handler; the [server starter](../ServerPluginTemplate/README.md) shows how a Dedicated plugin loads, not a generic atomic-action provider. General-purpose atomic provider APIs are not shipped; mod-state CAS cannot debit, transfer or mint native items atomically. |
+| Changes gameplay, native physics or the economy | Use `CoopModBridge.WorldOperation` (`SubmitWorldOperation` / `QueryWorldOperation`) to atomically combine item consume/update/create, a wallet charge, and CAS mod-state writes (`PutState`/`PutBoundState`, `CreatedItemState`/`CreatedItemBoundState`) under WorldServer custody, wallet, CAS and WAL checks. When a server enables `"RequireModWorldRecipes": true` or installs a pinned recipe (such as LanternCrate's catalog handler), the server additionally enforces that exact server-side recipe; see the [server starter](../ServerPluginTemplate/README.md) for Dedicated server plugins. Plain mod-state CAS alone cannot debit, transfer or mint native items atomically. |
 
 When an action is unsupported or the session is not ready, disable just that
 action and show why. Do not apply a local gameplay fallback in a connected
@@ -54,21 +54,23 @@ multiplayer session as Solo.
 | Late join and reconnect; restart if your mod persists state | The late or returning player sees committed IDs and state after the baseline. A pending action is not silently retried or applied twice. |
 | Older supported runtime without an optional capability | The base mod still starts where supported; the unsupported feature explains why it is unavailable and makes no local authoritative change. Record the exact builds and scenarios you verified. |
 
-### Optional world-operation preview
+### Atomic world operations (`WorldOperation`)
 
 This source adapter publishes ABI **1** (all optional capabilities are detected individually). Check `HasWorldOperations`
 to detect the entry points, then `IsWorldOperationAvailable(modGuid)` to decide
-whether the registered mod has a live write route. The server must have negotiated
-world operations for that mod and must approve the exact installed recipe and
-current gameplay scope. A bound bridge does not imply a recipe is available.
-Missing, older, incompatible and Solo worlds must not apply a local fallback.
+whether the registered mod has a live write route. Active mods on durable Dedicated and Embedded worlds
+negotiate world operations automatically under the server's structural, custody, wallet, CAS and WAL checks;
+if an operator enables `"RequireModWorldRecipes": true` or installs a pinned recipe for the mod, the server
+additionally requires an exact recipe match. Missing, older, incompatible and Solo worlds must not apply a local fallback.
 
 Build one `WorldOperation` on the game thread and submit it only for an action the
 player chose. An operation can describe item changes, one wallet charge and mod
-state compare-and-set writes. The zero-based `CreateOnBoat` / `CreateOnShore`
-return values are placeholders for `CreatedItemState`, not item IDs. Only a
-confirmed result carries assigned IDs in creation order; display the resulting
-gameplay state through normal WorldServer synchronization.
+state compare-and-set writes (`PutState`/`CreatedItemState` for raw bytes, or
+`PutBoundState`/`CreatedItemBoundState` to stamp the confirmed shared world clock
+envelope for keys managed by `BindState`/`BindStateAfterWriteClock`). The zero-based
+`CreateOnBoat` / `CreateOnShore` return values are placeholders for `CreatedItemState` /
+`CreatedItemBoundState`, not item IDs. Only a confirmed result carries assigned IDs in
+creation order; display the resulting gameplay state through normal WorldServer synchronization.
 
 Persist your exact request ID with the world and player profile before submitting.
 `true` means the request may have been sent, not that it was committed. After timeout, disconnect, `ReceiptPending`

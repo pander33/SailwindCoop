@@ -9,6 +9,7 @@ internal static partial class Program
     private static void RunModApiV5WorldOperationsClientTests()
     {
         Test("Mod API v5 client builds one bounded operation with observed revisions and stable coordinates", VerifyWorldOperationBuilder);
+        Test("Mod API v5 client wraps PutBoundState and CreatedItemBoundState in BindState envelopes", VerifyWorldOperationBoundState);
         Test("Mod API v5 accepts opaque world IDs and fences each exact spelling", VerifyWorldOperationTextWorlds);
         Test("Mod API v5 client resolves the same receipt after reconnect without replaying a purchase", VerifyWorldOperationReconnect);
         Test("Mod API v5 client fences preparation, teardown and ambiguous send failures", VerifyWorldOperationSendBoundaries);
@@ -69,6 +70,7 @@ internal static partial class Program
         internal int Profile = 2;
         internal bool Published = true, Negotiated = true, Assigned = true, CanSend = true, ThrowAfterHandoff;
         internal double Time;
+        internal double? SharedGameHours = 42.5d;
         internal readonly List<object> Packets = new List<object>();
         internal readonly List<object> Results = new List<object>();
         internal readonly List<string> Faults = new List<string>();
@@ -101,6 +103,7 @@ internal static partial class Program
                 case "TryGetRoute": args[1] = Route; return Published && Negotiated && (!(bool)args[0] || Assigned);
                 case "get_Now": return Time;
                 case "ToRealShore": return Vector(X(args[1]) + 100f, 2f, 3f);
+                case "ReadSharedGameHours": return SharedGameHours;
                 case "ObserveItemRevision": return Revisions.TryGetValue((uint)args[1], out uint version) ? (uint?)version : null;
                 case "Fault": Faults.Add((string)args[0]); return null;
                 case "TrySend":
@@ -226,6 +229,70 @@ internal static partial class Program
             (uint)F(F(states.GetValue(1), "Write"), "ExpectedRevision") == 0 &&
             ((byte[])F(F(states.GetValue(1), "Write"), "Value"))[0] == 7,
             "state uses the creation placeholder and keeps detached bytes and explicit CAS");
+    });
+
+    private static void VerifyWorldOperationBoundState() => WithRuntimeAssembly(asm =>
+    {
+        var p = new WorldOperationProbe(asm);
+        Type keyRefType = asm.GetType("SailwindCoop.ModApi.ModStateKeyRef", true);
+        object sceneKey = keyRefType.GetMethod("Scene", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { "harbor_house" });
+        Type visType = asm.GetType("SailwindCoop.Net.ModVisibility", true);
+        object visPublic = Enum.Parse(visType, "Public");
+        byte[] ownerBytes = Guid.NewGuid().ToByteArray();
+        byte[] timerBytes = BitConverter.GetBytes(6.0d);
+
+        // Missing world clock must refuse cleanly before sending any bytes.
+        p.SharedGameHours = null;
+        Guid failedId = Guid.NewGuid();
+        Assert(!p.Submit(failedId, b =>
+        {
+            V5Call(b, "PutBoundState", sceneKey, (ushort)4, ownerBytes, 0u, visPublic);
+        }) && p.Packets.Count == 0, "PutBoundState refuses cleanly when shared world clock is unavailable.");
+
+        // With confirmed clock, both PutBoundState and CreatedItemBoundState encode [1][double hours][data].
+        p.SharedGameHours = 42.5d;
+        Guid okId = Guid.NewGuid();
+        Assert(p.Submit(okId, b =>
+        {
+            int idx = (int)V5Call(b, "CreateOnBoat", 101, (ushort)3, p.Vector(1, 0, 1), p.Rotation, 1f);
+            V5Call(b, "PutBoundState", sceneKey, (ushort)4, ownerBytes, 0u, visPublic);
+            V5Call(b, "CreatedItemBoundState", idx, (ushort)1, timerBytes);
+        }) && p.Packets.Count == 1, "Bound state operations send when world clock is confirmed.");
+
+        var req = p.Packets.Single();
+        var states = (Array)WorldOperationProbe.Field(req, "States");
+        Assert(states.Length == 2, "Two bound state writes encoded.");
+        byte[] houseWire = (byte[])WorldOperationProbe.Field(WorldOperationProbe.Field(states.GetValue(0), "Write"), "Value");
+        byte[] timerWire = (byte[])WorldOperationProbe.Field(WorldOperationProbe.Field(states.GetValue(1), "Write"), "Value");
+        Assert(houseWire.Length == 9 + ownerBytes.Length && houseWire[0] == 1 && BitConverter.ToDouble(houseWire, 1) == 42.5d &&
+            houseWire.Skip(9).SequenceEqual(ownerBytes), "PutBoundState encodes exact BindState envelope.");
+        Assert(timerWire.Length == 9 + timerBytes.Length && timerWire[0] == 1 && BitConverter.ToDouble(timerWire, 1) == 42.5d &&
+            timerWire.Skip(9).SequenceEqual(timerBytes), "CreatedItemBoundState encodes exact BindState envelope.");
+
+        // Verify the wire bytes decode cleanly through ModStateBindingCore without format warnings.
+        var coreType = asm.GetType("SailwindCoop.ModApi.ModStateBindingCore", true);
+        var portType = asm.GetType("SailwindCoop.ModApi.IModStateBindingPort", true);
+        var scopeType = asm.GetType("SailwindCoop.Net.ModStateScope", true);
+        var warnings = new List<string>();
+        var applied = new List<KeyValuePair<byte[], double>>();
+        object portProxy = new V5Port(portType, (m, a) =>
+        {
+            switch (m)
+            {
+                case "IsAuthorityFor": return true;
+                case "IsLoaded": return true;
+                case "Warn": warnings.Add((string)a[0]); return null;
+                default: return null;
+            }
+        }).GetTransparentProxy();
+        object core = Activator.CreateInstance(coreType, V5Instance, null, new object[] { portProxy, null }, null);
+        object scopeScene = Enum.Parse(scopeType, "Scene");
+        object binding = V5Binding(asm, _ => null, (_, d, e) => applied.Add(new KeyValuePair<byte[], double>(d, e)));
+        coreType.GetMethod("Bind", V5Instance).Invoke(core, new[] { scopeScene, (ushort)4, binding });
+        coreType.GetMethod("OnStored", V5Instance).Invoke(core, new object[] { sceneKey, (ushort)4, houseWire, 1u, false });
+        coreType.GetMethod("Tick", V5Instance).Invoke(core, new object[] { 44.0d, 1.0f });
+        Assert(warnings.Count == 0 && applied.Count == 1 && applied[0].Key.SequenceEqual(ownerBytes) &&
+            Math.Abs(applied[0].Value - 1.5d) < 1e-6, "PutBoundState envelope feeds ModStateBindingCore with exact elapsed time and zero warnings.");
     });
 
     private static void VerifyWorldOperationTextWorlds() => WithRuntimeAssembly(asm =>

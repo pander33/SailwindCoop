@@ -35,7 +35,7 @@ namespace SailwindCoop.WorldServer
             }
             bool VesselBusy(ushort boatIndex) => Handovers.HasActiveHandover(boatIndex);
             var result=Economy.TransactModWorldOperation(ModApi,session.PlayerId,session.NetId,bubble,mod,elected.SchemaVersion,
-                q,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Active,Busy,out var change,VesselBusy);
+                q,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Active,Busy,out var change,VesselBusy,Config?.RequireModWorldRecipes==true);
             result.Attempt=q.Attempt; // In-memory reply only; stored terminals never contain transport correlation.
             _transport.SendToPeer(session.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
                 new ModPacketReliableMsg {RoutingTarget=ModRoutingTarget.ToSpecificPlayer,PeerNetId=1u,ModId=mod,MessageId=Wire.ResponseId,Payload=Wire.Encode(result)});

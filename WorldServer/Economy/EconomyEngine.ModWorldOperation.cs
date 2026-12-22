@@ -49,7 +49,7 @@ namespace SailwindCoop.WorldServer
         // Active and busy are observations of the current in-process session/transfer; they are never read from a request.
         internal Wire.Reply TransactModWorldOperation(ModStateStore mods, Guid actor, uint net, ActiveBubble bubble,
             uint mod, ushort schema, Wire.Request request, long now, Func<bool> active, Func<uint,bool> busy, out ModWorldChange change,
-            Func<ushort,bool> vesselBusy = null)
+            Func<ushort,bool> vesselBusy = null, bool requireRecipe = false)
         {
             change=null;
             Wire.Reply Deny(string error,OperationReceiptStatus status=OperationReceiptStatus.Rejected) =>
@@ -69,26 +69,41 @@ namespace SailwindCoop.WorldServer
                 return null;
             }
             // Only a valid, admitted request with an available ledger can elect a durable outcome.
-            Recipe selected;
-            ModWorldRecipeContext context;
-            byte[] authorityCut;
+            // When a server recipe is registered for (mod, schema), it is always enforced strictly;
+            // otherwise, unless RequireModWorldRecipes is set, structural/custody/wallet/CAS/WAL invariants govern.
+            Recipe selected = null;
+            ModWorldRecipeContext context = null;
+            byte[] authorityCut = null;
             lock(_txLock)
             {
                 var result=Observe();if(result!=null)return result;
-                if(!_modWorldRecipes.TryGetValue(RecipeKey(mod,schema),out selected) ||
-                    (context=CaptureRecipe(actor,request,out authorityCut))==null)
+                if(_modWorldRecipes.TryGetValue(RecipeKey(mod,schema),out selected))
+                {
+                    if((context=CaptureRecipe(actor,request,out authorityCut))==null)
+                        return Deny("No world rule is available for this operation.");
+                }
+                else if(requireRecipe)
+                {
                     return Deny("No world rule is available for this operation.");
+                }
             }
-            // Only the server builds executable terms. No author/plugin callback runs under a writer lock.
-            bool authorized = RecipeMatches(selected,context,hash);
+            // Only the server builds executable terms when a recipe is installed. No author/plugin callback runs under a writer lock.
+            bool authorized = selected == null || RecipeMatches(selected,context,hash);
             bool recordable=false;
             Wire.Reply Stage(out ModWorldFacts candidate)
             {
                 candidate=null; recordable=false;
                 var cached=Observe(); if(cached!=null) return cached;
-                if(!_modWorldRecipes.TryGetValue(RecipeKey(mod,schema),out var current) || !ReferenceEquals(current,selected) ||
-                    CaptureRecipe(actor,request,out var currentCut)==null || !authorityCut.SequenceEqual(currentCut))
+                if(selected!=null)
+                {
+                    if(!_modWorldRecipes.TryGetValue(RecipeKey(mod,schema),out var current) || !ReferenceEquals(current,selected) ||
+                        CaptureRecipe(actor,request,out var currentCut)==null || !authorityCut.SequenceEqual(currentCut))
+                        return Deny("The world rule or its inputs changed; no operation was recorded.",OperationReceiptStatus.Conflict);
+                }
+                else if(_modWorldRecipes.ContainsKey(RecipeKey(mod,schema)))
+                {
                     return Deny("The world rule or its inputs changed; no operation was recorded.",OperationReceiptStatus.Conflict);
+                }
                 if(!_db.Players.TryGetValue(actor,out var p) || p.CurrentNetId!=net ||
                     bubble==null || !bubble.MemberNetIds.Contains(net) || bubble.BubbleEpoch!=request.BubbleEpoch)
                     return Deny("The player's area has changed.",OperationReceiptStatus.Conflict);
@@ -174,8 +189,16 @@ namespace SailwindCoop.WorldServer
             {
                 if(!recordable) return result;
                 var cached=Observe();if(cached!=null)return cached;
-                if(!_modWorldRecipes.TryGetValue(RecipeKey(mod,schema),out var current) || !ReferenceEquals(current,selected) ||
-                    CaptureRecipe(actor,request,out var cut)==null || !authorityCut.SequenceEqual(cut))return Deny("The world rule changed.");
+                if(selected!=null)
+                {
+                    if(!_modWorldRecipes.TryGetValue(RecipeKey(mod,schema),out var current) || !ReferenceEquals(current,selected) ||
+                        CaptureRecipe(actor,request,out var cut)==null || !authorityCut.SequenceEqual(cut))
+                        return Deny("The world rule changed.");
+                }
+                else if(_modWorldRecipes.ContainsKey(RecipeKey(mod,schema)))
+                {
+                    return Deny("The world rule changed.");
+                }
                 if(!ModWorldOperationHistory.HasRoom(_db,request.Id)) return Deny("World operation history is full; nothing was applied.");
                 var bytes=Wire.EncodeJournalRequest(request);
                 var facts=EncodeFacts(w=>{w.Write((byte)2);w.Write(mod);w.Write(bytes.Length);w.Write(bytes);});

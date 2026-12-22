@@ -4,6 +4,7 @@ using DescribeWorldOperation = System.Action<
     System.Action<uint>, System.Action<uint, float?, float?>,
     System.Action<int, ushort, UnityEngine.Vector3, UnityEngine.Quaternion, float>,
     System.Action<int, UnityEngine.Vector3, UnityEngine.Quaternion, float>, System.Action<int, int>,
+    System.Action<byte, ushort, uint, System.Guid, string, ushort, byte[], uint, byte>, System.Action<int, ushort, byte[]>,
     System.Action<byte, ushort, uint, System.Guid, string, ushort, byte[], uint, byte>, System.Action<int, ushort, byte[]>>;
 
 namespace SailwindCoop.ModApi
@@ -33,7 +34,15 @@ namespace SailwindCoop.ModApi
                     build.State(tx => tx.PutCas(key.Scope, keyId, value, revision, key.BoatIndex,
                         key.ItemId, key.PlayerId, key.SceneKey, (ModVisibility)visibility));
                 },
-                (index, key, value) => build.CreatedItemState(index, key, value)),
+                (index, key, value) => build.CreatedItemState(index, key, value),
+                (scope, boat, item, player, scene, keyId, value, revision, visibility) =>
+                {
+                    if (!TryScopeKey(scope, boat, item, player, scene, out var key) ||
+                        visibility > (byte)ModVisibility.BubbleOnly)
+                        throw new ArgumentException("Supply an exact world operation state key and visibility.");
+                    build.PutBoundState(key, keyId, value, revision, (ModVisibility)visibility);
+                },
+                (index, key, value) => build.CreatedItemBoundState(index, key, value)),
                 ReceiptFor(requestId, onResult));
         }
 

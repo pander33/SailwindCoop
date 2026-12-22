@@ -119,6 +119,19 @@ namespace SailwindCoop.ModApi
             _currentClock = currentClock;
         }
 
+        internal static byte[] EncodeEnvelope(double gameHours, byte[] data)
+        {
+            if (data == null || data.Length > MaxDataBytes)
+                throw new ArgumentException("Bound state value must be non-null and at most " + MaxDataBytes + " bytes.", nameof(data));
+            if (double.IsNaN(gameHours) || double.IsInfinity(gameHours) || gameHours < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(gameHours), "World clock hours must be finite and non-negative.");
+            byte[] value = new byte[HeaderBytes + data.Length];
+            value[0] = Format;
+            BitConverter.GetBytes(gameHours).CopyTo(value, 1);
+            if (data.Length > 0) data.CopyTo(value, HeaderBytes);
+            return value;
+        }
+
         private static uint BindingId(ModStateScope scope, ushort keyId) => (uint)scope << 16 | keyId;
 
         internal void Bind(ModStateScope scope, ushort keyId, ModStateBinding binding)
@@ -370,14 +383,7 @@ namespace SailwindCoop.ModApi
                     WarnOnce(entry, "is too large to save: " + data.Length + " bytes, at most " + MaxDataBytes + ".");
                     continue;
                 }
-                byte[] value = null;
-                if (data != null)
-                {
-                    value = new byte[HeaderBytes + data.Length];
-                    value[0] = Format;
-                    BitConverter.GetBytes(flushCut ?? _hours).CopyTo(value, 1);
-                    data.CopyTo(value, HeaderBytes);
-                }
+                byte[] value = data != null ? EncodeEnvelope(flushCut ?? _hours, data) : null;
                 if (!ordered) { entry.InFlight = true; entry.Sent = value; }
                 bytes += value?.Length ?? HeaderBytes;
                 sent.Add(entry);

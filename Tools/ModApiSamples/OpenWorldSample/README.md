@@ -12,6 +12,12 @@ The countdown advances with confirmed WorldServer calendar packets, including sl
 
 ### Other hooks for mod authors
 
-`StartItemTimer(itemId, hours)` and `TryReadTimer(itemId, out remaining)` expose the same behavior on the game thread. The elected world executor also records the last world day. `VisitCurrentBoat()` records a visit on the local vessel if this client simulates it; `TryReadBoatVisits` reads the projection. `ObservePlace` and `ClosePlace` show how to open and release place interest.
+- `StartItemTimer(itemId, hours)` and `TryReadTimer(itemId, out remaining)` expose the per-item clock-ordered timer on the game thread.
+- The elected world executor records the shared world day (`ScopeGlobal`).
+- `VisitCurrentBoat()` records a visit on the local vessel (`ScopeVessel`) if this client simulates it; `TryReadBoatVisits` reads the projection.
+- `ObservePlace` / `ClosePlace` open and release scene interest (`AcquireScene`).
+- `TryBuyHouse(houseKey, currencyRegion, buyerPlayerId, onDone, out requestId)` atomically charges currency and writes the buyer's `Guid` into `ScopeScene` using `WorldOperation.PutBoundState(..., expectedRevision: 0u)`; `CanUseHouse(houseKey)` checks crew access with `CoopModBridge.IsCrewmate`.
+- `TryExchangeItemForTwo(sourceItemId, outputPrefabA, outputPrefabB, boatIndex, spawnPos, onDone, out requestId)` atomically consumes one item, creates two items on a boat (`boatIndex.HasValue`) or shore (`null`), and initializes their `BoundItemTimers` via `WorldOperation.CreatedItemBoundState`.
+- `TryRecoverPendingOperation(requestId, onStatus)` queries an earlier receipt via `CoopModBridge.QueryWorldOperation` without re-submitting.
 
-Requires a Co-op runtime exposing `HasOpenWorldScopes`; without it, the sample disables itself. The timer and world-day demo additionally need the optional `TryGetSharedGameHours` capability; the timer also requires the clock-ordered binding and its read-only item view. On older runtimes its controls stay disabled, without a native-clock fallback. It is not a house purchase, virtual wallet or item-exchange fallback. A managed test or successful build is not live two-group acceptance.
+Requires a Co-op runtime exposing `HasOpenWorldScopes`; without it, the sample disables itself. The timer and world-day demo additionally need `TryGetSharedGameHours` and `HasClockOrderedItemView`; house purchase and item exchange require `IsWorldOperationAvailable(Id)` (not available in Solo). A managed test or successful build is not live two-group acceptance.

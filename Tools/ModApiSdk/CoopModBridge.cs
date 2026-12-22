@@ -9,6 +9,7 @@ using DescribeWorldOperation = System.Action<
     System.Action<uint>, System.Action<uint, float?, float?>,
     System.Action<int, ushort, UnityEngine.Vector3, UnityEngine.Quaternion, float>,
     System.Action<int, UnityEngine.Vector3, UnityEngine.Quaternion, float>, System.Action<int, int>,
+    System.Action<byte, ushort, uint, System.Guid, string, ushort, byte[], uint, byte>, System.Action<int, ushort, byte[]>,
     System.Action<byte, ushort, uint, System.Guid, string, ushort, byte[], uint, byte>, System.Action<int, ushort, byte[]>>;
 
 namespace SailwindCoop.ModBridge
@@ -792,7 +793,7 @@ namespace SailwindCoop.ModBridge
         {
             // Bounds for the current additive bridge descriptor. The typed runtime remains the authority
             // on the final wire size, native item revisions, coordinates and recipe eligibility.
-            private const int EffectLimit = 16, ValueLimit = 8192, ByteBudget = 16384;
+            private const int EffectLimit = 16, ValueLimit = 8192, BoundHeaderBytes = 9, BoundValueLimit = ValueLimit - BoundHeaderBytes, ByteBudget = 16384;
             private readonly List<Action<Sinks>> _effects = new List<Action<Sinks>>();
             private readonly HashSet<uint> _sources = new HashSet<uint>();
             private int _consumed, _updated, _created, _states, _stateBytes;
@@ -807,6 +808,8 @@ namespace SailwindCoop.ModBridge
                 internal Action<int, int> Charge;
                 internal Action<byte, ushort, uint, Guid, string, ushort, byte[], uint, byte> PutState;
                 internal Action<int, ushort, byte[]> CreatedItemState;
+                internal Action<byte, ushort, uint, Guid, string, ushort, byte[], uint, byte> PutBoundState;
+                internal Action<int, ushort, byte[]> CreatedItemBoundState;
             }
 
             public WorldOperation Consume(uint itemId)
@@ -854,18 +857,42 @@ namespace SailwindCoop.ModBridge
             public WorldOperation PutState(StateKey key, ushort keyId, byte[] value, uint expectedRevision,
                 byte visibility = VisibilityPublic)
             {
-                byte[] detached = AddStateValue(value);
+                byte[] detached = AddStateValue(value, false);
                 _effects.Add(s => s.PutState(key.Scope, key.BoatIndex, key.ItemId, key.PlayerId, key.SceneKey,
                     keyId, detached, expectedRevision, visibility));
                 return this;
             }
 
-            /// <summary>Binds initial state to a previously declared creation, in this operation only.</summary>
+            /// <summary>
+            /// Adds one CAS write wrapped in the BindState timestamp envelope using the confirmed shared world clock.
+            /// Safe to target a (scope, keyId) registered with BindState / BindStateAfterWriteClock.
+            /// </summary>
+            public WorldOperation PutBoundState(StateKey key, ushort keyId, byte[] value, uint expectedRevision,
+                byte visibility = VisibilityPublic)
+            {
+                byte[] detached = AddStateValue(value, true);
+                _effects.Add(s => s.PutBoundState(key.Scope, key.BoatIndex, key.ItemId, key.PlayerId, key.SceneKey,
+                    keyId, detached, expectedRevision, visibility));
+                return this;
+            }
+
+            /// <summary>Binds initial raw state to a previously declared creation, in this operation only.</summary>
             public WorldOperation CreatedItemState(int createdIndex, ushort keyId, byte[] value)
             {
                 if ((uint)createdIndex >= (uint)_created) throw new ArgumentOutOfRangeException("createdIndex");
-                byte[] detached = AddStateValue(value);
+                byte[] detached = AddStateValue(value, false);
                 _effects.Add(s => s.CreatedItemState(createdIndex, keyId, detached));
+                return this;
+            }
+
+            /// <summary>
+            /// Initializes a newly created item's BindState payload using the confirmed shared world clock.
+            /// </summary>
+            public WorldOperation CreatedItemBoundState(int createdIndex, ushort keyId, byte[] value)
+            {
+                if ((uint)createdIndex >= (uint)_created) throw new ArgumentOutOfRangeException("createdIndex");
+                byte[] detached = AddStateValue(value, true);
+                _effects.Add(s => s.CreatedItemBoundState(createdIndex, keyId, detached));
                 return this;
             }
 
@@ -876,13 +903,15 @@ namespace SailwindCoop.ModBridge
                 ++count;
             }
 
-            private byte[] AddStateValue(byte[] value)
+            private byte[] AddStateValue(byte[] value, bool boundEnvelope)
             {
                 CheckRoom(_states);
-                if (value == null || value.Length > ValueLimit || value.Length > ByteBudget - _stateBytes)
+                int maxLen = boundEnvelope ? BoundValueLimit : ValueLimit;
+                int wireLen = value != null ? (value.Length + (boundEnvelope ? BoundHeaderBytes : 0)) : 0;
+                if (value == null || value.Length > maxLen || wireLen > ByteBudget - _stateBytes)
                     throw new ArgumentException("Supply a bounded state value.", "value");
                 ++_states;
-                _stateBytes += value.Length;
+                _stateBytes += wireLen;
                 return CloneBytes(value);
             }
 
@@ -895,10 +924,10 @@ namespace SailwindCoop.ModBridge
             {
                 if (_effects.Count == 0) return null;
                 var steps = _effects.ToArray();
-                return (consume, update, boat, shore, charge, put, init) =>
+                return (consume, update, boat, shore, charge, put, init, putBound, initBound) =>
                 {
                     var sinks = new Sinks { Consume = consume, Update = update, CreateOnBoat = boat, CreateOnShore = shore,
-                        Charge = charge, PutState = put, CreatedItemState = init };
+                        Charge = charge, PutState = put, CreatedItemState = init, PutBoundState = putBound, CreatedItemBoundState = initBound };
                     for (int i = 0; i < steps.Length; i++) steps[i](sinks);
                 };
             }

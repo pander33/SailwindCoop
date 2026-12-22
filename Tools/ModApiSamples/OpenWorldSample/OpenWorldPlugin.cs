@@ -15,11 +15,14 @@ namespace OpenWorldSample
     public sealed class OpenWorldPlugin : BaseUnityPlugin
     {
         public const string Id = "examples.sailwind.openworld";
-        private const ushort Timer = 1, Visits = 2, WorldDay = 3;
+        private const ushort Timer = 1, Visits = 2, WorldDay = 3, HouseOwner = 4;
         private const double DemoDuration = 6;
+        private const int HousePrice = 500;
         private BoundItemTimers _timers;
         private ConfigEntry<KeyboardShortcut> _startShortcut, _readShortcut;
         private readonly Dictionary<ushort, int> _visits = new Dictionary<ushort, int>();
+        private readonly Dictionary<string, Guid> _houseOwners = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        private readonly Dictionary<Guid, string> _pendingOps = new Dictionary<Guid, string>();
         private int _day = -1;
         private Bridge _bridge;
         private IDisposable _place;
@@ -51,6 +54,13 @@ namespace OpenWorldSample
                 }, null, _visits.Clear);
             Bridge.BindState(Id, Bridge.ScopeGlobal, WorldDay, k => BitConverter.GetBytes(_day),
                 (k, bytes, elapsed) => _day = bytes == null ? -1 : NonNegativeInt(bytes), null, () => _day = -1);
+            Bridge.BindState(Id, Bridge.ScopeScene, HouseOwner,
+                k => { Guid owner; return _houseOwners.TryGetValue(k.SceneKey, out owner) && owner != Guid.Empty ? owner.ToByteArray() : null; },
+                (k, bytes, elapsed) => {
+                    if (bytes == null) _houseOwners.Remove(k.SceneKey);
+                    else if (bytes.Length == 16) _houseOwners[k.SceneKey] = new Guid(bytes);
+                    else throw new FormatException("Invalid house owner GUID");
+                }, null, _houseOwners.Clear);
             _bridge.SessionStarted += Started;
             _bridge.SessionEnded += Ended;
             _bridge.NetworkTick += TickWorld;
@@ -155,6 +165,91 @@ namespace OpenWorldSample
 
         public void ClosePlace() { if (_place != null) { _place.Dispose(); _place = null; } }
 
+        public bool TryReadHouseOwner(string houseKey, out Guid owner)
+        {
+            owner = Guid.Empty;
+            return !string.IsNullOrEmpty(houseKey) && _houseOwners.TryGetValue(houseKey, out owner) && owner != Guid.Empty;
+        }
+
+        public bool CanUseHouse(string houseKey)
+        {
+            Guid owner;
+            return TryReadHouseOwner(houseKey, out owner) && Bridge.IsCrewmate(Id, owner);
+        }
+
+        public bool TryBuyHouse(string houseKey, int currencyRegion, Guid buyerPlayerId, Action<byte, string> onDone, out Guid requestId)
+        {
+            requestId = Guid.Empty;
+            if (string.IsNullOrEmpty(houseKey) || buyerPlayerId == Guid.Empty ||
+                Bridge.GetWorldStatus(Id) == Bridge.WorldInactive || !Bridge.IsWorldOperationAvailable(Id))
+                return false;
+            Guid id = Guid.NewGuid();
+            Bridge.WorldOperation op = new Bridge.WorldOperation()
+                .Charge(currencyRegion, HousePrice)
+                .PutBoundState(Key.Scene(houseKey), HouseOwner, buyerPlayerId.ToByteArray(), 0u);
+            if (!Bridge.SubmitWorldOperation(Id, id, op, delegate(byte status, uint[] created, string error)
+            {
+                if (IsTerminalStatus(status)) _pendingOps.Remove(id);
+                if (onDone != null) onDone(status, error);
+            }))
+                return false;
+            _pendingOps[id] = "house:" + houseKey;
+            requestId = id;
+            return true;
+        }
+
+        public bool TryExchangeItemForTwo(
+            uint sourceItemId,
+            int outputPrefabA,
+            int outputPrefabB,
+            ushort? boatIndex,
+            Vector3 spawnPos,
+            Action<byte, uint[], string> onDone,
+            out Guid requestId)
+        {
+            requestId = Guid.Empty;
+            if (sourceItemId == 0u || Bridge.GetWorldStatus(Id) == Bridge.WorldInactive || !Bridge.IsWorldOperationAvailable(Id))
+                return false;
+            Guid id = Guid.NewGuid();
+            Bridge.WorldOperation op = new Bridge.WorldOperation().Consume(sourceItemId);
+            int idxA = boatIndex.HasValue
+                ? op.CreateOnBoat(outputPrefabA, boatIndex.Value, spawnPos, Quaternion.identity, 1f)
+                : op.CreateOnShore(outputPrefabA, spawnPos, Quaternion.identity, 1f);
+            int idxB = boatIndex.HasValue
+                ? op.CreateOnBoat(outputPrefabB, boatIndex.Value, spawnPos + new Vector3(0.25f, 0f, 0f), Quaternion.identity, 1f)
+                : op.CreateOnShore(outputPrefabB, spawnPos + new Vector3(0.25f, 0f, 0f), Quaternion.identity, 1f);
+            byte[] initialTimer = BitConverter.GetBytes(DemoDuration);
+            op.CreatedItemBoundState(idxA, Timer, initialTimer);
+            op.CreatedItemBoundState(idxB, Timer, initialTimer);
+            if (!Bridge.SubmitWorldOperation(Id, id, op, delegate(byte status, uint[] created, string error)
+            {
+                if (IsTerminalStatus(status)) _pendingOps.Remove(id);
+                if (onDone != null) onDone(status, created, error);
+            }))
+                return false;
+            _pendingOps[id] = "exchange:" + sourceItemId;
+            requestId = id;
+            return true;
+        }
+
+        public bool TryRecoverPendingOperation(Guid requestId, Action<byte, uint[], string> onStatus)
+        {
+            if (requestId == Guid.Empty || !Bridge.HasWorldOperations) return false;
+            return Bridge.QueryWorldOperation(Id, requestId, delegate(byte status, uint[] created, string error)
+            {
+                if (IsTerminalStatus(status)) _pendingOps.Remove(requestId);
+                if (onStatus != null) onStatus(status, created, error);
+            });
+        }
+
+        private static bool IsTerminalStatus(byte status)
+        {
+            return status == Bridge.ReceiptApplied ||
+                status == Bridge.ReceiptDuplicateCached ||
+                status == Bridge.ReceiptRejected ||
+                status == Bridge.ReceiptConflict;
+        }
+
         private void OnDestroy()
         {
             if (_bridge == null) return;
@@ -165,6 +260,7 @@ namespace OpenWorldSample
             Bridge.UnbindState(Id, Bridge.ScopeItem, Timer);
             Bridge.UnbindState(Id, Bridge.ScopeVessel, Visits);
             Bridge.UnbindState(Id, Bridge.ScopeGlobal, WorldDay);
+            Bridge.UnbindState(Id, Bridge.ScopeScene, HouseOwner);
         }
     }
 }
