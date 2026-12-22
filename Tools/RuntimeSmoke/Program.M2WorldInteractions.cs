@@ -69,6 +69,16 @@ internal static partial class Program
             new[] { "Dirty", "LastSent" }.All(n => flush.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld &&
                 i.Operand is FieldReference f && f.DeclaringType.Name == "Surface" && f.Name == n)),
             "only a scheduled flush consumes a dirty texture; a stamped request never selects a transport peer");
+        var tick = dirt.Methods.Single(m => m.Name == "Tick");
+        var tickCalls = tick.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>()
+            .Select(m => m.Name).ToList();
+        var resend = dirt.Methods.Single(m => m.Name == "RequestBaseline").Body.Instructions;
+        Assert(tickCalls.IndexOf("ObserveTextureRoute") >= 0 && tickCalls.IndexOf("Apply") > tickCalls.IndexOf("ObserveTextureRoute") &&
+            tickCalls.Contains("RequestBaseline") && !tickCalls.Contains("Submit") &&
+            resend.Any(i => i.OpCode.Code == Code.Newobj && i.Operand is MethodReference m && m.DeclaringType.Name == "DirtRequestMsg") &&
+            resend.Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference f && f.Name == "Action" &&
+                i.Previous.OpCode.Code == Code.Ldc_I4_0),
+            "Tick fences deferred images before Apply and recovers a dropped image with a Baseline (never a second stroke)");
         var ready = dirt.Methods.Single(m => m.Name == "get_WorldReady");
         Assert(ready.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "get_Connected") &&
             new[] { "playing", "currentlyLoading" }.All(name => ready.Body.Instructions.Any(i =>
@@ -178,7 +188,7 @@ internal static partial class Program
                     Receive(3, stale); Receive(4, null); Receive(5, current);
                     Assert(partials.Count == 1, "only the current server's member image gets buffered");
                     Assign(19u, 2u); Receive(6, current);
-                    Assert(partials.Count == 1, "the current simulator no longer receives member texture state");
+                    Assert(partials.Count == 0, "promotion discards the old partial and the simulator does not receive member texture state");
                     dirtType.GetMethod("Clear").Invoke(projection, null);
                     Phase("Failed"); Receive(7, current);
                     Assert(partials.Count == 0, "after exit no chunks survive or enter during disconnection");
@@ -186,6 +196,52 @@ internal static partial class Program
                     peerField.SetValue(client, stale); Phase("Playing");
                     Receive(8, current); Receive(9, stale);
                     Assert(partials.Count == 1, "on rejoin only the replacement server peer is accepted");
+                    // The actual receiver buffers bytes (no Unity texture decode in this harness).
+                    long Address(int scene) => ((long)scene << 32) | uint.MaxValue;
+                    void Part(int scene, ushort index, ushort count, byte[] payload, uint rev = 8, uint actor = 19)
+                    {
+                        var packet = Activator.CreateInstance(stateType);
+                        stateType.GetField("SceneIndex").SetValue(packet, scene);
+                        stateType.GetField("Chunk").SetValue(packet, index);
+                        stateType.GetField("Chunks").SetValue(packet, count);
+                        stateType.GetField("Revision").SetValue(packet, rev);
+                        stateType.GetField("Requester").SetValue(packet, actor);
+                        stateType.GetField("Png").SetValue(packet, payload);
+                        dirtType.GetMethod("OnState").Invoke(projection, new[] { packet, stale });
+                    }
+                    byte[] Ready(int scene)
+                    {
+                        var pending = partials[Address(scene)];
+                        return pending?.GetType().GetField("Ready", hidden)?.GetValue(pending) as byte[];
+                    }
+                    var surfaces = (IDictionary)dirtType.GetField("_surfaces", hidden).GetValue(projection);
+                    var bound = Activator.CreateInstance(dirtType.GetNestedType("Surface", BindingFlags.NonPublic));
+                    surfaces.Add(Address(270), bound);
+                    bool NeedsBaseline() => (bool)bound.GetType().GetField("NeedsBaseline", hidden).GetValue(bound);
+                    Assign(41u, 10u);
+                    Part(270, 0, 2, new byte[] { 0x41 });
+                    Assign(42u, 11u);
+                    Part(270, 1, 2, new byte[] { 0x42 });
+                    Assert(!partials.Contains(Address(270)) && NeedsBaseline(),
+                        "never combine bytes from different observed assignments; a bound surface needs a fresh baseline");
+                    Part(270, 0, 3, new byte[] { 3, 4 });
+                    Part(270, 1, 3, new byte[] { 5, 6 });
+                    Part(270, 2, 3, new byte[] { 7 });
+                    Assert(Ready(270).SequenceEqual(new byte[] { 3, 4, 5, 6, 7 }) && !NeedsBaseline(),
+                        "a fresh ordered image with a shorter last chunk completes and cancels recovery");
+                    Part(271, 0, 2, new byte[] { 1 });
+                    Part(271, 0, 2, new byte[] { 2 }); Part(271, 1, 2, new byte[] { 3 });
+                    Assert(Ready(271).SequenceEqual(new byte[] { 2, 3 }), "a new chunk zero restarts even the same revision and receipt");
+                    Part(272, 0, 3, new byte[] { 1 }); Part(272, 2, 3, new byte[] { 3 }); Part(272, 1, 3, new byte[] { 2 });
+                    Part(273, 0, 2, new byte[] { 1 }); Part(273, 1, 3, new byte[] { 2 });
+                    Part(274, 0, 2, new byte[] { 1 }); Part(274, 1, 2, new byte[] { 2, 3 });
+                    Part(275, 0, 2, new byte[] { 1 }); Part(275, 1, 2, new byte[] { 2 }, actor: 20);
+                    Part(276, 0, 2, new byte[] { 1 }); Part(276, 1, 2, new byte[] { 2 }, rev: 9);
+                    Part(277, 0, 3, new byte[] { 1, 2 }); Part(277, 1, 3, new byte[] { 3 });
+                    Assert(Enumerable.Range(272, 6).All(id => !partials.Contains(Address(id))),
+                        "orphan, gapped or inconsistent count, length, receipt and revision never publish a partial image");
+                    Assign(42u, 12u); Part(278, 1, 2, new byte[] { 9 });
+                    Assert(Ready(270) == null && NeedsBaseline(), "a staged complete image cannot carry over an observed epoch");
                 }
                 finally { dirtInstance.SetValue(null, oldDirt); }
             }
