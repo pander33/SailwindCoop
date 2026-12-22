@@ -248,7 +248,7 @@ namespace SailwindCoop.Sync
         private const float SendInterval = 0.25f;
         private void Flush(Surface surface)
         {
-            if (surface.NeedsCapture)
+            if (surface.NeedsCapture || surface.Png == null)
             {
                 bool changed;
                 try { changed = Capture(surface); }
@@ -298,7 +298,7 @@ namespace SailwindCoop.Sync
             if (msg.Action == DirtAction.Baseline) { Capture(surface); Send(surface); return; }
             var result = new Result();
             if (!surface.Operations.TryBegin(actor, msg.RequestId, result, out var previous))
-            { if (surface.NeedsCapture) Capture(surface); Send(surface, actor, msg.RequestId, previous.Outcome); return; }
+            { if (surface.NeedsCapture || surface.Png == null) Capture(surface); Send(surface, actor, msg.RequestId, previous.Outcome); return; }
             try
             {
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -350,13 +350,15 @@ namespace SailwindCoop.Sync
                 _textureEpoch == epoch && _textureLeader == leader && _textureLocal == local) return;
             bool producerChanged = !ReferenceEquals(_textureClient, client) || _textureTicket != ticket ||
                 _textureBubble != bubble || _textureLeader != leader || _textureLocal != local;
-            foreach (var address in _incoming.Keys)
-                if (_surfaces.TryGetValue(address, out var surface))
-                {
-                    if (producerChanged) surface.Gate.Clear();
-                    surface.NextBaselineRetry = 0f;
-                    surface.NeedsBaseline = true;
-                }
+            foreach (var surface in _surfaces.Values)
+            {
+                bool unconfirmed = producerChanged && surface.Gate.Pending;
+                // Every simulator numbers its own textures, so the previous count cannot judge its images.
+                if (producerChanged) surface.Gate.Clear();
+                if (!unconfirmed && !_incoming.ContainsKey(surface.Key)) continue;
+                surface.NextBaselineRetry = 0f;
+                surface.NeedsBaseline = true;
+            }
             _incoming.Clear();
             _textureClient = client; _textureTicket = ticket; _textureBubble = bubble;
             _textureEpoch = epoch; _textureLeader = leader; _textureLocal = local;

@@ -217,6 +217,8 @@ internal static partial class Program
                     var surfaces = (IDictionary)dirtType.GetField("_surfaces", hidden).GetValue(projection);
                     var bound = Activator.CreateInstance(dirtType.GetNestedType("Surface", BindingFlags.NonPublic));
                     surfaces.Add(Address(270), bound);
+                    bound.GetType().GetField("Id", hidden).SetValue(bound, 270);
+                    bound.GetType().GetField("Index", hidden).SetValue(bound, -1);
                     bool NeedsBaseline() => (bool)bound.GetType().GetField("NeedsBaseline", hidden).GetValue(bound);
                     Assign(41u, 10u);
                     Part(270, 0, 2, new byte[] { 0x41 });
@@ -242,6 +244,27 @@ internal static partial class Program
                         "orphan, gapped or inconsistent count, length, receipt and revision never publish a partial image");
                     Assign(42u, 12u); Part(278, 1, 2, new byte[] { 9 });
                     Assert(Ready(270) == null && NeedsBaseline(), "a staged complete image cannot carry over an observed epoch");
+
+                    // Every simulator numbers its own textures. A crew led by someone else, or merged into
+                    // another bubble, must not wait until the new count passes the old one.
+                    var gate = bound.GetType().GetField("Gate", hidden).GetValue(bound);
+                    void Observed(uint revision, uint pendingStroke)
+                    {
+                        var receive = gate.GetType().GetMethods(hidden).Single(m => m.Name == "Receive");
+                        receive.Invoke(gate, new object[] { revision, (long)revision, 0u, 0u, 19u, null, null });
+                        gate.GetType().GetMethod("Begin", hidden).Invoke(gate, new object[] { pendingStroke });
+                    }
+                    void Whole(uint rev) => Part(270, 0, 1, new byte[] { (byte)rev }, rev, actor: 0);
+                    Whole(3); Observed(50, 0);
+                    bound.GetType().GetField("NeedsBaseline", hidden).SetValue(bound, false);
+                    Assign(42u, 13u); Whole(4);
+                    Assert(Ready(270) == null, "the same simulator never repeats an older texture after a roster change");
+                    Assign(43u, 14u); Whole(4);
+                    Assert(Ready(270).SequenceEqual(new byte[] { 4 }) && !NeedsBaseline(),
+                        "a replacement simulator's lower texture number is current");
+                    Observed(60, 77); partials.Clear();
+                    Assign(44u, 15u); Part(279, 1, 2, new byte[] { 9 });
+                    Assert(NeedsBaseline(), "a stroke the departed simulator never confirmed is replaced by the successor's texture");
                 }
                 finally { dirtInstance.SetValue(null, oldDirt); }
             }
