@@ -220,6 +220,26 @@ internal static class DedicatedItemTests
             Check(!Calls("NotifyDrop").Contains(gate) && !Calls("NotifyPickup").Contains(gate) &&
                 Calls("IsLooseHandoverItem").Contains("CanEnterPendingDynamic"),
                 "the guard must not block explicit player actions or add mounted hooks to loose handover");
+            // CaptureSettledItems passes GetComponent<ShipItem>() here. Static
+            // scenery can still be a valid positive-ID SaveablePrefab; prove the
+            // compiled Unity overloaded null check returns before HasStableIdentity.
+            var observer = items.Methods.Single(m => m.Name == "TryObserveRetainedEmbeddedWall").Body.Instructions;
+            var nullCheck = observer.FirstOrDefault(i =>
+                i.Operand is MethodReference called && called.Name == "op_Equality" &&
+                called.DeclaringType.FullName == "UnityEngine.Object" &&
+                i.Previous?.OpCode.Code == Mono.Cecil.Cil.Code.Ldnull &&
+                i.Previous?.Previous?.OpCode.Code == Mono.Cecil.Cil.Code.Ldarg_0);
+            var nullBranch = nullCheck?.Next;
+            var nullReturn = nullBranch?.OpCode.Code == Mono.Cecil.Cil.Code.Brtrue ||
+                nullBranch?.OpCode.Code == Mono.Cecil.Cil.Code.Brtrue_S
+                ? nullBranch.Operand as Mono.Cecil.Cil.Instruction
+                : nullBranch?.OpCode.Code == Mono.Cecil.Cil.Code.Brfalse ||
+                    nullBranch?.OpCode.Code == Mono.Cecil.Cil.Code.Brfalse_S
+                    ? nullBranch.Next : null;
+            var identity = observer.Single(i => i.Operand is MethodReference called && called.Name == "HasStableIdentity");
+            Check(nullCheck != null && observer.IndexOf(nullCheck) < observer.IndexOf(identity) &&
+                nullReturn?.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_0 && nullReturn.Next?.OpCode.Code == Mono.Cecil.Cil.Code.Ret,
+                "a valid scenery saveable with no live ShipItem must short-circuit before dereferencing item identity");
             var retain = Calls("TryObserveRetainedEmbeddedWall");
             Check(retain.Contains(gate) && retain.Contains("GuardsNativeLampPlacement") &&
                 retain.Contains("CaptureSnapshot") && retain.Contains("get_ItemLedger") &&

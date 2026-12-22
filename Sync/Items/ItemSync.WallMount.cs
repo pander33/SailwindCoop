@@ -20,6 +20,7 @@ namespace SailwindCoop.Sync
             out uint revision)
         {
             revision = 0;
+            if (item == null) return false;
             var sync = Instance;
             if (sync == null || !SessionGateway.IsDedicatedActive || boat == null ||
                 !HasStableIdentity(item, saveable) || !item.wallAttachment || item.nailed || item.held != null ||
