@@ -175,7 +175,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.PetRequest:
                     FurstMateCompat.Receive((PetMessage)msg, fromPeer); break;
                 case MsgType.PostalBoardRequest:
-                    PostalExpansionCompat.OnBoardRequest((PostalBoardRequestMsg)msg, fromPeer); break;
+                    PostalExpansionCompat.OnBoardRequest((PostalBoardRequestMsg)msg); break;
                 case MsgType.PostalBoard:
                     PostalExpansionCompat.OnBoard((PostalBoardMsg)msg); break;
                 case MsgType.ClotheslineRequest:

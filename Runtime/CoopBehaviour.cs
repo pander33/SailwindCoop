@@ -588,6 +588,7 @@ namespace SailwindCoop.Runtime
                     Anchor?.ResetClientResync();
                     Mooring?.ResetClientResync();
                     Damage?.ResetClientResync();
+                    PostalExpansionCompat.OnLeaderReplaced();
                 }
             };
             Dedicated.OnCrewRosterUpdated += _ => Voice?.OnRosterChanged();

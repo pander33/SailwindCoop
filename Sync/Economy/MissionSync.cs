@@ -222,6 +222,7 @@ namespace SailwindCoop.Sync
             ItemOwnership.RefreshMissionBindings();
             _lastSig = BuildSignature(includeMod, out _localBase);
             MissionText = (msg.Missions != null ? msg.Missions.Length : 0) + " missions (crew)";
+            PostalExpansionCompat.RefreshGuestBoard();
 
             if (msg.HasRewardNotice)
             {

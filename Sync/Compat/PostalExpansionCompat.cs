@@ -141,7 +141,6 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        private static CoopNet Net => CoopBehaviour.Instance?.Net;
         internal static bool GuestBoard => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
             SessionGateway.IsBubbleMember() && SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion);
         internal static bool PostalSessionActive => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
@@ -195,7 +194,7 @@ namespace SailwindCoop.Sync
             }, Report);
         }
 
-        internal static void OnBoardRequest(PostalBoardRequestMsg request, NetPeer peer)
+        internal static void OnBoardRequest(PostalBoardRequestMsg request)
         {
             if (!SyncEnabled || !SessionGateway.IsHostOrBubbleLeader() ||
                 !SessionGateway.HasPeerModFeature(ModFeatures.PostalExpansion)) return;
@@ -262,9 +261,17 @@ namespace SailwindCoop.Sync
 
         internal static void OnAuthorityChanged() => Reset();
 
+        /// <summary>Follower: the previous simulator will not answer. Ask the new one.</summary>
+        internal static void OnLeaderReplaced()
+        {
+            Reset();
+            RefreshGuestBoard();
+        }
+
+        // A newer request replaces an unanswered one: its answer predates the change.
         internal static void RefreshGuestBoard()
         {
-            if (_pendingBoard == null && MissionListUI.instance != null) BoardChanged(MissionListUI.instance);
+            if (MissionListUI.instance != null) BoardChanged(MissionListUI.instance);
         }
 
         internal static bool IsLetterMission(Mission mission)
