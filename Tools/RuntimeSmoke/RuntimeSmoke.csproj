@@ -128,6 +128,7 @@
     <Compile Include="..\..\Net\Transport\EmbeddedRelayClient.cs" Link="Net\Transport\EmbeddedRelayClient.cs" />
     <Compile Include="..\..\Net\Transport\EmbeddedRelayWorldPort.cs" Link="Net\Transport\EmbeddedRelayWorldPort.cs" />
     <Compile Include="..\..\Net\Transport\LagRelay.cs" Link="Net\Transport\LagRelay.cs" />
+    <Compile Include="..\..\Net\Transport\EmbeddedRelayInviteOffers.cs" Link="Net\Transport\EmbeddedRelayInviteOffers.cs" />
     <Compile Include="..\..\Net\Transport\SteamJoinLink.cs" Link="Net\Transport\SteamJoinLink.cs" />
     <Compile Include="..\..\Runtime\Session\DedicatedSteamInviteState.cs" Link="Runtime\Session\DedicatedSteamInviteState.cs" />
     <Compile Include="..\..\Runtime\Session\JoinPreferences.cs" Link="JoinPreferences.cs" />

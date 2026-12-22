@@ -23,6 +23,7 @@ internal static class EmbeddedRelayIntegrationTests
             () => TestHostRelayRuntimeLifecycle(withRuntimeAssembly));
         test("M6 DedicatedClientSession manages bounded EmbeddedRelayClient bind, reconnect and teardown",
             () => TestClientRelaySessionLifecycle(withRuntimeAssembly));
+        EmbeddedRelayInviteOfferTests.Run(test);
     }
 
     private static void TestSteamJoinLinkEmbeddedRelay()

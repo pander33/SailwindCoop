@@ -85,7 +85,12 @@ namespace SailwindCoop.Net
         public static void Tick()
         {
             if (!Ready) return;
-            if (RelayInvitations.IsWaiting) RelayInvitations.ObserveAccount(InviteAccount);
+            if (RelayInvitations.IsWaiting || RelayInviteOffers.HasOpen)
+            {
+                ulong account = InviteAccount;
+                RelayInvitations.ObserveAccount(account);
+                RelayInviteOffers.ObserveAccount(account);
+            }
             try { TickCore(); }
             catch (Exception e) { Plugin.Logger.ReportError("[Steam] Callback pump failed", e, ref _tickFailures); }
         }
@@ -155,6 +160,7 @@ namespace SailwindCoop.Net
 
         private static readonly Func<JoinLinkTarget> _takeDedicatedJoinRequest = TakeDedicatedJoinRequestCore;
         private static readonly EmbeddedRelayInvitations RelayInvitations = new EmbeddedRelayInvitations();
+        private static readonly EmbeddedRelayInviteOffers RelayInviteOffers = new EmbeddedRelayInviteOffers();
         private static ulong InviteAccount => IsInviteAvailable ? MyId : 0UL;
 
         // Opt-in only. A window is valid for this signed-in account and this particular menu/attempt.
@@ -170,6 +176,34 @@ namespace SailwindCoop.Net
             RelayInvitations.IsWaiting && RelayInvitations.Capture(InviteAccount, invitingAccount, parsed);
         internal static void SupersedeRelayInvite() => RelayInvitations.DiscardPending();
 
+        // Call after the exact Embedded owner and its real Steam listener are ready. The picker
+        // can use the existing GetInviteFriends; only a deliberate click calls TrySendRelayInvite.
+        internal static bool TryOpenRelayInviteOffer(EmbeddedRelayLifetime lifetime, EmbeddedRelayLifetime.OwnerPermit permit,
+            Func<EmbeddedRelayInviteOffers.Listener> readBoundListener, out EmbeddedRelayInviteOffers.Offer offer)
+        {
+            offer = null;
+            ulong account = InviteAccount;
+            if (!RelayInviteOffers.TryOpen(lifetime, permit, readBoundListener, account, out var opened)) return false;
+            if (InviteAccount != account || !RelayInviteOffers.CanSelect(opened))
+            {
+                RelayInviteOffers.Close(opened);
+                return false;
+            }
+            offer = opened;
+            return true;
+        }
+
+        internal static void CloseRelayInviteOffer(EmbeddedRelayInviteOffers.Offer offer) => RelayInviteOffers.Close(offer);
+        internal static bool TryTakeRelayInviteOffer(EmbeddedRelayInviteOffers.Offer offer, ulong localAccount, out string connect) =>
+            RelayInviteOffers.TryTake(offer, localAccount, out connect);
+
+        internal static bool TrySendRelayInvite(EmbeddedRelayInviteOffers.Offer offer, ulong selectedFriend)
+        {
+            if (!RelayInviteOffers.CanSelect(offer)) return false;
+            try { return Ready && Guarded(() => SendDedicatedInviteCore(null, selectedFriend, offer), false); }
+            finally { RelayInviteOffers.Close(offer); } // Never retry an ambiguous native result on the old click.
+        }
+
         public static bool FailureIsFinal => false;
         public static ulong TakeJoinRequest() => 0UL;
         public static string TakeFailure() => null;
@@ -177,6 +211,7 @@ namespace SailwindCoop.Net
         public static void Shutdown()
         {
             RelayInvitations.Reset();
+            RelayInviteOffers.Reset();
             if (!Ready) return;
             Ready = false;
             try { ShutdownCore(); } catch { }
@@ -233,8 +268,8 @@ namespace SailwindCoop.Net
             SteamNative.GetInviteFriends();
         [MethodImpl(MethodImplOptions.NoInlining)] private static bool IsCurrentFriendCore(ulong steamId) =>
             SteamNative.IsCurrentFriend(steamId);
-        [MethodImpl(MethodImplOptions.NoInlining)] private static bool SendDedicatedInviteCore(string connect, ulong friendId) =>
-            SteamNative.SendDedicatedInvite(connect, friendId);
+        [MethodImpl(MethodImplOptions.NoInlining)] private static bool SendDedicatedInviteCore(string connect, ulong friendId,
+            EmbeddedRelayInviteOffers.Offer relay = null) => SteamNative.SendDedicatedInvite(connect, friendId, relay);
     }
 
     internal sealed class SteamClientRestartRequiredException : InvalidOperationException
@@ -452,13 +487,24 @@ namespace SailwindCoop.Net
 
         public static bool IsCurrentFriend(ulong steamId) => SteamClient.IsValid && new Friend(steamId).IsFriend;
 
-        public static bool SendDedicatedInvite(string connect, ulong friendId)
+        // Both WorldServer variants use the same native friend check and a single explicit invite.
+        // The UDP path cannot supply a raw Relay link; that link comes only from the exact offer.
+        public static bool SendDedicatedInvite(string connect, ulong friendId, EmbeddedRelayInviteOffers.Offer relay = null)
         {
-            if (string.IsNullOrEmpty(connect) || !IsInviteAvailable() || friendId == 0UL || friendId == (ulong)SteamClient.SteamId)
-                return false;
+            if (!IsInviteAvailable() || friendId == 0UL) return false;
+            ulong account = SteamClient.SteamId;
+            if (account == 0UL || friendId == account) return false;
+            if (relay == null)
+            {
+                if (!SteamJoinLink.TryParseTarget(connect, out var parsed) || parsed.Kind != JoinLinkTargetKind.DedicatedServer)
+                    return false;
+            }
+            else if (!SteamLink.TryTakeRelayInviteOffer(relay, account, out connect)) return false;
+
             var friend = new Friend(friendId);
-            // Revalidate friendship at click time rather than trusting a cached picker row.
-            return friend.IsFriend && friend.InviteToGame(connect);
+            // Revalidate friendship and account at click time, not against a cached picker row.
+            return friend.IsFriend && (relay == null || (IsInviteAvailable() && account == (ulong)SteamClient.SteamId)) &&
+                friend.InviteToGame(connect);
         }
 
         public static JoinLinkTarget TakeDedicatedJoinRequest()
