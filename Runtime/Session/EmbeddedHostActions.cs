@@ -1,0 +1,174 @@
+using System;
+using System.IO;
+using BepInEx;
+using SailwindCoop.WorldServer;
+
+namespace SailwindCoop.Runtime
+{
+    /// <summary>
+    /// Single dormant M4 Host action gateway shared by future F8 (<see cref="CoopMenuUI"/>)
+    /// and 3D title/pause menu (<see cref="GameMenuUI"/>) surfaces.
+    /// Public Host remains gated OFF until live Unity acceptance (§9.1-§9.2) completes.
+    /// Never invokes Classic CoopNet, never mints keys during listing/Continue, and routes
+    /// every start, lock, pause, checkpoint, and stop command through the single canonical
+    /// <see cref="EmbeddedHostController"/>.
+    /// </summary>
+    internal sealed class EmbeddedHostActionGateway
+    {
+        private readonly CoopBehaviour _coop;
+
+        internal EmbeddedHostActionGateway(CoopBehaviour coop)
+        {
+            _coop = coop ?? throw new ArgumentNullException(nameof(coop));
+        }
+
+        /// <summary>
+        /// Hard gate from EMBEDDED_AND_DEDICATED_PLAN.md §8.3 / §9.1:
+        /// Public Host buttons in F8 and 3D menus stay disabled until live acceptance passes.
+        /// </summary>
+        internal bool PublicHostMenuEnabled => false;
+
+        internal EmbeddedHostStatus ReadStatus() => _coop.ReadEmbeddedHostStatus();
+
+        internal bool TryListOwnedWorlds(out EmbeddedOwnedWorldSummary[] worlds, out string error)
+        {
+            worlds = Array.Empty<EmbeddedOwnedWorldSummary>();
+            error = "";
+            if (IsolatedUnityQa.FixtureBuild)
+            {
+                error = "Standard owned world listing is unavailable in isolated QA fixture builds.";
+                return false;
+            }
+            try
+            {
+                if (!EmbeddedOwnerProfile.TryReadForListing(Paths.ConfigPath, out var profile,
+                    out bool missingKey, out error))
+                    return false;
+                if (missingKey || profile == null)
+                    return true;
+                worlds = EmbeddedOwnedWorld.ListSummaries(profile.WorldRoot, profile.KeyPath);
+                return true;
+            }
+            catch (Exception e) when (EmbeddedOwnerProfile.IsReadFailure(e) ||
+                e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
+            {
+                error = e.Message;
+                return false;
+            }
+        }
+
+        internal bool TryStartNew(EmbeddedHostController.StandardOwnerAudience audience,
+            EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "")
+        {
+            return _coop.TryStartNewStandardEmbeddedOwnerWithAudience(audience, lanConfig, passcode);
+        }
+
+        internal bool TryStartContinue(Guid worldId, EmbeddedHostController.StandardOwnerAudience audience,
+            EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "")
+        {
+            if (worldId == Guid.Empty) return false;
+            return _coop.TryStartContinueStandardEmbeddedOwnerWithAudience(worldId, audience, lanConfig, passcode);
+        }
+
+        internal bool TrySetSessionLocked(bool locked, out bool effectiveLocked)
+        {
+            effectiveLocked = false;
+            var host = _coop.EmbeddedHost;
+            var client = _coop.Dedicated;
+            return host != null && client != null &&
+                host.TrySetCanonicalSessionLocked(client, locked, out effectiveLocked);
+        }
+
+        internal bool TrySetWorldPaused(bool paused, out bool effectivePaused)
+        {
+            effectivePaused = false;
+            var host = _coop.EmbeddedHost;
+            var client = _coop.Dedicated;
+            return host != null && client != null &&
+                host.TrySetCanonicalWorldPaused(client, paused, out effectivePaused);
+        }
+
+        internal bool TryWriteCheckpoint(out long generation, out string error)
+        {
+            generation = 0L;
+            error = "The Embedded host is unavailable.";
+            var host = _coop.EmbeddedHost;
+            var client = _coop.Dedicated;
+            if (host == null || client == null) return false;
+            return host.TryWriteCanonicalCheckpoint(client, out generation, out error);
+        }
+
+        internal bool TryCancelOwnerReconnectForStop()
+        {
+            var host = _coop.EmbeddedHost;
+            return host != null && !host.RecoveryRequired && host.OwnerReconnect.CancelForStop();
+        }
+
+        internal bool TryRequestSaveAndEndSession(out string error)
+        {
+            error = "";
+            var host = _coop.EmbeddedHost;
+            if (host == null || !_coop.HasCanonicalOwnerSession)
+            {
+                error = "No active canonical Embedded host session to save and end.";
+                return false;
+            }
+            if (host.RecoveryRequired)
+            {
+                error = string.IsNullOrWhiteSpace(host.RecoveryMessage)
+                    ? "World storage recovery is required before saving."
+                    : host.RecoveryMessage;
+                return false;
+            }
+            if (host.OwnerReconnect.Phase != EmbeddedOwnerReconnectPhase.Idle ||
+                ReadStatus().Stage == EmbeddedHostStage.RecoveringOwner)
+            {
+                error = "The owner connection is currently recovering. Wait for reconnect or cancel recovery to stop.";
+                return false;
+            }
+            var approval = _coop.CaptureMainMenuExitApproval();
+            return _coop.TryReturnToMainMenu(approval, out error);
+        }
+    }
+
+    public sealed partial class CoopBehaviour
+    {
+        private EmbeddedHostActionGateway _hostActions;
+        internal EmbeddedHostActionGateway HostActions => _hostActions ?? (_hostActions = new EmbeddedHostActionGateway(this));
+        internal bool HasCanonicalOwnerSession => _ownerJoin != null && CurrentMainMenuExitMode == MainMenuExitMode.EmbeddedHost;
+
+        internal bool TryStartNewStandardEmbeddedOwnerWithAudience(
+            EmbeddedHostController.StandardOwnerAudience audience,
+            EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "")
+        {
+            if (!EmbeddedHostController.IsValidStandardOwnerStartOptions(audience, lanConfig))
+                return false;
+            var client = Dedicated;
+            var host = EmbeddedHost;
+            return !IsolatedUnityQa.FixtureBuild && CanStartOwner() &&
+                !host.RetainsHostedWorld && !host.RecoveryRequired &&
+                client.TryPrepareExplicitNewOwnerProfile(out var profile) &&
+                ReferenceEquals(client, Dedicated) && ReferenceEquals(host, EmbeddedHost) &&
+                TrySelectStandardOwnedWorldForProfile(profile, null, out var selection) &&
+                host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation, audience, lanConfig) &&
+                TryStartPreparedOwner(host, preparation, passcode);
+        }
+
+        internal bool TryStartContinueStandardEmbeddedOwnerWithAudience(Guid worldId,
+            EmbeddedHostController.StandardOwnerAudience audience,
+            EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "")
+        {
+            if (worldId == Guid.Empty ||
+                !EmbeddedHostController.IsValidStandardOwnerStartOptions(audience, lanConfig))
+                return false;
+            var client = Dedicated;
+            var host = EmbeddedHost;
+            return !IsolatedUnityQa.FixtureBuild && CanStartOwner() &&
+                !host.RetainsHostedWorld && !host.RecoveryRequired &&
+                TrySelectStandardEmbeddedOwnedWorld(worldId, out var selection) &&
+                ReferenceEquals(client, Dedicated) && ReferenceEquals(host, EmbeddedHost) &&
+                host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation, audience, lanConfig) &&
+                TryStartPreparedOwner(host, preparation, passcode);
+        }
+    }
+}

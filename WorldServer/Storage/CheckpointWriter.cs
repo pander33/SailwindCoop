@@ -190,15 +190,22 @@ namespace SailwindCoop.WorldServer
                 "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak",
             })
             {
-                if (!TryReadManifestFile(Path.Combine(worldDir, pointerName), out GenerationManifest alternative) || alternative.Generation <= 0) continue;
+                string pointerPath = Path.Combine(worldDir, pointerName);
+                if (File.Exists(pointerPath) && !IsRegularCheckpointEntry(pointerPath))
+                    throw new InvalidDataException("Checkpoint pointer must be a regular local file.");
+                if (!TryReadManifestFile(pointerPath, out GenerationManifest alternative) || alternative.Generation <= 0) continue;
                 if (alternative.SchemaVersion != WorldDatabase.DurableCommandSchemaVersion ||
                     alternative.RequiredDurableFeatures != loaded.RequiredDurableFeatures ||
                     loaded.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures &&
                         !string.Equals(alternative.WorldId, world.WorldId, StringComparison.Ordinal))
                     throw new InvalidDataException("An incompatible checkpoint pointer exists in a durable command world.");
-                string worldStatePath = Path.Combine(worldDir, "generations",
-                    alternative.Generation.ToString("D6", CultureInfo.InvariantCulture), "world-state.bin");
+                string genDir = Path.Combine(worldDir, "generations",
+                    alternative.Generation.ToString("D6", CultureInfo.InvariantCulture));
+                string worldStatePath = Path.Combine(genDir, "world-state.bin");
                 if (!File.Exists(worldStatePath)) continue;
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(genDir, allowMissing: false);
+                if (!IsRegularCheckpointEntry(worldStatePath))
+                    throw new InvalidDataException("Checkpoint world-state file must be a regular local file.");
                 using (var stream = new FileStream(worldStatePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 using (var reader = new BinaryReader(stream))
                 {

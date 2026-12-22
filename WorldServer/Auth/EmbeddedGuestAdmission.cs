@@ -203,6 +203,29 @@ namespace SailwindCoop.WorldServer
                     _host.Database.WorldId, publication.NetId, publication.Scope);
         }
 
+        internal int Maximum => _maximum;
+
+        internal bool CanAdvertiseGuests
+        {
+            get
+            {
+                if (_reading || !Operational || _host.IsSessionLocked || _host.PreparingStop ||
+                    _host.RequiresStorageRecovery || _host.PlayingCount >= _maximum ||
+                    _host.ConnectedPeerCount >= _maximum || _seats.Count >= _maximum)
+                    return false;
+                int guests = 0;
+                foreach (var existing in _seats)
+                    if (existing.Owner == null) ++guests;
+                if (guests >= _maximum - 1)
+                    return false;
+                var pub = _published;
+                if (pub == null || !IsPublishedServerOwner(pub))
+                    return false;
+                // Pure read-only proof check (never calls ForgetOwner on unconnected UDP probes).
+                return ReadProof(pub.Owner.Current) && ReadProof(pub.Current);
+            }
+        }
+
         private bool AllowsGuests(Publication publication)
         {
             // A reversible stop or an operator lock temporarily closes the

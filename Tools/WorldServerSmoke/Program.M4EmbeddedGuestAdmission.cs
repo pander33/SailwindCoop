@@ -55,6 +55,8 @@ internal static partial class Program
             () => TestM6EmbeddedRelayClassifierEnforcement(parent));
         Test("M4 canonical owner controls enforce Lock (preserving playing guests), Pause, manual Checkpoint, and PreparingStop guards",
             () => TestM4EmbeddedOwnerRuntimeControls(parent));
+        Test("M4 canonical LAN bind gates LanHost advertisement on owner publication/lock/stop and ListSummaries is strictly read-only",
+            () => TestM4EmbeddedLanBindAndOwnedWorldList(parent));
     }
 
     private static void TestM4EmbeddedGuestPreparation(string parent)
@@ -551,6 +553,181 @@ internal static partial class Program
         }
 
         Assert(candidate.TryCancel(ticket), "release canonical candidate cleanly");
+    }
+
+    private static void TestM4EmbeddedLanBindAndOwnedWorldList(string parent)
+    {
+        string dir = Path.Combine(parent, "lan-list");
+        string worldsRoot = Path.Combine(dir, "worlds");
+        string missingKey = Path.Combine(dir, "missing-identity.key");
+
+        // 1. Missing root and missing identity key return empty without creating directories or minting keys.
+        Assert(EmbeddedOwnedWorld.ListSummaries(worldsRoot, missingKey).Length == 0 &&
+               !Directory.Exists(worldsRoot) && !File.Exists(missingKey),
+            "ListSummaries must return empty on missing root/key without creating files or directories");
+
+        Directory.CreateDirectory(worldsRoot);
+        Assert(EmbeddedOwnedWorld.ListSummaries(worldsRoot, missingKey).Length == 0 && !File.Exists(missingKey),
+            "ListSummaries must never mint an identity key when missing");
+
+        string ownerKey = M4LocalOwner(dir, out Guid ownerId);
+        var ownerPin = EmbeddedLocalOwnerPin.ReadExisting(ownerKey);
+        var foreignIdentity = IdentityCrypto.GenerateIdentity();
+        string foreignPubHex = IdentityCrypto.ToHex(foreignIdentity.PublicKey);
+
+        // Seed worlds: (a) valid owned, (b) foreign-owned, (c) standalone-plugin, (d) Steam-required,
+        // (e) missing server.config.json, (f) mismatched WorldId in config, (g) banned owner, (h) non-GUID noise folder
+        Guid validGuid = Guid.NewGuid();
+        Guid foreignGuid = Guid.NewGuid();
+        Guid pluginGuid = Guid.NewGuid();
+        Guid steamGuid = Guid.NewGuid();
+        Guid missingCfgGuid = Guid.NewGuid();
+        Guid wrongIdCfgGuid = Guid.NewGuid();
+        Guid bannedOwnerGuid = Guid.NewGuid();
+        void SeedWorld(Guid id, Guid creatorId, string creatorPubHex, string name, int gameDay,
+            bool withPlugin = false, bool requireSteam = false, bool omitConfig = false,
+            string configWorldIdOverride = null, bool banOwner = false)
+        {
+            string wId = id.ToString("N");
+            string wDir = Path.Combine(worldsRoot, wId);
+            var db = WorldDatabase.CreateDefault(wId);
+            db.GameDay = gameDay;
+            db.TimeOfDay = 11.5f;
+            db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+            EmbeddedWorldOrigin.RecordNew(db, creatorId, creatorPubHex);
+            using (var writer = new CheckpointWriter(wDir))
+            {
+                writer.AcquireWorldLock();
+                writer.CreateFreshDurableCommandLayout(db.RequiredDurableFeatures);
+                writer.EnsureTemplate();
+                writer.WriteAdminBaseline(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+            }
+            if (!omitConfig)
+            {
+                var cfg = new ServerConfig
+                {
+                    WorldId = configWorldIdOverride ?? wId,
+                    WorldDirectory = ".",
+                    WorldName = name,
+                    Port = 0,
+                    MaxClients = 3,
+                    RequireScopedAuthorityV1 = true,
+                    EnableServerPlugins = withPlugin,
+                    RequireVerifiedSteamIdentity = requireSteam,
+                };
+                if (banOwner) cfg.BlacklistIds.Add(creatorPubHex);
+                File.WriteAllText(Path.Combine(wDir, "server.config.json"), cfg.ToJson());
+            }
+        }
+
+        SeedWorld(validGuid, ownerId, ownerPin.PublicKey, "My Co-op Sea", gameDay: 7);
+        SeedWorld(foreignGuid, foreignIdentity.PlayerId, foreignPubHex, "Foreign Sea", gameDay: 3);
+        SeedWorld(pluginGuid, ownerId, ownerPin.PublicKey, "Dedicated Plugin Sea", gameDay: 5, withPlugin: true);
+        SeedWorld(steamGuid, ownerId, ownerPin.PublicKey, "Steam Auth Sea", gameDay: 4, requireSteam: true);
+        SeedWorld(missingCfgGuid, ownerId, ownerPin.PublicKey, "Missing Cfg Sea", gameDay: 2, omitConfig: true);
+        SeedWorld(wrongIdCfgGuid, ownerId, ownerPin.PublicKey, "Wrong Id Sea", gameDay: 6, configWorldIdOverride: Guid.NewGuid().ToString("N"));
+        SeedWorld(bannedOwnerGuid, ownerId, ownerPin.PublicKey, "Banned Owner Sea", gameDay: 8, banOwner: true);
+        Directory.CreateDirectory(Path.Combine(worldsRoot, "not-a-guid-folder"));
+
+        var validBefore = M4FileSnapshot(Path.Combine(worldsRoot, validGuid.ToString("N")));
+        var summaries = EmbeddedOwnedWorld.ListSummaries(worldsRoot, ownerKey);
+        var validAfter = M4FileSnapshot(Path.Combine(worldsRoot, validGuid.ToString("N")));
+        Assert(validBefore.SequenceEqual(validAfter), "ListSummaries must never modify files in inspected worlds");
+        Assert(summaries.Length == 7, "ListSummaries must ignore non-GUID folders and inspect all 7 GUID worlds");
+        Assert(summaries[0].WorldGuid == validGuid && summaries[0].CanContinue &&
+               summaries[0].WorldName == "My Co-op Sea" && summaries[0].GameDay == 7 &&
+               summaries[0].Generation >= 1L && string.IsNullOrEmpty(summaries[0].RefusalReason),
+            "First sorted entry must be the continuable owned world with exact metadata");
+        Assert(!summaries.Single(s => s.WorldGuid == foreignGuid).CanContinue, "Foreign-owned world must not be continuable");
+        Assert(!summaries.Single(s => s.WorldGuid == pluginGuid).CanContinue &&
+               summaries.Single(s => s.WorldGuid == pluginGuid).RefusalReason.Contains("Dedicated"),
+            "World requiring standalone server plugins must be flagged non-continuable");
+        Assert(!summaries.Single(s => s.WorldGuid == steamGuid).CanContinue, "Steam-identity-required world must not be continuable");
+        Assert(!summaries.Single(s => s.WorldGuid == missingCfgGuid).CanContinue, "World without server.config.json must not be continuable");
+        Assert(!summaries.Single(s => s.WorldGuid == wrongIdCfgGuid).CanContinue, "World with mismatched config.WorldId must not be continuable");
+        Assert(!summaries.Single(s => s.WorldGuid == bannedOwnerGuid).CanContinue, "World banning local owner must not be continuable");
+
+        // .bak-only recoverable key still lists non-Solo owned worlds cleanly
+        string ownerKeyBak = ownerKey + ".bak";
+        File.Copy(ownerKey, ownerKeyBak, overwrite: true);
+        File.Delete(ownerKey);
+        try
+        {
+            var bakSummaries = EmbeddedOwnedWorld.ListSummaries(worldsRoot, ownerKey);
+            Assert(bakSummaries.Length == 7 && bakSummaries[0].WorldGuid == validGuid && bakSummaries[0].CanContinue,
+                "ListSummaries must support .bak-recoverable owner key parity with SelectCurrent");
+        }
+        finally
+        {
+            File.Move(ownerKeyBak, ownerKey);
+        }
+
+        // 2. Canonical LAN bind validates port, cleans up failed bind on port conflict, and gates LanHost advertisement
+        var selected = EmbeddedOwnedWorld.SelectCurrent(worldsRoot, validGuid, ownerKey);
+        using (var candidate = new EmbeddedStartCandidates())
+        {
+            Assert(candidate.TryPrepare(selected.WorldDirectory, PlayableWorldSelection.ForOwnedWorld(selected), out var ticket) &&
+                candidate.TryOpen(ticket),
+                "prepare and open canonical LAN candidate");
+            Assert(!candidate.TryBindOwnerLanWithGuests(ticket, ownerId, ownerPin.PublicKey, -1, true, "0.20.0", out _, out _) &&
+                   !candidate.TryBindOwnerLanWithGuests(ticket, ownerId, ownerPin.PublicKey, 70000, true, "0.20.0", out _, out _),
+                "Invalid LAN listen ports must be rejected before binding");
+            // Occupy a UDP port so TryBindOwnerLanWithGuests fails on busy port, then verify fallback to port 0 still succeeds cleanly
+            using (var blocker = new System.Net.Sockets.UdpClient(new IPEndPoint(IPAddress.Any, 0)))
+            {
+                int busyPort = ((IPEndPoint)blocker.Client.LocalEndPoint).Port;
+                Assert(!candidate.TryBindOwnerLanWithGuests(ticket, ownerId, ownerPin.PublicKey, busyPort, true, "0.20.0", out _, out _) &&
+                       !candidate.IsBoundEmbeddedLan(ticket),
+                    "Busy LAN port failure must reset transport cleanly without poisoning retry");
+            }
+            Assert(candidate.TryBindOwnerLanWithGuests(ticket, ownerId, ownerPin.PublicKey, 0, true, "0.20.0",
+                out int boundPort, out var admission) && boundPort > 0 && admission != null,
+                "Valid LAN listen bind must succeed with ephemeral port and guest admission after busy-port retry");
+            Assert(candidate.IsBoundEmbeddedLan(ticket) && candidate.IsCurrentCandidateBoundEmbeddedLan,
+                "IsBoundEmbeddedLan must report true for LAN-bound candidate");
+            Assert(candidate.ProbeLanAdvertisementForTest(ticket) == null,
+                "LAN discovery MUST stay silent (null) before the owner connects and publishes");
+            Assert(candidate.TryCancel(ticket), "cancel LAN candidate cleanly");
+        }
+
+        // 3. In-memory admission verifies CanAdvertiseGuests lifecycle:
+        //    false before owner publish -> true when published & unlocked -> false on lock/mid-join-full/Playing-full/PreparingStop/owner-route-false/owner-retire
+        using (var fx = new M4EmbeddedGuestHarness(dir, "lan-adv", maximum: 2))
+        {
+            bool ownerRouteCurrent = true;
+            Assert(!fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests must be false before owner is published");
+            var a = fx.PublishFirstOwner(out var link1, published: () => ownerRouteCurrent);
+            Assert(fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests must become true after owner publishes with free slot");
+
+            // Flipping owner route predicate to false stops advertising without mutating/forgetting owner state
+            ownerRouteCurrent = false;
+            Assert(!fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests must be false when owner route proof is false");
+            ownerRouteCurrent = true;
+            Assert(fx.Gate.CanAdvertiseGuests, "Side-effect-free CanAdvertiseGuests must not retire owner on transient probe");
+
+            fx.Host.SetSessionLocked(true);
+            Assert(!fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests must become false when session is locked");
+            fx.Host.SetSessionLocked(false);
+            Assert(fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests must restore when session unlocks");
+
+            Assert(fx.Host.TryPrepareMenuStop(), "begin reversible menu stop");
+            Assert(!fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests must become false during PreparingStop");
+            fx.Host.CancelMenuStop();
+            Assert(fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests must restore after CancelMenuStop");
+
+            // Mid-join guest B takes the last seat -> advertising stops immediately (even before B reaches Playing)
+            var b = fx.Hello(2, fx.B);
+            Assert(b.Stage == PeerJoinStage.CheckingMods && !fx.Gate.CanAdvertiseGuests,
+                "CanAdvertiseGuests must be false as soon as a mid-join guest occupies the last seat");
+            fx.Apply(b, fx.ReachFence(b));
+            Assert(!fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests must remain false when Playing reaches max capacity");
+
+            // Retire owner -> advertising stays false even after B leaves
+            fx.Host.OnPeerDisconnected(b.SessionId, "guest-left");
+            Assert(fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests restores once a slot opens");
+            fx.Gate.RetireOwner(fx.Lease, link1, 1);
+            Assert(!fx.Gate.CanAdvertiseGuests, "CanAdvertiseGuests must become false once owner is retired");
+        }
     }
 
     private sealed class M4EmbeddedGuestHarness : IDisposable

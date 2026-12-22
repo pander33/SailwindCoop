@@ -1,8 +1,39 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace SailwindCoop.WorldServer
 {
+    internal sealed class EmbeddedOwnedWorldSummary
+    {
+        internal Guid WorldGuid { get; }
+        internal string WorldId { get; }
+        internal string WorldName { get; }
+        internal long Generation { get; }
+        internal int GameDay { get; }
+        internal float TimeOfDay { get; }
+        internal bool IsSoloActivation { get; }
+        internal bool IsWorldPackTransfer { get; }
+        internal bool CanContinue { get; }
+        internal string RefusalReason { get; }
+
+        internal EmbeddedOwnedWorldSummary(Guid worldGuid, string worldId, string worldName,
+            long generation, int gameDay, float timeOfDay,
+            bool isSoloActivation, bool isWorldPackTransfer, bool canContinue, string refusalReason)
+        {
+            WorldGuid = worldGuid;
+            WorldId = worldId ?? "";
+            WorldName = string.IsNullOrWhiteSpace(worldName) ? "Sailwind Co-op" : worldName.Trim();
+            Generation = Math.Max(0L, generation);
+            GameDay = Math.Max(0, gameDay);
+            TimeOfDay = float.IsNaN(timeOfDay) || float.IsInfinity(timeOfDay) ? 0f : timeOfDay;
+            IsSoloActivation = isSoloActivation;
+            IsWorldPackTransfer = isWorldPackTransfer;
+            CanContinue = canContinue;
+            RefusalReason = refusalReason ?? "";
+        }
+    }
+
     // A choice from the caller's private worlds root and selected local slot. It
     // verifies provenance for opening storage, not a join, owner session or admin grant.
     // The controller must pin the current slot and prove possession on the ordinary route.
@@ -44,6 +75,151 @@ namespace SailwindCoop.WorldServer
             string worldId = id.ToString("N");
             string directory = ResolveDirectory(privateRoot, id, allowMissing: true);
             return new EmbeddedOwnedWorld(directory, worldId, EmbeddedLocalOwnerPin.ReadExisting(selectedLocalIdentityPath));
+        }
+
+        private const int MaxListedWorldEntries = 256;
+
+        internal static EmbeddedOwnedWorldSummary[] ListSummaries(string privateRoot, string selectedLocalIdentityPath)
+        {
+            if (string.IsNullOrWhiteSpace(privateRoot) || string.IsNullOrWhiteSpace(selectedLocalIdentityPath))
+                return Array.Empty<EmbeddedOwnedWorldSummary>();
+
+            string fullRoot = Path.GetFullPath(privateRoot);
+            RequireUnlinkedDirectory(fullRoot, allowMissing: true);
+            if (!Directory.Exists(fullRoot))
+                return Array.Empty<EmbeddedOwnedWorldSummary>();
+
+            string fullKey = Path.GetFullPath(selectedLocalIdentityPath);
+            string keyDir = Path.GetDirectoryName(fullKey);
+            if (!string.IsNullOrWhiteSpace(keyDir))
+                RequireUnlinkedDirectory(keyDir, allowMissing: true);
+            RequireRegularIdentityFileIfPresent(fullKey);
+            RequireRegularIdentityFileIfPresent(fullKey + ".bak");
+
+            // Listing NEVER mints an identity key or creates any directories/files.
+            if (!File.Exists(fullKey) && !File.Exists(fullKey + ".bak"))
+                return Array.Empty<EmbeddedOwnedWorldSummary>();
+            var existingOwner = EmbeddedLocalOwnerPin.ReadExisting(fullKey);
+
+            var results = new List<EmbeddedOwnedWorldSummary>();
+            foreach (string candidateDir in Directory.EnumerateDirectories(fullRoot))
+            {
+                if (results.Count >= MaxListedWorldEntries)
+                    break;
+                string leaf = Path.GetFileName(candidateDir);
+                if (string.IsNullOrEmpty(leaf) || leaf.Length != 32 ||
+                    !Guid.TryParseExact(leaf, "N", out Guid worldGuid) || worldGuid == Guid.Empty ||
+                    !string.Equals(leaf, worldGuid.ToString("N"), StringComparison.Ordinal))
+                    continue;
+
+                results.Add(InspectSummary(candidateDir, worldGuid, leaf, fullKey, existingOwner));
+            }
+
+            results.Sort((a, b) =>
+            {
+                int c = b.CanContinue.CompareTo(a.CanContinue);
+                if (c != 0) return c;
+                int g = b.Generation.CompareTo(a.Generation);
+                if (g != 0) return g;
+                return string.Compare(a.WorldId, b.WorldId, StringComparison.Ordinal);
+            });
+            return results.ToArray();
+        }
+
+        private static void RequireRegularIdentityFileIfPresent(string path)
+        {
+            try
+            {
+                var attrs = File.GetAttributes(path);
+                if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                    throw new InvalidDataException("The selected owner identity path must be a regular local file.");
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+
+        private static EmbeddedOwnedWorldSummary InspectSummary(string candidateDir,
+            Guid worldGuid, string worldId, string selectedLocalIdentityPath, EmbeddedLocalOwnerPin existingOwner)
+        {
+            bool isSolo = false;
+            bool isTransfer = false;
+            long generation = 0L;
+            int gameDay = 0;
+            float timeOfDay = 0f;
+            string worldName = "Sailwind Co-op";
+            try
+            {
+                RequireUnlinkedDirectory(candidateDir, allowMissing: false);
+                var expectedSolo = SoloActiveProof.ReadIfCompleted(candidateDir);
+                isSolo = expectedSolo != null;
+                if (!isSolo) CheckpointWriter.RequireUnstagedForHosting(candidateDir);
+                CheckpointWriter.RequireNoPendingReplacement(candidateDir);
+                var owner = isSolo
+                    ? EmbeddedLocalOwnerPin.ReadExactPrimary(selectedLocalIdentityPath)
+                    : existingOwner;
+                using var stopped = CheckpointWriter.OpenExistingStoppedWorld(candidateDir);
+                var solo = SoloActiveProof.ReadIfCompleted(candidateDir);
+                if (expectedSolo == null ? solo != null : !expectedSolo.Matches(solo))
+                    throw new InvalidDataException("The selected Solo activation changed while taking the stopped world lock.");
+                var activation = solo == null ? StoppedWorldPackProof.ReadCompletedActivationIfPresent(candidateDir) : null;
+                isTransfer = activation != null;
+                stopped.ReadStoppedEmbeddedCurrent(out var db, out var current, verifyTemplate: true);
+                generation = current?.Generation ?? 0L;
+                gameDay = db?.GameDay ?? 0;
+                timeOfDay = db?.TimeOfDay ?? 0f;
+                if (!string.Equals(db?.WorldId, worldId, StringComparison.Ordinal))
+                    throw new InvalidDataException("The selected directory does not contain its registered Embedded world.");
+
+                string configPath = Path.Combine(candidateDir, "server.config.json");
+                var config = ServerConfig.ReadRequiredPrimaryConfig(configPath, canonicalDedicated: true, out _);
+                if (!string.IsNullOrWhiteSpace(config.WorldName))
+                    worldName = config.WorldName;
+                if (PlayableWorldStartup.RequiresStandaloneForServerPlugins(config))
+                    throw new InvalidDataException("Server plugins require the standalone Dedicated server.");
+                if (config.RequireVerifiedSteamIdentity)
+                    throw new InvalidDataException("Worlds requiring verified Steam identity require the standalone Dedicated server.");
+                if (!string.Equals(config.WorldId, worldId, StringComparison.Ordinal) ||
+                    !config.PointsAtWorld(configPath, candidateDir))
+                    throw new InvalidDataException("The Embedded world's primary configuration does not match this world.");
+                DedicatedWorldProfile.RejectRawImport(config);
+                PlayableWorldStartup.ValidateRules(candidateDir, config);
+
+                var identityStore = new IdentityStore(config);
+                if (identityStore.IsBanned(owner.PlayerId, owner.PublicKey) ||
+                    (!identityStore.IsWhitelisted(owner.PlayerId, owner.PublicKey) &&
+                     !identityStore.IsAdmin(owner.PlayerId, owner.PublicKey)))
+                    throw new InvalidDataException("The selected local profile is not permitted by this world's access list.");
+
+                owner.RequireUnchanged();
+                owner.RequireExistingOrigin(db);
+                if (solo != null)
+                {
+                    owner.RequireExactPrimaryUnchanged();
+                    solo.RequireSelectedProfile(owner);
+                    solo.VerifySelectedCheckpoint(db, current);
+                    RequireSoloImportRecipient(db, current, solo, config);
+                }
+                else if (activation != null)
+                {
+                    activation.VerifySelectedCheckpoint(db, current);
+                    if (current.Generation == activation.Generation &&
+                        (VanillaOwnerImport.ReadPendingPrivateRecipientForTransfer(db) ?? Guid.Empty) != activation.Recipient)
+                        throw new InvalidDataException("The selected World Pack does not match its recorded private import recipient.");
+                }
+
+                return new EmbeddedOwnedWorldSummary(worldGuid, worldId, worldName,
+                    generation, gameDay, timeOfDay, isSolo, isTransfer, canContinue: true, refusalReason: "");
+            }
+            catch (Exception e) when (e is IOException || e is InvalidDataException ||
+                e is UnauthorizedAccessException || e is ArgumentException ||
+                e is FormatException || e is NotSupportedException ||
+                e is OverflowException || e is System.Security.SecurityException ||
+                e is AggregateException)
+            {
+                string detail = e is AggregateException agg ? (agg.Flatten().InnerExceptions.Count > 0 ? agg.Flatten().InnerExceptions[0].Message : e.Message) : e.Message;
+                return new EmbeddedOwnedWorldSummary(worldGuid, worldId, worldName,
+                    generation, gameDay, timeOfDay, isSolo, isTransfer, canContinue: false, refusalReason: detail);
+            }
         }
 
         internal static EmbeddedOwnedWorld SelectCurrent(string privateRoot, Guid selectedWorldId, string selectedLocalIdentityPath)

@@ -588,6 +588,12 @@ namespace SailwindCoop.WorldServer
             }
 #endif
             PrunePendingAccepts();
+            if (HasOwnerLoopback && _embeddedAdmission == null &&
+                !IPAddress.Loopback.Equals(request.RemoteEndPoint.Address))
+            {
+                request.Reject();
+                return;
+            }
             int inflight = Math.Max(_peersById.Count, _net.ConnectedPeersCount) + _pendingAcceptTicks.Count;
             if (_embeddedAdmission == null &&
                 (_peersById.Count >= _maxClients || _net.ConnectedPeersCount >= _maxClients || inflight >= _maxClients + 8))

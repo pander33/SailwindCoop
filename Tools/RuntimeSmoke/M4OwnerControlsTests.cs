@@ -14,6 +14,7 @@ internal static class M4OwnerControlsTests
     {
         test("M4 EmbeddedOwnerReconnectPolicy enforces exact binding, rejects late post-deadline recovery, and expires monotonically", TestOwnerReconnectPolicy);
         test("M4 EmbeddedHostController wires canonical Lock, Pause, Checkpoint, reconnect swap, and Locked status observation", TestCompiledOwnerControlsWiring);
+        test("M4 EmbeddedHostActionGateway keeps PublicHost gated off, routes through canonical controller, and wires LanGuests", TestWave7HostActionsAndLanConfig);
     }
 
     private static void TestOwnerReconnectPolicy()
@@ -139,5 +140,89 @@ internal static class M4OwnerControlsTests
         Assert(Calls(ehc.Methods.Single(m => m.Name == "ReadStatusOfShell"), "get_Phase") &&
                Calls(ehc.Methods.Single(m => m.Name == "ReadLocalOwnerStatus"), "get_Phase"),
             "EmbeddedHostController status projections must reflect OwnerReconnect Recovering/StopRequested phases");
+    }
+
+    private static void TestWave7HostActionsAndLanConfig()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        bool Calls(MethodDefinition m, string name) =>
+            m != null && m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == name);
+        bool ReferencesType(TypeDefinition t, string typeName) =>
+            t.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                .Any(i => (i.Operand is MemberReference mr && mr.DeclaringType?.Name == typeName) ||
+                          (i.Operand is TypeReference tr && tr.Name == typeName));
+
+        var gateway = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostActionGateway");
+        Assert(!ReferencesType(gateway, "CoopNet"),
+            "EmbeddedHostActionGateway must have zero references to legacy CoopNet");
+
+        // PublicHostMenuEnabled must remain hard-gated to false until §9.2 live Unity acceptance
+        var publicGate = gateway.Methods.Single(m => m.Name == "get_PublicHostMenuEnabled");
+        var opcodes = publicGate.Body.Instructions.Where(i => i.OpCode != Mono.Cecil.Cil.OpCodes.Nop).ToArray();
+        Assert(opcodes.Length == 2 &&
+               opcodes[0].OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_0 &&
+               opcodes[1].OpCode == Mono.Cecil.Cil.OpCodes.Ret,
+            "PublicHostMenuEnabled must stay hard-coded false until live Unity acceptance (§9.2)");
+
+        // ListOwnedWorlds must use TryReadForListing + EmbeddedOwnedWorld.ListSummaries and never mint keys
+        var listWorlds = gateway.Methods.Single(m => m.Name == "TryListOwnedWorlds");
+        Assert(Calls(listWorlds, "TryReadForListing") &&
+               Calls(listWorlds, "ListSummaries") &&
+               !Calls(listWorlds, "TryPrepareExplicitNewOwnerProfile"),
+            "TryListOwnedWorlds must use fail-closed TryReadForListing + read-only ListSummaries and never mint keys");
+
+        // Unified controls route through canonical EmbeddedHostController & MainMenuExitApproval with recovery/reconnect guards
+        var saveEnd = gateway.Methods.Single(m => m.Name == "TryRequestSaveAndEndSession");
+        Assert(Calls(gateway.Methods.Single(m => m.Name == "TrySetSessionLocked"), "TrySetCanonicalSessionLocked") &&
+               Calls(gateway.Methods.Single(m => m.Name == "TrySetWorldPaused"), "TrySetCanonicalWorldPaused") &&
+               Calls(gateway.Methods.Single(m => m.Name == "TryWriteCheckpoint"), "TryWriteCanonicalCheckpoint") &&
+               Calls(gateway.Methods.Single(m => m.Name == "TryCancelOwnerReconnectForStop"), "CancelForStop") &&
+               Calls(saveEnd, "get_HasCanonicalOwnerSession") &&
+               Calls(saveEnd, "get_RecoveryRequired") &&
+               Calls(saveEnd, "get_Phase") &&
+               Calls(saveEnd, "CaptureMainMenuExitApproval") &&
+               Calls(saveEnd, "TryReturnToMainMenu"),
+            "EmbeddedHostActionGateway must route all host actions through canonical controller with recovery/reconnect guards");
+
+        // StartNew validates options BEFORE minting any identity key on disk
+        var coopType = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+        var startNew = coopType.Methods.Single(m => m.Name == "TryStartNewStandardEmbeddedOwnerWithAudience");
+        var startNewCalls = startNew.Body.Instructions
+            .Where(i => i.Operand is MethodReference)
+            .Select(i => ((MethodReference)i.Operand).Name)
+            .ToList();
+        int idxValid = startNewCalls.IndexOf("IsValidStandardOwnerStartOptions");
+        int idxMint = startNewCalls.IndexOf("TryPrepareExplicitNewOwnerProfile");
+        Assert(idxValid >= 0 && idxMint > idxValid,
+            "TryStartNewStandardEmbeddedOwnerWithAudience must validate audience/LAN options BEFORE minting an identity key");
+
+        // StandardOwnerPreparation.TryBind wires canonical LAN bind
+        var ehc = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController");
+        var prep = ehc.NestedTypes.Single(t => t.Name == "StandardOwnerPreparation");
+        Assert(Calls(prep.Methods.Single(m => m.Name == "TryBind"), "TryBindOwnerLanWithGuests"),
+            "StandardOwnerPreparation.TryBind must wire canonical TryBindOwnerLanWithGuests");
+
+        // Runtime behavioral verification of EmbeddedHostController.IsValidStandardOwnerStartOptions
+        Program.WithRuntimeAssembly(asm =>
+        {
+            var ehcRt = asm.GetType("SailwindCoop.Runtime.EmbeddedHostController");
+            var audEnum = ehcRt.GetNestedType("StandardOwnerAudience", System.Reflection.BindingFlags.NonPublic);
+            var lanCfgType = ehcRt.GetNestedType("EmbeddedLanBindConfig", System.Reflection.BindingFlags.NonPublic);
+            var validate = ehcRt.GetMethod("IsValidStandardOwnerStartOptions",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            object MakeLan(int p, bool adv) => Activator.CreateInstance(lanCfgType,
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null,
+                new object[] { p, adv }, null);
+            bool Check(string aud, int p, bool adv) =>
+                (bool)validate.Invoke(null, new object[] { Enum.Parse(audEnum, aud), MakeLan(p, adv) });
+
+            Assert(Check("OwnerOnly", 0, false), "OwnerOnly with empty LAN config must be valid");
+            Assert(!Check("OwnerOnly", 7777, false) && !Check("LocalGuests", 0, true) && !Check("SteamRelayOnly", 7777, true),
+                "Non-LAN audiences must reject non-empty EmbeddedLanBindConfig");
+            Assert(Check("LanGuests", 0, false) && Check("LanGuests", 7777, true) && Check("LanGuests", 65535, false),
+                "LanGuests with port 0..65535 must be valid");
+            Assert(!Check("LanGuests", -1, false) && !Check("LanGuests", 65536, true),
+                "LanGuests with out-of-range port must be rejected");
+        });
     }
 }

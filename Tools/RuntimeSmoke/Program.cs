@@ -4848,7 +4848,7 @@ internal static partial class Program
         }
     }
 
-    private static void WithRuntimeAssembly(Action<Assembly> check)
+    internal static void WithRuntimeAssembly(Action<Assembly> check)
     {
         string pluginPath = ItemReliabilityTests.PluginPath();
         string pluginDir = Path.GetDirectoryName(pluginPath);

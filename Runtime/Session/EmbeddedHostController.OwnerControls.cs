@@ -77,8 +77,9 @@ namespace SailwindCoop.Runtime
                 liveEpoch != _publishedOwnerScope.WorldEpoch)
                 return false;
 
+            bool loopbackOnly = !_startCandidates.IsBoundEmbeddedLan(link.Owner.Candidate);
             var status = _startCandidates.ReadHostStatus(ReadStatusOfShell(),
-                EmbeddedHostStatus.Owner.LostPublishedRoute, privateLoopback: true);
+                EmbeddedHostStatus.Owner.LostPublishedRoute, privateLoopback: loopbackOnly);
             if (status.Stage != EmbeddedHostStage.RecoveringOwner)
                 return false;
 

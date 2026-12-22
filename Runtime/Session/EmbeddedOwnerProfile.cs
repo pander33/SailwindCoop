@@ -35,6 +35,56 @@ namespace SailwindCoop.Runtime
             return failures.Count != 0;
         }
 
+        internal static bool TryReadForListing(string configDirectory, out EmbeddedOwnerProfile profile,
+            out bool missingKey, out string error)
+        {
+            profile = null;
+            missingKey = false;
+            error = "";
+            var lease = LocalInstanceSlot.ReadActiveOwnerLease();
+            if (lease == null)
+            {
+                error = "The local profile slot is unavailable or requires recovery.";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(configDirectory))
+            {
+                error = "The configuration directory is unavailable.";
+                return false;
+            }
+            try
+            {
+                string directory = Normalize(configDirectory);
+                string key = KeyPathFor(directory, lease);
+                string keyDir = Path.GetDirectoryName(key);
+                EmbeddedOwnedWorld.RequireUnlinkedDirectory(directory, allowMissing: false);
+                if (!string.IsNullOrWhiteSpace(keyDir))
+                    EmbeddedOwnedWorld.RequireUnlinkedDirectory(keyDir, allowMissing: true);
+                CheckOrdinaryIfPresent(key);
+                CheckOrdinaryIfPresent(key + ".bak");
+                if (!File.Exists(key) && !File.Exists(key + ".bak"))
+                {
+                    missingKey = true;
+                    return true;
+                }
+                VerifyKeyLocation(key);
+                var pin = EmbeddedLocalOwnerPin.ReadExisting(key);
+                if (!LocalInstanceSlot.IsActiveOwnerLease(lease))
+                {
+                    error = "The active local profile slot changed while reading the owner key.";
+                    return false;
+                }
+                VerifyKeyLocation(key);
+                profile = new EmbeddedOwnerProfile(lease, directory, key, pin);
+                return true;
+            }
+            catch (Exception e) when (IsReadFailure(e))
+            {
+                error = e.Message;
+                return false;
+            }
+        }
+
         internal static bool TryRead(string configDirectory, out EmbeddedOwnerProfile profile)
         {
             profile = null;
@@ -168,6 +218,7 @@ namespace SailwindCoop.Runtime
                     throw new InvalidDataException("The selected owner key must be an ordinary local profile file.");
             }
             catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
         }
     }
 

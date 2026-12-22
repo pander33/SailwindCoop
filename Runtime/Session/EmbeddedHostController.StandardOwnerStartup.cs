@@ -7,17 +7,35 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class EmbeddedHostController
     {
+        internal readonly struct EmbeddedLanBindConfig
+        {
+            internal readonly int ListenPort;
+            internal readonly bool AdvertiseLan;
+
+            internal EmbeddedLanBindConfig(int listenPort, bool advertiseLan)
+            {
+                ListenPort = listenPort;
+                AdvertiseLan = advertiseLan;
+            }
+
+            internal bool IsValid => ListenPort >= 0 && ListenPort <= ushort.MaxValue;
+            internal bool IsEmpty => ListenPort == 0 && !AdvertiseLan;
+        }
+
         private sealed class StandardOwnerPreparation : OwnerPreparation
         {
             private readonly StandardOwnerAudience _audience;
+            private readonly EmbeddedLanBindConfig _lanConfig;
             private EmbeddedGuestAdmission _guestAdmission;
             internal override EmbeddedGuestAdmission GuestAdmission => _guestAdmission;
 
             internal StandardOwnerPreparation(EmbeddedStartCandidates.Ticket ticket, DedicatedClientSession client,
-                EmbeddedOwnerProfile profile, StandardOwnerAudience audience) : base(ticket, client)
+                EmbeddedOwnerProfile profile, StandardOwnerAudience audience,
+                EmbeddedLanBindConfig lanConfig = default) : base(ticket, client)
             {
                 if (!TryPinProfile(profile)) throw new InvalidOperationException("The selected owner does not match the prepared world.");
                 _audience = audience;
+                _lanConfig = lanConfig;
             }
 
             internal override bool Revalidate() => Profile.VerifyStandardLocation(Candidate.Selection) &&
@@ -42,6 +60,12 @@ namespace SailwindCoop.Runtime
                     return false;
                 if (_audience == StandardOwnerAudience.OwnerOnly)
                     return host._startCandidates.TryBindOwnerLoopback(Candidate, Profile.PlayerId, Profile.PublicKey, out port);
+                if (_audience == StandardOwnerAudience.LanGuests)
+                {
+                    if (!_lanConfig.IsValid) return false;
+                    return host._startCandidates.TryBindOwnerLanWithGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
+                        _lanConfig.ListenPort, _lanConfig.AdvertiseLan, Plugin.Version, out port, out _guestAdmission);
+                }
                 if (_audience != StandardOwnerAudience.LocalGuests &&
                     _audience != StandardOwnerAudience.SteamRelayOnly)
                     return false;
@@ -105,14 +129,24 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        internal static bool IsValidStandardOwnerStartOptions(StandardOwnerAudience audience,
+            EmbeddedLanBindConfig lanConfig)
+        {
+            bool validAudience = audience == StandardOwnerAudience.OwnerOnly ||
+                audience == StandardOwnerAudience.LocalGuests ||
+                audience == StandardOwnerAudience.LanGuests ||
+                audience == StandardOwnerAudience.SteamRelayOnly;
+            if (!validAudience) return false;
+            return audience == StandardOwnerAudience.LanGuests ? lanConfig.IsValid : lanConfig.IsEmpty;
+        }
+
         internal bool TryPrepareStandardEmbeddedOwner(DedicatedClientSession client, PlayableWorldSelection selection,
-            out OwnerPreparation preparation, StandardOwnerAudience audience = StandardOwnerAudience.OwnerOnly)
+            out OwnerPreparation preparation, StandardOwnerAudience audience = StandardOwnerAudience.OwnerOnly,
+            EmbeddedLanBindConfig lanConfig = default)
         {
             preparation = null;
             if (IsolatedUnityQa.FixtureBuild || client?.State != DedicatedClientState.Idle ||
-                (audience != StandardOwnerAudience.OwnerOnly &&
-                 audience != StandardOwnerAudience.LocalGuests &&
-                 audience != StandardOwnerAudience.SteamRelayOnly) ||
+                !IsValidStandardOwnerStartOptions(audience, lanConfig) ||
                 !EmbeddedOwnerProfile.TryRead(Paths.ConfigPath, out var profile) ||
                 !profile.VerifyStandardLocation(selection) || !profile.VerifySelection(selection, Paths.ConfigPath)) return false;
             try
@@ -122,7 +156,7 @@ namespace SailwindCoop.Runtime
                 bool retained = false;
                 try
                 {
-                    var exact = new StandardOwnerPreparation(ticket, client, profile, audience);
+                    var exact = new StandardOwnerPreparation(ticket, client, profile, audience, lanConfig);
                     if (!exact.CanConnectNext(client) || !_startCandidates.CanOpenCandidate(ticket) ||
                         (audience != StandardOwnerAudience.OwnerOnly && !_startCandidates.CanPrepareLocalGuests(ticket)))
                         return false;

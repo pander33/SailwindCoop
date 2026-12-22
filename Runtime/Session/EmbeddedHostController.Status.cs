@@ -138,7 +138,8 @@ namespace SailwindCoop.Runtime
                         state = EmbeddedHostStatus.Owner.PublishedRoute;
                 }
                 // Local diagnostics only. A reserved ephemeral port is not a join target.
-                return _startCandidates.ReadHostStatus(core, state, privateLoopback: true);
+                bool loopbackOnly = !_startCandidates.IsCurrentCandidateBoundEmbeddedLan;
+                return _startCandidates.ReadHostStatus(core, state, privateLoopback: loopbackOnly);
             }
             var host = _host;
             var owner = EmbeddedHostStatus.Owner.NotPublished;
@@ -203,7 +204,10 @@ namespace SailwindCoop.WorldServer
             SailwindCoop.Runtime.EmbeddedHostStatus.Owner owner, bool privateLoopback)
         {
             var host = HasCandidate ? _host : null;
-            int port = host != null && privateLoopback && _transport?.IsBoundEmbeddedOwnerLoopback == true
+            bool isLan = _transport?.IsBoundEmbeddedOwnerLan == true;
+            int port = host != null && (privateLoopback
+                ? _transport?.IsBoundEmbeddedOwnerLoopback == true && !isLan
+                : isLan)
                 ? _transport.BoundPort : 0;
             return SailwindCoop.Runtime.EmbeddedHostStatus.Read(host, shell, owner, port, privateLoopback);
         }
