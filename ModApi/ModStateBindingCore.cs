@@ -112,6 +112,39 @@ namespace SailwindCoop.ModApi
 
         internal bool IsBound(ModStateScope scope, ushort keyId) => _bindings.ContainsKey(BindingId(scope, keyId));
 
+        internal readonly struct DiagnosticCounts
+        {
+            internal readonly int World, Vessels, Items, Players, Places, QueuedKeys, AwaitingReceipts;
+
+            internal DiagnosticCounts(int world, int vessels, int items, int players, int places, int queuedKeys, int awaitingReceipts)
+            {
+                World = world;
+                Vessels = vessels;
+                Items = items;
+                Players = players;
+                Places = places;
+                QueuedKeys = queuedKeys;
+                AwaitingReceipts = awaitingReceipts;
+            }
+        }
+
+        // Main-thread observation only: counts registered binding schemas and this world's
+        // pending work. Do not query authority, capture state, run callbacks or show key IDs.
+        internal DiagnosticCounts ReadDiagnostics()
+        {
+            int world = 0, vessels = 0, items = 0, players = 0, places = 0;
+            foreach (uint binding in _bindings.Keys)
+                switch ((ModStateScope)(binding >> 16))
+                {
+                    case ModStateScope.Global: world++; break;
+                    case ModStateScope.Vessel: vessels++; break;
+                    case ModStateScope.Item: items++; break;
+                    case ModStateScope.Player: players++; break;
+                    case ModStateScope.Scene: places++; break;
+                }
+            return new DiagnosticCounts(world, vessels, items, players, places, _toWrite.Count, _requests.Count);
+        }
+
         internal bool MarkChanged(ModStateKeyRef key, ushort keyId)
         {
             if (_inCallback > 0 || !IsBound(key.Scope, keyId) || !_port.IsAuthorityFor(key)) return false;

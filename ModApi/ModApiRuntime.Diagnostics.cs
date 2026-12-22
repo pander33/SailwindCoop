@@ -109,6 +109,38 @@ namespace SailwindCoop.ModApi
             }
         }
 
+        private static void AppendModSynchronization(StringBuilder text, bool worldJoined,
+            ModWorldStatus worldPolicy, bool selfSynced)
+        {
+            text.Append(" | World policy: ");
+            if (worldJoined) text.Append(worldPolicy);
+            else text.Append("not joined");
+            text.Append(" | Sync: ").Append(worldJoined && worldPolicy == ModWorldStatus.Inactive ? "inactive" :
+                selfSynced ? "self-managed" : "adapter allowed if installed");
+        }
+
+        private static void AppendModBindingDiagnostics(StringBuilder text, ModStateBindingCore.DiagnosticCounts counts)
+        {
+            text.Append("\n  State bindings: ");
+            bool any = false;
+            AppendScope("world", counts.World);
+            AppendScope("vessel", counts.Vessels);
+            AppendScope("item", counts.Items);
+            AppendScope("player", counts.Players);
+            AppendScope("place", counts.Places);
+            if (!any) text.Append("none");
+            text.Append(" | Queued changes: ").Append(counts.QueuedKeys)
+                .Append(" | Awaiting receipts: ").Append(counts.AwaitingReceipts);
+
+            void AppendScope(string label, int count)
+            {
+                if (count == 0) return;
+                if (any) text.Append(", ");
+                text.Append(label).Append('=').Append(count);
+                any = true;
+            }
+        }
+
         // F8 reads this only at layout time. No payloads, player identities or config values.
         internal static string DescribeSession()
         {
@@ -132,6 +164,9 @@ namespace SailwindCoop.ModApi
                     text.Append('\n').Append(handle.ModGuid).Append(" schema ").Append(view.SchemaVersion)
                         .Append(" (").Append(handle.Spec.Requirement).Append("): ").Append(view.Status)
                         .Append(" / ").Append(view.Reason);
+                    bool worldJoined = view.Topology == SessionTopology.Dedicated || view.Topology == SessionTopology.EmbeddedBubble;
+                    AppendModSynchronization(text, worldJoined, handle.ScopeService.WorldStatus,
+                        ModSyncOwnership.SynchronizesItself(handle.ModGuid));
                     if (view.HasCompatiblePeer) text.Append(" | peer");
                     if (view.HasServerEndpoint) text.Append(" | server");
                     if (view.ConsumablesReady) text.Append(" | consumables");
@@ -143,6 +178,7 @@ namespace SailwindCoop.ModApi
                         text.Append(" | faults=").Append(handle.Faults.TotalErrors);
                         if (handle.Faults.IsTripped) text.Append(" (TRIPPED)");
                     }
+                    AppendModBindingDiagnostics(text, handle.StateBindings.ReadDiagnostics());
                 }
                 return text.ToString();
             }

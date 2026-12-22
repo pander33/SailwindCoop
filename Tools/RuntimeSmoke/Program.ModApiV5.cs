@@ -10,6 +10,8 @@ internal static partial class Program
 {
     private static void RunModApiV5Tests()
     {
+        Test("Mod API v5 F8: effective world policy and self-sync owner are separate from registration requirements", VerifyModApiV5DiagnosticOwnership);
+        Test("Mod API v5 F8: binding diagnostics count real queued and sent writes without reading private state", VerifyModApiV5DiagnosticBindings);
         Test("Mod API v5: the Embedded host's own mods become the world's requirements", VerifyModApiV5HostRequirements);
         Test("Mod API v5: a built-in adapter yields to a self-synchronizing or inactive mod", VerifyModApiV5AdapterYield);
         Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
