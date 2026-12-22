@@ -35,7 +35,7 @@ namespace SailwindCoop.ModApi
                 var coop = CoopBehaviour.Instance;
                 var client = coop.Dedicated;
                 var authority = coop.Authority;
-                if (!Guid.TryParse(client.WorldId, out Guid world) ||
+                if (client == null ||
                     forWrite && authority?.HasBubbleAssignment != true)
                     return false;
 
@@ -52,7 +52,7 @@ namespace SailwindCoop.ModApi
                 bool live = LocalInstanceSlot.WithActiveLease(slot =>
                 {
                     witness = new ModWorldOperationRoute(client, client.JoinTicket, client.SessionId,
-                        world, client.WorldEpoch, client.PlayerId, slot, client.AssignedNetId,
+                        client.WorldId, client.WorldEpoch, client.PlayerId, slot, client.AssignedNetId,
                         authority?.ActiveBubbleId ?? 0, authority?.ActiveBubbleEpoch ?? 0);
                     return witness.IsValid;
                 });

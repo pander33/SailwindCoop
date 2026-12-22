@@ -10,11 +10,13 @@ namespace SailwindCoop.ModApi
         internal readonly object Client;
         internal readonly long Ticket;
         internal readonly ulong Session, Epoch;
-        internal readonly Guid World, Player;
+        // The server publishes a bounded opaque identifier. Even GUID-shaped spellings are distinct.
+        internal readonly string World;
+        internal readonly Guid Player;
         internal readonly int Profile;
         internal readonly uint Actor, Bubble, BubbleEpoch;
 
-        internal ModWorldOperationRoute(object client, long ticket, ulong session, Guid world, ulong epoch,
+        internal ModWorldOperationRoute(object client, long ticket, ulong session, string world, ulong epoch,
             Guid player, int profile, uint actor, uint bubble, uint bubbleEpoch)
         {
             Client = client;
@@ -29,9 +31,10 @@ namespace SailwindCoop.ModApi
             BubbleEpoch = bubbleEpoch;
         }
 
-        internal bool IsValid => Client != null && Ticket > 0 && Session != 0 && World != Guid.Empty &&
+        internal bool IsValid => Client != null && Ticket > 0 && Session != 0 &&
+            !string.IsNullOrWhiteSpace(World) && World.Length <= 128 &&
             Epoch != 0 && Player != Guid.Empty && Profile >= 0 && Actor > 1;
-        internal bool SameWorldProfile(ModWorldOperationRoute other) => World == other.World && Epoch == other.Epoch &&
+        internal bool SameWorldProfile(ModWorldOperationRoute other) => string.Equals(World, other.World, StringComparison.Ordinal) && Epoch == other.Epoch &&
             Player == other.Player && Profile == other.Profile;
         internal bool SameSession(ModWorldOperationRoute other) => SameWorldProfile(other) &&
             ReferenceEquals(Client, other.Client) && Ticket == other.Ticket && Session == other.Session && Actor == other.Actor;
@@ -70,7 +73,8 @@ namespace SailwindCoop.ModApi
         private readonly struct History
         {
             // Do not keep retired Unity/Dedicated client instances alive across worlds.
-            private readonly Guid _world, _player;
+            private readonly string _world;
+            private readonly Guid _player;
             private readonly ulong _epoch;
             private readonly int _profile;
             private readonly byte[] _intent; // Digest, never the serialized command.
@@ -91,7 +95,7 @@ namespace SailwindCoop.ModApi
                     if (_intent[i] != reply.Intent[i]) return false;
                 return true;
             }
-            internal bool Matches(ModWorldOperationRoute route) => route.World == _world && route.Epoch == _epoch &&
+            internal bool Matches(ModWorldOperationRoute route) => string.Equals(route.World, _world, StringComparison.Ordinal) && route.Epoch == _epoch &&
                 route.Player == _player && route.Profile == _profile;
         }
 

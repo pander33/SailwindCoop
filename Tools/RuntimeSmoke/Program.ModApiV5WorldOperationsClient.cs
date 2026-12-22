@@ -9,6 +9,7 @@ internal static partial class Program
     private static void RunModApiV5WorldOperationsClientTests()
     {
         Test("Mod API v5 client builds one bounded operation with observed revisions and stable coordinates", VerifyWorldOperationBuilder);
+        Test("Mod API v5 accepts opaque world IDs and fences each exact spelling", VerifyWorldOperationTextWorlds);
         Test("Mod API v5 client resolves the same receipt after reconnect without replaying a purchase", VerifyWorldOperationReconnect);
         Test("Mod API v5 client fences preparation, teardown and ambiguous send failures", VerifyWorldOperationSendBoundaries);
         Test("Mod API v5 client only settles a durably proven result for the exact exchange and intent", VerifyWorldOperationReceiptEvidence);
@@ -30,7 +31,8 @@ internal static partial class Program
         private readonly object _client;
         private readonly Assembly _assembly;
         private readonly object _session = new object();
-        internal Guid World = Guid.NewGuid(), Player = Guid.NewGuid();
+        internal string World = Guid.NewGuid().ToString("N");
+        internal Guid Player = Guid.NewGuid();
         internal long Ticket = 3;
         internal ulong Epoch = 7, Session = 14;
         internal uint Actor = 4, Bubble = 5, BubbleEpoch = 19;
@@ -194,6 +196,32 @@ internal static partial class Program
             (uint)F(F(states.GetValue(1), "Write"), "ExpectedRevision") == 0 &&
             ((byte[])F(F(states.GetValue(1), "Write"), "Value"))[0] == 7,
             "state uses the creation placeholder and keeps detached bytes and explicit CAS");
+    });
+
+    private static void VerifyWorldOperationTextWorlds() => WithRuntimeAssembly(asm =>
+    {
+        var p=new WorldOperationProbe(asm);
+        foreach (var invalid in new[]{null,"","  ",new string('x',129)})
+        {
+            p.World=invalid; Assert(!p.Available && !p.Query(Guid.NewGuid()),"A missing or over-limit world cannot bind a receipt.");
+        }
+        p.World=new string('x',128); Assert(p.Available,"The protocol permits 128 characters.");
+        const string world="Old-Ankh Market / Ω";
+        p.World=world;
+        var id=Guid.NewGuid();
+        Assert(p.Charge(id),"A legitimate opaque Dedicated world ID can submit.");
+        p.Published=false;p.Tick(ending:true);p.Published=true;p.Ticket++;p.Session++;p.Actor++;
+        foreach(var different in new[]{"old-Ankh Market / Ω",world+" ","Old-Ankh Market / O"})
+        {
+            p.World=different;Assert(!p.Query(id),"Receipt identity uses exact, unnormalized text.");
+        }
+        p.World=world;
+        Assert(!p.Charge(id) && p.Query(id) && p.Reply(id,"Applied",p.Route),"Reconnect reads the same opaque world's receipt without resending the purchase.");
+        p.Tick();
+        var guid=Guid.NewGuid();var other=Guid.NewGuid();
+        p.World=guid.ToString("D");Assert(p.Charge(other),"A GUID-shaped ID remains valid.");
+        p.Published=false;p.Tick(ending:true);p.Published=true;p.Ticket++;p.Session++;
+        p.World=guid.ToString("N");Assert(!p.Query(other),"Different wire strings are not collapsed by GUID parsing.");
     });
 
     private static void VerifyWorldOperationReconnect() => WithRuntimeAssembly(asm =>
@@ -365,7 +393,7 @@ internal static partial class Program
     private static void VerifyWorldOperationLifetimeBudget() => WithRuntimeAssembly(asm =>
     {
         var p = new WorldOperationProbe(asm);
-        Guid firstWorld = p.World, firstId = Guid.NewGuid();
+        string firstWorld = p.World; Guid firstId = Guid.NewGuid();
         for (int world = 0; world < 8; ++world)
         {
             for (int group = 0; group < 8; ++group)
@@ -374,7 +402,7 @@ internal static partial class Program
                     Assert(p.Charge(world == 0 && group == 0 && i == 0 ? firstId : Guid.NewGuid()), "scoped pending write");
                 p.TimeoutTick();
             }
-            p.World = Guid.NewGuid();
+            p.World = Guid.NewGuid().ToString("N");
         }
         Assert(p.Packets.Count == 1024 && !p.Charge(Guid.NewGuid()) && p.Query(Guid.NewGuid()),
             "lifetime cap stops only new writes and never silently evicts ambiguity");
@@ -383,7 +411,7 @@ internal static partial class Program
         Assert(!p.Charge(firstId) && p.Query(firstId) && p.Reply(firstId, "Conflict", p.Route),
             "the original scope can still resolve the oldest key at lifetime capacity");
         p.Tick();
-        p.World = Guid.NewGuid();
+        p.World = Guid.NewGuid().ToString("N");
         Assert(p.Charge(Guid.NewGuid()), "a durable conflict frees one process write slot");
     });
 
