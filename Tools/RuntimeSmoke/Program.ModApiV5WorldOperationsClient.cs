@@ -241,6 +241,13 @@ internal static partial class Program
         byte[] ownerBytes = Guid.NewGuid().ToByteArray();
         byte[] timerBytes = BitConverter.GetBytes(6.0d);
 
+        // Invalid ModStateKeyRef (Item(0), Player(Guid.Empty)) must throw immediately in PutBoundState.
+        object badItemKey = keyRefType.GetMethod("Item", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { 0u });
+        object badPlayerKey = keyRefType.GetMethod("Player", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { Guid.Empty });
+        Assert(!p.Submit(Guid.NewGuid(), b => V5Call(b, "PutBoundState", badItemKey, (ushort)1, ownerBytes, 0u, visPublic)) &&
+            !p.Submit(Guid.NewGuid(), b => V5Call(b, "PutBoundState", badPlayerKey, (ushort)1, ownerBytes, 0u, visPublic)) &&
+            p.Packets.Count == 0, "PutBoundState rejects invalid Item(0) and Player(Guid.Empty) keys before sending.");
+
         // Missing world clock must refuse cleanly before sending any bytes.
         p.SharedGameHours = null;
         Guid failedId = Guid.NewGuid();

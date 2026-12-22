@@ -358,7 +358,67 @@ internal static partial class Program
                 host.ModApi.TryGetItem(createdIds[1], mod, 1, out var t1, out _) && t1.SequenceEqual(timerEnvelope),
                 "Both created items carry their bound-state timer envelopes.");
 
-            // 3. When a server recipe IS registered for this mod, it is still strictly enforced even when RequireModWorldRecipes=false.
+            // 3. Foreign ScopePlayer write under TransactionalCasOnly must be rejected; own ScopePlayer write succeeds.
+            var foreignPlayerOp = new Wire.Request
+            {
+                Id = Guid.NewGuid(), BubbleEpoch = epoch,
+                States = new[] { new Wire.State { Write = new ModStateWriteOp {
+                    Scope = ModStateScope.Player, EntityGuid = b.PlayerId, KeyId = 9,
+                    WritePolicy = ModWritePolicy.TransactionalCasOnly,
+                    OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.CheckExpectedRevision,
+                    ExpectedRevision = 0, Value = Envelope(25.0, new byte[] { 1 }) } } }
+            };
+            var foreignPlayerReply = Send(20, foreignPlayerOp);
+            Assert(foreignPlayerReply.Durable && foreignPlayerReply.Status == OperationReceiptStatus.Rejected &&
+                !host.ModApi.TryGetPlayer(b.PlayerId, mod, 9, out _, out _),
+                "Open WorldOperation cannot write another player's ScopePlayer state.");
+            var ownPlayerOp = new Wire.Request
+            {
+                Id = Guid.NewGuid(), BubbleEpoch = epoch,
+                States = new[] { new Wire.State { Write = new ModStateWriteOp {
+                    Scope = ModStateScope.Player, EntityGuid = a.PlayerId, KeyId = 9,
+                    WritePolicy = ModWritePolicy.TransactionalCasOnly,
+                    OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.CheckExpectedRevision,
+                    ExpectedRevision = 0, Value = Envelope(25.0, new byte[] { 2 }) } } }
+            };
+            var ownPlayerReply = Send(20, ownPlayerOp);
+            Assert(ownPlayerReply.Durable && ownPlayerReply.Status == OperationReceiptStatus.Applied &&
+                host.ModApi.TryGetPlayer(a.PlayerId, mod, 9, out var ownVal, out _) && ownVal.Length == 10 && ownVal[9] == 2,
+                "Player can write their own ScopePlayer bound state in an open WorldOperation.");
+
+            // 4. Subsequent BindState (ScopeAuthorityOnly + CAS) write on a CreatedItemBoundState key
+            // succeeds for the item's scope authority and is rejected for a non-authority peer.
+            Assert(host.ModApi.TryGetItem(createdIds[0], mod, 1, out _, out uint itemRevBefore), "Created item timer exists.");
+            uint itemAuthorityNet = host.ModAuthorityFor(new ModStateKey { Scope = ModStateScope.Item, ModId = mod, EntityUInt = createdIds[0] });
+            Assert(itemAuthorityNet == netA || itemAuthorityNet == netB, "Created boat item has a live scope authority.");
+            uint authSid = itemAuthorityNet == netA ? 20u : 21u;
+            uint nonAuthSid = itemAuthorityNet == netA ? 21u : 20u;
+            OperationReceiptStatus SendBindUpdate(uint sid)
+            {
+                Guid reqId = Guid.NewGuid();
+                SendModWireMsg(host, sid, new ModStateWriteMsg
+                {
+                    ClientRequestGuid = reqId, ModId = mod, WriteMode = ModStateWriteMode.DurableWalTransaction, BubbleEpoch = epoch,
+                    Ops = new[] { new ModStateWriteOp {
+                        Scope = ModStateScope.Item, EntityUInt = createdIds[0], KeyId = 1,
+                        WritePolicy = ModWritePolicy.ScopeAuthorityOnly,
+                        OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.CheckExpectedRevision,
+                        ExpectedRevision = itemRevBefore, Value = Envelope(26.0, BitConverter.GetBytes(4.5)) } }
+                });
+                return (OperationReceiptStatus)t.Sent.Select(p => p.Msg).OfType<OperationReceiptMsg>().Last(r => r.ClientRequestGuid == reqId).Status;
+            }
+            Assert(SendBindUpdate(nonAuthSid) == OperationReceiptStatus.Rejected,
+                "Non-authority peer cannot update a CreatedItemBoundState key.");
+            Assert(SendBindUpdate(authSid) == OperationReceiptStatus.Applied &&
+                host.ModApi.TryGetItem(createdIds[0], mod, 1, out var updatedTimer, out _) && BitConverter.ToDouble(updatedTimer, 9) == 4.5,
+                "Scope authority can update a CreatedItemBoundState key through BindState.");
+
+            // 5. EvaluateClientModApis with null per-call ServerConfig falls back to host config without NRE.
+            Assert(host.ModCompat.EvaluateClientModApis(Guid.NewGuid(), new[] { reg }, null, null, false, out _, out _, out var nullCfgEff) &&
+                (nullCfgEff.Single().NegotiatedFlags & Wire.NegotiatedFlag) != 0,
+                "EvaluateClientModApis handles null per-call ServerConfig without NRE.");
+
+            // 6. When a server recipe IS registered for this mod, it is still strictly enforced even when RequireModWorldRecipes=false.
             using (host.Economy.RegisterModWorldRecipe(mod, reg.SchemaVersion, c => null))
             {
                 var blocked = Send(20, new Wire.Request { Id = Guid.NewGuid(), BubbleEpoch = epoch, ChargeRegion = 0, ChargeAmount = 10 });
@@ -368,7 +428,7 @@ internal static partial class Program
         }
         finally { host.SimulateCrashDispose(); }
 
-        // 4. Crash + restart + QueryStatus recovers created IDs and persisted bound state.
+        // 7. Crash + restart + QueryStatus recovers created IDs and persisted bound state.
         t = new ModApiSmokeTransport();
         host = V5Host(root, t, null, cfg);
         try
@@ -380,8 +440,8 @@ internal static partial class Program
                 "Crash replay recovers exact created IDs for open-world 1->2 exchange.");
             Assert(host.ModApi.TryGetScene("gold_rock_cottage", mod, 4, out var houseVal, out _) &&
                 new Guid(houseVal.Skip(9).ToArray()) == a.PlayerId &&
-                host.ModApi.TryGetItem(createdIds[0], mod, 1, out var t0, out _) && t0[0] == 1 && BitConverter.ToDouble(t0, 9) == 6.0,
-                "Bound state written by open-world operations survives crash replay.");
+                host.ModApi.TryGetItem(createdIds[0], mod, 1, out var t0, out _) && t0[0] == 1 && BitConverter.ToDouble(t0, 9) == 4.5,
+                "Bound state written by open-world operations and updated via BindState survives crash replay.");
         }
         finally { host.Dispose(); }
     }

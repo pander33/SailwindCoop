@@ -122,13 +122,17 @@ namespace SailwindCoop.ModApi
         /// <summary>
         /// Writes a CAS-checked value wrapped in the <see cref="ModStateBinding"/> timestamp envelope
         /// (<c>[byte 1][double worldHours][data]</c>) using the confirmed shared world clock at submit time.
-        /// Safe to target a <c>(scope, keyId)</c> registered with <c>Bind</c>.
+        /// Safe to target a <c>(scope, keyId)</c> registered with <c>Bind</c>. Creates new keys with
+        /// <see cref="ModWritePolicy.TransactionalCasOnly"/> (so any player can participate in a CAS race on
+        /// an unowned key; existing keys retain their original write policy).
         /// </summary>
         public ModWorldOperationBuilder PutBoundState(ModStateKeyRef key, ushort keyId, byte[] data, uint expectedRevision,
             ModVisibility visibility = ModVisibility.Public)
         {
             Open();
             CheckRoom(_states.Count);
+            if (!IsValidBoundKey(key))
+                throw new ArgumentException("Supply an exact state key.", nameof(key));
             if (data == null || data.Length > ModStateBindingCore.MaxDataBytes)
                 throw new ArgumentException("Supply a bounded state value (at most " + ModStateBindingCore.MaxDataBytes + " bytes).", nameof(data));
             if (!Enum.IsDefined(typeof(ModVisibility), visibility))
@@ -138,6 +142,19 @@ namespace SailwindCoop.ModApi
             _boundStateIndices.Add(_states.Count);
             _states.Add(new ModWorldOperationWire.State { Write = tx.Ops[0] });
             return this;
+        }
+
+        private static bool IsValidBoundKey(ModStateKeyRef key)
+        {
+            switch (key.Scope)
+            {
+                case ModStateScope.Global: return true;
+                case ModStateScope.Vessel: return key.BoatIndex != ushort.MaxValue;
+                case ModStateScope.Item: return key.ItemId != 0u;
+                case ModStateScope.Player: return key.PlayerId != Guid.Empty;
+                case ModStateScope.Scene: return !string.IsNullOrEmpty(key.SceneKey);
+                default: return false;
+            }
         }
 
         public ModWorldOperationBuilder CreatedItemState(int createdIndex, ushort keyId, byte[] value)

@@ -180,20 +180,22 @@ namespace OpenWorldSample
         public bool TryBuyHouse(string houseKey, int currencyRegion, Guid buyerPlayerId, Action<byte, string> onDone, out Guid requestId)
         {
             requestId = Guid.Empty;
-            if (string.IsNullOrEmpty(houseKey) || buyerPlayerId == Guid.Empty ||
-                Bridge.GetWorldStatus(Id) == Bridge.WorldInactive || !Bridge.IsWorldOperationAvailable(Id))
+            double hours;
+            if (string.IsNullOrWhiteSpace(houseKey) || currencyRegion < 0 || currencyRegion >= 4 ||
+                buyerPlayerId == Guid.Empty || Bridge.GetWorldStatus(Id) == Bridge.WorldInactive ||
+                !Bridge.IsWorldOperationAvailable(Id) || !Bridge.TryGetSharedGameHours(out hours))
                 return false;
             Guid id = Guid.NewGuid();
             Bridge.WorldOperation op = new Bridge.WorldOperation()
                 .Charge(currencyRegion, HousePrice)
-                .PutBoundState(Key.Scene(houseKey), HouseOwner, buyerPlayerId.ToByteArray(), 0u);
+                .PutBoundState(Key.Scene(houseKey.Trim()), HouseOwner, buyerPlayerId.ToByteArray(), 0u);
             if (!Bridge.SubmitWorldOperation(Id, id, op, delegate(byte status, uint[] created, string error)
             {
                 if (IsTerminalStatus(status)) _pendingOps.Remove(id);
                 if (onDone != null) onDone(status, error);
             }))
                 return false;
-            _pendingOps[id] = "house:" + houseKey;
+            _pendingOps[id] = "house:" + houseKey.Trim();
             requestId = id;
             return true;
         }
@@ -208,7 +210,10 @@ namespace OpenWorldSample
             out Guid requestId)
         {
             requestId = Guid.Empty;
-            if (sourceItemId == 0u || Bridge.GetWorldStatus(Id) == Bridge.WorldInactive || !Bridge.IsWorldOperationAvailable(Id))
+            double hours;
+            if (_timers == null || sourceItemId == 0u || outputPrefabA < 0 || outputPrefabB < 0 ||
+                !IsFiniteVector(spawnPos) || Bridge.GetWorldStatus(Id) == Bridge.WorldInactive ||
+                !Bridge.IsWorldOperationAvailable(Id) || !Bridge.TryGetSharedGameHours(out hours))
                 return false;
             Guid id = Guid.NewGuid();
             Bridge.WorldOperation op = new Bridge.WorldOperation().Consume(sourceItemId);
@@ -230,6 +235,13 @@ namespace OpenWorldSample
             _pendingOps[id] = "exchange:" + sourceItemId;
             requestId = id;
             return true;
+        }
+
+        private static bool IsFiniteVector(Vector3 v)
+        {
+            return !float.IsNaN(v.x) && !float.IsInfinity(v.x) &&
+                !float.IsNaN(v.y) && !float.IsInfinity(v.y) &&
+                !float.IsNaN(v.z) && !float.IsInfinity(v.z);
         }
 
         public bool TryRecoverPendingOperation(Guid requestId, Action<byte, uint[], string> onStatus)
@@ -257,6 +269,7 @@ namespace OpenWorldSample
             _bridge.SessionStarted -= Started;
             _bridge.SessionEnded -= Ended;
             Ended("unload");
+            _pendingOps.Clear();
             Bridge.UnbindState(Id, Bridge.ScopeItem, Timer);
             Bridge.UnbindState(Id, Bridge.ScopeVessel, Visits);
             Bridge.UnbindState(Id, Bridge.ScopeGlobal, WorldDay);
