@@ -22,6 +22,14 @@ internal static partial class Program
                 name + " production construction must not depend on Classic transport");
         }
 
+        var doors = types.Single(t => t.Name == "HouseDoorSync");
+        var dispatch = types.Single(t => t.Name == "CoopBehaviour").Methods.Single(m => m.Name == "OnGameMessage");
+        Assert(!doors.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
+            !doors.Methods.Any(m => m.Name == "SendBaseline" || m.Name == "Resync" || m.Name == "get_ClassicHost" ||
+                m.IsConstructor && m.Parameters.Count != 0) &&
+            dispatch.Body.Instructions.Where(i => i.Operand is MethodReference m && m.DeclaringType.Name == "HouseDoorSync")
+                .Select(i => ((MethodReference)i.Operand).Name).SequenceEqual(new[] { "OnHouseDoor" }),
+            "The live WorldServer delivery remains, without Classic door baselines or transport dependencies");
         var dirt = types.Single(t => t.Name == "DirtSync");
         var ready = dirt.Methods.Single(m => m.Name == "get_WorldReady");
         Assert(ready.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "get_Connected") &&
@@ -74,7 +82,18 @@ internal static partial class Program
                 Apply(current);
                 Assert(targets.Count == 1 && (bool)targets[(ushort)9] && !Denied(true),
                     "current catch-up baseline remains authoritative and assigned bubble deck is eligible");
+                msgType.GetField("Open").SetValue(msg, false);
+                Apply(stale);
+                Assert((bool)targets[(ushort)9], "Detached traffic cannot overwrite an accepted target");
+                Phase("Playing");
+                Apply(current);
+                Assert((bool)targets[(ushort)9], "A provisional Playing state is not a published route");
+                clientType.GetField("_joinCommitted", hidden).SetValue(client, true);
+                Apply(current);
+                Assert(targets.Count == 1 && !(bool)targets[(ushort)9],
+                    "An absolute closed target replaces the prior open target after catch-up");
                 doorType.GetMethod("Clear").Invoke(door, null);
+                Assert(targets.Count == 0, "Session teardown discards all door targets");
 
                 Phase("Failed");
                 var copy = coopType.GetField("_loadedDedicatedWorldCopy", hidden);

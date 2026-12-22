@@ -525,6 +525,18 @@ internal static partial class Program
                 Console.WriteLine("Runtime consumables: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--fast-reconnect-only"))
+            {
+                FastReconnectTests.Run(Test, FindRepoRoot, ResolveGameRootDir, WithRuntimeAssembly);
+                Console.WriteLine("Fast reconnect: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--m2-world-interactions-only"))
+            {
+                Test("World interactions retain current door routes and fail closed for detached decks", VerifyM2WorldInteractions);
+                Console.WriteLine("M2 world interactions: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--dedicated-parity-only"))
             {
                 RunDedicatedParityTests(dir);

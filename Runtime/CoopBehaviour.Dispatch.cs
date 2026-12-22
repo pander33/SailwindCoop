@@ -476,7 +476,6 @@ namespace SailwindCoop.Runtime
                                 Storms.Resync();
                                 Items.ResyncInstruments();
                                 Missions.Resync();
-                                HouseDoors.Resync();
                                 Interactions.SendInitialHatches();
                                 Items.SendTradeSaleBaseline(fromPeer);
                                 break;
@@ -546,7 +545,6 @@ namespace SailwindCoop.Runtime
                             Interactions.SendInitialHatches(fromPeer);
                             Sleep.SendBaseline(fromPeer);
                             Missions.SendBaseline(fromPeer);
-                            HouseDoors.SendBaseline(fromPeer);
                             Forage.SendBaseline(fromPeer);
                             Shop.SendBaseline(fromPeer);
                             Dice.SendBaseline(netId);

@@ -373,18 +373,12 @@ internal static class FastReconnectTests
                 "ItemSync.ReleaseUnsharedCollision must exclude personal belt IDs");
             var onGameMessage = Method(coop, "OnGameMessage");
             Assert(Calls(onGameMessage, "ResendBoatState") &&
-                onGameMessage.Body.Instructions.Any(i => i.Operand is MethodReference m && m.DeclaringType.Name == "HouseDoorSync" && m.Name == "SendBaseline") &&
                 onGameMessage.Body.Instructions.Any(i => i.Operand is MethodReference m && m.DeclaringType.Name == "ForageSync" && m.Name == "SendBaseline") &&
                 onGameMessage.Body.Instructions.Any(i => i.Operand is MethodReference m && m.DeclaringType.Name == "ShopSync" && m.Name == "SendBaseline"),
-                "ClientWorldLoaded must send HouseDoorSync, ForageSync, and ShopSync baselines + ResendBoatState");
-            var doorBaseline = Method(houseDoors, "SendBaseline");
-            int stOpenIdx = doorBaseline.Body.Instructions.ToList().FindIndex(i =>
-                i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f &&
-                f.DeclaringType.Name == "HouseDoorMsg" && f.Name == "Open");
-            Assert(stOpenIdx > 0 && doorBaseline.Body.Instructions[stOpenIdx - 1].OpCode != OpCodes.Ldc_I4_1 &&
-                Calls(Method(forage, "SendBaseline"), "TryGetCooldown") &&
+                "ClientWorldLoaded must send ForageSync and ShopSync baselines + ResendBoatState");
+            Assert(Calls(Method(forage, "SendBaseline"), "TryGetCooldown") &&
                 Calls(Method(shop, "SendBaseline"), "Send"),
-                "HouseDoorSync, ForageSync, and ShopSync baselines missing required implementation");
+                "ForageSync and ShopSync baselines missing required implementation");
             var shipBaseline = Method(shipyard, "SendBaseline");
             Assert(Calls(shipBaseline, "GetCurrentObjects"),
                 "ShipyardSync.SendBaseline must scan SaveLoadManager.GetCurrentObjects() for all PurchasableBoat ownership");
