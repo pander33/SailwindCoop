@@ -107,6 +107,66 @@ namespace SailwindCoop.WorldServer
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        private struct NtUnicodeString { internal ushort Length, MaximumLength; internal IntPtr Buffer; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NtObjectAttributes
+        {
+            internal uint Length;
+            internal IntPtr Root, Name;
+            internal uint Attributes;
+            internal IntPtr Security, SecurityQos;
+        }
+
+        [DllImport("ntdll.dll", ExactSpelling = true)]
+        private static extern int NtCreateFile(out SafeFileHandle file, uint access, ref NtObjectAttributes attributes,
+            out IoStatusBlock status, IntPtr size, uint fileAttributes, uint share, uint disposition, uint options,
+            IntPtr extendedAttributes, uint extendedLength);
+
+        // FILE_CREATE on a single canonical leaf, relative to a retained directory,
+        // returns the handle for the newly created object in the same operation.
+        // Never open an existing UUID and never release its no-delete share between
+        // publishing the name and the CheckpointWriter taking its ordinary world.lock.
+        internal static SafeFileHandle CreatePinnedWorld(SafeFileHandle parent, Guid world)
+        {
+            if (world == Guid.Empty || parent == null || parent.IsInvalid || parent.IsClosed)
+                throw new InvalidDataException("A currently held Owned root and a world UUID are required.");
+            string leaf = world.ToString("N");
+            IntPtr chars = Marshal.StringToHGlobalUni(leaf), pName = IntPtr.Zero;
+            bool retained = false;
+            try
+            {
+                var unicode = new NtUnicodeString { Length = (ushort)(leaf.Length * 2),
+                    MaximumLength = (ushort)((leaf.Length + 1) * 2), Buffer = chars };
+                pName = Marshal.AllocHGlobal(Marshal.SizeOf<NtUnicodeString>());
+                Marshal.StructureToPtr(unicode, pName, false);
+                parent.DangerousAddRef(ref retained);
+                var attrs = new NtObjectAttributes { Length = (uint)Marshal.SizeOf<NtObjectAttributes>(),
+                    Root = parent.DangerousGetHandle(), Name = pName, Attributes = 0x40 /* OBJ_CASE_INSENSITIVE */ };
+                int rc = NtCreateFile(out var opened, 0x100081 /* synchronize, attributes, list */, ref attrs,
+                    out _, IntPtr.Zero, 0x10, FileShareReadOnly, 2 /* FILE_CREATE */,
+                    0x200021 /* open reparse point, synchronous nonalert, directory */, IntPtr.Zero, 0);
+                if (rc == 0 && opened != null && !opened.IsInvalid) return opened;
+                opened?.Dispose();
+                if (unchecked((uint)rc) == 0xC0000035) // STATUS_OBJECT_NAME_COLLISION
+                    throw new InvalidDataException("This New selection is no longer an empty Embedded directory.");
+                throw new IOException("NTFS could not create and retain the new world directory (NTSTATUS 0x" +
+                    unchecked((uint)rc).ToString("X8") + "). No existing directory was opened.");
+            }
+            finally
+            {
+                if (retained) parent.DangerousRelease();
+                if (pName != IntPtr.Zero) Marshal.FreeHGlobal(pName);
+                Marshal.FreeHGlobal(chars);
+            }
+        }
+
+        internal static bool MatchesHeldDirectory(SafeFileHandle handle, string path) =>
+            handle != null && !handle.IsClosed && !handle.IsInvalid && GetFileType(handle) == FileTypeDisk &&
+            QueryAttributes(handle, AttributeTagInfoClass, out var tags, (uint)Marshal.SizeOf<AttributeTagInfo>()) &&
+            (tags.Attributes & DirectoryReparseOrDevice) == 0x10 && MatchesFinalName(handle, path);
+
+        [StructLayout(LayoutKind.Sequential)]
         private struct IoStatusBlock { internal IntPtr Status, Information; }
 
         [DllImport("ntdll.dll", ExactSpelling = true)]

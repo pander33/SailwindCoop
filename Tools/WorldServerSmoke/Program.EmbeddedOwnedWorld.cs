@@ -24,6 +24,8 @@ internal static partial class Program
             () => M4OwnedRestart(root));
         Test("M5 ordinary New competes for the last Owned slot; a full root still permits Continue",
             () => M5OwnedNewCapacityRace(root));
+        Test("M5 ordinary New keeps the same slot rules on a volume without directory pins",
+            () => M5OwnedNewWithoutDirectoryPins(root));
         Test("M4 an interrupted New does not advertise an owner-bound Continue",
             () => M4InterruptedOwnedNew(root));
         Test("M4 foreign owner, wrong root or switched local profile cannot reuse an owned world",
