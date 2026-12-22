@@ -242,8 +242,17 @@ namespace SailwindCoop.WorldServer
             StoppedWorldPackPreparation.RequireIndependentStorageParent(Path.GetDirectoryName(directory));
             // Unlike managed Directory.CreateDirectory, this call owns the
             // new name only on success. Never adopt an existing empty root.
+            CreateExclusiveOfflineDirectory(directory);
+        }
+
+        // This is create-only on the filesystem itself, including when a name
+        // is concurrently reserved. A pre-existing empty directory is never ours.
+        internal static void CreateExclusiveOfflineDirectory(string directory)
+        {
+            if (!StoppedWorldPackDeliveryArea.SupportsLocalVolume(directory))
+                throw new PlatformNotSupportedException("A fixed local Windows directory is required.");
             if (!CreateDirectoryW(ExtendedLocalPath(directory), IntPtr.Zero))
-                throw new IOException("The exact new Solo stage directory could not be reserved; nothing was replaced.",
+                throw new IOException("The exact new offline directory could not be reserved; nothing was replaced.",
                     new Win32Exception(Marshal.GetLastWin32Error()));
         }
 

@@ -17,6 +17,11 @@ namespace SailwindCoop.Server
             }
             catch { }
 
+            // An offline subcommand owns its entire grammar. Invalid or mixed
+            // arguments must never fall through into a live server startup.
+            if (args.Length != 0 && string.Equals(args[0], "--world-pack", StringComparison.OrdinalIgnoreCase))
+                return StoppedWorldPackCli.Run(args, Console.Out, Console.Error);
+
             if (!ServerCliOptions.TryParse(args, out ServerCliOptions options, out int parseExit))
                 return parseExit;
 

@@ -16,33 +16,21 @@ namespace SailwindCoop.Sync
     /// has no instance id, so <see cref="ItemSync"/> does not see it; the copies on each machine
     /// stand at different places (the spot's randomizer is local) and that is left as it is.</para>
     /// <para>On a pickup the taker sends <see cref="ForageTakenMsg"/>: the others remove their item
-    /// of that spot and take the taker's cooldown, so the spot respawns together. The picked item
-    /// becomes shared the usual way — a client's through <see cref="ItemSync.NotifyClientAuthored"/>,
-    /// as a bought good; the host's through its own item scan.</para>
-    /// <para>A client that is still loading the host's save would lose a take made after that save
-    /// was written (the load writes the saved cooldowns back), so a client keeps the takes it
-    /// received and writes them again after <c>SaveLoadManager.LoadGame</c>.</para>
+    /// of that spot and take the taker's cooldown, so the spot respawns together. WorldServer
+    /// retains the cooldown for catch-up. The picked item becomes shared separately through
+    /// <see cref="ItemSync.NotifyClientAuthored"/>, just as bought goods do.</para>
+    /// <para>When loading the world snapshot rewrites local cooldowns, the client can apply
+    /// the targets already projected from the same WorldServer again.</para>
     /// <para>Two players picking the same spot within one round trip keep one item each.</para>
     /// </summary>
     public sealed class ForageSync
     {
         public static ForageSync Instance { get; private set; }
 
-        private readonly CoopNet _classicNet;
-        /// <summary>Client: takes received in this session, by spot, until the next save load.</summary>
+        /// <summary>WorldServer takes received in this session, by spot, until the next save load.</summary>
         private readonly Dictionary<int, float> _receivedTakes = new Dictionary<int, float>();
-        private readonly HashSet<int> _hostTakenSpots = new HashSet<int>();
 
-        internal ForageSync() : this(null) { }
-
-        public ForageSync(CoopNet net)
-        {
-            _classicNet = net;
-            Instance = this;
-        }
-
-        private bool CanUseClassicHost =>
-            CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true && CoopNet.IsP2PHost(_classicNet);
+        internal ForageSync() => Instance = this;
 
         /// <summary>A session is up: forage spots are kept in step.</summary>
         internal bool Active => SessionGateway.IsGameplayConnected();
@@ -53,7 +41,6 @@ namespace SailwindCoop.Sync
         {
             if (!Active) return;
             if (!ForagePatches.TryGetCooldown(spawner, out float cooldown)) return;
-            if (CanUseClassicHost || SessionGateway.IsBubbleLeader()) _hostTakenSpots.Add(spawner);
             SessionGateway.Send(new ForageTakenMsg { Spawner = spawner, Cooldown = cooldown },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             if (item != null)
@@ -67,16 +54,23 @@ namespace SailwindCoop.Sync
                 (item != null ? " '" + item.name + "'" : ""));
         }
 
+        // Stage only targets from the same WorldServer route. Catch-up must not
+        // require live input readiness before it can restore a local cooldown.
+        internal bool RecordServerTake(ForageTakenMsg msg, LiteNetLib.NetPeer fromPeer)
+        {
+            if (msg == null || !SessionGateway.IsFromServer(fromPeer)) return false;
+            if (IsGuest) _receivedTakes[msg.Spawner] = msg.Cooldown;
+            return true;
+        }
+
         public void OnForageTaken(ForageTakenMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            if (!RecordServerTake(msg, fromPeer)) return;
             try
             {
-                if (SessionGateway.IsBubbleLeader()) _hostTakenSpots.Add(msg.Spawner);
-                if (CanUseClassicHost) _classicNet.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                if (IsGuest) _receivedTakes[msg.Spawner] = msg.Cooldown;
                 if (!ForagePatches.SetCooldown(msg.Spawner, msg.Cooldown))
                 {
-                    string role = CoopBehaviour.Instance?.PacketDiagnosticRole ?? (_classicNet?.Role ?? Role.None).ToString();
+                    string role = CoopBehaviour.Instance?.PacketDiagnosticRole ?? "WorldServerClient";
                     Plugin.Logger.LogInfo("[ForageSync] role=" + role + " no spot " + msg.Spawner);
                     return;
                 }
@@ -102,27 +96,9 @@ namespace SailwindCoop.Sync
             _receivedTakes.Clear();
         }
 
-        public void SendBaseline(LiteNetLib.NetPeer peer)
-        {
-            if (!CanUseClassicHost || peer == null || _hostTakenSpots.Count == 0) return;
-            var spots = new List<int>(_hostTakenSpots);
-            foreach (int spawner in spots)
-            {
-                // WorldItemSpawner writes cooldown=0.1f on untouched spots >300m away; only send genuine takes.
-                if (!ForagePatches.TryGetCooldown(spawner, out float cd) || (cd <= 0.25f && cd > -900f))
-                {
-                    _hostTakenSpots.Remove(spawner);
-                    continue;
-                }
-                peer.Send(new ForageTakenMsg { Spawner = spawner, Cooldown = cd },
-                          LiteNetLib.DeliveryMethod.ReliableOrdered);
-            }
-        }
-
         public void Clear()
         {
             _receivedTakes.Clear();
-            _hostTakenSpots.Clear();
             ForagePatches.ClearDeferred();
         }
 

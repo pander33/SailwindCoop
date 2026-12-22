@@ -22,7 +22,6 @@ namespace SailwindCoop.Sync
     {
         private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
 
-        private readonly CoopNet _classic;
         private readonly PlayerSync _players;
 
         private PlayerEmbarkerNew _emb;
@@ -49,13 +48,7 @@ namespace SailwindCoop.Sync
         /// <summary>Called once per request: success flag and a line for the menu.</summary>
         public Action<bool, string> Done;
 
-        public BoatTeleport(PlayerSync players) : this(null, players) { }
-
-        public BoatTeleport(CoopNet net, PlayerSync players)
-        {
-            _classic = net;
-            _players = players;
-        }
+        public BoatTeleport(PlayerSync players) => _players = players;
 
         public bool Available => GameState.playing && !GameState.currentlyLoading;
 
@@ -378,7 +371,7 @@ namespace SailwindCoop.Sync
             Done?.Invoke(arrived, arrived ? "Joined vessel #" + _targetBoatIndex + " (" + landing + ")" : "Could not board the vessel");
         }
 
-        /// <summary>The deck the player last stood on, else the host/assigned/bubble boat, else the last owned one.
+        /// <summary>Pick a live WorldServer deck in the assigned bubble, or the last deck or owned boat in Solo.
         /// A boat outside the active bubble, a far-ghost proxy, or one switched off for distance has no simulated deck to stand on.</summary>
         private Transform PickBoat(out bool tooFar)
         {
@@ -394,17 +387,6 @@ namespace SailwindCoop.Sync
                 return PickBubbleBoat(coop, auth, ref tooFar);
 
             if (Usable(_deckBoat, ref tooFar)) return _deckBoat;
-
-            var classic = coop?.HasDedicatedSceneOrTransition == true ? null : _classic;
-            if (classic?.Role == Role.Client && classic.State == LinkState.Connected)
-            {
-                foreach (SessionMemberInfo member in classic.RosterSnapshot)
-                {
-                    if (!member.IsHost || member.BoatIndex < 0 || member.BoatIndex >= BoatLocator.NoBoat) continue;
-                    Transform boat = BoatLocator.FindByIndex((ushort)member.BoatIndex);
-                    if (Usable(boat, ref tooFar)) return boat;
-                }
-            }
 
             Transform owned = GameState.lastOwnedBoat;
             if (owned != null)

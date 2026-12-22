@@ -230,6 +230,8 @@ internal static partial class Program
         RunModBondTests(tempRoot);
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
         Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
+        Test("WorldServer replays collected forage cooldowns without creating items", () => TestWorldServerForage(tempRoot));
+        Test("WorldServer preserves absolute house door targets through ordinary scoped join and checkpoint", () => TestWorldServerHouseDoors(tempRoot));
         Test("D4-1 Verified Steam account blacklist is separated from native UDP and passcode", TestVerifiedSteamAdmission);
         Test("WST1вЂ“7 world, PRO5 profiles and epoch/bootstrap migration", TestWorldSchema7Migration);
         Test("Frozen 7f4b868 checkpoint and wallet WAL", () => TestStorageGoldens(tempRoot));
@@ -431,7 +433,7 @@ internal static partial class Program
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
         if (!authorExampleOnly && !modOperationOnly && !atomicIntentOnly && !atomicBoundMissionOnly && !auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly &&
-            !args.Contains("--playable-startup-only") && !args.Contains("--crew-backup-only") &&
+            !args.Contains("--house-doors-only") && !args.Contains("--forage-only") && !args.Contains("--playable-startup-only") && !args.Contains("--crew-backup-only") &&
             !args.Contains("--mod-bonds-only") && !args.Contains("--atomic-catalog-closure-only") && !args.Contains("--atomic-catalog-promotion-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
             !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly && !nativeCharacterStreamsOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
@@ -690,6 +692,16 @@ internal static partial class Program
             {
                 RunDedicatedCaulkSmoke(tempRoot);
                 Console.WriteLine("Dedicated caulk: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--forage-only"))
+            {
+                Test("WorldServer replays collected forage cooldowns without creating items", () => TestWorldServerForage(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--house-doors-only"))
+            {
+                Test("WorldServer preserves absolute house door targets through ordinary scoped join and checkpoint", () => TestWorldServerHouseDoors(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
             if (parityOnly)

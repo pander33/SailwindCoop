@@ -66,6 +66,9 @@ namespace SailwindCoop.Runtime
             effectiveLocked = false;
             if (!HasVerifiedPublishedCanonicalOwner(client, out var ticket))
                 return false;
+#if EMBEDDED_HOST_PREVIEW
+            if (locked) CloseRelayInvitePreviewOffer(_relayInvitePreviewOffer);
+#endif
             return _startCandidates.TrySetSessionLocked(ticket, locked, out effectiveLocked);
         }
 

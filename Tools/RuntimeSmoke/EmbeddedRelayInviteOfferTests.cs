@@ -150,9 +150,11 @@ internal static class EmbeddedRelayInviteOfferTests
                 .SelectMany(Calls).Concat(send);
             Check(!relevant.Any(c => c.Contains("RichPresence") || c.EndsWith(".EnsureReady", StringComparison.Ordinal)),
                 "the picker never starts Steam or publishes presence");
-            Check(!dll.MainModule.Types.Where(t => t.Namespace == "SailwindCoop.Runtime")
-                .SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(Calls).Contains("SteamLink.TrySendRelayInvite"),
-                "outgoing Relay is dormant until an explicit reviewed Runtime selection uses it");
+            var callers = dll.MainModule.Types.Where(t => t.Namespace == "SailwindCoop.Runtime")
+                .SelectMany(t => t.Methods).Where(m => m.HasBody && Calls(m).Contains("SteamLink.TrySendRelayInvite")).ToArray();
+            bool preview = dll.MainModule.Types.Any(t => t.Name == "HostPreviewRelayInvitePicker");
+            Check(preview ? callers.Length == 1 && callers[0].Name == "TrySendRelayInvitePreview" : callers.Length == 0,
+                "no release caller: the only private caller acts on a confirmed HostPreview selection");
         });
     }
 }

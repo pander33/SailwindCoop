@@ -273,6 +273,7 @@ namespace SailwindCoop.Server
             Console.WriteLine("         (--reset-player <playerId|pubKeyHex>) (--status-file <file>) (--smoke-boot) (--no-pause)");
             Console.WriteLine("         --world <stopped-world-dir> --export-transfer <new-file.json> (--world-only | --owner-copy <verified UUID>)");
             Console.WriteLine("         --restore-backup <archive.zip> --world <new-directory>");
+            Console.WriteLine("         --world-pack --help  (offline local stopped-world transfer, separate from a portable export)");
             Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion in server.config.json and run start-server.bat or ./start-server.sh.");
             Console.WriteLine("Tip: To use an existing sailwind save, use F8 > Settings > Export World Pack in the game and start the server with the resulting world directory.");
             Console.WriteLine("Interactive console commands: help, players (list), status, save, pause [on|off],");

@@ -130,6 +130,7 @@ namespace SailwindCoop.Runtime
             _previewStatus = _previewHosting ? _coop.HostActions.ReadStatus() : default;
             _previewScope = _previewHosting ? _coop.CaptureMainMenuExitApproval() : null;
             if (!_previewHosting || _previewStop?.Matches(_previewScope) != true) _previewStop = null;
+            SnapshotRelayInvitePreview();
         }
 
         internal void OpenHostSetup()
@@ -146,10 +147,11 @@ namespace SailwindCoop.Runtime
         internal bool CloseHostSetup()
         {
             bool open = _previewSetup != null || _previewStop != null;
+            open |= ClosePreviewRelayInvites();
             if (_previewSetup != null)
             {
                 _previewSetup.Passcode = "";
-                _previewSetup.Import?.Close();
+                CloseSoloImport(_previewSetup);
             }
             _previewSetup = null;
             _previewStop = null;
@@ -160,6 +162,7 @@ namespace SailwindCoop.Runtime
         {
             if (setup == null || !ReferenceEquals(_previewSetup, setup) || setup.Import != null ||
                 !CanOfferHostPreview || !setup.IsCurrent(_coop)) return;
+            ClosePreviewRelayInvites();
             setup.Import = new HostPreviewSoloImport(setup.Lease, () => setup.IsCurrent(_coop), SaveSlots.currentSlot);
         }
 
@@ -236,7 +239,10 @@ namespace SailwindCoop.Runtime
                     _status = gateway.TryWriteCheckpoint(out long generation, out string error)
                         ? "Saved checkpoint " + generation : error;
                     break;
-                case HostPreviewCommand.ConfirmStop: _previewStop = scope; break;
+                case HostPreviewCommand.ConfirmStop:
+                    ClosePreviewRelayInvites();
+                    _previewStop = scope;
+                    break;
                 case HostPreviewCommand.Cancel: _previewStop = null; break;
                 case HostPreviewCommand.Stop:
                     if (_previewStop?.Matches(scope) != true) return;
@@ -299,6 +305,7 @@ namespace SailwindCoop.Runtime
 
         private void DrawHostControls()
         {
+            if (ViewPreviewRelayInvites != null) { DrawPreviewRelayInvites(ViewPreviewRelayInvites); return; }
             var state = _previewStatus;
             GUILayout.Label("HOST WORLD", _caption);
             GUILayout.Label(state.SummaryText, _text);
@@ -317,6 +324,8 @@ namespace SailwindCoop.Runtime
             }
             Button(state.Locked ? "Unlock session" : "Lock session", HostPreviewCommand.Lock);
             Button(state.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause);
+            if (ViewCanOpenPreviewRelayInvites && GUILayout.Button("Invite via Steam", _smallButton))
+                OpenPreviewRelayInvites(_previewScope);
             Button("Save checkpoint", HostPreviewCommand.Save);
             Button("Save and stop...", HostPreviewCommand.ConfirmStop);
         }

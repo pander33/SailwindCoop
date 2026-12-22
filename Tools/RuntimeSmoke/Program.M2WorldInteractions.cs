@@ -22,6 +22,39 @@ internal static partial class Program
                 name + " production construction must not depend on Classic transport");
         }
 
+        var doors = types.Single(t => t.Name == "HouseDoorSync");
+        var dispatch = types.Single(t => t.Name == "CoopBehaviour").Methods.Single(m => m.Name == "OnGameMessage");
+        Assert(!doors.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
+            !doors.Methods.Any(m => m.Name == "SendBaseline" || m.Name == "Resync" || m.Name == "get_ClassicHost" ||
+                m.IsConstructor && m.Parameters.Count != 0) &&
+            dispatch.Body.Instructions.Where(i => i.Operand is MethodReference m && m.DeclaringType.Name == "HouseDoorSync")
+                .Select(i => ((MethodReference)i.Operand).Name).SequenceEqual(new[] { "OnHouseDoor" }),
+            "The live WorldServer delivery remains, without Classic door baselines or transport dependencies");
+        var teleport = types.Single(t => t.Name == "BoatTeleport");
+        MethodDefinition TeleportMethod(string name) => teleport.Methods.Single(m => m.Name == name);
+        string[] CallsTo(string name) => TeleportMethod(name).Body.Instructions.Select(i => i.Operand)
+            .OfType<MethodReference>().Select(m => m.Name).ToArray();
+        bool CallsInOrder(string method, params string[] expected)
+        {
+            var calls = CallsTo(method);
+            int after = 0;
+            foreach (string name in expected)
+            {
+                int next = Array.IndexOf(calls, name, after);
+                if (next < 0) return false;
+                after = next + 1;
+            }
+            return true;
+        }
+        Assert(!teleport.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
+            teleport.Methods.Where(m => m.IsConstructor).Single().Parameters.Single().ParameterType.Name == "PlayerSync" &&
+            !CallsTo("PickBoat").Contains("get_RosterSnapshot") &&
+            CallsInOrder("PickBoat", "IsWorldServerDeckUnavailable", "PickBubbleBoat", "Usable", "FindBoats", "IsChildOf"),
+            "The recovery pick fence precedes the WorldServer path and Solo's last-deck / selected-owner fallback");
+        Assert(CallsInOrder("PickBubbleBoat", "IsEligibleBubbleBoat", "get_LocalBoat", "get_PendingSpawnGrant",
+                "ResolveBoatTransform", "IsEligibleBubbleBoat", "FindBoats", "IsChildOf", "get_LeaderNetId", "FindAllBoats") &&
+            CallsInOrder("IsEligibleBubbleBoat", "IsFarGhostProxy", "IndexOf", "SimulatesBoat", "DrivesRemoteBoat", "WalkCopy"),
+            "WorldServer keeps its personal / granted / owned preference and rejects non-local or proxy decks");
         var dirt = types.Single(t => t.Name == "DirtSync");
         var ready = dirt.Methods.Single(m => m.Name == "get_WorldReady");
         Assert(ready.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "get_Connected") &&
@@ -65,6 +98,7 @@ internal static partial class Program
                 void Apply(object peer) => doorType.GetMethod("OnHouseDoor").Invoke(door, new[] { msg, peer });
 
                 Phase("LoadingBootstrap");
+                Assert(Denied(false), "A staging client without an assigned bubble must not fall through to a Solo boat");
                 Apply(current);
                 Assert(targets.Count == 0 && Denied(false), "world loading cannot replay a door or choose a Solo deck");
                 Phase("WaitingCatchUp");
@@ -74,7 +108,18 @@ internal static partial class Program
                 Apply(current);
                 Assert(targets.Count == 1 && (bool)targets[(ushort)9] && !Denied(true),
                     "current catch-up baseline remains authoritative and assigned bubble deck is eligible");
+                msgType.GetField("Open").SetValue(msg, false);
+                Apply(stale);
+                Assert((bool)targets[(ushort)9], "Detached traffic cannot overwrite an accepted target");
+                Phase("Playing");
+                Apply(current);
+                Assert((bool)targets[(ushort)9], "A provisional Playing state is not a published route");
+                clientType.GetField("_joinCommitted", hidden).SetValue(client, true);
+                Apply(current);
+                Assert(targets.Count == 1 && !(bool)targets[(ushort)9],
+                    "An absolute closed target replaces the prior open target after catch-up");
                 doorType.GetMethod("Clear").Invoke(door, null);
+                Assert(targets.Count == 0, "Session teardown discards all door targets");
 
                 Phase("Failed");
                 var copy = coopType.GetField("_loadedDedicatedWorldCopy", hidden);
@@ -83,7 +128,7 @@ internal static partial class Program
                 Assert(targets.Count == 0 && Denied(true) && Denied(false),
                     "a retained replica cannot accept stale door state or use a retained or Solo deck");
                 copy.SetValue(coop, false);
-                Assert(!Denied(false), "a genuine offline/Solo scene keeps its local deck selection");
+                Assert(!Denied(false) && !Denied(true), "a genuine offline/Solo scene keeps its local deck selection");
             }
             finally
             {

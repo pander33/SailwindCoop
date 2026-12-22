@@ -76,16 +76,17 @@ namespace SailwindCoop.Runtime
             return new SteamInvitePicker(_snapshot, _friends, Page, message: result);
         }
 
-        internal string Label(int index)
+        internal string Label(int index) => FormatFriendRow(_friends[index]);
+
+        internal static string FormatFriendRow(SteamInviteFriend friend)
         {
-            var friend = _friends[index];
             string id = Id(friend);
             return Name(friend) + "  #" + id.Substring(Math.Max(0, id.Length - 6));
         }
 
         private static string Id(SteamInviteFriend friend) => friend.Id.ToString(CultureInfo.InvariantCulture);
 
-        private static string Name(SteamInviteFriend friend)
+        internal static string Name(SteamInviteFriend friend)
         {
             // Untrusted persona text goes into both TextMesh and IMGUI. Keep it one
             // line, without markup or direction overrides that could hide the ID.

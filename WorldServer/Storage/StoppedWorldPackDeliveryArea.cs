@@ -106,8 +106,7 @@ namespace SailwindCoop.WorldServer
         private static string ReserveNewChild(string parent, string prefix)
         {
             string child = Path.Combine(parent, prefix + Guid.NewGuid().ToString("N"));
-            if (Exists(child)) throw new IOException("Cannot create exclusive World Pack scratch in the owned delivery area.");
-            Directory.CreateDirectory(child);
+            StoppedWorldPackProof.CreateExclusiveOfflineDirectory(child);
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(child, allowMissing: false);
             return child;
         }

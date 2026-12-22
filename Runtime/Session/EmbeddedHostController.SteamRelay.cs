@@ -131,6 +131,9 @@ namespace SailwindCoop.Runtime
 
             if (!_relayLifetime.TryConfirmPublishedOwner(_relayAttempt, link.Ticket, publishedRouteCurrent, out var permit))
                 return false;
+#if EMBEDDED_HOST_PREVIEW
+            RetireRelayInvitePreview();
+#endif
             _relayPermit = permit;
             return true;
         }
@@ -143,12 +146,18 @@ namespace SailwindCoop.Runtime
                 permit.JoinGeneration != link.Ticket)
                 return false;
             _relayPermit = null;
+#if EMBEDDED_HOST_PREVIEW
+            RetireRelayInvitePreview();
+#endif
             return _relayLifetime.WithdrawOwner(permit);
         }
 
         internal void RetireSteamRelay(EmbeddedStartCandidates.Ticket ticket)
         {
             if (ticket == null || !ReferenceEquals(_relayTicket, ticket)) return;
+#if EMBEDDED_HOST_PREVIEW
+            RetireRelayInvitePreview();
+#endif
             var permit = _relayPermit;
             _relayPermit = null;
             _relayAttempt = null;
