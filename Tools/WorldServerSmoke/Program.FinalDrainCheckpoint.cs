@@ -184,6 +184,64 @@ internal static partial class Program
         Assert(!Apply(conflict), "conflicting details cannot overwrite the same committed tick");
         var itemConflict = Capture(); itemConflict.SettledItems[0].LocalPos = Vector3.zero;
         Assert(!Apply(itemConflict) && !deck.LocalPos.Equals(Vector3.zero), "same-tick deck conflict cannot overwrite");
+
+        // A projected vanilla map can have an attached proxy but fail the
+        // passive wall support check. The local cut must account for that
+        // exact item without replacing its canonical body-local bytes.
+        var wall = new ItemRecord { ItemId = 99115, PrefabIndex = 116, Placement = ItemPlacementKind.VesselDeck,
+            VesselId = ship.VesselId, ItemRevision = 3, LocalPos = new Vector3(4f, 1f, -2f), Health = 98f, Amount = 2f,
+            LastLoosePose = new ItemRecord.LoosePoseClock { BubbleId = bubble.BubbleId, Epoch = bubble.BubbleEpoch,
+                Leader = peer.NetId, Revision = 3, SampleTick = tick, Attached = true } };
+        host.Database.Items[wall.ItemId] = wall;
+        tick += 10;
+        needs.Food = 84f;
+        var position = wall.LocalPos;
+        var observed = position + new Vector3(.000012f, 0f, 0f);
+        var rotation = new Quaternion(0f, 0f, 0f, -1f);
+        long previousWallTick = wall.LastLoosePose.SampleTick;
+        EmbeddedWallDeckRetention Witness(uint id, int prefab, Guid vessel, uint revision,
+            Vector3 pos, Quaternion rot, float health = 98f, float amount = 2f)
+                => new EmbeddedWallDeckRetention(id, prefab, vessel, revision, pos, rot, health, amount);
+        var match = Witness(wall.ItemId, 116, ship.VesselId, 3, observed, rotation);
+        bool Retain(BubbleCheckpointMsg cp, params EmbeddedWallDeckRetention[] evidence) =>
+            host.ApplyDirectEmbeddedClientFlush(peer.PlayerId, cp, needs, sid, evidence);
+
+        Assert(!Apply(Capture()) && !Retain(Capture(), match, match),
+            "missing or duplicated local witness still fails complete deck coverage");
+        Assert(!Retain(Capture(), Witness(wall.ItemId, 116, ship.VesselId, 2, observed, rotation)) &&
+               !Retain(Capture(), Witness(wall.ItemId, 117, ship.VesselId, 3, observed, rotation)) &&
+               !Retain(Capture(), Witness(wall.ItemId, 116, second.VesselId, 3, observed, rotation)),
+            "wrong revision, prefab or vessel cannot account for this canonical map");
+        Assert(!Retain(Capture(), Witness(wall.ItemId, 116, ship.VesselId, 3, position + Vector3.one, rotation)) &&
+               !Retain(Capture(), Witness(wall.ItemId, 116, ship.VesselId, 3, observed, new Quaternion(0, 0, 1, 0))) &&
+               !Retain(Capture(), Witness(wall.ItemId, 116, ship.VesselId, 3, observed, rotation, 1f)) &&
+               !Retain(Capture(), Witness(wall.ItemId, 116, ship.VesselId, 3, observed, rotation, amount: 1f)),
+            "a moved map or changed item meters cannot be silently retained");
+        var alreadySupplied = Capture();
+        alreadySupplied.SettledItems = alreadySupplied.SettledItems.Concat(new[] { new SettledItemPoseDto
+        {
+            ItemId = wall.ItemId, VesselId = ship.VesselId, ItemRevision = 3, LocalPos = position,
+            LocalRot = Quaternion.identity, Health = wall.Health, Amount = wall.Amount
+        } }).ToArray();
+        Assert(!Retain(alreadySupplied, match), "a retained replica cannot also supply a pose");
+        var futureWall = wall.LastLoosePose;
+        futureWall.SampleTick = tick + 1;
+        wall.LastLoosePose = futureWall;
+        Assert(!Retain(Capture(), match), "a newer authoritative wall cut cannot be accounted for by an older sample");
+        futureWall.SampleTick = previousWallTick;
+        wall.LastLoosePose = futureWall;
+        host.EmbeddedOwnerPlayerId = Guid.Empty;
+        Assert(!Retain(Capture(), match), "only a bound Embedded owner can submit the in-process evidence");
+        host.EmbeddedOwnerPlayerId = peer.PlayerId;
+        wall.Placement = ItemPlacementKind.PlayerBelt;
+        Assert(!Retain(Capture(), match), "a retained wall observation does not replace another subsystem's custody");
+        wall.Placement = ItemPlacementKind.VesselDeck;
+        Assert(player.Food == 71f && wall.LocalPos.Equals(position) && wall.LastLoosePose.SampleTick == previousWallTick,
+            "none of the rejected evidence touched character or wall state");
+        Assert(Retain(Capture(), match) && player.Food == 84f && wall.LocalPos.Equals(position) &&
+            wall.LocalRot.Equals(Quaternion.identity) && wall.Health == 98f && wall.Amount == 2f &&
+            wall.ItemRevision == 3 && wall.LastLoosePose.SampleTick == previousWallTick,
+            "the exact stationary map counts for the cut without changing any canonical wall facts");
     }
 
     private sealed class ThrowingOwnedMenuTransport : MainMenuExitTransport, IDisposable

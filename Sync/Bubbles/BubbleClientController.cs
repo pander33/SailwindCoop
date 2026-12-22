@@ -768,6 +768,17 @@ namespace SailwindCoop.Sync
         }
 
         internal BubbleCheckpointMsg CaptureCurrentCheckpoint(long serverTick)
+            => CaptureCheckpoint(serverTick, null);
+
+        internal BubbleCheckpointMsg CaptureEmbeddedOwnerCheckpoint(long serverTick, out EmbeddedWallDeckRetention[] retained)
+        {
+            var walls = new List<EmbeddedWallDeckRetention>();
+            var sample = CaptureCheckpoint(serverTick, walls);
+            retained = walls.Count == 0 ? null : walls.ToArray();
+            return sample;
+        }
+
+        private BubbleCheckpointMsg CaptureCheckpoint(long serverTick, List<EmbeddedWallDeckRetention> retained)
         {
             if (!_authority.HasBubbleAssignment || !_authority.IsBubbleLeader || !CoordSpace.Ready) return null;
 
@@ -787,7 +798,7 @@ namespace SailwindCoop.Sync
                 VesselCheckpointDto dto = CaptureVesselCheckpoint(idx, boat, _boats, vesselId, ref dockLookup);
                 vessels.Add(dto);
                 if (vesselId != Guid.Empty)
-                    CaptureSettledItems(boat, vesselId, settledItems);
+                    CaptureSettledItems(boat, vesselId, settledItems, retained, BoatLocator.SceneIndexOf(idx));
             }
 
             if (vessels.Count == 0 && settledItems.Count == 0) return null;
@@ -1133,7 +1144,8 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void CaptureSettledItems(Transform boat, Guid vesselId, List<SettledItemPoseDto> dest)
+        private static void CaptureSettledItems(Transform boat, Guid vesselId, List<SettledItemPoseDto> dest,
+            List<EmbeddedWallDeckRetention> retained, int nativeBoatParent)
         {
             if (boat == null || vesselId == Guid.Empty) return;
             Transform body = BoatSync.ResolveSaveableBody(boat);
@@ -1145,10 +1157,23 @@ namespace SailwindCoop.Sync
                 if (sp == null || !sp.gameObject.activeInHierarchy) continue;
                 ShipItem item = sp.GetComponent<ShipItem>();
                 if (item != null && item.held != null) continue;
-                if (!ItemSync.IsSharedSaveableItem(item, sp, boat)) continue;
+                bool publish = ItemSync.IsSharedSaveableItem(item, sp, boat);
+                uint retainedRevision = 0;
+                if (!publish && (retained == null || body == null ||
+                    !ItemSync.TryObserveRetainedEmbeddedWall(item, sp, boat, out retainedRevision))) continue;
                 SavePrefabData data = sp.PrepareSaveData();
                 if (data == null || data.instanceId <= 0 || data.inventorySlot >= 0 || data.crateId > 0 || data.itemParentObject <= 0)
                     continue;
+
+                if (!publish)
+                {
+                    if (data.instanceId == sp.instanceId && data.prefabIndex == sp.prefabIndex &&
+                        data.itemParentObject == nativeBoatParent && data.crateId == 0 && !data.isNailed)
+                        retained.Add(new EmbeddedWallDeckRetention((uint)data.instanceId, data.prefabIndex, vesselId,
+                            retainedRevision, body.InverseTransformPoint(sp.transform.position),
+                            Quaternion.Inverse(body.rotation) * sp.transform.rotation, data.itemHealth, data.itemAmount));
+                    continue;
+                }
 
                 // Canonical ItemRecord deck pose is SaveableObject body-local (both pos and rot).
                 // SaveablePrefab.PrepareSaveData() returns body-local pos but world-space rotation.

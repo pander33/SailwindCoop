@@ -1,6 +1,7 @@
 using System;
 using LiteNetLib;
 using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Runtime
 {
@@ -42,10 +43,12 @@ namespace SailwindCoop.Runtime
 
         // This is a capture, not a send. Both Embedded callers present this exact pair
         // once to the authenticated WorldServer session. Normal Dedicated traffic is unchanged.
-        internal bool TryCaptureEmbeddedOwnerCheckpoint(out BubbleCheckpointMsg vessels, out PlayerCharacterStateMsg character)
+        internal bool TryCaptureEmbeddedOwnerCheckpoint(out BubbleCheckpointMsg vessels, out PlayerCharacterStateMsg character,
+            out EmbeddedWallDeckRetention[] retainedWalls)
         {
             vessels = null;
             character = null;
+            retainedWalls = null;
             var peer = _serverPeer;
             long ticket = JoinTicket;
             var scope = _scopedJoin;
@@ -61,7 +64,7 @@ namespace SailwindCoop.Runtime
                 rescued == _appliedNativeRescueOperation && consumed == _consumeOperation && dose == _mushroomOperation;
 
             if (!Current() || Bubbles == null || !CanCaptureEmbeddedOwnerCharacter()) return false;
-            var checkpoint = Bubbles.CaptureCurrentCheckpoint(_clock?.ServerTick ?? ServerTick);
+            var checkpoint = Bubbles.CaptureEmbeddedOwnerCheckpoint(_clock?.ServerTick ?? ServerTick, out var walls);
             if (!Current() || !Bubbles.HasCompleteOwnerCheckpoint(checkpoint) ||
                 (checkpoint != null && !TryStampCurrentCheckpoint(checkpoint)) || !CanCaptureEmbeddedOwnerCharacter())
                 return false;
@@ -73,6 +76,7 @@ namespace SailwindCoop.Runtime
             if (SupportsNativeRescueV2) StampNativeRescueCharacter(sample);
             vessels = checkpoint;
             character = sample;
+            retainedWalls = walls;
             return true;
         }
 

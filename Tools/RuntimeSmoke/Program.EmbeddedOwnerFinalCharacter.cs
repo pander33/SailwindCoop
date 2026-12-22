@@ -27,9 +27,9 @@ internal static partial class Program
         ulong Value(object sample, string field) => Convert.ToUInt64(Field(sample, field).GetValue(sample));
         object Capture(bool expected, string why)
         {
-            var args = new object[] { null, null };
+            var args = new object[] { null, null, null };
             bool accepted = (bool)capture.Invoke(client, args);
-            Assert(accepted == expected && args[0] == null && (args[1] != null) == expected, why);
+            Assert(accepted == expected && args[0] == null && (args[1] != null) == expected && args[2] == null, why);
             return args[1];
         }
         try

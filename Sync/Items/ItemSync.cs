@@ -440,11 +440,14 @@ namespace SailwindCoop.Sync
             // Hidden replicas are still active GameObjects. A checkpoint scan
             // must not commit their old parent while placement is unresolved.
             int id = saveable.instanceId;
-            return !sync._serverBeltIds.Contains(id) && !InPersonalInventory(item) &&
-                !sync._pendingDedicatedBootstrapSpawns.TryGet(id, out _) &&
-                !sync._pendingBootstrapMemberships.TryGet(id, out _) &&
+            return sync.HasResolvedSharedDeckPlacement(item, id) &&
                 sync.CanPublishRestoredWallPose(item, id, checkpointBoat);
         }
+
+        private bool HasResolvedSharedDeckPlacement(ShipItem item, int id) =>
+            !_serverBeltIds.Contains(id) && !InPersonalInventory(item) &&
+            !_pendingDedicatedBootstrapSpawns.TryGet(id, out _) &&
+            !_pendingBootstrapMemberships.TryGet(id, out _);
 
         internal uint GetTrackedRevision(int instanceId)
         {

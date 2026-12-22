@@ -2,20 +2,42 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using SailwindCoop.Net;
+using UnityEngine;
 
 namespace SailwindCoop.WorldServer
 {
+    // Private in-process witness from a current Embedded owner. It is not a
+    // checkpoint message: UDP/Steam cannot supply it and it never writes a pose.
+    internal readonly struct EmbeddedWallDeckRetention
+    {
+        internal readonly uint ItemId, Revision;
+        internal readonly int PrefabIndex;
+        internal readonly Guid VesselId;
+        internal readonly Vector3 LocalPos;
+        internal readonly Quaternion LocalRot;
+        internal readonly float Health, Amount;
+
+        internal EmbeddedWallDeckRetention(uint item, int prefab, Guid vessel, uint revision,
+            Vector3 position, Quaternion rotation, float health, float amount)
+        {
+            ItemId = item; PrefabIndex = prefab; VesselId = vessel; Revision = revision;
+            LocalPos = position; LocalRot = rotation; Health = health; Amount = amount;
+        }
+    }
+
     public sealed partial class WorldServerHost
     {
         // The controller pins its local owner/attempt before capture; this side pins
         // the ordinary Playing peer, epoch and current leases again at the actual cut.
         // Never send this capture as a heartbeat, or acknowledge it by counters.
         internal bool ApplyDirectEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint,
-            PlayerCharacterStateMsg character, ulong expectedSession)
+            PlayerCharacterStateMsg character, ulong expectedSession, EmbeddedWallDeckRetention[] retainedWalls = null)
         {
             if (_disposed || IsDraining || _finalDrainPhase != FinalDrainPhase.NotStarted ||
                 playerId == Guid.Empty || expectedSession == 0 || character == null ||
-                (EmbeddedOwnerPlayerId != Guid.Empty && !HasEmbeddedOwner(playerId))) return false;
+                (EmbeddedOwnerPlayerId != Guid.Empty && !HasEmbeddedOwner(playerId)) ||
+                (retainedWalls?.Length > 0 && (checkpoint == null || !RequiresScopedAuthorityV1 || !HasEmbeddedOwner(playerId))))
+                return false;
 
             lock (WalTx.SyncRoot)
             {
@@ -36,7 +58,7 @@ namespace SailwindCoop.WorldServer
                 // Build the write set before consuming the character sequence or
                 // changing any vessel. The game loop and the shared writer own this cut.
                 var writes = new List<Action>();
-                if (!TryPlanEmbeddedCheckpoint(peer, bubble, checkpoint, writes) ||
+                if (!TryPlanEmbeddedCheckpoint(peer, bubble, checkpoint, retainedWalls, writes) ||
                     !ApplyFinalCharacterState(peer, character, departing: false)) return false;
                 foreach (var apply in writes) apply();
                 return true;
@@ -44,12 +66,13 @@ namespace SailwindCoop.WorldServer
         }
 
         private bool TryPlanEmbeddedCheckpoint(WorldClientSession peer, ActiveBubble bubble, BubbleCheckpointMsg cp,
-            List<Action> writes)
+            EmbeddedWallDeckRetention[] retainedWalls, List<Action> writes)
         {
             if (cp.Vessels == null || cp.SettledItems == null || cp.Tick < 0 ||
                 cp.BubbleId != bubble.BubbleId || cp.BubbleEpoch != bubble.BubbleEpoch ||
                 cp.Vessels.Length != bubble.SimulatedBoatIndices.Count ||
                 cp.Vessels.Length > BubbleCheckpointMsg.MaxVessels || cp.SettledItems.Length > BubbleCheckpointMsg.MaxItems ||
+                (retainedWalls?.Length ?? 0) > BubbleCheckpointMsg.MaxItems - cp.SettledItems.Length ||
                 !VerifyScopedCheckpoint(peer, cp, cp.ScopedStamps)) return false;
 
             long now = CurrentLogicMs();
@@ -113,7 +136,41 @@ namespace SailwindCoop.WorldServer
                 }
                 writes.Add(() => ApplySettledCheckpointPose(peer, cp, si, item, si.VesselId, waterFence, revision, sameStream));
             }
+            // A passive native wall proxy can lack ray/exact alignment proof despite
+            // the visible item still matching its committed deck row. The visible
+            // item proves coverage, not authority to replace any field on that row.
+            if (retainedWalls != null)
+            {
+                foreach (var wall in retainedWalls)
+                {
+                    if (!suppliedItems.Add(wall.ItemId) || !requiredItems.Remove(wall.ItemId) ||
+                        !Database.Items.TryGetValue(wall.ItemId, out var item) || !MatchesRetainedEmbeddedWall(item, wall) ||
+                        (item.LastLoosePose.Matches(cp.BubbleId, cp.BubbleEpoch, peer.NetId, wall.Revision) &&
+                            item.LastLoosePose.SampleTick > cp.Tick)) return false;
+                }
+            }
             return requiredItems.Count == 0;
+        }
+
+        private static bool MatchesRetainedEmbeddedWall(ItemRecord item, EmbeddedWallDeckRetention wall)
+        {
+            if (item == null || item.ItemId != wall.ItemId || item.VesselId != wall.VesselId ||
+                wall.ItemId == 0 || wall.VesselId == Guid.Empty || wall.PrefabIndex <= 0 || item.PrefabIndex != wall.PrefabIndex ||
+                item.ItemRevision != wall.Revision || wall.Revision == 0 || item.Nailed ||
+                !IsFinite(item.LocalPos) || !IsFinite(wall.LocalPos) || !IsFinite(item.LocalRot) || !IsFinite(wall.LocalRot) ||
+                !IsFinite(wall.Health) || !IsFinite(wall.Amount) ||
+                !item.Health.Equals(wall.Health) || !item.Amount.Equals(wall.Amount))
+                return false;
+
+            // Permit only representation differences from the body transform,
+            // not observed movement. The writer deliberately retains the original
+            // bytes, including quaternion sign and the original pose watermark.
+            const float millimetre = 0.001f, normTolerance = 0.00001f;
+            float dot = Math.Abs(Quaternion.Dot(wall.LocalRot, item.LocalRot));
+            return (wall.LocalPos - item.LocalPos).sqrMagnitude <= millimetre * millimetre &&
+                Math.Abs(Quaternion.Dot(wall.LocalRot, wall.LocalRot) - 1f) <= normTolerance &&
+                Math.Abs(Quaternion.Dot(item.LocalRot, item.LocalRot) - 1f) <= normTolerance &&
+                dot >= 0.999999f;
         }
 
         private bool OtherSubsystemOwnsEmbeddedPlacement(ItemRecord item) =>

@@ -28,11 +28,11 @@ namespace SailwindCoop.Runtime
             {
                 failure = notReady;
                 if (!CanSample() || !link.Poll(this) || !CanSample() ||
-                    !preparation.Client.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character) ||
+                    !preparation.Client.TryCaptureEmbeddedOwnerCheckpoint(out var vessels, out var character, out var retainedWalls) ||
                     !CanSample()) return false;
                 // The exact scoped update goes directly to the single writer.
                 // Neither a periodic acknowledgment nor a queued send is proof.
-                return _startCandidates.TrySaveOwner(candidate, scope, vessels, character, out failure);
+                return _startCandidates.TrySaveOwner(candidate, scope, vessels, character, retainedWalls, out failure);
             }
             return TryRunMenuStop(_startCandidates.GetMenuStopTarget(candidate), candidate.WorldDirectory, WriteStop,
                 () => ReleaseCanonicalCandidate(candidate), out error);

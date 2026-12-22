@@ -13,6 +13,46 @@ namespace SailwindCoop.Sync
             => entry.Item != null && (CanPublishRestoredWallPose(entry.Item, entry.InstanceId) ||
                 !ItemDedicatedBridge.IsAuthoritativeLiveItem(entry.InstanceId));
 
+        // A final local Embedded cut may account for a bound static replica whose
+        // passive wall publication is refused. This is observation only, never
+        // permission to publish its pose or assume that a missing item exists.
+        internal static bool TryObserveRetainedEmbeddedWall(ShipItem item, SaveablePrefab saveable, Transform boat,
+            out uint revision)
+        {
+            revision = 0;
+            var sync = Instance;
+            if (sync == null || !SessionGateway.IsDedicatedActive || boat == null ||
+                !HasStableIdentity(item, saveable) || !item.wallAttachment || item.nailed || item.held != null ||
+                item.currentActualBoat != boat || item.transform.parent != boat ||
+                !item.gameObject.activeInHierarchy || LocalHand(item)) return false;
+
+            int id = saveable.instanceId;
+            var session = sync.NativeLampSession;
+            if (session == null || session.GuardsNativeLampPlacement((uint)id) ||
+                !sync.HasResolvedSharedDeckPlacement(item, id) || sync._tombstones.Contains(id) ||
+                !sync._seededServerRevisions.TryGetValue(id, out uint confirmed) || confirmed == 0 ||
+                confirmed != sync.GetTrackedRevision(id) ||
+                !session.ItemLedger.TryGet((uint)id, out var known) || known.IsTombstone || known.Revision != confirmed ||
+                known.BoatIndex != BoatLocator.IndexOf(boat) || known.ParentItemId != 0 ||
+                !sync._byInstanceId.TryGetValue(id, out var entry) || !sync.IsCurrentItemEntry(entry) || entry.Item != item ||
+                entry.HolderNetId != 0 || entry.InventorySlot >= 0 || entry.NativeContainerReplica ||
+                entry.PendingDrop || entry.PendingDropHandover || entry.Gate.CaptureSnapshot().Pending != 0 ||
+                entry.LastLocalRequest != entry.AppliedLocalRequest ||
+                sync._localHeld.ContainsKey(item) || _hiddenVisuals.ContainsKey(item) ||
+                sync.IsOperationCreated(item) || CrateIdOf(entry) != 0 || CargoPortOf(item) >= 0 ||
+                ItemComponents.HasPendingBinding(item)) return false;
+
+            var proxy = item.itemRigidbodyC;
+            var walk = item.currentWalkCol;
+            if (proxy == null || walk == null || !proxy.transform.IsChildOf(walk) || !proxy.attached || proxy.inStove ||
+                proxy.GetCurrentInventorySlot() != null || proxy.GetCurrentBox() != null ||
+                ItemComponents.InStove(item) || IsHanging(item) || HooksHangMoreCompat.IsAttached(item) ||
+                sync.CanPublishRestoredWallPose(item, id, boat)) return false;
+
+            revision = confirmed;
+            return true;
+        }
+
         // ShipItem.Start sets attached on every wallAttachment before OnLoad. It is not
         // evidence of an intentional mount. Never let a restored proxy alone re-author
         // the deck pose. This is a read-only publication gate, NOT a repair routine:
