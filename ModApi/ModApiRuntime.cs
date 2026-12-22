@@ -176,6 +176,8 @@ namespace SailwindCoop.ModApi
             private readonly ModInputServiceImpl _inputService;
             internal readonly ModScopeService ScopeService;
             internal readonly ModStateBindingCore StateBindings;
+            internal readonly ModWorldOperationsPort WorldOperationsPort;
+            internal readonly ModWorldOperationsClient WorldOperations;
 
             public ModHandle(ModRegistrationSpec spec, uint modId)
             {
@@ -199,6 +201,8 @@ namespace SailwindCoop.ModApi
                 ScopeService = new ModScopeService(modId, ModGuid, new ModScopePort(this));
                 StateBindings = new ModStateBindingCore(new ModStateBindingPort(this));
                 ScopeService.AuthorityChanged += StateBindings.OnAuthorityChanged;
+                WorldOperationsPort = new ModWorldOperationsPort(this);
+                WorldOperations = new ModWorldOperationsClient(WorldOperationsPort);
             }
 
             public string ModGuid { get; }
@@ -214,6 +218,7 @@ namespace SailwindCoop.ModApi
             public IModStreamService Streams => _streamService;
             public IModInputService Input => _inputService;
             public IModScopeService Scopes => ScopeService;
+            public IModWorldOperations World => WorldOperations;
 
             public event Action<ModSessionStartedContext> SessionStarted;
             public event Action<ModSessionEndedContext> SessionEnded;
@@ -865,7 +870,8 @@ namespace SailwindCoop.ModApi
                         PrefabFingerprint = h.Spec.PrefabFingerprint,
                         // Never let an unapproved content package look like an ordinary
                         // WorldCritical registration to a new world's first-pin policy.
-                        Flags = (h.Spec.Flags & ~(ClassicItemFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) | ModScopeWire.ScopeAwareRegistration |
+                        Flags = (h.Spec.Flags & ~(ClassicItemFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) |
+                            ModScopeWire.ScopeAwareRegistration | ModWorldOperationWire.RegistrationFlag |
                             ClassicFixtureFlags(h) | (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
                             (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
                     };

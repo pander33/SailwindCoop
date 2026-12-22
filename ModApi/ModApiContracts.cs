@@ -859,6 +859,8 @@ namespace SailwindCoop.ModApi
         IModInputService Input { get; }
         /// <summary>API 5: who is responsible for which shared state.</summary>
         IModScopeService Scopes { get; }
+        /// <summary>Atomic changes to shared items, money and mod state when the current WorldServer supports them.</summary>
+        IModWorldOperations World { get; }
 
         event Action<ModSessionStartedContext> SessionStarted;
         event Action<ModSessionEndedContext> SessionEnded;

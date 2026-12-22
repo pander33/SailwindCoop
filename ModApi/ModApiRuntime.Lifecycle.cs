@@ -18,6 +18,7 @@ namespace SailwindCoop.ModApi
 
         internal static void OnDedicatedHandshakeAck(NegotiatedModApiEntry[] effectiveModApis, uint localNetId, Guid localPlayerId)
         {
+            System.Threading.Volatile.Write(ref _worldOperationThreadId, Environment.CurrentManagedThreadId);
             ModSyncOwnership.Reset(); // This world's list follows the acknowledgement; servers before API 5 send none.
             ForEachScope(scope => scope.Reset());
             lock (Sync)
@@ -613,9 +614,11 @@ namespace SailwindCoop.ModApi
                 InboundStreams.Clear();
                 OutboundStreams.Clear();
 
+                List<Action> worldOperationCallbacks = new List<Action>();
                 for (int i = 0; i < snapshot.Length; i++)
                 {
                     ModHandle h = snapshot[i];
+                    CollectWorldOperations(h, ending: true, transactionCompletions.Add, worldOperationCallbacks);
                     h.StateCache.Clear();
                     h.SoloSavedReceipts.Clear();
                     h.SoloSavedReceiptOrder.Clear();
@@ -706,6 +709,9 @@ namespace SailwindCoop.ModApi
 
                 bool deferBootstrapCallbacks = deferDedicatedBootstrapCallbacks || (_p2pClientAwaitingInitialBaseline && !_sessionStartedEmitted);
                 snapshot = OrderedHandles.ToArray();
+                var worldOperationCallbacks = new List<Action>();
+                foreach (ModHandle handle in snapshot)
+                    CollectWorldOperations(handle, ending: false, QueuedCallbacks.Enqueue, worldOperationCallbacks);
                 if (deferBootstrapCallbacks)
                 {
                     callbacks = Array.Empty<QueuedCallback>();

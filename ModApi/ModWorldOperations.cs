@@ -1,0 +1,174 @@
+using System;
+using System.Collections.Generic;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.ModApi
+{
+    /// <summary>One authoritative change to shared items, the local player's wallet and mod state.</summary>
+    public interface IModWorldOperations
+    {
+        /// <summary>True on the game thread after entering a WorldServer world that supports this mod's operations.
+        /// Not available in Solo: the native save path cannot commit all of these effects together.</summary>
+        bool IsAvailable { get; }
+
+        /// <summary>
+        /// Builds and queues one operation. Use a new request ID for each player-authorized operation and keep it
+        /// until the result is resolved. False means nothing was queued. A timeout or disconnect is not a rejection:
+        /// query the original ID, never submit the purchase again. Call from the game thread.
+        /// </summary>
+        bool Submit(Guid requestId, Action<ModWorldOperationBuilder> build, Action<ModWorldOperationResult> onResult);
+
+        /// <summary>
+        /// Reads an earlier receipt in the same world and player profile, including after reconnecting.
+        /// UnknownOrArchived does not prove that the operation was never applied.
+        /// </summary>
+        bool QueryStatus(Guid requestId, Action<ModWorldOperationResult> onResult);
+    }
+
+    public readonly struct ModWorldOperationResult
+    {
+        private readonly uint[] _created;
+        public Guid RequestId { get; }
+        public OperationReceiptStatus Status { get; }
+        /// <summary>Server-allocated IDs in the order of the Create calls. A detached copy.</summary>
+        public uint[] CreatedItemIds => _created?.Length > 0 ? (uint[])_created.Clone() : Array.Empty<uint>();
+        public string ErrorMessage { get; }
+
+        internal ModWorldOperationResult(Guid id, OperationReceiptStatus status, uint[] created, string error)
+        {
+            RequestId = id;
+            Status = status;
+            _created = created?.Length > 0 ? (uint[])created.Clone() : Array.Empty<uint>();
+            ErrorMessage = error ?? "";
+        }
+    }
+
+    /// <summary>Describes effects; it does not change the game or run outside the Submit callback.</summary>
+    public sealed class ModWorldOperationBuilder
+    {
+        private readonly List<ModWorldOperationWire.Item> _consumed = new List<ModWorldOperationWire.Item>();
+        private readonly List<ModWorldOperationWire.Item> _updated = new List<ModWorldOperationWire.Item>();
+        private readonly List<ModWorldOperationWire.Spawn> _created = new List<ModWorldOperationWire.Spawn>();
+        private readonly List<ModWorldOperationWire.State> _states = new List<ModWorldOperationWire.State>();
+        private readonly HashSet<uint> _sources = new HashSet<uint>();
+        private bool _sealed;
+        private int _chargeRegion = -1, _chargeAmount;
+
+        internal ModWorldOperationBuilder() { }
+
+        public ModWorldOperationBuilder Consume(uint itemId)
+            => AddSource(_consumed, itemId, null, null);
+
+        public ModWorldOperationBuilder Update(uint itemId, float? amount = null, float? health = null)
+        {
+            if (!amount.HasValue && !health.HasValue) throw new ArgumentException("Supply an amount or health.");
+            return AddSource(_updated, itemId, amount, health);
+        }
+
+        private ModWorldOperationBuilder AddSource(List<ModWorldOperationWire.Item> items,
+            uint itemId, float? amount, float? health)
+        {
+            Open();
+            CheckRoom(items.Count);
+            if (itemId == 0 || !_sources.Add(itemId))
+                throw new ArgumentException("An existing item ID must be used at most once.", nameof(itemId));
+            items.Add(new ModWorldOperationWire.Item { Id = itemId, Amount = amount, Health = health });
+            return this;
+        }
+
+        public int CreateOnBoat(int prefabIndex, ushort boatIndex, Vector3 boatLocalPos, Quaternion boatLocalRot, float amount = 1f)
+            => AddSpawn(prefabIndex, boatIndex, boatLocalPos, boatLocalRot, amount);
+
+        /// <summary>The position is in the caller's current Unity world coordinates, not server coordinates.</summary>
+        public int CreateOnShore(int prefabIndex, Vector3 localPos, Quaternion localRot, float amount = 1f)
+            => AddSpawn(prefabIndex, null, localPos, localRot, amount);
+
+        private int AddSpawn(int prefabIndex, ushort? boat, Vector3 pos, Quaternion rot, float amount)
+        {
+            Open();
+            CheckRoom(_created.Count);
+            _created.Add(new ModWorldOperationWire.Spawn { PrefabIndex = prefabIndex, BoatIndex = boat, Pos = pos, Rot = rot, Amount = amount });
+            return _created.Count - 1;
+        }
+
+        public ModWorldOperationBuilder Charge(int currencyRegion, int amount)
+        {
+            Open();
+            if (_chargeRegion >= 0) throw new InvalidOperationException("An operation has one wallet charge.");
+            if (currencyRegion < 0 || currencyRegion >= 4) throw new ArgumentOutOfRangeException(nameof(currencyRegion));
+            if (amount <= 0) throw new ArgumentOutOfRangeException(nameof(amount));
+            _chargeRegion = currencyRegion;
+            _chargeAmount = amount;
+            return this;
+        }
+
+        public ModWorldOperationBuilder State(Action<ModStateTransactionBuilder> build)
+        {
+            Open();
+            if (build == null) throw new ArgumentNullException(nameof(build));
+            var tx = new ModStateTransactionBuilder();
+            build(tx);
+            Open();
+            if (tx.Ops.Count > ModWorldOperationWire.Limit - _states.Count)
+                throw new InvalidOperationException("Too many state writes in one operation.");
+            foreach (var write in tx.Ops)
+                _states.Add(new ModWorldOperationWire.State { Write = write });
+            return this;
+        }
+
+        public ModWorldOperationBuilder CreatedItemState(int createdIndex, ushort keyId, byte[] value)
+        {
+            Open();
+            CheckRoom(_states.Count);
+            if ((uint)createdIndex >= (uint)_created.Count) throw new ArgumentOutOfRangeException(nameof(createdIndex));
+            if (value == null || value.Length > ModStateWriteOp.MaxValueBytes)
+                throw new ArgumentException("Supply a bounded state value.", nameof(value));
+            _states.Add(new ModWorldOperationWire.State
+            {
+                CreatedIndex = (byte)createdIndex,
+                Write = new ModStateWriteOp
+                {
+                    Scope = ModStateScope.Item, KeyId = keyId, WritePolicy = ModWritePolicy.ScopeAuthorityOnly,
+                    Visibility = ModVisibility.Public, OpFlags = ModStateOpFlags.Persistent, Value = (byte[])value.Clone(),
+                },
+            });
+            return this;
+        }
+
+        private void Open()
+        {
+            if (_sealed) throw new InvalidOperationException("The operation builder is closed.");
+        }
+
+        private static void CheckRoom(int count)
+        {
+            if (count >= ModWorldOperationWire.Limit) throw new InvalidOperationException("Too many effects of one kind in an operation.");
+        }
+
+        internal void Close() => _sealed = true;
+
+        internal ModWorldOperationWire.Request Seal(Guid id, uint bubbleEpoch, Func<uint, uint?> revision,
+            Func<Vector3, Vector3> localToReal)
+        {
+            Open();
+            Close();
+            foreach (var item in _consumed) ReadRevision(item, revision);
+            foreach (var item in _updated) ReadRevision(item, revision);
+            foreach (var item in _created)
+                if (!item.BoatIndex.HasValue) item.Pos = localToReal(item.Pos);
+            return new ModWorldOperationWire.Request
+            {
+                Id = id, BubbleEpoch = bubbleEpoch, ChargeRegion = _chargeRegion, ChargeAmount = _chargeAmount,
+                Consumed = _consumed.ToArray(), Updated = _updated.ToArray(), Created = _created.ToArray(), States = _states.ToArray(),
+            };
+        }
+
+        private static void ReadRevision(ModWorldOperationWire.Item item, Func<uint, uint?> revision)
+        {
+            uint observed = revision(item.Id) ?? 0;
+            if (observed == 0) throw new InvalidOperationException("No current WorldServer revision for a requested item.");
+            item.Revision = observed;
+        }
+    }
+}

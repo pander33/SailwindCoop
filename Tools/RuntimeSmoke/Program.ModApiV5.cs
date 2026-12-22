@@ -17,6 +17,7 @@ internal static partial class Program
         Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
         Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
         Test("Mod API v5: a registered mod's bindings follow the session", VerifyModApiV5BindingWiring);
+        RunModApiV5WorldOperationsClientTests();
     }
 
     private const BindingFlags V5Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -158,11 +159,13 @@ internal static partial class Program
         Register(colors, self: false, flags: 0x601u);
         Assert(MayRun(colors) && (bool)adapter.GetValue(null) && Advertised(colors) != 0UL,
             "A mod registered only for hotkeys or menus keeps its adapter");
-        Assert(WireFlags(colors) == 0x401u, "The marker cannot be set through Flags");
+        uint worldOperations = (uint)asm.GetType("SailwindCoop.Net.ModWorldOperationWire", true)
+            .GetField("RegistrationFlag", V5Static).GetRawConstantValue();
+        Assert(WireFlags(colors) == (0x401u | worldOperations), "The marker cannot be set through Flags");
 
         Register(colors, self: true, flags: 1u);
         Assert(!MayRun(colors) && !MayRun(colors.ToUpperInvariant()) && !(bool)adapter.GetValue(null), "The adapter yields to the mod");
-        Assert(WireFlags(colors) == 0x601u && Advertised(colors) == 0UL, "The server learns it and no adapter feature is offered");
+        Assert(WireFlags(colors) == (0x601u | worldOperations) && Advertised(colors) == 0UL, "The server learns it and no adapter feature is offered");
 
         SetStatus(other, "Inactive");
         Assert(!MayRun(other) && StatusOf(other) == "Inactive", "An inactive mod has no adapter");
