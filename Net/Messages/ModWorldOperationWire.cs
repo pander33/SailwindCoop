@@ -11,6 +11,7 @@ namespace SailwindCoop.Net
     internal static class ModWorldOperationWire
     {
         internal const ushort RequestId = 0xFB12, ResponseId = 0xFB13;
+        internal const uint RegistrationFlag = 0x800u, NegotiatedFlag = 0x800u;
         internal const int Limit = 16, MaxBytes = ModPacketReliableMsg.MaxPayloadBytes;
         private const byte Version = 1, None = 255;
 
