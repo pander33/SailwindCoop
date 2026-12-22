@@ -256,7 +256,6 @@ namespace SailwindCoop.ModApi
 
     internal static partial class ModApiRuntime
     {
-        private const float ItemReachMeters = 1350f; // BubbleClusterer.SplitMeters on the server.
 
         private sealed class ModScopePort : IModScopePort
         {
@@ -287,23 +286,13 @@ namespace SailwindCoop.ModApi
 
             public bool ItemExists(uint itemId) => _owner.Entities.TryGetItem(itemId, out _);
 
-            // The server measures from its own positions and rejects a write it does not agree with.
+            // Neighbouring leaders can both be within reach of a shore item.
+            // A local transform is not evidence that the server selected this actor.
             public bool ControlsItem(uint itemId)
             {
+                if (!_owner.Entities.TryGetItem(itemId, out _)) return false;
                 ushort support = _owner.Entities.GetItemSupportBoat(itemId);
-                if (support != BoatLocator.NoBoat) return SimulatesBoat(support);
-                if (!_owner.Authority.IsBubbleLeader || !_owner.Entities.TryGetItem(itemId, out GameObject item)) return false;
-                Vector3 position = CoordSpace.LocalToReal(item.transform.position);
-                uint[] group;
-                lock (Sync) group = ActiveBubblePeers.ToArray();
-                return IsNear(CurrentLocalNetId(), position) || Array.Exists(group, member => IsNear(member, position));
-            }
-
-            private bool IsNear(uint netId, Vector3 realPosition)
-            {
-                if (!_owner.Entities.TryGetPlayer(netId, out ModPlayerInfo player) || !player.HasRealPosition) return false;
-                float x = player.RealPosition.x - realPosition.x, z = player.RealPosition.z - realPosition.z;
-                return x * x + z * z <= ItemReachMeters * ItemReachMeters;
+                return support != BoatLocator.NoBoat && SimulatesBoat(support);
             }
 
             public bool IsCrewmate(Guid playerId)

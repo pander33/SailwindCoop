@@ -110,6 +110,26 @@ internal static partial class Program
         ClientIdentity[] id = Enumerable.Range(0, 5).Select(_ => IdentityCrypto.GenerateIdentity()).ToArray();
         Vector3 near = Vector3.zero, far = new Vector3(100000f, 0f, 0f);
         const OperationReceiptStatus applied = OperationReceiptStatus.Applied, rejected = OperationReceiptStatus.Rejected;
+        // The middle item is within reach of each separate group; only the elected
+        // leader writes it, even when both native clients have a visible replica.
+        using (var w = new V5World(tempRoot, "v5-overlapping-shore"))
+        {
+            const uint shore = 70006;
+            w.Host.Database.Items[shore] = new ItemRecord { ItemId = shore, PrefabIndex = 1, LocalPos = new Vector3(900f, 0f, 0f) };
+            w.Join(30, id[0], Vector3.zero);
+            w.Join(31, id[1], new Vector3(2000f, 0f, 0f)); w.Step(12);
+            Assert(w.Group(30).BubbleId != w.Group(31).BubbleId && w.Leader(30) == 30 && w.Leader(31) == 31,
+                "The interacting players lead distinct bubbles");
+            Assert(w.Write(31, ModStateScope.Item, 9, item: shore) == rejected && w.Write(30, ModStateScope.Item, 1, item: shore) == applied,
+                "Both groups are in reach but only the nearest leader writes the item");
+            w.Move(31, new Vector3(1725f, 0f, 0f)); w.Step(2);
+            Assert(w.Group(30).BubbleId != w.Group(31).BubbleId &&
+                w.Write(30, ModStateScope.Item, 9, item: shore) == rejected && w.Write(31, ModStateScope.Item, 2, item: shore) == applied,
+                "Moving within the overlap transfers responsibility without merging groups");
+            w.Leave(31); w.Step();
+            Assert(w.Write(30, ModStateScope.Item, 3, item: shore) == applied,
+                "Leaving releases the overlapping item to the remaining leader");
+        }
         using (var w = new V5World(tempRoot, "v5-scopes"))
         {
             w.Join(10, id[0], near); w.Join(11, id[1], near + new Vector3(20f, 0f, 0f));
