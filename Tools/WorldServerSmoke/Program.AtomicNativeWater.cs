@@ -58,6 +58,13 @@ internal static partial class Program
     private static void RunNativeWaterSmoke(string root)
     {
         RunDurableNativeWaterTests(root);
+        foreach (bool guest in new[] { false, true })
+        {
+            Test("Water custody: pour, stow, withdraw, drop and pickup before ACK; guest=" + guest,
+                () => TestWaterCustodyOrders(root, guest, stowFirst: false));
+            Test("Water custody: belt before input creates no pour; guest=" + guest,
+                () => TestWaterCustodyOrders(root, guest, stowFirst: true));
+        }
         Test("Native water exact scoped proposal, commit before playing peers' echo", () => TestAtomicNativeWater(root));
         Test("Durable pour orders drop and pickup, ignores a market ACK and catches up a joining viewer",
             () => TestAtomicNativeWater(root, delayedPlacement: true));

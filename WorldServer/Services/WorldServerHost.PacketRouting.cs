@@ -228,7 +228,7 @@ namespace SailwindCoop.WorldServer
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble dualBubble))
                 {
-                    ItemRequestMsg waterBeltRequest = null;
+                    ItemRequestMsg waterCustodyRequest = null;
                     // Ownership applies to market/contract settlement below, not physical use.
                     // Keep scope and live custody checks separate from the item's economic owner.
                     if (type == MsgType.ItemRequest && (!session.Routing.IsBubbleLeader ||
@@ -265,14 +265,15 @@ namespace SailwindCoop.WorldServer
                                 RestoreBeltReplicaForWithdrawal(dualBubble, session, item);
                             if (action.Action == ItemAction.Drop && item.MissionIndex >= 0)
                                 ObserveMissionRelease(session, dualBubble, item, action);
-                            if (action.Action == ItemAction.Inventory) waterBeltRequest = action;
+                            if (action.Action == ItemAction.Inventory || action.Action == ItemAction.Drop || action.Action == ItemAction.Pickup)
+                                waterCustodyRequest = action;
                         }
                     }
                     if (session.Routing.IsBubbleLeader)
                         Router.RelayBubbleBroadcast(session.Routing, dualBubble, _routingByNetId, type, payload, method);
                     else if (Router.ForwardToBubbleLeader(session.Routing, dualBubble, _routingByNetId, type, payload, method) &&
-                        waterBeltRequest != null)
-                        ObserveNativeWaterBeltIntent(session, dualBubble, waterBeltRequest, channel, method);
+                        waterCustodyRequest != null)
+                        ObserveNativeWaterCustodyIntent(session, dualBubble, waterCustodyRequest, channel, method);
                 }
                 return;
             }

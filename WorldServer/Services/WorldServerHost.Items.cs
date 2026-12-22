@@ -834,7 +834,7 @@ namespace SailwindCoop.WorldServer
             bool orderedItemState = delivery == DeliveryMethod.ReliableOrdered && channel == PeerExt.InteractiveChannel;
             bool preserveWaterOnBelt = IsNativeWaterBeltAfterImage(rec, leaderSess, holderSess, stateBubble, st, orderedItemState, out var waterBelt);
             bool preserveWater = preserveWaterOnBelt ||
-                (orderedItemState && TryPendingWaterPlacement(rec, leaderSess, st, out waterBelt));
+                (orderedItemState && TryPendingWaterPlacement(rec, leaderSess, stateBubble, st, out waterBelt));
             if (!preserveWater && ConflictsNativeWaterFence(iid, st.Revision, st.Health, st.Details,
                 leaderSess.SessionId, orderedItemState))
                 return false;
@@ -1046,7 +1046,8 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedPos = st.Pos;
                 rec.LastConfirmedRot = st.Rot;
             }
-            if (preserveWaterOnBelt) FinishNativeWaterBeltMove(rec, st, holderSess, waterBelt);
+            if (preserveWaterOnBelt) FinishNativeWaterBeltMove(rec, st, holderSess, leaderSess, stateBubble, waterBelt);
+            else if (preserveWater && waterBelt.AwaitingRoute) AdvanceWithdrawnWaterCut(rec, st, waterBelt);
             else if (orderedItemState) ObserveOrderedNativeWaterChange(rec);
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
             if (rec.Placement != ItemPlacementKind.PlayerHand || rec.HolderPlayerId != previousHand)

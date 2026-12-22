@@ -23,17 +23,22 @@ namespace SailwindCoop.WorldServer
             internal bool AwaitingRoute;
             internal float? Heat;
             internal uint PrivateBeltRevision;
-
+            // Only a published withdrawal in this session/lease can authorize a subsequent
+            // placement while the independent water after-image is still unobserved.
+            internal uint WithdrawalHolderSession, WithdrawalLeaderSession;
+            internal Scope WithdrawalScope;
         }
 
-        internal struct WaterBeltIntent
+        internal struct WaterCustodyIntent
         {
             internal uint ActorSession, LeaderSession, Bubble, Epoch, Request, Item;
             internal int Slot, Prefab;
+            internal ItemAction Action;
+            internal uint WaterActor, WaterOperation;
             internal long Until;
 
             internal bool Matches(WorldClientSession holder, WorldClientSession leader, ActiveBubble bubble,
-                ItemStateMsg state, long now) => Request != 0 && Until > now &&
+                ItemStateMsg state, ItemAction action, long now) => Action == action && Request != 0 && Until > now &&
                 ActorSession == holder.SessionId && LeaderSession == leader.SessionId &&
                 Bubble == bubble.BubbleId && Epoch == bubble.BubbleEpoch && holder.Routing.BubbleEpoch == Epoch &&
                 state.Requester == holder.NetId && state.RequestId == Request && state.InventorySlot == Slot &&
@@ -476,32 +481,54 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        // Retain a guest's ordinary Inventory request only after the router
-        // forwarded it. An echoed requester field alone is not that witness.
-        private void ObserveNativeWaterBeltIntent(WorldClientSession actor, ActiveBubble bubble, ItemRequestMsg request,
+        // Only a positively forwarded ordinary custody request is evidence of guest input.
+        // On the return leg the simulator echoes its ID; that field alone is not a witness.
+        private void ObserveNativeWaterCustodyIntent(WorldClientSession actor, ActiveBubble bubble, ItemRequestMsg request,
             byte channel, DeliveryMethod delivery)
         {
-            if (!_requireAtomicNativeWater || request?.Action != ItemAction.Inventory || request.RequestId == 0 ||
+            if (!_requireAtomicNativeWater || request == null || request.RequestId == 0 ||
                 request.InventorySlot < -1 || request.InventorySlot >= 5 ||
                 channel != PeerExt.ChannelFor(request.Type) || delivery != DeliveryMethod.ReliableOrdered ||
                 actor.Routing.BubbleEpoch != bubble.BubbleEpoch || !bubble.MemberNetIds.Contains(actor.NetId) ||
                 !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) ||
                 leader.Routing.BubbleEpoch != bubble.BubbleEpoch ||
                 !Database.Items.TryGetValue(unchecked((uint)request.InstanceId), out var item) ||
-                item.PrefabIndex != request.PrefabIndex || item.HolderPlayerId != actor.PlayerId ||
-                !NativeWaterWal.Bottle(item.PrefabIndex) && NativeWaterWal.Capacity(item.PrefabIndex) == 0f ||
-                item.Placement != ItemPlacementKind.PlayerHand &&
-                    (request.InventorySlot >= 0 || item.Placement != ItemPlacementKind.PlayerBelt))
+                item.PrefabIndex != request.PrefabIndex ||
+                !NativeWaterWal.Bottle(item.PrefabIndex) && NativeWaterWal.Capacity(item.PrefabIndex) == 0f)
                 return;
             long now = CurrentLogicMs();
-            var intents = actor.WaterBeltIntents ?? (actor.WaterBeltIntents = new List<WaterBeltIntent>(8));
-            // Request and commit use different lanes: the placement request can
-            // already be forwarded before its matching water fence is created.
+            uint waterActor = 0, waterOperation = 0;
+            if (request.Action == ItemAction.Inventory)
+            {
+                if (item.HolderPlayerId != actor.PlayerId || item.Placement != ItemPlacementKind.PlayerHand &&
+                    (request.InventorySlot >= 0 || item.Placement != ItemPlacementKind.PlayerBelt)) return;
+            }
+            else
+            {
+                if ((request.Action != ItemAction.Drop && request.Action != ItemAction.Pickup) ||
+                    request.InventorySlot != -1) return;
+                // The guest may issue both actions before its earlier Inventory request returns.
+                // Bind them to this water operation, not to an arbitrary future move of this item.
+                if (_nativeWaterFlights.TryGetValue(actor.NetId, out var flight) && flight.ActorSession == actor.SessionId &&
+                    flight.LeaderSession == leader.SessionId && flight.Until > now &&
+                    flight.Intent.Authority.Matches(new Scope(Database.WorldEpoch, bubble.BubbleId, bubble.BubbleEpoch, leader.NetId)) &&
+                    (flight.Intent.Source == item.ItemId || flight.Intent.Target == item.ItemId))
+                { waterActor = flight.Intent.Actor; waterOperation = flight.Intent.Operation; }
+                else if (_nativeWaterFences.TryGetValue(item.ItemId, out var fence) &&
+                    (fence.Producer != 0 || fence.AwaitingRoute || fence.PrivateBeltRevision != 0))
+                { waterActor = fence.Actor; waterOperation = fence.Operation; }
+                else return;
+            }
+            var intents = request.Action == ItemAction.Inventory
+                ? (actor.WaterBeltIntents ?? (actor.WaterBeltIntents = new List<WaterCustodyIntent>(8)))
+                : (actor.WaterMoveIntents ?? (actor.WaterMoveIntents = new List<WaterCustodyIntent>(8)));
+            // Custody can already be forwarded before the simulator's water proposal reaches us.
             intents.RemoveAll(intent => intent.Until <= now || intent.Bubble != bubble.BubbleId ||
                 intent.Epoch != bubble.BubbleEpoch || intent.LeaderSession != leader.SessionId ||
-                intent.Item == item.ItemId && intent.Slot == request.InventorySlot && intent.Request == request.RequestId);
+                intent.Item == item.ItemId && intent.Action == request.Action && intent.Slot == request.InventorySlot && intent.Request == request.RequestId);
             if (intents.Count >= 8) intents.RemoveAt(0);
-            intents.Add(new WaterBeltIntent { ActorSession = actor.SessionId, LeaderSession = leader.SessionId,
+            intents.Add(new WaterCustodyIntent { ActorSession = actor.SessionId, LeaderSession = leader.SessionId,
+                Action = request.Action, WaterActor = waterActor, WaterOperation = waterOperation,
                 Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch, Request = request.RequestId,
                 Item = item.ItemId, Prefab = item.PrefabIndex, Slot = request.InventorySlot, Until = now + 5000 });
         }
@@ -530,13 +557,14 @@ namespace SailwindCoop.WorldServer
             if (holder.WaterBeltIntents == null) return false;
             long now = CurrentLogicMs();
             foreach (var intent in holder.WaterBeltIntents)
-                if (intent.Matches(holder, leader, bubble, state, now)) return true;
+                if (intent.Matches(holder, leader, bubble, state, ItemAction.Inventory, now)) return true;
             return false;
         }
 
-        private void FinishNativeWaterBeltMove(ItemRecord item, ItemStateMsg state, WorldClientSession holder, NativeWaterFence fence)
+        private void FinishNativeWaterBeltMove(ItemRecord item, ItemStateMsg state, WorldClientSession holder,
+            WorldClientSession leader, ActiveBubble bubble, NativeWaterFence fence)
         {
-            holder.WaterBeltIntents?.RemoveAll(intent => intent.Item == item.ItemId &&
+            holder.WaterBeltIntents?.RemoveAll(intent => intent.Item == item.ItemId && intent.Action == ItemAction.Inventory &&
                 intent.Request == state.RequestId && intent.Slot == state.InventorySlot);
             if (item.Placement == ItemPlacementKind.PlayerBelt)
             {
@@ -547,6 +575,7 @@ namespace SailwindCoop.WorldServer
                     if (fence.Target) echo.TargetObserved = true; else echo.SourceObserved = true;
                 }
                 fence.PrivateBeltRevision = item.ItemRevision;
+                fence.WithdrawalScope = default;
                 fence.AwaitingRoute = false;
                 _parkedNativeWater.Remove(item.ItemId);
             }
@@ -558,6 +587,9 @@ namespace SailwindCoop.WorldServer
                 // revision alone does not permit a stale scalar snapshot.
                 fence.Endpoint = new Endpoint(item.ItemId, item.PrefabIndex, item.ItemRevision, item.Health);
                 fence.PrivateBeltRevision = 0;
+                fence.WithdrawalHolderSession = holder.SessionId;
+                fence.WithdrawalLeaderSession = leader.SessionId;
+                fence.WithdrawalScope = new Scope(Database.WorldEpoch, bubble.BubbleId, bubble.BubbleEpoch, leader.NetId);
                 fence.AwaitingRoute = true;
                 _parkedNativeWater.Add(item.ItemId);
             }
@@ -568,18 +600,50 @@ namespace SailwindCoop.WorldServer
         // A reliable drop or pickup can already be in flight when the pour commits.
         // Accept its placement under the normal item checks without losing the action
         // or letting an old liquid sample undo the committed pair.
-        private bool TryPendingWaterPlacement(ItemRecord item, WorldClientSession leader, ItemStateMsg state,
+        private bool TryPendingWaterPlacement(ItemRecord item, WorldClientSession leader, ActiveBubble bubble, ItemStateMsg state,
             out NativeWaterFence fence)
         {
             fence = default;
             if (!IsPublicNativeWaterPlacement(item) || !state.Sold || state.InventorySlot != -1 ||
                 state.CrateId != 0 || state.CargoPort >= 0 || state.PrefabIndex != item.PrefabIndex ||
                 state.Revision < item.ItemRevision || item.ParentItemId != 0 ||
-                !_nativeWaterFences.TryGetValue(item.ItemId, out fence) || fence.Producer != leader.SessionId ||
-                fence.AwaitingRoute || item.Health != fence.Endpoint.Water) return false;
+                !_nativeWaterFences.TryGetValue(item.ItemId, out fence) || item.Health != fence.Endpoint.Water) return false;
             bool wasHeld = item.Placement == ItemPlacementKind.PlayerHand;
             bool nowHeld = state.HolderNetId != 0;
-            return wasHeld != nowHeld;
+            if (wasHeld == nowHeld) return false;
+            if (!fence.AwaitingRoute) return fence.Producer == leader.SessionId;
+            // A legal transition while the withdrawal receipt is in flight changes custody, never water.
+            // No generic pose, skipped revision, different holder or previous lease can authorize it.
+            if (item.ItemRevision != fence.Endpoint.Revision || item.ItemRevision == uint.MaxValue ||
+                state.Revision != item.ItemRevision + 1 || fence.WithdrawalLeaderSession != leader.SessionId ||
+                !TryGetNativeWaterMembers(leader, fence.WithdrawalScope, out var current) || current != bubble ||
+                current.LeaderNetId != leader.NetId || !_sessionsById.TryGetValue(fence.WithdrawalHolderSession, out var owner) ||
+                !TryGetNativeWaterMembers(owner, fence.WithdrawalScope, out _) ||
+                (wasHeld ? item.HolderPlayerId != owner.PlayerId : state.HolderNetId != owner.NetId)) return false;
+            if (owner == leader) return state.Requester == 0 || state.Requester == owner.NetId;
+            if (owner.WaterMoveIntents == null) return false;
+            var action = wasHeld ? ItemAction.Drop : ItemAction.Pickup;
+            long now = CurrentLogicMs();
+            foreach (var intent in owner.WaterMoveIntents)
+                if (intent.WaterActor == fence.Actor && intent.WaterOperation == fence.Operation &&
+                    intent.Matches(owner, leader, bubble, state, action, now)) return true;
+            return false;
+        }
+
+        private void AdvanceWithdrawnWaterCut(ItemRecord item, ItemStateMsg state, NativeWaterFence fence)
+        {
+            if (_sessionsById.TryGetValue(fence.WithdrawalHolderSession, out var owner))
+            {
+                var action = state.HolderNetId == 0 ? ItemAction.Drop : ItemAction.Pickup;
+                owner.WaterMoveIntents?.RemoveAll(w => w.Request == state.RequestId && w.Item == item.ItemId &&
+                    w.Action == action && w.WaterActor == fence.Actor && w.WaterOperation == fence.Operation);
+            }
+            // A prior receipt cannot discharge the newer public placement. Retry its exact scalar at
+            // the new revision even when this move preceded the *first* detached send.
+            fence.Endpoint = new Endpoint(item.ItemId, item.PrefabIndex, item.ItemRevision, item.Health);
+            fence.Producer = 0;
+            _parkedNativeWater.Add(item.ItemId);
+            _nativeWaterFences[item.ItemId] = fence;
         }
 
         private static void PreserveNativeWaterOnPlacement(ItemStateMsg state, ItemRecord item, NativeWaterFence fence)
