@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
-    /// <summary>Host-owned, saved dirt textures. Input requests and quiet texture updates are separate.</summary>
+    /// <summary>The bubble simulator paints addressed surfaces; WorldServer routes requests and quiet texture updates.</summary>
     public sealed class DirtSync
     {
         public static DirtSync Instance { get; private set; }
@@ -64,7 +64,6 @@ namespace SailwindCoop.Sync
         private float _scanTimer;
         public string LastAction { get; private set; } = "—";
         public DirtSync() { Instance = this; }
-        public DirtSync(CoopNet net, Func<bool> guestWorldLoaded) : this() { }
         internal bool Connected => SessionGateway.IsConnected();
         private bool WorldReady => Connected && GameState.playing && !GameState.currentlyLoading;
         internal bool IsClient => SessionGateway.IsBubbleMember() && WorldReady;
@@ -261,12 +260,19 @@ namespace SailwindCoop.Sync
                     return;
                 }
             }
-            if (surface.Acks.Count == 0) { Send(surface, null); return; }
-            foreach (var ack in new List<KeyValuePair<uint, KeyValuePair<uint, DirtOutcome>>>(surface.Acks))
-                Send(surface, null, ack.Key, ack.Value.Key, ack.Value.Value);
-            surface.Acks.Clear();
+            if (surface.Acks.Count == 0) Send(surface);
+            else
+            {
+                foreach (var ack in new List<KeyValuePair<uint, KeyValuePair<uint, DirtOutcome>>>(surface.Acks))
+                    Send(surface, ack.Key, ack.Value.Key, ack.Value.Value);
+                surface.Acks.Clear();
+            }
+            // Only a scheduled flush consumes dirty work. Answering a baseline or duplicate
+            // request broadcasts the current image but must not consume queued stroke receipts.
+            surface.Dirty = false;
+            surface.LastSent = Time.unscaledTime;
         }
-        public void OnRequest(DirtRequestMsg msg, NetPeer peer)
+        public void OnRequest(DirtRequestMsg msg)
         {
             if (!SessionGateway.IsBubbleLeader()) return;
             uint actor = SessionGateway.SenderNetId(); if (actor == 0) return;
@@ -275,10 +281,10 @@ namespace SailwindCoop.Sync
             { SessionGateway.Send(new DirtStateMsg { SceneIndex = msg.SceneIndex, SurfaceIndex = msg.SurfaceIndex, Requester = actor, RequestId = msg.RequestId,
                 Outcome = DirtOutcome.MissingObject }, DeliveryMethod.ReliableOrdered); return; }
             FinishPendingRefitClean(surface);
-            if (msg.Action == DirtAction.Baseline) { Capture(surface); Send(surface, peer); return; }
+            if (msg.Action == DirtAction.Baseline) { Capture(surface); Send(surface); return; }
             var result = new Result();
             if (!surface.Operations.TryBegin(actor, msg.RequestId, result, out var previous))
-            { if (surface.NeedsCapture) Capture(surface); Send(surface, peer, actor, msg.RequestId, previous.Outcome); return; }
+            { if (surface.NeedsCapture) Capture(surface); Send(surface, actor, msg.RequestId, previous.Outcome); return; }
             try
             {
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -299,7 +305,7 @@ namespace SailwindCoop.Sync
                 surface.Dirty = true;
             }
         }
-        private void Send(Surface surface, NetPeer peer, uint actor = 0, uint request = 0, DirtOutcome outcome = DirtOutcome.Applied)
+        private static void Send(Surface surface, uint actor = 0, uint request = 0, DirtOutcome outcome = DirtOutcome.Applied)
         {
             int total = surface.Png.Length;
             int chunks = Math.Max(1, (total + 4095) / 4096);
@@ -314,7 +320,6 @@ namespace SailwindCoop.Sync
                     Outcome = outcome, Chunk = (ushort)i, Chunks = (ushort)chunks, Png = slice };
                 SessionGateway.Send(msg, DeliveryMethod.ReliableOrdered);
             }
-            if (peer == null) { surface.Dirty = false; surface.LastSent = Time.unscaledTime; }
         }
         public void OnState(DirtStateMsg msg, NetPeer peer)
         {

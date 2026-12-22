@@ -324,7 +324,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.OrbState:
                     WindTotem.OnOrbState((OrbStateMsg)msg, fromPeer); break;
                 case MsgType.DirtRequest:
-                    Dirt.OnRequest((DirtRequestMsg)msg, fromPeer); break;
+                    Dirt.OnRequest((DirtRequestMsg)msg); break;
                 case MsgType.DirtState:
                     Dirt.OnState((DirtStateMsg)msg, fromPeer); break;
                 case MsgType.ChartRequest:

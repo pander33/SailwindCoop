@@ -22,6 +22,8 @@ internal static partial class Program
             () => TestScopedJoinAndLease(tempRoot));
         Test("Scoped trapdoor click reaches the simulator; quick target and quiet snapshot reach only its crew",
             () => TestScopedDeckInteractions(tempRoot));
+        Test("Dirt surface requests and chunks follow the current simulator across admission, rejoin and handover",
+            () => TestScopedDirtSurface(tempRoot));
         Test("FurstMate uses the negotiated scoped baseline and skips unmodded peers across rejoin",
             () => TestScopedFurstMate(tempRoot));
         Test("Scoped private-reputation journal checks startup, bounded continuity, revision and viewer", TestScopedPrivateReputationWindow);

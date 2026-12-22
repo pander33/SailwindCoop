@@ -56,6 +56,19 @@ internal static partial class Program
             CallsInOrder("IsEligibleBubbleBoat", "IsFarGhostProxy", "IndexOf", "SimulatesBoat", "DrivesRemoteBoat", "WalkCopy"),
             "WorldServer keeps its personal / granted / owned preference and rejects non-local or proxy decks");
         var dirt = types.Single(t => t.Name == "DirtSync");
+        var send = dirt.Methods.Single(m => m.Name == "Send");
+        var request = dirt.Methods.Single(m => m.Name == "OnRequest");
+        var flush = dirt.Methods.Single(m => m.Name == "Flush");
+        var peerlessTypes = dirt.Methods.Where(m => m.IsConstructor || m == send || m == request)
+            .SelectMany(m => m.Parameters).Select(p => p.ParameterType.Name);
+        Assert(!peerlessTypes.Any(n => n == "CoopNet" || n == "NetPeer") &&
+            request.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "SenderNetId") &&
+            send.Body.Instructions.Any(i => i.Operand is MethodReference m && m.DeclaringType.Name == "SessionGateway" && m.Name == "Send") &&
+            send.Body.Instructions.All(i => i.OpCode.Code != Code.Stfld || !(i.Operand is FieldReference f) ||
+                f.DeclaringType.Name != "Surface") &&
+            new[] { "Dirty", "LastSent" }.All(n => flush.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld &&
+                i.Operand is FieldReference f && f.DeclaringType.Name == "Surface" && f.Name == n)),
+            "only a scheduled flush consumes a dirty texture; a stamped request never selects a transport peer");
         var ready = dirt.Methods.Single(m => m.Name == "get_WorldReady");
         Assert(ready.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "get_Connected") &&
             new[] { "playing", "currentlyLoading" }.All(name => ready.Body.Instructions.Any(i =>
@@ -129,6 +142,52 @@ internal static partial class Program
                     "a retained replica cannot accept stale door state or use a retained or Solo deck");
                 copy.SetValue(coop, false);
                 Assert(!Denied(false) && !Denied(true), "a genuine offline/Solo scene keeps its local deck selection");
+
+                var dirtType = asm.GetType("SailwindCoop.Sync.DirtSync", true);
+                var dirtInstance = dirtType.GetProperty("Instance");
+                var oldDirt = dirtInstance.GetValue(null);
+                try
+                {
+                    var projection = Activator.CreateInstance(dirtType);
+                    var partials = (IDictionary)dirtType.GetField("_incoming", hidden).GetValue(projection);
+                    var stateType = asm.GetType("SailwindCoop.Net.DirtStateMsg", true);
+                    var chunk = Activator.CreateInstance(stateType);
+                    stateType.GetField("Chunks").SetValue(chunk, (ushort)2); // never decode a real Unity texture
+                    stateType.GetField("Png").SetValue(chunk, new byte[] { 1 });
+                    void Receive(int scene, object peer)
+                    {
+                        stateType.GetField("SceneIndex").SetValue(chunk, scene);
+                        dirtType.GetMethod("OnState").Invoke(projection, new[] { chunk, peer });
+                    }
+                    void Assign(uint leader, uint epoch) =>
+                        auth.GetType().GetMethod("ApplyBubbleAssign").Invoke(auth,
+                            new object[] { 9u, epoch, leader, 19u, Array.Empty<ushort>(), Array.Empty<ushort>(), true });
+
+                    coopType.GetProperty("Authority").SetValue(coop, auth);
+                    var committed = clientType.GetField("_joinCommitted", hidden);
+                    Phase("Idle"); committed.SetValue(client, false);
+                    Assign(17u, 1u);
+                    Receive(1, current);
+                    Assert(partials.Count == 0 &&
+                        !(bool)dirtType.GetMethod("BeforeStroke", hidden).Invoke(projection, new object[] { null }) &&
+                        !(bool)dirtType.GetMethod("CleanFully", hidden).Invoke(projection, new object[] { null }),
+                        "offline Solo runs native painting and ignores network texture chunks");
+                    Phase("Playing"); Receive(2, current);
+                    Assert(partials.Count == 0, "a provisional Playing client does not queue a partial image");
+                    committed.SetValue(client, true);
+                    Receive(3, stale); Receive(4, null); Receive(5, current);
+                    Assert(partials.Count == 1, "only the current server's member image gets buffered");
+                    Assign(19u, 2u); Receive(6, current);
+                    Assert(partials.Count == 1, "the current simulator no longer receives member texture state");
+                    dirtType.GetMethod("Clear").Invoke(projection, null);
+                    Phase("Failed"); Receive(7, current);
+                    Assert(partials.Count == 0, "after exit no chunks survive or enter during disconnection");
+                    Assign(23u, 3u);
+                    peerField.SetValue(client, stale); Phase("Playing");
+                    Receive(8, current); Receive(9, stale);
+                    Assert(partials.Count == 1, "on rejoin only the replacement server peer is accepted");
+                }
+                finally { dirtInstance.SetValue(null, oldDirt); }
             }
             finally
             {

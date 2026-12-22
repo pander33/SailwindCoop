@@ -5017,6 +5017,7 @@ internal static partial class Program
     private sealed class CapturingTransport : IWorldServerTransport, IInMemoryPaidVesselFixtureTransport
     {
         public bool AllowsPaidVesselFixture { get; set; }
+        public bool CaptureEnvelopePayload { get; set; }
         public struct CapturedPacket { public uint SessionId; public byte Channel; public DeliveryMethod Method; public INetMessage Msg; }
         public readonly List<CapturedPacket> Sent = new List<CapturedPacket>();
 
@@ -5024,7 +5025,7 @@ internal static partial class Program
             => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = msg });
 
         public void SendRawEnvelope(uint peerSessionId, byte channel, DeliveryMethod method, uint bubbleId, uint bubbleEpoch, uint senderNetId, MsgType innerType, ArraySegment<byte> innerPayload)
-            => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = new RelayStampedEnvelopeMsg { BubbleId = bubbleId, BubbleEpoch = bubbleEpoch, TrueSenderNetId = senderNetId, InnerMsgType = innerType } });
+            => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = new RelayStampedEnvelopeMsg { BubbleId = bubbleId, BubbleEpoch = bubbleEpoch, TrueSenderNetId = senderNetId, InnerMsgType = innerType, InnerPayload = CaptureEnvelopePayload ? innerPayload.ToArray() : Array.Empty<byte>() } });
 
         public void SendRawDirect(uint peerSessionId, byte channel, DeliveryMethod method, MsgType msgType, ArraySegment<byte> payload)
             => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = Protocol.ReadBody(msgType, new NetDataReader(payload.Array ?? Array.Empty<byte>(), payload.Offset, payload.Offset + payload.Count)) });
