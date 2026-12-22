@@ -48,6 +48,9 @@ namespace SailwindCoop.Net
         {
             internal Guid Id;
             internal OperationReceiptStatus Status;
+            // Durable evidence is an actual recorded terminal decision for this exact intent.
+            internal bool Durable;
+            internal byte[] Intent = Array.Empty<byte>();
             internal uint[] Created = Array.Empty<uint>();
             internal string Error = "";
         }
@@ -115,7 +118,9 @@ namespace SailwindCoop.Net
                 (op.OpFlags & ModStateOpFlags.Delete) != 0 && op.Value.Length != 0 ||
                 (op.OpFlags & ModStateOpFlags.CheckExpectedRevision) == 0 && op.ExpectedRevision != 0) throw Bad();
             // Reject non-canonical keys before receipt generation: silently dropped fields must not change the intent.
-            if ((op.EntityGuid != Guid.Empty) != (op.Scope == ModStateScope.Player) ||
+            if (op.Scope == ModStateScope.Player && op.EntityGuid == Guid.Empty ||
+                op.EntityGuid != Guid.Empty && op.Scope != ModStateScope.Player && op.Scope != ModStateScope.Vessel ||
+                op.Scope == ModStateScope.Vessel && op.EntityGuid != Guid.Empty && op.EntityUInt != 0 ||
                 op.Scope != ModStateScope.Item && op.Scope != ModStateScope.Vessel && op.EntityUInt != 0 ||
                 op.Scope == ModStateScope.Vessel && op.EntityUInt > ushort.MaxValue ||
                 (op.Scope == ModStateScope.Scene ? string.IsNullOrEmpty(op.EntitySceneKey) ||
@@ -208,10 +213,16 @@ namespace SailwindCoop.Net
         internal static byte[] Encode(Reply reply)
         {
             if (reply == null || reply.Id == Guid.Empty || (byte)reply.Status > (byte)OperationReceiptStatus.Pending ||
+                reply.Intent == null || reply.Intent.Length != (reply.Durable ? 32 : 0) ||
+                reply.Durable && reply.Status != OperationReceiptStatus.Applied && reply.Status != OperationReceiptStatus.DuplicateCached &&
+                    reply.Status != OperationReceiptStatus.Rejected && reply.Status != OperationReceiptStatus.Conflict ||
+                !reply.Durable && (reply.Status == OperationReceiptStatus.Applied || reply.Status == OperationReceiptStatus.DuplicateCached) ||
                 reply.Created == null || reply.Created.Length > Limit || reply.Error == null || reply.Error.Length > 120 ||
                 reply.Created.Length > 0 && reply.Status != OperationReceiptStatus.Applied && reply.Status != OperationReceiptStatus.DuplicateCached) throw Bad();
             var w = new NetDataWriter(); w.Put(Version); BubbleWire.PutGuid(w, reply.Id);
-            w.Put((byte)reply.Status); w.Put((byte)reply.Created.Length);
+            w.Put((byte)reply.Status); w.Put((byte)(reply.Durable ? 1 : 0));
+            if (reply.Durable) w.Put(reply.Intent);
+            w.Put((byte)reply.Created.Length);
             var seen = new HashSet<uint>();
             foreach (uint id in reply.Created) { if (id == 0 || !seen.Add(id)) throw Bad(); w.Put(id); }
             BubbleWire.PutBoundedString(w, reply.Error, 120); return w.CopyData();
@@ -224,7 +235,11 @@ namespace SailwindCoop.Net
             {
                 var r = new NetDataReader(data);
                 if (r.GetByte() != Version) return false;
-                var reply = new Reply { Id = BubbleWire.ReadGuid(r), Status = (OperationReceiptStatus)r.GetByte(), Created = new uint[Count(r)] };
+                var reply = new Reply { Id = BubbleWire.ReadGuid(r), Status = (OperationReceiptStatus)r.GetByte() };
+                byte durable = r.GetByte(); if (durable > 1) return false;
+                reply.Durable = durable != 0;
+                if (reply.Durable) { reply.Intent = new byte[32]; r.GetBytes(reply.Intent, 32); }
+                reply.Created = new uint[Count(r)];
                 for (int i = 0; i < reply.Created.Length; ++i) reply.Created[i] = r.GetUInt();
                 reply.Error = BubbleWire.ReadBoundedString(r, 120);
                 if (!r.EndOfData || !Equal(data, Encode(reply))) return false;

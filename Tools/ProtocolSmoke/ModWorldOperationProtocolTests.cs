@@ -30,11 +30,15 @@ internal static class ModWorldOperationProtocolTests
         if (!Wire.TryRead(Wire.Encode(query),out Wire.Request qr) || !qr.StatusOnly || qr.Id != id) failures.Add("Read-only status query lost its request.");
         byte[] excess = (byte[])image.Clone(); excess[27] = Wire.Limit + 1;
         if (Wire.TryRead(excess, out Wire.Request _)) failures.Add("More than 16 source items accepted.");
-        var answer = new Wire.Reply {Id = id, Status = OperationReceiptStatus.Applied, Created = new uint[]{5,8}};
+        var answer = new Wire.Reply {Id = id, Status = OperationReceiptStatus.Applied, Durable = true, Intent = Wire.IntentHash(q), Created = new uint[]{5,8}};
         byte[] result = Wire.Encode(answer);
-        if (!Wire.TryRead(result,out Wire.Reply rr) || !rr.Created.SequenceEqual(answer.Created) ||
+        if (!Wire.TryRead(result,out Wire.Reply rr) || !rr.Durable || !rr.Intent.SequenceEqual(answer.Intent) || !rr.Created.SequenceEqual(answer.Created) ||
             Wire.TryRead(result.Take(result.Length-1).ToArray(),out Wire.Reply _) ||
             Wire.TryRead(result.Concat(new byte[]{0}).ToArray(),out Wire.Reply _)) failures.Add("World operation reply bounds or IDs changed.");
+        answer.Durable = false; answer.Intent = Array.Empty<byte>();
+        try {Wire.Encode(answer); failures.Add("Applied without durable evidence accepted.");} catch (InvalidDataException) {}
+        answer.Status = OperationReceiptStatus.Pending; answer.Durable = true; answer.Intent = Wire.IntentHash(q); answer.Created = Array.Empty<uint>();
+        try {Wire.Encode(answer); failures.Add("Pending with false durable evidence accepted.");} catch (InvalidDataException) {}
         q.Consumed = new[]{new Wire.Item {Id=91,Revision=3}};
         try {Wire.Encode(q); failures.Add("An item may not be removed and updated by the same transaction.");} catch (InvalidDataException) {}
         q.Consumed = Array.Empty<Wire.Item>();
