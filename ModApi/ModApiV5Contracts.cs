@@ -67,6 +67,29 @@ namespace SailwindCoop.ModApi
     }
 
     /// <summary>
+    /// Connects one kind of mod state to the world. The responsible player calls <see cref="IModStateClient.MarkChanged"/>;
+    /// Sailwind Co-op captures the state, saves it on the server and applies it for everyone else, including players who
+    /// join later. In Solo nothing is called: the mod keeps its own save.
+    /// </summary>
+    public sealed class ModStateBinding
+    {
+        /// <summary>Returns the complete state of the key, at most 8183 bytes. Null removes the entry.</summary>
+        public Func<ModStateKeyRef, byte[]> Capture { get; set; }
+
+        /// <summary>
+        /// Shows a stored state: the data (null when it was removed) and the game hours since it was saved. It can run again
+        /// for the same value, for example when an item is loaded again. MarkChanged has no effect inside it.
+        /// </summary>
+        public Action<ModStateKeyRef, byte[], double> Apply { get; set; }
+
+        /// <summary>Optional: true when the state can be applied now. By default the item or vessel must be loaded.</summary>
+        public Func<ModStateKeyRef, bool> CanApply { get; set; }
+
+        /// <summary>Optional: forgets everything from the previous world, before joining and after leaving one.</summary>
+        public Action Reset { get; set; }
+    }
+
+    /// <summary>
     /// Says which player simulates each part of the world. Players can be spread over the whole map, so there is no
     /// single world leader: ask for the exact state you are about to change. In Solo the answer is always yes; while
     /// joining or reconnecting it is always no. The server has the last word on every write.

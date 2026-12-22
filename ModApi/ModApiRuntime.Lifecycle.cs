@@ -28,6 +28,7 @@ namespace SailwindCoop.ModApi
                     e != null && e.ModId == ModConsumable.ModId && e.SchemaVersion == ModConsumable.Schema &&
                     e.Requirement == ModRequirementPolicy.WorldCritical && (e.NegotiatedFlags & ModConsumable.NegotiatedFlag) != 0);
             }
+            ForEachBinding(bindings => bindings.EndSession()); // The world sends all of its values again.
         }
 
         internal static void OnDedicatedBubblePrewarm(VesselManifestDto[] vessels)
@@ -124,6 +125,7 @@ namespace SailwindCoop.ModApi
         internal static void NotifyItemRegistered(uint itemId, int prefabIndex, GameObject go)
         {
             if (itemId == 0u || go == null) return;
+            ForEachBinding(bindings => bindings.OnObjectLoaded(ModStateKeyRef.Item(itemId)));
             lock (Sync)
             {
                 if (OrderedHandles.Count == 0 || (!_sessionActiveFlag && !IsSoloWorld)) return;
@@ -213,6 +215,7 @@ namespace SailwindCoop.ModApi
         internal static void OnDedicatedScopedVesselFreeze(ushort[] boats)
         {
             if (boats == null || boats.Length == 0) return;
+            FlushVesselBindings(boats);
             lock (Sync)
             {
                 foreach (ushort boat in boats) ScopedVesselEvents.Remove(boat);
@@ -532,6 +535,7 @@ namespace SailwindCoop.ModApi
         internal static void OnBeforeHandoverFreeze(ushort[] boatIndices)
         {
             if (boatIndices == null || boatIndices.Length == 0) return;
+            FlushVesselBindings(boatIndices);
             lock (Sync)
             {
                 for (int i = 0; i < boatIndices.Length; i++)
@@ -644,6 +648,7 @@ namespace SailwindCoop.ModApi
                     for (int i = 0; i < snapshot.Length; i++)
                         snapshot[i].EmitSessionEnded(endedCtx);
                 }
+                ForEachBinding(bindings => bindings.EndSession());
             }
             finally
             {
@@ -724,6 +729,8 @@ namespace SailwindCoop.ModApi
                 else
                     q.Invoke?.Invoke();
             }
+
+            TickStateBindings();
 
             for (int i = 0; i < flushAcquired.Length; i++)
             {

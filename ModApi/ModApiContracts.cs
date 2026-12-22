@@ -614,6 +614,10 @@ namespace SailwindCoop.ModApi
             return AddOp(scope, keyId, playerId, entUInt, sceneKey, Array.Empty<byte>(), ModVisibility.Public, ModWritePolicy.AnyAuthenticatedPeer, delete: true, expectedRevision);
         }
 
+        internal void PutBound(ModStateKeyRef key, ushort keyId, byte[] value, uint expectedRevision) =>
+            AddOp(key.Scope, keyId, key.PlayerId, key.Scope == ModStateScope.Vessel ? key.BoatIndex : key.ItemId, key.SceneKey, value,
+                ModVisibility.Public, ModWritePolicy.ScopeAuthorityOnly, delete: value == null, expectedRevision);
+
         private ModStateTransactionBuilder AddOp(
             ModStateScope scope,
             ushort keyId,
@@ -764,6 +768,18 @@ namespace SailwindCoop.ModApi
         bool AcknowledgeUncertainTransaction(Guid clientRequestGuid);
 
         event Action<ModStateChangeEvent> StateChanged;
+
+        /// <summary>
+        /// API 5: saves and restores all state of one scope and key id through the binding. Null removes the binding.
+        /// Use a key id of its own; entries written by other methods have another format and are left alone.
+        /// </summary>
+        void Bind(ModStateScope scope, ushort keyId, ModStateBinding binding);
+
+        /// <summary>
+        /// API 5: the bound state changed. Changes are combined and saved about once a second. False means that nothing will be
+        /// saved: this player is not responsible for the key, has not applied its stored value yet, or is not in a session.
+        /// </summary>
+        bool MarkChanged(ModStateKeyRef key, ushort keyId);
     }
 
     public interface IModEntityService

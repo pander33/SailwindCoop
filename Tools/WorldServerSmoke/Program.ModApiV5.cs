@@ -20,6 +20,7 @@ internal static partial class Program
             () => TestModApiV5AssignmentFollowsConfig(tempRoot));
         Test("Mod API v5: a self-synchronizing mod replaces the built-in adapter", () => TestModApiV5SelfSynced(tempRoot));
         Test("Mod API v5: one player owns the world, each place and each loose item", () => TestModApiV5ScopeAuthority(tempRoot));
+        Test("Mod API v5: two groups keep one last value through meeting, parting and a crash", () => TestModApiV5TwoGroups(tempRoot));
     }
 
     private static ModCapabilityEntry V5Cap(string guid, string version = "1.0.0", ulong flags = 0UL) =>

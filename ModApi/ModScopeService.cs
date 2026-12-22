@@ -308,7 +308,8 @@ namespace SailwindCoop.ModApi
 
             public bool IsCrewmate(Guid playerId)
             {
-                CrewMemberDto[] members = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster?.Members;
+                CoopBehaviour coop = CoopBehaviour.Instance;
+                CrewMemberDto[] members = coop == null ? null : coop.Dedicated?.LatestCrewRoster?.Members;
                 return members != null && Array.Exists(members, member => member != null && member.PlayerId == playerId);
             }
 

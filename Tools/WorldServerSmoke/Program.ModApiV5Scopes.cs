@@ -26,6 +26,8 @@ internal static partial class Program
 
         internal V5World(string tempRoot, string name) => Host = V5Host(tempRoot, name, T, null);
 
+        internal string LastError = ""; // Why the server refused the last write.
+
         internal uint Net(uint sid) => _nets[sid];
         internal ActiveBubble Group(uint sid) => Host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(_nets[sid]));
         internal uint Leader(params uint[] sids) => sids.Single(s => Group(s).LeaderNetId == _nets[s]);
@@ -81,7 +83,9 @@ internal static partial class Program
                     WritePolicy = policy, Value = new[] { value }, ExpectedRevision = expected ?? 0u,
                     OpFlags = ModStateOpFlags.Persistent | (expected.HasValue ? ModStateOpFlags.CheckExpectedRevision : 0) } },
             });
-            return (OperationReceiptStatus)T.Sent.Select(p => p.Msg).OfType<OperationReceiptMsg>().Last(r => r.ClientRequestGuid == request).Status;
+            OperationReceiptMsg receipt = T.Sent.Select(p => p.Msg).OfType<OperationReceiptMsg>().Last(r => r.ClientRequestGuid == request);
+            LastError = receipt.Status == (byte)OperationReceiptStatus.Rejected ? System.Text.Encoding.UTF8.GetString(receipt.ResultPayload ?? new byte[0]) : "";
+            return (OperationReceiptStatus)receipt.Status;
         }
 
         public void Dispose() => Host.Dispose();
@@ -195,6 +199,111 @@ internal static partial class Program
                 "Later changes are translated for the older client only");
             w.Leave(12); w.Step();
             Assert(w.Leader(14) == 14 && w.Write(14, ModStateScope.Item, 5, item: loose) == rejected, "An older client never becomes the owner");
+        }
+    }
+
+    // Two groups work on different things at the same time, meet, change leaders and part; then the server crashes.
+    private static void TestModApiV5TwoGroups(string tempRoot)
+    {
+        const OperationReceiptStatus applied = OperationReceiptStatus.Applied, rejected = OperationReceiptStatus.Rejected;
+        const uint chest = 70001, lamp = 70002;
+        ClientIdentity[] id = Enumerable.Range(0, 5).Select(_ => IdentityCrypto.GenerateIdentity()).ToArray();
+        Vector3 port = new Vector3(400f, 0f, 0f), farm = new Vector3(100000f, 0f, 0f), side = new Vector3(20f, 0f, 0f);
+        using (var setup = new V5World(tempRoot, "v5-groups"))
+        {
+            setup.Host.Database.Items[chest] = new ItemRecord { ItemId = chest, PrefabIndex = 1, LocalPos = port };
+            setup.Host.Database.Items[lamp] = new ItemRecord { ItemId = lamp, PrefabIndex = 1, LocalPos = farm };
+        }
+
+        var last = new Dictionary<string, byte>();
+        byte counter = 0;
+        uint Revision(V5World w, string key, out byte value)
+        {
+            byte[] stored; uint revision;
+            bool found = key == "chest" || key == "lamp" ? w.Host.ModApi.TryGetItem(key == "chest" ? chest : lamp, w.ModId, 1, out stored, out revision)
+                : key == "world" ? w.Host.ModApi.TryGetGlobal(w.ModId, 1, out stored, out revision)
+                : w.Host.ModApi.TryGetScene(key, w.ModId, 1, out stored, out revision);
+            value = found ? stored.Single() : (byte)0;
+            return found ? revision : 0u;
+        }
+        OperationReceiptStatus Put(V5World w, uint sid, string key, uint? expected = null)
+        {
+            uint current = Revision(w, key, out _);
+            ModStateScope scope = key == "chest" || key == "lamp" ? ModStateScope.Item : key == "world" ? ModStateScope.Global : ModStateScope.Scene;
+            OperationReceiptStatus status = w.Write(sid, scope, ++counter, scope == ModStateScope.Scene ? key : "",
+                key == "chest" ? chest : key == "lamp" ? lamp : 0u, expected: expected ?? current);
+            if (status == applied) last[key] = counter;
+            return status;
+        }
+        void Check(V5World w, string when)
+        {
+            foreach (KeyValuePair<string, byte> kv in last)
+            {
+                Revision(w, kv.Key, out byte value);
+                Assert(value == kv.Value, when + ": " + kv.Key + " holds " + value + ", last accepted " + kv.Value);
+            }
+        }
+
+        var world = new V5World(tempRoot, "v5-groups");
+        try
+        {
+            world.Join(10, id[0], port); world.Join(11, id[1], port + side);
+            world.Join(12, id[2], farm); world.Join(13, id[3], farm + side);
+            world.Scene(10, "port", port); world.Scene(12, "farm", farm); world.Ready(12);
+            world.Step(12);
+            uint a = world.Leader(10, 11), b = world.Leader(12, 13);
+
+            // At the same time, each at their own place.
+            for (int round = 0; round < 5; round++)
+                foreach (string key in new[] { "chest", "lamp", "port", "farm", "world" })
+                {
+                    OperationReceiptStatus status = Put(world, key == "world" ? 12u : key == "chest" || key == "port" ? a : b, key);
+                    Assert(status == applied, "Both groups save, round " + round + ": " + key + " " + status + " " + world.LastError);
+                }
+            Assert(Put(world, a, "lamp") == rejected && Put(world, b, "port") == rejected && Put(world, a, "farm") == rejected, "Neither writes for the other");
+            Assert(Put(world, a, "chest", Revision(world, "chest", out _) - 1u) == OperationReceiptStatus.Conflict, "An outdated change is a conflict");
+            Check(world, "Apart");
+
+            // They meet at the port. The farm is empty, so nobody writes there.
+            world.Move(12, port + side * 2); world.Move(13, port + side * 3); world.Step(12);
+            uint common = world.Leader(10, 11, 12, 13);
+            Assert(world.Group(10).BubbleId == world.Group(13).BubbleId, "One group");
+            foreach (uint sid in new uint[] { 10, 11, 12, 13 })
+                Assert(Put(world, sid, "chest") == (sid == common ? applied : rejected) && Put(world, sid, "port") == (sid == common ? applied : rejected) &&
+                    Put(world, sid, "farm") == rejected && Put(world, sid, "lamp") == rejected, "One leader writes for the common group: " + sid);
+            Assert(Put(world, 12, "world") == applied, "Meeting does not move the world's executor");
+
+            // The leader leaves; the next one continues from the stored version.
+            world.Leave(common); world.Step(12);
+            uint[] rest = new uint[] { 10, 11, 12, 13 }.Where(s => s != common).ToArray();
+            uint next = world.Leader(rest);
+            if (common == 10) world.Scene(next, "port", port);
+            if (common == 12) world.Scene(next, "farm", farm);
+            world.Step();
+            Assert(Put(world, next, "chest") == applied && Put(world, next, "port") == applied, "The next leader takes over");
+            Check(world, "After the leader left");
+
+            // They part: one goes to the farm, the others stay.
+            uint traveller = rest.First(s => s != next);
+            world.Move(traveller, farm); world.Scene(traveller, "farm", farm); world.Step(12);
+            uint home = world.Leader(rest.Where(s => s != traveller).ToArray());
+            Assert(Put(world, traveller, "lamp") == applied && Put(world, traveller, "farm") == applied && Put(world, traveller, "chest") == rejected &&
+                Put(world, home, "chest") == applied && Put(world, home, "port") == applied && Put(world, home, "lamp") == rejected, "Each group has its own things again");
+            Check(world, "Apart again");
+        }
+        finally { world.Host.SimulateCrashDispose(); }
+
+        using (var again = new V5World(tempRoot, "v5-groups"))
+        {
+            Assert(again.Host.ReplayedWalRecords > 0, "The log is replayed after the crash");
+            Assert(last.Count == 5, "Every key was written");
+            Check(again, "After the crash");
+            again.Join(14, id[4], port);
+            var seen = again.T.Sent.Where(p => p.SessionId == 14).Select(p => p.Msg).OfType<ModStateBaselineMsg>().SelectMany(m => m.Entries)
+                .Where(e => e.ModId == again.ModId).ToArray();
+            Assert(seen.Length == 5 && seen.Select(e => e.Scope + ":" + e.EntityUInt + ":" + e.EntitySceneKey).Distinct().Count() == 5,
+                "A new player gets every entry once: " + seen.Length);
+            Assert(seen.Single(e => e.EntitySceneKey == "farm").Value.Single() == last["farm"], "With the last accepted value");
         }
     }
 }

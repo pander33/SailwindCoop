@@ -13,6 +13,8 @@ internal static partial class Program
         Test("Mod API v5: the Embedded host's own mods become the world's requirements", VerifyModApiV5HostRequirements);
         Test("Mod API v5: a built-in adapter yields to a self-synchronizing or inactive mod", VerifyModApiV5AdapterYield);
         Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
+        Test("Mod API v5: a state binding saves, catches up and gives way to the server", VerifyModApiV5Binding);
+        Test("Mod API v5: a registered mod's bindings follow the session", VerifyModApiV5BindingWiring);
     }
 
     private const BindingFlags V5Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;

@@ -175,6 +175,7 @@ namespace SailwindCoop.ModApi
             private readonly ModStreamServiceImpl _streamService;
             private readonly ModInputServiceImpl _inputService;
             internal readonly ModScopeService ScopeService;
+            internal readonly ModStateBindingCore StateBindings;
 
             public ModHandle(ModRegistrationSpec spec, uint modId)
             {
@@ -196,6 +197,8 @@ namespace SailwindCoop.ModApi
                 _streamService = new ModStreamServiceImpl(this);
                 _inputService = new ModInputServiceImpl(this);
                 ScopeService = new ModScopeService(modId, ModGuid, new ModScopePort(this));
+                StateBindings = new ModStateBindingCore(new ModStateBindingPort(this));
+                ScopeService.AuthorityChanged += StateBindings.OnAuthorityChanged;
             }
 
             public string ModGuid { get; }
@@ -567,6 +570,10 @@ namespace SailwindCoop.ModApi
 
             public bool AcknowledgeUncertainTransaction(Guid clientRequestGuid)
                 => AcknowledgeUncertainTransactionInternal(_owner, clientRequestGuid);
+
+            public void Bind(ModStateScope scope, ushort keyId, ModStateBinding binding) => BindState(_owner, scope, keyId, binding);
+
+            public bool MarkChanged(ModStateKeyRef key, ushort keyId) => _owner.StateBindings.MarkChanged(key, keyId);
         }
 
         private sealed class ModStreamServiceImpl : IModStreamService

@@ -590,6 +590,7 @@ namespace SailwindCoop.ModApi
             if (changeEv.HasValue && enqueueCallback)
             {
                 ModStateChangeEvent ev = changeEv.Value;
+                NotifyStateBinding(handle, ev);
                 QueuedCallbacks.Enqueue(new QueuedCallback
                 {
                     TargetMod = handle,

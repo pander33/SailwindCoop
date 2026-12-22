@@ -198,4 +198,276 @@ internal static partial class Program
 
     private static byte V5Scope(Assembly asm, string name) =>
         (byte)Enum.Parse(asm.GetType("SailwindCoop.Net.ModStateScope", true), name);
+
+    private static Func<TKey, TResult> V5Func<TKey, TResult>(Func<object, object> body) => key => (TResult)body(key);
+    private static Action<TKey, byte[], double> V5Apply<TKey>(Action<object, byte[], double> body) => (key, data, hours) => body(key, data, hours);
+
+    private static object V5Binding(Assembly asm, Func<object, byte[]> capture, Action<object, byte[], double> apply, Func<object, bool> canApply = null, Action reset = null)
+    {
+        Type type = asm.GetType("SailwindCoop.ModApi.ModStateBinding");
+        Assert(type != null, "ModStateBinding is missing");
+        Type key = asm.GetType("SailwindCoop.ModApi.ModStateKeyRef", true);
+        object binding = Activator.CreateInstance(type);
+        object Func(Type result, Func<object, object> body) =>
+            typeof(Program).GetMethod("V5Func", V5Static).MakeGenericMethod(key, result).Invoke(null, new object[] { body });
+        type.GetProperty("Capture").SetValue(binding, Func(typeof(byte[]), k => capture(k)));
+        type.GetProperty("Apply").SetValue(binding, typeof(Program).GetMethod("V5Apply", V5Static).MakeGenericMethod(key).Invoke(null, new object[] { apply }));
+        if (canApply != null) type.GetProperty("CanApply").SetValue(binding, Func(typeof(bool), k => canApply(k)));
+        if (reset != null) type.GetProperty("Reset").SetValue(binding, reset);
+        return binding;
+    }
+
+    private static byte[] V5Stored(double hours, params byte[] data) =>
+        new byte[] { 1 }.Concat(BitConverter.GetBytes(hours)).Concat(data).ToArray();
+
+    private static void VerifyModApiV5Binding() => WithRuntimeAssembly(asm =>
+    {
+        Type coreType = asm.GetType("SailwindCoop.ModApi.ModStateBindingCore");
+        Assert(coreType != null, "ModStateBindingCore is missing");
+        Type portType = asm.GetType("SailwindCoop.ModApi.IModStateBindingPort", true);
+        Type statusType = asm.GetType("SailwindCoop.Net.OperationReceiptStatus", true);
+        object Enumeration(string type, object value) => Enum.ToObject(asm.GetType(type, true), value);
+
+        var denied = new HashSet<object>();
+        var unloaded = new HashSet<object>();
+        var writes = new List<string>();          // "key=value?expected", one entry for each transaction, joined by "|".
+        var payloads = new List<byte[]>();
+        var requests = new List<Guid>();
+        var warnings = new List<string>();
+        int faults = 0;
+        object Answer(string method, object[] args)
+        {
+            switch (method)
+            {
+                case "IsAuthorityFor": return !denied.Contains(args[0]);
+                case "IsLoaded": return !unloaded.Contains(args[0]);
+                case "Fault": faults++; return null;
+                case "Warn": warnings.Add((string)args[0]); return null;
+                case "Submit":
+                    var parts = new List<string>();
+                    foreach (object write in (System.Collections.IEnumerable)args[0])
+                    {
+                        object Read(string name) => write.GetType().GetField(name, V5Instance).GetValue(write);
+                        var value = (byte[])Read("Value");
+                        payloads.Add(value);
+                        parts.Add(Read("Key") + "/" + Read("KeyId") + "=" + (value == null ? "-" : string.Join(".", value.Skip(9))) + "?" + Read("ExpectedRevision"));
+                    }
+                    writes.Add(string.Join("|", parts));
+                    requests.Add(Guid.NewGuid());
+                    return requests.Last();
+                default: throw new Exception("Unexpected call " + method);
+            }
+        }
+        object core = Activator.CreateInstance(coreType, V5Instance, null, new[] { new V5Port(portType, Answer).GetTransparentProxy() }, null);
+
+        var local = new Dictionary<object, byte[]>();
+        var applied = new List<string>();
+        int captures = 0, resets = 0;
+        Action<object> onCapture = null, onApply = null;
+        object binding = V5Binding(asm,
+            key => { captures++; onCapture?.Invoke(key); return local.TryGetValue(key, out byte[] value) ? value : null; },
+            (key, data, hours) =>
+            {
+                applied.Add(key + "=" + (data == null ? "-" : string.Join(".", data)) + "+" + hours);
+                onApply?.Invoke(key);
+                if (data == null) local.Remove(key); else local[key] = data;
+            },
+            reset: () => { resets++; local.Clear(); });
+        foreach (string scope in new[] { "Item", "Scene", "Global" })
+            V5Call(core, "Bind", Enumeration("SailwindCoop.Net.ModStateScope", V5Scope(asm, scope)), (ushort)1, binding);
+
+        double hour = 10.0; float time = 100f;
+        void Tick(float seconds = 0.1f) { time += seconds; V5Call(core, "Tick", hour, time); }
+        void Run(int seconds) { for (int i = 0; i < seconds * 10; i++) Tick(); }
+        bool Mark(object key) => (bool)V5Call(core, "MarkChanged", key, (ushort)1);
+        void Stored(object key, uint revision, byte[] value) => V5Call(core, "OnStored", key, (ushort)1, value, revision, value == null);
+        void Receipt(string status, uint[] revisions = null, int back = 1) =>
+            V5Call(core, "OnReceipt", requests[requests.Count - back], Enum.Parse(statusType, status), revisions);
+        void Wrote(string what, params string[] expected)
+        {
+            Assert(writes.SequenceEqual(expected), what + ": " + string.Join(" ; ", writes));
+            writes.Clear();
+        }
+        void Got(string what, params string[] expected)
+        {
+            Assert(applied.SequenceEqual(expected), what + ": " + string.Join(" ; ", applied));
+            applied.Clear();
+        }
+        object Item(uint id) => V5Key(asm, "Item", id);
+        Tick();
+
+        // Ten changes within a second become one write of the last value.
+        object a = Item(1u);
+        for (byte i = 1; i <= 10; i++) { local[a] = new[] { i }; Assert(Mark(a), "The owner may change it"); Tick(0.05f); }
+        Run(3);
+        Wrote("One write for ten changes", "Item:1/1=10?0");
+        Assert(payloads[0][0] == 1 && BitConverter.ToDouble(payloads[0], 1) == 10.0, "The value carries its format and the game hour");
+        local[a] = new byte[] { 11 }; Assert(Mark(a), "A change during a write is accepted");
+        Run(3);
+        Wrote("The next write waits for the answer");
+        Receipt("Applied", new uint[] { 5u });
+        Stored(a, 5u, payloads[0]); // The server sends the own write back.
+        Run(3);
+        Wrote("The answer names the next expected version", "Item:1/1=11?5");
+        Stored(a, 6u, payloads[1]); Receipt("Applied", new uint[] { 6u });
+        Run(1);
+        Got("The own value is not applied again");
+
+        // Somebody else is responsible.
+        object b = Item(2u);
+        denied.Add(b); local[b] = new byte[] { 1 };
+        Assert(!Mark(b), "Only the responsible player writes"); Run(3);
+        Wrote("Nothing is written without responsibility");
+
+        // A value for an object that is not loaded yet; time passes in the meantime.
+        object c = Item(3u);
+        unloaded.Add(c); hour = 10.0;
+        Stored(c, 7u, V5Stored(10.0, 42)); Run(3);
+        Got("Not loaded yet");
+        Assert(!Mark(c), "An owner reads the stored value before the first change");
+        hour = 34.0; unloaded.Remove(c); Run(3);
+        Got("Applied once, with the hours that passed", "Item:3=42+24");
+        Assert(Mark(c), "Now the owner may change it");
+        Run(2); Wrote("The change follows the stored version", "Item:3/1=42?7"); Receipt("Applied", new uint[] { 8u });
+        V5Call(core, "OnObjectLoaded", c); Run(1);
+        Got("A new object for the same item gets the state again", "Item:3=42+0");
+
+        // Apply that reports a change of its own.
+        bool marked = true;
+        onApply = key => marked = Mark(key);
+        Stored(c, 9u, V5Stored(34.0, 43)); Run(3); onApply = null;
+        Got("Applied", "Item:3=43+0");
+        Assert(!marked, "MarkChanged inside Apply is ignored");
+        Wrote("Apply never causes a write");
+
+        // Two owners changed the same key: the server's value wins, the other keys of the transaction are kept.
+        local[a] = new byte[] { 12 }; local[c] = new byte[] { 44 };
+        Assert(Mark(a) && Mark(c), "Both change"); Run(2);
+        Wrote("Changes travel together", "Item:1/1=12?6|Item:3/1=44?9");
+        Receipt("Conflict", new uint[] { 6u, 10u });
+        Assert(!Mark(c), "The local value is out of date");
+        Run(2);
+        Wrote("Only the key without a conflict is repeated", "Item:1/1=12?6");
+        Receipt("Applied", new uint[] { 11u });
+        Stored(c, 10u, V5Stored(34.0, 99)); Run(3);
+        Got("The server's value is applied", "Item:3=99+0");
+        Wrote("The rejected change is not repeated");
+        Assert(Mark(c), "Changes are possible again"); Run(2);
+        Wrote("From the server's version", "Item:3/1=99?10"); Receipt("Applied", new uint[] { 12u });
+
+        // The value arrives before the conflict answer.
+        local[c] = new byte[] { 45 }; Mark(c); Run(2); writes.Clear();
+        Stored(c, 13u, V5Stored(34.0, 98)); Receipt("Conflict", new uint[] { 13u }); Run(3);
+        Got("Applied once", "Item:3=98+0"); Wrote("No repeat");
+
+        // Exceptions in the mod.
+        onApply = key => throw new InvalidOperationException("smoke");
+        faults = 0;
+        Stored(a, 14u, V5Stored(34.0, 50)); Run(4);
+        Assert(applied.Count == 1 && faults == 1, "A failed Apply is not repeated at once");
+        captures = 0;
+        Assert(!Mark(a), "The key stays closed until Apply succeeds"); Run(4);
+        Assert(applied.Count == 2 && captures == 0, "Repeated after five seconds, nothing captured");
+        Wrote("The stored value stays intact");
+        onApply = null; applied.Clear(); Run(6);
+        Got("The next attempt succeeds", "Item:1=50+0");
+        onCapture = key => throw new InvalidOperationException("smoke");
+        Assert(Mark(a), "Open again"); captures = 0; Run(5); onCapture = null; Run(2);
+        Assert(captures == 1, "A failed Capture waits for the next change");
+        Wrote("Nothing is written after a failed Capture");
+        Assert(Mark(a), "The next change"); Run(2); Wrote("It is written", "Item:1/1=50?14"); Receipt("Applied", new uint[] { 15u });
+
+        // Size limit.
+        warnings.Clear();
+        local[a] = new byte[8184]; Mark(a); Run(3);
+        Wrote("Too large"); Assert(warnings.Count == 1 && warnings[0].Contains("8183") && warnings[0].Contains("Item:1"), "The reason is logged: " + string.Join(";", warnings));
+        local[a] = new byte[8183]; Mark(a); Run(3);
+        Assert(writes.Count == 1 && payloads.Last().Length == 8192, "The largest value fits"); writes.Clear(); Receipt("Applied", new uint[] { 16u });
+
+        // An unknown format is left alone.
+        warnings.Clear();
+        Stored(a, 17u, new byte[] { 2, 1, 2, 3 }); Stored(a, 18u, new byte[] { 2 }); Run(6);
+        Got("An unknown format is not applied"); Assert(!Mark(a) && warnings.Count == 1, "Nor overwritten, and reported once");
+        Stored(a, 19u, V5Stored(34.0, 7)); Run(1); Got("A known value repairs it", "Item:1=7+0");
+
+        // Losing responsibility sends the rest at once; a refusal restores the server's value.
+        object farm = V5Key(asm, "Scene", "farm");
+        Stored(farm, 20u, V5Stored(34.0, 1)); Run(1); applied.Clear();
+        local[farm] = new byte[] { 2 }; Mark(farm);
+        denied.Add(farm); V5Call(core, "OnAuthorityChanged", farm, false);
+        Wrote("The last change is sent immediately", "Scene:farm/1=2?20");
+        Assert(!Mark(farm), "The former owner is done");
+        Receipt("Rejected"); Run(2);
+        Got("The refused change is taken back", "Scene:farm=1+0");
+        Wrote("And not repeated");
+        denied.Remove(farm);
+
+        // A refusal for the current owner is repeated, more slowly and on its own.
+        local[farm] = new byte[] { 3 }; Mark(farm); local[a] = new byte[] { 8 }; Mark(a); Run(2); writes.Clear();
+        Receipt("Rejected"); Run(4);
+        Assert(writes.Count == 2 && writes.All(w => !w.Contains("|")), "Repeated separately: " + string.Join(" ; ", writes)); writes.Clear();
+        Receipt("Applied", new uint[] { 21u }); Receipt("Applied", new uint[] { 22u }, back: 2); Run(2);
+
+        // Removal, by the owner and by the server.
+        local.Remove(farm); Mark(farm); Run(2);
+        Assert(writes.Count == 1 && writes[0].StartsWith("Scene:farm/1=-?"), "Null removes the entry: " + string.Join(";", writes)); writes.Clear();
+        Receipt("Applied", new uint[] { 30u });
+        local[farm] = new byte[] { 4 }; Mark(farm); Run(2); Wrote("A removed entry starts over", "Scene:farm/1=4?0"); Receipt("Applied", new uint[] { 31u });
+        Stored(farm, 32u, null); Run(1); Got("The server removed it", "Scene:farm=-+0");
+        Mark(farm); Run(2); Wrote("Nothing to remove");
+
+        // At most sixteen keys in one transaction.
+        for (uint i = 100; i < 120; i++) { local[Item(i)] = new byte[] { 1 }; Assert(Mark(Item(i)), "Many keys"); }
+        Run(3);
+        Assert(writes.Select(w => w.Split('|').Length).OrderByDescending(n => n).SequenceEqual(new[] { 16, 4 }), "Sixteen keys at most: " + writes.Count); writes.Clear();
+
+        // The end of the session.
+        Guid old = requests.Last();
+        V5Call(core, "EndSession");
+        Assert(resets == 3 && local.Count == 0, "Every binding is reset");
+        V5Call(core, "OnReceipt", old, Enum.Parse(statusType, "Conflict"), null); Run(3);
+        Got("Old answers have no effect"); Wrote("And cause no write");
+        Stored(a, 1u, V5Stored(34.0, 5)); Run(1);
+        Got("The next world starts from its own versions", "Item:1=5+0");
+        Assert(faults >= 2, "Errors of the mod are counted against it");
+        using (var module = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            Assert(!V5WithNested(module.MainModule.GetType("SailwindCoop.ModApi.ModStateBindingCore")).SelectMany(t => t.Methods).Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is Mono.Cecil.MemberReference r && r.FullName.Contains("UnityEngine")), "The core needs no game");
+    });
+
+    private static void VerifyModApiV5BindingWiring() => WithRuntimeAssembly(asm =>
+    {
+        Type runtime = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true);
+        Type deltaType = asm.GetType("SailwindCoop.Net.ModStateDeltaMsg", true), entryType = asm.GetType("SailwindCoop.Net.ModStateDeltaEntry", true);
+        object handle = V5Register(asm, "com.smoke.v5bindings");
+        object state = handle.GetType().GetProperty("State").GetValue(handle);
+        object core = handle.GetType().GetField("StateBindings", V5Instance).GetValue(handle);
+        object scene = Enum.Parse(asm.GetType("SailwindCoop.Net.ModStateScope", true), "Scene");
+        uint modId = (uint)handle.GetType().GetProperty("ModId").GetValue(handle);
+        var applied = new List<string>();
+        int resets = 0;
+        object Binding(string name) => V5Binding(asm, key => null, (key, data, hours) => applied.Add(name + key + "=" + data[0] + "+" + hours), reset: () => resets++);
+        void Store(string place, uint revision, byte value) => runtime.GetMethod("HandleWireMessage", V5Static).Invoke(null, new object[]
+        {
+            Enum.Parse(asm.GetType("SailwindCoop.Net.MsgType", true), "ModStateDelta"),
+            V5New(deltaType, "ModId", modId, "Entries", V5Array(entryType, V5New(entryType, "ModId", modId, "Scope", V5Scope(asm, "Scene"),
+                "KeyId", (ushort)4, "EntitySceneKey", place, "Revision", revision, "WritePolicy", (byte)5, "Value", V5Stored(1.0, value)))),
+            null,
+        });
+
+        V5Call(state, "Bind", scene, (ushort)4, Binding("first:"));
+        Assert(!(bool)V5Call(state, "MarkChanged", V5Key(asm, "Scene", "farm"), (ushort)4), "Solo saves nothing through a binding");
+        runtime.GetMethod("OnDedicatedHandshakeAck", V5Static).Invoke(null, new object[] { null, 5u, Guid.NewGuid() });
+        Assert(resets == 1, "Joining forgets the previous world");
+        Store("farm", 3u, 8);
+        Assert(applied.Count == 0, "Nothing runs while a message is being read");
+        V5Call(core, "Tick", 5.0, 1f);
+        Assert(string.Join(";", applied) == "first:Scene:farm=8+4", "A change from the server reaches the binding: " + string.Join(";", applied));
+        applied.Clear();
+        V5Call(state, "Bind", scene, (ushort)4, Binding("late:"));
+        V5Call(core, "Tick", 6.0, 2f);
+        Assert(string.Join(";", applied) == "late:Scene:farm=8+5", "A binding made later gets the known values: " + string.Join(";", applied));
+        runtime.GetMethod("OnSessionTeardown", V5Static).Invoke(null, new object[] { "smoke" });
+        Assert(resets == 2, "Leaving forgets the world");
+    });
 }
