@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
+using RawCapture = System.Func<byte, ushort, uint, System.Guid, string, byte[]>;
+using RawApply = System.Action<byte, ushort, uint, System.Guid, string, byte[], double>;
+using RawCanApply = System.Func<byte, ushort, uint, System.Guid, string, bool>;
 
 namespace SailwindCoop.ModBridge
 {
@@ -40,6 +43,25 @@ namespace SailwindCoop.ModBridge
         public const byte ScopeItem = 2;
         public const byte ScopePlayer = 3;
         public const byte ScopeScene = 4;
+
+        public const byte WorldOptional = 0;
+        public const byte WorldRequired = 1;
+        public const byte WorldInactive = 2;
+
+        public struct StateKey
+        {
+            public byte Scope;
+            public ushort BoatIndex;
+            public uint ItemId;
+            public Guid PlayerId;
+            public string SceneKey;
+
+            public static StateKey Global() { return new StateKey(); }
+            public static StateKey Vessel(ushort boat) { return new StateKey { Scope = ScopeVessel, BoatIndex = boat }; }
+            public static StateKey Item(uint item) { return new StateKey { Scope = ScopeItem, ItemId = item }; }
+            public static StateKey Player(Guid player) { return new StateKey { Scope = ScopePlayer, PlayerId = player }; }
+            public static StateKey Scene(string place) { return new StateKey { Scope = ScopeScene, SceneKey = place }; }
+        }
 
         public const byte VisibilityPublic = 0;
         public const byte VisibilityOwnerOnly = 1;
@@ -206,6 +228,17 @@ namespace SailwindCoop.ModBridge
         private static Func<string, bool> _consumablesReady;
         private static Func<string, bool> _consumableNetworkGame;
 
+        private static Func<string, string, string, ushort, byte, uint, uint, uint> _registerSelfSynced;
+        private static Func<string, byte> _worldStatus;
+        private static Func<string, byte, ushort, uint, Guid, string, bool> _isAuthorityFor;
+        private static Func<string, bool, bool> _offerWorldExecutor;
+        private static Func<string, string, Vector3, IDisposable> _acquireScene;
+        private static Func<string, Guid, bool> _isCrewmate;
+        private static Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool> _authorityChanged;
+        private static Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool> _bindState;
+        private static Func<string, byte, ushort, uint, Guid, string, ushort, bool> _markChanged;
+        private static bool _hasOpenWorldScopes;
+
         private static Func<bool> _isInSession;
         private static Func<byte> _getTopology;
         private static RegisterModDel _registerMod;
@@ -360,6 +393,10 @@ namespace SailwindCoop.ModBridge
             ushort schemaVersion = 1,
             byte requirementPolicy = PolicySessionSymmetric,
             uint configFingerprint = 0u)
+            : this(modGuid, displayName, modVersion, schemaVersion, requirementPolicy, configFingerprint, 0u) { }
+
+        private CoopModBridge(string modGuid, string displayName, string modVersion,
+            ushort schemaVersion, byte requirementPolicy, uint configFingerprint, uint alreadyRegisteredId)
         {
             if (string.IsNullOrEmpty(modGuid))
                 throw new ArgumentException("modGuid must not be null or empty.", "modGuid");
@@ -367,7 +404,8 @@ namespace SailwindCoop.ModBridge
             ModGuid = modGuid.Trim();
             if (EnsureBound())
             {
-                ModId = _registerMod(ModGuid, displayName ?? ModGuid, modVersion ?? "1.0.0", schemaVersion, requirementPolicy, configFingerprint);
+                ModId = alreadyRegisteredId != 0u ? alreadyRegisteredId :
+                    _registerMod(ModGuid, displayName ?? ModGuid, modVersion ?? "1.0.0", schemaVersion, requirementPolicy, configFingerprint);
                 _setLifecycleCallbacks(
                     ModGuid,
                     RaiseSessionStarted,
@@ -569,6 +607,90 @@ namespace SailwindCoop.ModBridge
                 EnsureBound();
                 return _hasBridgeV4;
             }
+        }
+
+        // This is an independently detected additive capability, not a v5 claim.
+        public static bool HasOpenWorldScopes
+        {
+            get { return EnsureBound() && _hasOpenWorldScopes; }
+        }
+
+        public static bool TryCreateSelfSynced(string modGuid, string displayName, string modVersion,
+            ushort schemaVersion, byte requirement, uint configFingerprint, uint prefabFingerprint)
+        {
+            return HasOpenWorldScopes && _registerSelfSynced(modGuid, displayName, modVersion, schemaVersion,
+                requirement, configFingerprint, prefabFingerprint) != 0u;
+        }
+
+        // Use this overload when you also need the existing lifecycle or entity helpers.
+        // Constructing another regular bridge for the same GUID would redeclare the old adapter policy.
+        public static bool TryCreateSelfSynced(string modGuid, string displayName, string modVersion,
+            ushort schemaVersion, byte requirement, uint configFingerprint, uint prefabFingerprint, out CoopModBridge bridge)
+        {
+            bridge = null;
+            if (!HasOpenWorldScopes) return false;
+            uint id = _registerSelfSynced(modGuid, displayName, modVersion, schemaVersion, requirement, configFingerprint, prefabFingerprint);
+            if (id == 0u) return false;
+            bridge = new CoopModBridge(modGuid, displayName, modVersion, schemaVersion, requirement, configFingerprint, id);
+            return true;
+        }
+
+        // A missing method or unknown mod is not permission to change shared state.
+        public static byte GetWorldStatus(string modGuid)
+        {
+            return HasOpenWorldScopes ? _worldStatus(modGuid) : WorldInactive;
+        }
+
+        public static bool IsAuthorityFor(string modGuid, StateKey key)
+        {
+            return HasOpenWorldScopes && _isAuthorityFor(modGuid, key.Scope, key.BoatIndex, key.ItemId, key.PlayerId, key.SceneKey);
+        }
+
+        public static bool SetWorldExecutorReady(string modGuid, bool ready)
+        {
+            return HasOpenWorldScopes && _offerWorldExecutor(modGuid, ready);
+        }
+
+        public static IDisposable AcquireScene(string modGuid, string sceneKey, Vector3 localPosition)
+        {
+            return HasOpenWorldScopes ? _acquireScene(modGuid, sceneKey, localPosition) : null;
+        }
+
+        public static bool IsCrewmate(string modGuid, Guid playerId)
+        {
+            return HasOpenWorldScopes && _isCrewmate(modGuid, playerId);
+        }
+
+        private static StateKey StateKeyFromRaw(byte scope, ushort boat, uint item, Guid player, string scene)
+        {
+            return new StateKey { Scope = scope, BoatIndex = boat, ItemId = item, PlayerId = player, SceneKey = scene };
+        }
+
+        // Register once for the mod's lifetime. Re-check the exact key before simulating it.
+        public static bool OnAuthorityChanged(string modGuid, Action<StateKey, bool> handler)
+        {
+            return handler != null && HasOpenWorldScopes && _authorityChanged(modGuid,
+                (s, b, i, p, k, granted) => handler(StateKeyFromRaw(s, b, i, p, k), granted));
+        }
+
+        public static bool BindState(string modGuid, byte scope, ushort keyId, Func<StateKey, byte[]> capture,
+            Action<StateKey, byte[], double> apply, Func<StateKey, bool> canApply, Action reset)
+        {
+            if (!HasOpenWorldScopes || capture == null || apply == null) return false;
+            return _bindState(modGuid, scope, keyId,
+                (s, b, i, p, k) => capture(StateKeyFromRaw(s, b, i, p, k)),
+                (s, b, i, p, k, data, hours) => apply(StateKeyFromRaw(s, b, i, p, k), data, hours),
+                canApply == null ? (RawCanApply)null : (s, b, i, p, k) => canApply(StateKeyFromRaw(s, b, i, p, k)), reset);
+        }
+
+        public static bool UnbindState(string modGuid, byte scope, ushort keyId)
+        {
+            return HasOpenWorldScopes && _bindState(modGuid, scope, keyId, null, null, null, null);
+        }
+
+        public static bool MarkChanged(string modGuid, StateKey key, ushort keyId)
+        {
+            return HasOpenWorldScopes && _markChanged(modGuid, key.Scope, key.BoatIndex, key.ItemId, key.PlayerId, key.SceneKey, keyId);
         }
 
         public static bool HasSavedKeyTransactions
@@ -1617,6 +1739,18 @@ namespace SailwindCoop.ModBridge
 
                     _bindFailure = "MissingCapability";
                     _sessionCapabilities = TryBindOptional<SessionCapabilitiesDel>(entryType, "GetSessionCapabilities");
+                    _registerSelfSynced = TryBindOptional<Func<string, string, string, ushort, byte, uint, uint, uint>>(entryType, "RegisterSelfSynced");
+                    _worldStatus = TryBindOptional<Func<string, byte>>(entryType, "GetWorldStatus");
+                    _isAuthorityFor = TryBindOptional<Func<string, byte, ushort, uint, Guid, string, bool>>(entryType, "IsAuthorityFor");
+                    _offerWorldExecutor = TryBindOptional<Func<string, bool, bool>>(entryType, "SetWorldExecutorReady");
+                    _acquireScene = TryBindOptional<Func<string, string, Vector3, IDisposable>>(entryType, "AcquireScene");
+                    _isCrewmate = TryBindOptional<Func<string, Guid, bool>>(entryType, "IsCrewmate");
+                    _authorityChanged = TryBindOptional<Func<string, Action<byte, ushort, uint, Guid, string, bool>, bool>>(entryType, "OnAuthorityChanged");
+                    _bindState = TryBindOptional<Func<string, byte, ushort, RawCapture, RawApply, RawCanApply, Action, bool>>(entryType, "BindState");
+                    _markChanged = TryBindOptional<Func<string, byte, ushort, uint, Guid, string, ushort, bool>>(entryType, "MarkChanged");
+                    _hasOpenWorldScopes = _registerSelfSynced != null && _worldStatus != null && _isAuthorityFor != null &&
+                        _offerWorldExecutor != null && _acquireScene != null && _isCrewmate != null &&
+                        _authorityChanged != null && _bindState != null && _markChanged != null;
                     _tryGetNetworkTimeMs = TryBindOptional<TryGetNetworkTimeMsDel>(entryType, "TryGetNetworkTimeMs");
                     _vesselItemIntentScope = TryBindOptional<VesselItemIntentScopeDel>(entryType, "TryGetVesselItemIntentScope");
                     _declareClassicItemFixtures = TryBindOptional<Func<string, uint, int[], bool>>(entryType, "DeclareClassicItemFixtures");
