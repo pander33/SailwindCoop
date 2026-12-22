@@ -310,9 +310,8 @@ on the part of the table you are looking at.
 
 - **Set up a table:** hold `G`, choose **Dice table**, look at a level spot on the deck, a pier or
   the ground, turn the table with the mouse wheel and press the pick-up button. The use button cancels.
-  A player has one table at a time, a boat has one table, and a world has at most five. Setting
-  up a table again moves the one you already have, wherever it stands, unless dice are being
-  rolled at it right now; a paused party ends with the move.
+  A player has one table at a time, and up to five tables can share a bubble. Setting up a table
+  again moves the one you already have unless a party is in progress.
 - **Sit down and start:** look at any part of the table and press the pick-up button to join. Press the cup or **Ready** in close view to say you are
   ready. The party starts by itself as soon as everyone seated is ready (two players or more).
 - **Three Rounds:** the cup rolls three dice. Press a die to keep it, the cup to reroll the others once,
@@ -327,20 +326,17 @@ on the part of the table you are looking at.
   exists, the caller loses a die; otherwise the bidder loses one. Read the result, then press
   **Space / Next round**. The loser opens the next round, or the next surviving player if the
   loser has no dice left. The last player with dice wins. Spectators receive no hidden faces.
-- **Pause:** the use button on the score board pauses the party; so does a seated player who
-  leaves the boat, goes to bed or disconnects. Everyone seated presses the cup to go on. A paused
-  party can be cancelled by a vote at the board, or by a player who leaves at the cup.
-- **After the party:** the cup starts a new one for those who played. The owner folds the table away with the use
-  button on the score board, also during a pause (that ends the party). The score board also shows the rules and the past parties.
-- A table belongs to the session and to the player who set it up: it is not saved with the world,
-  and it disappears when its owner leaves the game. The history of finished parties belongs to
-  the world and follows its save.
-- **Stakes** are enabled by default (`Dice.AllowStakes = true`), but only with personal wallets.
-  The host can disable them by setting `AllowStakes = false` in the config file's `[Dice]` section.
-  An existing config keeps its saved value: if it has `AllowStakes = false`, change it to `true`
-  to enable stakes. Seated players set a stake with the mouse wheel on the score board
-  before the start; a changed stake asks everyone to confirm again. When the party ends, every
-  loser pays the stake to the winner, divided between the winners of a shared victory.
+- **Pause:** the use button on the score board pauses the party. Stepping away from the table
+  or going to bed can pause it too. Everyone seated presses the cup to go on. The board offers a
+  vote to cancel; a seated player can also leave at the cup. A connection loss ends an in-progress
+  party instead of pausing it. The server handles any stake refund.
+- **After the party:** the cup offers a rematch. The owner can fold the table using the score board,
+  including during a pause. Tables belong to the running session and are not saved with the world.
+  A completed result stays on the score board while its table remains open. **Completed match history
+  is not available in WorldServer sessions yet.**
+- **Stakes:** seated players can change the stake with the mouse wheel on the score board before
+  starting. A change asks everyone to confirm again. WorldServer handles the in-game coins,
+  including payouts and refunds.
 - **Close view:** sitting down brings the table close, so that it fills the screen. The cursor is
   free there: the left mouse button does what the pick-up button does and the right one what the
   use button does in Three Rounds. Press `Esc`, `T`, **Step back**, or take a step aside to step back;

@@ -23,10 +23,10 @@ namespace SailwindCoop.Sync
 		private uint requestId;
 		private bool worldLoaded;
 		private bool _baselineRequested;
-		private const string NoHistory = "No completed matches.";
+		private const string HistoryUnavailable = "Match history is not available on this WorldServer.";
 		// Development builds of protocol 92 kept table places in the save under this key.
 		private const string LegacyTablesKey = "SailwindCoop.DiceTables";
-		public string JournalText = NoHistory;
+		public string JournalText = HistoryUnavailable;
 		public Dictionary<uint, DiceTable>.ValueCollection Tables => tables.Values;
 		public int TableCount => tables.Count;
 		public DiceTableInput Input { get; }
@@ -37,12 +37,12 @@ namespace SailwindCoop.Sync
 		}
 		public void Clear()
 		{
+			JournalText = HistoryUnavailable;
 			foreach (var table in tables.Values) table.View?.Dispose();
 			tables.Clear();
 			Input.Clear();
 			worldLoaded = false;
 			_baselineRequested = false;
-			JournalText = NoHistory;
 		}
 		public void Tick()
 		{
@@ -108,7 +108,8 @@ namespace SailwindCoop.Sync
 				foreach (var table in tables.Values.Where(t => !baseline.Tables.Contains(t.State.TableId) && t.State.Revision <= baseline.Revision).ToArray())
 					Drop(table);
 			}
-			else if (message is DiceJournalMsg history) JournalText = history.Text;
+			else if (message is DiceJournalMsg history && !string.IsNullOrWhiteSpace(history.Text))
+				JournalText = history.Text;
 			else if (message is DiceResultMsg result && result.Detail != "") CoopBehaviour.Notice(result.Detail);
 		}
 		public void Request(DiceTable table, DiceAction action, byte mask = 0, bool flag = true, ushort boat = 0, Vector3 position = default, float yaw = 0, ushort stake = 0)

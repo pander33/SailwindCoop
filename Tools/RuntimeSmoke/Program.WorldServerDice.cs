@@ -34,6 +34,8 @@ internal static partial class Program
         var stateType = asm.GetType("SailwindCoop.Net.DiceStateMsg", true);
         var phaseType = asm.GetType("SailwindCoop.Sync.DicePhase", true);
         var msgBaseline = asm.GetType("SailwindCoop.Net.DiceBaselineMsg", true);
+        var msgJournal = asm.GetType("SailwindCoop.Net.DiceJournalMsg", true);
+        var journal = diceType.GetField("JournalText");
         var count = diceType.GetProperty("TableCount");
         var receive = diceType.GetMethod("Receive");
         var request = diceType.GetMethod("Request");
@@ -49,6 +51,12 @@ internal static partial class Program
             stateType.GetField("TableId").SetValue(msg, 35u);
             stateType.GetField("Revision").SetValue(msg, revision);
             stateType.GetField("Phase").SetValue(msg, Convert.ToByte(Enum.Parse(phaseType, phase)));
+            Message(msg, from);
+        }
+        void Journal(string text, object from)
+        {
+            var msg = Activator.CreateInstance(msgJournal);
+            msgJournal.GetField("Text").SetValue(msg, text);
             Message(msg, from);
         }
         void Baseline(uint revision, object from)
@@ -74,6 +82,15 @@ internal static partial class Program
             Assert(Count() == 0, "The Playing enum alone does not publish the world");
             committed.SetValue(session, true);
 
+            const string historyUnavailable = "Match history is not available on this WorldServer.";
+            Assert((string)journal.GetValue(dice) == historyUnavailable, "A server without a history producer must not claim there were no matches");
+            Journal("Old server history", stale);
+            Assert((string)journal.GetValue(dice) == historyUnavailable, "A retired peer cannot add past results");
+            Journal("Completed matches: 1", peer);
+            Journal("", peer);
+            Assert((string)journal.GetValue(dice) == "Completed matches: 1",
+                "A compatible server's real history remains available and an empty packet does not erase it");
+
             Table(2, "Lobby", stale);
             Assert(Count() == 0, "A retired peer cannot add a table");
             Table(7, "Completed", peer);
@@ -96,6 +113,9 @@ internal static partial class Program
             Assert(Count() == 0, "A formerly valid peer cannot restore a retired projection");
             Table(11, "Lobby", stale);
             Assert(Count() == 1, "The new admitted peer can restore the projection");
+            var freshDice = Activator.CreateInstance(diceType, clock);
+            Assert((string)journal.GetValue(freshDice) == historyUnavailable,
+                "A new projection does not inherit the previous history");
         }
         finally { instance.SetValue(null, previous); }
     });

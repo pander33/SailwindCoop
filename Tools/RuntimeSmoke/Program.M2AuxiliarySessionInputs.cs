@@ -31,6 +31,10 @@ internal static partial class Program
                 dice.Methods.Where(m => m.HasBody).All(m => m.Body.Instructions.All(i => !(i.Operand is MemberReference member) ||
                     member.DeclaringType?.Name != "CoopNet" && member.DeclaringType?.Name != "WalletSync")),
                 "DiceSync is a presentation only, with no legacy host or local settlement");
+            var resetDice = Method("DiceSync", "Clear");
+            Assert(resetDice.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference field &&
+                field.Name == "JournalText" && Equals(i.Previous.Operand, "Match history is not available on this WorldServer.")),
+                "world teardown resets the text instead of retaining the prior world's history");
             var tickDice = Method("DiceSync", "Tick");
             var request = Method("DiceSync", "Request");
             var receive = Method("DiceSync", "Receive");

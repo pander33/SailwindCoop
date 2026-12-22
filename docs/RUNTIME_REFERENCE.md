@@ -644,44 +644,21 @@ Domain notes:
   Gestures are procedural hand targets relative to the shoulder (`Sync/Players/PlayerEmotes.cs`) played by
   the same arm IK — there are no clips, so there are no dances. `Avatar/EmoteAudio.cs` plays
   `sounds/landho.wav` for "Land ho!". `EmoteId` values are wire values: append only.
-- **Deck dice:** `Sync/Dice/DiceSync.cs`. The
-  host owns every table: `DiceGame` is the pure rule model (RuntimeSmoke covers it), the host rolls
-  with its own `System.Random`, and `DiceState` (119) is the full state of one table, sent on
-  change to every `Ready` client, players or not. `DiceRequest` (118) carries the table's
-  `Epoch`/`MatchId`/`TurnId`/`Revision`; a request that does not match them is dropped and the
-  current state is sent back. The host does not check whose turn it is or how far the player
-  stands; the local input does. A table is boat-local, or real-space on shore
-  (`BoatIndex = NoBoat`); one per boat, one per player (`DiceTable.Owner`, by identity) and five in
-  a world. Tables are not saved: a table lives in the session and is removed when its owner leaves
-  (`DiceSync.PlayerLeft`). A `Place` from a player who already owns a table moves it (the old one
-  is removed at once) unless dice are being rolled at it; only the owner folds a table away, also
-  a paused one. `Runtime/Dice/DiceTableView.cs` builds the table from
-  primitives and plays the roll from the host clock (`DiceClock` stops with `timeScale` 0);
-  `Runtime/Dice/DiceTableInput.cs` is called from the `GoPointer.LateUpdate` prefix and returns
-  "consumed" to skip the game's handler. There is no F8 panel: `DiceTableInput.Choose` maps the cup,
-  the dice and the score board to actions for the pick-up and use buttons, and the gesture wheel
-  sector `EmoteId.DiceTable` (local, never sent) starts placement. `Runtime/Dice/DiceCloseUp.cs` is the
-  close view (local, nothing sent): it moves the main camera above the table only between
-  `Camera.onPreCull` and `onPostRender`, frees the cursor like the gesture wheel does, and
-  `DiceTableInput.HandleCloseUp` maps the left and right mouse buttons to the same choices. It
-  opens on `Join` (`Dice/CloseUp`) or with `UI/DiceViewKey` (T) and closes in `Update`, before the
-  game's Escape menu reads the mouse look in `LateUpdate`. Stakes (`Dice/AllowStakes`, on
-  by default) are paid by each loser from its own machine with `WalletSync.Give` when it sees the
-  party end. The table materials are copies of an item material of the game (`Dice/LitMaterials`).
-  Completed matches go to `DiceJournal`: its id is kept in
-  the save itself (`GameState.modData["SailwindCoop.DiceJournal"]`), the file is
-  `coop_dice_<id>.dat` next to the saves, and `DiceSavePatches` drops the id on a load and on a
-  new game because the game does not clear `modData`. `Hello` carries `PlayerGuid`
-  (`BepInEx/config/SailwindCoop/player-identity.txt`); a second copy from the same install folder
-  gets an identity of its connection (`CoopNet.SharesPlayerGuid`), decided once for a connection
-  (`DiceSync.IdentityOf` keeps it until the player leaves).
-  Protocol 97 adds a lobby-selectable Liar's Dice mode (`LiarDiceGame`): five dice per seat,
-  no wild ones, ascending quantity/face bids, challenge loses one die, last survivor wins.
-  Full hands exist only in the host's game model. Every outbound dice state uses
-  `DiceSync.SendState`, including baseline and request replies: only the recipient's hand is
-  sent before a challenge, all hands afterwards. `Runtime/Dice/DiceTableInput.Liar.cs` owns bid/peek controls;
-  `Runtime/Dice/DiceTableView.Liar.cs` owns the cup row and hand/reveal meshes. The journal writes schema 4
-  (game mode) and reads schemas 3 and 4. This new mode has not been verified in game.
+- **Deck dice:** `WorldServer/Social/ServerDiceEngine.cs` owns the table and its `DiceGame`
+  or `LiarDiceGame`. `Sync/Dice/DiceSync.cs` sends `DiceRequest` (118) only after the WorldServer
+  join is published. It accepts `DiceState` (119) and baseline messages from the current WorldServer
+  peer and plays the result against the shared `NetClock`. The server binds decisions to the admitted
+  player and routes table states only within the assigned bubble. The server builds each Liar's Dice
+  view: a player receives only their own dice before reveal; spectators receive none.
+  A table is boat-local or real-space on shore (`BoatIndex = NoBoat`). The server permits one table
+  per owner and up to five per bubble. A seated disconnect cancels an in-progress game; the server's
+  economy handles stakes, payouts and refunds. Clients do not settle coins when they display the result.
+  The table itself is not persisted.
+  `Runtime/Dice/DiceTableInput.cs` maps cup, dice and score-board inputs; the gesture wheel starts
+  placement. `Runtime/Dice/DiceCloseUp.cs` is a local camera view, with separate normal and Liar inputs.
+  **Completed match history is not available in WorldServer yet.** The client can display a compatible
+  `DiceJournalMsg` from its current server. The old `DiceJournal.SaveKey` and reader remain for data
+  compatibility; WorldServer does not write or import the legacy local `coop_dice_<id>.dat` file.
   Visual maintenance: `Runtime/Dice/DiceVisuals.cs` owns the 8 × 128 px face atlas and procedural
   meshes, `Runtime/Dice/DiceBoard.cs` the score board, and `Runtime/Dice/DiceGameMaterials.cs` the game-material source.
   Keep atlas indexing consistent with its 1024 × 128 layout. Roll/cup animation, writing/coin

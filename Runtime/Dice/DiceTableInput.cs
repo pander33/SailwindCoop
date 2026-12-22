@@ -340,8 +340,8 @@ namespace SailwindCoop.Runtime
 			return false;
 		}
 
-		// What the pick-up button (or the use button) does on this part of the table right now. The host
-		// does not check turns or seats, so this is the only place that decides what a player is offered.
+		// Offer only actions appropriate to this part of the table and the visible turn.
+		// WorldServer alone decides which requested action actually takes effect.
 		private static bool Choose(DiceTable table, int target, bool alt, uint me, out Choice choice)
 		{
 			choice = new Choice { Flag = true };
@@ -386,7 +386,7 @@ namespace SailwindCoop.Runtime
 				if (phase == DicePhase.Lobby && seated && state.Players.Length >= 2 && state.Players.All(p => p.Ready && p.Connected)) return Set(ref choice, "start the party", DiceAction.Start);
 				if (phase == DicePhase.Selecting && turn)
 					return Set(ref choice, "take " + DiceGame.Score(state.Faces[0], state.Faces[1], state.Faces[2]) + " points", DiceAction.Bank);
-				choice.Page = true; choice.Label = table.View != null && table.View.ShowHistory ? "back to the score" : "rules and past parties";
+				choice.Page = true; choice.Label = table.View != null && table.View.ShowHistory ? "back to the score" : "open the slate";
 				return true;
 			}
 			else if (target == BoardTarget)
