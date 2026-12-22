@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net46</TargetFramework><OutputType>Exe</OutputType><LangVersion>5</LangVersion>
+    <BridgeSource Condition="'$(BridgeSource)' == ''">../CoopModBridge.cs</BridgeSource>
+    <DefineConstants Condition="'$(LegacyConsumer)' == 'true'">$(DefineConstants);LEGACY_CONSUMER</DefineConstants>
+    <GameDir Condition="'$(GameDir)' == ''">$(SAILWIND_GAME_DIR)</GameDir>
+    <Managed>$(GameDir)/Sailwind_Data/Managed</Managed>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all"/>
+    <Reference Include="UnityEngine"><HintPath>$(Managed)/UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(Managed)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="netstandard"><HintPath>$(Managed)/netstandard.dll</HintPath><Private>false</Private></Reference>
+    <Compile Include="$(BridgeSource)" Link="CoopModBridge.cs"/>
+  </ItemGroup>
+</Project>

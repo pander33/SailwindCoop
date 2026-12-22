@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net46</TargetFramework>
+    <LangVersion>5</LangVersion>
+    <GameDir Condition="'$(GameDir)' == ''">$(SAILWIND_GAME_DIR)</GameDir>
+    <UnityManagedDir Condition="'$(UnityManagedDir)' == ''">$(GameDir)/Sailwind_Data/Managed</UnityManagedDir>
+    <BepInExCoreDir Condition="'$(BepInExCoreDir)' == ''">$(GameDir)/BepInEx/core</BepInExCoreDir>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <CoopBridgeSource>../../ModApiSdk/CoopModBridge.cs</CoopBridgeSource>
+    <CoopBridgeSource Condition="!Exists('$(CoopBridgeSource)')">../../CoopModBridge.cs</CoopBridgeSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="BepInEx"><HintPath>$(BepInExCoreDir)/BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(UnityManagedDir)/UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(UnityManagedDir)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="netstandard"><HintPath>$(UnityManagedDir)/netstandard.dll</HintPath><Private>false</Private></Reference>
+    <Compile Include="$(CoopBridgeSource)" Link="Sdk/CoopModBridge.cs" />
+  </ItemGroup>
+</Project>

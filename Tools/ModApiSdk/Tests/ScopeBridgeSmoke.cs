@@ -1,0 +1,95 @@
+using System;
+using System.Collections;
+using System.IO;
+using System.Reflection;
+using B = SailwindCoop.ModBridge.CoopModBridge;
+
+internal static class ScopeBridgeSmoke
+{
+    private static void Check(bool ok, string description)
+    {
+        if (!ok) throw new InvalidOperationException(description);
+        Console.WriteLine("PASS: " + description);
+    }
+
+    private static int Main(string[] args)
+    {
+        if (args.Length != 3) throw new ArgumentException("expected: missing|previous|current pluginPath-or-- gameDir");
+        string[] dirs = { args[1] == "-" ? "" : Path.GetDirectoryName(Path.GetFullPath(args[1])),
+            Path.Combine(args[2], "Sailwind_Data", "Managed"), Path.Combine(args[2], "BepInEx", "core") };
+        AppDomain.CurrentDomain.AssemblyResolve += (s, request) => {
+            foreach (string dir in dirs)
+            {
+                if (dir.Length == 0) continue;
+                string path = Path.Combine(dir, new AssemblyName(request.Name).Name + ".dll");
+                if (File.Exists(path)) return Assembly.LoadFrom(path);
+            }
+            return null;
+        };
+        Assembly plugin = args[1] == "-" ? null : Assembly.LoadFrom(Path.GetFullPath(args[1]));
+        return Run(args[0], plugin);
+    }
+
+    private const string Id = "examples.tests.scopepreview";
+
+    private static int Run(string mode, Assembly plugin)
+    {
+#if LEGACY_CONSUMER
+        var old = new B(Id, "Old compiled caller", "1.0.0");
+        Check(old.ModId != 0 && B.HasBridgeV4 && B.RequiredBridgeApiVersion == 1, "unmodified historical ABI4 source binds and registers");
+        Check(old.GetSessionCapabilities().SchemaVersion == 1, "old compiled caller obtains registered schema");
+#else
+        if (mode == "missing" || mode == "previous")
+        {
+            Check(B.HasBridgeV4 == (mode == "previous") && !B.HasOpenWorldScopes, "old/missing runtime has no scope capability");
+            Check(!B.TryCreateSelfSynced(Id, "Demo", "1", 1, 0, 0, 1) &&
+                B.GetWorldStatus(Id) == B.WorldInactive && !B.IsAuthorityFor(Id, B.StateKey.Global()),
+                "no invented registration, authority or optional status");
+            Check(!B.BindState(Id, B.ScopeVessel, 1, k => null, (k, bytes, hours) => {}, null, null) &&
+                !B.MarkChanged(Id, B.StateKey.Item(1), 1) && B.AcquireScene(Id, "town", default(UnityEngine.Vector3)) == null &&
+                !B.IsCrewmate(Id, Guid.NewGuid()) && !B.SetWorldExecutorReady(Id, true) &&
+                !B.OnAuthorityChanged(Id, (k, granted) => {}), "no missing method throws or creates state");
+            return 0;
+        }
+        Check(mode == "current" && B.HasBridgeV4 && B.HasOpenWorldScopes && B.RequiredBridgeApiVersion == 1,
+            "all open-world entry signatures bind on the shipped DLL, preserving old ABI");
+        Check(!B.TryCreateSelfSynced("invalid guid", "Bad", "1", 1, 1, 0, 0) &&
+            !B.TryCreateSelfSynced(Id, "Bad", "1", 1, 215, 0, 0), "invalid registration does not opt a mod out of its adapter");
+        B mod;
+        Check(B.TryCreateSelfSynced(Id, "Demo", "1.2", 7, B.PolicyClientOptional, 111u, 222u, out mod) &&
+            mod != null && mod.ModId != 0, "registered once, returned existing lifecycle handle");
+        object[] lookup = { Id, null };
+        var api = plugin.GetType("SailwindCoop.ModApi.CoopModApi", true);
+        Check((bool)api.GetMethod("TryGetModHandle").Invoke(null, lookup), "typed runtime knows the caller");
+        object handle = lookup[1], spec = handle.GetType().GetField("Spec").GetValue(handle);
+        Check((bool)spec.GetType().GetProperty("SynchronizesItself").GetValue(spec) &&
+            (uint)spec.GetType().GetProperty("PrefabFingerprint").GetValue(spec) == 222u &&
+            (uint)spec.GetType().GetProperty("ConfigFingerprint").GetValue(spec) == 111u,
+            "self-sync and both fingerprints survive lifecycle attachment");
+        Check(B.GetWorldStatus(Id) == B.WorldOptional && B.GetWorldStatus("missing") == B.WorldInactive &&
+            !B.IsAuthorityFor(Id, new B.StateKey { Scope = 251 }) &&
+            !B.IsAuthorityFor(Id, new B.StateKey { Scope=B.ScopeVessel, BoatIndex=2, ItemId=1 }),
+            "unknown and ambiguous keys do not map to global");
+        var key = B.StateKey.Item(24);
+        byte[] expected = { 7, 9 }; bool applied = false, reset = false; int captured = 0;
+        Check(B.BindState(Id, B.ScopeItem, 3,
+            k => { if (k.Scope != B.ScopeItem || k.ItemId != 24) throw new Exception("wrong key"); captured++; return expected; },
+            (k, bytes, hours) => { applied = k.ItemId == 24 && bytes.Length == 2 && bytes[0] == 7 && hours == 12.75; },
+            k => k.ItemId == 24, () => reset = true), "state binding reaches the real runtime");
+        // Exercise the exact binding the real state client stored; no fake network or Unity execution.
+        var core = handle.GetType().GetField("StateBindings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(handle);
+        var bindings = (IDictionary)core.GetType().GetField("_bindings", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(core);
+        uint bindingId = ((uint)B.ScopeItem << 16) | 3;
+        object binding = bindings[bindingId];
+        object realKey = plugin.GetType("SailwindCoop.ModApi.ModStateKeyRef", true).GetMethod("Item").Invoke(null, new object[] { 24u });
+        Func<string, Delegate> callback = n => (Delegate)binding.GetType().GetProperty(n).GetValue(binding);
+        Check((bool)callback("CanApply").DynamicInvoke(realKey) &&
+            object.ReferenceEquals(callback("Capture").DynamicInvoke(realKey),expected) && captured == 1, "capture and readiness preserve item identity");
+        callback("Apply").DynamicInvoke(realKey, expected, 12.75);
+        callback("Reset").DynamicInvoke();
+        Check(applied && reset && !B.MarkChanged(Id, key, 3), "projection forwards elapsed hours; no network writes before admission");
+        Check(B.UnbindState(Id, B.ScopeItem, 3) && !bindings.Contains(bindingId), "unbind releases the registered callbacks");
+#endif
+        return 0;
+    }
+}

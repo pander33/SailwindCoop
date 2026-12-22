@@ -22,6 +22,8 @@ Requirements: a .NET SDK, a local copy of Sailwind, and BepInEx 5. On first buil
    The starter shows how to report structured status using TryCreate and GetSessionCapabilities.
    SessionStarted is a lifecycle notification, not permission to change world state.
 
+For scoped gameplay, start with the [open-world sample](../ModApiSamples/OpenWorldSample/README.md) and [the compatibility guide](../../docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md). The optional scope capability is independent of support for operations that also change money or items.
+
 ### Migrating an existing mod to Dedicated
 
 Keep the integration in your own mod. Start with the [optional client starter](ClientStarter/SailwindModStarter.cs):

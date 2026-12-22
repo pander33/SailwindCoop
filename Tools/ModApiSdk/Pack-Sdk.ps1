@@ -43,6 +43,10 @@ $files = [ordered]@{
     'Samples/LanternCrate/LanternPlugin.cs' = 'Tools/ModApiSamples/LanternCrate/LanternPlugin.cs'
     'Samples/LanternCrate/README.md' = 'Tools/ModApiSamples/LanternCrate/README.md'
     'Samples/LanternCrate/world-content.v1.json' = 'Tools/ModApiSamples/LanternCrate/world-content.v1.json'
+    'Samples/OpenWorldSample/OpenWorldSample.csproj' = 'Tools/ModApiSamples/OpenWorldSample/OpenWorldSample.csproj'
+    'Samples/OpenWorldSample/OpenWorldPlugin.cs' = 'Tools/ModApiSamples/OpenWorldSample/OpenWorldPlugin.cs'
+    'Samples/OpenWorldSample/README.md' = 'Tools/ModApiSamples/OpenWorldSample/README.md'
+    'docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md' = 'docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md'
     'Samples/DeckMechanicSample/DeckMechanicSample.csproj' = 'Tools/ModApiSamples/DeckMechanicSample/DeckMechanicSample.csproj'
     'Samples/DeckMechanicSample/DeckMechanicPlugin.cs' = 'Tools/ModApiSamples/DeckMechanicSample/DeckMechanicPlugin.cs'
     'Samples/DeckMechanicSample/README.md' = 'Tools/ModApiSamples/DeckMechanicSample/README.md'
@@ -69,7 +73,8 @@ try {
         if ($path -ceq 'README.md') {
             # The author README is also browsed in the source tree. Translate its
             # local links from the source paths to the allowlisted bundle paths.
-            foreach ($target in @('Samples/LanternCrate/README.md', 'ServerPluginTemplate/README.md')) {
+            $text = $text.Replace('](../../docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md)', '](docs/mod-api/08-MAKE-YOUR-MOD-COMPATIBLE.md)')
+            foreach ($target in @('Samples/LanternCrate/README.md', 'ServerPluginTemplate/README.md', 'Samples/OpenWorldSample/README.md')) {
                 $sourcePath = $files[$target].Substring('Tools/'.Length)
                 $sourceLink = "](../$sourcePath)"
                 if (!$text.Contains($sourceLink)) { throw "SDK README source link is missing: $sourcePath" }
@@ -117,6 +122,10 @@ try {
         if ($deckDlls.Count -ne 1 -or $deckDlls[0] -cne 'DeckMechanicSample.dll') {
             throw 'The DeckMechanicSample must output only its own DLL.'
         }
+        Build-Project @((Join-Path $stage 'Samples/OpenWorldSample/OpenWorldSample.csproj'), '-c', 'Release', '--nologo', "-p:GameDir=$GameDir")
+        $openOutput = Join-Path $stage 'Samples/OpenWorldSample/bin/Release/net46'
+        [string[]]$openDlls = @(Get-ChildItem -LiteralPath $openOutput -Filter '*.dll' -File | Select-Object -ExpandProperty Name)
+        if ($openDlls.Count -ne 1 -or $openDlls[0] -cne 'OpenWorldSample.dll') { throw 'OpenWorldSample must output only its own DLL.' }
         $clientOutput = Join-Path $stage 'ClientStarter/bin/Release/net46'
         [string[]]$clientDlls = @(Get-ChildItem -LiteralPath $clientOutput -Filter '*.dll' -File | Select-Object -ExpandProperty Name)
         if ($clientDlls.Count -ne 1 -or $clientDlls[0] -cne 'SailwindModStarter.dll') {
@@ -132,7 +141,7 @@ try {
         schema = 1
         sourceBaseCommit = $sourceCommit
         versions = $versions
-        verification = [ordered]@{ clientStarterBuilt = !$SkipClientBuild; serverStarterBuilt = $true; lanternCrateBuilt = !$SkipClientBuild }
+        verification = [ordered]@{ clientStarterBuilt = !$SkipClientBuild; serverStarterBuilt = $true; lanternCrateBuilt = !$SkipClientBuild; openWorldSampleBuilt = !$SkipClientBuild }
         files = $hashes
     }
     $json = ($info | ConvertTo-Json -Depth 8) -replace "\r\n", [string][char]10
