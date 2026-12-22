@@ -20,7 +20,6 @@ namespace SailwindCoop.Sync
         private uint _pauseRevision;
         private long _snapshotTick = long.MinValue;
         internal void OnDedicatedProducerChanged() => _snapshotTick = long.MinValue;
-        private float _scaledSinceSend, _realSinceSend;
         private bool _windDisabled;     // client: did we turn off the local Wind sim?
         private bool _wavesDisabled;    // client: did we turn off the local WavesInertia sim?
         private WavesInertia _waves;    // cached; no singleton on the engine type
@@ -133,8 +132,6 @@ namespace SailwindCoop.Sync
                 Crest?.Remove();
             }
 
-            _scaledSinceSend += dt;
-            _realSinceSend += Time.unscaledDeltaTime;
 
             // ВАЖНО: интервал по НЕмасштабируемому времени, а не по dt.
             // CoopBehaviour передаёт сюда Time.deltaTime, а он на паузе хоста равен нулю — таймер
@@ -207,17 +204,10 @@ namespace SailwindCoop.Sync
                 msg.WavesMagnitude = waves.currentMagnitude;
             }
 
-            // Use the whole sample window so a single short or long frame does not bias the rate.
-            // Zero stays reserved for an actual pause. Other consumers also use this rate to
-            // advance the host's ocean clock between snapshots.
-            var sleepInst = SleepSync.Instance;
+            // WorldServer owns sleep warp. This pose sample reports only the local engine scale.
             var coopInst = Runtime.CoopBehaviour.Instance;
-            bool warpsWorld = sleepInst != null && sleepInst.IsWarpingWorld;
             bool hostPaused = coopInst != null && coopInst.HostPause != null && coopInst.HostPause.Frozen;
-            msg.HostTimeScale = warpsWorld
-                ? SharedSleepTiming.EffectiveScale(Time.timeScale, _scaledSinceSend, _realSinceSend)
-                : (dedicatedLeader && hostPaused ? 0f : Time.timeScale);
-            _scaledSinceSend = _realSinceSend = 0f;
+            msg.HostTimeScale = dedicatedLeader && hostPaused ? 0f : Time.timeScale;
 
             if (Crest != null) Crest.Capture(msg);
             else msg.ResetCrestSample();
@@ -494,7 +484,6 @@ namespace SailwindCoop.Sync
             _receivedStamp = float.NegativeInfinity;
             _pauseRevision = 0;
             _snapshotTick = long.MinValue;
-            _scaledSinceSend = _realSinceSend = 0f;
             _haveWindTarget = false;
             _windT = 1f;
             _hasNormalSunTime = false;

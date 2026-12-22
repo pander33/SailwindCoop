@@ -531,6 +531,12 @@ internal static partial class Program
                 Console.WriteLine("M2 forage: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--worldserver-sleep-only"))
+            {
+                Test("WorldServer sleep acknowledgement, personal alarm and genuine Solo sleep", TestWorldServerSleepAndPause);
+                Console.WriteLine("WorldServer sleep: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--fast-reconnect-only"))
             {
                 FastReconnectTests.Run(Test, FindRepoRoot, ResolveGameRootDir, WithRuntimeAssembly);

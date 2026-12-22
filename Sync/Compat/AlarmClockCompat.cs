@@ -141,9 +141,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!Ready || CoopBehaviour.Instance?.PlayingCoop != true) return;
-                var sleep = SleepSync.Instance;
-                uint cycle = sleep?.SharedSleepCycle ?? 0;
-                sleep?.WakeFromClockAlarm(Active ? cycle : 0, remote: false);
+                SleepSync.Instance?.WakeFromClockAlarm();
                 if (!CanSend) return;
                 var saveable = __instance.GetComponent<SaveablePrefab>();
                 if (saveable == null || saveable.instanceId <= 0 ||
@@ -151,7 +149,7 @@ namespace SailwindCoop.Sync
                 Send(new AlarmClockStateMsg
                 {
                     Action = AlarmClockAction.Wake, InstanceId = saveable.instanceId,
-                    PrefabIndex = saveable.prefabIndex, Cycle = cycle
+                    PrefabIndex = saveable.prefabIndex
                 });
             }
             catch (Exception e) { Warn("wake from alarm", e); }
@@ -191,14 +189,10 @@ namespace SailwindCoop.Sync
                         if (leader) Send(message);
                         break;
                     case AlarmClockAction.Wake:
-                        if (leader)
+                        if (SessionGateway.IsDedicatedPlaying)
                         {
-                            SleepSync.Instance?.WakeFromClockAlarm(message.Cycle, remote: true);
-                            if (SessionGateway.IsDedicatedPlaying) Send(message);
-                        }
-                        else if (SessionGateway.IsDedicatedPlaying)
-                        {
-                            SleepSync.Instance?.WakeFromClockAlarm(message.Cycle, remote: true);
+                            SleepSync.Instance?.WakeFromClockAlarm();
+                            if (leader) Send(message);
                         }
                         break;
                 }

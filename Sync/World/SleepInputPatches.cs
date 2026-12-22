@@ -20,15 +20,12 @@ namespace SailwindCoop.Sync
             Install(harmony, hooks, typeof(global::Sleep), "LeaveBed", Type.EmptyTypes, nameof(PreLeaveBed), nameof(PostLeaveBed));
             hooks.Install(typeof(global::Sleep), "Update", Type.EmptyTypes, target => harmony.Patch(target,
                 prefix: Callback(nameof(PreSleepLoop)), finalizer: Callback(nameof(EndSleepLoop))));
-            Install(harmony, hooks, typeof(StartMenu), "GameToSettings", Type.EmptyTypes, nameof(PreOpenGameMenu), null);
             hooks.Install(typeof(Tavern), "ClickSleepButton", Type.EmptyTypes, target => harmony.Patch(target,
                 prefix: Callback(nameof(PreTavern)), postfix: Callback(nameof(PostInput)), finalizer: Callback(nameof(FinishInput))));
             bool entrance = Install(harmony, hooks, typeof(GPButtonOnsenEntrance), "OnActivate", Type.EmptyTypes, nameof(PreEntrance), nameof(PostEntrance));
             bool exit = Install(harmony, hooks, typeof(OnsenExitTrigger), "OnTriggerEnter", new[] { typeof(Collider) }, nameof(PreOnsenExit), nameof(PostOnsenExit));
             NativeOnsenGuardReady = entrance && exit;
             Install(harmony, hooks, typeof(PlayerNeeds), "LateUpdate", Type.EmptyTypes, nameof(PreNeeds), nameof(PostNeeds));
-            hooks.Install(typeof(PlayerNeedsUI), "PlayWarning", new[] { typeof(Transform), typeof(bool) }, target => harmony.Patch(target,
-                prefix: Callback(nameof(PreNeedsWarning)), finalizer: Callback(nameof(EndNeedsWarning))));
             Install(harmony, hooks, typeof(BoatDamage), "Impact", new[] { typeof(Collider), typeof(float) }, nameof(PreBoatHarm), nameof(PostImpact));
             Install(harmony, hooks, typeof(BoatDamage), "Overflow", new[] { typeof(float) }, nameof(PreBoatHarm), nameof(PostOverflow));
             hooks.Inspect(typeof(GPButtonBed), "GPButtonBed", "OnActivate", Type.EmptyTypes, null);
@@ -89,8 +86,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!Active || !SleepSync.Instance.OwnsSleep) return true;
-                if (GameState.eyesFullyClosed) SleepSync.Instance.Wake(_inSleepLoop, _inNeedsWarning);
+                return !Active || !SleepSync.Instance.OwnsSleep;
             }
             catch (Exception error) { Warn(nameof(PreWakeUp), error); }
             return false;
@@ -102,7 +98,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (Active && (SleepSync.Instance.HoldsBed || (_inSleepLoop && SleepSync.Instance.BlockBedInput)))
+                if (Active && _inSleepLoop && SleepSync.Instance.BlockBedInput)
                     return false;
             }
             catch (Exception error) { Warn(nameof(PreLeaveBed), error); }
@@ -115,24 +111,10 @@ namespace SailwindCoop.Sync
             catch (Exception error) { Warn(nameof(PostLeaveBed), error); }
         }
 
-        // Sleep.Update wakes the player when he has slept enough; every other WakeUp caller is an
-        // emergency (collision, running aground, water coming in). SleepSync tells them apart by this.
+        // Keep the native sleep loop from forcing a player out of bed mid-fade.
         private static bool _inSleepLoop;
         private static void PreSleepLoop() { _inSleepLoop = true; }
         private static Exception EndSleepLoop(Exception __exception) { _inSleepLoop = false; return __exception; }
-
-        private static bool PreOpenGameMenu()
-        {
-            try { if (Active && SleepSync.Instance.WakeFromInput()) return false; }
-            catch (Exception error) { Warn(nameof(PreOpenGameMenu), error); }
-            return true;
-        }
-
-        // PlayerNeedsUI.PlayWarning wakes the player whose own hunger or thirst is low. That is his
-        // wake-up alone, not the crew's.
-        private static bool _inNeedsWarning;
-        private static void PreNeedsWarning() { _inNeedsWarning = true; }
-        private static Exception EndNeedsWarning(Exception __exception) { _inNeedsWarning = false; return __exception; }
 
         // The game wakes its own sleeper from a hit that did damage and from water coming over the
         // side. A player asleep alone is not asleep for the game, so the host passes these on.
@@ -143,25 +125,12 @@ namespace SailwindCoop.Sync
             catch (Exception error) { Warn(nameof(PreBoatHarm), error); }
         }
 
-        private static void PostImpact(BoatDamage __instance, Collider __0, float __1, Vector2 __state)
+        private static void PostImpact(BoatDamage __instance, Vector2 __state)
         {
             try
             {
                 if (!Active) return;
                 if (__instance.hullDamage > __state.x) SleepSync.Instance.BoatAlarm(__instance.transform);
-                // The game calls this only for a hard hit of the local player's boat, and wakes the
-                // sleeper right after. What threw the boat is the question this line answers.
-                if (SleepSync.Instance.HoldsBed)
-                {
-                    var body = __instance.GetComponent<Rigidbody>();
-                    Plugin.Logger.LogWarning("[SleepPatches] hit in shared sleep: boat=" + __instance.name +
-                        " against=" + (__0 == null ? "?" : __0.name + "/" + __0.transform.root.name) +
-                        " relative=" + __1.ToString("F1") + " speed=" + (body == null ? "?" : body.velocity.magnitude.ToString("F1")) +
-                        " spin=" + (body == null ? "?" : body.angularVelocity.magnitude.ToString("F2")) +
-                        " timeScale=" + Time.timeScale + " fixedStep=" + Time.fixedDeltaTime.ToString("F4") +
-                        " phaseAge=" + SleepSync.Instance.PhaseAge.ToString("F1") + " eyesClosed=" + GameState.eyesFullyClosed +
-                        " role=" + CoopBehaviour.Instance?.Net?.Role);
-                }
             }
             catch (Exception error) { Warn(nameof(PostImpact), error); }
         }

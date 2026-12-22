@@ -379,12 +379,6 @@ namespace SailwindCoop.Runtime
                 case MsgType.SleepState:
                     Sleep.OnSleepState((SleepStateMsg)msg, fromPeer);
                     break;
-                case MsgType.SleepRequest:
-                    Sleep.OnSleepRequest((SleepRequestMsg)msg, fromPeer);
-                    break;
-                case MsgType.SleepPresence:
-                    Sleep.OnSleepPresence((SleepPresenceMsg)msg, fromPeer);
-                    break;
                 case MsgType.MissionJournal:
                     Missions.OnMissionJournal((MissionJournalMsg)msg, fromPeer);
                     break;
@@ -543,7 +537,6 @@ namespace SailwindCoop.Runtime
                             FurstMateCompat.ResyncTo(fromPeer);
                             CustomPaintingsCompat.ResyncTo(fromPeer);
                             Interactions.SendInitialHatches(fromPeer);
-                            Sleep.SendBaseline(fromPeer);
                             Missions.SendBaseline(fromPeer);
                             Shop.SendBaseline(fromPeer);
                             Dice.SendBaseline(netId);

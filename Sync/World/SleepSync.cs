@@ -10,13 +10,9 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
 	/// <summary>
-	/// Sleep has two forms. A personal sleep belongs to one player: his screen goes dark, his sleep
-	/// need recovers four times faster than it would by the clock and hunger and thirst stand
-	/// still, while the world keeps its normal pace. It ends when he is rested or gets up; a rested
-	/// player who stays in bed keeps his needs as they are. A shared sleep is the game's own sleep
-	/// for everyone: the host warps time and every screen is dark. The host starts it when every
-	/// loaded player lies down (in a bed, or asleep where he fell): whoever lies, sleeps. Nobody
-	/// else can start or end it.
+	/// Presents personal sleep and reports bed presence to the current WorldServer.
+	/// The server alone determines when the world clock can accelerate. Local sleep, wake,
+	/// recovery and onsen presentation remain local; unmodded Solo uses the game's own sleep.
 	/// </summary>
 	public sealed class SleepSync
 	{
@@ -42,37 +38,17 @@ namespace SailwindCoop.Sync
 			internal float Sleep, Debt, Food, FoodDebt, Water, Protein, Vitamins;
 		}
 
-		// Compatibility only; the WorldServer composition never supplies a Classic transport.
-		private readonly CoopNet _legacyNet;
-		private static bool DedicatedSceneOrTransition =>
-			CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true;
-		private CoopNet ClassicTransport => DedicatedSceneOrTransition ? null : _legacyNet;
-		private bool IsClassicHost => CoopNet.IsP2PHost(ClassicTransport);
-		private bool IsClassicClient => ClassicTransport?.Role == Role.Client;
-		private readonly SleepTransitionState _order = new SleepTransitionState();
-		private readonly SharedSleepTiming _timing = new SharedSleepTiming();
 		private readonly Dictionary<string, SleepAddress> _entrances = new Dictionary<string, SleepAddress>();
 		private readonly Dictionary<string, SleepAddress> _deferredEntrances = new Dictionary<string, SleepAddress>();
 		private readonly List<string> _appliedEntrances = new List<string>();
 		private readonly Dictionary<GPButtonOnsenEntrance, string> _savedEntranceTexts = new Dictionary<GPButtonOnsenEntrance, string>();
-		private readonly Dictionary<uint, byte> _presence = new Dictionary<uint, byte>();
 		private readonly Dictionary<int, float> _alarmAt = new Dictionary<int, float>();
-		private SleepAddress _address = new SleepAddress();
 		private SleepRequestMsg _pendingEntrance;
 		private uint _nextRequest;
 		private float _entranceRetryAt, _entrancePendingAge, _deferredEntranceRetryAt;
 		private float _presenceAt, _presenceResendAt, _personalAge, _recoveryAge;
 		private int _sentPresence = -1;
-		// _blackout: the shared sleep is shown here, and only then are the game's own sleep flags
-		// set. _personal: the local player sleeps alone. GameState.sleeping stays false for him: on
-		// the host that flag freezes the other players' boats and items and calms the waves.
-		private bool _blackout, _personal, _applying, _worldWarp, _recovery;
-		// The local player woke by himself (hunger, thirst) while the shared sleep is still the
-		// host's last word: it must not be shown to him again.
-		private bool _leftShared;
-		private float _preWarpTimeScale, _normalTimeScale, _normalMaximumStep;
-		private bool _repairClock, _restoreLookAfterMenu;
-		private bool _presentationPending;
+		private bool _personal, _applying, _recovery, _restoreLookAfterMenu;
 		private float _secondsSinceLocalInput;
 		private float _nextPointerScanAt;
 		private GoPointer[] _cachedPointers;
@@ -80,30 +56,18 @@ namespace SailwindCoop.Sync
 			CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
 		private Coroutine _fade;
 		public bool IsLocalAfk => _secondsSinceLocalInput >= AfkThresholdSeconds;
-		public bool ClientAsleep => _blackout || _personal;
+		public bool ClientAsleep => _personal;
 		/// <summary>Personal sleep and lying awake use local needs rules.</summary>
-		internal bool AdjustsNeeds => !_blackout && (_personal || GameState.inBed != null);
-		internal bool IsWarpingWorld => _worldWarp;
-		internal uint SharedSleepCycle => _order.Active ? _order.CycleId : 0;
-		/// <summary>Only SleepSync can release a bed during shared sleep so the host gets the wake.</summary>
-		internal bool HoldsBed => _blackout;
+		internal bool AdjustsNeeds => _personal || GameState.inBed != null;
 		internal bool BlockBedInput => SharedSleepTiming.BlockBedInput(
 			SessionGateway.IsDedicatedPlaying, _personal, GameState.recovering, _personalAge);
-		/// <summary>Seconds since the shared sleep changed phase; for diagnostics.</summary>
-		internal float PhaseAge => _timing.Age;
 		internal bool Connected => SessionGateway.IsGameplayConnected() &&
 			CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession == true;
-		internal bool OwnsSleep => _blackout || _personal || _order.Active;
+		internal bool OwnsSleep => _personal;
 		internal bool Applying => _applying;
-		public string SleepText => _order.Active ? "shared " + _order.Phase : _personal ? "personal" : "awake";
+		public string SleepText => _personal ? "personal" : "awake";
 
-		public SleepSync() : this(null) { }
-
-		public SleepSync(CoopNet legacyNet)
-		{
-			_legacyNet = legacyNet;
-			Instance = this;
-		}
+		public SleepSync() => Instance = this;
 
 		private uint NextRequest()
 		{
@@ -112,14 +76,13 @@ namespace SailwindCoop.Sync
 		}
 
 		/// <summary>
-		/// Replaces the game's FallAsleep (a bed, a tavern night, exhaustion): the player falls
-		/// asleep alone. The world is not warped; the host turns it into a shared sleep if the
-		/// whole crew lies down.
+		/// In a published WorldServer session, replace FallAsleep with local sleep.
+		/// The server reconciles the reported presence with the other players' presence.
 		/// </summary>
 		internal void FallAsleep(SleepAddress input)
 		{
 			if (!Connected || _applying) return;
-			if (_blackout || _personal) return;
+			if (_personal) return;
 			bool tavern = input != null && input.Source == SleepSource.Tavern;
 			// A house bed puts even a rested player to sleep. Alone that would only blink the
 			// screen; in bed he still counts as wanting to sleep (see LocalPresence).
@@ -145,61 +108,15 @@ namespace SailwindCoop.Sync
 			Log("personal sleep starts" + (tavern ? " (tavern)" : "") + (GameState.recovering ? " (recovery)" : ""));
 		}
 
-		/// <summary>
-		/// The game's own wake-up during a shared sleep. What the game's sleep loop decides (slept
-		/// enough, slept long) is replaced by the host's rules in <see cref="Tick"/>. A warning of
-		/// the player's own hunger or thirst wakes him alone: the others sleep on, each by himself.
-		/// Anything else is an emergency on the host's simulation — a collision, running aground,
-		/// water coming in — and wakes the crew.
-		/// </summary>
-		internal void Wake(bool fromSleepLoop, bool ownNeeds)
-		{
-			if (!Connected || _applying || fromSleepLoop) return;
-			if (!_blackout || _order.Phase != SleepPhase.Sleeping) return;
-			if (ownNeeds)
-			{
-				WakeLocal("own needs");
-				return;
-			}
+		// A WorldServer clock alarm wakes only the local sleeper, not the entire world.
+		internal bool CanWakeFromClockAlarm => Connected && !_applying && _personal &&
+			!GameState.sleepingInTavern && !GameState.recovering;
 
-			if (IsClassicHost) HostEnd(SleepPhase.Wake, "boat emergency");
-		}
-
-		internal void WakeFromClockAlarm(uint cycle, bool remote)
+		internal void WakeFromClockAlarm()
 		{
-			if (!Connected || _applying || GameState.sleepingInTavern || GameState.recovering) return;
-			if (IsClassicHost && cycle != 0 && cycle == SharedSleepCycle)
-				HostEnd(SleepPhase.Wake, "alarm clock");
-			else if (_personal && (!remote || SessionGateway.IsDedicatedPlaying))
-			{
-				Log("personal sleep ends: alarm clock");
-				EndEffects(SessionGateway.IsDedicatedPlaying);
-			}
-		}
-
-		private void WakeLocal(string why)
-		{
-			Log("leaving the shared sleep: " + why);
-			var coop = Runtime.CoopBehaviour.Instance;
-			if (coop != null && coop.Dedicated != null)
-				coop.Dedicated.FlushCharacterState(force: true);
-			_leftShared = true;
-			if (IsClassicHost) HostEnd(SleepPhase.Cancel, why);
-			else
-			{
-				// Tell the host immediately, including when its world is paused.
-				try { SendPresence(0); }
-				finally { EndEffects(true); }
-			}
-		}
-
-		internal bool WakeFromInput()
-		{
-			var coop = CoopBehaviour.Instance;
-			if (!_blackout || !_timing.WakeDelayElapsed || MenuTakesInput() ||
-			    (coop != null && coop.ManualWorldPaused)) return false;
-			WakeLocal("wake input");
-			return true;
+			if (!CanWakeFromClockAlarm) return;
+			Log("personal sleep ends: alarm clock");
+			EndEffects(leaveBed: true);
 		}
 
 		private void Log(string text)
@@ -217,10 +134,7 @@ namespace SailwindCoop.Sync
 		/// <param name="damaged">The transform of the boat's BoatDamage: the parent of its hulls.</param>
 		internal void BoatAlarm(Transform damaged)
 		{
-			var classic = ClassicTransport;
-			bool worldServer = SessionGateway.IsDedicatedPlaying;
-			bool canBroadcast = worldServer ? SessionGateway.IsBubbleLeader() : CoopNet.IsP2PHost(classic);
-			if (!Connected || !canBroadcast || _order.Active || damaged == null) return;
+			if (!Connected || !SessionGateway.IsBubbleLeader() || damaged == null) return;
 			float now = Time.realtimeSinceStartup;
 			int key = damaged.GetInstanceID();
 			if (_alarmAt.TryGetValue(key, out float last) && now - last < AlarmPeriod) return;
@@ -230,22 +144,14 @@ namespace SailwindCoop.Sync
 			{
 				if (hull != null && hull.IsChildOf(damaged))
 				{
-					string detail = BoatLocator.IndexOf(hull).ToString();
-					if (worldServer)
+					var notice = new GameplayNoticeMsg
 					{
-						var notice = new GameplayNoticeMsg
-						{
-							Kind = GameplayNoticeKind.BoatAlarm,
-							ActorNetId = 0u,
-							Detail = detail,
-						};
-						SessionGateway.Send(notice, DeliveryMethod.ReliableOrdered);
-						OnNotice(notice);
-					}
-					else
-					{
-						classic.BroadcastNotice(GameplayNoticeKind.BoatAlarm, 0, detail);
-					}
+						Kind = GameplayNoticeKind.BoatAlarm,
+						ActorNetId = 0u,
+						Detail = BoatLocator.IndexOf(hull).ToString(),
+					};
+					SessionGateway.Send(notice, DeliveryMethod.ReliableOrdered);
+					OnNotice(notice);
 				}
 			}
 		}
@@ -291,18 +197,10 @@ namespace SailwindCoop.Sync
 				RequestId = NextRequest(), Phase = SleepPhase.Awake,
 				Address = AddressFor(entrance.transform, SleepSource.Onsen)
 			};
-			var classic = ClassicTransport;
-			if (CoopNet.IsP2PHost(classic))
-			{
-				ProcessEntrance(request, classic.MyNetId, null, classic);
-				return;
-			}
-
 			if (!string.IsNullOrEmpty(request.Address.Path))
 				_entrances[request.Address.Path] = request.Address;
 			SessionGateway.Send(request, DeliveryMethod.ReliableOrdered);
 			_pendingEntrance = request;
-			_order.BeginEntrance(request.RequestId);
 			_entrancePendingAge = _entranceRetryAt = 0f;
 		}
 
@@ -319,92 +217,6 @@ namespace SailwindCoop.Sync
 			}
 		}
 
-		public void OnSleepRequest(SleepRequestMsg request, NetPeer peer)
-		{
-			var classic = ClassicTransport;
-			if (!CoopNet.IsP2PHost(classic) || !Connected) return;
-			uint actor = classic.PlayerNetIdForPeer(peer);
-			if (actor == 0) return;
-			if (request.Baseline)
-			{
-				SendBaseline(peer);
-				return;
-			}
-
-			// Only the host moves the shared sleep; a client's request carries an onsen entrance.
-			if (request.Phase == SleepPhase.Awake && request.Address.Source == SleepSource.Onsen)
-				ProcessEntrance(request, actor, peer, classic);
-		}
-
-		private void ProcessEntrance(SleepRequestMsg request, uint actor, NetPeer peer, CoopNet classic)
-		{
-			if (request?.Address == null || request.Address.Source != SleepSource.Onsen ||
-				string.IsNullOrEmpty(request.Address.Path))
-				return;
-
-			if (!_order.AcceptRequest(actor, request.RequestId))
-			{
-				if (peer != null && _entrances.ContainsKey(request.Address.Path))
-					peer.Send(State(actor, request.RequestId, SleepReply.Applied, request.Address), DeliveryMethod.ReliableOrdered);
-				return;
-			}
-
-			if (_entrances.ContainsKey(request.Address.Path))
-			{
-				if (peer != null)
-					peer.Send(State(actor, request.RequestId, SleepReply.Applied, request.Address), DeliveryMethod.ReliableOrdered);
-				return;
-			}
-
-			_entrances[request.Address.Path] = request.Address;
-			if (!ApplyEntrance(request.Address, out Vector3 worldPos, out bool hasPos))
-				_deferredEntrances[request.Address.Path] = request.Address;
-
-			_order.Touch();
-			classic.Broadcast(State(actor, request.RequestId, SleepReply.Applied, request.Address),
-				DeliveryMethod.ReliableOrdered);
-
-			if (actor != classic.MyNetId)
-				NotifyRemoteEntranceOpened(actor, worldPos, hasPos);
-		}
-
-		public void OnSleepPresence(SleepPresenceMsg msg, NetPeer peer)
-		{
-			var classic = ClassicTransport;
-			if (!CoopNet.IsP2PHost(classic) || !Connected) return;
-			uint actor = classic.PlayerNetIdForPeer(peer);
-			if (actor != 0) _presence[actor] = msg.Flags;
-		}
-
-		private SleepStateMsg State(uint actor = 0, uint request = 0, SleepReply reply = SleepReply.Applied,
-			SleepAddress entrance = null)
-			=> new SleepStateMsg
-			{
-				Revision = _order.Revision, CycleActor = _order.CycleActor, CycleId = _order.CycleId,
-				Phase = _order.Phase, Address = _address, Requester = actor, RequestId = request, Reply = reply,
-				EntranceCommitted = entrance != null, Entrance = entrance ?? new SleepAddress()
-			};
-
-		public void SendBaseline(NetPeer peer)
-		{
-			var classic = ClassicTransport;
-			if (!CoopNet.IsP2PHost(classic)) return;
-			uint actor = classic.PlayerNetIdForPeer(peer);
-			if (actor == 0) return;
-			ScanOpenEntrances();
-			// A player who just loaded in is awake: end an active shared sleep cleanly instead of
-			// handing him Sleeping only to cancel it on the next presence tick.
-			bool cancelled = false;
-			if (_order.Phase == SleepPhase.Sleeping && (!_presence.TryGetValue(actor, out byte flags) || !Ready(flags)))
-			{
-				HostEnd(SleepPhase.Cancel, "player joined awake");
-				cancelled = true;
-			}
-			if (!cancelled) peer.Send(State(), DeliveryMethod.ReliableOrdered);
-			foreach (var entrance in _entrances.Values)
-				peer.Send(State(entrance: entrance), DeliveryMethod.ReliableOrdered);
-		}
-
 		private static bool TryGetWorldServerSleepActor(NetPeer peer, out uint actor)
 		{
 			actor = 0;
@@ -418,19 +230,7 @@ namespace SailwindCoop.Sync
 
 		public void OnSleepState(SleepStateMsg state, NetPeer peer)
 		{
-			if (state == null) return;
-			bool dedicated = DedicatedSceneOrTransition;
-			uint myNetId;
-			if (dedicated)
-			{
-				if (!TryGetWorldServerSleepActor(peer, out myNetId)) return;
-			}
-			else
-			{
-				var classic = ClassicTransport;
-				if (classic?.Role != Role.Client || !classic.IsHostPeer(peer)) return;
-				myNetId = classic.MyNetId;
-			}
+			if (state == null || !TryGetWorldServerSleepActor(peer, out uint myNetId)) return;
 			if (state.EntranceCommitted && state.Entrance != null && state.Entrance.Source == SleepSource.Onsen &&
 				!string.IsNullOrEmpty(state.Entrance.Path))
 			{
@@ -441,181 +241,14 @@ namespace SailwindCoop.Sync
 				if (isNew && state.Requester != 0 && state.Requester != myNetId)
 					NotifyRemoteEntranceOpened(state.Requester, worldPos, hasPos);
 			}
-			bool entranceAck = _order.PendingEntrance != 0 && state.Requester == myNetId &&
-			                   state.RequestId == _order.PendingEntrance;
-			if (dedicated)
-			{
-				if (entranceAck)
-				{
-					_order.ReceiveEntrance(state.Requester, state.RequestId, myNetId);
-					_pendingEntrance = null;
-				}
-				return;
-			}
-			bool fresh = _order.Receive(state.Revision, state.Requester, state.RequestId, myNetId, out _);
-			if (entranceAck)
-			{
-				_order.ReceiveEntrance(state.Requester, state.RequestId, myNetId);
+			if (_pendingEntrance != null && state.Requester == myNetId && state.RequestId == _pendingEntrance.RequestId)
 				_pendingEntrance = null;
-			}
-
-			if (!fresh) return;
-			bool newCycle = !_order.Matches(state.CycleActor, state.CycleId);
-			if (newCycle) _leftShared = false;
-			bool changed = newCycle || _order.Phase != state.Phase;
-			_order.Load(state.Revision, state.CycleActor, state.CycleId, state.Phase);
-			_address = state.Address;
-			if (changed) _timing.Reset();
-			_presentationPending = true;
-			if (!_order.Expired && PresentationReady())
-			{
-				ApplyPhase();
-				_presentationPending = false;
-			}
 		}
 
-		/// <summary>Host: the whole crew is in bed and someone wants to sleep.</summary>
-		private void HostBegin(SleepAddress address)
-		{
-			var classic = ClassicTransport;
-			if (!CoopNet.IsP2PHost(classic)) return;
-			uint cycle = NextRequest();
-			_order.Transition(classic.MyNetId, cycle, SleepPhase.Begin, 0, 0);
-			_order.Transition(classic.MyNetId, cycle, SleepPhase.Sleeping, classic.MyNetId, cycle);
-			_address = address;
-			_timing.Reset();
-			_preWarpTimeScale = Time.timeScale;
-			Log("shared sleep starts: source=" + address.Source + " timeskip=" + address.Timeskip);
-			ApplyPhase();
-			classic.Broadcast(State(), DeliveryMethod.ReliableOrdered);
-			classic.BroadcastNotice(GameplayNoticeKind.SleepStarted, 0);
-		}
-
-		/// <param name="phase">Wake: everyone gets up. Cancel: somebody is no longer asleep, so
-		/// time stops running fast and the others sleep on, each by himself.</param>
-		private void HostEnd(SleepPhase phase, string why)
-		{
-			var classic = ClassicTransport;
-			if (!CoopNet.IsP2PHost(classic) || !_order.Active) return;
-			Log("shared sleep ends: " + phase + ", " + why + ", slept=" + _timing.Hours.ToString("F2") + " real=" + _timing.Age.ToString("F1") + "s");
-			_order.Transition(classic.MyNetId, NextRequest(), phase, _order.CycleActor, _order.CycleId);
-			_timing.Reset();
-			// Everyone is put out of bed; until the clients report that, their old "in bed" must
-			// not start the next sleep.
-			_presence.Clear();
-			try { ApplyPhase(); }
-			finally
-			{
-				classic.Broadcast(State(), DeliveryMethod.ReliableOrdered);
-				if (phase != SleepPhase.Cancel) classic.BroadcastNotice(GameplayNoticeKind.SleepEnded, 0);
-			}
-		}
-
-		private void ApplyPhase()
-		{
-			// On every machine, not only the host: the game's Sun runs nine times faster under this
-			// flag, and every need is counted by the Sun's speed. Set on the host alone, it made the
-			// host recover (and get hungry) nine times faster than the clients in a time skip.
-			global::Sleep.timeskipSleep = _order.Phase == SleepPhase.Sleeping && _address.Timeskip && !_leftShared;
-			if (!PresentationReady() && !_blackout)
-			{
-				_presentationPending = true;
-				return;
-			}
-
-			if (_order.Phase != SleepPhase.Sleeping)
-			{
-				// Only the shared sleep ends here: a personal one is not the host's to end.
-				if (_order.Active) return;
-				if (_blackout)
-				{
-					Log("shared sleep over here: " + _order.Phase);
-					if (_order.Phase == SleepPhase.Cancel && !_leftShared &&
-					    (GameState.inBed != null || GameState.sleepingInTavern || PlayerNeeds.sleep < RestedSleep))
-						SleepOnAlone();
-					else EndEffects(true);
-				}
-
-				_leftShared = false;
-				return;
-			}
-
-			if (_leftShared) return;
-			// A late-joining client who never lay down must not be pulled into an active shared sleep.
-			if (IsClassicClient && !_personal && !_blackout && GameState.inBed == null)
-			{
-				_leftShared = true;
-				global::Sleep.timeskipSleep = false;
-				try { SendPresence(0); } catch { }
-				return;
-			}
-			bool startingPresentation = !_blackout, wasPersonal = _personal;
-			_blackout = true;
-			_personal = false;
-			GameState.sleeping = true;
-			if (startingPresentation)
-			{
-				SetNativeField("currentSleepDuration", 0f);
-				if (!wasPersonal)
-				{
-					PlayerNeedsUI.instance.CloseNeedsUI();
-					MouseLook.ToggleMouseLook(false);
-					Fade(true);
-				}
-			}
-
-			Refs.SetPlayerControl(false);
-		}
-
-		/// <summary>The shared sleep stopped because somebody is awake; this player was not woken
-		/// and sleeps on by himself, without a break in the dark screen.</summary>
-		private void SleepOnAlone()
-		{
-			StopWarp();
-			GameState.sleeping = false;
-			GameState.eyesFullyClosed = false;
-			global::Sleep.timeskipSleep = false;
-			_blackout = false;
-			_personal = true;
-			_recovery = false;
-			_personalAge = 3f;
-			_presenceAt = PresencePeriod;
-		}
-
-		private void StopWarp()
-		{
-			if (!_worldWarp)
-			{
-				// The world can stall during the fade before StartWarp takes over the clock.
-				if (_preWarpTimeScale > 0f && Time.timeScale <= 0f && !PauseHolds() && !GameMenuHolds())
-					Time.timeScale = _preWarpTimeScale;
-				_preWarpTimeScale = 0f;
-				return;
-			}
-			if (PauseHolds()) CoopBehaviour.Instance.Pause.SetResumeTimeScale(_normalTimeScale);
-			else if (!GameMenuHolds() || Time.timeScale > 0f) Time.timeScale = _normalTimeScale;
-			_repairClock = true;
-			Time.maximumDeltaTime = _normalMaximumStep;
-			_worldWarp = false;
-		}
-
-		private void StartWarp()
-		{
-			_preWarpTimeScale = 0f;
-			_normalTimeScale = Time.timeScale;
-			_normalMaximumStep = Time.maximumDeltaTime;
-			// A 222 ms physics step can throw a boat against its mooring, cargo or the seabed.
-			// Keep the regular step and cap how many steps Unity can catch up in one frame.
-			Time.maximumDeltaTime = SharedSleepTiming.FrameBudget(Time.fixedDeltaTime, _normalMaximumStep);
-			Time.timeScale = SharedSleepTiming.Warp;
-			_worldWarp = true;
-		}
-
-		internal bool HasPendingCleanup => _repairClock || _restoreLookAfterMenu;
+		internal bool HasPendingCleanup => _restoreLookAfterMenu;
 
 		internal void TickPendingCleanup()
 		{
-			RepairClock();
 			if (_restoreLookAfterMenu && !MenuTakesInput())
 			{
 				_restoreLookAfterMenu = false;
@@ -629,14 +262,8 @@ namespace SailwindCoop.Sync
 			TickPendingCleanup();
 			if (!Connected)
 			{
-				if (_order.Active || _blackout || _personal) Clear();
+				if (_personal) Clear();
 				return;
-			}
-
-			if (_presentationPending && PresentationReady())
-			{
-				if (!_order.Expired) ApplyPhase();
-				_presentationPending = false;
 			}
 
 			if (_deferredEntrances.Count != 0 && PresentationReady())
@@ -659,7 +286,6 @@ namespace SailwindCoop.Sync
 			// Not behind the pause check below: a client's recovery runs on its own clock while the
 			// host's world is stopped. With the own clock stopped the game's recovery waits too.
 			if (PresentationReady() && Time.timeScale > 0f) TickRecovery(dt);
-			if (PresentationReady()) TickShared(dt);
 			if (Paused() || !PresentationReady()) return;
 
 			if (_pendingEntrance != null)
@@ -668,7 +294,6 @@ namespace SailwindCoop.Sync
 				_entranceRetryAt += dt;
 				if (_entrancePendingAge >= EntranceTimeout)
 				{
-					_order.ExpireEntrance(_pendingEntrance.RequestId);
 					_pendingEntrance = null;
 				}
 				else if (_entranceRetryAt >= 1f)
@@ -681,64 +306,6 @@ namespace SailwindCoop.Sync
 			UpdateLocalInputActivity(Time.unscaledDeltaTime);
 			TickPersonal(dt);
 			TickPresence(dt);
-		}
-
-		private void TickShared(float dt)
-		{
-			if (!_order.Active || _order.Expired || _presentationPending) return;
-			bool paused = PauseHolds() || HostPauseHolds() || GameMenuHolds();
-			_timing.Advance(dt, paused);
-			if (_blackout && !GameState.inCursorMenu &&
-			    (GameInput.GetKeyDown(InputName.Activate) || GameInput.GetKeyDown(InputName.PickUp) ||
-			     OVRInput.GetDown(OVRInput.Button.PrimaryIndexTrigger) ||
-			     OVRInput.GetDown(OVRInput.Button.SecondaryIndexTrigger)) && WakeFromInput()) return;
-
-			// Network liveness still matters when the last snapshot reported a pause.
-			if (IsClassicClient && _timing.LostHostClock(CoopBehaviour.Instance.Env.SecondsSinceHostState))
-			{
-				Plugin.Logger.LogWarning("[SleepSync] Classic cycle=" + _order.CycleActor + "/" +
-				                         _order.CycleId + " stopped receiving the host clock");
-				_order.Expire();
-				if (_blackout) WakeLocal("host clock snapshots timed out");
-				return;
-			}
-
-			if (paused) return;
-			if (_order.Phase != SleepPhase.Sleeping || _leftShared) return;
-			// The game's own sleep for everyone: each player is asleep for his copy of the game.
-			if (!GameState.sleeping) GameState.sleeping = true;
-
-			if (_timing.Age < SharedSleepTiming.FadeInSeconds) return;
-			GameState.eyesFullyClosed = true;
-			// The game's warning wakes a hungry or thirsty sleeper only once in a few minutes. A
-			// player who lay down again right after it would sleep until he passes out.
-			if (TooWeakToSleep())
-			{
-				Wake(false, true);
-				return;
-			}
-
-			if (!IsClassicHost) return;
-			if (!_worldWarp && Time.timeScale > 0f)
-			{
-				StartWarp();
-				return;
-			}
-
-			float hour = Sun.sun != null && Time.timeScale > 0f ? Sun.sun.globalTime : float.NaN;
-			if (_timing.ObserveHostClock(dt, hour))
-			{
-				HostEnd(SleepPhase.Wake, "world clock stalled");
-				return;
-			}
-			if (Sun.sun == null) return;
-			bool tavern = _address.Source == SleepSource.Tavern;
-			bool done = tavern
-				? Sun.sun.localTime > 7f && Sun.sun.localTime < 10f && _timing.Hours > 3.3f
-				: _timing.Hours > 4.5f;
-			// Like the game: at sea nobody sleeps longer than needed.
-			if (!done && !_address.Timeskip && CrewRested()) done = true;
-			if (done) HostEnd(SleepPhase.Wake, tavern ? "morning" : _timing.Hours > 4.5f ? "slept long enough" : "crew rested");
 		}
 
 		/// <summary>
@@ -765,8 +332,6 @@ namespace SailwindCoop.Sync
 			GameState.recovering = false;
 			if (global::Sleep.instance != null && global::Sleep.instance.recoveryText != null)
 				global::Sleep.instance.recoveryText.text = "";
-			// The game would have given the screen and control back; a shared sleep keeps its own.
-			if (_blackout) return;
 			if (_personal)
 			{
 				Log("personal sleep ends: recovery ended here");
@@ -828,7 +393,7 @@ namespace SailwindCoop.Sync
 			EndEffects(false);
 		}
 
-		/// <summary>A client reports its presence to the host; the host decides on the shared sleep.</summary>
+		/// <summary>Report changes and renew presence while the WorldServer session is live.</summary>
 		private void TickPresence(float dt)
 		{
 			_presenceAt += dt;
@@ -836,52 +401,8 @@ namespace SailwindCoop.Sync
 			if (_presenceAt < PresencePeriod) return;
 			_presenceAt = 0f;
 			byte mine = LocalPresence();
-			if (SessionGateway.IsDedicatedActive)
-			{
-				if (mine == _sentPresence && _presenceResendAt < PresenceResend) return;
+			if (mine != _sentPresence || _presenceResendAt >= PresenceResend)
 				SendPresence(mine);
-				return;
-			}
-			var classic = ClassicTransport;
-			if (classic?.Role == Role.Client)
-			{
-				if (mine == _sentPresence && _presenceResendAt < PresenceResend) return;
-				SendPresence(mine);
-				return;
-			}
-
-			if (!CoopNet.IsP2PHost(classic) || _order.Phase == SleepPhase.Begin) return;
-			bool allInBed = Ready(mine), allTimeskip = Has(mine, SleepPresenceMsg.Timeskip);
-			bool allRested = Has(mine, SleepPresenceMsg.Rested), tavern = Has(mine, SleepPresenceMsg.Tavern);
-			foreach (var member in classic.RosterRaw)
-			{
-				if (member.IsHost || member.State != MemberJoinState.Ready) continue;
-				_presence.TryGetValue(member.NetId, out byte flags);
-				allInBed &= Ready(flags);
-				allTimeskip &= Has(flags, SleepPresenceMsg.Timeskip);
-				allRested &= Has(flags, SleepPresenceMsg.Rested);
-				tavern |= Has(flags, SleepPresenceMsg.Tavern);
-			}
-
-			if (_order.Active)
-			{
-				// Whoever lies, sleeps — and the other way round: with somebody up (woken by his own
-				// thirst, or just loaded in) time no longer runs fast.
-				if (!allInBed && _blackout) HostEnd(SleepPhase.Cancel, "a player is awake");
-				return;
-			}
-
-			if (!allInBed) return;
-			// A rested crew at sea has nothing to sleep for: that sleep would end as it starts.
-			// Where time can be skipped it sleeps the night away.
-			if (allRested && !allTimeskip) return;
-			// A tavern night lasts until morning, as in the game — but only if no boat is left
-			// sailing by itself meanwhile.
-			HostBegin(new SleepAddress
-			{
-				Source = tavern && allTimeskip ? SleepSource.Tavern : SleepSource.Exhaustion,
-				Timeskip = allTimeskip
-			});
 		}
 
 		private void SendPresence(byte flags)
@@ -900,7 +421,7 @@ namespace SailwindCoop.Sync
 			if (!GameState.recovering)
 			{
 				if (inBed) flags |= SleepPresenceMsg.InBed;
-				if (_personal || _blackout || (inBed && GameState.currentHouse != null)) flags |= SleepPresenceMsg.Wants;
+				if (_personal || (inBed && GameState.currentHouse != null)) flags |= SleepPresenceMsg.Wants;
 			}
 			float restedAt = DedicatedWarpActive ? RestedSleep : NeedsSleepBelow;
 			if (PlayerNeeds.sleep >= restedAt) flags |= SleepPresenceMsg.Rested;
@@ -922,24 +443,7 @@ namespace SailwindCoop.Sync
 			=> !GameState.sleepingInTavern && (PlayerNeeds.water <= 10f || PlayerNeeds.foodDebt <= 10f ||
 			                                   PlayerNeeds.vitamins <= 5f || PlayerNeeds.protein <= 5f);
 
-		private static bool Has(byte flags, byte flag) => (flags & flag) != 0;
-		private static bool Ready(byte flags) => (flags & (SleepPresenceMsg.InBed | SleepPresenceMsg.Wants)) != 0;
-
-		private bool CrewRested()
-		{
-			var classic = ClassicTransport;
-			if (classic == null || !Has(LocalPresence(), SleepPresenceMsg.Rested)) return false;
-			foreach (var member in classic.RosterRaw)
-			{
-				if (member.IsHost || member.State != MemberJoinState.Ready) continue;
-				if (!_presence.TryGetValue(member.NetId, out byte flags) || !Has(flags, SleepPresenceMsg.Rested))
-					return false;
-			}
-
-			return true;
-		}
-
-		/// <summary>Shared sleep uses the host's measured simulation rate for everyone's native needs.</summary>
+		/// <summary>AFK spectators do not lose needs while WorldServer is skipping time.</summary>
 		internal static float NeedsDeltaTime()
 		{
 			try
@@ -953,10 +457,7 @@ namespace SailwindCoop.Sync
 					if (warp && sleep != null && !sleep.ClientAsleep && sleep.IsLocalAfk)
 						return 0f;
 				}
-				if (sleep == null || !sleep._blackout) return Time.deltaTime;
-				if (sleep.IsClassicClient)
-					return env != null && env.HasRecentHostState ? Time.unscaledDeltaTime * env.HostTimeScale : 0f;
-				return Time.timeScale > 0f ? Time.deltaTime : 0f;
+				return Time.deltaTime;
 			}
 			catch (Exception error)
 			{
@@ -1000,12 +501,9 @@ namespace SailwindCoop.Sync
 
 		internal void EndSoloSleepForRejoin()
 		{
-			if (!_order.Active)
-			{
-				_pendingEntrance = null;
-				_entrancePendingAge = _entranceRetryAt = 0f;
-			}
-			if (GameState.recovering || _blackout || _personal) return;
+			_pendingEntrance = null;
+			_entrancePendingAge = _entranceRetryAt = 0f;
+			if (GameState.recovering || _personal) return;
 			if (!GameState.sleeping && !GameState.eyesFullyClosed && !global::Sleep.timeskipSleep)
 			{
 				try
@@ -1062,25 +560,16 @@ namespace SailwindCoop.Sync
 			}
 		}
 
-		/// <summary>Ends whatever sleep is shown here. A shared sleep also puts the player out of
-		/// bed, so the crew does not fall asleep again at once; a personal one leaves him lying.</summary>
+		/// <summary>Restores the local sleeper; a server decision can additionally release their bed.</summary>
 		private void EndEffects(bool leaveBed)
 		{
-			bool wasShared = _blackout;
-			bool hadEffects = wasShared || _personal;
+			bool hadEffects = _personal;
 			_applying = true;
 			try
 			{
-				StopWarp();
-
-				_blackout = _personal = _recovery = false;
+				_personal = _recovery = false;
 				global::Sleep.timeskipSleep = false;
 				_presenceAt = PresencePeriod;
-				if (wasShared)
-				{
-					GameState.sleeping = false;
-					GameState.eyesFullyClosed = false;
-				}
 
 				if (hadEffects)
 				{
@@ -1121,17 +610,9 @@ namespace SailwindCoop.Sync
 			}
 		}
 
-		public void ClearRemoteActor(uint actor)
-		{
-			_presence.Remove(actor);
-			_order.ForgetActor(actor);
-		}
-
 		public void Clear()
 		{
 			EndEffects(false);
-			_order.Clear();
-			_timing.Reset();
 			foreach (var kv in _savedEntranceTexts)
 				if (kv.Key != null && kv.Key.text != null && (kv.Key.cols == null || kv.Key.cols.activeSelf))
 					kv.Key.text.text = kv.Value;
@@ -1140,14 +621,10 @@ namespace SailwindCoop.Sync
 			_deferredEntrances.Clear();
 			_appliedEntrances.Clear();
 			_deferredEntranceRetryAt = 0f;
-			_presence.Clear();
 			_alarmAt.Clear();
-			_leftShared = false;
 			_pendingEntrance = null;
 			_nextRequest = 0;
 			_sentPresence = -1;
-			_address = new SleepAddress();
-			_presentationPending = false;
 			_secondsSinceLocalInput = 0f;
 			_personalAge = 0f;
 			_recoveryAge = 0f;
@@ -1222,8 +699,7 @@ namespace SailwindCoop.Sync
 			=> GameState.playing && !GameState.currentlyLoading && !GameState.justStarted;
 
 		private bool Paused()
-			=> PauseHolds() || HostPauseHolds() || (IsClassicHost && Time.timeScale <= 0f) ||
-			   GameMenuHolds();
+			=> PauseHolds() || HostPauseHolds() || GameMenuHolds();
 
 		private void Fade(bool sleeping)
 		{
@@ -1248,14 +724,6 @@ namespace SailwindCoop.Sync
 			if (fade == null) yield break;
 			fade.SetFadeLevel(target);
 			Blackout.currentAlpha = target;
-		}
-
-		private void RepairClock()
-		{
-			if (!_repairClock || _worldWarp || PauseHolds()) return;
-			if (GameMenuHolds()) return;
-			if (Time.timeScale == SharedSleepTiming.Warp) Time.timeScale = _normalTimeScale;
-			_repairClock = false;
 		}
 
 		private static bool PauseHolds()
@@ -1317,20 +785,6 @@ namespace SailwindCoop.Sync
 				if (component != null && component.gameObject.scene.IsValid() && PathFor(component.transform) == path)
 					return component;
 			return null;
-		}
-
-		private void ScanOpenEntrances()
-		{
-			foreach (var entrance in Resources.FindObjectsOfTypeAll<GPButtonOnsenEntrance>())
-			{
-				if (entrance == null || !entrance.gameObject.scene.IsValid() || entrance.cols == null) continue;
-				if (!entrance.cols.activeSelf)
-				{
-					var addr = AddressFor(entrance.transform, SleepSource.Onsen);
-					_entrances[addr.Path] = addr;
-					MarkEntranceSignOpen(entrance);
-				}
-			}
 		}
 
 		internal void MarkEntranceSignOpen(GPButtonOnsenEntrance entrance)

@@ -20,6 +20,18 @@ internal static partial class Program
             Assert(awake.Body.Instructions.Any(i => i.Operand is MethodReference r &&
                 r.DeclaringType.Name == type && r.Name == ".ctor" && r.Parameters.Count == 0),
                 type + " must be composed without a Classic transport");
+        var sleep = plugin.MainModule.Types.Single(t => t.Name == "SleepSync");
+        var dispatch = Find("CoopBehaviour", "OnGameMessage");
+        var nativeWake = Find("SleepPatches", "PreWakeUp");
+        Assert(!sleep.Fields.Any(f => f.FieldType.Name == "CoopNet" || f.FieldType.Name == "SleepTransitionState") &&
+            !sleep.Methods.Any(m => m.Name == "OnSleepPresence" || m.Name == "OnSleepRequest" || m.Name == "SendBaseline") &&
+            Calls(dispatch, "SleepSync", "OnSleepState"), "Only the WorldServer's sleep/entrance projection remains");
+        Assert(Calls(nativeWake, "SleepSync", "get_OwnsSleep") &&
+            Calls(Find("AlarmClockCompat", "AfterRing"), "SleepSync", "WakeFromClockAlarm") &&
+            Calls(Find("AlarmClockCompat", "OnRemote"), "SleepSync", "WakeFromClockAlarm") &&
+            Calls(Find("SleepSync", "WakeFromClockAlarm"), "SleepSync", "get_CanWakeFromClockAlarm") &&
+            Calls(Find("SleepSync", "WakeFromClockAlarm"), "SleepSync", "EndEffects"),
+            "The same personal-sleep predicate gates real local Alarm Clock and server-delivered wake paths");
         var pause = Find("HostPauseSync", "Tick");
         Assert(Calls(Find("HostPauseSync", "RefreshFreeze"), "SessionGateway", "IsGameplayConnected") &&
             Calls(pause, "HostPauseSync", "RefreshFreeze") &&
@@ -66,6 +78,9 @@ internal static partial class Program
         var loading = gameType.GetField("currentlyLoading", gameStatic);
         object previousPlaying = playing.GetValue(null);
         object previousLoading = loading.GetValue(null);
+        var recovering = gameType.GetField("recovering", gameStatic);
+        var tavern = gameType.GetField("sleepingInTavern", gameStatic);
+        object previousRecovering = recovering.GetValue(null), previousTavern = tavern.GetValue(null);
         var sleepType = Sync("SleepSync");
         var sleepInstance = sleepType.GetProperty("Instance");
         var previousSleep = sleepInstance.GetValue(null);
@@ -75,9 +90,29 @@ internal static partial class Program
             playing.SetValue(null, true);
             loading.SetValue(null, false);
             var sleep = Activator.CreateInstance(sleepType);
-            var order = sleepType.GetField("_order", hidden).GetValue(sleep);
-            order.GetType().GetMethod("BeginEntrance", hidden).Invoke(order, new object[] { 81u });
-            uint Pending() => (uint)order.GetType().GetProperty("PendingEntrance", hidden).GetValue(order);
+            var requestType = Wire("SleepRequestMsg");
+            var pendingRequest = sleepType.GetField("_pendingEntrance", hidden);
+            void BeginEntrance(uint id)
+            {
+                var request = Activator.CreateInstance(requestType);
+                requestType.GetField("RequestId").SetValue(request, id);
+                pendingRequest.SetValue(sleep, request);
+            }
+            uint Pending()
+            {
+                object request = pendingRequest.GetValue(sleep);
+                return request == null ? 0u : (uint)requestType.GetField("RequestId").GetValue(request);
+            }
+            BeginEntrance(81u);
+            var personal = sleepType.GetField("_personal", hidden);
+            bool CanAlarmWake() => (bool)sleepType.GetProperty("CanWakeFromClockAlarm", hidden).GetValue(sleep);
+            var patch = Sync("SleepPatches");
+            bool NativePrefixAllows(string name) =>
+                (bool)patch.GetMethod(name, gameStatic).Invoke(null, Array.Empty<object>());
+            recovering.SetValue(null, false);
+            tavern.SetValue(null, false);
+            Assert(NativePrefixAllows("PreFallAsleep") && NativePrefixAllows("PreWakeUp") && !CanAlarmWake(),
+                "Genuine Solo still takes both native sleep and native wake paths");
             var ackType = Wire("SleepStateMsg");
             var ack = Activator.CreateInstance(ackType);
             ackType.GetField("RequestId").SetValue(ack, 81u);
@@ -125,7 +160,7 @@ internal static partial class Program
                 "accepted onsen projection may reconcile its acknowledgement without starting a local lock");
             Assert((bool)InvokeJoin("RequestLiveGrant", ticket), "projection now waits for its live grant");
             clientType.GetField("_projectingScopedJoin", hidden).SetValue(client, false);
-            order.GetType().GetMethod("BeginEntrance", hidden).Invoke(order, new object[] { 81u });
+            BeginEntrance(81u);
             clientType.GetField("_joinCommitted", hidden).SetValue(client, true);
             TickPause();
             Assert(!Frozen(), "commit without a scoped live grant cannot lock movement");
@@ -144,6 +179,15 @@ internal static partial class Program
             Receive(17, currentPeer);
             TickPause();
             Assert(Pending() == 0u && Frozen(), "the exact active server settles the assigned actor and applies its pause");
+            personal.SetValue(sleep, true);
+            Assert(CanAlarmWake() && !NativePrefixAllows("PreWakeUp"), "Managed personal sleep retains its native alarm path");
+            recovering.SetValue(null, true);
+            Assert(!CanAlarmWake(), "An alarm cannot interrupt native recovery");
+            recovering.SetValue(null, false);
+            tavern.SetValue(null, true);
+            Assert(!CanAlarmWake(), "A tavern night is not ended by a personal alarm");
+            tavern.SetValue(null, false);
+            personal.SetValue(sleep, false);
             pauseMsgType.GetField("Reasons").SetValue(pauseState, Enum.Parse(Wire("WorldPauseReason"), "None"));
             pauseMsgType.GetField("Revision").SetValue(pauseState, 2u);
             pauseType.GetMethod("OnState", hidden).Invoke(pause, new[] { pauseState });
@@ -152,7 +196,7 @@ internal static partial class Program
 
             Phase("Failed");
             SetCoopFlag("_loadedDedicatedWorldCopy", true);
-            order.GetType().GetMethod("BeginEntrance", hidden).Invoke(order, new object[] { 81u });
+            BeginEntrance(81u);
             Receive(17, currentPeer);
             TickPause(hold: true);
             Assert(Pending() == 81u && !Frozen() && PendingRestore(),
@@ -167,6 +211,8 @@ internal static partial class Program
             activeInstance.SetValue(null, oldCoop);
             playing.SetValue(null, previousPlaying);
             loading.SetValue(null, previousLoading);
+            recovering.SetValue(null, previousRecovering);
+            tavern.SetValue(null, previousTavern);
         }
     }
 }
