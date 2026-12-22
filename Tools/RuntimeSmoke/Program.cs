@@ -167,7 +167,7 @@ internal static partial class Program
         Test("M2 player actions keep native visuals but reject staged network routes", VerifyM2PlayerActions);
         Test("M2 belt visuals use the admitted session without a Classic carrier", VerifyM2PlayerBeltRoute);
         Test("M2 NPC horizon follows the current bubble without a Classic carrier", VerifyM2NpcHorizonRoute);
-        Test("M2 forage diagnostics and relay use their distinct session routes", VerifyM2ForageRoute);
+        Test("Forage preserves local authoring and accepts only the current WorldServer cooldown", VerifyM2ForageRoute);
         Test("M2 ordered frame and Solo gates use real steps without a Classic object", VerifyM2OrderedFrameWithoutClassic);
         Test("Name settings and money hand UI work without a Classic transport", VerifyM2MenuNamesWithoutClassic);
         RunAuthoritativeCargoTests(dir);
@@ -523,6 +523,12 @@ internal static partial class Program
             {
                 RunConsumableBridgeTests();
                 Console.WriteLine("Runtime consumables: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--m2-forage-only"))
+            {
+                Test("Forage preserves local authoring and accepts only the current WorldServer cooldown", VerifyM2ForageRoute);
+                Console.WriteLine("M2 forage: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--fast-reconnect-only"))

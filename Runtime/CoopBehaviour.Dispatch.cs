@@ -545,7 +545,6 @@ namespace SailwindCoop.Runtime
                             Interactions.SendInitialHatches(fromPeer);
                             Sleep.SendBaseline(fromPeer);
                             Missions.SendBaseline(fromPeer);
-                            Forage.SendBaseline(fromPeer);
                             Shop.SendBaseline(fromPeer);
                             Dice.SendBaseline(netId);
                             SailwindCoop.ModApi.ModApiRuntime.OnP2PClientReady(netId, fromPeer);
