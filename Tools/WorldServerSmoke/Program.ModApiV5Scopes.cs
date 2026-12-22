@@ -95,6 +95,7 @@ internal static partial class Program
 
     private static void TestModApiV5ScopeAuthority(string tempRoot)
     {
+        TestModItemScopeProof(tempRoot);
         // Wire bounds.
         byte[] scene = ModScopeWire.WriteSceneRequest(7u, "port", 1f, 2f, 3f, true).Payload;
         Assert(ModScopeWire.TryReadSceneRequest(scene, out uint wm, out string wk, out float wx, out float wy, out float wz, out bool wa) &&

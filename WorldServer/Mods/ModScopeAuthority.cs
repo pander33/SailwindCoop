@@ -104,8 +104,11 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal readonly ModItemScopeSubscriptions Items = new ModItemScopeSubscriptions();
+
         internal void RemovePeer(uint netId)
         {
+            Items.RemovePeer(netId);
             foreach (Executor e in _executors.Values)
             {
                 e.Ready.Remove(netId);
@@ -207,6 +210,12 @@ namespace SailwindCoop.WorldServer
         {
             if (env.SubType == (ushort)ModBubbleControlSubType.SceneAuthorityRequest)
             {
+                if (ModItemScopeFrame.TryRead(env.Payload, true, out var item))
+                {
+                    if (item.View.Actor == session.NetId && item.View.Join.Equals(session.ScopedJoin))
+                        _modScopes.Items.Receive(item, _modItemClock.ElapsedMilliseconds, TryReadModItemLife, SendModItemProof);
+                    return true;
+                }
                 if (ModScopeWire.TryReadSceneRequest(env.Payload, out uint modId, out string key, out float x, out float y, out float z, out bool acquire) &&
                     HasModId(session.ModApis, modId))
                     _modScopes.RequestScene(modId, session.NetId, key, new Vector3(x, y, z), acquire);
@@ -232,6 +241,7 @@ namespace SailwindCoop.WorldServer
                 if (_sessionsByNetId.TryGetValue(change.NetId, out WorldClientSession target))
                     _transport.SendToPeer(target.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                         ModScopeWire.WriteAuthorityChanged(change.ModId, change.Scope, change.SceneKey, change.Granted));
+            _modScopes.Items.Step(_modItemClock.ElapsedMilliseconds, TryReadModItemLife, SendModItemProof);
         }
 
         /// <summary>The player responsible for a key right now, or 0 for nobody.</summary>

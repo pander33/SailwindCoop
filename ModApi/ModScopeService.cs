@@ -55,6 +55,7 @@ namespace SailwindCoop.ModApi
         private readonly uint _modId;
         private readonly string _modGuid;
         private readonly IModScopePort _port;
+        private ModApiRuntime.ModScopePortView Shore => _port as ModApiRuntime.ModScopePortView;
         private readonly object _gate = new object();
         private readonly HashSet<ModStateKeyRef> _granted = new HashSet<ModStateKeyRef>(); // World and places.
         private readonly Dictionary<ModStateKeyRef, bool> _reported = new Dictionary<ModStateKeyRef, bool>();
@@ -81,9 +82,11 @@ namespace SailwindCoop.ModApi
 
         public bool IsAuthorityFor(ModStateKeyRef key)
         {
-            bool now = Evaluate(key);
+            bool now = key.Scope == ModStateScope.Item && !_port.IsSolo && _port.IsReady && Shore != null
+                ? Shore.ReadItem(key.ItemId, true) : Evaluate(key);
             lock (_gate)
-                if (!_reported.ContainsKey(key)) _reported[key] = now;
+                if (!_reported.ContainsKey(key) && (key.Scope != ModStateScope.Item ||
+                    _reported.Keys.Count(k => k.Scope == ModStateScope.Item) < ModItemScopeFrame.PerPeer)) _reported[key] = now;
             return now;
         }
 
@@ -153,6 +156,12 @@ namespace SailwindCoop.ModApi
         private void SendPlace(string key, Vector3 real, bool acquire) =>
             _port.Send(ModScopeWire.WriteSceneRequest(_modId, key, real.x, real.y, real.z, acquire));
 
+        internal void OnItemAuthority(ModItemScopeFrame frame)
+        {
+            Shore?.AcceptItem(frame);
+            lock (_gate) _sinceCheck = CheckSeconds;
+        }
+
         /// <summary>The server granted or withdrew responsibility for the world or a place.</summary>
         internal void OnAuthorityMessage(ModStateScope scope, string sceneKey, bool granted)
         {
@@ -169,6 +178,7 @@ namespace SailwindCoop.ModApi
         /// <summary>The connection ended or starts anew. Requests stay and are sent again to the next session.</summary>
         internal void Reset()
         {
+            Shore?.ResetItems();
             lock (_gate)
             {
                 _granted.Clear();
@@ -189,6 +199,7 @@ namespace SailwindCoop.ModApi
                 if (_sinceCheck < CheckSeconds) return;
                 _sinceCheck = 0f;
             }
+            Shore?.PruneItems();
             foreach (ushort boat in _port.SimulatedBoats)
             {
                 ModStateKeyRef key = ModStateKeyRef.Vessel(boat);
@@ -237,7 +248,7 @@ namespace SailwindCoop.ModApi
 
         private bool IsForgettable(ModStateKeyRef key)
         {
-            if (key.Scope == ModStateScope.Item) return !_port.ItemExists(key.ItemId);
+            if (key.Scope == ModStateScope.Item) return !_port.ItemExists(key.ItemId) || Shore != null && !Shore.RetainsItem(key.ItemId);
             if (key.Scope != ModStateScope.Scene) return false;
             lock (_gate) return !_places.ContainsKey(key.SceneKey);
         }
@@ -257,7 +268,7 @@ namespace SailwindCoop.ModApi
     internal static partial class ModApiRuntime
     {
 
-        private sealed class ModScopePort : IModScopePort
+        private sealed partial class ModScopePort : IModScopePort
         {
             private readonly ModHandle _owner;
             internal ModScopePort(ModHandle owner) { _owner = owner; }
@@ -288,12 +299,7 @@ namespace SailwindCoop.ModApi
 
             // Neighbouring leaders can both be within reach of a shore item.
             // A local transform is not evidence that the server selected this actor.
-            public bool ControlsItem(uint itemId)
-            {
-                if (!_owner.Entities.TryGetItem(itemId, out _)) return false;
-                ushort support = _owner.Entities.GetItemSupportBoat(itemId);
-                return support != BoatLocator.NoBoat && SimulatesBoat(support);
-            }
+            public bool ControlsItem(uint itemId) => ReadItem(itemId, false);
 
             public bool IsCrewmate(Guid playerId)
             {
@@ -323,6 +329,11 @@ namespace SailwindCoop.ModApi
 
         internal static void OnScopeAuthorityMessage(byte[] payload)
         {
+            if (ModItemScopeFrame.TryRead(payload, false, out var item))
+            {
+                if (TryGetHandleById(item.View.Mod, out var target)) target.ScopeService.OnItemAuthority(item);
+                return;
+            }
             if (ModScopeWire.TryReadAuthorityChanged(payload, out uint modId, out ModStateScope scope, out string sceneKey, out bool granted) &&
                 TryGetHandleById(modId, out ModHandle handle))
                 handle.ScopeService.OnAuthorityMessage(scope, sceneKey, granted);
