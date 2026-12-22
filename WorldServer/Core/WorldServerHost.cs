@@ -488,6 +488,7 @@ namespace SailwindCoop.WorldServer
                 Economy.PluginHooks = PluginHost;
                 ModApi = new ModStateStore(Database, Economy, Wal, Receipts, Config, PluginHost, EmitLog);
                 ModApi.ServerPluginDeltaEmitted += BroadcastServerPluginDelta;
+                ModApi.ScopeAuthority = ModAuthorityFor;
                 ModRouter = new ModApiRouter(_transport, PluginHost)
                 {
                     ConsumableRequest = HandleConsumableRequest,

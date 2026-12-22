@@ -12,6 +12,7 @@ internal static partial class Program
     {
         Test("Mod API v5: the Embedded host's own mods become the world's requirements", VerifyModApiV5HostRequirements);
         Test("Mod API v5: a built-in adapter yields to a self-synchronizing or inactive mod", VerifyModApiV5AdapterYield);
+        Test("Mod API v5: one player is responsible for world, place, vessel and item state", VerifyModApiV5Scopes);
     }
 
     private const BindingFlags V5Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -150,14 +151,14 @@ internal static partial class Program
         adapter.SetValue(null, true);
 
         Assert(MayRun(colors) && StatusOf(colors) == "Optional" && (bool)adapter.GetValue(null), "An unregistered mod keeps its adapter");
-        Register(colors, self: false, flags: 0x201u);
+        Register(colors, self: false, flags: 0x601u);
         Assert(MayRun(colors) && (bool)adapter.GetValue(null) && Advertised(colors) != 0UL,
             "A mod registered only for hotkeys or menus keeps its adapter");
-        Assert(WireFlags(colors) == 1u, "The marker cannot be set through Flags");
+        Assert(WireFlags(colors) == 0x401u, "The marker cannot be set through Flags");
 
         Register(colors, self: true, flags: 1u);
         Assert(!MayRun(colors) && !MayRun(colors.ToUpperInvariant()) && !(bool)adapter.GetValue(null), "The adapter yields to the mod");
-        Assert(WireFlags(colors) == 0x201u && Advertised(colors) == 0UL, "The server learns it and no adapter feature is offered");
+        Assert(WireFlags(colors) == 0x601u && Advertised(colors) == 0UL, "The server learns it and no adapter feature is offered");
 
         SetStatus(other, "Inactive");
         Assert(!MayRun(other) && StatusOf(other) == "Inactive", "An inactive mod has no adapter");

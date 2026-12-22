@@ -287,6 +287,7 @@ namespace SailwindCoop.WorldServer
                 if (statuses[i] != ModWorldStatus.Inactive && ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
                 if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
                 nFlags |= ModWorldPolicy.ToFlags(statuses[i]);
+                if ((c.Flags & ModScopeWire.ScopeAwareRegistration) != 0u) nFlags |= ModScopeWire.ScopesNegotiated;
                 negotiated[i] = new NegotiatedModApiEntry
                 {
                     ModId = c.ModId,

@@ -174,6 +174,7 @@ namespace SailwindCoop.ModApi
             private readonly ModStateClientImpl _stateClient;
             private readonly ModStreamServiceImpl _streamService;
             private readonly ModInputServiceImpl _inputService;
+            internal readonly ModScopeService ScopeService;
 
             public ModHandle(ModRegistrationSpec spec, uint modId)
             {
@@ -194,6 +195,7 @@ namespace SailwindCoop.ModApi
                 _stateClient = new ModStateClientImpl(this);
                 _streamService = new ModStreamServiceImpl(this);
                 _inputService = new ModInputServiceImpl(this);
+                ScopeService = new ModScopeService(modId, ModGuid, new ModScopePort(this));
             }
 
             public string ModGuid { get; }
@@ -208,6 +210,7 @@ namespace SailwindCoop.ModApi
             public IModBubbleService Bubbles => BubbleService;
             public IModStreamService Streams => _streamService;
             public IModInputService Input => _inputService;
+            public IModScopeService Scopes => ScopeService;
 
             public event Action<ModSessionStartedContext> SessionStarted;
             public event Action<ModSessionEndedContext> SessionEnded;
@@ -855,7 +858,7 @@ namespace SailwindCoop.ModApi
                         PrefabFingerprint = h.Spec.PrefabFingerprint,
                         // Never let an unapproved content package look like an ordinary
                         // WorldCritical registration to a new world's first-pin policy.
-                        Flags = (h.Spec.Flags & ~(ClassicItemFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) |
+                        Flags = (h.Spec.Flags & ~(ClassicItemFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) | ModScopeWire.ScopeAwareRegistration |
                             ClassicFixtureFlags(h) | (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
                             (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
                     };

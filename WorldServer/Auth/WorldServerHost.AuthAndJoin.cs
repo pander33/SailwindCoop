@@ -176,6 +176,7 @@ namespace SailwindCoop.WorldServer
             {
                 _pendingJoinWakeElapsedByNetId.Remove(oldNetId);
                 ModRouter?.OnPeerDisconnected(sessionId, oldNetId);
+                _modScopes.RemovePeer(oldNetId);
             }
             if (session.PlayerId != Guid.Empty)
                 ModCompat?.OnSessionPeerDisconnected(session.PlayerId);

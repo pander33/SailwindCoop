@@ -841,6 +841,8 @@ namespace SailwindCoop.ModApi
         IModBubbleService Bubbles { get; }
         IModStreamService Streams { get; }
         IModInputService Input { get; }
+        /// <summary>API 5: who is responsible for which shared state.</summary>
+        IModScopeService Scopes { get; }
 
         event Action<ModSessionStartedContext> SessionStarted;
         event Action<ModSessionEndedContext> SessionEnded;

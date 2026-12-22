@@ -100,7 +100,7 @@ namespace SailwindCoop.WorldServer
 
                     if (!byMod.TryGetValue(e.ModId, out List<ModStateDeltaEntry> modList))
                         byMod[e.ModId] = modList = new List<ModStateDeltaEntry>();
-                    modList.Add(e);
+                    modList.Add(ModScopeWire.ForClient(e, target.ModApis));
                 }
 
                 foreach (var kv in byMod)
@@ -184,7 +184,11 @@ namespace SailwindCoop.WorldServer
         {
             if (target == null || baselines == null || baselines.Count == 0) return;
             for (int i = 0; i < baselines.Count; i++)
+            {
+                ModStateDeltaEntry[] entries = baselines[i].Entries;
+                for (int n = 0; n < (entries?.Length ?? 0); n++) entries[n] = ModScopeWire.ForClient(entries[n], target.ModApis);
                 _transport.SendToPeer(target.SessionId, channel, DeliveryMethod.ReliableOrdered, baselines[i]);
+            }
         }
 
         internal const ushort SystemBerthKeyId = 2;

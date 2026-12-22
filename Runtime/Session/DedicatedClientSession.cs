@@ -1008,6 +1008,11 @@ namespace SailwindCoop.Runtime
                         ModApi.ModSyncOwnership.SetStatuses(statusRows);
                     return;
                 }
+                if (msg is BubbleControlEnvelopeMsg owner && owner.SubType == (ushort)ModBubbleControlSubType.ScopeAuthorityChanged)
+                {
+                    if (deliveryMethod == DeliveryMethod.ReliableOrdered) ModApi.ModApiRuntime.OnScopeAuthorityMessage(owner.Payload);
+                    return;
+                }
                 if (msg is ModStateDeltaMsg modDelta)
                     ObserveMissionPortPolicy(modDelta, peer, channelNumber, deliveryMethod);
                 if (!HandleNativeShelfCheckoutPacket(msg, channelNumber, deliveryMethod) &&

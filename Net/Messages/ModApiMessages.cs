@@ -46,6 +46,8 @@ namespace SailwindCoop.Net
         AnyAuthenticatedPeer = 2,
         TransactionalCasOnly = 3,
         ServerPluginOnly = 4,
+        /// <summary>One player at a time: whoever the server made responsible for this world, place, vessel, item or player.</summary>
+        ScopeAuthorityOnly = 5,
     }
 
     public enum ModStateWriteMode : byte
@@ -105,6 +107,9 @@ namespace SailwindCoop.Net
         VesselLinkLease = 100,
         VesselLinkRelease = 101,
         ModWorldStatusList = 102,
+        SceneAuthorityRequest = 103,
+        WorldExecutorReady = 104,
+        ScopeAuthorityChanged = 105,
     }
 
     public static class ModIdHasher
@@ -795,7 +800,7 @@ namespace SailwindCoop.Net
             if (visRaw > (byte)ModVisibility.BubbleOnly)
                 throw new InvalidDataException("Invalid ModVisibility");
             byte polRaw = r.GetByte();
-            if (polRaw > (byte)ModWritePolicy.ServerPluginOnly)
+            if (polRaw > (byte)ModWritePolicy.ScopeAuthorityOnly)
                 throw new InvalidDataException("Invalid ModWritePolicy");
             ushort keyId = r.GetUShort();
             Guid entityGuid = BubbleWire.ReadGuid(r);
@@ -880,6 +885,8 @@ namespace SailwindCoop.Net
         public uint Revision;
         public byte[] Value = Array.Empty<byte>();
 
+        internal ModStateDeltaEntry Clone() => (ModStateDeltaEntry)MemberwiseClone();
+
         public int EstimateWireBytes()
         {
             string sceneKey = Scope == ModStateScope.Scene ? ModIdHasher.SanitizeSceneKey(EntitySceneKey) : "";
@@ -926,7 +933,7 @@ namespace SailwindCoop.Net
             if (visRaw > (byte)ModVisibility.BubbleOnly)
                 throw new InvalidDataException("Invalid ModVisibility");
             byte polRaw = r.GetByte();
-            if (polRaw > (byte)ModWritePolicy.ServerPluginOnly)
+            if (polRaw > (byte)ModWritePolicy.ScopeAuthorityOnly)
                 throw new InvalidDataException("Invalid ModWritePolicy");
             ushort keyId = r.GetUShort();
             Guid entityGuid = BubbleWire.ReadGuid(r);

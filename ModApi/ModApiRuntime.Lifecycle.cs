@@ -19,6 +19,7 @@ namespace SailwindCoop.ModApi
         internal static void OnDedicatedHandshakeAck(NegotiatedModApiEntry[] effectiveModApis, uint localNetId, Guid localPlayerId)
         {
             ModSyncOwnership.Reset(); // This world's list follows the acknowledgement; servers before API 5 send none.
+            ForEachScope(scope => scope.Reset());
             lock (Sync)
             {
                 _sessionActiveFlag = true;
@@ -628,6 +629,7 @@ namespace SailwindCoop.ModApi
                     try { abortedStreams[i].Dispose(); } catch { }
 
                 ModSyncOwnership.Reset();
+                ForEachScope(scope => scope.Reset());
                 ResetClassicItemFixtures();
                 ClearConsumableSession();
                 CoopModApiBridgeEntry.ClearBridgeLeases();
@@ -655,6 +657,7 @@ namespace SailwindCoop.ModApi
         {
             TickConsumables();
             PumpOutboundStreams();
+            ForEachScope(scope => scope.Tick(dt));
             ModHandle[] snapshot;
             QueuedCallback[] callbacks;
             PendingVesselAcquiredSnapshot(out PendingVesselDispatch[] flushAcquired);

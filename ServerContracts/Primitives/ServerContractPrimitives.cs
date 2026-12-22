@@ -110,6 +110,8 @@ namespace SailwindCoop.Server.Contracts
         AnyAuthenticatedPeer = 2,
         TransactionalCasOnly = 3,
         ServerPluginOnly = 4,
+        /// <summary>The player the server made responsible for this world, place, vessel, item or player.</summary>
+        ScopeAuthorityOnly = 5,
     }
 
     public enum ContractVesselSimState : byte
