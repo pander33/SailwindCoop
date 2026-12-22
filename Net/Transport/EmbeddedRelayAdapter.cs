@@ -244,6 +244,7 @@ namespace SailwindCoop.Net
         internal void FlushDeparture()
         {
             if (!RunningOnOwner || _pumping) return;
+            foreach (var route in _routes) route?.ToWorld.Clear();
             for (int i = 0; i < EmbeddedRelayQueue.MaxPackets / BatchPerRoute; i++) { Pump(false); Pump(true); }
         }
 
