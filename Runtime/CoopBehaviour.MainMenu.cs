@@ -224,7 +224,8 @@ namespace SailwindCoop.Runtime
         private void LeaveFailedEmbeddedWorld(string message)
             => LeaveTerminatedBorrowedWorld("embedded-recovery", message, reportError: true);
 
-        private void LeaveTerminatedBorrowedWorld(string reason, string message, bool reportError)
+        private void LeaveTerminatedBorrowedWorld(string reason, string message, bool reportError,
+            bool preserveLocalHost = false)
         {
             _leavingWorld = true;
             _discardStoppedEmbeddedScene = _discardDedicatedWorldOnLoadEnd = true;
@@ -236,7 +237,7 @@ namespace SailwindCoop.Runtime
             {
                 // A Dedicated character belongs to the server's committed state.
                 // Neither world nor character is written to the local vanilla slot.
-                try { TeardownSession(reason, saveClientProfile: false); }
+                try { TeardownSession(reason, saveClientProfile: false, preserveLocalHost: preserveLocalHost); }
                 finally { InvalidateLoadedHostWorld(); }
             }
             finally

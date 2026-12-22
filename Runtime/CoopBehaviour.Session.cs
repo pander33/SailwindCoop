@@ -2054,9 +2054,9 @@ namespace SailwindCoop.Runtime
         }
 
         private void TeardownSession(string reason, bool saveClientProfile, bool preserveDedicatedFailure = false,
-            EmbeddedHostController.OwnerLink ownerLink = null)
+            EmbeddedHostController.OwnerLink ownerLink = null, bool preserveLocalHost = false)
         {
-            if (ownerLink == null && _ownerJoin != null)
+            if (!preserveLocalHost && ownerLink == null && _ownerJoin != null)
                 ForgetOwnerJoin(_ownerJoin);
             bool dedicatedNativeLoad = _dedicatedSlotSaved || _loadingDedicatedStagedWorld ||
                 (_sessionIsDedicated && GameState.currentlyLoading);
@@ -2107,11 +2107,14 @@ namespace SailwindCoop.Runtime
                 _loadingDedicatedStagedWorld = false;
                 Dedicated?.Bootstrap?.ClearStagedLoadFile();
             }
-            if (ownerLink == null)
-                EmbeddedHost?.Stop();
-            else if (EmbeddedHost?.TryHoldOwnerDuringReset(ownerLink, Dedicated) != true &&
-                !OwnerReconnectActive)
-                EmbeddedHost?.TryCancelOwnerPreparation(ownerLink.Owner);
+            if (!preserveLocalHost)
+            {
+                if (ownerLink == null)
+                    EmbeddedHost?.Stop();
+                else if (EmbeddedHost?.TryHoldOwnerDuringReset(ownerLink, Dedicated) != true &&
+                    !OwnerReconnectActive)
+                    EmbeddedHost?.TryCancelOwnerPreparation(ownerLink.Owner);
+            }
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();
             ResetClientSession();

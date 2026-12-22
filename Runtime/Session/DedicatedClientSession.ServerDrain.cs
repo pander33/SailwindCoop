@@ -34,7 +34,8 @@ namespace SailwindCoop.Runtime
         // continuation exists only for this one synchronous reported disconnect.
         internal Func<bool> CaptureDrainedDedicatedGuest(DedicatedClientSession client)
         {
-            bool OwnsBorrowedScene() => ReferenceEquals(Instance, this) && _ownerJoin == null && !IsBubbleHosting &&
+            bool OwnsBorrowedScene() => ReferenceEquals(Instance, this) && _ownerJoin == null &&
+                EmbeddedHost?.RetainsHostedWorld != true &&
                 !_bubbleStayInOwnWorld && _clientCoopWorldLoaded && _inHostWorldCopy && _loadedDedicatedWorldCopy &&
                 _dedicatedSlotSaved && !_loadingDedicatedStagedWorld && !_discardDedicatedWorldOnLoadEnd &&
                 !_waitingForOwnSave && !_mainMenuExitCommitted &&
@@ -50,6 +51,7 @@ namespace SailwindCoop.Runtime
             var scene = SceneManager.GetActiveScene();
             if (!scene.IsValid()) return null;
             int nativeSlot = SaveSlots.currentSlot;
+            if (nativeSlot != _dedicatedSavedTargetSlot) return null;
             int generation = _sessionGen, profileRevision = ClientProfileRevision;
 
             return () =>
@@ -59,10 +61,10 @@ namespace SailwindCoop.Runtime
                 if (client.State != DedicatedClientState.Failed || !OwnsDedicatedSession(client, target, ticket) ||
                     _sessionGen != generation || ClientProfileRevision != profileRevision || !OwnsBorrowedScene() ||
                     !LocalInstanceSlot.IsActiveOwnerLease(profileLease) || SceneManager.GetActiveScene().handle != scene.handle ||
-                    SaveSlots.currentSlot != nativeSlot) return false;
+                    SaveSlots.currentSlot != nativeSlot || _dedicatedSavedTargetSlot != nativeSlot) return false;
 
                 LeaveTerminatedBorrowedWorld("dedicated-server-drained",
-                    "The server stopped. Returning to the main menu.", reportError: false);
+                    "The server stopped. Returning to the main menu.", reportError: false, preserveLocalHost: true);
                 return true;
             };
         }
