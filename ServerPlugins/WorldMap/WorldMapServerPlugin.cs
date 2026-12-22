@@ -1193,7 +1193,7 @@ public sealed class WorldMapServerPlugin : ServerPluginBase, IServerModEndpointV
         {
             _hostSupportsItemsV3 = false;
             digest = 14695981039346656037UL;
-            _ctx.Logger.Warning("WorldMap disabled vessel cargo manifest because host ServerPlugin API v3 GetItems is unavailable: " + ex.Message);
+            _ctx.Logger.Warning("WorldMap disabled vessel cargo manifest because host ServerPlugin API GetItems is unavailable: " + ex.Message);
             return new Dictionary<string, VesselCargoSummaryDto>(StringComparer.Ordinal);
         }
     }

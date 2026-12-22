@@ -7,7 +7,7 @@ using SailwindCoop.Server.Contracts.Atomics;
 namespace ServerCompanionSample
 {
     /// <summary>
-    /// Dedicated .NET 10 server plugin sample targeting SailwindCoop.Server.Contracts (API v4.1):
+    /// Dedicated .NET 10 server plugin sample targeting SailwindCoop.Server.Contracts (API 1):
     /// - Fail-closed manifest permissions;
     /// - Client-interoperable RPC (ModNet.RegisterRpcHandler + HasCompatibleClient);
     /// - Atomic multi-key CAS + WAL state transaction (State.SubmitTransaction + EnumerateKeys);
