@@ -84,6 +84,9 @@ namespace SailwindCoop.Runtime
                     if (!host.TryStageSteamRelay(Candidate, port, _guestAdmission, relayOnly: true,
                             guestPolicy: guest => guest != null && SteamLink.IsCurrentFriend(guest.Account)))
                         return false;
+#if EMBEDDED_HOST_PREVIEW
+                    if (!host.TryOpenPrivateRelayListener(Candidate)) return false;
+#endif
                 }
                 return true;
             }

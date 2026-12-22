@@ -147,7 +147,7 @@ namespace SailwindCoop.Runtime
             actions.Add(SettingsEntry());
             PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); }, out _);
             primary = Control("Save and stop...", HostPreviewCommand.ConfirmStop);
-            return status.SummaryText;
+            return _window.PreviewHostText;
         }
     }
 }

@@ -223,7 +223,8 @@ namespace SailwindCoop.Runtime
                     link.RetireLocalGuestAdmission();
                     WithdrawSteamRelayOwner(link);
                 }
-                RetireSteamRelay(preparation.Candidate);
+                // A world that is still open says goodbye first. Its release retires the relay then.
+                if (!_startCandidates.OwnsCandidate(preparation.Candidate)) RetireSteamRelay(preparation.Candidate);
             }
             finally
             {

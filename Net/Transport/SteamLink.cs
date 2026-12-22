@@ -185,6 +185,13 @@ namespace SailwindCoop.Net
             RelayInvitations.IsCurrentReview(review, InviteAccount);
         internal static bool TryReviewRelayInvite(EmbeddedRelayInvitations.Window window, out EmbeddedRelayInvitations.Review review) =>
             RelayInvitations.TryReview(window, InviteAccount, out review);
+
+        internal static bool TryConfirmReviewedRelayInvite(EmbeddedRelayInvitations.Review displayed,
+            out EmbeddedSteamRelayTarget target, out ulong recipient)
+        {
+            recipient = InviteAccount;
+            return RelayInvitations.TryConfirm(displayed, recipient, out target);
+        }
 #endif
 
         // Call after the exact Embedded owner and its real Steam listener are ready. The picker

@@ -18,17 +18,19 @@ namespace SailwindCoop.Runtime
         internal HostPreviewSoloImport Import;
         internal Audience Audience { get; private set; }
         internal bool Lan => Audience == Audience.LanGuests;
+        internal bool Steam => Audience == Audience.SteamRelayOnly;
         internal bool Advertise;
         internal string Port;
         internal string Passcode = "";
         internal int Limit = 4;
         internal EmbeddedOwnedWorldSummary World => _index == 0 ? null : _worlds[_index - 1];
-        internal string Access => Lan ? "LAN / VPN" : Audience == Audience.LocalGuests ? "This PC" : "Owner only";
+        internal string Access => Lan ? "LAN / VPN" : Steam ? "Steam friends" : Audience == Audience.LocalGuests ? "This PC" : "Owner only";
         internal string Choice => World == null ? "New world" :
             World.WorldName + " · Day " + World.GameDay + " · " + World.WorldId.Substring(0, 8);
         internal string StartLabel => World == null ? "Host new world" : "Continue";
         internal string Details => World?.CanContinue == false ? World.RefusalReason :
             Lan ? "Listens on all interfaces. World access rules still apply." :
+            Steam ? "Friends join by your Steam invitation. Steam must be running." :
             Audience == Audience.LocalGuests ? "Only clients on this PC can join." : "No guest connections.";
 
         internal HostPreviewSetup(EmbeddedOwnedWorldSummary[] worlds, LocalInstanceSlot.Lease lease,
@@ -60,7 +62,8 @@ namespace SailwindCoop.Runtime
         internal void NextAccess()
         {
             Audience = Audience == Audience.OwnerOnly ? Audience.LocalGuests :
-                Audience == Audience.LocalGuests ? Audience.LanGuests : Audience.OwnerOnly;
+                Audience == Audience.LocalGuests ? Audience.LanGuests :
+                Audience == Audience.LanGuests ? Audience.SteamRelayOnly : Audience.OwnerOnly;
             Advertise = false;
         }
 
@@ -106,6 +109,14 @@ namespace SailwindCoop.Runtime
         internal HostPreviewSetup PreviewSetup => _previewSetup;
         internal bool PreviewHosting => _previewHosting;
         internal EmbeddedHostStatus PreviewStatus => _previewStatus;
+        internal string PreviewHostText
+        {
+            get
+            {
+                string steam = _coop.EmbeddedHost?.SteamRelayNote;
+                return string.IsNullOrEmpty(steam) ? _previewStatus.SummaryText : _previewStatus.SummaryText + "\n" + steam;
+            }
+        }
         internal MainMenuExitApproval PreviewScope => _previewScope;
         internal bool PreviewStopping => _previewStop != null;
         internal bool CanOfferHostPreview => !IsolatedUnityQa.FixtureBuild && !GameState.playing &&
@@ -115,6 +126,7 @@ namespace SailwindCoop.Runtime
 
         private void SnapshotHostPreview()
         {
+            RefreshRelayJoin();
             RecoveryScope = _coop.OwnerReconnectScope;
             if (!ReferenceEquals(RecoveryScope, _confirmRecoveryStop)) _confirmRecoveryStop = null;
             if (RecoveryScope != null)
@@ -135,6 +147,7 @@ namespace SailwindCoop.Runtime
         internal void OpenHostSetup()
         {
             CloseHostSetup();
+            CloseRelayJoin(_relayJoinWindow);
             if (!CanOfferHostPreview) return;
             var lease = LocalInstanceSlot.ReadActiveOwnerLease();
             int revision = _coop.ClientProfileRevision;
@@ -209,6 +222,7 @@ namespace SailwindCoop.Runtime
                     ? gateway.TryStartNew(setup.Audience, config, passcode)
                     : gateway.TryStartContinue(setup.World, setup.Audience, config, passcode);
                 _status = started ? "Connecting to your world..." :
+                    setup.Steam ? "Could not start this world. Check that Steam is running and signed in, then reopen Host." :
                     "Could not start this world. Check the profile, saved world and port, then reopen Host.";
             }
             catch (Exception e)
@@ -324,7 +338,7 @@ namespace SailwindCoop.Runtime
             if (ViewPreviewRelayInvites != null) { DrawPreviewRelayInvites(ViewPreviewRelayInvites); return; }
             var state = _previewStatus;
             GUILayout.Label("HOST WORLD", _caption);
-            GUILayout.Label(state.SummaryText, _text);
+            GUILayout.Label(PreviewHostText, _text);
             if (!state.LoopbackOnly && _viewHostAddress.Length > 0) GUILayout.Label(_viewHostAddress, _muted);
             void Button(string label, HostPreviewCommand cmd)
             {

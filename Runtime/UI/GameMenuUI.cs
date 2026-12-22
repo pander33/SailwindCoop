@@ -2344,7 +2344,7 @@ namespace SailwindCoop.Runtime
         {
 #if EMBEDDED_HOST_PREVIEW
             if (!world && _window.PreviewSetup != null) return HostSetup(rows, out primary);
-            if (!world && _relayJoinWindow != null) return RelayJoinPreview(out primary);
+            if (!world && _relayJoinWindow != null) return RelayJoinPreview(rows, out primary);
 #endif
 #if !THUNDERSTORE
             bool canJoin = PatchHealth.Blocker == null && !_coop.LeavingWorld && !_window.ViewRestartPending;

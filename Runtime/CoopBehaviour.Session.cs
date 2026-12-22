@@ -756,6 +756,9 @@ namespace SailwindCoop.Runtime
 
         internal void JoinTargetDirect(JoinTarget target)
         {
+#if EMBEDDED_HOST_PREVIEW
+            if (TryStartPrivateRelay(target, preserveReconnect: false)) return;
+#endif
             if (target == null || !target.IsDedicated || target.Transport != JoinTransport.Lan) return;
             string pass = _retryJoinTarget != null && target.SameHost(_retryJoinTarget) ? _dedicatedPasscode : "";
             StartDedicatedClientSession(target.Address, target.Port, pass);
@@ -778,7 +781,15 @@ namespace SailwindCoop.Runtime
         private void StartReconnectAttempt(JoinTarget target, long ticket)
         {
             if (!Reconnect.IsCurrentAttempt(ticket)) return;
-            if (target == null || !target.IsDedicated || target.Transport != JoinTransport.Lan || SessionBlocked() || RestartPending())
+            bool reachable = target != null && target.IsDedicated && target.Transport == JoinTransport.Lan;
+#if EMBEDDED_HOST_PREVIEW
+            if (IsPrivateRelayTarget(target))
+            {
+                reachable = ConsentFor(target) != null;
+                if (!reachable) Notice(PrivateRelayConsentLost);
+            }
+#endif
+            if (!reachable || SessionBlocked() || RestartPending())
             {
                 Reconnect.Cancel();
                 return;
@@ -804,6 +815,9 @@ namespace SailwindCoop.Runtime
         private void ConnectReconnectDirect(JoinTarget target, long ticket)
         {
             if (!Reconnect.IsCurrentAttempt(ticket) || target == null) return;
+#if EMBEDDED_HOST_PREVIEW
+            if (TryStartPrivateRelay(target, preserveReconnect: true)) return;
+#endif
             if (!target.IsDedicated || target.Transport != JoinTransport.Lan) { Reconnect.Cancel(); return; }
             StartDedicatedClientSessionCore(target.Address, target.Port, _dedicatedPasscode, preserveReconnect: true);
         }
@@ -1177,6 +1191,10 @@ namespace SailwindCoop.Runtime
                 if (!recoveredOwner) PublishLocalGuestsAfterOwnerScene(_ownerJoin);
                 return;
             }
+#if EMBEDDED_HOST_PREVIEW
+            // An approved invitation is not an address: it cannot be saved or joined again later.
+            if (IsPrivateRelayTarget(joinedDed)) return;
+#endif
             if (!IsBubbleHosting)
                 Guarded("Recording the joined server", () =>
                 {
@@ -1263,7 +1281,7 @@ namespace SailwindCoop.Runtime
             => StartDedicatedClientSessionCore(host, port, passcode, preserveReconnect: false);
 
         private void StartDedicatedClientSessionCore(string host, int port, string passcode, bool preserveReconnect,
-            EmbeddedHostController.OwnerLink ownerLink = null)
+            EmbeddedHostController.OwnerLink ownerLink = null, JoinTarget relayTarget = null)
         {
             bool recoveringOwner = ownerLink != null && EmbeddedHost?.IsPendingOwnerReconnect(ownerLink) == true;
             if (_ownerJoin != null && !recoveringOwner) return;
@@ -1281,12 +1299,14 @@ namespace SailwindCoop.Runtime
             if (trimmedHost.StartsWith("[", System.StringComparison.Ordinal) &&
                 trimmedHost.EndsWith("]", System.StringComparison.Ordinal) && trimmedHost.Length > 2)
                 trimmedHost = trimmedHost.Substring(1, trimmedHost.Length - 2).Trim();
-            if (!JoinPreferences.TryNormalizeHost(trimmedHost, out trimmedHost) || port < 1 || port > 65535)
+            // A Relay target names a Steam account and a virtual port, not a network address.
+            if (relayTarget == null &&
+                (!JoinPreferences.TryNormalizeHost(trimmedHost, out trimmedHost) || port < 1 || port > 65535))
             {
                 CannotStart("Enter a valid Dedicated server address and port (1..65535), not a Steam account ID.");
                 return;
             }
-            if (!IsolatedUnityQa.AllowsEndpoint(trimmedHost))
+            if (relayTarget == null && !IsolatedUnityQa.AllowsEndpoint(trimmedHost))
             {
                 CannotStart("This private QA client only connects to 127.0.0.1.");
                 return;
@@ -1301,13 +1321,14 @@ namespace SailwindCoop.Runtime
             PasscodePromptWrongAttempt = false;
 
             string knownHostName = "";
-            if (ownerLink == null && LanSearch != null &&
+            bool plainAddress = ownerLink == null && relayTarget == null;
+            if (plainAddress && LanSearch != null &&
                 LanSearch.TryGetLiveHost(trimmedHost, port, out LanHost liveDedicated) &&
                 !string.IsNullOrWhiteSpace(liveDedicated.HostName))
             {
                 knownHostName = liveDedicated.HostName.Trim();
             }
-            if (ownerLink == null && knownHostName.Length == 0 && Bookmarks != null)
+            if (plainAddress && knownHostName.Length == 0 && Bookmarks != null)
             {
                 SavedHostEntry[] entries = Bookmarks.Snapshot();
                 for (int i = 0; i < entries.Length; i++)
@@ -1327,9 +1348,9 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-            if (ownerLink == null)
+            if (plainAddress)
                 LanSearch?.WatchEndpoint(trimmedHost, port);
-            var target = new JoinTarget(JoinTransport.Lan, trimmedHost, port, LocalPlayerName, knownHostName, isDedicated: true);
+            var target = relayTarget ?? new JoinTarget(JoinTransport.Lan, trimmedHost, port, LocalPlayerName, knownHostName, isDedicated: true);
             if (!recoveringOwner && !preserveReconnect && AlreadyJoiningDedicated(target)) return;
             if (!preserveReconnect) Reconnect.Cancel();
             bool fastInPlace = recoveringOwner || CanFastReconnectTo(target);
@@ -1339,7 +1360,9 @@ namespace SailwindCoop.Runtime
                 if (recoveringOwner ? !CanRestoreOwnerScene(ownerLink) :
                     GameState.playing || GameState.currentlyLoading || fastInPlace) return;
             }
-            else if (!preserveReconnect && RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
+            else if (!preserveReconnect && RequestWorldJoin(relayTarget != null
+                ? (System.Action)(() => JoinTargetDirect(relayTarget))
+                : () => StartDedicatedClientSession(host, port, passcode), target)) return;
             if (preserveReconnect && !fastInPlace && GameState.playing && _inHostWorldCopy)
             {
                 long ticket = Reconnect.AttemptTicket;
@@ -1362,7 +1385,7 @@ namespace SailwindCoop.Runtime
             _fastReconnectFallbackPending = false;
             if (!fastInPlace)
                 InvalidateLoadedHostWorld();
-            string resolvedPasscode = ownerLink != null || !string.IsNullOrEmpty(passcode) || _retryJoinTarget == null || !_retryJoinTarget.SameHost(target)
+            string resolvedPasscode = ownerLink != null || relayTarget != null || !string.IsNullOrEmpty(passcode) || _retryJoinTarget == null || !_retryJoinTarget.SameHost(target)
                 ? (passcode ?? "")
                 : _dedicatedPasscode;
             _activeJoinTarget = target;
@@ -1389,7 +1412,13 @@ namespace SailwindCoop.Runtime
             var client = Dedicated;
             if (client != null) BindDedicatedJoinCallbacks(client, target);
             bool started = client != null &&
+#if EMBEDDED_HOST_PREVIEW
+                (_privateRelayConsent.TryGetValue(target, out var consent)
+                    ? client.StartPrivateRelayDial(consent.Target, consent.Recipient, LocalPlayerName, avatar, coopSlot, resolvedPasscode)
+                    : client.Connect(target.Address, target.Port, LocalPlayerName, avatar, coopSlot, resolvedPasscode));
+#else
                 client.Connect(target.Address, target.Port, LocalPlayerName, avatar, coopSlot, resolvedPasscode);
+#endif
             if (!ReferenceEquals(client, Dedicated) || !ReferenceEquals(target, _activeJoinTarget)) return;
             if (started && fastInPlace)
             {
@@ -1593,6 +1622,16 @@ namespace SailwindCoop.Runtime
                 return;
             }
             var target = _retryJoinTarget;
+#if EMBEDDED_HOST_PREVIEW
+            if (IsPrivateRelayTarget(target))
+            {
+                // The prompt stores what the player typed for the join that has just failed: this one.
+                if (_privateRelayConsent.TryGetValue(target, out var consent)) consent.Passcode = _dedicatedPasscode;
+                DisconnectSession("retry");
+                TryStartPrivateRelay(target, preserveReconnect: false);
+                return;
+            }
+#endif
             if (target == null || !target.IsDedicated || target.Transport != JoinTransport.Lan) return;
             string dedPass = _dedicatedPasscode;
             DisconnectSession("retry");
@@ -2096,6 +2135,12 @@ namespace SailwindCoop.Runtime
             _sessionGen++;
             ResetJoinStreaming();
             bool keepFailedState = preserveDedicatedFailure && Dedicated != null && Dedicated.State == DedicatedClientState.Failed;
+#if EMBEDDED_HOST_PREVIEW
+            // Only the teardown between a lost connection and its next attempt keeps the lost Relay route.
+            bool reconnecting = string.Equals(reason, "dedicated-disconnected", System.StringComparison.Ordinal) ||
+                reason?.StartsWith("start-dedicated", System.StringComparison.Ordinal) == true;
+            if (!reconnecting || Dedicated?.StopKeepingPrivateRelayLoss(reason, keepFailedState, preserveDedicatedLoadedWorld) != true)
+#endif
             Dedicated?.Stop(reason, failed: keepFailedState, preserveHouseScene: preserveDedicatedLoadedWorld);
             if (Dedicated != null)
             {

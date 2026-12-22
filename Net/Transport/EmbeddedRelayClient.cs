@@ -262,6 +262,25 @@ namespace SailwindCoop.Net
             finally { _pumping = false; }
         }
 
+        // The local client has said goodbye and closed its socket. Its last datagrams are already in
+        // this port. Deliver them before the caller stops the attempt.
+        internal void FlushDeparture(Binding binding)
+        {
+            var state = Current(binding);
+            if (state == null || _changing || _pumping) return;
+            _pumping = true;
+            try
+            {
+                for (int i = 0; i < EmbeddedRelayQueue.MaxPackets && ReferenceEquals(_current, state) &&
+                    Observes(state.NativeStillConnected) && state.Port.TryRead(_scratch, out int length); i++)
+                    if (length > 0 && length <= DatagramTunnel.MaxDatagram &&
+                        state.Send(_scratch, length) == EmbeddedRelaySendResult.ConnectionLost) return;
+            }
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            finally { _pumping = false; }
+        }
+
         internal bool Stop(Attempt attempt)
         {
             if (!OnOwner || attempt == null) return false;

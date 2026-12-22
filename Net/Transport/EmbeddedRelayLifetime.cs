@@ -155,6 +155,8 @@ namespace SailwindCoop.Net
         internal void PumpToWorld(Attempt attempt) => CurrentWorld(attempt)?.Adapter?.PumpWorld();
         internal void FlushToGuests(Attempt attempt) => CurrentWorld(attempt)?.Adapter?.FlushSteam();
 
+        internal void FlushDeparture(Attempt attempt) => CurrentWorld(attempt)?.Adapter?.FlushDeparture();
+
         internal bool RetireTicket(object ticket)
         {
             if (!OnOwner) return false;

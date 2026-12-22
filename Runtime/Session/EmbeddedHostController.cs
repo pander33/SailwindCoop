@@ -154,9 +154,11 @@ namespace SailwindCoop.Runtime
             out EmbeddedStartCandidates.Ticket ticket)
         {
             ticket = null;
-            return !_disposed && !RecoveryRequired && !_releasing && !_menuStopInProgress &&
-                !_running && _host == null && _transport == null &&
-                _startCandidates.TryPrepare(worldDirectory, selection, out ticket);
+            if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress ||
+                _running || _host != null || _transport != null ||
+                !_startCandidates.TryPrepare(worldDirectory, selection, out ticket)) return false;
+            SteamRelayNote = ""; // It described the previous world.
+            return true;
         }
 
         internal bool TryOpenCanonicalCandidate(EmbeddedStartCandidates.Ticket ticket)
@@ -201,6 +203,9 @@ namespace SailwindCoop.Runtime
         private bool ReleaseCandidateResources(EmbeddedStartCandidates.Ticket ticket)
         {
             bool retired = false;
+            // The relay carries the server's farewell, so it retires between the final save and the
+            // close of the world's socket.
+            void RetireRelay() => RetireSteamRelay(ticket ?? _relayTicket);
             try
             {
                 if (ticket == null || ReferenceEquals(_ownerPreparation?.Candidate, ticket))
@@ -208,13 +213,14 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
-                try { RetireSteamRelay(ticket ?? _relayTicket); }
-                finally
+                // A retire/observer callback cannot strand the actual
+                // transport or disk lease. Under _releasing no new candidate can replace it.
+                try
                 {
-                    // A retire/observer callback cannot strand the actual
-                    // transport or disk lease. Under _releasing no new candidate can replace it.
-                    retired = ticket == null ? _startCandidates.TryCancelCurrent() : _startCandidates.TryCancel(ticket);
+                    retired = ticket == null ? _startCandidates.TryCancelCurrent(RetireRelay)
+                        : _startCandidates.TryCancel(ticket, RetireRelay);
                 }
+                finally { RetireSteamRelay(ticket ?? _relayTicket); } // Without a candidate there was no callback.
             }
             return retired;
         }
@@ -445,6 +451,9 @@ namespace SailwindCoop.Runtime
 
         public void TickRealtime()
         {
+#if EMBEDDED_HOST_PREVIEW
+            PollPrivateRelayDeparture();
+#endif
             if (!IsRunning)
                 return;
 
@@ -741,6 +750,9 @@ namespace SailwindCoop.Runtime
             {
                 try { _startCandidates.Dispose(); }
                 catch (Exception e) { RequireRecovery(_startCandidates.LastReleaseDirectory, e.Message); }
+#if EMBEDDED_HOST_PREVIEW
+                CloseDepartingRelayListener(); // No later frame will do it.
+#endif
             }
         }
 

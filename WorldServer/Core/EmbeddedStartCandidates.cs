@@ -214,17 +214,19 @@ namespace SailwindCoop.WorldServer
                 ? new EmbeddedMenuStopTarget(host, OwnsExactHost) : null;
         }
 
-        internal bool TryCancel(Ticket ticket)
+        // The callback runs once the world is saved and its peers were told to leave, while the
+        // socket that carried those last packets is still open.
+        internal bool TryCancel(Ticket ticket, Action beforeSocketCloses = null)
         {
             if (!Owns(ticket)) return false;
-            Release();
+            Release(beforeSocketCloses);
             return true;
         }
 
-        internal bool TryCancelCurrent()
+        internal bool TryCancelCurrent(Action beforeSocketCloses = null)
         {
             if (_ticket == null) return false;
-            Release();
+            Release(beforeSocketCloses);
             return true;
         }
 
@@ -237,7 +239,7 @@ namespace SailwindCoop.WorldServer
 
         private bool Owns(Ticket ticket) => ticket != null && ReferenceEquals(_ticket, ticket);
 
-        private void Release()
+        private void Release(Action beforeSocketCloses = null)
         {
             var ticket = _ticket;
             if (ticket != null) LastReleaseDirectory = ticket.WorldDirectory;
@@ -267,8 +269,12 @@ namespace SailwindCoop.WorldServer
             }
             finally
             {
-                try { host?.Dispose(); }
-                finally { transport?.Dispose(); }
+                try { beforeSocketCloses?.Invoke(); }
+                finally
+                {
+                    try { host?.Dispose(); }
+                    finally { transport?.Dispose(); }
+                }
             }
         }
     }

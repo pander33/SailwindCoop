@@ -1,104 +1,49 @@
 #if EMBEDDED_HOST_PREVIEW
-using System;
-using System.Globalization;
+using System.Collections.Generic;
 using SailwindCoop.Net;
-using UnityEngine;
 
 namespace SailwindCoop.Runtime
 {
+    // The 3D title page of the invitation view. The state and the join action belong to CoopMenuUI.
     internal sealed partial class GameMenuUI
     {
-        private const float RelayInviteWindowSeconds = 120f;
         private EmbeddedRelayInvitations.Window _relayJoinWindow;
-        private EmbeddedRelayInvitations.Review _relayJoinReview;
 
-        private float _relayJoinExpiresAt;
-
-        // This is a private title-page receiver for an already active Steam account.
-        // It never enables Steam or offers a fake Ready/Join action.
         private bool CanUseRelayJoinPreview() =>
-            !IsolatedUnityQa.FixtureBuild && _place == Place.Title && _page != null && _page.activeInHierarchy &&
-            !_window.Visible && (_settings == null || !_settings.Open) && _window.PreviewSetup == null &&
-            _window.ViewMode == CoopMenuUI.Mode.Offline && !_typing && !_serversSubPageOpen &&
-            !GameState.playing && !GameState.currentlyLoading && !GameState.changingStartRegion &&
-            !_coop.HasPendingWorldJoin && !_coop.LeavingWorld && !_coop.ReturningToMainMenu && !_coop.ModalOverlayOpen &&
-            !_coop.NeedsPasscodePrompt && _coop.Reconnect?.Active != true &&
-            _coop.Dedicated?.State == DedicatedClientState.Idle && _coop.EmbeddedHost?.RetainsHostedWorld != true &&
-            PatchHealth.Blocker == null && SteamLink.Ready;
-
-        // Checked by the transport inbox in the existing Steam callback, not just at the next redraw.
-        private bool IsRelayJoinPreviewScopeCurrent(LocalInstanceSlot.Lease lease, int revision, float expiresAt) =>
-            Time.unscaledTime < expiresAt && CanUseRelayJoinPreview() &&
-            LocalInstanceSlot.IsActiveOwnerLease(lease) && revision == _coop.ClientProfileRevision;
+            _place == Place.Title && _page != null && _page.activeInHierarchy &&
+            (_settings == null || !_settings.Open) && !_typing && !_serversSubPageOpen &&
+            !_coop.ModalOverlayOpen && _window.CanReceiveRelayInvite;
 
         private void OpenRelayJoinPreview()
         {
-            if (_relayJoinWindow != null || !CanUseRelayJoinPreview()) return;
-            var lease = LocalInstanceSlot.ReadActiveOwnerLease();
-            if (lease == null) return;
-            int revision = _coop.ClientProfileRevision;
-            float expiresAt = Time.unscaledTime + RelayInviteWindowSeconds;
-            var window = SteamLink.OpenRelayInvitePreviewWindow(() => IsRelayJoinPreviewScopeCurrent(lease, revision, expiresAt));
-            if (window == null)
-            {
-                _window.Status = "A signed-in Steam account is needed to receive this invitation.";
-                _refreshAt = 0f;
-                return;
-            }
-
-            _relayJoinWindow = window;
-            _relayJoinExpiresAt = expiresAt;
-            _window.ClearStatus();
+            if (!CanUseRelayJoinPreview()) return;
+            _relayJoinWindow = _window.OpenRelayJoin(CanUseRelayJoinPreview);
             Refresh();
         }
 
         private void RefreshRelayJoinPreview()
         {
-            var window = _relayJoinWindow;
-            if (window == null) return;
-
-            if (Time.unscaledTime >= _relayJoinExpiresAt)
-            {
-                CloseRelayJoinPreview();
-                _window.Status = "The Steam invitation window expired.";
-                return;
-            }
-            if (_relayJoinReview != null)
-            {
-                if (!SteamLink.IsCurrentRelayInviteReview(_relayJoinReview)) CloseRelayJoinPreview();
-                return;
-            }
-            if (!SteamLink.IsCurrentRelayInviteWindow(window))
-            {
-                CloseRelayJoinPreview();
-                return;
-            }
-            if (SteamLink.TryReviewRelayInvite(window, out var review)) _relayJoinReview = review;
+            if (_relayJoinWindow == null) return;
+            _window.RefreshRelayJoin();
+            if (!_window.IsRelayJoinOpen(_relayJoinWindow)) _relayJoinWindow = null;
         }
 
-        private bool CloseRelayJoinPreview() => CloseRelayJoinPreview(_relayJoinWindow);
-
-        private bool CloseRelayJoinPreview(EmbeddedRelayInvitations.Window expected)
+        private bool CloseRelayJoinPreview()
         {
-            if (expected == null || !ReferenceEquals(expected, _relayJoinWindow)) return false;
+            var window = _relayJoinWindow;
             _relayJoinWindow = null;
-            _relayJoinReview = null;
-
-            SteamLink.CloseRelayInviteWindow(expected);
-            return true;
+            return window != null && _window.CloseRelayJoin(window);
         }
 
-        private string RelayJoinPreview(out Entry primary)
+        private string RelayJoinPreview(List<Entry> rows, out Entry primary)
         {
-            var window = _relayJoinWindow;
-            primary = new Entry("Back to servers", () => { if (CloseRelayJoinPreview(window)) Refresh(); });
-            if (_relayJoinReview == null)
-                return "Accept an Embedded invite in Steam.\nJoining is disabled in this preview.";
-            // Use the canonical value from the inbox, never the editable join address or a Steam profile name.
-            var target = _relayJoinReview.Target;
-            return "Embedded invitation received.\nSteam account: " + target.Account.ToString(CultureInfo.InvariantCulture) +
-                   " · Relay port: " + target.VirtualPort.ToString(CultureInfo.InvariantCulture) +
-                   "\nJoining is disabled in this preview.";
+            string text = _window.RelayJoinText(out var shown);
+            var back = new Entry("Back to servers", () => { CloseRelayJoinPreview(); Refresh(); });
+            primary = back;
+            if (shown == null) return text;
+            primary = new Entry("Join", () => { _window.ConfirmRelayJoin(shown); Refresh(); });
+            rows.Add(back);
+            return text;
         }
     }
 }

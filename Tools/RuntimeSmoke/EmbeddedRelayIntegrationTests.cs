@@ -25,6 +25,7 @@ internal static class EmbeddedRelayIntegrationTests
             () => TestClientRelaySessionLifecycle(withRuntimeAssembly));
         EmbeddedRelayInviteOfferTests.Run(test);
         EmbeddedRelayInvitePreviewTests.Run(test);
+        NativeSteamRelayTests.Run(test, withRuntimeAssembly);
     }
 
     private static void TestSteamJoinLinkEmbeddedRelay()
@@ -205,50 +206,12 @@ internal static class EmbeddedRelayIntegrationTests
                 const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
                 var hostType = assembly.GetType("SailwindCoop.Runtime.EmbeddedHostController", true);
                 var candidatesType = assembly.GetType("SailwindCoop.WorldServer.EmbeddedStartCandidates", true);
-                var ownedType = assembly.GetType("SailwindCoop.WorldServer.EmbeddedOwnedWorld", true);
-                var selType = assembly.GetType("SailwindCoop.WorldServer.PlayableWorldSelection", true);
-                var idCrypto = assembly.GetType("SailwindCoop.WorldServer.IdentityCrypto", true);
-                var cfgType = assembly.GetType("SailwindCoop.WorldServer.ServerConfig", true);
-                var dbType = assembly.GetType("SailwindCoop.WorldServer.WorldDatabase", true);
-                var writerType = assembly.GetType("SailwindCoop.WorldServer.CheckpointWriter", true);
-                var originType = assembly.GetType("SailwindCoop.WorldServer.EmbeddedWorldOrigin", true);
-                var profileType = assembly.GetType("SailwindCoop.WorldServer.DedicatedWorldProfile", true);
                 var admissionType = assembly.GetType("SailwindCoop.WorldServer.EmbeddedGuestAdmission", true);
-                var receiptType = assembly.GetType("SailwindCoop.WorldServer.OperationReceiptRecord", true);
 
-                // Seed a stopped canonical Embedded world with MaxClients=3.
-                string keyPath = Path.Combine(temp, "owner.key");
-                object id = idCrypto.GetMethod("LoadOrCreateKeyFile", all).Invoke(null, new object[] { keyPath });
-                Guid ownerId = (Guid)id.GetType().GetField("PlayerId", all).GetValue(id);
-                string ownerPubHex = (string)idCrypto.GetMethod("ToHex", all).Invoke(null,
-                    new[] { id.GetType().GetField("PublicKey", all).GetValue(id) });
-                string worldsRoot = Path.Combine(temp, "worlds");
-                Guid worldGuid = Guid.NewGuid();
-                string worldId = worldGuid.ToString("N");
-                string worldDir = Path.Combine(worldsRoot, worldId);
-                var features = profileType.GetField("RequiredFeatures", all).GetValue(null);
-                object db = dbType.GetMethod("CreateDefault", all).Invoke(null, new object[] { worldId });
-                dbType.GetMethod("InitializeDurableCommandWorld", all).Invoke(db, new[] { features });
-                originType.GetMethod("RecordNew", all).Invoke(null, new object[] { db, ownerId, ownerPubHex });
-                using (var w = (IDisposable)Activator.CreateInstance(writerType, worldDir))
-                {
-                    writerType.GetMethod("AcquireWorldLock", all).Invoke(w, null);
-                    writerType.GetMethod("CreateFreshDurableCommandLayout", all).Invoke(w, new[] { features });
-                    writerType.GetMethod("EnsureTemplate", all).Invoke(w, new object[] { null, false });
-                    writerType.GetMethod("WriteAdminBaseline", all).Invoke(w, new object[] { db, Array.CreateInstance(receiptType, 0) });
-                }
-                object cfg = Activator.CreateInstance(cfgType);
-                cfgType.GetField("WorldId", all).SetValue(cfg, worldId);
-                cfgType.GetField("WorldDirectory", all).SetValue(cfg, ".");
-                cfgType.GetField("Port", all).SetValue(cfg, 0);
-                cfgType.GetField("MaxClients", all).SetValue(cfg, 3);
-                cfgType.GetField("RequireScopedAuthorityV1", all).SetValue(cfg, true);
-                File.WriteAllText(Path.Combine(worldDir, "server.config.json"),
-                    (string)cfgType.GetMethod("ToJson", all).Invoke(cfg, null));
-
-                object owned = ownedType.GetMethod("SelectCurrent", all).Invoke(null, new object[] { worldsRoot, worldGuid, keyPath });
-                object selection = selType.GetMethod("ForOwnedWorld", all).Invoke(null, new[] { owned });
-
+                var seeded = SeedOwnedWorld(assembly, temp, maxClients: 3);
+                Guid ownerId = seeded.OwnerId;
+                string ownerPubHex = seeded.OwnerPublicKey, worldId = seeded.WorldId, worldDir = seeded.Directory;
+                object selection = seeded.Select();
                 using (var host = (IDisposable)Activator.CreateInstance(hostType))
                 {
                     object[] prepArgs = { worldDir, selection, null };
@@ -293,8 +256,7 @@ internal static class EmbeddedRelayIntegrationTests
                 }
 
                 // Cancelling an owner reconnect must lead to a saved, released world, not to a dead end.
-                owned = ownedType.GetMethod("SelectCurrent", all).Invoke(null, new object[] { worldsRoot, worldGuid, keyPath });
-                selection = selType.GetMethod("ForOwnedWorld", all).Invoke(null, new[] { owned });
+                selection = seeded.Select();
                 using (var host = (IDisposable)Activator.CreateInstance(hostType))
                 {
                     object[] prepArgs = { worldDir, selection, null };
@@ -322,6 +284,56 @@ internal static class EmbeddedRelayIntegrationTests
         {
             if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true);
         }
+    }
+
+    internal sealed class SeededWorld
+    {
+        internal Guid OwnerId;
+        internal string OwnerPublicKey, WorldId, Directory;
+        internal Func<object> Select;
+    }
+
+    // A stopped canonical Embedded world, written by the storage classes of the tested plugin.
+    internal static SeededWorld SeedOwnedWorld(Assembly assembly, string temp, int maxClients)
+    {
+        const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        Type Core(string name) => assembly.GetType("SailwindCoop.WorldServer." + name, true);
+        Type ownedType = Core("EmbeddedOwnedWorld"), selType = Core("PlayableWorldSelection"), idCrypto = Core("IdentityCrypto"),
+            cfgType = Core("ServerConfig"), dbType = Core("WorldDatabase"), writerType = Core("CheckpointWriter");
+        string keyPath = Path.Combine(temp, "owner.key");
+        object id = idCrypto.GetMethod("LoadOrCreateKeyFile", all).Invoke(null, new object[] { keyPath });
+        Guid ownerId = (Guid)id.GetType().GetField("PlayerId", all).GetValue(id);
+        string ownerPubHex = (string)idCrypto.GetMethod("ToHex", all).Invoke(null,
+            new[] { id.GetType().GetField("PublicKey", all).GetValue(id) });
+        string worldsRoot = Path.Combine(temp, "worlds");
+        Guid worldGuid = Guid.NewGuid();
+        string worldId = worldGuid.ToString("N");
+        string worldDir = Path.Combine(worldsRoot, worldId);
+        var features = Core("DedicatedWorldProfile").GetField("RequiredFeatures", all).GetValue(null);
+        object db = dbType.GetMethod("CreateDefault", all).Invoke(null, new object[] { worldId });
+        dbType.GetMethod("InitializeDurableCommandWorld", all).Invoke(db, new[] { features });
+        Core("EmbeddedWorldOrigin").GetMethod("RecordNew", all).Invoke(null, new object[] { db, ownerId, ownerPubHex });
+        using (var w = (IDisposable)Activator.CreateInstance(writerType, worldDir))
+        {
+            writerType.GetMethod("AcquireWorldLock", all).Invoke(w, null);
+            writerType.GetMethod("CreateFreshDurableCommandLayout", all).Invoke(w, new[] { features });
+            writerType.GetMethod("EnsureTemplate", all).Invoke(w, new object[] { null, false });
+            writerType.GetMethod("WriteAdminBaseline", all).Invoke(w,
+                new object[] { db, Array.CreateInstance(Core("OperationReceiptRecord"), 0) });
+        }
+        object cfg = Activator.CreateInstance(cfgType);
+        cfgType.GetField("WorldId", all).SetValue(cfg, worldId);
+        cfgType.GetField("WorldDirectory", all).SetValue(cfg, ".");
+        cfgType.GetField("Port", all).SetValue(cfg, 0);
+        cfgType.GetField("MaxClients", all).SetValue(cfg, maxClients);
+        cfgType.GetField("RequireScopedAuthorityV1", all).SetValue(cfg, true);
+        File.WriteAllText(Path.Combine(worldDir, "server.config.json"), (string)cfgType.GetMethod("ToJson", all).Invoke(cfg, null));
+        return new SeededWorld
+        {
+            OwnerId = ownerId, OwnerPublicKey = ownerPubHex, WorldId = worldId, Directory = worldDir,
+            Select = () => selType.GetMethod("ForOwnedWorld", all).Invoke(null,
+                new[] { ownedType.GetMethod("SelectCurrent", all).Invoke(null, new object[] { worldsRoot, worldGuid, keyPath }) }),
+        };
     }
 
     private static void TestClientRelaySessionLifecycle(Action<Action<Assembly>> withRuntimeAssembly)

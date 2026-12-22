@@ -55,6 +55,17 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // Unlike TryDescribeOwnerLoopback, this stays true while the world drains and until its socket
+        // closes. It is about carrying data away, never a reason to admit or poll anyone.
+        internal bool TryObserveBoundSocket(Ticket ticket, int port, out Func<bool> stillOpen)
+        {
+            stillOpen = null;
+            var transport = _transport;
+            if (!TryDescribeOwnerLoopback(ticket, out int bound) || bound != port) return false;
+            stillOpen = () => transport.IsBoundEmbeddedOwnerLoopback && transport.BoundPort == port;
+            return true;
+        }
+
         // Bind only after the shell checked the selected slot, access and catalog.
         // A loopback listener is not evidence that the peer is the owner.
         internal bool TryBindOwnerLoopback(Ticket ticket, Guid player, string publicKey, out int port)

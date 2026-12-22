@@ -127,6 +127,9 @@ internal static class M4OwnerControlsTests
             Next();
             Assert(!((bool)type.GetField("Advertise", hidden).GetValue(model)) && !(bool)Read("Lan"),
                 "leaving LAN must clear advertisement consent");
+            Assert(Read("Access").Equals("Steam friends") && (bool)Read("Steam") && Valid(), "Steam is one more explicit choice, without a port");
+            Next();
+            Assert(Read("Access").Equals("Owner only") && !(bool)Read("Steam"), "and the list returns to no guests");
         });
     }
 

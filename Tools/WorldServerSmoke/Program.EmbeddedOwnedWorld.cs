@@ -18,6 +18,9 @@ internal static partial class Program
             () => M3OwnerLoopbackRestart(root));
         Test("M4 physical loopback admits guests only after owner publication and saves from that exact owner",
             () => M4EmbeddedGuestLoopback(root));
+        foreach (bool menuStop in new[] { true, false })
+            Test("M6 signed guests join through the Relay listener; a full world keeps the owner's seat, mod-stage revocation holds and " +
+                (menuStop ? "Save and stop" : "a stop without the owner") + " says goodbye", () => M6RelayGuestsLoopback(root, menuStop));
         Test("M3 prepared owner access and catalog cannot mutate a denied or obsolete world",
             () => M3PreparedOwnerAccessRules(root));
         Test("M4 owned Embedded New and a fresh disk-selected Continue use one writer and no permanent grant",
@@ -136,6 +139,49 @@ internal static partial class Program
         finally { Array.Clear(identity.PrivateKey, 0, identity.PrivateKey.Length); }
     }
 
+    private static BubbleControlEnvelopeMsg M4ScopedEvent(TestUdpClient client, ScopedAuthorityOp op) =>
+        client.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().FirstOrDefault(e => e.SubType == (ushort)op);
+
+    // The ordinary signed join of the fixture client, from the handshake to LiveGranted.
+    private static ScopedJoinKey M4SignedLoopbackJoin(TestUdpClient client, string worldId, string modId, string label,
+        Action<TestUdpClient, Func<bool>, string> Wait, Action beforeProceed = null)
+    {
+        Wait(client, () => client.Peer.ConnectionState == ConnectionState.Connected, label + " connection");
+        client.SendHello(worldId, label, "", autoCacheBypass: false);
+        Wait(client, () => client.ReceivedAll.OfType<ModManifestMsg>().Any(), label + " signed manifest");
+        var offer = client.ReceivedAll.OfType<ModManifestMsg>().Single();
+        Assert(!offer.FilesOffered && offer.Mods.Single().Plugins.Single().Guid == modId &&
+            client.AssignedNetId == 0, "compare the ordinary, file-sharing-disabled catalog before admission");
+        beforeProceed?.Invoke();
+        client.Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+        Wait(client, () => client.AssignedNetId != 0, label + " signed acceptance");
+        var ack = client.ReceivedAll.OfType<HelloExtAckMsg>().Single(m => m.Mode != 0);
+        Assert(ack.PlayerId == client.Identity.PlayerId && ack.AssignedNetId == client.AssignedNetId,
+            "stock acceptance belongs to the actual fixture actor");
+        client.Send(new TemplateRequestMsg { TemplateSha256 = ack.TemplateSha256, ResumeChunkIndex = -1 });
+        Wait(client, () => client.BootstrapEnds == 1 && M4ScopedEvent(client, ScopedAuthorityOp.JoinBegin) != null,
+            label + " bootstrap");
+        Assert(ScopedAuthorityWire.TryKey(M4ScopedEvent(client, ScopedAuthorityOp.JoinBegin), out var scope) &&
+            scope.Session == ack.SessionId &&
+            client.ReceivedAll.OfType<JoinBootstrapEndMsg>().Single().SessionId == scope.Session &&
+            client.ReceivedAll.OfType<JoinBootstrapEndMsg>().Single().Ok, "managed fixture receives an actual scoped baseline");
+        client.Send(new ClientBootstrapReadyMsg { SessionId = scope.Session, AppliedBaselineTick = scope.Tick, SceneLoadOk = true });
+        Wait(client, () => client.CatchUpBarriers == 3 && M4ScopedEvent(client, ScopedAuthorityOp.JoinFence) != null,
+            label + " three lanes");
+        Assert(ScopedAuthorityWire.TryFence(M4ScopedEvent(client, ScopedAuthorityOp.JoinFence), out var fence) &&
+            scope.Equals(fence.Key), "applying only the issued exact fence");
+        var latch = new ScopedJoinBarrierLatch();
+        foreach (var packet in client.ReceivedChannelMessages.Where(p => p.Msg is CatchUpBarrierMsg))
+        {
+            var barrier = (CatchUpBarrierMsg)packet.Msg;
+            Assert(latch.Record(packet.Channel, barrier.SubscriptionId, barrier.ChannelIndex, barrier.Seq), "record the ordinary lane");
+        }
+        Assert(latch.IsComplete(fence), "no Playing claim before all actual prefixes");
+        client.Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+        Wait(client, () => M4ScopedEvent(client, ScopedAuthorityOp.LiveGranted) != null, label + " actual server LiveGranted");
+        return scope;
+    }
+
     private static void M4EmbeddedGuestLoopback(string root)
     {
         const string modId = "com.test.sailwindcoop.loopback-catalog";
@@ -222,45 +268,7 @@ internal static partial class Program
                 }
                 Assert(done(), phase + " did not complete (" + client.LastRejectReason + ").");
             }
-            BubbleControlEnvelopeMsg Event(TestUdpClient client, ScopedAuthorityOp op) =>
-                client.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().FirstOrDefault(e => e.SubType == (ushort)op);
-
-            ScopedJoinKey Join(TestUdpClient client, string label)
-            {
-                Wait(client, () => client.Peer.ConnectionState == ConnectionState.Connected, label + " connection");
-                client.SendHello(worldId, label, "", autoCacheBypass: false);
-                Wait(client, () => client.ReceivedAll.OfType<ModManifestMsg>().Any(), label + " signed manifest");
-                var offer = client.ReceivedAll.OfType<ModManifestMsg>().Single();
-                Assert(!offer.FilesOffered && offer.Mods.Single().Plugins.Single().Guid == modId &&
-                    client.AssignedNetId == 0, "compare the ordinary, file-sharing-disabled catalog before admission");
-                client.Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
-                Wait(client, () => client.AssignedNetId != 0, label + " signed acceptance");
-                var ack = client.ReceivedAll.OfType<HelloExtAckMsg>().Single(m => m.Mode != 0);
-                Assert(ack.PlayerId == client.Identity.PlayerId && ack.AssignedNetId == client.AssignedNetId,
-                    "stock acceptance belongs to the actual fixture actor");
-                client.Send(new TemplateRequestMsg { TemplateSha256 = ack.TemplateSha256, ResumeChunkIndex = -1 });
-                Wait(client, () => client.BootstrapEnds == 1 && Event(client, ScopedAuthorityOp.JoinBegin) != null,
-                    label + " bootstrap");
-                Assert(ScopedAuthorityWire.TryKey(Event(client, ScopedAuthorityOp.JoinBegin), out var scope) &&
-                    scope.Session == ack.SessionId &&
-                    client.ReceivedAll.OfType<JoinBootstrapEndMsg>().Single().SessionId == scope.Session &&
-                    client.ReceivedAll.OfType<JoinBootstrapEndMsg>().Single().Ok, "managed fixture receives an actual scoped baseline");
-                client.Send(new ClientBootstrapReadyMsg { SessionId = scope.Session, AppliedBaselineTick = scope.Tick, SceneLoadOk = true });
-                Wait(client, () => client.CatchUpBarriers == 3 && Event(client, ScopedAuthorityOp.JoinFence) != null,
-                    label + " three lanes");
-                Assert(ScopedAuthorityWire.TryFence(Event(client, ScopedAuthorityOp.JoinFence), out var fence) &&
-                    scope.Equals(fence.Key), "applying only the issued exact fence");
-                var latch = new ScopedJoinBarrierLatch();
-                foreach (var packet in client.ReceivedChannelMessages.Where(p => p.Msg is CatchUpBarrierMsg))
-                {
-                    var barrier = (CatchUpBarrierMsg)packet.Msg;
-                    Assert(latch.Record(packet.Channel, barrier.SubscriptionId, barrier.ChannelIndex, barrier.Seq), "record the ordinary lane");
-                }
-                Assert(latch.IsComplete(fence), "no Playing claim before all actual prefixes");
-                client.Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
-                Wait(client, () => Event(client, ScopedAuthorityOp.LiveGranted) != null, label + " actual server LiveGranted");
-                return scope;
-            }
+            ScopedJoinKey Join(TestUdpClient client, string label) => M4SignedLoopbackJoin(client, worldId, modId, label, Wait);
 
             using var a = LocalClient(aIdentity);
             Open(a);

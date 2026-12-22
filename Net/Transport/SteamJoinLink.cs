@@ -473,6 +473,19 @@ namespace SailwindCoop.Net
             return true;
         }
 
+#if EMBEDDED_HOST_PREVIEW
+        // Explicit click on the exact displayed receipt. Ordinary callbacks, refresh and plain TryTake
+        // cannot use this handoff. A queued Dedicated invite invalidates the receiver in either order.
+        internal bool TryConfirm(Review displayed, ulong recipient, out EmbeddedSteamRelayTarget target)
+        {
+            target = default;
+            if (!IsCurrentReview(displayed, recipient) || !ReferenceEquals(_review, displayed)) return false;
+            target = displayed.Target;
+            Reset();
+            return true;
+        }
+#endif
+
         internal bool TryTake(Window window, ulong recipient, out EmbeddedSteamRelayTarget target)
         {
             target = default;

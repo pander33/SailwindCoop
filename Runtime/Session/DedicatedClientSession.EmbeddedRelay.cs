@@ -318,6 +318,9 @@ namespace SailwindCoop.Runtime
 
         private void PumpEmbeddedRelay()
         {
+#if EMBEDDED_HOST_PREVIEW
+            PollPrivateSteamDial();
+#endif
             var relay = _embeddedRelayClient;
             var binding = _embeddedRelayBinding;
             if (relay != null && binding != null)
@@ -355,10 +358,14 @@ namespace SailwindCoop.Runtime
             _pendingRelayLossEnd = null;
             var relay = _embeddedRelayClient;
             var active = _embeddedRelayAttempt;
+            var binding = _embeddedRelayBinding;
             _embeddedRelayAttempt = null;
             _embeddedRelayBinding = null;
             if (relay != null && active != null)
+            {
+                relay.FlushDeparture(binding);
                 relay.Stop(active);
+            }
             if (preserveRelayLoss && _embeddedRelayLostAttempt != null && LastRejectReason == RejectReason.None &&
                 string.IsNullOrEmpty(LastDisconnectReason))
                 return;

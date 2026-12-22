@@ -43,9 +43,12 @@ internal static class EmbeddedRelayInvitePreviewTests
             }
             var listener = module.Types.Single(t => t.Name == "FacepunchRelayBoundInviteListener");
             var read = Calls(Find(listener, "ReadBoundToken"));
-            Check(read.Contains("get_Socket") && read.Contains("get_Manager") && read.Contains("get_MyId") &&
-                !listener.Methods.Where(m => m.HasBody).SelectMany(Calls).Any(n => n == "CreateRelaySocket" || n == "Close" || n == "EnsureReady"),
-                "borrow the actual SDK manager and account, never start or close it");
+            var owner = module.Types.Single(t => t.Name == "RelayHostListener");
+            var proof = Calls(Find(owner, "get_Current"));
+            Check(read.Contains("Invoke") && proof.Contains("get_Alive") && proof.Contains("get_Account") &&
+                Calls(Find(owner, "Poll")).Contains("TryRetain") && Calls(Find(owner, "Dispose")).Contains("Retire") &&
+                !listener.Methods.Where(m => m.HasBody).SelectMany(Calls).Any(n => n == "Listen" || n == "Close" || n == "CloseListen" || n == "EnsureReady"),
+                "the token asks its real listener for the live Steam session and account, and never starts or closes it");
             var attach = Calls(Find(host, "AttachBoundRelayInvitePreview"));
             Check(attach.Contains("HasVerifiedPublishedCanonicalOwner") && attach.Contains("TryGetActiveRelayPermit") &&
                 attach.Contains("BelongsTo") && attach.Contains("ReadBoundToken") && attach.Contains("RetireRelayInvitePreview"),
@@ -106,35 +109,115 @@ internal static class EmbeddedRelayInvitePreviewTests
                     "no Steam picker work while Solo setup owns the menu: " + method);
         });
 
-        test("M6 typed inbound review lives only in the private Co-op title page and cannot dial", () =>
+        test("M6 both closed menus share one invitation review and only its Join button can dial", () =>
         {
             using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
-            var game = dll.MainModule.Types.Single(t => t.Name == "GameMenuUI");
-            var link = dll.MainModule.Types.Single(t => t.Name == "SteamLink");
+            var module = dll.MainModule;
+            var game = module.Types.Single(t => t.Name == "GameMenuUI");
+            var window = module.Types.Single(t => t.Name == "CoopMenuUI");
+            var coop = module.Types.Single(t => t.Name == "CoopBehaviour");
+            var link = module.Types.Single(t => t.Name == "SteamLink");
             bool preview = IsPreview(dll);
             string[] viewMethods = { "OpenRelayJoinPreview", "RefreshRelayJoinPreview", "RelayJoinPreview" };
+            string[] sharedMethods = { "OpenRelayJoin", "RefreshRelayJoin", "ConfirmRelayJoin", "DrawRelayJoin" };
             Check(viewMethods.All(name => game.Methods.Any(m => m.Name == name) == preview) &&
-                link.Methods.Any(m => m.Name == "TryReviewRelayInvite") == preview, "inbound join review is not present in public assemblies");
+                sharedMethods.All(name => window.Methods.Any(m => m.Name == name) == preview) &&
+                coop.Methods.Any(m => m.Name == "ConfirmPrivateRelayJoin") == preview &&
+                link.Methods.Any(m => m.Name == "TryReviewRelayInvite" || m.Name == "TryConfirmReviewedRelayInvite") == preview,
+                "inbound join review is not present in public assemblies");
             if (!preview) return;
-            var open = Find(game, viewMethods[0]);
-            var refresh = Find(game, viewMethods[1]);
-            var draw = Find(game, viewMethods[2]);
-            var scope = Find(game, "IsRelayJoinPreviewScopeCurrent");
+
+            // Lambdas of a menu method are compiled into helper types of the same class.
+            MethodDefinition[] Everything(TypeDefinition type) => type.Methods.Where(m => m.HasBody)
+                .Concat(type.NestedTypes.SelectMany(Everything)).ToArray();
+            string[] Callers(string name) => module.Types.SelectMany(Everything).Where(m => Calls(m).Contains(name))
+                .Select(m => m.DeclaringType.FullName.Split('/')[0].Split('.').Last()).Distinct().OrderBy(n => n).ToArray();
+            Check(Callers("ConfirmRelayJoin").SequenceEqual(new[] { "CoopMenuUI", "GameMenuUI" }) &&
+                Callers("ConfirmPrivateRelayJoin").SequenceEqual(new[] { "CoopMenuUI" }) &&
+                Callers("TryConfirmReviewedRelayInvite").SequenceEqual(new[] { "CoopBehaviour" }) &&
+                Callers("StartPrivateRelayDial").SequenceEqual(new[] { "CoopBehaviour" }), "one action behind both Join buttons");
+            var bind = Calls(Find(module.Types.Single(t => t.Name == "EmbeddedHostController").NestedTypes
+                .Single(t => t.Name == "StandardOwnerPreparation"), "TryBind"));
+            Check(Array.IndexOf(bind, "TryStageSteamRelay") >= 0 &&
+                Array.IndexOf(bind, "TryStageSteamRelay") < Array.IndexOf(bind, "TryOpenPrivateRelayListener"),
+                "a start for Steam friends opens the listener after the UDP bind, or fails");
+            Check(Calls(Find(module.Types.Single(t => t.Name == "EmbeddedHostController"), "TickRealtime")).FirstOrDefault() == "PollPrivateRelayDeparture",
+                "the listen socket of a stopped world is still closed in time, also when nothing is hosted");
+            Check(Callers("get_PreviewHostText").SequenceEqual(new[] { "CoopMenuUI", "GameMenuUI" }) &&
+                Calls(Find(window, "get_PreviewHostText")).Contains("get_SteamRelayNote"),
+                "both host views say when Steam Relay is lost while the world runs on");
+            var confirm = Calls(Find(coop, "ConfirmPrivateRelayJoin"));
+            Check(Array.IndexOf(confirm, "get_CanConfirmPrivateRelayJoin") >= 0 &&
+                Array.IndexOf(confirm, "get_CanConfirmPrivateRelayJoin") < Array.IndexOf(confirm, "TryConfirmReviewedRelayInvite") &&
+                Array.IndexOf(confirm, "TryConfirmReviewedRelayInvite") < Array.IndexOf(confirm, "TryStartPrivateRelay"),
+                "a running join is respected before the invitation is consumed, and the invitation before anything starts");
+            var allowed = Calls(Find(coop, "get_CanConfirmPrivateRelayJoin"));
+            Check(allowed.Contains("get_IsActive") && allowed.Contains("get_HasPendingWorldJoin") && allowed.Contains("IsActiveOwnerLease"),
+                "a current UDP join is never replaced");
+
+            var open = Find(window, "OpenRelayJoin");
+            var refresh = Find(window, "RefreshRelayJoin");
+            var scope = Find(window, "IsRelayJoinScopeCurrent");
             var openInbox = Find(link, "OpenRelayInvitePreviewWindow");
-            Check(Calls(open).Contains("CanUseRelayJoinPreview") && Calls(open).Contains("ReadActiveOwnerLease") &&
+            Check(Calls(Find(game, viewMethods[0])).Contains("CanUseRelayJoinPreview") && Calls(open).Contains("ReadActiveOwnerLease") &&
                 Calls(open).Contains("OpenRelayInvitePreviewWindow") && Calls(openInbox).Contains("OpenDisplayOnly") &&
                 Calls(scope).Contains("IsActiveOwnerLease") && Calls(scope).Contains("get_ClientProfileRevision") &&
-                Calls(scope).Contains("get_unscaledTime") && Calls(scope).Contains("CanUseRelayJoinPreview") &&
-                Calls(refresh).Contains("IsCurrentRelayInviteReview") &&
-                Calls(refresh).Contains("TryReviewRelayInvite") && Calls(Find(game, "JoinList")).Contains("RelayJoinPreview"),
+                Calls(scope).Contains("get_unscaledTime") && Calls(scope).Contains("Invoke") &&
+                Calls(refresh).Contains("IsCurrentRelayInviteReview") && Calls(refresh).Contains("TryReviewRelayInvite") &&
+                Calls(Find(game, "JoinList")).Contains("RelayJoinPreview") && Calls(Find(window, "DrawSessionOffline")).Contains("DrawRelayJoin"),
                 "only an explicit menu action may stage the verified invite; read all context again before displaying it");
             foreach (string method in new[] { "Back", "ResetPageState", "ShowPage", "OpenSettings" })
                 Check(Calls(Find(game, method)).Contains("CloseRelayJoinPreview"), "leave discards the active review: " + method);
-            var methods = new[] { open, openInbox, scope, refresh, draw, Find(link, "TryReviewRelayInvite") };
-            Check(methods.SelectMany(Calls).All(name => name != "EnsureReady" && name != "RequestWorldJoin" &&
-                name != "TryBeginEmbeddedRelaySession" && name != "StartDedicatedClientSession" &&
+            Check(Calls(Find(window, "SetVisible")).Contains("CloseRelayJoin") && Calls(Find(window, "OpenHostSetup")).Contains("CloseRelayJoin"),
+                "leaving the F8 window discards its review");
+            var passive = new[] { Find(game, viewMethods[0]), Find(game, viewMethods[1]), open, openInbox, scope, refresh,
+                Find(window, "RelayJoinText"), Find(link, "TryReviewRelayInvite") };
+            Check(passive.SelectMany(Calls).All(name => name != "EnsureReady" && name != "RequestWorldJoin" && name != "ConfirmRelayJoin" &&
+                name != "ConfirmPrivateRelayJoin" && name != "TryBeginEmbeddedRelaySession" && name != "StartDedicatedClientSession" &&
                 name != "JoinUniversal" && name != "TrySendRelayInvite"),
-                "no connection, startup, outgoing invite or raw address action comes from the displayed route");
+                "receiving and showing an invitation connects nothing");
+        });
+
+        test("M6 a confirmed invitation is consumed once and a stale review confirms nothing", () =>
+        {
+            Program.WithRuntimeAssembly(asm =>
+            {
+                const BindingFlags all = Instance | BindingFlags.Static;
+                const ulong me = 76561198000001001UL, friend = 76561198000001002UL;
+                var type = asm.GetType("SailwindCoop.Net.EmbeddedRelayInvitations", true);
+                var confirm = type.GetMethod("TryConfirm", all);
+                if (confirm == null) return; // Public build, covered above.
+                object inbox = Activator.CreateInstance(type, true);
+                object Call(string name, params object[] args) => type.GetMethod(name, all).Invoke(inbox, args);
+                object[] parsed = { SailwindCoop.Net.SteamJoinLink.FormatEmbeddedRelay(friend, 0), null };
+                asm.GetType("SailwindCoop.Net.SteamJoinLink", true).GetMethods(all)
+                    .Single(m => m.Name == "TryParseTarget" && m.GetParameters().Length == 2 && m.GetParameters()[0].ParameterType == typeof(string) && m.IsStatic).Invoke(null, parsed);
+                object Review()
+                {
+                    object window = Call("OpenDisplayOnly", me, (Func<bool>)(() => true));
+                    object none = Activator.CreateInstance(parsed[1].GetType());
+                    Check((bool)Call("Capture", me, friend, parsed[1], none), "accepted in Steam");
+                    object[] shown = { window, me, null };
+                    Check((bool)type.GetMethod("TryReview", all).Invoke(inbox, shown), "on screen");
+                    return shown[2];
+                }
+                bool Confirm(object review, ulong account)
+                {
+                    object[] args = { review, account, null };
+                    bool ok = (bool)confirm.Invoke(inbox, args);
+                    Check(!ok || (ulong)args[2].GetType().GetField("Account", all).GetValue(args[2]) == friend, "the shown account");
+                    return ok;
+                }
+                object first = Review();
+                Check(Confirm(first, me) && !Confirm(first, me), "one click, one join");
+                object older = Review();
+                object newer = Review();
+                Check(!Confirm(older, me) && Confirm(newer, me), "only the review on screen");
+                Check(!Confirm(Review(), friend), "another signed-in account");
+                object superseded = Review();
+                Call("DiscardPending");
+                Check(!Confirm(superseded, me), "a Dedicated invitation took over");
+            });
         });
 
         test("M6 HostPreview friend pages use a stable explicit recipient with sanitized text", () =>

@@ -54,12 +54,13 @@ namespace SailwindCoop.Net
             return account != 0;
         }
 
-        internal static EmbeddedRelaySendResult Send(Connection connection, byte[] bytes, int length)
+        internal static EmbeddedRelaySendResult Send(Connection connection, byte[] bytes, int length, bool reliable = false)
         {
             try
             {
                 var result = connection.SendMessage(bytes, 0, length,
-                    SendType.Unreliable | SendType.NoNagle | SendType.NoDelay);
+                    reliable ? SendType.Reliable | SendType.NoNagle
+                        : SendType.Unreliable | SendType.NoNagle | SendType.NoDelay);
                 if (result == Result.OK) return EmbeddedRelaySendResult.Sent;
                 return result == Result.NoConnection ? EmbeddedRelaySendResult.ConnectionLost : EmbeddedRelaySendResult.Dropped;
             }

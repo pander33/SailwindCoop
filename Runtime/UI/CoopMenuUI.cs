@@ -928,8 +928,11 @@ namespace SailwindCoop.Runtime
             bool canJoin = _viewCanJoin;
 #if EMBEDDED_HOST_PREVIEW
             if (_previewSetup != null) { DrawHostSetup(); return; }
+            if (_relayJoinWindow != null) { DrawRelayJoin(); return; }
             if (canJoin && CanOfferHostPreview &&
                 GUILayout.Button("Host a world", _primaryButton, GUILayout.Height(ButtonHeight))) OpenHostSetup();
+            if (canJoin && CanReceiveRelayInvite && GUILayout.Button("Receive Steam invite...", _smallButton))
+                OpenRelayJoin(CanShowRelayJoin);
 #endif
 
             GUILayout.BeginHorizontal();
@@ -1673,6 +1676,7 @@ namespace SailwindCoop.Runtime
             if (_visible == visible) return;
 #if EMBEDDED_HOST_PREVIEW
             CloseHostSetup();
+            CloseRelayJoin(_relayJoinWindow);
 #endif
             if (visible)
             {

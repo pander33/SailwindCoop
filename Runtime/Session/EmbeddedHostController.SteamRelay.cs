@@ -18,7 +18,11 @@ namespace SailwindCoop.Runtime
         internal bool HasStagedSteamRelay => _relayAttempt != null && _relayTicket != null;
 
         private bool IsSteamRelayAdvertising =>
-            !_disposed && !RecoveryRequired && _relayPermit != null && _relayLifetime.MayAdvertise(_relayPermit);
+            !_disposed && !RecoveryRequired && _relayPermit != null &&
+#if EMBEDDED_HOST_PREVIEW
+            PrivateListenerAvailable() &&
+#endif
+            _relayLifetime.MayAdvertise(_relayPermit);
 
         internal bool TryStageSteamRelay(EmbeddedStartCandidates.Ticket ticket, int boundPort,
             EmbeddedGuestAdmission admission, bool relayOnly,
@@ -28,11 +32,11 @@ namespace SailwindCoop.Runtime
             if (_disposed || RecoveryRequired || ticket == null || boundPort <= 0 || boundPort > ushort.MaxValue ||
                 admission == null || _relayAttempt != null || _relayTicket != null)
                 return false;
-            if (!_startCandidates.OwnsCandidate(ticket)) return false;
+            if (!_startCandidates.TryObserveBoundSocket(ticket, boundPort, out var socketOpen)) return false;
 
-            bool WorldAlive() => !_disposed && !RecoveryRequired && ReferenceEquals(_relayTicket, ticket) &&
-                _startCandidates.TryDescribeOwnerLoopback(ticket, out int currentPort) && currentPort == boundPort;
-            bool MayAcceptNew() => WorldAlive() && !_menuStopInProgress &&
+            // The carrier outlives the running world: after the final save it still delivers the farewell.
+            bool WorldAlive() => ReferenceEquals(_relayTicket, ticket) && socketOpen();
+            bool MayAcceptNew() => !_disposed && !RecoveryRequired && WorldAlive() && !_menuStopInProgress &&
                 _startCandidates.CanAcceptEmbeddedRelayGuests(ticket);
 
             Func<EmbeddedRelayAdapter> create = () =>
@@ -157,6 +161,7 @@ namespace SailwindCoop.Runtime
             if (ticket == null || !ReferenceEquals(_relayTicket, ticket)) return;
 #if EMBEDDED_HOST_PREVIEW
             RetireRelayInvitePreview();
+            DepartPrivateRelay(_relayAttempt);
 #endif
             var permit = _relayPermit;
             _relayPermit = null;
@@ -177,7 +182,12 @@ namespace SailwindCoop.Runtime
         internal void PumpSteamRelayToWorld(OwnerLink link)
         {
             var attempt = _relayAttempt;
-            if (attempt == null || link == null || !ReferenceEquals(_relayTicket, link.Owner.Candidate)) return;
+            if (attempt == null || link == null || !ReferenceEquals(_relayTicket, link.Owner.Candidate) ||
+                !_startCandidates.TryDescribeOwnerLoopback(_relayTicket, out _)) return; // Nothing enters a draining world.
+#if EMBEDDED_HOST_PREVIEW
+            PollPrivateRelayListener(link);
+            if (!ReferenceEquals(attempt, _relayAttempt)) return;
+#endif
             _relayLifetime.PumpToWorld(attempt);
         }
 
@@ -195,6 +205,9 @@ namespace SailwindCoop.Runtime
             permit = null;
             var current = _relayPermit;
             if (link == null || current == null ||
+#if EMBEDDED_HOST_PREVIEW
+                !PrivateListenerAvailable() ||
+#endif
                 !ReferenceEquals(_activeOwnerLink, link) ||
                 !ReferenceEquals(_relayTicket, link.Owner?.Candidate) ||
                 current.JoinGeneration != link.Ticket ||
