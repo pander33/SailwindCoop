@@ -10,11 +10,34 @@ namespace SailwindCoop.Sync
     internal sealed class BoatAuthority
     {
         public static BoatAuthority Instance { get; private set; }
-        private readonly CoopNet _classicNet;
+        // The poses are short-lived activity hints, never a vessel lease.
+        private readonly struct ActivityCut
+        {
+            private readonly DedicatedClientSession _client;
+            private readonly NetPeer _peer;
+            private readonly long _ticket;
+            private readonly ulong _session, _world;
+            private readonly uint _bubble, _epoch;
+
+            internal ActivityCut(DedicatedClientSession client, NetPeer peer, CoopSessionContext authority)
+            {
+                _client = client; _peer = peer; _ticket = client.JoinTicket;
+                _session = client.SessionId; _world = client.WorldEpoch;
+                _bubble = authority.ActiveBubbleId; _epoch = authority.ActiveBubbleEpoch;
+            }
+
+            internal bool Current(CoopBehaviour runtime) =>
+                _client != null && _ticket > 0 && _session != 0 && _world != 0 && _bubble != 0 && _epoch != 0 &&
+                ReferenceEquals(runtime?.Dedicated, _client) &&
+                _client.JoinTicket == _ticket && _client.SessionId == _session && _client.WorldEpoch == _world &&
+                _client.IsServerPeer(_peer) && runtime.Authority?.ActiveBubbleId == _bubble &&
+                runtime.Authority.ActiveBubbleEpoch == _epoch;
+        }
+
+        private ActivityCut _cut;
         private struct Pose { public ushort Boat; public CoordFrame Frame; public Vector3 Pos; public float Received; }
         private readonly Dictionary<uint, Pose> _poses = new Dictionary<uint, Pose>();
-        internal BoatAuthority() : this(null) { }
-        public BoatAuthority(CoopNet net) { _classicNet = net; Instance = this; }
+        internal BoatAuthority() => Instance = this;
 
         public static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
         public static bool Finite(Vector3 value) => Finite(value.x) && Finite(value.y) && Finite(value.z);
@@ -25,30 +48,35 @@ namespace SailwindCoop.Sync
             return norm > 0.5f && norm < 1.5f;
         }
 
-        private uint ResolvePoseActor(CoopBehaviour runtime, NetPeer peer, uint claimedActor)
-        {
-            if (claimedActor == 0) return 0;
-            if (runtime?.HasDedicatedSceneOrTransition == true)
-                return runtime.IsDedicatedPlaying && runtime.IsCurrentDedicatedDispatch(peer) ? claimedActor : 0u;
+        private static uint ResolvePoseActor(CoopBehaviour runtime, NetPeer peer, uint claimedActor) =>
+            runtime?.IsDedicatedPlaying == true && runtime.IsCurrentDedicatedDispatch(peer) ? claimedActor : 0u;
 
-            uint actor = _classicNet?.PlayerNetIdForPeer(peer) ?? 0u;
-            return actor == claimedActor ? actor : 0u;
+        private bool TryStartActivityCut(CoopBehaviour runtime, NetPeer peer)
+        {
+            if (runtime?.Dedicated == null || !ReferenceEquals(runtime, CoopBehaviour.Instance) ||
+                !SessionGateway.IsBubbleLeader() || !runtime.IsCurrentDedicatedDispatch(peer)) return false;
+            if (_cut.Current(runtime)) return true;
+            _poses.Clear();
+            _cut = new ActivityCut(runtime.Dedicated, peer, runtime.Authority);
+            return _cut.Current(runtime);
         }
+
+        private bool CanUseActivity(ushort boat) =>
+            boat != BoatLocator.NoBoat && _cut.Current(CoopBehaviour.Instance) && SessionGateway.SimulatesBoat(boat);
 
         public void Record(PlayerStateMsg msg, NetPeer peer)
         {
-            uint actor = ResolvePoseActor(CoopBehaviour.Instance, peer, msg.NetId);
-            if (actor == 0 || !Finite(msg.Pos)) return;
-            if (msg.Frame != CoordFrame.Boat && msg.Frame != CoordFrame.World) return;
+            if (msg == null) return;
+            var runtime = CoopBehaviour.Instance;
+            uint actor = ResolvePoseActor(runtime, peer, msg.NetId);
+            if (actor == 0 || !Finite(msg.Pos) || msg.Frame != CoordFrame.Boat && msg.Frame != CoordFrame.World ||
+                !TryStartActivityCut(runtime, peer)) return;
             _poses[actor] = new Pose { Boat = msg.BoatIndex, Frame = msg.Frame, Pos = msg.Pos, Received = Time.unscaledTime };
         }
 
         public bool AnyActorNear(Transform boat, float radius)
         {
-            bool canObserve = CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true
-                ? SessionGateway.IsBubbleLeader()
-                : CoopNet.IsP2PHost(_classicNet);
-            if (!canObserve || boat == null || !Finite(radius) || !CoordSpace.Ready) return false;
+            if (boat == null || !Finite(radius) || !CoordSpace.Ready || !CanUseActivity(BoatLocator.IndexOf(boat))) return false;
             foreach (var pose in _poses.Values)
             {
                 if (Time.unscaledTime - pose.Received > 5f) continue; // Smooth activity through brief packet loss.
@@ -67,6 +95,10 @@ namespace SailwindCoop.Sync
         }
 
         public void ClearActor(uint actor) { _poses.Remove(actor); }
-        public void Clear() { _poses.Clear(); }
+        public void Clear()
+        {
+            _poses.Clear();
+            _cut = default;
+        }
     }
 }

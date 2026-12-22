@@ -544,6 +544,12 @@ internal static partial class Program
                 Console.WriteLine("M2 charts: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--m2-boat-activity-only"))
+            {
+                Test("Distant boat activity uses the current WorldServer pose route", VerifyM2BoatAuthorityRoute);
+                Console.WriteLine("M2 boat activity: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--fast-reconnect-only"))
             {
                 FastReconnectTests.Run(Test, FindRepoRoot, ResolveGameRootDir, WithRuntimeAssembly);
