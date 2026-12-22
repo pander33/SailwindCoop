@@ -30,6 +30,31 @@ internal static partial class Program
             dispatch.Body.Instructions.Where(i => i.Operand is MethodReference m && m.DeclaringType.Name == "HouseDoorSync")
                 .Select(i => ((MethodReference)i.Operand).Name).SequenceEqual(new[] { "OnHouseDoor" }),
             "The live WorldServer delivery remains, without Classic door baselines or transport dependencies");
+        var teleport = types.Single(t => t.Name == "BoatTeleport");
+        MethodDefinition TeleportMethod(string name) => teleport.Methods.Single(m => m.Name == name);
+        string[] CallsTo(string name) => TeleportMethod(name).Body.Instructions.Select(i => i.Operand)
+            .OfType<MethodReference>().Select(m => m.Name).ToArray();
+        bool CallsInOrder(string method, params string[] expected)
+        {
+            var calls = CallsTo(method);
+            int after = 0;
+            foreach (string name in expected)
+            {
+                int next = Array.IndexOf(calls, name, after);
+                if (next < 0) return false;
+                after = next + 1;
+            }
+            return true;
+        }
+        Assert(!teleport.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
+            teleport.Methods.Where(m => m.IsConstructor).Single().Parameters.Single().ParameterType.Name == "PlayerSync" &&
+            !CallsTo("PickBoat").Contains("get_RosterSnapshot") &&
+            CallsInOrder("PickBoat", "IsWorldServerDeckUnavailable", "PickBubbleBoat", "Usable", "FindBoats", "IsChildOf"),
+            "The recovery pick fence precedes the WorldServer path and Solo's last-deck / selected-owner fallback");
+        Assert(CallsInOrder("PickBubbleBoat", "IsEligibleBubbleBoat", "get_LocalBoat", "get_PendingSpawnGrant",
+                "ResolveBoatTransform", "IsEligibleBubbleBoat", "FindBoats", "IsChildOf", "get_LeaderNetId", "FindAllBoats") &&
+            CallsInOrder("IsEligibleBubbleBoat", "IsFarGhostProxy", "IndexOf", "SimulatesBoat", "DrivesRemoteBoat", "WalkCopy"),
+            "WorldServer keeps its personal / granted / owned preference and rejects non-local or proxy decks");
         var dirt = types.Single(t => t.Name == "DirtSync");
         var ready = dirt.Methods.Single(m => m.Name == "get_WorldReady");
         Assert(ready.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "get_Connected") &&
@@ -73,6 +98,7 @@ internal static partial class Program
                 void Apply(object peer) => doorType.GetMethod("OnHouseDoor").Invoke(door, new[] { msg, peer });
 
                 Phase("LoadingBootstrap");
+                Assert(Denied(false), "A staging client without an assigned bubble must not fall through to a Solo boat");
                 Apply(current);
                 Assert(targets.Count == 0 && Denied(false), "world loading cannot replay a door or choose a Solo deck");
                 Phase("WaitingCatchUp");
@@ -102,7 +128,7 @@ internal static partial class Program
                 Assert(targets.Count == 0 && Denied(true) && Denied(false),
                     "a retained replica cannot accept stale door state or use a retained or Solo deck");
                 copy.SetValue(coop, false);
-                Assert(!Denied(false), "a genuine offline/Solo scene keeps its local deck selection");
+                Assert(!Denied(false) && !Denied(true), "a genuine offline/Solo scene keeps its local deck selection");
             }
             finally
             {
