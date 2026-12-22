@@ -184,7 +184,8 @@ namespace SailwindCoop.WorldServer
             if (durable != HasDurableCommandLayoutIn(worldDir))
                 throw new InvalidDataException("The selected checkpoint and durable world layout do not match.");
             if (!durable) return;
-            if (DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(worldDir)) != world.RequiredDurableFeatures)
+            var disk = DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(worldDir));
+            if (!DurableWorldLayout.MarkerCovers(disk, world.RequiredDurableFeatures))
                 throw new InvalidDataException("Checkpoint required features do not match the durable world marker.");
 
             foreach (string pointerName in new[]
@@ -197,8 +198,8 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Checkpoint pointer must be a regular local file.");
                 if (!TryReadManifestFile(pointerPath, out GenerationManifest alternative) || alternative.Generation <= 0) continue;
                 if (alternative.SchemaVersion != WorldDatabase.DurableCommandSchemaVersion ||
-                    alternative.RequiredDurableFeatures != loaded.RequiredDurableFeatures ||
-                    loaded.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures &&
+                    !DurableWorldLayout.MarkerCovers(disk, alternative.RequiredDurableFeatures) ||
+                    DedicatedWorldProfile.IsPlayableLayout(loaded.RequiredDurableFeatures) &&
                         !string.Equals(alternative.WorldId, world.WorldId, StringComparison.Ordinal))
                     throw new InvalidDataException("An incompatible checkpoint pointer exists in a durable command world.");
                 string genDir = Path.Combine(worldDir, "generations",
@@ -427,7 +428,7 @@ namespace SailwindCoop.WorldServer
             if (snapshot.IsDurableCommandWorld != HasDurableCommandLayout)
                 throw new InvalidDataException("Cannot publish a world checkpoint outside its storage layout.");
             if (snapshot.IsDurableCommandWorld &&
-                DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(_worldDir)) != snapshot.RequiredDurableFeatures)
+                !DurableWorldLayout.MarkerCovers(DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(_worldDir)), snapshot.RequiredDurableFeatures))
                 throw new InvalidDataException("Cannot publish a checkpoint with different required durable world features.");
             // Missing external dependencies are an ordinary pre-publication refusal,
             // not a new layout, a profile fence, or a staged generation.

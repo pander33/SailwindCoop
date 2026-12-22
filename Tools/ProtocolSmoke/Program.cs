@@ -421,6 +421,7 @@ namespace ProtocolSmoke
                 PeerExt.ChannelFor(MsgType.MooringCarryCancel) != PeerExt.ChannelFor(MsgType.MooringCarryRequest))
                 failures.Add("Native 1.0.3 mooring cancel bytes, direction or ordered channel drift");
             ScopedAuthorityProtocolTests.Run(failures);
+            ModWorldOperationProtocolTests.Run(failures);
             NativeLampSocketWireTests.Run(failures);
             NativeLampSocketProjectionTests.Run(failures);
             TestHorizonVisualWire(failures);

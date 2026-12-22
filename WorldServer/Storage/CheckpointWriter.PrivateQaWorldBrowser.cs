@@ -99,7 +99,7 @@ namespace SailwindCoop.WorldServer
             if (manifest == null || manifest.WorldId != id.ToString("N") || manifest.Generation <= 0 ||
                 manifest.Generation >= long.MaxValue - 1 ||
                 manifest.SchemaVersion != WorldDatabase.DurableCommandSchemaVersion ||
-                manifest.RequiredDurableFeatures != DedicatedWorldProfile.RequiredFeatures)
+                !DedicatedWorldProfile.IsPlayableLayout(manifest.RequiredDurableFeatures))
                 throw new InvalidDataException("This world has no current Dedicated checkpoint.");
 
             string generation = Path.Combine(_generationsDir, manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));

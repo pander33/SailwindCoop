@@ -1,0 +1,196 @@
+using System;
+using System.IO;
+using System.Linq;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+using Wire = SailwindCoop.Net.ModWorldOperationWire;
+
+internal static partial class Program
+{
+    private static void ExerciseWorldOperation(string root)
+    {
+        Guid run=Guid.NewGuid(), rejectedId=Guid.NewGuid();
+        var cfg = new ServerConfig {WorldId="v5-world-operation",WorldName="Transactions",Port=0,UseRealStarterWorld=false,
+            ShareMods=false,DurableCommandWorld=true,DurableNativeConsumptionV1=true,CrewMode=ServerConfig.CrewModeSoloTeams,
+            CheckpointIntervalSeconds=600};
+        var a=IdentityCrypto.GenerateIdentity();var b=IdentityCrypto.GenerateIdentity();
+        var registration=MakeModRec(V5Guid,ModRequirementPolicy.ClientOptional);
+        registration.Flags |= Wire.RegistrationFlag | ModScopeWire.ScopeAwareRegistration;
+        uint mod=registration.ModId;
+        var secondRegistration=MakeModRec("org.sailwind.tests.receipts.other",ModRequirementPolicy.ClientOptional);
+        secondRegistration.Flags |= Wire.RegistrationFlag; uint otherMod=secondRegistration.ModId;
+        var t=new ModApiSmokeTransport();
+        var host=V5Host(root,t,null,cfg);
+        ushort boat=host.Database.Vessels.Values.First().BoatIndex;
+        uint first=0,second=0; var routes=new System.Collections.Generic.Dictionary<uint,uint>();
+        // Fixture author provides an exact price, prefab, placement and state recipe. It is not
+        // handed the proposed price/value, so it cannot accidentally approve arbitrary client terms.
+        Wire.Request Expected(ModWorldRecipeContext c)
+        {
+            var id=c.RequestId;
+            Wire.State priceState() => new Wire.State{Write=new ModStateWriteOp{Scope=ModStateScope.Global,KeyId=21,
+                WritePolicy=ModWritePolicy.TransactionalCasOnly,OpFlags=ModStateOpFlags.Persistent|ModStateOpFlags.CheckExpectedRevision,Value=new byte[]{8}}};
+            if(c.ToConsume.Length==1 && c.ToConsume[0]?.PrefabIndex==89 && c.ToUpdate.Length==1 && c.ToUpdate[0]?.PrefabIndex==93)
+                return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=500,
+                    Consumed=new[]{new Wire.Item{Id=c.ToConsume[0].ItemId}},Updated=new[]{new Wire.Item{Id=c.ToUpdate[0].ItemId,Amount=3,Health=60}},
+                    Created=new[]{new Wire.Spawn{PrefabIndex=82,Pos=Vector3.zero,Rot=Quaternion.identity,Amount=1},
+                        new Wire.Spawn{PrefabIndex=80,BoatIndex=boat,Rot=Quaternion.identity,Amount=2}},
+                    States=new[]{priceState(),new Wire.State{CreatedIndex=1,Write=new ModStateWriteOp{Scope=ModStateScope.Item,KeyId=22,
+                        WritePolicy=ModWritePolicy.ScopeAuthorityOnly,Value=new byte[]{7}}}}};
+            if(c.ToConsume.Length==1 && c.ToUpdate.Length==0 && c.ToConsume[0]?.PrefabIndex==89)
+                return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=1,Consumed=new[]{new Wire.Item{Id=c.ToConsume[0].ItemId}}};
+            if(c.ToConsume.Length!=0 || c.ToUpdate.Length!=0) return null;
+            if(c.Player.PlayerId==a.PlayerId) return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=2000};
+            if(c.Player.PlayerId==b.PlayerId) return new Wire.Request{Id=id,ChargeRegion=0,ChargeAmount=100,States=new[]{priceState()}};
+            return null;
+        }
+        Wire.Request OtherRule(ModWorldRecipeContext c) => new Wire.Request{Id=c.RequestId, States=new[]{new Wire.State{Write=new ModStateWriteOp{
+            Scope=ModStateScope.Global,KeyId=57,WritePolicy=ModWritePolicy.TransactionalCasOnly,OpFlags=ModStateOpFlags.Persistent|ModStateOpFlags.CheckExpectedRevision,Value=new byte[]{4}}}}};
+        uint Join(uint sid,ClientIdentity who,bool expectGrant=true)
+        {
+            var net=AuthenticateModClient(host,t,sid,who,"Sailor"+sid,new[]{registration,secondRegistration},out var rejected,null,
+                gameVersion:"1.0.5",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1,nativeDomains:NativeDomainContract.Meals);
+            Assert(net!=0 && !rejected,"V5 client admitted: "+string.Join(";",t.Disconnects.Select(x=>x.Detail)));
+            Assert(((V5Ack(t,sid).EffectiveModApis.Single(x=>x.ModId==mod).NegotiatedFlags&Wire.NegotiatedFlag)!=0)==expectGrant,"V5 feature negotiated.");
+            routes[sid]=net; return net;
+        }
+        Wire.Reply Send(uint sid,Wire.Request q,uint? domain=null)
+        {
+            int before=t.Sent.Count; q.Attempt=Guid.NewGuid();
+            SendModWireMsg(host,sid,new ModPacketReliableMsg {RoutingTarget=ModRoutingTarget.ToWorldServer,
+                PeerNetId=routes[sid],BubbleEpoch=q.BubbleEpoch,ModId=domain??mod,MessageId=Wire.RequestId,Payload=Wire.Encode(q)});
+            var packet=t.Sent.Skip(before).Where(p=>p.SessionId==sid).Select(p=>p.Msg).OfType<ModPacketReliableMsg>().LastOrDefault(p=>p.MessageId==Wire.ResponseId && p.ModId==(domain??mod));
+            Assert(packet!=null && packet.PeerNetId==1,"Expected a WorldServer reply.");
+            if(!Wire.TryRead(packet.Payload,out Wire.Reply response) || response.Attempt!=q.Attempt)throw new Exception("Invalid v5 reply.");return response;
+        }
+        try
+        {
+            Join(9,IdentityCrypto.GenerateIdentity(),false);
+            host.OnPeerDisconnected(9,"end no-provider scenario");
+            using var provider=host.Economy.RegisterModWorldRecipe(mod,registration.SchemaVersion,Expected);
+            using var provider2=host.Economy.RegisterModWorldRecipe(otherMod,secondRegistration.SchemaVersion,OtherRule);
+            uint netA=Join(10,a),netB=Join(11,b);
+            var pA=host.Database.Players[a.PlayerId]; pA.Currencies[0]=1000;
+            var pB=host.Database.Players[b.PlayerId]; pB.Currencies[0]=1000;
+            pA.SupportKind=pB.SupportKind=SupportAnchorKind.Shore;
+            pA.SupportPos=pB.SupportPos=Vector3.zero;
+            host.StepClustering(500000L,forceRun:true);
+            uint epoch=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(netA)).BubbleEpoch;
+            const uint remove=780,update=781;
+            host.Database.Items[remove]=new ItemRecord {ItemId=remove,PrefabIndex=89,Placement=ItemPlacementKind.PlayerBelt,HolderPlayerId=a.PlayerId};
+            pA.BeltItemIds[1]=remove;
+            host.Database.Items[update]=new ItemRecord {ItemId=update,PrefabIndex=93,Placement=ItemPlacementKind.PlayerHand,HolderPlayerId=a.PlayerId};
+            host.Receipts.Add(new OperationReceiptRecord {PlayerId=a.PlayerId,ClientRequestGuid=run,OperationId=host.Database.LastOperationId,
+                OpKind=(ushort)WalOpKind.ShopBuy, Status=(byte)OperationReceiptStatus.Applied,UtcMs=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),ResultPayload=new byte[]{6}});
+            host.WriteEmbeddedCheckpoint(); // persist native preimages; the next restart must recover only the compound WAL frame.
+            Assert((host.Database.RequiredDurableFeatures & DurableWorldFeatures.ModWorldOperationsV1)==0,"No marker before first operation.");
+            host.Database.Items[update].ItemRevision=8; // arrived from the current leader after the checkpoint
+            host.Database.Items[update].LocalPos=new Vector3(2,3,4);
+            host.Database.Items[update].LastConfirmedPos=new Vector3(20,30,40); // normal offline hand release returns to this exact support pose.
+            var q=new Wire.Request {Id=run,BubbleEpoch=epoch,Consumed=new[]{new Wire.Item {Id=remove,Revision=1}},
+                Updated=new[]{new Wire.Item {Id=update,Revision=8,Amount=3,Health=60}},ChargeRegion=0,ChargeAmount=500,
+                Created=new[]{new Wire.Spawn{PrefabIndex=82,Pos=Vector3.zero,Rot=Quaternion.identity,Amount=1},
+                    new Wire.Spawn{PrefabIndex=80,BoatIndex=boat,Rot=Quaternion.identity,Amount=2}},
+                States=new[]{new Wire.State { Write=new ModStateWriteOp {Scope=ModStateScope.Global,KeyId=21,WritePolicy=ModWritePolicy.TransactionalCasOnly,
+                    OpFlags=ModStateOpFlags.Persistent|ModStateOpFlags.CheckExpectedRevision,Value=new byte[]{8}}},new Wire.State{CreatedIndex=1,
+                    Write=new ModStateWriteOp {Scope=ModStateScope.Item,KeyId=22,WritePolicy=ModWritePolicy.ScopeAuthorityOnly,Value=new byte[]{7}}}}
+            };
+            var cheap=new Wire.Request{Id=rejectedId,BubbleEpoch=epoch,ChargeRegion=0,ChargeAmount=2000};
+            var beforeRule=host.Database.LastOperationId;
+            var wrongTerms=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=epoch,ChargeRegion=0,ChargeAmount=3};
+            var notApproved=Send(10,wrongTerms);
+            Assert(!notApproved.Durable && notApproved.Status==OperationReceiptStatus.Rejected && beforeRule==host.Database.LastOperationId &&
+                pA.Currencies[0]==1000,"Unrecognized effects never elect a world layout, write a receipt or charge.");
+            var tooExpensive=Send(10,cheap); Assert(tooExpensive.Durable && tooExpensive.Intent.SequenceEqual(Wire.IntentHash(cheap)) && tooExpensive.Status==OperationReceiptStatus.Rejected && pA.Currencies[0]==1000,
+                "Insufficient funds change nothing: "+tooExpensive.Error);
+            pA.Currencies[0]=3000;
+            Assert(Send(10,cheap).Status==OperationReceiptStatus.Rejected && pA.Currencies[0]==3000,
+                "A previously rejected purchase cannot execute later after funds arrive.");
+            pA.Currencies[0]=1000;
+            q.Id=Guid.NewGuid();q.Updated[0].Revision=999; Assert(Send(10,q).Status==OperationReceiptStatus.Conflict && host.Database.Items[remove].Placement==ItemPlacementKind.PlayerBelt &&
+                pA.Currencies[0]==1000,"Stale source cannot partially charge or consume."); q.Updated[0].Revision=8; q.Id=run;
+            var applied=Send(10,q);Assert(applied.Status==OperationReceiptStatus.Applied,"Compound request applied: "+applied.Error);
+            Assert(applied.Created.Length==2 && (host.Database.RequiredDurableFeatures&DurableWorldFeatures.ModWorldOperationsV1)!=0,"World elected durable mod operations.");
+            first=applied.Created[0];second=applied.Created[1];
+            Assert(host.Database.Items[first].PrefabIndex==82 && host.Database.Items[second].PrefabIndex==80 &&
+                host.Database.Items[second].Placement==ItemPlacementKind.VesselDeck && host.Database.Items[update].Amount==3 &&
+                host.Database.Items[update].Health==60 && host.Database.Items[update].Placement==ItemPlacementKind.PlayerHand &&
+                pA.Currencies[0]==500 && pA.BeltItemIds[1]==0 && host.Database.Items[remove].Placement==ItemPlacementKind.Tombstone,"Item, custody, wallet and belt changed once.");
+            Assert(host.ModApi.TryGetGlobal(mod,21,out var global,out _) && global.Single()==8 &&
+                host.ModApi.TryGetItem(second,mod,22,out var state,out _) && state.Single()==7,"New-ID and global mod state changed together.");
+            var messages=t.Sent.Where(x=>x.SessionId==11).Select(x=>x.Msg).ToArray();
+            Assert(messages.OfType<DespawnObjectMsg>().Any(x=>x.InstanceId==(int)remove) &&
+                messages.OfType<BubbleControlEnvelopeMsg>().Any(x=>x.SubType==NativeConsumptionWire.PublicItem &&
+                    NativeConsumptionWire.TryItem(x.Payload,out var u) && u.Item==update && u.Amount==3) &&
+                messages.OfType<ModStateDeltaMsg>().Any(x=>x.Entries.Any(e=>e.KeyId==21)),
+                "Second client saw the removal, non-positional hand update and state change.");
+            q.Updated[0].Revision=2;q.BubbleEpoch++;Assert(Send(10,q).Created.SequenceEqual(applied.Created) && pA.Currencies[0]==500,"Retry returns old IDs, no new debit.");
+            q.ChargeAmount++; var reused=Send(10,q); Assert(reused.Status==OperationReceiptStatus.Conflict && !reused.Durable,"Different terms, same ID: no receipt for the distinct intent.");
+            var compete=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=epoch,ChargeRegion=0,ChargeAmount=100,States=new[]{q.States[0]}};
+            Assert(Send(11,compete).Status==OperationReceiptStatus.Conflict && pB.Currencies[0]==1000,"Losing a state CAS does not spend the second player's money.");
+            var sameId=new Wire.Request{Id=run,BubbleEpoch=epoch,States=new[]{new Wire.State{Write=new ModStateWriteOp{Scope=ModStateScope.Global,
+                KeyId=57,WritePolicy=ModWritePolicy.TransactionalCasOnly,OpFlags=ModStateOpFlags.Persistent|ModStateOpFlags.CheckExpectedRevision,Value=new byte[]{4}}}}};
+            var independent=Send(10,sameId,otherMod);
+            Assert(independent.Durable && independent.Status==OperationReceiptStatus.Applied && independent.Created.Length==0 &&
+                host.Receipts.TryGet(a.PlayerId,run,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out var original) && original.ResultPayload.SequenceEqual(new byte[]{6}),
+                "Identical IDs across two mods and the legacy economy keep three distinct results.");
+            var other=new Vector3(12000f,0f,12000f);
+            SendModWireMsg(host,11,new PlayerStateMsg{NetId=netB,Frame=CoordFrame.World,Pos=other,Rot=Quaternion.identity});
+            pB.SupportPos=other;
+            for(int i=1;i<=80;i++)host.StepClustering(500000L+i*250L,forceRun:true);
+            var own=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(netA));
+            var away=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(netB));
+            Assert(own.BubbleId!=away.BubbleId,"Two independent gameplay bubbles.");
+            const uint cart=797;
+            var stored=new ItemRecord{ItemId=cart,PrefabIndex=89,SceneKey=VanillaSaveImporter.EncodeItemMetadataKey(0,100),
+                LocalPos=new Vector3(3,0,2),LastConfirmedPos=new Vector3(3,0,2),DaysInStorage=7,CargoStorageLastCountedDay=15,CargoStorageStayRevision=3};
+            host.Database.Items[cart]=stored;
+            host.OnPacketReceived(10,ModScopeWire.WriteExecutorReady(mod,true));
+            host.StepClustering(521000L,forceRun:true);
+            Assert(WorldServerHost.CargoCarrierIndex(stored)==0 && host.ModAuthorityFor(new ModStateKey{Scope=ModStateScope.Item,ModId=mod,EntityUInt=cart})==netA,
+                "This is the nearby player's ordinary cart, independent of the fee/managed-carrier service.");
+            var cartReq=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=own.BubbleEpoch,Consumed=new[]{new Wire.Item{Id=cart,Revision=1}},ChargeRegion=0,ChargeAmount=1};
+            var cartReply=Send(10,cartReq);
+            Assert(cartReply.Status==OperationReceiptStatus.Rejected && cartReply.Error.Contains("reserved") && pA.Currencies[0]==500 &&
+                stored.Placement==ItemPlacementKind.WorldShore && stored.DaysInStorage==7 && stored.CargoStorageLastCountedDay==15 &&
+                stored.CargoStorageStayRevision==3,"Neither using nor retiring cart cargo may disturb its authoritative storage calendar.");
+            const uint foreign=798;
+            host.Database.Items[foreign]=new ItemRecord{ItemId=foreign,PrefabIndex=89,Placement=ItemPlacementKind.PlayerHand,HolderPlayerId=b.PlayerId};
+            var foreignReq=new Wire.Request{Id=Guid.NewGuid(),BubbleEpoch=own.BubbleEpoch,Consumed=new[]{new Wire.Item{Id=foreign,Revision=1}},ChargeRegion=0,ChargeAmount=1};
+            Assert(Send(10,foreignReq).Status==OperationReceiptStatus.Rejected && host.Database.Items[foreign].Placement==ItemPlacementKind.PlayerHand &&
+                pA.Currencies[0]==500,"No debit or item change for another group's property.");
+        }
+        finally {host.SimulateCrashDispose();}
+        string dir=Path.Combine(root,cfg.WorldId), mark=Path.Combine(dir,CheckpointWriter.DurableCommandArchiveMarker);
+        var realMarker=File.ReadAllBytes(mark);
+        try
+        {
+            File.WriteAllBytes(mark,DurableWorldLayout.Encode(DurableWorldLayout.Decode(realMarker)&~DurableWorldFeatures.ModWorldOperationsV1));
+            bool refused=false;try {WalJournal.ScanReadOnlyForTransfer(dir,0);}catch(InvalidDataException){refused=true;}
+            Assert(refused,"Refuse offline replay with a journal but no physical downgrade fence.");
+        }
+        finally {File.WriteAllBytes(mark,realMarker);}
+        t=new ModApiSmokeTransport();host=V5Host(root,t,null,cfg);
+        try
+        {
+            Assert(host.ReplayedWalRecords>0 && host.Database.Players[a.PlayerId].Currencies[0]==500 &&
+                host.Database.Items[781].Health==60 && host.Database.Items[781].Placement==ItemPlacementKind.WorldShore && host.Database.Items[781].LocalPos==new Vector3(20,30,40) && host.ModApi.TryGetItem(second,mod,22,out var value,out _) && value.Single()==7,
+                "Crash replay: WAL="+host.ReplayedWalRecords+", balance="+host.Database.Players[a.PlayerId].Currencies[0]+", health="+host.Database.Items[781].Health+", pose="+host.Database.Items[781].LocalPos.x+","+host.Database.Items[781].LocalPos.y+","+host.Database.Items[781].LocalPos.z+", placement="+host.Database.Items[781].Placement+", state="+host.ModApi.TryGetItem(second,mod,22,out _,out _));
+            Assert(host.Receipts.TryGet(a.PlayerId,run,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),out var original) && original.ResultPayload.SequenceEqual(new byte[]{6}),"Typed results never replace the generic economy receipt after restart.");
+            using var provider=host.Economy.RegisterModWorldRecipe(mod,registration.SchemaVersion,Expected);
+            using var provider2=host.Economy.RegisterModWorldRecipe(otherMod,secondRegistration.SchemaVersion,OtherRule);
+            Join(12,a);
+            var q=new Wire.Request{Id=run,StatusOnly=true};
+            ulong cut=host.Database.LastOperationId;
+            var refused=Send(12,new Wire.Request{Id=rejectedId,StatusOnly=true});
+            Assert(refused.Durable && refused.Status==OperationReceiptStatus.Rejected && cut==host.Database.LastOperationId,"Restart preserves a final refusal without a new WAL record.");
+            var otherResult=Send(12,q,otherMod);
+            Assert(otherResult.Durable && otherResult.Status==OperationReceiptStatus.Applied && otherResult.Created.Length==0,"Each mod recovers only its own result for the same GUID.");
+            var result=Send(12,q);
+            Assert(result.Status==OperationReceiptStatus.Applied && result.Created.SequenceEqual(new[]{first,second}) &&
+                cut==host.Database.LastOperationId,"Read-only status after reconnect needs no new frame.");
+        }
+        finally {host.Dispose();}
+    }
+}

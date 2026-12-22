@@ -23,6 +23,7 @@ namespace SailwindCoop.WorldServer
         AtomicIntentV1 = 4096,
         AtomicCatalogClosureV1 = 8192,
         PaidVesselServiceV1 = 16384,
+        ModWorldOperationsV1 = 32768,
     }
 
     /// <summary>
@@ -64,10 +65,19 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.AtomicIntentV1, "ATOMIC-INTENT-1\n"),
             new FeatureStamp(DurableWorldFeatures.AtomicCatalogClosureV1, "ATOMIC-CATALOG-CLOSURE-1\n"),
             new FeatureStamp(DurableWorldFeatures.PaidVesselServiceV1, "PAID-VESSEL-SERVICE-1\n"),
+            new FeatureStamp(DurableWorldFeatures.ModWorldOperationsV1, "MOD-WORLD-OPERATIONS-1\n"),
         };
+
+        // This is the one feature that may first be elected on an already playable world.
+        // The disk downgrade fence may lead an older checkpoint, but never trail a checkpoint.
+        internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
+            marker == checkpoint || marker == (checkpoint | DurableWorldFeatures.ModWorldOperationsV1);
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
+            if ((features & (DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.AtomicIntentV1)) ==
+                    (DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.AtomicIntentV1))
+                throw new InvalidDataException("Mod operations and the experimental intent layout cannot share a writer.");
             if ((features & (DurableWorldFeatures.AtomicCatalogClosureV1 | DurableWorldFeatures.PaidVesselServiceV1)) != 0 &&
                     (features & DurableWorldFeatures.AtomicIntentV1) == 0 ||
                 (features & (DurableWorldFeatures.NativeShelfCheckoutV1 | DurableWorldFeatures.AtomicIntentV1)) != 0 &&

@@ -489,8 +489,10 @@ namespace SailwindCoop.WorldServer
                 ModApi = new ModStateStore(Database, Economy, Wal, Receipts, Config, PluginHost, EmitLog);
                 ModApi.ServerPluginDeltaEmitted += BroadcastServerPluginDelta;
                 ModApi.ScopeAuthority = ModAuthorityFor;
+                Economy.FenceModOperations = Checkpoints.FenceModWorldOperations;
                 ModRouter = new ModApiRouter(_transport, PluginHost)
                 {
+                    WorldOperationRequest = HandleModWorldOperation,
                     ConsumableRequest = HandleConsumableRequest,
                     IsWorldContentMod = modId => _worldContent != null && _worldContent.Mods.ContainsKey(modId),
                     WorldContentRequest = HandleWorldContentRequest,
@@ -586,6 +588,7 @@ namespace SailwindCoop.WorldServer
 
                 ModCompat = new ServerModCompatCoordinator(Database, Config)
                 {
+                    HasModWorldRecipe = Economy.HasModWorldRecipe,
                     CargoPriceGridActive = _cargoTradeCatalog?.PriceGrid != null,
                     CargoCreditActive = _cargoTradeCatalog?.Credit != null,
                     PairedMarketJournal = offlineMaintenanceMode ? null : new PairedMarketWal(WalTx),

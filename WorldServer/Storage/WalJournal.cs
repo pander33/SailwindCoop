@@ -211,6 +211,7 @@ namespace SailwindCoop.WorldServer
 
             foreach (var record in scanned.AllRecords)
                 if (record.OperationId > checkpointLastOpId) scanned.Replay.Add(record);
+            RequireModOperationMarker(Path.GetDirectoryName(_operationsDir), scanned.AllRecords);
             LastOperationId = through;
             TruncatedTailBytes = 0;
             _pendingStartup = scanned;
@@ -292,6 +293,7 @@ namespace SailwindCoop.WorldServer
                 case WalOpKind.DeckChart: return DurableWorldFeatures.DeckCharts;
                 case WalOpKind.NativeWaterV1: return DurableWorldFeatures.NativeWaterV1;
                 case WalOpKind.NativeShelfCheckoutV1: return DurableWorldFeatures.NativeShelfCheckoutV1;
+                case WalOpKind.ModWorldOperationV1: return DurableWorldFeatures.ModWorldOperationsV1;
                 case WalOpKind.AtomicIntentV1: return DurableWorldFeatures.AtomicIntentV1;
                 case WalOpKind.HandTransferV1: return DurableWorldFeatures.HandTransfersV1;
                 case WalOpKind.NativeWallV1: return DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.NativeWallsV1;
@@ -503,6 +505,7 @@ namespace SailwindCoop.WorldServer
                 ScanSegmentCore(segments[s].Value, allValid, out _, out _);
             }
 
+            RequireModOperationMarker(worldDir, allValid);
             for (int i = 0; i < allValid.Count; i++)
             {
                 WalRecord rec = allValid[i];
@@ -556,7 +559,18 @@ namespace SailwindCoop.WorldServer
                     replay.Add(record);
                 }
             }
+            RequireModOperationMarker(worldDir, replay);
             return replay;
+        }
+
+        // A crash between publishing the fence and checkpointing may leave a newer journal. That is
+        // safe only if the physical downgrade fence is present, for live and offline readers alike.
+        private static void RequireModOperationMarker(string worldDir, List<WalRecord> records)
+        {
+            if (!records.Exists(r => r.OpKind == (ushort)WalOpKind.ModWorldOperationV1)) return;
+            var features = DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(worldDir));
+            if ((features & DurableWorldFeatures.ModWorldOperationsV1) == 0)
+                throw new InvalidDataException("Mod operation journal exists without its required world marker.");
         }
 
         // Return only the files recognized by the strict replay scanner. Copy

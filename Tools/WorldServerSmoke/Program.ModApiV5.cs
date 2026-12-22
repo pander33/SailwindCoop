@@ -14,6 +14,7 @@ internal static partial class Program
 
     private static void RunModApiV5Tests(string tempRoot)
     {
+        Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));
         Test("Mod API v5: the server assigns required mods and leaves the rest optional or inactive",
             () => TestModApiV5WorldPolicy(tempRoot));
         Test("Mod API v5: requirements follow the server config and the Embedded host's version",

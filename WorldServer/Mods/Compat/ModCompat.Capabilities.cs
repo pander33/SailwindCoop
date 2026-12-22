@@ -289,6 +289,11 @@ namespace SailwindCoop.WorldServer
                     if (ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
                     if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
                     if ((c.Flags & ModScopeWire.ScopeAwareRegistration) != 0u) nFlags |= ModScopeWire.ScopesNegotiated;
+                    if (_db?.RequiresNativeConsumption == true &&
+                        (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0 &&
+                        (c.Flags & ModWorldOperationWire.RegistrationFlag) != 0u &&
+                        HasModWorldRecipe?.Invoke(c.ModId, c.SchemaVersion) == true)
+                        nFlags |= ModWorldOperationWire.NegotiatedFlag;
                 }
                 negotiated[i] = new NegotiatedModApiEntry
                 {
