@@ -238,6 +238,7 @@ namespace SailwindCoop.Runtime
         public Action<DedicatedClientSession> OnInPlaceReconnectCompleted;
         public Action<string> OnFastReconnectFallbackRequired;
         public Action<string> OnDisconnected;
+        internal bool RetryableTransportFailure { get; private set; }
         public Action<string> OnAdminCommandResult;
         public Action<ModManifestMsg> OnModManifestReceived;
 #if !THUNDERSTORE
@@ -293,6 +294,7 @@ namespace SailwindCoop.Runtime
             Stop("reconnect", failed: false, preserveHouseScene: !IsActive);
             ClearEmbeddedRelayHistory();
             _joinAttempt.Begin();
+            RetryableTransportFailure = false;
             LastRejectReason = RejectReason.None;
             LastDisconnectReason = "";
 
@@ -351,6 +353,9 @@ namespace SailwindCoop.Runtime
                 EnableStatistics = true,
             };
 
+            // Only a failed UDP start/dial or an unexpected disconnect is a
+            // transport retry. A failed world projection cannot reuse the scene.
+            RetryableTransportFailure = true;
             try
             {
                 bool socketStarted;
@@ -374,6 +379,7 @@ namespace SailwindCoop.Runtime
             if (_serverPeer == null)
                 return ConnectFailed("connect-returned-null", "Could not initiate connection to " + Host + ":" + Port + ".");
 
+            RetryableTransportFailure = false;
             Telemetry.BeginJoinAttempt(JoinTicket, IsLocalEmbeddedOwner, InPlaceReconnectMode);
             Plugin.Logger?.LogInfo("[Dedicated] Connecting to " + Host + ":" + Port + " as " + _playerName);
             return true;
@@ -922,6 +928,7 @@ namespace SailwindCoop.Runtime
             bool preserveHouseScene = (_joinCommitted || InPlaceReconnectMode) &&
                 LastRejectReason == RejectReason.None && string.IsNullOrEmpty(LastDisconnectReason) &&
                 disconnectInfo.Reason != DisconnectReason.RemoteConnectionClose;
+            RetryableTransportFailure = preserveHouseScene && disconnectInfo.Reason != DisconnectReason.ConnectionRejected;
             EndLink("peer-disconnected:" + disconnectInfo.Reason, LastError, preserveHouseScene: preserveHouseScene);
         }
 

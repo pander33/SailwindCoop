@@ -626,7 +626,7 @@ namespace SailwindCoop.WorldServer
             _whitelist = BuildNormalizedSet(config?.WhitelistIds);
             _blacklist = BuildNormalizedSet(config?.BlacklistIds);
             _admins = BuildNormalizedSet(config?.AdminIds);
-            _passcode = config?.Passcode ?? "";
+            _passcode = config?.EffectivePasscode ?? "";
             _adminToken = config?.AdminToken ?? "";
             _requireVerifiedSteamIdentity = config?.RequireVerifiedSteamIdentity == true;
             _steamResolver = steamResolver;

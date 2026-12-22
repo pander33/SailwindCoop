@@ -453,7 +453,7 @@ namespace SailwindCoop.WorldServer
             EmbeddedWorldOrigin origin;
             try { origin = EmbeddedWorldOrigin.RequireExisting(Database, selectedOrigin.OwnerPlayerId, selectedOrigin.OwnerPublicKey); }
             catch (System.IO.InvalidDataException) { return false; }
-            var candidate = new EmbeddedGuestAdmission(this, origin, worldLease, Math.Max(1, Math.Min(250, Config.MaxClients)));
+            var candidate = new EmbeddedGuestAdmission(this, origin, worldLease, Math.Max(1, Math.Min(250, Config.EmbeddedCapacity)));
             if (_transport is LiteNetLibWorldTransport live && !live.TryInstallEmbeddedGuestAdmission(selectedOrigin, candidate))
                 return false;
             admission = _embeddedGuestAdmission = candidate;

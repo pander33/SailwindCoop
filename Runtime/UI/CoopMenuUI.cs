@@ -300,6 +300,9 @@ namespace SailwindCoop.Runtime
 
         private void RefreshHostAddresses()
         {
+#if EMBEDDED_HOST_PREVIEW
+            if (_previewHosting && _previewStatus.LoopbackOnly) { _viewHostAddress = ""; return; }
+#endif
             bool allowLanAddr = _viewIsBubbleHosting;
             if (!allowLanAddr) return;
             int port = _viewIsBubbleHosting && _viewBubbleHostPort > 0 ? _viewBubbleHostPort : Plugin.Cfg.Port.Value;
@@ -457,8 +460,12 @@ namespace SailwindCoop.Runtime
             _logging = Plugin.Logger.Enabled;
 
             bool dedicatedActive = _coop.IsDedicatedActive || (_coop.Dedicated != null && _coop.Dedicated.IsActive);
-            bool dedicatedPlaying = _coop.IsDedicatedPlaying || (_coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.Playing);
+            bool dedicatedPlaying = _coop.IsDedicatedPlaying;
             bool bubbleHosting = _coop.IsBubbleHosting;
+#if EMBEDDED_HOST_PREVIEW
+            SnapshotHostPreview();
+            bubbleHosting |= _previewHosting;
+#endif
             _viewDedicatedActive = dedicatedActive;
             _viewDedicatedPlaying = dedicatedPlaying;
             _viewIsDedicated = dedicatedActive || dedicatedPlaying;
@@ -530,6 +537,14 @@ namespace SailwindCoop.Runtime
             _viewBubbleSteamId = _viewBubbleSteamRelay && SteamLink.Ready ? SteamLink.MyId : 0UL;
             _viewBubbleSteamName = _viewBubbleSteamId != 0UL ? (SteamLink.MyName ?? "") : "";
             _viewBubbleHasSourceSave = bubbleHosting && _coop.EmbeddedHost != null && _coop.EmbeddedHost.HasSourceSave;
+#if EMBEDDED_HOST_PREVIEW
+            if (_previewHosting)
+            {
+                _viewBubbleHostPort = _previewStatus.UdpPort;
+                _viewBubbleHostSummary = _previewStatus.SummaryText;
+                _viewBubbleAcceptingClients = !_previewStatus.Locked;
+            }
+#endif
             if (!_viewDedicatedPlaying)
             {
                 _renameBoatIndex = 0;
@@ -751,6 +766,9 @@ namespace SailwindCoop.Runtime
             _viewInHostWorldCopy = _coop.PendingJoinLeavesHostCopy;
             _viewAdvanced = _technicalSettingsOpen;
             _viewCanUseWorldPause = _coop.CanUseWorldPause;
+#if EMBEDDED_HOST_PREVIEW
+            if (_previewHosting) _viewCanUseWorldPause = false;
+#endif
             _viewAdminCommandPending = _coop.DedicatedAdminCommandPending;
             _viewAdminStatus = _coop.DedicatedAdminStatus();
             _viewWorldPauseLabel = _viewCanUseWorldPause ? _coop.WorldPauseLabel : "";
@@ -856,6 +874,16 @@ namespace SailwindCoop.Runtime
         private void DrawSession()
         {
             GUILayout.BeginVertical(_card);
+#if EMBEDDED_HOST_PREVIEW
+            if (RecoveryScope != null)
+            {
+                GUILayout.Label(RecoveryText, _text);
+                if (GUILayout.Button(RecoveryAction, _smallButton)) StopOwnerRecovery(RecoveryScope);
+                if (GUILayout.Button("Keep reconnecting", _smallButton)) KeepReconnecting();
+                GUILayout.EndVertical();
+                return;
+            }
+#endif
             if (_viewConfirmWorldJoin) { DrawWorldJoinConfirmation(); GUILayout.EndVertical(); return; }
             if (_mode == Mode.Offline && _viewNeedsPasscode)
             {
@@ -898,6 +926,11 @@ namespace SailwindCoop.Runtime
         private void DrawSessionOffline()
         {
             bool canJoin = _viewCanJoin;
+#if EMBEDDED_HOST_PREVIEW
+            if (_previewSetup != null) { DrawHostSetup(); return; }
+            if (canJoin && CanOfferHostPreview &&
+                GUILayout.Button("Host a world", _primaryButton, GUILayout.Height(ButtonHeight))) OpenHostSetup();
+#endif
 
             GUILayout.BeginHorizontal();
             GUILayout.Label("CO-OP", _caption);
@@ -1181,6 +1214,9 @@ namespace SailwindCoop.Runtime
 
         private void DrawSessionBubbleHosting()
         {
+#if EMBEDDED_HOST_PREVIEW
+            if (_previewHosting) { DrawHostControls(); return; }
+#endif
             GUILayout.Label("BUBBLE WORLD SERVER", _caption);
             GUILayout.Label("Hosting embedded bubble world on port " + _viewBubbleHostPort, _text);
             if (_viewBubbleHostSummary.Length > 0)
@@ -1632,6 +1668,9 @@ namespace SailwindCoop.Runtime
         private void SetVisible(bool visible)
         {
             if (_visible == visible) return;
+#if EMBEDDED_HOST_PREVIEW
+            CloseHostSetup();
+#endif
             if (visible)
             {
                 CoopKeybinds.CancelCapture(KeyCaptureSource.GameMenu, playSound: false);

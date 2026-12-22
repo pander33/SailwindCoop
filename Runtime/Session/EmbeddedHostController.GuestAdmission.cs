@@ -22,8 +22,9 @@ namespace SailwindCoop.Runtime
                 if (_guestArmCommitted || !Owner.Client.TryPinGuestOwnerCarrier(this, out int port, out var carrier))
                     return false;
 
-                bool Current() => host != null && !host.RecoveryRequired && ReferenceEquals(host._activeOwnerLink, this) &&
-                    ReferenceEquals(Owner.GuestAdmission, gate) && Attempt.IsObservable(Owner) && IsCurrent(host) && carrier();
+                bool Current() => host != null && !host.RecoveryRequired &&
+                    ReferenceEquals(Owner.GuestAdmission, gate) && Attempt.IsObservable(Owner) &&
+                    (IsCurrent(host) || host.IsPendingOwnerReconnect(this)) && carrier();
                 if (!Current() || !gate.TryArmOwner(Owner.Candidate, this, Ticket, port, Current) || !Current())
                     return false;
                 return _guestArmCommitted = true;

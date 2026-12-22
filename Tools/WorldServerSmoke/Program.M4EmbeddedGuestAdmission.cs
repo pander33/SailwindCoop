@@ -39,6 +39,8 @@ internal static partial class Program
             () => TestM4EmbeddedReservedCapacity(parent, 2));
         Test("M4 capacity one never creates a guest seat, including around owner recovery",
             () => TestM4EmbeddedReservedCapacity(parent, 1));
+        Test("M4 failed owner retry at the scene fence preserves the playing guest and cannot retire a later owner",
+            () => TestM4OwnerRetryAfterFenceLoss(parent));
         Test("M4 stock passcode and removed allowlist still stop the guest before allocating its profile",
             () => TestM4EmbeddedStockAccess(parent));
         Test("M4 owner loss after the guest's lane fences prevents a final grant",
@@ -57,6 +59,34 @@ internal static partial class Program
             () => TestM4EmbeddedOwnerRuntimeControls(parent));
         Test("M4 canonical LAN bind gates LanHost advertisement on owner publication/lock/stop and ListSummaries is strictly read-only",
             () => TestM4EmbeddedLanBindAndOwnedWorldList(parent));
+        Test("M4 session passcode and player limit cannot relax the saved world policy", TestEmbeddedSessionRestrictions);
+    }
+
+    private static void TestEmbeddedSessionRestrictions()
+    {
+        var config = new ServerConfig { WorldId = "m4", MaxClients = 3, EmbeddedSessionLimit = 8,
+            EmbeddedSessionPasscode = "session" };
+        var client = IdentityCrypto.GenerateIdentity();
+        var challenge = Enumerable.Range(1, 32).Select(n => (byte)n).ToArray();
+        var hello = new HelloExtMsg
+        {
+            ProtocolVersion = Protocol.Version, WorldId = config.WorldId, RequestedMode = 1, PlayerName = "Guest",
+            IdentityPubKey = client.PublicKey,
+            AuthSignature = IdentityCrypto.Sign(client.PrivateKey,
+                IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, config.WorldId, client.PublicKey, challenge))
+        };
+        bool Allows(string supplied)
+        {
+            hello.Passcode = supplied;
+            return new IdentityStore(config).AuthorizeJoin(hello, config.WorldId, Protocol.Version, challenge,
+                out _, out _, out _);
+        }
+        Assert(config.EmbeddedCapacity == 3 && !Allows("") && Allows("session"),
+            "an open world can require a session-only code and never exceed its saved limit");
+        config.Passcode = "permanent";
+        config.EmbeddedSessionLimit = 2;
+        Assert(config.EmbeddedCapacity == 2 && !Allows("session") && Allows("permanent"),
+            "a temporary code cannot replace the saved passcode or raise capacity");
     }
 
     private static void TestM4EmbeddedGuestPreparation(string parent)
@@ -100,6 +130,42 @@ internal static partial class Program
                 "a preparation without a live writer cannot bind, install the gate, or change the saved world");
             previous = exact;
         }
+    }
+
+    private static void TestM4OwnerRetryAfterFenceLoss(string parent)
+    {
+        using var f = new M4EmbeddedGuestHarness(parent, "owner-retry", 3);
+        var first = f.PublishFirstOwner(out var old);
+        var guest = f.Hello(2, f.B);
+        f.Apply(guest, f.ReachFence(guest));
+        f.Host.SetSessionLocked(true);
+        f.Gate.RetireOwner(f.Lease, old, 1);
+        f.Host.OnPeerDisconnected(first.SessionId, "owner-link-lost");
+
+        var failed = new object();
+        Assert(f.Gate.TryArmOwner(f.Lease, failed, 2, f.SourcePort(3), () => true), "first retry");
+        var retry = f.Hello(3, f.A);
+        var stale = f.ReachFence(retry);
+        f.Host.OnPeerDisconnected(retry.SessionId, "owner-retry-lost");
+        f.Gate.RetireOwner(f.Lease, failed, 2);
+        Assert(f.Host.PlayingCount == 1 && !f.Gate.CanAdvertiseGuests &&
+            f.Reserve(5) == EmbeddedGuestAdmission.Admission.Closed, "only existing B remains admitted");
+
+        var current = new object();
+        Assert(f.Gate.TryArmOwner(f.Lease, current, 3, f.SourcePort(4), () => true), "second retry");
+        var owner = f.Hello(4, f.A);
+        var live = f.ReachFence(owner);
+        f.Apply(owner, live);
+        f.Gate.RetireOwner(f.Lease, failed, 2);
+        Assert(!f.Gate.TryPublishOwner(f.Lease, current, 3, owner.NetId, stale.Key, () => true) &&
+            f.Gate.TryPublishOwner(f.Lease, current, 3, owner.NetId, live.Key, () => true) &&
+            !f.Gate.CanAdvertiseGuests, "a new ticket requires its own live grant and the lock stays closed");
+        f.Host.SetSessionLocked(false);
+        f.Host.OnPeerDisconnected(first.SessionId, "late-owner-close");
+        f.Host.OnPeerDisconnected(retry.SessionId, "late-retry-close");
+        Assert(f.Host.PlayingCount == 2 && f.Host.Sessions.ById[guest.SessionId] == guest &&
+            f.Host.Sessions.ById[owner.SessionId] == owner && f.Gate.CanAdvertiseGuests &&
+            f.Reserve(5) == EmbeddedGuestAdmission.Admission.Reserved, "only the new owner restores admission");
     }
 
     private static void TestM4EmbeddedReservedCapacity(string parent, int maximum)
@@ -664,10 +730,16 @@ internal static partial class Program
 
         // 2. Canonical LAN bind validates port, cleans up failed bind on port conflict, and gates LanHost advertisement
         var selected = EmbeddedOwnedWorld.SelectCurrent(worldsRoot, validGuid, ownerKey);
+        Assert(selected.MatchesListing(summaries[0]) &&
+            !selected.MatchesListing(new EmbeddedOwnedWorldSummary(validGuid, selected.WorldId, "Replaced",
+                selected.Generation, 7, 0, false, false, true, "", "different checkpoint")),
+            "Continue must match the displayed checkpoint even with a reused world id and generation");
         using (var candidate = new EmbeddedStartCandidates())
         {
             Assert(candidate.TryPrepare(selected.WorldDirectory, PlayableWorldSelection.ForOwnedWorld(selected), out var ticket) &&
-                candidate.TryOpen(ticket),
+                !candidate.TrySetGuestSessionOptions(ticket, "", 1) &&
+                candidate.TrySetGuestSessionOptions(ticket, "session-only", 2) &&
+                candidate.TryOpen(ticket) && !candidate.TrySetGuestSessionOptions(ticket, "", 3),
                 "prepare and open canonical LAN candidate");
             Assert(!candidate.TryBindOwnerLanWithGuests(ticket, ownerId, ownerPin.PublicKey, -1, true, "0.20.0", out _, out _) &&
                    !candidate.TryBindOwnerLanWithGuests(ticket, ownerId, ownerPin.PublicKey, 70000, true, "0.20.0", out _, out _),
@@ -681,7 +753,7 @@ internal static partial class Program
                     "Busy LAN port failure must reset transport cleanly without poisoning retry");
             }
             Assert(candidate.TryBindOwnerLanWithGuests(ticket, ownerId, ownerPin.PublicKey, 0, true, "0.20.0",
-                out int boundPort, out var admission) && boundPort > 0 && admission != null,
+                out int boundPort, out var admission) && boundPort > 0 && admission?.Maximum == 2,
                 "Valid LAN listen bind must succeed with ephemeral port and guest admission after busy-port retry");
             Assert(candidate.IsBoundEmbeddedLan(ticket) && candidate.IsCurrentCandidateBoundEmbeddedLan,
                 "IsBoundEmbeddedLan must report true for LAN-bound candidate");
@@ -689,6 +761,12 @@ internal static partial class Program
                 "LAN discovery MUST stay silent (null) before the owner connects and publishes");
             Assert(candidate.TryCancel(ticket), "cancel LAN candidate cleanly");
         }
+        var stored = ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(selected.WorldDirectory, "server.config.json"),
+            canonicalDedicated: true, out _);
+        Assert(stored.EmbeddedCapacity == 3 && stored.EffectivePasscode == "",
+            "temporary guest restrictions must not change the stopped world's saved settings");
+        Assert(!EmbeddedOwnedWorld.SelectCurrent(worldsRoot, validGuid, ownerKey).MatchesListing(summaries[0]),
+            "Continue must decline a stale listing after the world is saved again");
 
         // 3. In-memory admission verifies CanAdvertiseGuests lifecycle:
         //    false before owner publish -> true when published & unlocked -> false on lock/mid-join-full/Playing-full/PreparingStop/owner-route-false/owner-retire

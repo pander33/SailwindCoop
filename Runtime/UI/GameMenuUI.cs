@@ -31,7 +31,7 @@ namespace SailwindCoop.Runtime
     /// F8 window does and shows what that window would be opened for; the window stays for the
     /// rarely changed settings. What is shown is worked out from the session every refresh.
     /// </summary>
-    internal sealed class GameMenuUI
+    internal sealed partial class GameMenuUI
     {
         private enum Place { Closed, Title, World }
 
@@ -594,6 +594,11 @@ namespace SailwindCoop.Runtime
 
         private void ResetPageState()
         {
+#if EMBEDDED_HOST_PREVIEW
+            EndHostField();
+            _lanOptions = null;
+            _window?.CloseHostSetup();
+#endif
             _place = Place.Closed;
             _typing = false;
             _crewTypingRename = false;
@@ -992,12 +997,20 @@ namespace SailwindCoop.Runtime
             if (_pauseBack != null && !_pauseBack.activeSelf) _pauseBack.SetActive(true);
 
             bool canWorldPause = _coop.CanUseWorldPause;
+#if EMBEDDED_HOST_PREVIEW
+            bool owner = _coop.HasCanonicalOwnerSession && _coop.EmbeddedOwnerPlaying;
+            var hostState = owner ? _coop.HostActions.ReadStatus() : default;
+#endif
             bool worldPaused = !_coop.PlayingCoop || _coop.WorldGameplayPaused || Time.timeScale == 0f;
             if (_pauseTitle != null)
                 _pauseTitle.text = worldPaused ? "Paused" : "Menu";
 
             if (_pauseBody != null)
             {
+#if EMBEDDED_HOST_PREVIEW
+                if (owner) _pauseBody.text = hostState.SummaryText;
+                else
+#endif
                 if (_coop.IsBubbleHosting)
                 {
                     int bubblePort = _coop.BubbleHostPort > 0 ? _coop.BubbleHostPort : Plugin.Cfg.Port.Value;
@@ -1022,6 +1035,18 @@ namespace SailwindCoop.Runtime
             {
                 new Entry("Resume", ResumeFromPauseMenu),
             };
+#if EMBEDDED_HOST_PREVIEW
+            if (owner)
+            {
+                var scope = _coop.CaptureMainMenuExitApproval();
+                entries.Add(new Entry(hostState.Paused ? "Resume world" : "Pause world", () =>
+                {
+                    _window.HostCommand(HostPreviewCommand.Pause, scope, hostState);
+                    RefreshPausePage();
+                }, hostState.Stage == EmbeddedHostStage.Running));
+            }
+            else
+#endif
             if (canWorldPause)
                 entries.Add(new Entry(_coop.WorldPauseLabel, ToggleWorldPauseFromMenu, !_coop.DedicatedAdminCommandPending));
             entries.Add(new Entry("Co-op", OpenWorldFromPauseMenu));
@@ -1226,6 +1251,11 @@ namespace SailwindCoop.Runtime
             if (_crewTypingRename) { _crewTypingRename = false; _typing = false; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; Refresh(); return; }
             if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
             if (_crewSubPageOpen) { _teams.Cancel(); _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
+#if EMBEDDED_HOST_PREVIEW
+            if (_editingHost != null) { EndHostField(); Refresh(); return; }
+            if (_lanOptions != null) { _lanOptions = null; Refresh(); return; }
+            if (_window.CloseHostSetup()) { Refresh(); return; }
+#endif
             if (_typing) { _typing = false; Refresh(); return; }
             if (_serversSubPageOpen) { _serversSubPageOpen = false; _serversPageIndex = 0; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
             if (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) { CancelPasscodeTyped(); Refresh(); return; }
@@ -1516,6 +1546,9 @@ namespace SailwindCoop.Runtime
 
         private void ReadTyping()
         {
+#if EMBEDDED_HOST_PREVIEW
+            if (_editingHost != null) { ReadHostField(); return; }
+#endif
             if (_crewTypingRename)
             {
                 ReadCrewRenameTyping();
@@ -1551,6 +1584,10 @@ namespace SailwindCoop.Runtime
         {
             _refreshAt = Time.unscaledTime + 0.2f;
             _window.RefreshView();
+#if EMBEDDED_HOST_PREVIEW
+            if (_editingHost != null && !ReferenceEquals(_editingHost, _window.PreviewSetup)) EndHostField();
+            if (!ReferenceEquals(_lanOptions, _window.PreviewSetup)) _lanOptions = null;
+#endif
             // The list of games is wanted wherever it is offered: on the title page, and in a world
             // without a session (a guest whose session ended stays in the host's copy and may join again).
             _window.PageWantsLanSearch = true;
@@ -1599,6 +1636,16 @@ namespace SailwindCoop.Runtime
                 body = (installed.Length > 0 ? "Installed: " + Clip(installed, 36) + "\n" : "The host's mods are installed.\n") +
                        "New mods load only at game startup.\nQuit, start Sailwind again, and join.";
                 primary = new Entry("Quit game", Application.Quit);
+            }
+            else
+#endif
+#if EMBEDDED_HOST_PREVIEW
+            if (_window.RecoveryScope != null)
+            {
+                var scope = _window.RecoveryScope;
+                body = _window.RecoveryText;
+                rows.Add(new Entry(_window.RecoveryAction, () => _window.StopOwnerRecovery(scope)));
+                primary = new Entry("Keep reconnecting", _window.KeepReconnecting);
             }
             else
 #endif
@@ -2269,6 +2316,9 @@ namespace SailwindCoop.Runtime
 
         private string JoinList(List<Entry> rows, out Entry primary, bool world)
         {
+#if EMBEDDED_HOST_PREVIEW
+            if (!world && _window.PreviewSetup != null) return HostSetup(rows, out primary);
+#endif
 #if !THUNDERSTORE
             bool canJoin = PatchHealth.Blocker == null && !_coop.LeavingWorld && !_window.ViewRestartPending;
 #else
@@ -2305,6 +2355,10 @@ namespace SailwindCoop.Runtime
             }
 
             var fixedRows = new List<Entry>();
+#if EMBEDDED_HOST_PREVIEW
+            if (!_typing && !world && _window.CanOfferHostPreview)
+                fixedRows.Add(new Entry("Host a world", () => { _window.OpenHostSetup(); Refresh(); }, canJoin));
+#endif
             string field = _typing ? (_typedText ?? "") : (_window.UniversalJoinField ?? "");
             string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
             if (_typing) fixedRows.Add(new Entry("Address: " + Tail(field, RowWidth - 10) + caret, JoinTyped, canJoin));
@@ -2454,6 +2508,9 @@ namespace SailwindCoop.Runtime
 
         private string Hosting(List<Entry> rows, out Entry primary)
         {
+#if EMBEDDED_HOST_PREVIEW
+            if (_window.PreviewHosting && !_crewSubPageOpen) return HostControls(rows, out primary);
+#endif
             if (!_window.ViewIsBubbleHosting)
             {
                 primary = default;

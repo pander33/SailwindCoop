@@ -1,0 +1,120 @@
+#if EMBEDDED_HOST_PREVIEW
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace SailwindCoop.Runtime
+{
+    internal sealed partial class GameMenuUI
+    {
+        private bool _editingHostPort;
+        private HostPreviewSetup _editingHost;
+        private HostPreviewSetup _lanOptions;
+
+        private void EditHostField(HostPreviewSetup setup, bool port)
+        {
+            _editingHost = setup;
+            _editingHostPort = port;
+            _typing = true;
+        }
+
+        private void EndHostField()
+        {
+            if (_editingHost == null) return;
+            _editingHost = null;
+            _typing = false;
+            _typingEndedFrame = Time.frameCount;
+            _refreshAt = 0f;
+        }
+
+        private void ReadHostField()
+        {
+            var setup = _editingHost;
+            if (setup == null || !ReferenceEquals(setup, _window.PreviewSetup) || Input.GetKeyDown(KeyCode.Escape))
+            {
+                EndHostField();
+                return;
+            }
+            string text = _editingHostPort ? setup.Port : setup.Passcode;
+            foreach (char c in Input.inputString)
+            {
+                if (c == '\n' || c == '\r') { EndHostField(); break; }
+                if (c == '\b')
+                {
+                    if (text.Length > 0) text = text.Substring(0, text.Length - 1);
+                }
+                else if (_editingHostPort ? c >= '0' && c <= '9' && text.Length < 5 :
+                    !char.IsControl(c) && text.Length < 64) text += c;
+            }
+            if (_editingHostPort) setup.Port = text;
+            else setup.Passcode = text;
+            _refreshAt = 0f;
+        }
+
+        private string HostSetup(List<Entry> rows, out Entry primary)
+        {
+            var setup = _window.PreviewSetup;
+            string code = setup.Passcode.Length > 0 ? new string('*', Math.Min(16, setup.Passcode.Length)) : "None";
+            if (_editingHost != null)
+            {
+                primary = new Entry("Done", () => { EndHostField(); Refresh(); });
+                rows.Add(new Entry(_editingHostPort ? "Port: " + setup.Port + "_" : "Passcode: " + code + "_", EndHostField));
+                return _editingHostPort ? "UDP port (0 = automatic). Press Enter to finish." :
+                    "Use the world's existing code if set. A new code applies to this session only.";
+            }
+            void Change(Action change)
+            {
+                if (!ReferenceEquals(setup, _window.PreviewSetup)) return;
+                change();
+                Refresh();
+            }
+            if (setup.Lan && ReferenceEquals(_lanOptions, setup))
+            {
+                rows.Add(new Entry("UDP port: " + setup.Port, () => Change(() => EditHostField(setup, true))));
+                rows.Add(new Entry("Up to " + setup.Limit + " players", () => Change(setup.NextLimit)));
+                rows.Add(new Entry("Show on LAN: " + (setup.Advertise ? "On" : "Off"),
+                    () => Change(() => setup.Advertise = !setup.Advertise)));
+                primary = new Entry("Done", () => Change(() => _lanOptions = null));
+                return "LAN / VPN · Includes the owner. The world's player limit still applies.";
+            }
+            rows.Add(new Entry("World: " + Clip(setup.Choice, RowWidth - 7), () => Change(setup.NextWorld)));
+            rows.Add(new Entry("Access: " + setup.Access, () => Change(setup.NextAccess)));
+            rows.Add(new Entry("Passcode: " + code, () => Change(() => EditHostField(setup, false))));
+            if (setup.Lan)
+            {
+                rows.Add(new Entry("LAN settings...", () => Change(() => _lanOptions = setup)));
+            }
+            bool valid = setup.TryOptions(out _);
+            primary = new Entry(setup.StartLabel, () => { _window.StartHostPreview(setup); Refresh(); }, valid);
+            return setup.Choice + "\n" + (!valid && setup.World?.CanContinue != false
+                ? "Enter a UDP port from 0 to 65535." : setup.Details) +
+                (setup.Lan ? "\nUDP " + setup.Port + " · Up to " + setup.Limit + " · LAN list " +
+                    (setup.Advertise ? "on" : "off") : "");
+        }
+
+        private string HostControls(List<Entry> rows, out Entry primary)
+        {
+            var status = _window.PreviewStatus;
+            var scope = _window.PreviewScope;
+            Entry Control(string label, HostPreviewCommand command) => new Entry(label, () =>
+            {
+                _window.HostCommand(command, scope, status);
+                Refresh();
+            }, status.Stage == EmbeddedHostStage.Running);
+            if (_window.PreviewStopping)
+            {
+                rows.Add(Control("Yes, save and stop", HostPreviewCommand.Stop));
+                primary = Control("Cancel", HostPreviewCommand.Cancel);
+                return "Save and stop this world? All players will be disconnected.";
+            }
+            rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
+            rows.Add(Control(status.Locked ? "Unlock session" : "Lock session", HostPreviewCommand.Lock));
+            rows.Add(Control(status.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause));
+            rows.Add(Control("Save checkpoint", HostPreviewCommand.Save));
+            rows.Add(SettingsEntry());
+            primary = Control("Save and stop...", HostPreviewCommand.ConfirmStop);
+            return status.SummaryText;
+        }
+    }
+}
+#endif

@@ -8,6 +8,37 @@ namespace SailwindCoop.Runtime
     public sealed partial class EmbeddedHostController
     {
         internal readonly EmbeddedOwnerReconnectPolicy OwnerReconnect = new EmbeddedOwnerReconnectPolicy();
+        private OwnerLink _pendingOwnerReconnect;
+        private long _lastOwnerReconnectTicket;
+        internal OwnerLink PendingOwnerReconnect => _pendingOwnerReconnect;
+
+        // The published link keeps polling the original listener. A replacement can
+        // reserve the owner's seat but cannot control the world until its live grant.
+        internal bool IsPendingOwnerReconnect(OwnerLink link) =>
+            link != null && ReferenceEquals(link, _pendingOwnerReconnect) &&
+            OwnerReconnect.Phase == EmbeddedOwnerReconnectPhase.Recovering &&
+            ReferenceEquals(link.Owner, _activeOwnerLink?.Owner) && ReferenceEquals(link.Attempt, _ownerAttempt) &&
+            link.Port == _ownerPort && link.Ticket > _publishedOwnerTicket &&
+            !RecoveryRequired && !_menuStopInProgress && !_releasing && _activeOwnerLink.IsCurrent(this);
+
+        internal OwnerLink StageOwnerReconnect(OwnerLink previous)
+        {
+            if (!(previous is StandardOwnerLink) || !ReferenceEquals(previous, _activeOwnerLink) ||
+                _pendingOwnerReconnect != null || !OwnerReconnect.CanRetry || previous.Owner.Client.IsActive ||
+                !previous.MatchesApproval(this) || !previous.HasSelectedIdentity(previous.Owner.Client) ||
+                previous.Owner.Client.JoinTicket != _lastOwnerReconnectTicket || _lastOwnerReconnectTicket == long.MaxValue)
+                return null;
+            _lastOwnerReconnectTicket = previous.Owner.Client.NextJoinTicket;
+            return _pendingOwnerReconnect = new StandardOwnerLink(previous.Owner, previous.Attempt,
+                previous.Port, _lastOwnerReconnectTicket);
+        }
+
+        internal void RetirePendingOwnerReconnect()
+        {
+            var pending = _pendingOwnerReconnect;
+            _pendingOwnerReconnect = null;
+            pending?.RetireLocalGuestAdmission();
+        }
 
         private bool HasVerifiedPublishedCanonicalOwner(DedicatedClientSession client,
             out EmbeddedStartCandidates.Ticket ticket)
@@ -66,7 +97,7 @@ namespace SailwindCoop.Runtime
         internal bool TryBeginOwnerReconnectWindow(OwnerLink link,
             double graceSeconds = EmbeddedOwnerReconnectPolicy.DefaultGraceSeconds)
         {
-            if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress || link == null ||
+            if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress || !(link is StandardOwnerLink) ||
                 !link.Published || _publishedOwnerTicket <= 0L || link.Ticket != _publishedOwnerTicket ||
                 !ReferenceEquals(_activeOwnerLink, link) || !ReferenceEquals(_ownerAttempt, link.Attempt) ||
                 !IsCurrentOwnerPreparation(link.Owner) || _ownerPort <= 0 || link.Port != _ownerPort ||
@@ -101,6 +132,8 @@ namespace SailwindCoop.Runtime
                     !effectiveLocked)
                     return false;
                 WithdrawSteamRelayOwner(link);
+                link.RetireLocalGuestAdmission();
+                _lastOwnerReconnectTicket = link.Ticket;
                 entered = true;
                 return true;
             }
@@ -134,9 +167,9 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        internal bool TryConfirmOwnerReconnect(OwnerLink newLink, Func<bool> publishedScene = null)
+        internal bool TryConfirmOwnerReconnect(OwnerLink newLink, Func<bool> publishedScene)
         {
-            if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress || newLink == null ||
+            if (_disposed || !IsPendingOwnerReconnect(newLink) ||
                 !newLink.Published || newLink.Ticket <= _publishedOwnerTicket || _publishedOwnerTicket <= 0L ||
                 !ReferenceEquals(_ownerAttempt, newLink.Attempt) || !IsCurrentOwnerPreparation(newLink.Owner) ||
                 _ownerPort <= 0 || newLink.Port != _ownerPort)
@@ -147,7 +180,7 @@ namespace SailwindCoop.Runtime
                 !newLink.Owner.Profile.VerifySelection(newLink.Owner.Candidate.Selection, Paths.ConfigPath) ||
                 !client.HasCachedEmbeddedOwnerProfile(newLink.Owner.Profile) ||
                 !client.TryReadPublishedOwnerRoute(newLink.Ticket, _ownerPort, out int localPort, out var scope) ||
-                !scope.IsValid ||
+                !scope.IsValid || scope.Run != _publishedOwnerScope.Run || scope.Session == _publishedOwnerScope.Session ||
                 !_startCandidates.MatchesOwnerRoute(newLink.Owner.Candidate, _ownerPort, localPort,
                     client.PlayerId, client.WorldId, client.AssignedNetId, scope) ||
                 !_startCandidates.HasLiveSelectedOwnerAccess(newLink.Owner.Candidate,
@@ -157,7 +190,7 @@ namespace SailwindCoop.Runtime
                 !string.Equals(liveWorldId, client.WorldId, StringComparison.Ordinal))
                 return false;
 
-            if ((newLink.Owner.GuestAdmission != null || HasStagedSteamRelay) && publishedScene == null)
+            if (publishedScene == null || !publishedScene() || !IsPendingOwnerReconnect(newLink))
                 return false;
 
             var binding = new EmbeddedOwnerReconnectBinding(
@@ -205,6 +238,7 @@ namespace SailwindCoop.Runtime
                 if (!OwnerReconnect.ConfirmRecovered(binding, out _))
                     return false;
 
+                _pendingOwnerReconnect = null;
                 committed = true;
                 return true;
             }

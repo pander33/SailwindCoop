@@ -1,0 +1,265 @@
+#if EMBEDDED_HOST_PREVIEW
+using System;
+using System.Globalization;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+using Audience = SailwindCoop.Runtime.EmbeddedHostController.StandardOwnerAudience;
+
+namespace SailwindCoop.Runtime
+{
+    // One listing per explicit open. Neither repaint nor switching between choices reads disk.
+    internal sealed class HostPreviewSetup
+    {
+        private readonly EmbeddedOwnedWorldSummary[] _worlds;
+        private readonly LocalInstanceSlot.Lease _lease;
+        private readonly int _revision;
+        private int _index;
+        internal Audience Audience { get; private set; }
+        internal bool Lan => Audience == Audience.LanGuests;
+        internal bool Advertise;
+        internal string Port;
+        internal string Passcode = "";
+        internal int Limit = 4;
+        internal EmbeddedOwnedWorldSummary World => _index == 0 ? null : _worlds[_index - 1];
+        internal string Access => Lan ? "LAN / VPN" : Audience == Audience.LocalGuests ? "This PC" : "Owner only";
+        internal string Choice => World == null ? "New world" :
+            World.WorldName + " · Day " + World.GameDay + " · " + World.WorldId.Substring(0, 8);
+        internal string StartLabel => World == null ? "Host new world" : "Continue";
+        internal string Details => World?.CanContinue == false ? World.RefusalReason :
+            Lan ? "Listens on all interfaces. World access rules still apply." :
+            Audience == Audience.LocalGuests ? "Only clients on this PC can join." : "No guest connections.";
+
+        internal HostPreviewSetup(EmbeddedOwnedWorldSummary[] worlds, LocalInstanceSlot.Lease lease,
+            int revision, int port)
+        {
+            _worlds = worlds;
+            _lease = lease;
+            _revision = revision;
+            Port = port.ToString(CultureInfo.InvariantCulture);
+        }
+
+        internal bool IsCurrent(CoopBehaviour coop) =>
+            _revision == coop.ClientProfileRevision && LocalInstanceSlot.IsActiveOwnerLease(_lease);
+
+        internal void NextWorld()
+        {
+            _index = (_index + 1) % (_worlds.Length + 1);
+            Passcode = "";
+        }
+
+        internal void NextAccess()
+        {
+            Audience = Audience == Audience.OwnerOnly ? Audience.LocalGuests :
+                Audience == Audience.LocalGuests ? Audience.LanGuests : Audience.OwnerOnly;
+            Advertise = false;
+        }
+
+        internal void NextLimit() => Limit = Limit == 16 ? 2 : Limit * 2;
+
+        internal bool TryOptions(out EmbeddedHostController.EmbeddedLanBindConfig config)
+        {
+            config = default;
+            if (World?.CanContinue == false) return false;
+            if (!Lan) return true;
+            if (!int.TryParse(Port, NumberStyles.None, CultureInfo.InvariantCulture, out int port)) return false;
+            config = new EmbeddedHostController.EmbeddedLanBindConfig(port, Advertise, Limit);
+            return config.IsValid;
+        }
+    }
+
+    internal enum HostPreviewCommand { Lock, Pause, Save, ConfirmStop, Cancel, Stop }
+
+    public sealed partial class CoopMenuUI
+    {
+        private HostPreviewSetup _previewSetup;
+        private EmbeddedHostStatus _previewStatus;
+        private bool _previewHosting;
+        private MainMenuExitApproval _previewScope, _previewStop;
+        internal object RecoveryScope { get; private set; }
+        internal string RecoveryText { get; private set; }
+        private object _confirmRecoveryStop;
+        internal string RecoveryAction => _confirmRecoveryStop != null ? "Confirm Save and Stop" : "Save and Stop";
+
+        internal void StopOwnerRecovery(object scope)
+        {
+            if (scope == null || !ReferenceEquals(scope, _coop.OwnerReconnectScope)) return;
+            if (!ReferenceEquals(scope, _confirmRecoveryStop))
+            {
+                _confirmRecoveryStop = scope;
+                return;
+            }
+            _confirmRecoveryStop = null;
+            _coop.HostActions.TryCancelOwnerReconnectForStop();
+        }
+
+        internal void KeepReconnecting() => _confirmRecoveryStop = null;
+        internal HostPreviewSetup PreviewSetup => _previewSetup;
+        internal bool PreviewHosting => _previewHosting;
+        internal EmbeddedHostStatus PreviewStatus => _previewStatus;
+        internal MainMenuExitApproval PreviewScope => _previewScope;
+        internal bool PreviewStopping => _previewStop != null;
+        internal bool CanOfferHostPreview => !IsolatedUnityQa.FixtureBuild && !GameState.playing &&
+            !GameState.currentlyLoading && !_coop.HasPendingWorldJoin && !_coop.LeavingWorld &&
+            _coop.Dedicated?.State == DedicatedClientState.Idle && _coop.EmbeddedHost?.RetainsHostedWorld == false &&
+            !_coop.EmbeddedHost.RecoveryRequired && LocalInstanceSlot.ReadActiveOwnerLease() != null;
+
+        private void SnapshotHostPreview()
+        {
+            RecoveryScope = _coop.OwnerReconnectScope;
+            if (!ReferenceEquals(RecoveryScope, _confirmRecoveryStop)) _confirmRecoveryStop = null;
+            if (RecoveryScope != null)
+            {
+                var seconds = (int)Math.Ceiling(_coop.EmbeddedHost.OwnerReconnect.RemainingSeconds);
+                RecoveryText = seconds > 0
+                    ? "Reconnecting to your world. Guests can keep playing. The server will save and stop in " + seconds + " s if you cannot reconnect."
+                    : "Saving and stopping your world...";
+            }
+            if (_previewSetup != null && (!CanOfferHostPreview || !_previewSetup.IsCurrent(_coop))) CloseHostSetup();
+            _previewHosting = RecoveryScope == null && _coop.HasCanonicalOwnerSession && _coop.EmbeddedOwnerPlaying;
+            _previewStatus = _previewHosting ? _coop.HostActions.ReadStatus() : default;
+            _previewScope = _previewHosting ? _coop.CaptureMainMenuExitApproval() : null;
+            if (!_previewHosting || _previewStop?.Matches(_previewScope) != true) _previewStop = null;
+        }
+
+        internal void OpenHostSetup()
+        {
+            CloseHostSetup();
+            if (!CanOfferHostPreview) return;
+            var lease = LocalInstanceSlot.ReadActiveOwnerLease();
+            int revision = _coop.ClientProfileRevision;
+            if (!_coop.HostActions.TryListOwnedWorlds(out var worlds, out _status)) return;
+            var setup = new HostPreviewSetup(worlds, lease, revision, Plugin.Cfg.Port.Value);
+            if (setup.IsCurrent(_coop)) _previewSetup = setup;
+        }
+
+        internal bool CloseHostSetup()
+        {
+            bool open = _previewSetup != null || _previewStop != null;
+            if (_previewSetup != null) _previewSetup.Passcode = "";
+            _previewSetup = null;
+            _previewStop = null;
+            return open;
+        }
+
+        internal void StartHostPreview(HostPreviewSetup setup)
+        {
+            if (setup == null || !ReferenceEquals(_previewSetup, setup) || !CanOfferHostPreview ||
+                !setup.IsCurrent(_coop) || !setup.TryOptions(out var config)) return;
+            string passcode = setup.Passcode;
+            CloseHostSetup();
+            try
+            {
+                var gateway = _coop.HostActions;
+                bool started = setup.World == null
+                    ? gateway.TryStartNew(setup.Audience, config, passcode)
+                    : gateway.TryStartContinue(setup.World, setup.Audience, config, passcode);
+                _status = started ? "Connecting to your world..." :
+                    "Could not start this world. Check the profile, saved world and port, then reopen Host.";
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogError("[EmbeddedHost] Start: " + e);
+                _status = "Could not start this world. See the game log.";
+            }
+        }
+
+        internal void HostCommand(HostPreviewCommand action, MainMenuExitApproval scope, EmbeddedHostStatus displayed)
+        {
+            if (scope == null || !_coop.EmbeddedOwnerPlaying || !scope.Matches(_coop.CaptureMainMenuExitApproval()))
+            {
+                _previewStop = null;
+                _status = "Session changed. Reopen the host controls.";
+                return;
+            }
+            var gateway = _coop.HostActions;
+            var live = gateway.ReadStatus();
+            if (live.Stage != EmbeddedHostStage.Running || live.Locked != displayed.Locked || live.Paused != displayed.Paused)
+            {
+                _previewStop = null;
+                _status = "Host state changed. Try again.";
+                return;
+            }
+            switch (action)
+            {
+                case HostPreviewCommand.Lock:
+                    _status = gateway.TrySetSessionLocked(!live.Locked, out bool locked)
+                        ? locked ? "Session locked" : "Session unlocked" : "Cannot change access right now.";
+                    break;
+                case HostPreviewCommand.Pause:
+                    _status = gateway.TrySetWorldPaused(!live.Paused, out bool paused)
+                        ? paused ? "World paused" : "World resumed" : "Cannot change pause right now.";
+                    break;
+                case HostPreviewCommand.Save:
+                    _status = gateway.TryWriteCheckpoint(out long generation, out string error)
+                        ? "Saved checkpoint " + generation : error;
+                    break;
+                case HostPreviewCommand.ConfirmStop: _previewStop = scope; break;
+                case HostPreviewCommand.Cancel: _previewStop = null; break;
+                case HostPreviewCommand.Stop:
+                    if (_previewStop?.Matches(scope) != true) return;
+                    _previewStop = null;
+                    _status = gateway.TryRequestSaveAndEndSession(out string failure) ? "Saving world..." : failure;
+                    break;
+            }
+        }
+
+        private void DrawHostSetup()
+        {
+            var setup = _previewSetup;
+            GUILayout.Label("HOST WORLD", _caption);
+            if (GUILayout.Button("World: " + setup.Choice, _smallButton)) setup.NextWorld();
+            if (GUILayout.Button("Access: " + setup.Access, _smallButton)) setup.NextAccess();
+            GUILayout.Label(setup.Details, _muted);
+            if (setup.Lan)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("UDP port (0 = auto)", _muted);
+                GUI.SetNextControlName("CoopMenuField_HostPort");
+                setup.Port = GUILayout.TextField(setup.Port, 5, _textField, GUILayout.Width(76f));
+                if (GUILayout.Button("Up to " + setup.Limit + " players", _smallButton)) setup.NextLimit();
+                GUILayout.EndHorizontal();
+                setup.Advertise = GUILayout.Toggle(setup.Advertise, "Show in LAN search");
+            }
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Passcode", _muted, GUILayout.Width(CaptionWidth));
+            GUI.SetNextControlName("CoopMenuField_HostPasscode");
+            setup.Passcode = GUILayout.PasswordField(setup.Passcode, '*', 64, _textField);
+            GUILayout.EndHorizontal();
+            GUILayout.Label("Use the existing world passcode if set. A new code applies to this session only.", _muted);
+            bool valid = setup.TryOptions(out _);
+            if (!valid && setup.World?.CanContinue != false) GUILayout.Label("Enter a UDP port from 0 to 65535.", _muted);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Back", _smallButton)) CloseHostSetup();
+            bool enabled = GUI.enabled;
+            GUI.enabled = enabled && valid;
+            if (GUILayout.Button(setup.StartLabel, _primaryButton)) StartHostPreview(setup);
+            GUI.enabled = enabled;
+            GUILayout.EndHorizontal();
+        }
+
+        private void DrawHostControls()
+        {
+            var state = _previewStatus;
+            GUILayout.Label("HOST WORLD", _caption);
+            GUILayout.Label(state.SummaryText, _text);
+            if (!state.LoopbackOnly && _viewHostAddress.Length > 0) GUILayout.Label(_viewHostAddress, _muted);
+            void Button(string label, HostPreviewCommand cmd)
+            {
+                if (GUILayout.Button(label, cmd == HostPreviewCommand.Stop ? _dangerButton : _smallButton))
+                    HostCommand(cmd, _previewScope, state);
+            }
+            if (PreviewStopping)
+            {
+                GUILayout.Label("Save and end this world for all players?", _text);
+                Button("Save and stop", HostPreviewCommand.Stop);
+                Button("Cancel", HostPreviewCommand.Cancel);
+                return;
+            }
+            Button(state.Locked ? "Unlock session" : "Lock session", HostPreviewCommand.Lock);
+            Button(state.Paused ? "Resume world" : "Pause world", HostPreviewCommand.Pause);
+            Button("Save checkpoint", HostPreviewCommand.Save);
+            Button("Save and stop...", HostPreviewCommand.ConfirmStop);
+        }
+    }
+}
+#endif

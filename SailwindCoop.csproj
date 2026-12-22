@@ -61,6 +61,20 @@
     <IntermediateOutputPath>obj\Thunderstore\</IntermediateOutputPath>
   </PropertyGroup>
 
+  <!-- Opt-in standard-world menu build for live acceptance, never a distribution artifact. -->
+  <PropertyGroup Condition="'$(Configuration)'=='HostPreview'">
+    <DefineConstants>$(DefineConstants);EMBEDDED_HOST_PREVIEW</DefineConstants>
+    <OutputPath>$(MSBuildProjectDirectory)\bin\HostPreview\$(Edition)\</OutputPath>
+    <IntermediateOutputPath>obj\HostPreview\$(Edition)\</IntermediateOutputPath>
+    <IsPackable>false</IsPackable>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+  <Target Name="ValidateHostPreview" BeforeTargets="PrepareForBuild;CoreCompile"
+          Condition="'$(Configuration)'=='HostPreview' Or $([System.String]::Copy('$(DefineConstants)').Contains('EMBEDDED_HOST_PREVIEW'))">
+    <Error Condition="'$(Configuration)'!='HostPreview' Or ('$(Edition)'!='Full' And '$(Edition)'!='Thunderstore') Or '$(PaidVesselFixture)'=='true' Or '$(EmbeddedOwnerFixture)'=='true' Or '$(OutputPath)'!='$(MSBuildProjectDirectory)\bin\HostPreview\$(Edition)\' Or '$(OutDir)'!='$(OutputPath)'"
+           Text="HostPreview requires its own non-fixture bin/HostPreview output." />
+  </Target>
+
   <!-- Private loopback QA builds have a separate, fixed artifact and cannot be packed. -->
   <PropertyGroup Condition="'$(PaidVesselFixture)'=='true'">
     <QaFixtureOutput>$(MSBuildProjectDirectory)\bin\UnityQa\PaidVessel\</QaFixtureOutput>

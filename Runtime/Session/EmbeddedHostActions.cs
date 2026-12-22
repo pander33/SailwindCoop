@@ -6,7 +6,7 @@ using SailwindCoop.WorldServer;
 namespace SailwindCoop.Runtime
 {
     /// <summary>
-    /// Single dormant M4 Host action gateway shared by future F8 (<see cref="CoopMenuUI"/>)
+    /// Single M4 Host action gateway shared by the preview F8 (<see cref="CoopMenuUI"/>)
     /// and 3D title/pause menu (<see cref="GameMenuUI"/>) surfaces.
     /// Public Host remains gated OFF until live Unity acceptance (§9.1-§9.2) completes.
     /// Never invokes Classic CoopNet, never mints keys during listing/Continue, and routes
@@ -63,11 +63,11 @@ namespace SailwindCoop.Runtime
             return _coop.TryStartNewStandardEmbeddedOwnerWithAudience(audience, lanConfig, passcode);
         }
 
-        internal bool TryStartContinue(Guid worldId, EmbeddedHostController.StandardOwnerAudience audience,
+        internal bool TryStartContinue(EmbeddedOwnedWorldSummary displayed, EmbeddedHostController.StandardOwnerAudience audience,
             EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "")
         {
-            if (worldId == Guid.Empty) return false;
-            return _coop.TryStartContinueStandardEmbeddedOwnerWithAudience(worldId, audience, lanConfig, passcode);
+            if (displayed?.CanContinue != true) return false;
+            return _coop.TryStartContinueStandardEmbeddedOwnerWithAudience(displayed, audience, lanConfig, passcode);
         }
 
         internal bool TrySetSessionLocked(bool locked, out bool effectiveLocked)
@@ -153,24 +153,25 @@ namespace SailwindCoop.Runtime
                 client.TryPrepareExplicitNewOwnerProfile(out var profile) &&
                 ReferenceEquals(client, Dedicated) && ReferenceEquals(host, EmbeddedHost) &&
                 TrySelectStandardOwnedWorldForProfile(profile, null, out var selection) &&
-                host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation, audience, lanConfig) &&
+                host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation, audience, lanConfig, passcode) &&
                 TryStartPreparedOwner(host, preparation, passcode);
         }
 
-        internal bool TryStartContinueStandardEmbeddedOwnerWithAudience(Guid worldId,
+        internal bool TryStartContinueStandardEmbeddedOwnerWithAudience(EmbeddedOwnedWorldSummary displayed,
             EmbeddedHostController.StandardOwnerAudience audience,
             EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "")
         {
-            if (worldId == Guid.Empty ||
+            if (displayed?.CanContinue != true || displayed.WorldGuid == Guid.Empty ||
                 !EmbeddedHostController.IsValidStandardOwnerStartOptions(audience, lanConfig))
                 return false;
             var client = Dedicated;
             var host = EmbeddedHost;
             return !IsolatedUnityQa.FixtureBuild && CanStartOwner() &&
                 !host.RetainsHostedWorld && !host.RecoveryRequired &&
-                TrySelectStandardEmbeddedOwnedWorld(worldId, out var selection) &&
+                TrySelectStandardEmbeddedOwnedWorld(displayed.WorldGuid, out var selection) &&
+                selection.OwnedWorld.MatchesListing(displayed) &&
                 ReferenceEquals(client, Dedicated) && ReferenceEquals(host, EmbeddedHost) &&
-                host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation, audience, lanConfig) &&
+                host.TryPrepareStandardEmbeddedOwner(client, selection, out var preparation, audience, lanConfig, passcode) &&
                 TryStartPreparedOwner(host, preparation, passcode);
         }
     }

@@ -12,15 +12,21 @@ namespace SailwindCoop.Runtime
         {
             internal readonly int ListenPort;
             internal readonly bool AdvertiseLan;
+            internal readonly int PlayerLimit;
 
             internal EmbeddedLanBindConfig(int listenPort, bool advertiseLan)
+                : this(listenPort, advertiseLan, 0) { }
+
+            internal EmbeddedLanBindConfig(int listenPort, bool advertiseLan, int playerLimit)
             {
                 ListenPort = listenPort;
                 AdvertiseLan = advertiseLan;
+                PlayerLimit = playerLimit;
             }
 
-            internal bool IsValid => ListenPort >= 0 && ListenPort <= ushort.MaxValue;
-            internal bool IsEmpty => ListenPort == 0 && !AdvertiseLan;
+            internal bool IsValid => ListenPort >= 0 && ListenPort <= ushort.MaxValue &&
+                (PlayerLimit == 0 || (PlayerLimit >= 2 && PlayerLimit <= 250));
+            internal bool IsEmpty => ListenPort == 0 && !AdvertiseLan && PlayerLimit == 0;
         }
 
         private sealed class StandardOwnerPreparation : OwnerPreparation
@@ -150,7 +156,7 @@ namespace SailwindCoop.Runtime
 
         internal bool TryPrepareStandardEmbeddedOwner(DedicatedClientSession client, PlayableWorldSelection selection,
             out OwnerPreparation preparation, StandardOwnerAudience audience = StandardOwnerAudience.OwnerOnly,
-            EmbeddedLanBindConfig lanConfig = default)
+            EmbeddedLanBindConfig lanConfig = default, string passcode = "")
         {
             preparation = null;
             if (IsolatedUnityQa.FixtureBuild || client?.State != DedicatedClientState.Idle ||
@@ -166,7 +172,8 @@ namespace SailwindCoop.Runtime
                 {
                     var exact = new StandardOwnerPreparation(ticket, client, profile, audience, lanConfig);
                     if (!exact.CanConnectNext(client) || !_startCandidates.CanOpenCandidate(ticket) ||
-                        (audience != StandardOwnerAudience.OwnerOnly && !_startCandidates.CanPrepareLocalGuests(ticket)))
+                        (audience != StandardOwnerAudience.OwnerOnly && (!_startCandidates.CanPrepareLocalGuests(ticket) ||
+                            !_startCandidates.TrySetGuestSessionOptions(ticket, passcode, lanConfig.PlayerLimit))))
                         return false;
                     _ownerPreparation = preparation = exact;
                     LastError = "";

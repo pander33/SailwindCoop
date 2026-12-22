@@ -15,11 +15,13 @@ namespace SailwindCoop.WorldServer
         internal bool IsSoloActivation { get; }
         internal bool IsWorldPackTransfer { get; }
         internal bool CanContinue { get; }
+        internal string Fingerprint { get; }
         internal string RefusalReason { get; }
 
         internal EmbeddedOwnedWorldSummary(Guid worldGuid, string worldId, string worldName,
             long generation, int gameDay, float timeOfDay,
-            bool isSoloActivation, bool isWorldPackTransfer, bool canContinue, string refusalReason)
+            bool isSoloActivation, bool isWorldPackTransfer, bool canContinue, string refusalReason,
+            string fingerprint = null)
         {
             WorldGuid = worldGuid;
             WorldId = worldId ?? "";
@@ -30,6 +32,7 @@ namespace SailwindCoop.WorldServer
             IsSoloActivation = isSoloActivation;
             IsWorldPackTransfer = isWorldPackTransfer;
             CanContinue = canContinue;
+            Fingerprint = fingerprint;
             RefusalReason = refusalReason ?? "";
         }
     }
@@ -51,6 +54,11 @@ namespace SailwindCoop.WorldServer
         internal string WorldId { get; }
         internal long Generation { get; }
         internal bool IsNew => _fingerprint == null;
+
+        internal bool MatchesListing(EmbeddedOwnedWorldSummary displayed) =>
+            !IsNew && displayed?.CanContinue == true && displayed.WorldGuid != Guid.Empty &&
+            WorldId == displayed.WorldGuid.ToString("N") && Generation == displayed.Generation &&
+            _fingerprint == displayed.Fingerprint;
 
         private EmbeddedOwnedWorld(string directory, string worldId, EmbeddedLocalOwnerPin owner,
             ulong epoch = 0, GenerationManifest manifest = null, StoppedWorldPackProof activation = null,
@@ -208,7 +216,8 @@ namespace SailwindCoop.WorldServer
                 }
 
                 return new EmbeddedOwnedWorldSummary(worldGuid, worldId, worldName,
-                    generation, gameDay, timeOfDay, isSolo, isTransfer, canContinue: true, refusalReason: "");
+                    generation, gameDay, timeOfDay, isSolo, isTransfer, canContinue: true, refusalReason: "",
+                    fingerprint: current.DurableFingerprint());
             }
             catch (Exception e) when (e is IOException || e is InvalidDataException ||
                 e is UnauthorizedAccessException || e is ArgumentException ||

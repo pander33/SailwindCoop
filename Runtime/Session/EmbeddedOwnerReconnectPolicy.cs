@@ -67,6 +67,7 @@ namespace SailwindCoop.Runtime
         private bool _expiredPendingPoll;
         private long _startedTicks;
         private long _deadlineTicks;
+        private long _retryAfter;
         private double _graceSeconds;
 
         public EmbeddedOwnerReconnectPolicy()
@@ -83,6 +84,25 @@ namespace SailwindCoop.Runtime
         internal EmbeddedOwnerReconnectPhase Phase
         {
             get { lock (_sync) return _phase; }
+        }
+
+        internal bool CanRetry
+        {
+            get
+            {
+                lock (_sync)
+                    return _phase == EmbeddedOwnerReconnectPhase.Recovering &&
+                        !IsExpiredLocked(out long now) && now >= _retryAfter;
+            }
+        }
+
+        internal void DelayRetry()
+        {
+            lock (_sync)
+            {
+                if (_phase == EmbeddedOwnerReconnectPhase.Recovering && !IsExpiredLocked(out long now))
+                    _retryAfter = now <= long.MaxValue - _frequency ? now + _frequency : long.MaxValue;
+            }
         }
 
         internal bool WasLockedBeforeDisconnect
@@ -241,6 +261,7 @@ namespace SailwindCoop.Runtime
             _expiredPendingPoll = false;
             _startedTicks = 0L;
             _deadlineTicks = 0L;
+            _retryAfter = 0L;
             _graceSeconds = 0.0;
         }
     }

@@ -593,6 +593,11 @@ namespace SailwindCoop.WorldServer
         public int ReceiptRetentionCount = 16384;
         public int ReceiptRetentionHours = 24;
         public string Passcode = "";
+        // Per-launch Embedded restrictions. Never add these to the saved config.
+        internal string EmbeddedSessionPasscode;
+        internal int EmbeddedSessionLimit;
+        internal string EffectivePasscode => !string.IsNullOrEmpty(Passcode) ? Passcode : EmbeddedSessionPasscode ?? "";
+        internal int EmbeddedCapacity => EmbeddedSessionLimit > 0 ? Math.Min(MaxClients, EmbeddedSessionLimit) : MaxClients;
         public string AdminToken = "";
         public List<string> AdminIds = new List<string>();
         public List<string> WhitelistIds = new List<string>();

@@ -22,14 +22,24 @@ internal static partial class Program
             var selector = Find(coop, "TrySelectStandardEmbeddedOwnedWorld");
             var selectForProfile = Find(coop, "TrySelectStandardOwnedWorldForProfile");
             var newCommand = Find(coop, "TryStartNewStandardEmbeddedOwnerSession");
+            var create = Find(coop, "TryStartNewStandardEmbeddedOwnerWithAudience");
+            var resume = Find(coop, "TryStartContinueStandardEmbeddedOwnerWithAudience");
+            var gateway = Runtime("EmbeddedHostActionGateway");
+            var startNew = Find(gateway, "TryStartNew");
+            var startContinue = Find(gateway, "TryStartContinue");
             var explicitProfile = Find(Runtime("DedicatedClientSession"), "TryPrepareExplicitNewOwnerProfile");
             var adapter = host.NestedTypes.Single(t => t.Name == "StandardOwnerPreparation");
             var link = host.NestedTypes.Single(t => t.Name == "StandardOwnerLink");
             Assert(!command.IsPublic && !selector.IsPublic && !newCommand.IsPublic && !explicitProfile.IsPublic &&
                 !module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody).Any(m =>
-                    Calls(m, newCommand.Name) || Calls(m, selector.Name) ||
-                    (m != newCommand && (Calls(m, command.Name) || Calls(m, explicitProfile.Name))) ||
+                    Calls(m, newCommand.Name) || (m != resume && Calls(m, selector.Name)) ||
+                    (m != startNew && Calls(m, create.Name)) || (m != startContinue && Calls(m, resume.Name)) ||
+                    (m != newCommand && Calls(m, command.Name)) ||
+                    (m != newCommand && m != create && Calls(m, explicitProfile.Name)) ||
                     (m != explicitProfile && Calls(m, "TryInitializeForExplicitNew"))) &&
+                Calls(startNew, create.Name) && Calls(startContinue, resume.Name) &&
+                Ordered(resume, selector.Name, "MatchesListing", "TryPrepareStandardEmbeddedOwner", "TryStartPreparedOwner") &&
+                Ordered(create, explicitProfile.Name, selectForProfile.Name, "TryPrepareStandardEmbeddedOwner", "TryStartPreparedOwner") &&
                 Calls(selector, "TryRead") && Calls(selector, selectForProfile.Name) &&
                 Calls(selectForProfile, "SelectNew") && Calls(selectForProfile, "SelectCurrent") &&
                 Calls(newCommand, explicitProfile.Name) && Calls(newCommand, selectForProfile.Name) &&
@@ -51,6 +61,7 @@ internal static partial class Program
             var candidates = module.GetType("SailwindCoop.WorldServer.EmbeddedStartCandidates");
             var closedM4 = Find(coop, "TryStartStandardEmbeddedOwnerWithLocalGuests");
             var prepare = Find(host, "TryPrepareStandardEmbeddedOwner");
+            var audience = prepare.Parameters.Single(p => p.Name == "audience");
             bool Ordered(MethodDefinition m, params string[] calls)
             {
                 int next = 0;
@@ -61,14 +72,13 @@ internal static partial class Program
             }
             Assert(!closedM4.IsPublic && !module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
                     .Any(m => Calls(m, closedM4.Name)) &&
-                prepare.Parameters.Last().IsOptional && prepare.Parameters.Last().HasConstant &&
-                Convert.ToInt32(prepare.Parameters.Last().Constant) == 0 &&
+                audience.IsOptional && audience.HasConstant && Convert.ToInt32(audience.Constant) == 0 &&
                 Ordered(closedM4, "TryPrepareStandardEmbeddedOwner", "TryStartPreparedOwner") &&
                 Calls(prepare, "CanPrepareLocalGuests") &&
                 Calls(Find(adapter, "TryBind"), "TryBindOwnerLoopbackWithLocalGuests") &&
                 Ordered(Find(candidates, "TryBindOwnerLoopbackWithLocalGuests"),
                     "TryBindOwnerLoopback", "TryCreateEmbeddedGuestAdmission"),
-                "only an uncalled explicit choice can install M4 before any loopback poll; default remains owner-only");
+                "local guests require an explicit choice before any loopback poll; default remains owner-only");
             var ownerLink = host.NestedTypes.Single(t => t.Name == "OwnerLink");
             Assert(Ordered(Find(coop, "TryConnectEmbeddedOwner"), "StartDedicatedClientSessionCore", "TryArmLocalGuestAdmission") &&
                 Calls(Find(coop, "PumpEmbeddedOwnerServer"), "get_GuestAdmissionReadyToPoll") &&

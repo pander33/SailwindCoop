@@ -79,13 +79,17 @@ namespace SailwindCoop.Runtime
             internal virtual void Forget() { }
         }
 
-        private bool OwnsOwnerReset(OwnerLink link, DedicatedClientSession client) =>
-            client != null && client.State == DedicatedClientState.Idle &&
-            link != null && ReferenceEquals(_activeOwnerLink, link) && link.IsCurrent(this) &&
-            link.Owner.CanConnectNext(client) &&
-            !_running && _host == null && _transport == null &&
-            _ownerPort > 0 && _ownerPort == link.Port && IsCurrentOwnerPreparation(link.Owner) &&
-            ReferenceEquals(link.Attempt, _ownerAttempt) && link.Attempt.IsObservable(link.Owner);
+        private bool OwnsOwnerReset(OwnerLink link, DedicatedClientSession client)
+        {
+            if (client == null || client.State != DedicatedClientState.Idle || link == null ||
+                _running || _host != null || _transport != null || _ownerPort <= 0 || _ownerPort != link.Port ||
+                !IsCurrentOwnerPreparation(link.Owner) || !ReferenceEquals(link.Attempt, _ownerAttempt) ||
+                !link.Attempt.IsObservable(link.Owner)) return false;
+            if (IsPendingOwnerReconnect(link))
+                return ReferenceEquals(client, link.Owner.Client) && client.JoinTicket == link.Ticket - 1 &&
+                    OwnerReconnect.RemainingSeconds > 0;
+            return ReferenceEquals(_activeOwnerLink, link) && link.IsCurrent(this) && link.Owner.CanConnectNext(client);
+        }
 
         internal bool TryClaimOwnerConnect(OwnerLink link, DedicatedClientSession client)
         {
@@ -212,6 +216,7 @@ namespace SailwindCoop.Runtime
             bool started = false;
             try
             {
+                link.Owner.SessionPasscode = passcode;
                 StartDedicatedClientSessionCore("127.0.0.1", link.Port, passcode, preserveReconnect: false,
                     ownerLink: link);
                 return started = ReferenceEquals(_ownerJoin, link) &&
@@ -262,13 +267,20 @@ namespace SailwindCoop.Runtime
         {
             var link = _ownerJoin;
             if (link == null || link.Polling || !link.GuestAdmissionReadyToPoll) return;
+            if (OwnerReconnectActive)
+            {
+                PumpOwnerReconnect(link);
+                return;
+            }
             bool healthy = false;
             try
             {
-                healthy = ReferenceEquals(Dedicated, link.Owner.Client) && Dedicated.IsActive &&
-                    Dedicated.IsExactOwnerConnect(link) &&
-                    link.Poll(EmbeddedHost) &&
-                    (!link.Published || (EmbeddedOwnerPlaying && link.HasPublishedRoute(EmbeddedHost)));
+                if (!ReferenceEquals(Dedicated, link.Owner.Client) || Dedicated.JoinTicket != link.Ticket) return;
+                bool connected = Dedicated.IsActive && Dedicated.IsExactOwnerConnect(link);
+                if ((!connected && !link.Published) || !link.Poll(EmbeddedHost)) return;
+                healthy = connected && (!link.Published || (EmbeddedOwnerPlaying && link.HasPublishedRoute(EmbeddedHost)));
+                if (!healthy && link.Published && Dedicated.IsActive)
+                    healthy = TryRecoverLostOwner(link);
             }
             finally
             {

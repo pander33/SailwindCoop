@@ -13,9 +13,121 @@ internal static class M4OwnerControlsTests
     internal static void Run(Action<string, Action> test)
     {
         test("M4 EmbeddedOwnerReconnectPolicy enforces exact binding, rejects late post-deadline recovery, and expires monotonically", TestOwnerReconnectPolicy);
+        test("M4 owner retries share a single deadline across failures, cancellation and another world", TestOwnerRetryDeadline);
+        test("M4 lost owner uses the live listener, ordinary client, fresh seat and confirmed route", TestOwnerReconnectDriver);
         test("M4 EmbeddedHostController wires canonical Lock, Pause, Checkpoint, reconnect swap, and Locked status observation", TestCompiledOwnerControlsWiring);
         test("M4 EmbeddedHostActionGateway keeps PublicHost gated off, routes through canonical controller, and wires LanGuests", TestWave7HostActionsAndLanConfig);
         test("Embedded guests are offered mod files only when the owner shares them; Friends only needs a friend check", TestGuestSharingAndFriendPolicy);
+        test("M4 HostPreview menus share one guarded start and stop path, absent in shipping editions", TestHostMenus);
+    }
+
+    private static void TestOwnerRetryDeadline()
+    {
+        long clock = 0;
+        var policy = new EmbeddedOwnerReconnectPolicy(() => clock, 1000);
+        var binding = new EmbeddedOwnerReconnectBinding(new object(), "owned", 1, 7777, Guid.NewGuid());
+        Assert(!policy.CanRetry && policy.BeginRecovery(binding, false, 2.5) && policy.CanRetry, "first attempt");
+        policy.DelayRetry();
+        clock = 999;
+        Assert(!policy.CanRetry && !policy.PollExpired(), "no busy retry on synchronous refusal");
+        clock = 1000;
+        Assert(policy.CanRetry && policy.RemainingSeconds == 1.5, "one second between failed attempts");
+        policy.DelayRetry();
+        clock = 2000;
+        Assert(policy.CanRetry && policy.RemainingSeconds == 0.5, "a retry cannot reset grace");
+        policy.DelayRetry();
+        clock = 2500;
+        Assert(!policy.CanRetry && !policy.ConfirmRecovered(binding, out _) &&
+            policy.PollExpired() && !policy.PollExpired() && !policy.CancelForStop(), "expiry wins once");
+        policy.Reset();
+        var other = new EmbeddedOwnerReconnectBinding(new object(), "other", 2, 7777, Guid.NewGuid());
+        Assert(policy.BeginRecovery(other, true) && policy.CanRetry && !policy.ConfirmRecovered(binding, out _) &&
+            policy.CancelForStop() && !policy.CanRetry && policy.TryReadStopTarget(out var stop) && stop.Matches(other),
+            "new world cannot inherit a delay, a late grant or the previous stop target");
+    }
+
+    private static void TestOwnerReconnectDriver()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var coop = plugin.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
+        bool Calls(string method, string target) => coop.Methods.Single(m => m.Name == method)
+            .Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == target);
+        Assert(Calls("HandleDedicatedDisconnected", "get_RetryableTransportFailure") &&
+            Calls("FinishOwnerReconnectAttempt", "get_RetryableTransportFailure") &&
+            Calls("HandleDedicatedDisconnected", "TryRecoverLostOwner") &&
+            Calls("PumpEmbeddedOwnerServer", "TryRecoverLostOwner") &&
+            Calls("TryRecoverLostOwner", "TryBeginOwnerReconnectWindow") &&
+            Calls("PumpEmbeddedOwnerServer", "PumpOwnerReconnect"), "both loss paths must reach recovery");
+        Assert(new[] { "Poll", "PollExpired", "TryEndStoppedOwnerReconnect", "StageOwnerReconnect",
+            "StartDedicatedClientSessionCore", "TryArmLocalGuestAdmission" }.All(name => Calls("PumpOwnerReconnect", name)) &&
+            !Calls("PumpOwnerReconnect", "PollAndTick") && !Calls("PumpOwnerReconnect", "Connect") &&
+            Calls("StartDedicatedClientSessionCore", "ArmInPlaceReconnect"), "one listener, one client poll, ordinary handshake");
+        Assert(Calls("HandleDedicatedJoinFinished", "FinishOwnerReconnectAttempt") &&
+            Calls("FinishOwnerReconnectAttempt", "TryConfirmOwnerReconnect") &&
+            Calls("FinishOwnerReconnectAttempt", "CompleteDedicatedJoin") &&
+            !Calls("FinishOwnerReconnectAttempt", "HandleFastReconnectFallbackRequired") &&
+            Calls("TryEndStoppedOwnerReconnect", "TryFinishOwnerReconnectStop"), "a lost owner never falls back to a public address");
+    }
+
+    private static void TestHostMenus()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var module = plugin.MainModule;
+        TypeDefinition Runtime(string name) => module.GetType("SailwindCoop.Runtime." + name);
+        var window = Runtime("CoopMenuUI");
+        var native = Runtime("GameMenuUI");
+        var setup = Runtime("HostPreviewSetup");
+        var gateway = Runtime("EmbeddedHostActionGateway");
+        bool Calls(TypeDefinition type, string method, string target) =>
+            type.Methods.Single(m => m.Name == method).Body.Instructions.Any(i =>
+                i.Operand is MethodReference call && call.Name == target);
+        Assert(Calls(Runtime("CoopBehaviour"), "TryStartContinueStandardEmbeddedOwnerWithAudience", "MatchesListing"),
+            "Continue must revalidate the displayed checkpoint");
+        bool expected = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_HOST_PREVIEW") == "1";
+        Assert((setup != null) == expected, "only an explicitly selected HostPreview assembly may expose menu setup");
+        if (!expected)
+        {
+            Assert(!module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference call &&
+                    call.DeclaringType.FullName == gateway.FullName && (call.Name == "TryStartNew" || call.Name == "TryStartContinue")),
+                "shipping UI must have no start calls into the preview gateway");
+            return;
+        }
+        Assert(Calls(window, "DrawSessionOffline", "DrawHostSetup") && Calls(native, "JoinList", "HostSetup") &&
+            Calls(window, "DrawSession", "StopOwnerRecovery") && Calls(native, "Refresh", "get_RecoveryScope") &&
+            Calls(window, "StopOwnerRecovery", "TryCancelOwnerReconnectForStop") &&
+            Calls(window, "DrawSessionBubbleHosting", "DrawHostControls") && Calls(native, "Hosting", "HostControls") &&
+            Calls(window, "OpenHostSetup", "TryListOwnedWorlds") && Calls(window, "StartHostPreview", "IsCurrent") &&
+            Calls(window, "StartHostPreview", "TryStartNew") && Calls(window, "StartHostPreview", "TryStartContinue") &&
+            new[] { "Matches", "TrySetSessionLocked", "TrySetWorldPaused", "TryWriteCheckpoint", "TryRequestSaveAndEndSession" }
+                .All(name => Calls(window, "HostCommand", name)), "both host surfaces must reach the same guarded actions");
+        Program.WithRuntimeAssembly(asm =>
+        {
+            const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            var type = asm.GetType(setup.FullName, true);
+            var world = asm.GetType("SailwindCoop.WorldServer.EmbeddedOwnedWorldSummary", true);
+            object model = Activator.CreateInstance(type, hidden, null, new object[] { Array.CreateInstance(world, 0), null, 1, 7777 }, null);
+            object Read(string name) => type.GetProperty(name, hidden).GetValue(model);
+            void Next() => type.GetMethod("NextAccess", hidden).Invoke(model, null);
+            bool Valid() => (bool)type.GetMethod("TryOptions", hidden).Invoke(model, new object[] { null });
+            Assert(Read("Access").Equals("Owner only") && Valid(), "a new host defaults to no guest access");
+            Next();
+            Assert(Read("Access").Equals("This PC") && Valid(), "local guests must not open LAN");
+            Next();
+            var port = type.GetField("Port", hidden);
+            Assert((bool)Read("Lan") && Valid(), "explicit LAN choice");
+            foreach (string value in new[] { "", "-1", "65536", "1.5" })
+            {
+                port.SetValue(model, value);
+                Assert(!Valid(), "invalid LAN port accepted: " + value);
+            }
+            port.SetValue(model, "0");
+            Assert(Valid(), "explicit auto port");
+            type.GetField("Advertise", hidden).SetValue(model, true);
+            Next();
+            Assert(!((bool)type.GetField("Advertise", hidden).GetValue(model)) && !(bool)Read("Lan"),
+                "leaving LAN must clear advertisement consent");
+        });
     }
 
     private static void TestOwnerReconnectPolicy()
@@ -145,6 +257,8 @@ internal static class M4OwnerControlsTests
 
     private static void TestGuestSharingAndFriendPolicy()
     {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        bool thunderstore = (string)plugin.MainModule.GetType("SailwindCoop.Plugin").Fields.Single(f => f.Name == "Edition").Constant == "Thunderstore";
         const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance |
             System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
         Program.WithRuntimeAssembly(asm =>
@@ -153,9 +267,14 @@ internal static class M4OwnerControlsTests
             var audience = host.GetNestedType("StandardOwnerAudience", all);
             bool Shares(string who, bool setting) => (bool)host.GetMethod("SharesModFiles", all)
                 .Invoke(null, new[] { Enum.Parse(audience, who), setting });
-            Assert(!Shares("OwnerOnly", true), "a world without guests never offers files");
-            foreach (string who in new[] { "LocalGuests", "LanGuests", "SteamRelayOnly" })
-                Assert(Shares(who, true) && !Shares(who, false), who + " must follow the owner's ShareMods setting");
+            if (thunderstore)
+                Assert(host.GetMethod("SharesModFiles", all) == null, "Thunderstore cannot offer files");
+            else
+            {
+                Assert(!Shares("OwnerOnly", true), "a world without guests never offers files");
+                foreach (string who in new[] { "LocalGuests", "LanGuests", "SteamRelayOnly" })
+                    Assert(Shares(who, true) && !Shares(who, false), who + " must follow the owner's ShareMods setting");
+            }
 
             var resolve = host.GetMethod("ResolveRelayGuestPolicy", all);
             bool Allows(bool relayOnly) => (bool)((Delegate)resolve.Invoke(null, new object[] { relayOnly, null }))
@@ -165,13 +284,13 @@ internal static class M4OwnerControlsTests
                 .Invoke(null, new object[] { 76561198000000001UL }), "no Steam session means no confirmed friend");
         });
 
-        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         var prep = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController")
             .NestedTypes.Single(t => t.Name == "StandardOwnerPreparation");
         var bodies = prep.Methods.Concat(prep.NestedTypes.SelectMany(t => t.Methods)).Where(m => m.HasBody)
             .SelectMany(m => m.Body.Instructions).Select(i => (i.Operand as MemberReference)?.Name).ToList();
         Assert(bodies.Contains("IsCurrentFriend"), "the relay-only start must pass the Steam friend check");
-        Assert(bodies.Contains("SharesModFiles") && bodies.Contains("ShareMods"),
+        Assert(thunderstore ? !bodies.Contains("SharesModFiles") && !bodies.Contains("ShareMods") :
+            bodies.Contains("SharesModFiles") && bodies.Contains("ShareMods"),
             "the guest catalog must read the owner's ShareMods setting");
     }
 

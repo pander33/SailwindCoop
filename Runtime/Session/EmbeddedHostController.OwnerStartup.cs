@@ -15,6 +15,7 @@ namespace SailwindCoop.Runtime
             internal readonly EmbeddedStartCandidates.Ticket Candidate;
             internal readonly DedicatedClientSession Client;
             internal readonly long ConnectTicket;
+            internal string SessionPasscode;
             internal EmbeddedOwnerProfile Profile { get; private set; }
             internal virtual EmbeddedGuestAdmission GuestAdmission => null;
 
@@ -215,6 +216,8 @@ namespace SailwindCoop.Runtime
             _publishedOwnerScope = default;
             try
             {
+                preparation.SessionPasscode = null;
+                RetirePendingOwnerReconnect();
                 if (ReferenceEquals(link?.Owner, preparation))
                 {
                     link.RetireLocalGuestAdmission();

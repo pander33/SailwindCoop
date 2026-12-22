@@ -17,6 +17,7 @@ namespace SailwindCoop.Runtime
 
         private void TickJoinFlow()
         {
+            if (OwnerReconnectActive) return;
             if (_fastReconnectFallbackPending)
             {
                 if (_sessionIsDedicated || !TryGetClassicClient(out var fallbackClassic) || fallbackClassic.State == LinkState.Failed || fallbackClassic.State == LinkState.Rejected ||
@@ -655,7 +656,8 @@ namespace SailwindCoop.Runtime
             _clientCoopWorldLoaded = true;
             _fastReconnectInFlight = false;
             _hasSessionLostRealtime = false;
-            if (_activeJoinTarget != null) _loadedDedicatedTarget = _activeJoinTarget;
+            if (_ownerJoin != null) _loadedDedicatedTarget = null;
+            else if (_activeJoinTarget != null) _loadedDedicatedTarget = _activeJoinTarget;
             else if (_sessionJoinTarget != null) _loadedDedicatedTarget = _sessionJoinTarget;
             if (ded != null)
             {
@@ -934,7 +936,7 @@ namespace SailwindCoop.Runtime
             ensureReady();
         }
 
-        private bool BlocksDedicatedSteamJoinWhileHosting => IsBubbleHosting || Net?.Role == Role.Host;
+        private bool BlocksDedicatedSteamJoinWhileHosting => _ownerJoin != null || IsBubbleHosting || Net?.Role == Role.Host;
 
         private void TickSteamJoin()
         {
@@ -1096,6 +1098,11 @@ namespace SailwindCoop.Runtime
         private void HandleDedicatedJoinFinished(DedicatedJoinResult result)
         {
             if (Dedicated == null || result.Ticket != Dedicated.JoinTicket) return;
+            if (OwnerReconnectActive)
+            {
+                FinishOwnerReconnectAttempt(result);
+                return;
+            }
             switch (result.Outcome)
             {
                 case DedicatedJoinOutcome.Ready:
@@ -1123,7 +1130,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private void CompleteDedicatedJoin()
+        private void CompleteDedicatedJoin(bool recoveredOwner = false)
         {
             if (!_sessionIsDedicated || _activeJoinTarget == null || !IsDedicatedPlaying) return;
 
@@ -1167,7 +1174,7 @@ namespace SailwindCoop.Runtime
             {
                 _loadedDedicatedTarget = null;
                 _dedicatedPasscode = "";
-                PublishLocalGuestsAfterOwnerScene(_ownerJoin);
+                if (!recoveredOwner) PublishLocalGuestsAfterOwnerScene(_ownerJoin);
                 return;
             }
             if (!IsBubbleHosting)
@@ -1181,6 +1188,8 @@ namespace SailwindCoop.Runtime
 
         private void HandleDedicatedDisconnected(string reason)
         {
+            if (OwnerReconnectActive) return;
+            if (Dedicated?.RetryableTransportFailure == true && TryRecoverLostOwner(_ownerJoin)) return;
             bool wasInWorld = _clientCoopWorldLoaded && _sessionJoinTarget != null;
             bool wasBubbleHost = IsBubbleHosting;
             bool preserveOwnScene = _bubbleStayInOwnWorld || Dedicated?.SkipDiskStageForLocalHost == true;
@@ -1256,6 +1265,8 @@ namespace SailwindCoop.Runtime
         private void StartDedicatedClientSessionCore(string host, int port, string passcode, bool preserveReconnect,
             EmbeddedHostController.OwnerLink ownerLink = null)
         {
+            bool recoveringOwner = ownerLink != null && EmbeddedHost?.IsPendingOwnerReconnect(ownerLink) == true;
+            if (_ownerJoin != null && !recoveringOwner) return;
             void CannotStart(string detail)
             {
                 if (preserveReconnect)
@@ -1319,13 +1330,14 @@ namespace SailwindCoop.Runtime
             if (ownerLink == null)
                 LanSearch?.WatchEndpoint(trimmedHost, port);
             var target = new JoinTarget(JoinTransport.Lan, trimmedHost, port, LocalPlayerName, knownHostName, isDedicated: true);
-            if (!preserveReconnect && AlreadyJoiningDedicated(target)) return;
+            if (!recoveringOwner && !preserveReconnect && AlreadyJoiningDedicated(target)) return;
             if (!preserveReconnect) Reconnect.Cancel();
-            bool fastInPlace = CanFastReconnectTo(target);
+            bool fastInPlace = recoveringOwner || CanFastReconnectTo(target);
             // Never queue an ordinary retry that outlives the one-use owner link.
             if (ownerLink != null)
             {
-                if (GameState.playing || GameState.currentlyLoading || fastInPlace) return;
+                if (recoveringOwner ? !CanRestoreOwnerScene(ownerLink) :
+                    GameState.playing || GameState.currentlyLoading || fastInPlace) return;
             }
             else if (!preserveReconnect && RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
             if (preserveReconnect && !fastInPlace && GameState.playing && _inHostWorldCopy)
@@ -1335,14 +1347,14 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated", saveClientProfile: true,
+            TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated", saveClientProfile: !recoveringOwner,
                 ownerLink: ownerLink);
             if (ownerLink != null)
             {
-                if (_ownerJoin != null ||
+                if ((recoveringOwner ? !CanRestoreOwnerScene(ownerLink) : _ownerJoin != null) ||
                     EmbeddedHost?.CanInvokeOwnerConnect(ownerLink, Dedicated) != true) return;
                 ownerLink.Target = target;
-                _ownerJoin = ownerLink;
+                if (!recoveringOwner) _ownerJoin = ownerLink;
             }
             Mods?.BeginClient();
             _discardDedicatedWorldOnLoadEnd = false;
@@ -2011,6 +2023,11 @@ namespace SailwindCoop.Runtime
 
         public void DisconnectSession(string reason)
         {
+            if (OwnerReconnectActive)
+            {
+                HostActions.TryCancelOwnerReconnectForStop();
+                return;
+            }
             if (reason != "retry")
             {
                 Reconnect.Cancel();
@@ -2092,7 +2109,8 @@ namespace SailwindCoop.Runtime
             }
             if (ownerLink == null)
                 EmbeddedHost?.Stop();
-            else if (EmbeddedHost?.TryHoldOwnerDuringReset(ownerLink, Dedicated) != true)
+            else if (EmbeddedHost?.TryHoldOwnerDuringReset(ownerLink, Dedicated) != true &&
+                !OwnerReconnectActive)
                 EmbeddedHost?.TryCancelOwnerPreparation(ownerLink.Owner);
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();

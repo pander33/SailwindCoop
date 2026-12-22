@@ -43,6 +43,8 @@ internal static partial class Program
                 "the actual private start, owner acceptance and teardown use the shared attempt; the runner does not admit a player");
             var driver = Find(coop, "TryStartPrivateOwnerSession");
             var standard = Find(coop, "TryStartStandardEmbeddedOwnerSession");
+            var create = Find(coop, "TryStartNewStandardEmbeddedOwnerWithAudience");
+            var resume = Find(coop, "TryStartContinueStandardEmbeddedOwnerWithAudience");
             var localGuests = Find(coop, "TryStartStandardEmbeddedOwnerWithLocalGuests");
             var start = Find(coop, "TryStartPreparedOwner");
             var explicitAction = Find(coop, "StartPrivateOwnerFromActions");
@@ -69,9 +71,10 @@ internal static partial class Program
                 !plugin.MainModule.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody).Any(
                     m => Calls(m, localGuests.Name) ||
                         (m != explicitAction && Calls(m, "TryStartPrivateOwnerSession")) ||
-                        (m != driver && m != standard && m != localGuests && Calls(m, "TryStartPreparedOwner")) ||
+                        (m != driver && m != standard && m != localGuests && m != create && m != resume &&
+                            Calls(m, "TryStartPreparedOwner")) ||
                         (m != start && Calls(m, "TryConnectEmbeddedOwner"))),
-                "the private action and two unwired ordinary commands reuse one staged driver and one canonical connect");
+                "the private action and ordinary commands reuse one staged driver and one canonical connect");
         }
 
         WithRuntimeAssembly(assembly =>
@@ -117,12 +120,15 @@ internal static partial class Program
                 var command = coop.Methods.Single(m => m.Name == "TryStartStandardEmbeddedOwnerSession");
                 var newCommand = coop.Methods.Single(m => m.Name == "TryStartNewStandardEmbeddedOwnerSession");
                 var localGuests = coop.Methods.Single(m => m.Name == "TryStartStandardEmbeddedOwnerWithLocalGuests");
+                var create = coop.Methods.Single(m => m.Name == "TryStartNewStandardEmbeddedOwnerWithAudience");
+                var resume = coop.Methods.Single(m => m.Name == "TryStartContinueStandardEmbeddedOwnerWithAudience");
                 var calls = module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
                     .SelectMany(m => m.Body.Instructions.Select(i => new { caller = m, target = i.Operand as MethodReference }));
                 Assert(!command.IsPublic && !newCommand.IsPublic && !localGuests.IsPublic && !calls.Any(c =>
                     c.target?.FullName == newCommand.FullName || c.target?.FullName == localGuests.FullName ||
                     (c.caller != newCommand && c.target?.FullName == command.FullName) ||
-                    (c.caller != command && c.caller != localGuests && c.target?.FullName == start.FullName) ||
+                    (c.caller != command && c.caller != localGuests && c.caller != create && c.caller != resume &&
+                        c.target?.FullName == start.FullName) ||
                     (c.caller != start && (c.target?.FullName == connect.FullName || c.target?.FullName == listener.FullName))),
                     "closed New and M4 have no shipping callers; no caller bypasses the common owner driver");
             }
