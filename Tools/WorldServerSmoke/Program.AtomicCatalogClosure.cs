@@ -298,7 +298,7 @@ internal static partial class Program
             Guid = "com.smoke.aftercheckpoint",
             DisplayName = "Post-checkpoint wallet fixture",
             Version = "1.0.0",
-            ApiVersion = 4,
+            ApiVersion = 1,
             RequestedPermissions = PluginPermission.WorldRead | PluginPermission.EconomyMutate,
         };
         public override void OnStart(IPluginContext ctx) => ctx.Events.Subscribe<CheckpointWrittenEvent>(ev =>

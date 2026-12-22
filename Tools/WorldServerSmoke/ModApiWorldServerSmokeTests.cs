@@ -1659,9 +1659,9 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             Assert(loadedList != null && loadedList.Count == 1 &&
                    loadedList[0] is Dictionary<string, object> pi &&
                    Equals(pi["guid"], "com.sailwind.worldmap") &&
-                   Equals(pi["apiVersion"], 4) &&
+                   Equals(pi["apiVersion"], 1) &&
                    Equals(pi["faulted"], false),
-                "Panel status should include com.sailwind.worldmap (apiVersion=4, faulted=false) in loadedServerPlugins");
+                "Panel status should include com.sailwind.worldmap (apiVersion=1, faulted=false) in loadedServerPlugins");
 
             string dataDir = Path.Combine(worldDir, "plugin_data", "com.sailwind.worldmap");
             string atlasPath = Path.Combine(dataDir, "atlas.json");
@@ -2216,7 +2216,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             Guid = "com.smoke.sprint3b.probe",
             DisplayName = "Sprint3B Probe",
             Version = "1.0.0",
-            ApiVersion = 4,
+            ApiVersion = 1,
             RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
         };
 
@@ -2391,7 +2391,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             Guid = "com.smoke.sprint4.atomic",
             DisplayName = "Sprint4 Atomic",
             Version = "1.0.0",
-            ApiVersion = 4,
+            ApiVersion = 1,
             RequestedPermissions = _perms,
         };
         public override void OnLoad(SailwindCoop.Server.Contracts.IPluginContext context) => Ctx = context;

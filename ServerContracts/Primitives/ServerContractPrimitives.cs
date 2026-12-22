@@ -164,7 +164,7 @@ namespace SailwindCoop.Server.Contracts
 
     public sealed class PluginMetadata
     {
-        public const int CurrentApiVersion = 4;
+        public const int CurrentApiVersion = 1;
 
         public string Guid = "";
         public string DisplayName = "";

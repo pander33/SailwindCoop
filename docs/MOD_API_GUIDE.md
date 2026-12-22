@@ -16,7 +16,7 @@ Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) 
 |---|---|---|---|
 | **Tier 1: [`Tools/ModApiSdk/CoopModBridge.cs`](../Tools/ModApiSdk/CoopModBridge.cs)** | Unity Mono (`net46`, C# 5.0+) | Zero DLL dependency (`Delegate.CreateDelegate`) | Gameplay & UI mods that must still run standalone when `SailwindCoop` is not installed |
 | **Tier 2: `SailwindCoop.ModApi`** | Unity Mono (`net46`) | `<Reference>` (`<Private>false</Private>`) | Complex mods wanting typed writers/readers, `IModNetInterpolator`, multi-op WAL CAS transactions |
-| **Tier 3: `SailwindCoop.Server.Contracts` (API v4) / `ISailwindServerPlugin` (v1–v3)** | `.NET 10` Dedicated Server only | Zero host coupling (`SailwindCoop.Server.Contracts.dll`) in isolated collectible `AssemblyLoadContext` | Authoritative MMO/server logic, custom ports/berths, panel extensions, custom admin commands, typed RPC, event-driven anti-cheat & economy hooks (starter template: [`Tools/ServerPluginTemplate/`](../Tools/ServerPluginTemplate/README.md)) |
+| **Tier 3: `SailwindCoop.Server.Contracts` (API v1) / `ISailwindServerPlugin` (legacy)** | `.NET 10` Dedicated Server only | Zero host coupling (`SailwindCoop.Server.Contracts.dll`) in isolated collectible `AssemblyLoadContext` | Authoritative MMO/server logic, custom ports/berths, panel extensions, custom admin commands, typed RPC, event-driven anti-cheat & economy hooks (starter template: [`Tools/ServerPluginTemplate/`](../Tools/ServerPluginTemplate/README.md)) |
 
 ---
 
@@ -82,7 +82,7 @@ Use `handle.Authority` to decide whether your mod can simulate a boat or update 
 - `SimulatesBoat(ushort boatIndex)`: **the canonical physics gate**. Returns `true` in Solo or on the bubble leader currently assigned to `boatIndex`. Always `false` for slaved/puppet hulls.
 - `CanControlItem(uint itemId)`: returns `true` when the local client holds authority/ownership over the item.
 
-### Additional Lifecycle Events (`ApiVersion 4` / `BridgeApiVersion 4`)
+### Additional Lifecycle Events (`ApiVersion 1` / `BridgeApiVersion 1`)
 - `BubbleAuthorityChanged(ModBubbleAuthorityChangedContext)`: fires on Dedicated bubble re-assignment, epoch advance, or leader failover/demotion (`BubbleId`, `BubbleEpoch`, `LeaderNetId`, `IsBubbleLeader`, `WasBubbleLeader`, `Reason`).
 - `PeerJoinedSession(uint netId)` / `PeerLeftSession(uint netId)`: fires when remote peers enter or leave the session directory (`SystemPeerDirectory`).
 - `PeerJoinedBubble(uint netId)` / `PeerLeftBubble(uint netId)`: fires when remote peers enter or leave your active spatial bubble.
@@ -115,7 +115,7 @@ Outside a started session, `AcquireVesselLink` returns `null` (bridge token `0`)
 
 | Method / Wire Type | Channel & Reliability | Max Payload | Notes |
 |---|---|---|---|
-| `SendToWorldServer` (`223`) | `ReliableOrdered` | `16 384 B` | Delivered to a `.NET 10` server plugin (`IModNetworkService.RegisterEndpoint` / `RegisterRpcHandler` in API v4 or `RegisterModEndpoint` in v1–v3). Clients can check `handle.HasServerEndpoint` and `handle.ServerEndpointSchemaVersion` to detect whether the connected dedicated server hosts a matching companion plugin. |
+| `SendToWorldServer` (`223`) | `ReliableOrdered` | `16 384 B` | Delivered to a `.NET 10` server plugin (`IModNetworkService.RegisterEndpoint` / `RegisterRpcHandler` in `SailwindCoop.Server.Contracts` API v1 or legacy `RegisterModEndpoint`). Clients can check `handle.HasServerEndpoint` and `handle.ServerEndpointSchemaVersion` to detect whether the connected dedicated server hosts a matching companion plugin. |
 | `SendToBubbleLeader` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Forwarded to the bubble leader simulating the sender's bubble. Delivered locally in Solo or when the sender leads the bubble. |
 | `BroadcastToBubbleMembers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | **Leader-only** (`IsBubbleLeader`; packets from non-leaders are dropped). Relayed within current `BubbleId`; set `includeSelf: true` to loopback locally as well. |
 | `BroadcastToSessionPeers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Relayed to every compatible peer across all bubbles; set `includeSelf: true` to include the sender. |

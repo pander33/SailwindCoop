@@ -755,10 +755,10 @@ public static class BridgeSmokeProgram
         VerifyNetworkTimeBridge();
 
         if (!CoopModBridge.IsCoopLoaded) throw new Exception(""Expected IsCoopLoaded=true with SailwindCoop loaded"");
-        if (CoopModBridge.BridgeApiVersion != 4) throw new Exception(""Expected BridgeApiVersion=4, got "" + CoopModBridge.BridgeApiVersion);
-        if (!CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=true with SailwindCoop v4 loaded"");
-        if (!CoopModBridge.HasBridgeV3) throw new Exception(""Expected HasBridgeV3=true with SailwindCoop v4 loaded"");
-        if (!CoopModBridge.HasBridgeV4) throw new Exception(""Expected HasBridgeV4=true with SailwindCoop v4 loaded"");
+        if (CoopModBridge.BridgeApiVersion != 1) throw new Exception(""Expected BridgeApiVersion=1, got "" + CoopModBridge.BridgeApiVersion);
+        if (!CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=true with SailwindCoop loaded"");
+        if (!CoopModBridge.HasBridgeV3) throw new Exception(""Expected HasBridgeV3=true with SailwindCoop loaded"");
+        if (!CoopModBridge.HasBridgeV4) throw new Exception(""Expected HasBridgeV4=true with SailwindCoop loaded"");
         if (CoopModBridge.IsInSession) throw new Exception(""Expected IsInSession=false before session"");
 
         if (CoopModBridge.GetSessionCapabilities(""com.smoke.boundbridge"").Status != ""NotRegistered"")
@@ -770,7 +770,7 @@ public static class BridgeSmokeProgram
             throw new Exception(""Invalid registration must fail closed"");
         var bridge = new CoopModBridge(""com.smoke.boundbridge"", ""BoundBridge"", ""1.0.0"");
         var beforeStartup = bridge.GetSessionCapabilities();
-        if (beforeStartup.Status != ""Pending"" || beforeStartup.CanRunSolo || beforeStartup.BridgeVersion != 4 ||
+        if (beforeStartup.Status != ""Pending"" || beforeStartup.CanRunSolo || beforeStartup.BridgeVersion != 1 ||
             beforeStartup.SchemaVersion != 1 || string.IsNullOrEmpty(beforeStartup.CoopVersion) ||
             beforeStartup.ProtocolVersion != 0 || beforeStartup.WorldContentReady)
             throw new Exception(""Unexpected pre-start bridge capabilities: "" + beforeStartup.Status);

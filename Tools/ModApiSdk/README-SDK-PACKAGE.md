@@ -1,8 +1,9 @@
 # SailwindCoop author SDK
 
 This is a developer bundle, not a game mod or a server distribution. It contains the
-C# 5 source bridge, a client starter, and the .NET 10 server starter and its compile-only
-Contracts reference, plus the LanternCrate world-content sample. See [SDK versions](VERSIONS.md) and [the manifest](sdk-manifest.json)
+C# 5 source bridge (ABI 1), a client starter, the `OpenWorldSample`, `DeckMechanicSample`,
+and `LanternCrate` client samples, and the .NET 10 server starter and its compile-only
+Contracts reference. See [SDK versions](VERSIONS.md) and [the manifest](sdk-manifest.json)
 for the exact source contract included.
 
 ## Client: no SailwindCoop DLL needed to build
@@ -55,7 +56,7 @@ multiplayer session as Solo.
 
 ### Optional world-operation preview
 
-This source adapter leaves the published ABI at **4**. Check `HasWorldOperations`
+This source adapter publishes ABI **1** (all optional capabilities are detected individually). Check `HasWorldOperations`
 to detect the entry points, then `IsWorldOperationAvailable(modGuid)` to decide
 whether the registered mod has a live write route. The server must have negotiated
 world operations for that mod and must approve the exact installed recipe and

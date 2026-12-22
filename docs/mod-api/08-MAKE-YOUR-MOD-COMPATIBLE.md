@@ -28,6 +28,8 @@ Keep `GameState.modData` or your `ModSave` serializer for actual Solo worlds. In
 
 ## 4. Money and shared items
 
+> **Important: keep bound-state keys separate from raw `WorldOperation` keys.** `BindState` and `BindStateAfterWriteClock` wrap every stored value in a 9-byte timestamp envelope (`[byte 1][double worldHours][payload]`, leaving at most 8,183 bytes for `payload`). By contrast, `WorldOperation.PutState` and `CreatedItemState` store raw bytes (up to 8,192 bytes) with no binding header. Never write raw bytes with `WorldOperation` into a `(scope, keyId)` registered with `BindState` — use a distinct `keyId` for raw transactional state so the binding decoder never rejects it as an unknown format.
+
 A mod-state binding cannot atomically debit a wallet, consume an item and issue two outputs. Neither can an RPC timeout or two successive state writes. **Leave paid interactions unavailable** unless the current world negotiates a server rule for that action. Do not use a local debit as a fallback.
 
 ### Optional example: repair one catalogued tool
