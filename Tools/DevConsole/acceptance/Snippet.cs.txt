@@ -1,0 +1,254 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using BepInEx;
+using SailwindCoop.Runtime;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+public static class Snippet
+{
+    // Replaced by the launcher with a literal derived from the validated run manifest.
+    private const string ExpectedPath = __ACCEPTANCE_PATH__;
+    private const string ExpectedCopy = __ACCEPTANCE_COPY__;
+    private const string ExpectedProduct = __ACCEPTANCE_PRODUCT__;
+    private const string Label = __ACCEPTANCE_LABEL__;
+    private const int ExpectedSlot = __ACCEPTANCE_SLOT__;
+    private static readonly uint[] Ids = { __ACCEPTANCE_ITEMS__ };
+    private static readonly string Action = __ACCEPTANCE_ACTION__;
+
+    private static string Canonical(string path) => Path.GetFullPath(path).TrimEnd('\\', '/');
+    private static bool SamePath(string actual, string expected) =>
+        string.Equals(Canonical(actual), Canonical(expected), StringComparison.OrdinalIgnoreCase);
+    private static string Dec(ulong value) => value.ToString(CultureInfo.InvariantCulture);
+    private static void Guard()
+    {
+        if (!string.Equals(Application.companyName, "Raw Lion Workshop", StringComparison.Ordinal) ||
+            !string.Equals(Application.productName, ExpectedProduct, StringComparison.Ordinal) ||
+            string.Equals(Application.productName, "Sailwind", StringComparison.OrdinalIgnoreCase) ||
+            !SamePath(Application.persistentDataPath, ExpectedPath) ||
+            !SamePath(Application.dataPath, Path.Combine(ExpectedCopy, "Sailwind_Data")) ||
+            !SamePath(Paths.ConfigPath, Path.Combine(ExpectedCopy, "BepInEx", "config")) ||
+            LocalInstanceSlot.CurrentSlot != ExpectedSlot)
+            throw new InvalidOperationException("Acceptance isolation check failed. No gameplay action performed.");
+    }
+
+    private static object Read(object target, string member)
+    {
+        for (var type = target.GetType(); type != null; type = type.BaseType)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
+                BindingFlags.Instance | BindingFlags.DeclaredOnly;
+            var property = type.GetProperty(member, flags);
+            if (property != null) return property.GetValue(target, null);
+            var field = type.GetField(member, flags);
+            if (field != null) return field.GetValue(target);
+        }
+        throw new MissingMemberException(target.GetType().FullName, member);
+    }
+
+    private static object Call0(object target, string method)
+    {
+        var found = target.GetType().GetMethod(method,
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+            null, Type.EmptyTypes, null);
+        if (found == null) throw new MissingMethodException(target.GetType().FullName, method);
+        return found.Invoke(target, null);
+    }
+
+    private static object Entry(CoopBehaviour coop, uint id)
+    {
+        var entries = (IDictionary)Read(coop.Items, "_byInstanceId");
+        return id <= int.MaxValue ? entries[(int)id] : null;
+    }
+
+    private static ShipItem LiveItem(CoopBehaviour coop, uint id)
+    {
+        var item = Entry(coop, id);
+        return item == null ? null : (ShipItem)Read(item, "Item");
+    }
+
+    private static Dictionary<string, object> Item(CoopBehaviour coop, uint id)
+    {
+        var entry = Entry(coop, id);
+        var item = entry == null ? null : (ShipItem)Read(entry, "Item");
+        var ledger = default(ClientItemLedgerEntry);
+        bool hasLedger = coop.Dedicated != null && coop.Dedicated.ItemLedger.TryGet(id, out ledger);
+        if (!hasLedger) ledger = default(ClientItemLedgerEntry);
+        var row = new Dictionary<string, object> {
+            { "id", id }, { "visible", item != null }, { "hasLedger", hasLedger },
+            { "owner", hasLedger ? ledger.OwnerId.ToString("D") : null },
+            { "parentItemId", hasLedger ? (object)ledger.ParentItemId : null },
+            { "boatIndex", hasLedger ? (object)ledger.BoatIndex : null },
+            { "revision", hasLedger ? (object)ledger.Revision : null },
+            { "tombstone", hasLedger ? (object)ledger.IsTombstone : null },
+            { "holderNetId", entry == null ? null : Read(entry, "HolderNetId") },
+            { "slot", entry == null ? null : Read(entry, "InventorySlot") }
+        };
+        if (item != null)
+        {
+            var tr = item.transform;
+            // Deck comparisons use the same hull coordinate system even when clients have
+            // different floating origins or slightly different transform hierarchies.
+            var boat = item.currentActualBoat;
+            var p = boat != null ? boat.transform.InverseTransformPoint(tr.position) : tr.localPosition;
+            var q = boat != null ? Quaternion.Inverse(boat.transform.rotation) * tr.rotation : tr.localRotation;
+            row.Add("poseFrame", boat != null ? "boat" : "local");
+            row.Add("parent", tr.parent == null ? null : tr.parent.name);
+            row.Add("prefabIndex", Read(entry, "PrefabIndex")); row.Add("amount", item.amount);
+            row.Add("x", p.x); row.Add("y", p.y); row.Add("z", p.z);
+            row.Add("qx", q.x); row.Add("qy", q.y); row.Add("qz", q.z); row.Add("qw", q.w);
+            row.Add("liters", item is ShipItemBottle bottle ? (object)bottle.health :
+                item is ShipItemKettle kettle ? (object)kettle.currentWater : null);
+        }
+        return row;
+    }
+
+    private static int ProcessId()
+    {
+        using (var process = Process.GetCurrentProcess()) return process.Id;
+    }
+
+    public static object Run()
+    {
+        Guard(); // Must be first; even a stale or swapped port cannot touch the stock process.
+        var coop = CoopBehaviour.Instance;
+        if (coop == null) throw new InvalidOperationException("Co-op plugin unavailable.");
+        var ded = coop.Dedicated;
+        var scope = coop.Authority;
+        var status = Call0(coop, "ReadEmbeddedHostStatus");
+        if (Action == "Verify" || Action == "Snapshot")
+            return new Dictionary<string, object> {
+                { "schema", 1 }, { "client", Label }, { "slot", ExpectedSlot },
+                { "process", ProcessId() }, { "utc", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
+                { "frame", Time.frameCount }, { "state", ded?.State.ToString() },
+                { "connected", ded?.IsConnected == true },
+                { "published", ded != null && (bool)Read(ded, "HasPublishedWorldSession") },
+                { "world", ded?.WorldId }, { "epoch", ded == null ? null : Dec(ded.WorldEpoch) },
+                { "session", ded == null ? null : Dec(ded.SessionId) }, { "player", ded?.PlayerId.ToString("D") },
+                { "joinTicket", ded == null ? null : Read(ded, "JoinTicket") },
+                { "netId", ded?.AssignedNetId }, { "leader", scope?.LeaderNetId },
+                { "bubble", scope?.ActiveBubbleId }, { "bubbleEpoch", scope?.ActiveBubbleEpoch },
+                { "stage", Read(status, "Stage").ToString() }, { "port", Read(status, "UdpPort") },
+                { "generation", Convert.ToString(Read(status, "CheckpointGeneration"), CultureInfo.InvariantCulture) },
+                { "locked", Read(status, "Locked") }, { "playing", Read(status, "Playing") },
+                { "items", Action == "Verify" ? new object[0] : Ids.Select(id => Item(coop, id)).ToArray() }
+            };
+
+        if (Action == "CancelRecovery")
+        {
+            if (Label != "A" || Read(status, "Stage").ToString() != "RecoveringOwner")
+                throw new InvalidOperationException("CancelRecovery is for the recovering A copy only.");
+            var accepted = (bool)Call0(Read(coop, "HostActions"), "TryCancelOwnerReconnectForStop");
+            if (!accepted) throw new InvalidOperationException("The current recovery refused cancellation.");
+            return "Recovery cancellation requested; observe checkpoint, title and guest exit separately.";
+        }
+
+        if (Action == "CancelJoin")
+        {
+            if (Label != "B" || ded == null || (bool)Read(ded, "HasPublishedWorldSession") ||
+                !coop.HasPendingWorldJoin)
+                throw new InvalidOperationException("CancelJoin needs B at the pending world-join confirmation.");
+            coop.CancelWorldJoin();
+            return "Join confirmation cancelled; observe the title/menu and late responses separately.";
+        }
+
+        if (ded == null || !ded.IsConnected || !(bool)Read(ded, "HasPublishedWorldSession") ||
+            !GameState.playing || GameState.currentlyLoading || GameState.recovering)
+            throw new InvalidOperationException("Gameplay probes require a stable published world.");
+
+        var pointer = UnityEngine.Object.FindObjectsOfType<GoPointer>().Single();
+        if (Action == "Discover")
+        {
+            var entries = (IDictionary)Read(coop.Items, "_byInstanceId");
+            var rows = new List<Dictionary<string, object>>();
+            foreach (DictionaryEntry pair in entries)
+            {
+                if (!(pair.Key is int id) || id <= 0 ||
+                    !(Read(pair.Value, "Item") is ShipItem nearby) || nearby == null) continue;
+                float squared = (nearby.transform.position - pointer.transform.position).sqrMagnitude;
+                if (squared > 9f) continue;
+                rows.Add(new Dictionary<string, object> {
+                    { "id", id }, { "type", nearby.GetType().Name },
+                    { "name", nearby.name }, { "meters", Mathf.Sqrt(squared) },
+                    { "heldHere", pointer.GetHeldItem() == nearby }
+                });
+            }
+            return rows.OrderBy(x => (float)x["meters"]).ThenBy(x => (int)x["id"]).Take(32).ToArray();
+        }
+        int frame = Time.frameCount;
+        var slots = GPButtonInventorySlot.inventorySlots;
+        if (slots == null) throw new InvalidOperationException("No local belt.");
+        var selected = LiveItem(coop, Ids[0]);
+        if (selected == null) throw new InvalidOperationException("Selected item is not materialized.");
+        if (Action == "Retrieve")
+        {
+            if (pointer.GetHeldItem() != null || slots.Count(s => s != null && s.currentItem == selected) != 1)
+                throw new InvalidOperationException("Empty hand and exactly one matching personal slot required.");
+            pointer.PickUpItem(selected);
+            if (pointer.GetHeldItem() != selected) throw new InvalidOperationException("Vanilla pickup did not take the item.");
+            return Item(coop, Ids[0]);
+        }
+
+        if (pointer.GetHeldItem() != selected)
+            throw new InvalidOperationException("Pick up the selected item in the game before issuing this command.");
+        if (Action == "Drop")
+        {
+            selected.OnDrop();
+            pointer.DropItem();
+            return Item(coop, Ids[0]);
+        }
+
+        var slot = slots.FirstOrDefault(s => s != null && s.currentItem == null);
+        if (slot == null) throw new InvalidOperationException("A free local belt slot is required.");
+        if (Action == "Belt")
+        {
+            PutAway(pointer, selected, slot);
+            return Item(coop, Ids[0]);
+        }
+
+        if (Action != "PourThenBelt" && Action != "BeltThenPour")
+            throw new InvalidOperationException("Unrecognized action.");
+        var bottle = selected as ShipItemBottle;
+        var kettle = LiveItem(coop, Ids[1]) as ShipItemKettle;
+        if (bottle == null || !bottle.sold || bottle.amount != 1f || kettle == null || !kettle.sold ||
+            Math.Abs(bottle.health - 5f) > .001f || Math.Abs(kettle.currentWater) > .001f ||
+            Vector3.Distance(pointer.transform.position, kettle.transform.position) > 3f)
+            throw new InvalidOperationException("A4 needs a purchased held 5 L bottle and a nearby empty kettle.");
+
+        var before = (uint)Read(ded, "_nextNativeWaterOperation");
+        var sentBefore = (uint)Read(Read(ded, "LastSentNativeWaterIntent"), "Operation");
+        if (Action == "BeltThenPour") PutAway(pointer, bottle, slot);
+        // Only pass the item actually in the hand. Reverse order does not synthesize a request.
+        if (pointer.GetHeldItem() == bottle) kettle.OnItemClick(bottle);
+        if (Action == "PourThenBelt") PutAway(pointer, bottle, slot);
+        var after = (uint)Read(ded, "_nextNativeWaterOperation");
+        var sent = Read(ded, "LastSentNativeWaterIntent");
+        var operation = (uint)Read(sent, "Operation");
+        bool requested = operation != sentBefore && operation != 0 && operation == after &&
+            (uint)Read(sent, "Source") == Ids[0] && (uint)Read(sent, "Target") == Ids[1];
+        bool expected = Action == "PourThenBelt" ? requested : operation == sentBefore && after == before;
+        return new Dictionary<string, object> {
+            { "order", Action }, { "frameBefore", frame }, { "frameAfter", Time.frameCount },
+            { "operationBefore", before }, { "operationAfter", after },
+            { "requested", requested }, { "sentOperation", requested ? (object)operation : null },
+            { "expectedOrderObserved", frame == Time.frameCount && expected },
+            { "bottleId", Ids[0] }, { "kettleId", Ids[1] },
+            { "bottleLitersLocal", bottle.health }, { "kettleLitersLocal", kettle.currentWater }
+        };
+    }
+
+    private static void PutAway(GoPointer pointer, ShipItem item, GPButtonInventorySlot slot)
+    {
+        if (!slot.OnItemClick(item)) throw new InvalidOperationException("Vanilla belt refused the item.");
+        item.OnDrop();
+        pointer.DropItem();
+        if (pointer.GetHeldItem() != null || slot.currentItem != item)
+            throw new InvalidOperationException("Vanilla belt move did not complete as expected.");
+    }
+}

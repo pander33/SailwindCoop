@@ -173,7 +173,7 @@ namespace SailwindCoop.Runtime
             if (!NativeShelfGeometry.Same(anchor, spawnerAnchor)) return false;
             var save = item.GetComponent<SaveablePrefab>();
             if (save == null || !VanillaShelfSites.Resolve(save.prefabIndex, anchor, out site, out _) ||
-                !VanillaShelfSites.IsNativeCheckoutSite(site) || ItemSync.Instance?.CanAuthorSharedPrefab(save.prefabIndex) != true)
+                !VanillaShelfSites.IsNativeCheckoutSite(site) || ItemSync.Instance == null)
                 return false;
             body = new NativeShelfBody(site, save.prefabIndex, area, region, spawner, anchor, spawnerAnchor);
             return true;

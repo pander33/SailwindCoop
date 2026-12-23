@@ -97,7 +97,7 @@ namespace SailwindCoop.Sync
 
         private static bool ReadNative<T>(PluginInfo info, out T data)
         {
-            if (ProfileReady && (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true || SessionGateway.IsGuestWorld()))
+            if (ProfileReady && SessionGateway.IsGuestWorld())
             {
                 data = default;
                 return false;

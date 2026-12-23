@@ -26,12 +26,12 @@ namespace SailwindCoop.WorldServer
             long transportConnectedTimestamp = Storage.Performance.ConnectionTimestamp();
             if (IsDraining || PreparingStop)
             {
-                _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "Server is shutting down.");
+                DisconnectJoinPeer(sessionId, RejectReason.SessionLocked, "Server is shutting down.");
                 return;
             }
             if (IsSessionLocked && !IsLoopbackEndpoint(endpoint))
             {
-                _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "Session is locked by the host.");
+                DisconnectJoinPeer(sessionId, RejectReason.SessionLocked, "Session is locked by the host.");
                 return;
             }
 
@@ -42,7 +42,7 @@ namespace SailwindCoop.WorldServer
             }
             if (unauthedCount >= Math.Max(8, Config.MaxClients))
             {
-                _transport.DisconnectPeer(sessionId, RejectReason.ServerFull, "Too many pending handshakes.");
+                DisconnectJoinPeer(sessionId, RejectReason.ServerFull, "Too many pending handshakes.");
                 return;
             }
 
@@ -61,7 +61,7 @@ namespace SailwindCoop.WorldServer
             session.Routing.PeerSessionId = sessionId;
             if (_embeddedGuestAdmission != null && !_embeddedGuestAdmission.TryBindOrdinarySession(session))
             {
-                _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "This hosted connection is no longer reserved.");
+                DisconnectJoinPeer(sessionId, RejectReason.SessionLocked, "This hosted connection is no longer reserved.");
                 return;
             }
             _sessionsById[sessionId] = session;
@@ -97,6 +97,13 @@ namespace SailwindCoop.WorldServer
                     return true;
             }
             return false;
+        }
+
+        private void DisconnectJoinPeer(uint sessionId, RejectReason reason, string detail, bool deadline = false)
+        {
+            if (!_sessionsById.TryGetValue(sessionId, out var session) || session.Stage != PeerJoinStage.Playing)
+                Storage.Performance.RecordJoinReject(reason, deadline);
+            _transport.DisconnectPeer(sessionId, reason, detail);
         }
 
         public void OnPeerDisconnected(uint sessionId, string reason)
@@ -237,7 +244,7 @@ namespace SailwindCoop.WorldServer
 
             if (_draining)
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Server is shutting down.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Server is shutting down.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -246,7 +253,7 @@ namespace SailwindCoop.WorldServer
             {
                 string versionDetail = hello == null ? "Protocol mismatch."
                     : "Dedicated protocol mismatch: server " + Protocol.Version + ", client " + hello.ProtocolVersion + ".";
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ProtocolMismatch, versionDetail);
+                DisconnectJoinPeer(session.SessionId, RejectReason.ProtocolMismatch, versionDetail);
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -281,7 +288,7 @@ namespace SailwindCoop.WorldServer
                     !string.IsNullOrEmpty(Config.WorldId) &&
                     !string.Equals(hello.WorldId, Config.WorldId, StringComparison.Ordinal))
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.WorldMismatch, "WorldId mismatch.");
+                    DisconnectJoinPeer(session.SessionId, RejectReason.WorldMismatch, "WorldId mismatch.");
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
@@ -324,7 +331,7 @@ namespace SailwindCoop.WorldServer
 
             if (!session.ChallengeIssued)
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Missing handshake challenge; send HelloExt mode 0 first.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Missing handshake challenge; send HelloExt mode 0 first.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -341,14 +348,14 @@ namespace SailwindCoop.WorldServer
                 (hello.CoreFeatures & completeProfileFeatures) != completeProfileFeatures ||
                 !SailwindBuildProfile.AcceptsNative(hello.GameBuild, hello.NativeDomains, SailwindBuildCapability.NativeConsumptionV1)))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This Dedicated world requires the compatible native consumption adapter. Update SailwindCoop on the client.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
             if (DeckChartsEnabled && (!hello.DeckCharts || !SailwindBuildProfile.AcceptsNative(hello.GameBuild, hello.NativeDomains, SailwindBuildCapability.DeckCharts)))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, "This world requires compatible public deck chart support.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, "This world requires compatible public deck chart support.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -356,7 +363,7 @@ namespace SailwindCoop.WorldServer
                 (!SailwindBuildProfile.AcceptsNative(hello.GameBuild, hello.NativeDomains, SailwindBuildCapability.NativeWater) || (hello.CoreFeatures & HelloExtClientFeatures.AtomicNativeWaterV1) == 0 ||
                  !hello.NativeWaterReceiptV3))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This Dedicated world requires the compatible water transfer adapter. Update SailwindCoop on the client.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -365,14 +372,14 @@ namespace SailwindCoop.WorldServer
             {
                 if (hello.GameBuild != "1.0.4" || (hello.CoreFeatures & HelloExtClientFeatures.NativeShelfCheckoutV1) == 0)
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                         "This world requires Sailwind 1.0.4 and a client with verified native shelf checkout.");
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
                 if (NativeShelfCheckoutWire.HasConflictingMods(hello.Capabilities))
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                         "This native shelf checkout pilot requires unmodified vanilla shop rules.");
                     _sessionsById.Remove(session.SessionId);
                     return;
@@ -384,7 +391,7 @@ namespace SailwindCoop.WorldServer
                 if ((hello.CoreFeatures & HelloExtClientFeatures.NativeOnsenPurchaseV1) == 0 ||
                     !NativeOnsen104.Matches(hello.GameBuild, hello.NativeOnsenGameAssembly, hello.NativeOnsenSceneDigest))
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                         "This world requires Sailwind 1.0.4 and a Co-op client with verified hot springs purchases.");
                     _sessionsById.Remove(session.SessionId);
                     return;
@@ -395,7 +402,7 @@ namespace SailwindCoop.WorldServer
             const HelloExtClientFeatures scoped = HelloExtClientFeatures.ScopedAuthorityV1 | HelloExtClientFeatures.DeckHandoverFence;
             if (RequiresScopedAuthorityV1 && (hello.CoreFeatures & scoped) != scoped)
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This world requires a client with scoped join and simulation grants.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -405,7 +412,7 @@ namespace SailwindCoop.WorldServer
             if (NativeLampSocketRuntime && (!session.SupportsNativeLampSocket ||
                 Database.RequiresNativeWalls && (hello.CoreFeatures & HelloExtClientFeatures.NativeWallsV1) == 0))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This world requires verified native fitting support.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -425,7 +432,7 @@ namespace SailwindCoop.WorldServer
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                     (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
                     ": " + SanitizeForLog(authDetail, 120));
-                _transport.DisconnectPeer(session.SessionId, rejectReason, authDetail);
+                DisconnectJoinPeer(session.SessionId, rejectReason, authDetail);
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -442,7 +449,7 @@ namespace SailwindCoop.WorldServer
                 (!requiredOwner.Matches(Database.WorldId, Database.WorldEpoch, playerId, authPubKeyHex) ||
                  (hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) == 0))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked,
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked,
                     "This connection is reserved for the selected world owner.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -454,7 +461,7 @@ namespace SailwindCoop.WorldServer
                 !IsVerifiedEmbeddedOwnerBypassingSessionLock(session, playerId, authPubKeyHex))
             {
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) + ": session is locked by the host.");
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Session is locked by the host.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Session is locked by the host.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -477,7 +484,7 @@ namespace SailwindCoop.WorldServer
                     EmitLog("Plugin rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                         (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
                         ": " + SanitizeForLog(authVerdict.Reason, 120));
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, authVerdict.Reason);
+                    DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, authVerdict.Reason);
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
@@ -485,7 +492,7 @@ namespace SailwindCoop.WorldServer
 
             if (_carrierFeeCatalog != null && !_carrierFeeCatalog.MatchesClient(hello))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "Managed carriers require the approved game assembly, mod settings and cargo fee adapter.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -494,7 +501,7 @@ namespace SailwindCoop.WorldServer
             if (_cargoTradeCatalog?.Credit is CargoCreditSchedule credit && (!credit.Supports(hello) ||
                 (hello.CoreFeatures & HelloExtClientFeatures.CreditNativeMissionFence) == 0))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This world requires the updated Economy Overhaul cargo credit and native mission safeguards.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -502,7 +509,7 @@ namespace SailwindCoop.WorldServer
 
             if (_cargoTradeCatalog?.PriceGrid != null && !_cargoTradeCatalog.PriceGrid.Matches(hello))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This pilot requires the approved Economy Overhaul 1.2.4 DLL and matching settings.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -510,7 +517,7 @@ namespace SailwindCoop.WorldServer
 
             if (_worldContent != null && (hello.RequestedMode & HelloExtMsg.ModeFlagWorldContent) == 0)
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This world requires a client with World Content v1 support.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -520,7 +527,7 @@ namespace SailwindCoop.WorldServer
             var ownerProbe = (_transport as LiteNetLibWorldTransport)?.OwnerAuthFixture;
             if (ownerProbe != null && !ownerProbe.TryVerify(session.SessionId, playerId, authPubKeyHex))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "The selected fixture owner identity did not match.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "The selected fixture owner identity did not match.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -544,12 +551,12 @@ namespace SailwindCoop.WorldServer
                     }
                     for (int i = 0; i < staleModCheckIds.Count; i++)
                     {
-                        _transport.DisconnectPeer(staleModCheckIds[i], RejectReason.AlreadyConnected, "Reconnected from new connection.");
+                        DisconnectJoinPeer(staleModCheckIds[i], RejectReason.AlreadyConnected, "Reconnected from new connection.");
                         OnPeerDisconnected(staleModCheckIds[i], "reconnect-evicted");
                     }
                     if (activeModChecks >= Math.Max(8, Config.MaxClients))
                     {
-                        _transport.DisconnectPeer(session.SessionId, RejectReason.ServerFull, "Too many pending mod checks.");
+                        DisconnectJoinPeer(session.SessionId, RejectReason.ServerFull, "Too many pending mod checks.");
                         _sessionsById.Remove(session.SessionId);
                         return;
                     }
@@ -635,7 +642,7 @@ namespace SailwindCoop.WorldServer
 #if HEADLESS_SERVER
             if (ownerProbe != null)
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, "The fixture requires an actual mod manifest.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, "The fixture requires an actual mod manifest.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -665,7 +672,7 @@ namespace SailwindCoop.WorldServer
 
             if (_draining)
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Server is shutting down.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Server is shutting down.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -674,7 +681,7 @@ namespace SailwindCoop.WorldServer
             {
                 EmitLog("Player \"" + SanitizeForLog(hello != null ? hello.PlayerName : session.Endpoint) +
                     "\" left at mod check from " + SanitizeForLog(session.Endpoint, 64) + ".");
-                _transport.DisconnectPeer(session.SessionId, RejectReason.None, "");
+                DisconnectJoinPeer(session.SessionId, RejectReason.None, "");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -682,20 +689,20 @@ namespace SailwindCoop.WorldServer
             string pubHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
             if (Identity.IsBanned(playerId, pubHex))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Player is banned from this server.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Player is banned from this server.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
             if (!Identity.IsAdmin(playerId, pubHex) && !Identity.IsWhitelisted(playerId, pubHex))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Player is not on the server allowlist.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Player is not on the server allowlist.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
             if (IsSessionLocked && !Identity.IsAdmin(playerId, pubHex) &&
                 !IsVerifiedEmbeddedOwnerBypassingSessionLock(session, playerId, pubHex))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Session is locked by the host.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Session is locked by the host.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -704,7 +711,7 @@ namespace SailwindCoop.WorldServer
             if ((_transport as LiteNetLibWorldTransport)?.OwnerAuthFixture is EmbeddedOwnerAuthFixture fixture &&
                 !fixture.TryCompleteMods(session.SessionId, playerId, pubHex))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "The fixture owner route is no longer current.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "The fixture owner route is no longer current.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -820,7 +827,7 @@ namespace SailwindCoop.WorldServer
             EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                 (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
                 ": " + SanitizeForLog(modDetail, 120));
-            _transport.DisconnectPeer(session.SessionId, modReject, modDetail);
+            DisconnectJoinPeer(session.SessionId, modReject, modDetail);
             _sessionsById.Remove(session.SessionId);
             return false;
         }
@@ -833,7 +840,7 @@ namespace SailwindCoop.WorldServer
         {
             if (_draining)
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Server is shutting down.");
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Server is shutting down.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -847,7 +854,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (!AllowsNativeRescueClient(hello))
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                         "This experimental recovery world requires the verified vanilla Sailwind and matching recovery adapter.");
                     _sessionsById.Remove(session.SessionId);
                     return;
@@ -857,7 +864,7 @@ namespace SailwindCoop.WorldServer
 
             if (Config.AtomicNativeShipyard && !AllowsNativeShipyardClient(hello))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This experimental world requires the verified vanilla Sailwind 1.0.4 shipyard adapter. Update Sailwind Co-op and verify the vanilla game files.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -877,7 +884,7 @@ namespace SailwindCoop.WorldServer
                         incompatible = "Vanilla warehouse checkout cannot use economy mods, trade book mods or Virtual Crew.";
                 if (incompatible != null)
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, incompatible);
+                    DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, incompatible);
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
@@ -889,7 +896,7 @@ namespace SailwindCoop.WorldServer
                 if ((hello.RequestedMode & HelloExtMsg.ModeFlagCargoTrade) == 0 ||
                     !string.Equals(hello.GameBuild, _cargoTradeCatalog.GameVersion, StringComparison.Ordinal))
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                         "This world requires the authoritative cargo adapter for Sailwind " + _cargoTradeCatalog.GameVersion + ".");
                     _sessionsById.Remove(session.SessionId);
                     return;
@@ -898,7 +905,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!_cargoTradeCatalog.PriceGrid.Matches(hello))
                     {
-                        _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                             "This pilot requires the approved Economy Overhaul 1.2.4 DLL and matching settings.");
                         _sessionsById.Remove(session.SessionId);
                         return;
@@ -914,7 +921,7 @@ namespace SailwindCoop.WorldServer
             {
                 if ((hello.RequestedMode & HelloExtMsg.ModeFlagWorldContent) == 0)
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                         "This world requires a client with World Content v1 support.");
                     _sessionsById.Remove(session.SessionId);
                     return;
@@ -926,7 +933,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (!CanReserveNativeShelves(hello))
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                         "This server requires vanilla Sailwind 1.0.2 with physical shelf reservations.");
                     _sessionsById.Remove(session.SessionId);
                     return;
@@ -939,7 +946,7 @@ namespace SailwindCoop.WorldServer
                 ((hello.CoreFeatures & HelloExtClientFeatures.NativeConsumptionV1) == 0 ||
                  !SailwindBuildProfile.AcceptsNative(hello.GameBuild, hello.NativeDomains, SailwindBuildCapability.NativeConsumptionV1)))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This world requires a compatible native consumption adapter.");
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -954,7 +961,7 @@ namespace SailwindCoop.WorldServer
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                     (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
                     ": " + SanitizeForLog(modApiDetail, 120));
-                _transport.DisconnectPeer(session.SessionId, modApiReject, modApiDetail);
+                DisconnectJoinPeer(session.SessionId, modApiReject, modApiDetail);
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -969,7 +976,7 @@ namespace SailwindCoop.WorldServer
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                     (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
                     ": " + SanitizeForLog(enrichedSimProblem, 120));
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, enrichedSimProblem);
+                DisconnectJoinPeer(session.SessionId, RejectReason.ModVersionMismatch, enrichedSimProblem);
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -986,7 +993,7 @@ namespace SailwindCoop.WorldServer
                 bool passed = ownerFixture.MarkPreAllocationCut(session.SessionId);
                 if (!passed || !ownerFixture.AllowCanonicalSpawn)
                 {
-                    _transport.DisconnectPeer(session.SessionId, passed ? RejectReason.None : RejectReason.SessionLocked,
+                    DisconnectJoinPeer(session.SessionId, passed ? RejectReason.None : RejectReason.SessionLocked,
                         passed ? "Owner admission fixture complete." : "Owner admission fixture route is no longer current.");
                     _sessionsById.Remove(session.SessionId);
                     return;
@@ -1044,7 +1051,7 @@ namespace SailwindCoop.WorldServer
             // Reconnect handling: cleanly terminate any stale session for the same PlayerId first
             if (_onlineSessionByPlayerId.TryGetValue(playerId, out uint oldSessionId) && oldSessionId != session.SessionId)
             {
-                _transport.DisconnectPeer(oldSessionId, RejectReason.AlreadyConnected, "Reconnected from new connection.");
+                DisconnectJoinPeer(oldSessionId, RejectReason.AlreadyConnected, "Reconnected from new connection.");
                 OnPeerDisconnected(oldSessionId, "reconnect-evicted");
             }
 
@@ -1055,7 +1062,7 @@ namespace SailwindCoop.WorldServer
                     playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: true,
                     out RejectReason commitReject, out string commitDetail, out effectiveModApis, normalizedCaps))
                 {
-                    _transport.DisconnectPeer(session.SessionId, commitReject, commitDetail);
+                    DisconnectJoinPeer(session.SessionId, commitReject, commitDetail);
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
@@ -1073,7 +1080,7 @@ namespace SailwindCoop.WorldServer
                     {
                         EmitLog("[Mods] Failed to save Signal Flares world requirements: " + ex.Message);
                         ModCompat.OnSessionPeerDisconnected(playerId);
-                        _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Could not save required world mods.");
+                        DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Could not save required world mods.");
                         _sessionsById.Remove(session.SessionId);
                         return;
                     }
@@ -1720,7 +1727,7 @@ namespace SailwindCoop.WorldServer
                 }
                 else
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Starter spawn unavailable.");
+                    DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Starter spawn unavailable.");
                     OnPeerDisconnected(session.SessionId, "spawn-denied");
                 }
                 return false;
@@ -1819,7 +1826,7 @@ namespace SailwindCoop.WorldServer
 
             if (!ready.SceneLoadOk)
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.WorldMismatch, ready.Error);
+                DisconnectJoinPeer(session.SessionId, RejectReason.WorldMismatch, ready.Error);
                 OnPeerDisconnected(session.SessionId, "bootstrap-failed");
                 return;
             }
@@ -2006,7 +2013,7 @@ namespace SailwindCoop.WorldServer
             }
             for (int i = 0; i < timedOut.Count; i++)
             {
-                _transport.DisconnectPeer(timedOut[i], RejectReason.SessionLocked, "Join load deadline exceeded.");
+                DisconnectJoinPeer(timedOut[i], RejectReason.SessionLocked, "Join load deadline exceeded.", deadline: true);
                 OnPeerDisconnected(timedOut[i], "loading-timeout");
             }
         }

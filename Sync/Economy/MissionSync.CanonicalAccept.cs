@@ -81,11 +81,6 @@ namespace SailwindCoop.Sync
             };
             bool retry = _canonical.Tracks(offer);
             if (!eligible && !retry) return false;
-            if (!retry && ItemSync.Instance?.CanAuthorSharedPrefab(d.goodPrefabIndex) == false)
-            {
-                ShowHandInSyncHint("This mission cargo is not installed on the server.");
-                return true;
-            }
             var dock = mission.originPort.transform;
             var request = new CanonicalMissionAcceptRequest
             {

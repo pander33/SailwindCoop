@@ -14,6 +14,7 @@
     <Compile Include="..\..\Runtime\Session\AtomicModOperationClient.cs" Link="Runtime\AtomicModOperationClient.cs" />
     <Compile Include="..\ModApiSamples\ExperimentalAtomicAuthorOperation.cs" Link="Experimental\ExperimentalAtomicAuthorOperation.cs" />
     <Compile Include="..\..\Runtime\Session\IsolatedUnityQa.cs" Link="Runtime\IsolatedUnityQa.cs" />
+    <Compile Include="..\..\Runtime\Session\EmbeddedOwnerReconnectPolicy.cs" Link="Runtime\EmbeddedOwnerReconnectPolicy.cs" />
     <Compile Include="..\..\Runtime\Session\LocalInstanceSlot.cs" Link="Runtime\LocalInstanceSlot.cs" />
     <Compile Include="..\..\Runtime\Session\SlotCharacterReset.cs" Link="Runtime\SlotCharacterReset.cs" />
     <Compile Include="..\..\Sync\Save\AtomicOperationPendingJournal.cs" Link="Sync\AtomicOperationPendingJournal.cs" />

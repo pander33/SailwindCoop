@@ -35,53 +35,6 @@ internal static class ModCompatTests
             assert(ModCatalog.ClimateSettingsProblem(host, guest).Contains("Could not read"), "a missing setting was accepted");
         });
 
-        test("world join registry detects conflicting item slots and carries required boat bundles", () =>
-        {
-            var manifest = new JoinWorldManifest();
-            var hostHash = new byte[JoinWorldManifest.PrefabHashBytes];
-            var conflictingHash = (byte[])hostHash.Clone();
-            conflictingHash[0] = 73;
-            manifest.Prefabs.Add(300, new JoinWorldManifest.PrefabIdentity("guest lantern pole", hostHash));
-            manifest.Boats.Add(160, new JoinWorldManifest.BoatRequirement("1.2.0", new byte[JoinWorldManifest.BundleHashBytes]));
-            manifest.TerraWorld = new byte[] { 50, 41, 12 };
-            var remote = JoinWorldManifest.Decode(manifest.Encode());
-
-            assert(remote.Boats[160].Version == "1.2.0" && remote.Boats[160].Hash.Length == JoinWorldManifest.BundleHashBytes,
-                "the required boat lost its plugin version or bundle identity");
-            assert(ModCatalog.Equal(remote.TerraWorld, manifest.TerraWorld), "the Terra Incognita descriptor changed on the wire");
-            assert(remote.ItemProblem(300, new JoinWorldManifest.PrefabIdentity("localized display name", hostHash)) == null,
-                "a different display label was considered a different prefab");
-            string collision = remote.ItemProblem(300, new JoinWorldManifest.PrefabIdentity("decorated shelf", conflictingHash));
-            assert(collision.Contains("300") && collision.Contains("guest lantern pole") && collision.Contains("decorated shelf"),
-                "the same slot's two different prefabs did not produce both diagnostic names");
-            assert(remote.ItemProblem(300, null).Contains("missing here"), "an absent shared prefab was accepted");
-            assert(remote.ItemProblem(301, null).Contains("missing on the host"), "a stale host save's item index was accepted");
-        });
-
-        test("world join registry rejects truncated, duplicate and trailing records", () =>
-        {
-            var manifest = new JoinWorldManifest();
-            var prefab = new JoinWorldManifest.PrefabIdentity("mug", new byte[JoinWorldManifest.PrefabHashBytes]);
-            manifest.Prefabs.Add(300, prefab);
-            manifest.Prefabs.Add(301, prefab);
-            var complete = manifest.Encode();
-            for (int length = 0; length < complete.Length; length++)
-            {
-                var truncated = new byte[length];
-                Array.Copy(complete, truncated, length);
-                assert(!CanReadWorldManifest(truncated), "a truncated manifest was accepted at byte " + length);
-            }
-
-            var duplicate = (byte[])complete.Clone();
-            const int firstIndex = sizeof(byte) + sizeof(ushort);
-            int recordLength = sizeof(int) + JoinWorldManifest.PrefabHashBytes + sizeof(byte) + "mug".Length;
-            Array.Copy(complete, firstIndex, duplicate, firstIndex + recordLength, sizeof(int));
-            assert(!CanReadWorldManifest(duplicate), "a duplicate item index was accepted");
-            Array.Resize(ref complete, complete.Length + 1);
-            assert(!CanReadWorldManifest(complete), "trailing garbage was accepted");
-            assert(!CanReadWorldManifest(new byte[JoinWorldManifest.MaxBytes + 1]), "an oversized manifest was accepted");
-        });
-
         test("tarp snapshots match order-free within tolerance and treat q and -q alike", () =>
         {
             var a = new List<TarpRecordView> { Tarp(-1, 10f, 0f), Tarp(40, 20f, 5f) };
@@ -280,46 +233,6 @@ internal static class ModCompatTests
             }
         });
 
-        test("exact prefab catalog mode catches non-overlapping vanilla patch slots while optional mod mode permits them", () =>
-        {
-            var hostHash = new byte[JoinWorldManifest.PrefabHashBytes];
-            var otherHash = (byte[])hostHash.Clone();
-            otherHash[0] = 55;
-            var manifest = new JoinWorldManifest();
-            manifest.Prefabs.Add(10, new JoinWorldManifest.PrefabIdentity("compass", hostHash));
-            manifest.Prefabs.Add(42, new JoinWorldManifest.PrefabIdentity("hatchet", otherHash));
-
-            var localSlots = new JoinWorldManifest.PrefabIdentity?[50];
-            var localNames = new string[50];
-            localSlots[10] = new JoinWorldManifest.PrefabIdentity("compass", hostHash);
-            localNames[10] = "compass";
-
-            // Missing slot 42 on guest: tolerated when requireExactCatalog == false (optional mods), rejected when true (identical mods / vanilla patch drift).
-            assert(manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: false) == null,
-                "optional-mod mode rejected missing unused slot");
-            string missingProblem = manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: true);
-            assert(missingProblem != null && missingProblem.Contains("42") && missingProblem.Contains("hatchet"),
-                "exact-catalog mode failed to reject missing slot 42: " + missingProblem);
-
-            // Guest has matching slot 42 plus an extra local slot 45 not on host.
-            localSlots[42] = new JoinWorldManifest.PrefabIdentity("hatchet", otherHash);
-            localNames[42] = "hatchet";
-            localSlots[45] = new JoinWorldManifest.PrefabIdentity("new_spyglass", hostHash);
-            localNames[45] = "new_spyglass";
-            assert(manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: false) == null,
-                "optional-mod mode rejected guest-only slot");
-            string extraProblem = manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: true);
-            assert(extraProblem != null && extraProblem.Contains("45") && extraProblem.Contains("new_spyglass"),
-                "exact-catalog mode failed to reject extra guest slot 45: " + extraProblem);
-
-            // Hash mismatch in slot 10 is rejected in BOTH modes.
-            localSlots[10] = new JoinWorldManifest.PrefabIdentity("different_compass", otherHash);
-            assert(manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: false) != null,
-                "optional-mod mode accepted conflicting hash");
-            assert(manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: true) != null,
-                "exact-catalog mode accepted conflicting hash");
-        });
-
         test("SimulationSettings covers Vittles and Dizzy.Clothesline shared config rules", () =>
         {
             int vittlesCount = ModCatalog.SimulationSettings.Count(r => r.Guid == ModCatalog.VittlesGuid);
@@ -398,11 +311,5 @@ internal static class ModCompatTests
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
-    }
-
-    private static bool CanReadWorldManifest(byte[] bytes)
-    {
-        try { JoinWorldManifest.Decode(bytes); return true; }
-        catch (Exception e) when (e is IOException || e is InvalidDataException || e is ArgumentException) { return false; }
     }
 }

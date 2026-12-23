@@ -42,4 +42,4 @@ server-settled ordinary orders up to 20 units. Its catalog binds the original
 EO/Sailwind binaries and sampled profile. It is an alternative to PriceGridV1,
 not a switch for an already pinned world.
 
-The original grid does not implement live production or demand, trader NPCs, price discovery, changing FX, offices, loans, rentals, cart/bulk trading, valuation of damaged cargo, or mission parity. The [owner-bound collateral mode](ECONOMY-OVERHAUL-CARGO-LOANS.md) cannot be enabled alongside authoritative cargo trade. Classic P2P uses its host's native EO economy, not this grid.
+The original grid does not implement live production or demand, trader NPCs, price discovery, changing FX, offices, loans, rentals, cart/bulk trading, valuation of damaged cargo, or mission parity. The [owner-bound collateral mode](ECONOMY-OVERHAUL-CARGO-LOANS.md) cannot be enabled alongside authoritative cargo trade.

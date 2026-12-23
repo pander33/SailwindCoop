@@ -958,7 +958,7 @@ namespace SailwindCoop.Sync
                             }
                         }
                     }
-                    else if (spawn && CanReceiveSharedPrefab(dm.PrefabIndex))
+                    else if (spawn)
                     {
                         ShipItem spawned = SpawnClientItem(
                             id,
@@ -1067,7 +1067,6 @@ namespace SailwindCoop.Sync
             ClearPendingCrateRequests();
             _baselineItems.Clear();
             _pendingHeldItem = null;
-            SharedPrefabSessionProblem = null;
             _saveIdentity.Clear();
             _baselineReady = false;
 
@@ -1381,7 +1380,7 @@ namespace SailwindCoop.Sync
                             if (!retryDeferred)
                                 DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj, ancestryIssue);
                         }
-                        else if (CanReceiveSharedPrefab(rec.PrefabIndex))
+                        else
                         {
                             ShipItem spawned = SpawnClientItem(
                                 id,
@@ -3127,9 +3126,6 @@ namespace SailwindCoop.Sync
             _nextBootstrapMembershipRetry = 0f;
             _bootstrapMembershipResync = default;
             _pendingClientItems.Clear();
-            _hostPrefabCatalog = null;
-            _verifiedPrefabs.Clear();
-            SharedPrefabSessionProblem = null;
             _cargoAfterAuthor.Clear();
             _cargoAfterAuthorDone.Clear();
             _baselineItems.Clear();

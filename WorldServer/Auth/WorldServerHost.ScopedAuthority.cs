@@ -100,6 +100,7 @@ namespace SailwindCoop.WorldServer
         {
             if (s.ScopedResnapshotSent || s.ScopedGrantSent || !s.ScopedJoin.IsValid) return;
             s.ScopedResnapshotSent = true;
+            Storage.Performance.RecordScopedResnapshot(cause);
             s.ScopedJoinItems = null;
             s.DeferredScopedSceneReady = null;
             EmitLog("[ScopedJoin] Resnapshot cause=" + cause + " phase=" + s.Stage +

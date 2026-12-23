@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="RoutingMatrix.csv" LogicalName="RoutingMatrix.csv" />
+    <EmbeddedResource Include="Routed143WireGoldens.csv" LogicalName="Routed143WireGoldens.csv" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 

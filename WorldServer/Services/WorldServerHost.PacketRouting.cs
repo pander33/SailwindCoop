@@ -57,7 +57,7 @@ namespace SailwindCoop.WorldServer
             if (type == MsgType.Hello)
             {
                 RejectedByDirectionGateCount++;
-                _transport.DisconnectPeer(sessionId, RejectReason.ProtocolMismatch, "Dedicated server requires HelloExt.");
+                DisconnectJoinPeer(sessionId, RejectReason.ProtocolMismatch, "Dedicated server requires HelloExt.");
                 OnPeerDisconnected(sessionId, "legacy-hello");
                 return;
             }
@@ -1245,7 +1245,9 @@ namespace SailwindCoop.WorldServer
             }
             else if (session.CatchUpQueue.Count >= Math.Max(64, Config.CatchUpMaxPendingDeltas))
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Catch-up queue overflow.");
+                // A spawn and its ownership can enqueue back to back on the same captured session.
+                if (!_sessionsById.TryGetValue(session.SessionId, out var current) || !ReferenceEquals(current, session)) return;
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Catch-up queue overflow.");
                 OnPeerDisconnected(session.SessionId, "catchup-overflow");
                 return;
             }

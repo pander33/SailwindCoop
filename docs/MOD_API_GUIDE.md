@@ -212,27 +212,27 @@ For custom paintings, chart overlays, or audio clips (`<= 1 MB`, `8 KB` chunks):
 
 ---
 
-## 8. Dedicated `.NET 10` Server Plugins (`SailwindCoop.Server.Contracts`, API v4)
+## 8. Dedicated `.NET 10` Server Plugins (`SailwindCoop.Server.Contracts`, API v1)
 
 Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) referencing **`SailwindCoop.Server.Contracts.dll`** (`<Private>false</Private>`) — zero compile-time dependency on `SailwindCoop.Server.dll` — and inherit from `ServerPluginBase` (or implement `IServerPlugin`, `PluginMetadata.CurrentApiVersion == 4`). See the ready-to-build starter template in [`Tools/ServerPluginTemplate/`](../Tools/ServerPluginTemplate/README.md).
 
 ### Deployment & Fail-Closed Permissions (`<Plugin>.plugin.json`)
 - Place the compiled `<Plugin>.dll` alongside a companion **`<Plugin>.plugin.json`** manifest inside `server_plugins/` (configured by `ServerPluginsDirectory`, default `"server_plugins"`, confined strictly inside the server root without symlinks/UNC paths, enabled via `"EnableServerPlugins": true`).
-- **Fail-closed permission loading:** `<Plugin>.plugin.json` is required to declare an explicit `"permissions"` array (e.g. `["WorldRead", "ModNetwork", "ModStateWrite", "FileStorage"]`). Missing, unreadable, symlinked, or malformed manifests, or unknown permission names, cause `ServerPluginLoader` to reject the DLL instead of granting `PluginPermission.All`. Operators can further cap permissions per GUID in `server.json`.
+- **Permissions (Contracts v1):** Server plugins are disabled by default. When enabled, grants start from `Metadata.RequestedPermissions` and are intersected with any optional `<Plugin>.plugin.json` cap and the applicable `ServerPluginPermissions` cap (per GUID, or the wildcard fallback). A present but invalid, unreadable or symlinked manifest rejects the plugin. The default configuration filename is `server.config.json`; `--config` selects an explicit path.
 - `ServerPluginLoader` isolates each plugin inside a collectible `AssemblyLoadContext` (`PluginLoadContext`), sharing only `SailwindCoop.Server.Contracts`.
 
-### `IPluginContext` Services (API v4)
+### `IPluginContext` Services (API v1)
 - `World` (`IWorldQueryService`): `CurrentServerTick`, `GameDay`, `TimeOfDay`, `WorldId`, `IsPaused`, `StartRegion`, `EconomyRevision`, `IsSingleCrewMode`, `GetOnlinePeers()`, `TryGetPeerByNetId`, `GetVessels()`, `GetPlayers(includeOffline)`, `GetActiveBubbles()`, `GetEconomySnapshot()`, `GetItems(includeTombstones)`, `TryGetItem`, `GetNearbyItems`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`.
 - `Events` (`IServerEventBus`): subscribe to lifecycle, validation, and post-commit events (`PeerAuthenticatingEvent`, `PeerJoinedEvent`, `PeerLeftEvent`, `EconomyOpValidatingEvent`, `EconomyOpCommittedEvent`, `ItemOpValidatingEvent`, `ItemSpawnedEvent`, `ItemDespawnedEvent`, `ItemTransferredEvent`, `ModStateWriteValidatingEvent`, `ModPacketRelayValidatingEvent`, `PlayerCrewChangedEvent`, `VesselSpawnPlanningEvent`, `VesselActionValidatingEvent`, `VesselLifecycleEvent`, `CrewActionValidatingEvent`, `SleepWarpValidatingEvent`, `SleepWarpCompletedEvent`, `WorldDayChangedEvent`, `WorldPausedChangedEvent`, `BubbleTopologyChangedEvent`, `CheckpointWrittenEvent`). Validation events carry `PluginHookVerdict` (`Allow()` / `Deny(reason, notifyPlayer)`).
 - `ModNet` (`IModNetworkService`): `ComputeModId`, `RegisterEndpoint`, `SendToPeer`, `Broadcast`, `RegisterRpcHandler`, `SendRpcRequest` (5-byte `[0x01/0x02][corrId][body]` envelope interoperable with client `SendRpcToServer`), and `HasCompatibleClient(peerNetId, modId, minSchemaVersion)`. Reserved system/consumable message IDs (`0xFB10`, `0xFB11`) and system `ModId`s are blocked. The World Operations IDs (`0xFB12`, `0xFB13`) are reserved only for a mod and peer that negotiated World Operations. Legacy peers can still exchange ordinary packets with those IDs.
 - `State` (`IModStateService`): `TryGetGlobal`/`Vessel`/`Item`/`Player`/`Scene`, `EnumerateKeys(modId, scope?)`, `TryWriteState(...)` (WAL-durable when `persistent: true`, blocks `0x53574550`), and `SubmitTransaction(modId, ops, out newRevisions, out error)` for atomic multi-key CAS + WAL mutations with delta broadcast.
 - `Ports` (`IPortCatalogContract`), `Economy` (`IEconomyMutationService`), `Items` (`IItemMutationService`), `Vessels` (`IVesselMutationService`), `Control` (`IWorldControlService`), `Moderation` (`IModerationService`), `Commands` (`ICommandRegistry`), `Panel` (`IPanelExtensionContract`), `Scheduler` (`ISchedulerContract`), `Storage` (`IPluginStorageService` confined to `<worldDir>/plugin_data/<guid>/`), and `Services` (`IPluginServiceRegistry` for cross-plugin DI).
 - **World Content & Catalog Overrides:** Custom items/ships/berths on Dedicated servers can be declared via `WorldContent` (`DeclareWorldContentAuto` + `world-content.json`) or operator `*.override.json` files (`items-catalog.override.json`, `vessels-catalog.override.json`, `port-berths.override.json`).
-- **Bundled Server Plugin (`server_plugins/SailwindWorldMap.ServerPlugin.dll`):** ships out of the box on API v4 (`SailwindCoop.Server.Contracts`) and exports on-demand `atlas.json`, `positions.json`, `economy.json`, and `tracks.json` for the companion web management panel while sleeping at zero idle I/O when `viewer.lease` is inactive.
+- **Bundled Server Plugin (`server_plugins/SailwindWorldMap.ServerPlugin.dll`):** ships out of the box on API v1 (`SailwindCoop.Server.Contracts`) and exports on-demand `atlas.json`, `positions.json`, `economy.json`, and `tracks.json` for the companion web management panel while sleeping at zero idle I/O when `viewer.lease` is inactive.
 - Repeated exceptions (`> 50` within `5 s` in `PluginFaultGuard`) automatically suspend the offending plugin and unregister its endpoints without taking down the server.
 - Built-in server console / admin commands:
   - `plugins` / `plugins list`
   - `modapi` / `modapi status`
   - `modapi prune <ModGuid|0xModId>` (WAL-durable prune + delete delta broadcast; requires admin auth)
 
-*(Legacy `ISailwindServerPlugin` v1–v3 remains supported for existing assemblies via compatibility bridge, but all new server plugins should target `SailwindCoop.Server.Contracts` API v4.)*
+*(Legacy `ISailwindServerPlugin` v1–v3 remains supported for existing assemblies via compatibility bridge, but all new server plugins should target `SailwindCoop.Server.Contracts` API v1.)*

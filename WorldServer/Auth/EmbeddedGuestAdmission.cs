@@ -489,7 +489,7 @@ namespace SailwindCoop.WorldServer
                 !ReferenceEquals(current, session)) return;
             try
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked,
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked,
                     "The hosted owner connection or access is no longer current. Wait for the host and reconnect.");
             }
             finally

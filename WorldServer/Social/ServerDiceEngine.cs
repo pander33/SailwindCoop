@@ -222,6 +222,9 @@ namespace SailwindCoop.WorldServer
                             oldOwned = existing;
                         else if (existing.Game.Phase != DicePhase.Removed)
                         {
+                            // A hull can move between bubbles. Check all owners before replacing any table.
+                            if (req.BoatIndex != ushort.MaxValue && existing.BoatIndex == req.BoatIndex)
+                                return false;
                             active++;
                             if (existing.BubbleId == bubbleId) inBubble++;
                         }

@@ -112,6 +112,9 @@ namespace SailwindCoop.WorldServer
                 throw Wal.RequireRecoveryForCheckpointPublication(error);
             }
             long written = Stopwatch.GetTimestamp();
+            // Retention also verifies generations. Its verification belongs in
+            // prune time, not in the write-phase subtraction.
+            long writeVerificationTicks = Checkpoints.VerificationTicks - previousVerifyTicks;
             if (config.CheckpointKeepGenerations > 0)
             {
                 try
@@ -127,7 +130,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
             Performance.RecordCheckpoint(start, snapshotDone, written, Stopwatch.GetTimestamp(),
-                Checkpoints.VerificationTicks - previousVerifyTicks, adminBaseline);
+                writeVerificationTicks, adminBaseline);
             return manifest;
         }
 

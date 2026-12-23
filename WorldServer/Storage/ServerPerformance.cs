@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
 {
@@ -9,7 +10,25 @@ namespace SailwindCoop.WorldServer
     {
         private long _tickCount, _overBudget, _deadlineResets, _checkpointCount;
         private double _maxTickMs, _maxDelayMs, _maxPollGapMs, _maxCheckpointMs;
-        private double _snapshotMs, _writeMs, _verifyMs, _pruneMs;
+        private double _snapshotMs, _writeMs, _verifyMs, _pruneMs, _lastCheckpointMs;
+        private readonly long[] _joinRejects = new long[byte.MaxValue + 1];
+        private long _joinDeadlineCount, _scopedResnapshotCount;
+        private readonly Dictionary<string, long> _scopedResnapshotsByCause = new Dictionary<string, long>(StringComparer.Ordinal);
+
+        internal void RecordJoinReject(RejectReason reason, bool deadline)
+        {
+            if (reason == RejectReason.None) return;
+            _joinRejects[(byte)reason]++;
+            if (deadline) _joinDeadlineCount++;
+        }
+
+        // All callers pass fixed, low-cardinality site identifiers, never peer/error text.
+        internal void RecordScopedResnapshot(string cause)
+        {
+            _scopedResnapshotCount++;
+            _scopedResnapshotsByCause.TryGetValue(cause, out long count);
+            _scopedResnapshotsByCause[cause] = count + 1;
+        }
         private bool _adminBaseline;
         private const int TickWindow = 1024;
         private readonly double[] _recentMs = new double[TickWindow];
@@ -67,9 +86,10 @@ namespace SailwindCoop.WorldServer
             _checkpointCount++;
             _snapshotMs = Ms(snapshotDone - start);
             _verifyMs = Ms(verifyTicks);
-            _writeMs = Ms(written - snapshotDone - verifyTicks);
+            _writeMs = Ms(Math.Max(0, written - snapshotDone - verifyTicks));
             _pruneMs = Ms(done - written);
-            _maxCheckpointMs = Math.Max(_maxCheckpointMs, Ms(done - start));
+            _lastCheckpointMs = Ms(done - start);
+            _maxCheckpointMs = Math.Max(_maxCheckpointMs, _lastCheckpointMs);
             _adminBaseline = adminBaseline;
         }
 
@@ -81,6 +101,14 @@ namespace SailwindCoop.WorldServer
             Array.Copy(_recentMs, _sortedMs, count);
             Array.Sort(_sortedMs, 0, count);
             var status = LifetimeStatus();
+            var rejects = new Dictionary<string, long>(StringComparer.Ordinal);
+            for (int i = 1; i < _joinRejects.Length; i++)
+                if (_joinRejects[i] != 0)
+                    rejects[((RejectReason)i).ToString()] = _joinRejects[i];
+            status["joinRejectsByReason"] = rejects;
+            status["joinLoadDeadlineCount"] = _joinDeadlineCount;
+            status["scopedResnapshotCount"] = _scopedResnapshotCount;
+            status["scopedResnapshotsByCause"] = new Dictionary<string, long>(_scopedResnapshotsByCause, StringComparer.Ordinal);
             status["tickWindowCapacity"] = TickWindow;
             status["tickWindowCount"] = count;
             status["tickP50Ms"] = Percentile(_sortedMs, count, 50);
@@ -115,6 +143,7 @@ namespace SailwindCoop.WorldServer
             { "maxNetworkPollGapMs", _maxPollGapMs },
             { "checkpointCount", _checkpointCount },
             { "maxCheckpointMs", _maxCheckpointMs },
+            { "lastCheckpointMs", _lastCheckpointMs },
             { "lastCheckpointAdminBaseline", _adminBaseline },
             { "lastSnapshotMs", _snapshotMs },
             // Excludes checking the old generation, includes serialization and publication.

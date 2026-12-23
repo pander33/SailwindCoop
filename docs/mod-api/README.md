@@ -2,7 +2,7 @@
 
 The current protocol is **143** for standalone Dedicated (`.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
 
-> **Implementation status:** The Dedicated implementation includes `SailwindCoop.ModApi` contracts, `MsgType 223..228`, `WalOpKind.ModStateTransaction = 18`, and the `.NET 10` `ISailwindServerPlugin` host/loader are built and covered by automated smoke suites (see [docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md) and [Tools/ModApiSdk/README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md)).
+> **Implementation status:** The current Dedicated target is Sailwind 1.0.6 (protocol 143). The typed client API, source bridge ABI and recommended .NET 10 Server Contracts are separately versioned at 1; see [SDK versions](VERSIONS.md). Automated smoke suites cover the client contracts, message IDs 223..228, ModStateTransaction (18) and the server plugin loader. This is not live game acceptance. See the [Mod API Guide](../MOD_API_GUIDE.md) and [SDK overview](../../Tools/ModApiSdk/README-MOD-API.md).
 
 ## Specification Map
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
@@ -29,7 +30,7 @@ internal static partial class Program
     private static void TestRealCatchUpQueueTelemetry(string root)
     {
         using var host = new WorldServerHost(Path.Combine(root, "queue-telemetry"), new NullTransport(),
-            new ServerConfig { WorldId = "queue-telemetry", Port = 0 });
+            new ServerConfig { WorldId = "queue-telemetry", Port = 0, CatchUpMaxPendingDeltas = 64, RequireScopedAuthorityV1 = false });
         const uint peer = 28;
         host.OnPeerConnected(peer, "inproc:queue-telemetry");
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -66,6 +67,13 @@ internal static partial class Program
         Enqueue();
         Assert(session.CatchUpBacklogStartedTimestamp >= before, "the real refill must replace any prior interval");
         CheckStatus(1);
+        for (int i = 1; i < 64; i++) Enqueue();
+        CheckStatus(64);
+        Enqueue();
+        Enqueue(); // A second message for the same captured session must not count twice.
+        var rejects = (Dictionary<string, long>)host.Storage.Performance.ToStatus()["joinRejectsByReason"];
+        Assert(!sessions.ContainsKey(peer) && rejects[nameof(RejectReason.SessionLocked)] == 1,
+            "An overflow disconnects and records exactly one rejection per joining peer");
     }
 
     private static void TestCatchUpQueueTelemetry()
@@ -82,14 +90,19 @@ internal static partial class Program
         {
             WorldServerHost.AppendCatchUpQueueStatus(metrics, sessions, 6 * second);
             Assert((long)metrics["catchUpQueuedMessages"] == count &&
+                (int)metrics["catchUpMaxPeerDepth"] == sessions.Max(s => s.CatchUpQueue.Count) &&
+                (long)metrics["catchUpScopedQueuedBytes"] ==
+                    sessions.Where(s => s.CatchUpQueue.Count != 0).Sum(s => (long)s.ScopedQueueBytes) &&
                 Math.Abs((double)metrics["catchUpOldestBacklogAgeMs"] - age) < .001,
                 "unexpected catch-up message count or oldest backlog age");
         }
 
+        empty.ScopedQueueBytes = 50; // Empty queues must not report stale bytes.
         Check(0, 0);
         a.CatchUpQueue.Enqueue(message);
         a.CatchUpQueue.Enqueue(message);
         b.CatchUpQueue.Enqueue(message);
+        b.ScopedQueueBytes = 182;
         future.CatchUpQueue.Enqueue(message);
         Check(4, 5000);
         Check(4, 5000); // Status does not consume, expire, or retag messages.
@@ -99,6 +112,7 @@ internal static partial class Program
         Check(1, 0); // Invalid clock sample cannot produce a negative age.
         b.CatchUpBacklogStartedTimestamp = 5 * second;
         b.CatchUpQueue.Enqueue(message);
+        b.ScopedQueueBytes = 182;
         Check(2, 1000); // A later refill starts a fresh backlog interval.
     }
 }
