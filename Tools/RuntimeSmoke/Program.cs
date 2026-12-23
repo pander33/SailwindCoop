@@ -5353,8 +5353,8 @@ internal static partial class Program
             Assert(openWorldRead.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetDedicatedStagedLoadPath"),
                 "SavePatches.OpenWorldReadFile must check GetDedicatedStagedLoadPath for per-instance dedicated staging");
             var preSaveGame = savePatches.Methods.Single(m => m.Name == "PreSaveGame");
-            Assert(preSaveGame.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_CanSaveActiveClientProfile"),
-                "SavePatches.PreSaveGame must check CoopBehaviour.CanSaveActiveClientProfile before writing CoopProfile");
+            Assert(Calls(preSaveGame, "GuestConnected") && Calls(preSaveGame, "FlushCharacterState") && !Calls(preSaveGame, "SaveFromGame"),
+                "native guest autosave must use the WorldServer only, not a local character profile");
             var openCurrentWorld = savePatches.Methods.Single(m => m.Name == "OpenCurrentWorldRead");
             Assert(openCurrentWorld.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveSlotSavePath"),
                 "SavePatches.OpenCurrentWorldRead must isolate slot6 via ResolveSlotSavePath");

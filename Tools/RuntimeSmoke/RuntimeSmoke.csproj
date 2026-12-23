@@ -136,7 +136,7 @@
     <Compile Include="..\..\Runtime\Session\FastReconnectPolicy.cs" Link="FastReconnectPolicy.cs" />
     <Compile Include="..\..\Runtime\Session\ConnectionHints.cs" Link="ConnectionHints.cs" />
     <Compile Include="..\..\Runtime\Session\UpdateVersionCheck.cs" Link="UpdateVersionCheck.cs" />
-    <Compile Include="..\..\Runtime\Session\ClassicGuestExit.cs" Link="ClassicGuestExit.cs" />
+    <Compile Include="..\..\Runtime\Session\ClientProfileSelection.cs" Link="ClientProfileSelection.cs" />
     <Compile Include="..\..\Runtime\Session\LocalInstanceSlot.cs" Link="LocalInstanceSlot.cs" />
     <Compile Include="..\..\WorldServer\Storage\EmbeddedLocalProfilePaths.cs" Link="EmbeddedLocalProfilePaths.cs" />
     <Compile Include="..\..\Runtime\Session\SlotCharacterReset.cs" Link="SlotCharacterReset.cs" />

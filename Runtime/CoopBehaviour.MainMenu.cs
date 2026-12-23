@@ -7,7 +7,7 @@ using UnityEngine.SceneManagement;
 
 namespace SailwindCoop.Runtime
 {
-    internal enum MainMenuExitMode { Solo, ClassicHost, ClassicGuest, EmbeddedHost, DedicatedGuest }
+    internal enum MainMenuExitMode { Solo = 0, EmbeddedHost = 3, DedicatedGuest = 4 }
 
     public sealed partial class CoopBehaviour
     {
@@ -29,10 +29,9 @@ namespace SailwindCoop.Runtime
                 // A Dedicated admin or bubble physics leader is not a server host.
                 if (_ownerJoin != null) return MainMenuExitMode.EmbeddedHost;
                 if (IsBubbleHosting) return MainMenuExitMode.EmbeddedHost;
-                if (IsDedicatedWorldContext || _loadedDedicatedWorldCopy) return MainMenuExitMode.DedicatedGuest;
-                if (Net?.Role == Role.Host) return MainMenuExitMode.ClassicHost;
-                return _inHostWorldCopy || Net?.Role == Role.Client
-                    ? MainMenuExitMode.ClassicGuest : MainMenuExitMode.Solo;
+                // Retained and partially staged guest scenes are borrowed, even after the connection is gone.
+                return HasDedicatedSceneOrTransition || _inHostWorldCopy
+                    ? MainMenuExitMode.DedicatedGuest : MainMenuExitMode.Solo;
             }
         }
 
@@ -54,11 +53,10 @@ namespace SailwindCoop.Runtime
             var embedded = mode == MainMenuExitMode.EmbeddedHost ? EmbeddedHost : null;
             object hostIdentity = embedded?.Host;
             if (embedded != null && _ownerJoin != null) hostIdentity = _ownerJoin;
-            var classic = mode == MainMenuExitMode.ClassicGuest || mode == MainMenuExitMode.ClassicHost ? Net : null;
             return new MainMenuExitApproval(mode, SceneManager.GetActiveScene().handle, SaveSlots.currentSlot,
                 LocalInstanceSlot.CurrentSlot, ClientProfileRevision, LocalProfileGuid, _sessionGen,
                 client, client?.JoinTicket ?? 0L, client?.SessionId ?? 0UL, client?.AssignedNetId ?? 0u,
-                client?.State ?? DedicatedClientState.Idle, embedded, hostIdentity, classic);
+                client?.State ?? DedicatedClientState.Idle, embedded, hostIdentity);
         }
 
         private bool IsCurrentMainMenuExitApproval(MainMenuExitApproval approved, bool stoppedEmbedded = false)
@@ -140,9 +138,9 @@ namespace SailwindCoop.Runtime
             if (!CanContinueApprovedMainMenuExit(approved)) yield break;
             var mode = approved.Mode;
 
-            if (mode == MainMenuExitMode.Solo || mode == MainMenuExitMode.ClassicHost)
+            if (mode == MainMenuExitMode.Solo)
             {
-                // The native atomic write, including the Classic/solo save slot, must
+                // The native atomic write to the Solo slot must
                 // finish before anyone disconnects. Never accept a previous save as proof.
                 yield return SaveLocalWorldForMainMenu(approved);
                 if (!CanContinueApprovedMainMenuExit(approved)) yield break;
@@ -170,18 +168,6 @@ namespace SailwindCoop.Runtime
                         ? "The vanilla save slot changed and was not overwritten. Your hosted session is still open."
                         : "Could not save the hosted world. Check the game log and try again.";
                     HandleEmbeddedMenuFailure(approved, message);
-                    yield break;
-                }
-            }
-            else if (mode == MainMenuExitMode.ClassicGuest)
-            {
-                // After a disconnected guest changes slots, this borrowed scene no longer owns
-                // the selected profile. Leave without writing it; a connected guest still fails closed.
-                if (!TryPreserveClassicGuestProfile())
-                {
-                    if (OwnsMainMenuExit(approved) && IsCurrentMainMenuExitApproval(approved))
-                        AbortLeaveWorld("Could not save your character profile. You have not left.", returningToMenu: true);
-                    else RejectMainMenuExitApproval(approved);
                     yield break;
                 }
             }
@@ -237,7 +223,7 @@ namespace SailwindCoop.Runtime
             {
                 // A Dedicated character belongs to the server's committed state.
                 // Neither world nor character is written to the local vanilla slot.
-                try { TeardownSession(reason, saveClientProfile: false, preserveLocalHost: preserveLocalHost); }
+                try { TeardownSession(reason, preserveLocalHost: preserveLocalHost); }
                 finally { InvalidateLoadedHostWorld(); }
             }
             finally

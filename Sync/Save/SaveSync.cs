@@ -384,10 +384,9 @@ namespace SailwindCoop.Sync
         private static bool GuestConnected()
         {
             var coop = CoopBehaviour.Instance;
-            if (coop != null && coop.IsDedicatedActive && !coop.IsInOwnHostedBubbleWorld) return true;
-            var net = coop != null ? coop.Net : null;
-            if (net != null && net.Role == Role.Client && net.State != LinkState.Idle) return true;
-            return coop != null && !coop.IsInOwnHostedBubbleWorld && coop.PendingJoinLeavesHostCopy && (net == null || net.Role != Role.Host);
+            var mode = coop?.CurrentMainMenuExitMode;
+            return mode == MainMenuExitMode.DedicatedGuest ||
+                mode == MainMenuExitMode.EmbeddedHost && !coop.IsInOwnHostedBubbleWorld;
         }
 
         private static bool TryPatch(Harmony harmony, Type type, string method, Type[] args, string prefixName)
@@ -431,20 +430,14 @@ namespace SailwindCoop.Sync
                     return PrepareEmbeddedBubbleWorldForVanillaSave(coop);
                 if (GuestConnected())
                 {
-                    if (coop != null && coop.IsDedicatedActive && !coop.IsInOwnHostedBubbleWorld &&
-                        GameState.playing && !GameState.currentlyLoading)
+                    // The WorldServer owns the character. A failed flush must not fall through
+                    // to the native slot writer, and a disconnected copy cannot authorize one.
+                    try
                     {
-                        coop.Dedicated?.FlushCharacterState(force: true);
+                        if (coop.IsDedicatedActive && GameState.playing && !GameState.currentlyLoading)
+                            coop.Dedicated?.FlushCharacterState(force: true);
                     }
-                    // Don't write the host's world to the guest's disk; persist the guest's CHARACTER when active profile matches.
-                    if (GameState.playing && !GameState.currentlyLoading &&
-                        (coop == null || coop.CanSaveActiveClientProfile))
-                    {
-                        if (CoopProfile.SaveFromGame())
-                            Plugin.Logger.LogInfo("[SavePatches] Host world not saved; guest character profile was written");
-                        else
-                            Plugin.Logger.LogWarning("[SavePatches] Host world not saved; guest character profile was not written");
-                    }
+                    catch (Exception e) { Plugin.Logger.LogWarning("[SavePatches] Server character flush failed: " + e.Message); }
                     return false;
                 }
             }

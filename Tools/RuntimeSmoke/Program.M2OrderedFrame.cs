@@ -102,7 +102,7 @@ internal static partial class Program
                 void RunSafeSteps(bool solo, string context)
                 {
                     Assert(Get("CanTickSoloScene") == solo && Get("CanUseSoloWorldFiles") == solo &&
-                        !Get("CanSaveDetachedClassicProfile") && !Get("BlocksDedicatedSteamJoinWhileHosting") &&
+                        coopType.GetProperty("CanSaveDetachedClassicProfile", privateInstance) == null && !Get("BlocksDedicatedSteamJoinWhileHosting") &&
                         coopType.GetProperty("Net").GetValue(coop) == null,
                         context + ": real Solo/Steam gates and detached profile ownership with no Classic transport");
                     runs["Mods.Tick"]();

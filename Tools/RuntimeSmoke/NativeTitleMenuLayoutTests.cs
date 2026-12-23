@@ -16,9 +16,11 @@ internal static partial class Program
         Test("Main menu exit waits for confirmed saves and protects borrowed slots", VerifySafeReturnToMenuRouting);
         Test("Main menu exit approval cannot transfer to another scene, profile or session", VerifyMainMenuExitApproval);
         Test("An exact authoritative server drain owns only the current published borrowed scene", VerifyDedicatedServerDrainDeparture);
-        Test("Leaving a disconnected host copy never writes the newly selected character", VerifyClassicGuestExit);
-        Test("F8 cycle/new keeps the owning Classic profile and lease on write failure, then permits retry", VerifyClassicSlotChange);
-        Test("Incomplete native Classic capture cannot replace a nonempty profile or authorize exit", VerifyIncompleteClassicProfileCapture);
+        Test("Solo, retained WorldServer guests and Embedded owners use distinct exit authorities", VerifyWorldServerExitModes);
+        Test("WorldServer departure uses the server character and preserves local profile files", VerifyWorldServerExitAuthorityWiring);
+        Test("Archived mod callbacks and native autosave cannot capture a failed or detached WorldServer scene", VerifyBorrowedProfileCallbacks);
+        Test("Disconnected profile switches keep their lease on failure and never copy the borrowed character", VerifyClientProfileSelection);
+        Test("Incomplete archived native capture cannot replace a persisted character or backup", VerifyIncompleteClassicProfileCapture);
         Test("Confirmed Reset Start archives owned files, or rolls back and never rotates identity", VerifyClassicSlotReset);
         Test("Both audio menus report only a ready noise filter and use the worker mic defaults", VerifyVoiceMenuDefaults);
         Test("Main menu exit reloads a different initialized native menu", VerifyTitleReloadReadiness);
@@ -61,13 +63,13 @@ internal static partial class Program
         using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         var coop = assembly.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
         var route = coop.Methods.Single(m => m.Name == "get_CurrentMainMenuExitMode");
-        Assert(Calls(route, "get_IsBubbleHosting") && Calls(route, "get_IsDedicatedWorldContext") &&
+        Assert(Calls(route, "get_IsBubbleHosting") && Calls(route, "get_HasDedicatedSceneOrTransition") &&
             !Calls(route, "get_IsBubbleLeader") && !Calls(route, "get_ViewerIsAdmin"),
             "remote admins / physics leaders are guests, not embedded hosts");
 
         var exit = Iterator(coop, "ReturnToMainMenu");
         int leave = CallIndex(exit, "LeaveWorld");
-        foreach (string save in new[] { "SaveLocalWorldForMainMenu", "TrySaveAndStopForMainMenu", "TryPreserveClassicGuestProfile" })
+        foreach (string save in new[] { "SaveLocalWorldForMainMenu", "TrySaveAndStopForMainMenu", "TrySaveOwnerForMenu" })
             Assert(CallIndex(exit, save) >= 0 && CallIndex(exit, save) < leave, save + " must precede scene teardown");
         Assert(Calls(coop.Methods.Single(m => m.Name == "MainMenuExitBlocked"), "HostSaveBusy") &&
             !Calls(exit, "SaveGame"), "in-progress saves are refused and guests do not enter vanilla SaveGame");
@@ -99,33 +101,123 @@ internal static partial class Program
                 "native save completion must check " + check);
     }
 
-    private static void VerifyClassicGuestExit()
+    private static void VerifyWorldServerExitModes()
     {
-        int writes = 0;
-        bool Save() { writes++; return true; }
-        Assert(ClassicGuestExit.TryPreserveProfile(false, false, Save) && writes == 0,
-            "disconnected guest can leave an invalidated host copy without touching a new/reset slot");
-        Assert(!ClassicGuestExit.TryPreserveProfile(false, true, Save) && writes == 0,
-            "connected guest must not leave without an eligible profile");
-        foreach (bool connected in new[] { true, false })
+        WithRuntimeAssembly(assembly =>
         {
-            int before = writes;
-            Assert(ClassicGuestExit.TryPreserveProfile(true, connected, Save) && writes == before + 1,
-                "same-slot profile must commit once before leaving");
-            Assert(!ClassicGuestExit.TryPreserveProfile(true, connected, () => false),
-                "failed eligible save keeps the guest in the world");
-        }
-        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
-        var coop = assembly.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
-        Assert(Calls(Iterator(coop, "ReturnToMainMenu"), "TryPreserveClassicGuestProfile") &&
-               Calls(coop.Methods.Single(m => m.Name == "TryPreserveClassicGuestProfile"), "TryPreserveProfile") &&
-               Calls(coop.Methods.Single(m => m.Name == "ReturnToTitleFromHostCopy"), "TryReturnToMainMenu"),
-               "both pause and F8 exits use the same Classic guest save policy");
+            const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var type = assembly.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
+            object coop = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+            var mode = type.GetProperty("CurrentMainMenuExitMode", Hidden);
+            string Current() => mode.GetValue(coop).ToString();
+            Assert(Current() == "Solo", "a genuine Solo scene uses the native save path");
+            foreach (string flag in new[] { "_inHostWorldCopy", "_sessionIsDedicated", "_loadedDedicatedWorldCopy",
+                "_loadingDedicatedStagedWorld", "_dedicatedSlotSaved", "_discardDedicatedWorldOnLoadEnd" })
+            {
+                var field = type.GetField(flag, Hidden);
+                field.SetValue(coop, true);
+                Assert(Current() == "DedicatedGuest", flag + " must never authorize a Solo save or a local character capture");
+                field.SetValue(coop, false);
+                Assert(Current() == "Solo", "clearing the last borrowed flag retires its custody");
+            }
+            var owner = type.GetField("_ownerJoin", Hidden);
+            var link = owner.FieldType.DeclaringType.GetNestedType("StandardOwnerLink", System.Reflection.BindingFlags.NonPublic) ??
+                owner.FieldType.DeclaringType.GetNestedType("PrivateQaOwnerLink", System.Reflection.BindingFlags.NonPublic);
+            if (link != null)
+            {
+                type.GetField("_inHostWorldCopy", Hidden).SetValue(coop, true);
+                owner.SetValue(coop, System.Runtime.Serialization.FormatterServices.GetUninitializedObject(link));
+                Assert(Current() == "EmbeddedHost", "an owner retains the checked-stop authority on a borrowed scene");
+                owner.SetValue(coop, null);
+                Assert(Current() == "DedicatedGuest", "loss of the owner link cannot grant the Solo save authority");
+            }
+        });
     }
 
-    private static void VerifyClassicSlotChange()
+    private static void VerifyWorldServerExitAuthorityWiring()
     {
-        foreach (int action in new[] { -1, 1, 0 }) // F8: previous, next, New Client
+        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var module = assembly.MainModule;
+        var coop = module.Types.Single(t => t.Name == "CoopBehaviour");
+        var session = module.Types.Single(t => t.Name == "DedicatedClientSession");
+        MethodDefinition Find(string name) => coop.Methods.Single(m => m.Name == name);
+        var reachable = coop.Methods.Concat(coop.NestedTypes.SelectMany(t => t.Methods)).Where(m => m.HasBody).ToArray();
+        Assert(!reachable.Any(m => m.Body.Instructions.Any(i => i.Operand is MethodReference c &&
+            (c.DeclaringType == coop && c.Name == "set_Net" ||
+             c.DeclaringType.Name == "CoopNet" && c.Name == ".ctor" && i.OpCode == OpCodes.Newobj))) &&
+            !Calls(Find("StartHostSession"), "StartHost") && Calls(Find("StartClientSession"), "StartDedicatedClientSession"),
+            "production cannot create a Classic route or admit a Classic host or guest");
+        Assert(!reachable.Any(m => m.Body.Instructions.Any(i => i.Operand is MethodReference c &&
+            c.DeclaringType.Name == "CoopProfile" && (c.Name == "SaveFromGame" || c.Name == "SaveCompleteFromGame"))) &&
+            !Calls(Find("get_CurrentMainMenuExitMode"), "get_Net") &&
+            Calls(Find("BeginWorldJoin"), "get_CurrentMainMenuExitMode") &&
+            Calls(Find("ReturnToTitleFromHostCopy"), "TryReturnToMainMenu"),
+            "neither departure nor switching worlds captures a server-owned character into a local file");
+        var stop = session.Methods.Single(m => m.Name == "Stop");
+        var stopCore = session.Methods.Single(m => m.Name == "StopCore");
+        Assert(Calls(Find("OnApplicationQuit"), "Stop") && Calls(Find("TeardownSession"), "Stop") &&
+            Calls(Find("TeardownSession"), "MarkHostWorldDisconnected") &&
+            Calls(stop, "StopCore") && Calls(stopCore, "CaptureCharacterState") && Calls(stopCore, "Disconnect") &&
+            Calls(Find("HandleDedicatedDisconnected"), "MarkHostWorldDisconnected") &&
+            Calls(Find("get_ClientJoined"), "get_IsDedicatedPlaying") && !Calls(Find("TickJoinFlow"), "get_ClientJoined"),
+            "canonical guest departure, disconnect and ready completion remain on the existing WorldServer route");
+    }
+
+    private static void VerifyBorrowedProfileCallbacks()
+    {
+        WithRuntimeAssembly(assembly =>
+        {
+            const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            const System.Reflection.BindingFlags Statics = System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            var type = assembly.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
+            var active = type.GetProperty("Instance");
+            var playing = Type.GetType("GameState, Assembly-CSharp", true).GetField("playing", Statics);
+            var loading = playing.DeclaringType.GetField("currentlyLoading", Statics);
+            object old = active.GetValue(null), wasPlaying = playing.GetValue(null), wasLoading = loading.GetValue(null);
+            var owner = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+            var allowed = type.GetProperty("CanUseSoloWorldFiles", Hidden);
+            var profile = assembly.GetType("SailwindCoop.Sync.CoopProfile", true);
+            var save = profile.GetMethod("SaveFromGame", Statics);
+            var patches = assembly.GetType("SailwindCoop.Sync.SavePatches", true);
+            var guest = patches.GetMethod("GuestConnected", Statics);
+            var preSave = patches.GetMethod("PreSaveGame", Statics);
+            var route = type.GetProperty("Dedicated");
+            var session = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(route.PropertyType);
+            var state = route.PropertyType.GetProperty("State");
+            try
+            {
+                active.SetValue(null, owner); playing.SetValue(null, true); loading.SetValue(null, false);
+                Assert((bool)allowed.GetValue(owner) && !(bool)guest.Invoke(null, null), "genuine Solo still owns its vanilla slot");
+                state.SetValue(session, Enum.Parse(state.PropertyType, "Failed"));
+                route.SetValue(owner, session);
+                var retained = type.GetField("_inHostWorldCopy", Hidden);
+                retained.SetValue(owner, true);
+                void Protected(string stage) => Assert(!(bool)allowed.GetValue(owner) && (bool)guest.Invoke(null, null) &&
+                    !(bool)save.Invoke(null, null) && !(bool)preSave.Invoke(null, null),
+                    stage + ": both the real native prefix and public legacy mod callback must refuse local capture");
+                Protected("failed join");
+                route.SetValue(owner, null);
+                Protected("disconnected scene with all route data released");
+                retained.SetValue(owner, false);
+                var staged = type.GetField("_loadingDedicatedStagedWorld", Hidden);
+                staged.SetValue(owner, true);
+                Protected("replacement guest staging before Playing");
+                staged.SetValue(owner, false);
+                Assert((bool)allowed.GetValue(owner) && !(bool)guest.Invoke(null, null), "a real new Solo scene is not suppressed");
+                active.SetValue(null, null);
+                Assert(!(bool)save.Invoke(null, null), "an old callback after complete plugin teardown cannot prove Solo ownership");
+            }
+            finally
+            {
+                active.SetValue(null, old); playing.SetValue(null, wasPlaying); loading.SetValue(null, wasLoading);
+            }
+        });
+    }
+
+    private static void VerifyClientProfileSelection()
+    {
+        foreach (int action in new[] { -1, 1, 0 }) // previous, next, New Client
         {
             string dir = Path.Combine(Path.GetTempPath(), "sailwind-profile-switch-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
@@ -137,47 +229,35 @@ internal static partial class Program
                 var original = lease;
                 string path = Path.Combine(dir, LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", owner));
                 File.WriteAllBytes(path, new byte[] { 10 });
-                bool writeFails = true;
-                int writes = 0, flushes = 0, selections = 0;
-                bool Save()
+                File.WriteAllBytes(path + ".bak", new byte[] { 7 });
+                var events = new List<string>();
+                bool refuse = true;
+                void Flush()
                 {
-                    writes++;
-                    Assert(lease.Slot == owner && ReferenceEquals(original, lease), "still hold original lease during save");
-                    try
-                    {
-                        SailwindCoop.Sync.AtomicSaveFile.Write(path, stream =>
-                        {
-                            stream.WriteByte(42);
-                            if (writeFails) throw new IOException("injected partial profile write");
-                        });
-                        return true;
-                    }
-                    catch (IOException) { return false; }
+                    Assert(ReferenceEquals(lease, original) && lease.HasLock && lease.Slot == owner,
+                        "the old slot's avatar flush must run under its original lease");
+                    events.Add("flush");
                 }
-                bool Preserve() => ClassicGuestExit.TryPreserveProfile(lease.Slot == owner, false, Save);
                 bool Select(out int slot, out string error)
                 {
-                    selections++;
-                    Assert(File.ReadAllBytes(path).SequenceEqual(new byte[] { 42 }),
-                        "must commit original character before looking up or claiming a different slot");
+                    events.Add("select");
+                    if (refuse) { slot = -1; error = "target is occupied"; return false; }
                     if (action == 0)
                         return LocalInstanceSlot.TrySwitchToFreshSlotInDirectory(dir, dir, dir, 5, ref lease,
                             out slot, out _, out error);
                     return LocalInstanceSlot.TryCycleSlotInDirectory(dir, action, 5, ref lease, out slot, out error);
                 }
-                bool Change(bool canManage) => ClassicGuestExit.TryChangeSelection(canManage, Preserve, () => flushes++,
-                    Select, out _, out _);
-                Assert(!Change(false) && writes == 0 && flushes == 0 && selections == 0, "busy UI must not write or switch");
-                Assert(!Change(true) && ReferenceEquals(lease, original) && lease.HasLock && writes == 1 &&
-                    flushes == 0 && selections == 0 && File.ReadAllBytes(path).SequenceEqual(new byte[] { 10 }),
-                    "failed partial write must keep the original file, lease and scene binding");
-                Assert(!Preserve() && writes == 2, "subsequent menu exit still requires the owning slot to save");
-                writeFails = false;
-                Assert(Change(true) && selections == 1 && flushes == 1 && lease.Slot != owner && writes == 3,
-                    "retry commits to owner and switches the lease once");
-                Assert(Preserve() && writes == 3 && !File.Exists(Path.Combine(dir,
+                bool Change(bool canManage) => ClientProfileSelection.TryChangeSelection(canManage, Flush, Select, out _, out _);
+                bool Unchanged() => File.ReadAllBytes(path).SequenceEqual(new byte[] { 10 }) &&
+                    File.ReadAllBytes(path + ".bak").SequenceEqual(new byte[] { 7 });
+                Assert(!Change(false) && events.Count == 0 && Unchanged(), "busy selection does not touch the slot");
+                Assert(!Change(true) && ReferenceEquals(lease, original) && lease.HasLock && Unchanged() &&
+                    events.SequenceEqual(new[] { "flush", "select" }), "a refused switch does not invalidate the current identity");
+                refuse = false;
+                Assert(Change(true) && lease.Slot != owner && Unchanged() &&
+                    events.SequenceEqual(new[] { "flush", "select", "flush", "select" }) && !File.Exists(Path.Combine(dir,
                     LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", lease.Slot))),
-                    "exit after a successful switch must not write the new character");
+                    "a fresh or existing slot never imports a stale server character");
             }
             finally
             {
@@ -187,33 +267,17 @@ internal static partial class Program
             }
         }
 
-        // Exercise the same coordinator used by both F8 handlers above. Check the Release UI bindings and
-        // all points where a network invalidation might otherwise be mistaken for an intentional discard.
         using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         var coop = assembly.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
         var ui = assembly.MainModule.Types.Single(t => t.Name == "CoopMenuUI");
         MethodDefinition Find(string name) => coop.Methods.Single(m => m.Name == name);
-        bool ClearsOwner(MethodDefinition m) => m.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
-            i.Operand is FieldReference field && field.Name == "_loadedHostWorldProfileSlot" && i.Previous.OpCode == OpCodes.Ldc_I4_M1);
+        var change = Find("TryChangeClientProfile");
+        Assert(CallIndex(change, "TryChangeSelection") >= 0 &&
+            CallIndex(change, "ApplyActiveClientSlotChanged") > CallIndex(change, "TryChangeSelection") &&
+            Calls(change, "FlushPending"), "slot binding is changed only after the selected slot is committed");
         foreach (string handler in new[] { "TryCycleClientProfile", "TrySwitchToNewClientProfile" })
             Assert(ui.Methods.Any(m => m.HasBody && Calls(m, handler)) && Calls(Find(handler), "TryChangeClientProfile"),
-                "F8 must not bypass the save-before-switch coordinator: " + handler);
-        var change = Find("TryChangeClientProfile");
-        Assert(Calls(change, "TryPreserveClassicGuestProfile") &&
-            CallIndex(change, "TryChangeSelection") < CallIndex(change, "ApplyActiveClientSlotChanged") &&
-            Calls(change, "TryChangeSelection"), "save before resetting the scene's character binding");
-        Assert(!ClearsOwner(Find("InvalidateLoadedHostWorld")) &&
-            ClearsOwner(Find("ApplyActiveClientSlotChanged")) && Calls(Find("TryResetCurrentClientProfile"), "ApplyActiveClientSlotChanged") &&
-            ClearsOwner(Find("ReloadGameScenes")) && ClearsOwner(Find("HandleDedicatedInPlaceReconnectCompleted")),
-            "invalidating only a resume token must not discard an owned Classic guest character");
-        var begin = Find("BeginJoinAttempt");
-        var leave = Iterator(coop, "LeaveWorld");
-        Assert(Calls(begin, "TryPreserveClassicGuestProfile") &&
-            CallIndex(begin, "TryPreserveClassicGuestProfile") < CallIndex(begin, "TeardownSession") &&
-            Calls(Find("ExecuteFastReconnectFallback"), "BeginWorldJoin") &&
-            Calls(leave, "TryPreserveClassicGuestProfile") &&
-            CallIndex(leave, "TryPreserveClassicGuestProfile") < CallIndex(leave, "PrepareToLeaveWorld"),
-            "both fast resume and full reload must fence the owned profile before destructive transition");
+                "both F8 handlers use the same local selection coordinator: " + handler);
     }
 
     private static void VerifyIncompleteClassicProfileCapture()
@@ -280,8 +344,8 @@ internal static partial class Program
                     () => validateBelt.Invoke(null, new[] { Item(42, 2), (object)2, 162, new HashSet<int> { 42 } }) // duplicate
                 })
                 {
-                    Assert(!ClassicGuestExit.TryPreserveProfile(true, false, () => TryStrictSave(failure)),
-                        "incomplete capture must keep the original scene");
+                    Assert(!TryStrictSave(failure),
+                        "incomplete archived capture must refuse the write");
                     Assert(File.ReadAllBytes(path).SequenceEqual(original) && File.ReadAllBytes(path + ".bak").SequenceEqual(backup),
                         "primary with an equipped item and independent backup must not rotate on capture failure");
                 }
@@ -296,8 +360,7 @@ internal static partial class Program
                     ((int[])containerType.GetField("playerCurrency").GetValue(persisted))[0] == 76,
                     "best effort may save the wallet but must retain the previously confirmed equipped item");
 
-                Assert(ClassicGuestExit.TryPreserveProfile(true, false, () => { Save(() => Container(76)); return true; }),
-                    "a complete, genuinely empty belt is a valid save");
+                Save(() => Container(76)); // a genuinely empty belt is a valid archived save
                 using (var stream = File.OpenRead(path))
                     persisted = new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Deserialize(stream);
                 Assert(((System.Collections.IList)containerType.GetField("savedPrefabs").GetValue(persisted)).Count == 0,
@@ -309,15 +372,9 @@ internal static partial class Program
                     (int)itemType.GetField("instanceId").GetValue(transferred) == 2, "belt import must allocate a free positive id");
 
                 using var cecil = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
-                var coop = cecil.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
                 var profileType = cecil.MainModule.Types.Single(t => t.Name == "CoopProfile");
-            var strictCore = profileType.Methods.Single(m => m.Name == "SaveFromGameCore");
-            Assert(Calls(strictCore, "WithActiveLease"), "a numeric slot without the acquired lease must not save");
-            var strict = coop.NestedTypes.SelectMany(t => t.Methods).Concat(coop.Methods)
-                    .Any(m => m.HasBody && Calls(m, "SaveCompleteFromGame") &&
-                        m.Name.IndexOf("TryPreserveClassicGuestProfile", StringComparison.Ordinal) >= 0);
-                Assert(strict && Calls(coop.Methods.Single(m => m.Name == "SaveClientProfileBeforeStop"), "SaveCompleteFromGame"),
-                    "the F8 and return/reconnect gates must reach the complete native writer");
+                var strictCore = profileType.Methods.Single(m => m.Name == "SaveFromGameCore");
+                Assert(Calls(strictCore, "WithActiveLease"), "a numeric slot without the acquired lease must not save");
             }
             finally
             {

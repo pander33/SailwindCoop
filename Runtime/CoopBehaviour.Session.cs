@@ -21,11 +21,7 @@ namespace SailwindCoop.Runtime
             if (OwnerReconnectActive) return;
             if (_fastReconnectFallbackPending)
             {
-                if (_sessionIsDedicated || !TryGetClassicClient(out var fallbackClassic) || fallbackClassic.State == LinkState.Failed || fallbackClassic.State == LinkState.Rejected ||
-                    Time.realtimeSinceStartup - _fastReconnectFallbackAt >= 0.05f)
-                {
-                    ExecuteFastReconnectFallback();
-                }
+                ExecuteFastReconnectFallback();
                 return;
             }
             bool waitingSpawn = _sessionIsDedicated && Dedicated != null && Dedicated.State == DedicatedClientState.WaitingSpawnSelection;
@@ -38,64 +34,6 @@ namespace SailwindCoop.Runtime
             else if (!waitingSpawn)
             {
                 _autoOpenedSpawnMenu = false;
-            }
-
-            if (TryGetClassicClient(out var classic) && Items.SharedPrefabSessionProblem is string prefabProblem)
-            {
-                bool joining = _activeJoinTarget != null;
-                _activeJoinTarget = null;
-                InvalidateLoadedHostWorld();
-                Reconnect.Cancel();
-                TeardownSession("shared-prefab-missing", saveClientProfile: true);
-                if (joining) JoinFailure = prefabProblem;
-                Notice(prefabProblem + " Disconnected from co-op.");
-                if (_menuUI != null) _menuUI.Visible = true;
-                return;
-            }
-            if (_activeJoinTarget != null && ClientJoined)
-            {
-                JoinTarget joined = _activeJoinTarget;
-                _activeJoinTarget = null;
-                _retryJoinTarget = null;
-                _sessionJoinTarget = joined;
-                _loadedHostTarget = joined;
-                _fastReconnectInFlight = false;
-                _hasSessionLostRealtime = false;
-                JoinFailure = "";
-                Reconnect.Cancel();
-                if (_menuUI != null) _menuUI.Visible = false;
-                string hostDisplayName = ResolveHostDisplayName(joined);
-                SaveSuccessfulJoin(joined, hostDisplayName);
-                Bookmarks.RecordSuccess(joined, hostDisplayName, System.DateTimeOffset.UtcNow.ToUnixTimeSeconds(), BookmarksPath);
-            }
-            if (_activeJoinTarget != null && TryGetClassicClient(out classic) &&
-                (classic.State == LinkState.Failed || classic.State == LinkState.Rejected))
-            {
-                if (classic.RedirectToDedicated && !_sessionIsDedicated)
-                {
-                    JoinTarget redirectTarget = _activeJoinTarget;
-                    _activeJoinTarget = null;
-                    TeardownSession("redirect-to-dedicated", saveClientProfile: false);
-                    string dedHost = redirectTarget.Transport == JoinTransport.Steam
-                        ? "steam:" + redirectTarget.Address
-                        : redirectTarget.Address;
-                    int dedPort = redirectTarget.Port > 0 ? redirectTarget.Port : Plugin.Cfg.Port.Value;
-                    Plugin.Logger.LogInfo("[Coop] Auto-redirecting join to dedicated WorldServer at " + dedHost + ":" + dedPort);
-                    StartDedicatedClientSession(dedHost, dedPort, _dedicatedPasscode);
-                    return;
-                }
-                string reason = !string.IsNullOrEmpty(classic.LastError) ? classic.LastError
-                    : !string.IsNullOrEmpty(classic.LastDisconnectReason) ? classic.LastDisconnectReason
-                    : "The connection ended before your world was ready.";
-                bool rejected = classic.State == LinkState.Rejected;
-                _activeJoinTarget = null;
-                TeardownSession("join-failed", saveClientProfile: false);
-                if (rejected || !ReportFailedReconnectAttempt())
-                {
-                    Reconnect.Cancel();
-                    JoinFailure = reason;
-                    if (_menuUI != null) _menuUI.Visible = true;
-                }
             }
 
             if (_activeJoinTarget == null && !HasDedicatedSceneOrTransition && SaveTransfer?.DiscardLoadedWorld == true && !GameState.currentlyLoading)
@@ -158,31 +96,6 @@ namespace SailwindCoop.Runtime
                     StartReconnectAttempt(reconnectTarget, Reconnect.AttemptTicket);
             }
 
-            // The host's world was not received or not loaded: the link is up, but this attempt has
-            // nowhere to go. The host is told by a reliable message, which a stop in the same frame
-            // would cut off; hence the short wait before the session is closed.
-            if (_activeJoinTarget != null && TryGetClassicClient(out _) && SaveTransfer?.Failed == true)
-            {
-                float now = Time.realtimeSinceStartup;
-                if (_transferFailedAt < 0f) _transferFailedAt = now;
-                else if (now - _transferFailedAt >= 0.5f)
-                {
-                    string reason = string.IsNullOrEmpty(LastNotice)
-                        ? "The host's world could not be received or loaded." : LastNotice;
-                    _activeJoinTarget = null;
-                    _transferFailedAt = -1f;
-                    Plugin.Logger.LogWarning("[Coop] Join stopped: the host's world was not received or loaded");
-                    TeardownSession("join-failed", saveClientProfile: true);
-                    if (!ReportFailedReconnectAttempt())
-                    {
-                        Reconnect.Cancel();
-                        JoinFailure = reason;
-                        if (_menuUI != null) _menuUI.Visible = true;
-                    }
-                }
-            }
-            else _transferFailedAt = -1f;
-
             if (_pendingWorldJoin != null && _menuUI != null && _menuUI.JoinConfirmationAccepted)
             {
                 System.Action join = _pendingWorldJoin;
@@ -192,52 +105,6 @@ namespace SailwindCoop.Runtime
                 _menuUI.JoinConfirmationAccepted = false;
                 BeginWorldJoin(join);
             }
-        }
-
-        /// <summary>The host closed the session, removed this player, or the link dropped. The
-        /// transport then reports Failed and keeps the Client role, and most of <c>Sync/</c> tells a
-        /// guest by the role alone: left like that, every action of the player went on as a request
-        /// to a host that was gone, so nothing in the world answered. The session is closed here the
-        /// way the Disconnect button closes it, which hands the world back to the local game, and
-        /// the player is told why. An attempt that never became a session is not this case: it ends
-        /// in <see cref="TickJoinFlow"/> with its own screen.</summary>
-        private void EndLostSession()
-        {
-            if (!TryGetClassicClient(out var classic)) return;
-            if (classic.State != LinkState.Failed && classic.State != LinkState.Rejected) return;
-            if (_activeJoinTarget != null || JoinFailure.Length > 0) return;
-
-            JoinTarget lostTarget = _sessionJoinTarget;
-            bool rejected = classic.State == LinkState.Rejected;
-            string discReason = classic.LastDisconnectReason ?? "";
-            string host = lostTarget != null ? lostTarget.Label : classic.HostLabel;
-            string detail = classic.LastError ?? "";
-            string reason =
-                !string.IsNullOrEmpty(discReason) ? discReason
-                : detail.IndexOf("RemoteConnectionClose", System.StringComparison.OrdinalIgnoreCase) >= 0 ? "the host closed the session"
-                : detail.IndexOf("Timeout", System.StringComparison.OrdinalIgnoreCase) >= 0 ? "the connection to the host was lost"
-                : detail.Length > 0 ? detail : "the connection ended";
-            Plugin.Logger.LogWarning("[Coop] Session lost (" + classic.State + "): " + detail);
-            MarkHostWorldDisconnected();
-            TeardownSession("session-lost", saveClientProfile: true);
-
-            if (lostTarget != null && AutoReconnectController.ShouldAutoReconnect(
-                Plugin.Cfg.AutoReconnect.Value, true, false, rejected, discReason, detail))
-            {
-                Reconnect.Arm(lostTarget, Plugin.Cfg.AutoReconnectAttempts.Value, Plugin.Cfg.AutoReconnectDelaySec.Value, Time.unscaledTime);
-                string reconnectText = "Connection to " + host + " lost. Reconnecting automatically...";
-                Notice(reconnectText);
-                _notifications?.Add(reconnectText, 8f);
-                if (_menuUI != null) _menuUI.Visible = true;
-                return;
-            }
-
-            string text = "Session" + (string.IsNullOrEmpty(host) ? "" : " with " + host) + " ended: " + reason + ".";
-            Notice(text + (_inHostWorldCopy && GameState.playing
-                ? " You are still in a copy of the host's world and can go on playing alone; your character's progress is kept in your guest profile."
-                : ""));
-            _notifications?.Add(text, 12f);
-            if (_menuUI != null) _menuUI.Visible = true;
         }
 
         private float _nextWatchedRefreshAt;
@@ -456,11 +323,11 @@ namespace SailwindCoop.Runtime
             shortId = _cachedProfileShortId;
         }
 
-        // The current lease selects CoopProfile's on-disk path. Do not release it or invalidate
-        // the scene binding until its owner's latest character has been durably written.
-        private bool TryChangeClientProfile(ClassicGuestExit.SelectSlot select, string label, out string message)
+        // A profile selects a local identity, not ownership of a departed WorldServer character.
+        // Flush the old slot's avatar preferences before its lease changes.
+        private bool TryChangeClientProfile(ClientProfileSelection.SelectSlot select, string label, out string message)
         {
-            if (!ClassicGuestExit.TryChangeSelection(CanManageClientProfile, TryPreserveClassicGuestProfile,
+            if (!ClientProfileSelection.TryChangeSelection(CanManageClientProfile,
                     AvatarCatalog.FlushPending, select, out int slot, out message))
             {
                 Notice(message);
@@ -660,7 +527,6 @@ namespace SailwindCoop.Runtime
             _fastReconnectInFlight = false;
             _fastReconnectFallbackTarget = _activeJoinTarget ?? _retryJoinTarget;
             _fastReconnectFallbackAuto = Reconnect != null && Reconnect.WaitingForResult;
-            _fastReconnectFallbackAt = Time.realtimeSinceStartup;
             _fastReconnectFallbackPending = true;
         }
 
@@ -669,14 +535,12 @@ namespace SailwindCoop.Runtime
             JoinTarget target = _fastReconnectFallbackTarget ?? _activeJoinTarget ?? _retryJoinTarget;
             bool wasAuto = _fastReconnectFallbackAuto;
             _fastReconnectFallbackPending = false;
-            _fastReconnectFallbackAt = -1f;
             _fastReconnectFallbackTarget = null;
             _fastReconnectFallbackAuto = false;
             _fastReconnectInFlight = false;
             _activeJoinTarget = null;
-            _transferFailedAt = -1f;
             InvalidateLoadedHostWorld();
-            TeardownSession("fast-reconnect-fallback", saveClientProfile: false);
+            TeardownSession("fast-reconnect-fallback");
             if (target == null) return;
             Plugin.Logger.LogInfo("[Coop] Executing fallback to full world join for " + target.Label);
             Notice("Host world differs or requires full sync; reloading to rejoin...");
@@ -774,22 +638,6 @@ namespace SailwindCoop.Runtime
             StartDedicatedClientSessionCore(target.Address, target.Port, _dedicatedPasscode, preserveReconnect: true);
         }
 
-        /// <summary>A join asked for while one is running. The same host again is a repeated click or
-        /// a repeated Steam callback and changes nothing; while an attempt is still on its way nothing
-        /// else is started either. Only a session that is up can be left for another host.</summary>
-        private bool AlreadyJoining(JoinTarget target)
-        {
-            if (Net.Role != Role.Client) return false;
-            if (Net.State != LinkState.Connecting && Net.State != LinkState.Handshaking && Net.State != LinkState.Connected) return false;
-            JoinTarget current = _activeJoinTarget ?? _sessionJoinTarget;
-            if (target.SameHost(current))
-            {
-                if (_sessionJoinTarget != null) Notice("You are already in this session.");
-                return true;
-            }
-            return _activeJoinTarget != null;
-        }
-
         private bool AlreadyJoiningDedicated(JoinTarget target)
         {
             if (target == null || Dedicated == null || !Dedicated.IsActive || IsBubbleHosting)
@@ -804,42 +652,6 @@ namespace SailwindCoop.Runtime
             return _activeJoinTarget != null;
         }
 
-        private bool BeginJoinAttempt(JoinTarget target)
-        {
-            bool fastReconnect = CanFastReconnectTo(target);
-            if (fastReconnect && !TryPreserveClassicGuestProfile())
-            {
-                Reconnect.Cancel();
-                _retryJoinTarget = target;
-                JoinFailure = "Could not save your character. You have not reconnected; your current world is still open.";
-                Notice(JoinFailure);
-                if (_menuUI != null) _menuUI.Visible = true;
-                return false;
-            }
-            _discardDedicatedWorldOnLoadEnd = false;
-            NeedsPasscodePrompt = false;
-            PasscodePromptWrongAttempt = false;
-            if (_retryJoinTarget == null || !_retryJoinTarget.SameHost(target))
-                _dedicatedPasscode = "";
-            _sessionIsDedicated = false;
-            Voice?.SetMicTest(false);
-            TeardownSession("start-client", saveClientProfile: !fastReconnect);
-            if (SaveTransfer != null)
-            {
-                SaveTransfer.CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
-                SaveTransfer.FastReconnectExpected = fastReconnect;
-            }
-            _fastReconnectInFlight = fastReconnect;
-            _activeJoinTarget = target;
-            _retryJoinTarget = target;
-            JoinFailure = "";
-            ClearNotice();
-            _clientProfileSavedOnShutdown = false;
-            _clientCoopWorldLoaded = false;
-            Mods.BeginClient();
-            return true;
-        }
-
         private bool ReportFailedReconnectAttempt()
         {
             if (!Reconnect.OnAttemptFailed(Time.unscaledTime)) return false;
@@ -852,7 +664,7 @@ namespace SailwindCoop.Runtime
         private void FailJoinAttempt(string reason)
         {
             _activeJoinTarget = null;
-            TeardownSession("join-failed", saveClientProfile: true);
+            TeardownSession("join-failed");
             if (ReportFailedReconnectAttempt()) return;
             Reconnect.Cancel();
             JoinFailure = reason;
@@ -1180,14 +992,12 @@ namespace SailwindCoop.Runtime
             }
             if (wasInWorld)
             {
-                if (!IsInOwnHostedBubbleWorld)
-                    SaveClientProfileBeforeStop("dedicated-disconnected");
                 MarkHostWorldDisconnected();
                 _clientCoopWorldLoaded = false;
             }
             _activeJoinTarget = null;
             if (incompleteColdScene) _discardDedicatedWorldOnLoadEnd = true;
-            TeardownSession("dedicated-disconnected", saveClientProfile: false, preserveDedicatedFailure: !localOwner);
+            TeardownSession("dedicated-disconnected", preserveDedicatedFailure: !localOwner);
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();
             bool wasRejected = Dedicated != null && Dedicated.LastRejectReason != RejectReason.None;
@@ -1322,7 +1132,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated", saveClientProfile: !recoveringOwner,
+            TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated",
                 ownerLink: ownerLink);
             if (ownerLink != null)
             {
@@ -1346,7 +1156,6 @@ namespace SailwindCoop.Runtime
             _dedicatedPasscode = ownerLink == null ? resolvedPasscode : "";
             JoinFailure = "";
             ClearNotice();
-            _clientProfileSavedOnShutdown = false;
             _clientCoopWorldLoaded = false;
 
             int coopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
@@ -1673,8 +1482,14 @@ namespace SailwindCoop.Runtime
 
         private void BeginWorldJoin(System.Action join)
         {
-            // A host's copy belongs to its host: nothing of it is saved, only the guest's profile.
-            if (!_inHostWorldCopy)
+            var mode = CurrentMainMenuExitMode;
+            if (mode == MainMenuExitMode.EmbeddedHost)
+            {
+                Notice("End your hosted session before joining another world.");
+                return;
+            }
+            // Only Solo may write the native slot. A staged or disconnected guest still borrows its scene.
+            if (mode == MainMenuExitMode.Solo)
             {
                 SaveOwnWorldBeforeJoin(join);
                 return;
@@ -1709,14 +1524,6 @@ namespace SailwindCoop.Runtime
             }
 
             if (approved != null) CommitBoundMainMenuDeparture();
-
-            // Returning to title already confirmed its save. A join that must unload this
-            // borrowed scene needs the same guarantee, before stopping the old session.
-            if (!returningToMenu && !TryPreserveClassicGuestProfile())
-            {
-                AbortLeaveWorld("Could not save your character. The join stopped; your current world is still open.", returningToMenu);
-                yield break;
-            }
 
             if (!Guarded("Leaving the world", PrepareToLeaveWorld))
             {
@@ -1864,7 +1671,7 @@ namespace SailwindCoop.Runtime
             Plugin.Logger.LogInfo("[Coop] Leaving the loaded world");
             // Manual return has already confirmed the appropriate save, and an
             // Embedded host has already stopped through its save-first close.
-            TeardownSession("leave-world", saveClientProfile: false);
+            TeardownSession("leave-world");
             _loadedDedicatedWorldCopy = false;
             InvalidateLoadedHostWorld();
             RestoreDedicatedSlotState();
@@ -1916,7 +1723,6 @@ namespace SailwindCoop.Runtime
             _dedicatedSlotSaved = false;
             _fastReconnectInFlight = false;
             _fastReconnectFallbackPending = false;
-            _fastReconnectFallbackAt = -1f;
             _fastReconnectFallbackTarget = null;
             _fastReconnectFallbackAuto = false;
             InvalidateLoadedHostWorld();
@@ -2058,13 +1864,12 @@ namespace SailwindCoop.Runtime
                 _dedicatedPasscode = "";
             }
             _fastReconnectFallbackPending = false;
-            _fastReconnectFallbackAt = -1f;
             _fastReconnectFallbackTarget = null;
             _fastReconnectFallbackAuto = false;
             _activeJoinTarget = null;
             JoinFailure = "";
             Plugin.Logger.LogInfo("[Coop] Disconnect via UI: " + reason);
-            TeardownSession("disconnect:" + reason, saveClientProfile: true);
+            TeardownSession("disconnect:" + reason);
         }
 
         private void ResetClientSession()
@@ -2075,7 +1880,7 @@ namespace SailwindCoop.Runtime
             SessionClock.Reset();
         }
 
-        private void TeardownSession(string reason, bool saveClientProfile, bool preserveDedicatedFailure = false,
+        private void TeardownSession(string reason, bool preserveDedicatedFailure = false,
             EmbeddedHostController.OwnerLink ownerLink = null, bool preserveLocalHost = false)
         {
             if (!preserveLocalHost && ownerLink == null && _ownerJoin != null)
@@ -2085,8 +1890,6 @@ namespace SailwindCoop.Runtime
             bool unfinishedDedicatedScene = _sessionIsDedicated && !_clientCoopWorldLoaded &&
                 !_bubbleStayInOwnWorld && dedicatedNativeLoad;
             CoopKeybinds.CancelCapture(playSound: false);
-            if (saveClientProfile && !IsInOwnHostedBubbleWorld)
-                SaveClientProfileBeforeStop(reason);
             _bubbleStayInOwnWorld = false;
             if (_clientCoopWorldLoaded && _inHostWorldCopy)
                 MarkHostWorldDisconnected();
@@ -2104,7 +1907,6 @@ namespace SailwindCoop.Runtime
             if (!destroying && !preserveDedicatedLoadedWorld &&
                 (unfinishedDedicatedScene || (dedicatedNativeLoad && !GameState.playing)))
                 _discardDedicatedWorldOnLoadEnd = true;
-            _transferFailedAt = -1f;
             SaveTransfer?.Reset();
             Voice?.StopSession();
             _linkHealth.Reset();

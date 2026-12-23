@@ -31,7 +31,7 @@ internal static partial class Program
         var exit = Iterator(coopCode, "ReturnToMainMenu");
         int validate = CallIndex(exit, "CanContinueApprovedMainMenuExit");
         Assert(validate >= 0 && new[] { "SaveLocalWorldForMainMenu", "TrySaveAndStopForMainMenu",
-            "TryPreserveClassicGuestProfile", "LeaveWorld" }.All(name => CallIndex(exit, name) > validate),
+            "TrySaveOwnerForMenu", "LeaveWorld" }.All(name => CallIndex(exit, name) > validate),
             "after yielding, a stale approval must not initiate any save or leave path");
         var native = Iterator(coopCode, "SaveLocalWorldForMainMenu");
         Assert(CallIndex(native, "CanContinueApprovedMainMenuExit") >= 0 &&
@@ -156,12 +156,11 @@ internal static partial class Program
             var stage = Runtime("DedicatedClientState");
             var controller = Runtime("EmbeddedHostController");
             var host = assembly.GetType("SailwindCoop.WorldServer.WorldServerHost", true);
-            var classic = assembly.GetType("SailwindCoop.Net.CoopNet", true);
             const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
             var make = approval.GetConstructors(hidden).Single();
             var matches = approval.GetMethod("Matches", hidden);
             object[] source = { Enum.Parse(mode, "EmbeddedHost"), 300, 6, 1, 21, "profile-1", 19,
-                StandIn(session), 70L, 108UL, 9u, Enum.Parse(stage, "Playing"), StandIn(controller), StandIn(host), null };
+                StandIn(session), 70L, 108UL, 9u, Enum.Parse(stage, "Playing"), StandIn(controller), StandIn(host) };
             object Create(object[] args) => make.Invoke(args);
             var confirmed = Create(source);
             bool Matches(object value, bool stopped = false) => (bool)matches.Invoke(confirmed, new[] { value, stopped });
@@ -176,7 +175,8 @@ internal static partial class Program
             Assert(!Matches(Create(stoppedScope), stopped: true),
                 "same controller and stopped host cannot authorize leaving a replacement client attempt");
 
-            var ownerLink = Runtime("EmbeddedHostController").GetNestedType("PrivateQaOwnerLink", BindingFlags.NonPublic);
+            var ownerLink = Runtime("EmbeddedHostController").GetNestedType("StandardOwnerLink", BindingFlags.NonPublic) ??
+                Runtime("EmbeddedHostController").GetNestedType("PrivateQaOwnerLink", BindingFlags.NonPublic);
             if (ownerLink != null)
             {
                 object originalLink = StandIn(ownerLink);
@@ -305,7 +305,7 @@ internal static partial class Program
             }
 
             object[] alternatives = { Enum.Parse(mode, "DedicatedGuest"), 301, 5, 2, 22, "profile-2", 20,
-                StandIn(session), 71L, 109UL, 10u, Enum.Parse(stage, "Failed"), StandIn(controller), StandIn(host), StandIn(classic) };
+                StandIn(session), 71L, 109UL, 10u, Enum.Parse(stage, "Failed"), StandIn(controller), StandIn(host) };
             for (int i = 0; i < alternatives.Length; ++i)
             {
                 object[] changed = (object[])source.Clone();

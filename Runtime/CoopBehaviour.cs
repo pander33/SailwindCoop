@@ -118,7 +118,6 @@ namespace SailwindCoop.Runtime
         private const int DefaultPort = 7777;
         private CoopLog.Repeat _lanSearchFailures;
         private Harmony _harmony;
-        private bool _clientProfileSavedOnShutdown;
         private bool _clientCoopWorldLoaded;
         // The loaded world is the copy of a host's world, connected or not. A guest who lost the session
         // goes on playing in it, and its character still belongs to the profile.
@@ -143,7 +142,6 @@ namespace SailwindCoop.Runtime
         private JoinTarget _activeJoinTarget;
         private JoinTarget _sessionJoinTarget;
         private JoinTarget _retryJoinTarget;
-        private float _transferFailedAt = -1f;
         private CoopLog.Repeat _joinFlowFailures;
         private string _loadedHostWorldToken = "";
         private int _sessionGen;
@@ -157,7 +155,6 @@ namespace SailwindCoop.Runtime
         private bool _hasSessionLostRealtime;
         private bool _fastReconnectInFlight;
         private bool _fastReconnectFallbackPending;
-        private float _fastReconnectFallbackAt = -1f;
         private JoinTarget _fastReconnectFallbackTarget;
         private bool _fastReconnectFallbackAuto;
         public bool FastReconnectFallbackPending => _fastReconnectFallbackPending;
@@ -173,29 +170,11 @@ namespace SailwindCoop.Runtime
         internal bool IsDedicatedWorldContext => IsDedicatedActive || !string.IsNullOrEmpty(_loadedDedicatedWorldId) ||
             (_discardDedicatedWorldOnLoadEnd && GameState.playing);
 
-        /// <summary>True while saving the currently active local client character profile belongs to the loaded world.</summary>
-        internal bool CanSaveActiveClientProfile
-        {
-            get
-            {
-                return !IsDedicatedWorldContext && !_loadedDedicatedWorldCopy && _inHostWorldCopy &&
-                    _loadedHostWorldProfileSlot == LocalInstanceSlot.CurrentSlot;
-            }
-        }
-
         /// <summary>The world a pending join leaves is the player's own and sits in the slot the join
         /// writes the host's world into.</summary>
         public bool PendingJoinReplacesOwnSave =>
             !_inHostWorldCopy && SaveSlots.currentSlot == CoopSettingsLogic.DedicatedCoopSaveSlot;
-        public bool ClientJoined =>
-            _clientCoopWorldLoaded && TryGetClassicClient(out var classic) &&
-            classic.State == LinkState.Connected && classic.IsMemberReady(classic.MyNetId);
-
-        private bool TryGetClassicClient(out CoopNet classic)
-        {
-            classic = HasDedicatedSceneOrTransition ? null : Net;
-            return classic?.Role == Role.Client;
-        }
+        public bool ClientJoined => IsDedicatedPlaying;
 
         // A disconnected or cancelled Dedicated load can still own the staged scene.
         // Idle recovery may restore controls there, but it does not make the scene Solo.
@@ -217,7 +196,7 @@ namespace SailwindCoop.Runtime
         internal int ClientProfileRevision => _clientProfileRevision;
 
         internal bool CanUseSoloWorldFiles => CanTickSoloScene && ClassicTransportIdle &&
-            !_inHostWorldCopy && !IsBubbleHosting;
+            CurrentMainMenuExitMode == MainMenuExitMode.Solo;
 
         internal string PacketDiagnosticRole =>
             IsBubbleHosting ? "EmbeddedHost" :
@@ -248,20 +227,6 @@ namespace SailwindCoop.Runtime
                         case DedicatedClientState.Playing: return "Joined dedicated server";
                     }
                 }
-                if (!TryGetClassicClient(out var classic)) return "";
-                if (SaveTransfer?.Receiving == true) return "Receiving world (" + Mathf.RoundToInt(SaveTransfer.Progress * 100f) + "%)";
-                if (GameState.currentlyLoading) return "Loading world";
-                if (_inHostWorldCopy && classic.State == LinkState.Connected) return ClientJoined ? "Joined" : "Preparing session";
-                if (Mods?.BuildView().Deciding == true) return "Checking compatibility: review the mod differences";
-                if (classic.State == LinkState.Handshaking) return "Checking compatibility";
-                if (classic.State == LinkState.Connecting) return "Connecting";
-                if (classic.State == LinkState.Connected)
-                {
-                    foreach (var member in classic.RosterRaw)
-                        if (member.NetId == classic.MyNetId && member.State == MemberJoinState.WaitingForResume)
-                            return "Waiting for the crew to resume the world";
-                    return "Checking compatibility / waiting for the host world";
-                }
                 return "";
             }
         }
@@ -282,7 +247,7 @@ namespace SailwindCoop.Runtime
                     return IsDedicatedPlaying && Dedicated.IsConnected &&
                            ((IsBubbleHosting && Dedicated.IsLocalEmbeddedOwner) ||
                             Dedicated.LatestCrewRoster?.ViewerIsAdmin == true);
-                return !HasDedicatedSceneOrTransition && !_inHostWorldCopy && !TryGetClassicClient(out _);
+                return !HasDedicatedSceneOrTransition && !_inHostWorldCopy && ClassicTransportIdle;
             }
         }
         internal bool InternalMenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText
@@ -1055,21 +1020,7 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger.ReportError("[Coop] LAN search failed", e, ref _lanSearchFailures);
             }
 
-            // Connection lost in the host's world: save the guest profile while that world is loaded.
             bool dedicatedActive = Dedicated != null && Dedicated.IsActive;
-            if (_clientCoopWorldLoaded && TryGetClassicClient(out var lostClassic) && lostClassic.State != LinkState.Connected)
-            {
-                MarkHostWorldDisconnected();
-                SaveClientProfileBeforeStop("connection lost");
-                _clientCoopWorldLoaded = false;
-            }
-
-            try { EndLostSession(); }
-            catch (System.Exception e)
-            {
-                Plugin.Logger.ReportError("[Coop] Closing a lost session failed", e, ref _joinFlowFailures);
-            }
-
             if (!dedicatedActive && ClassicTransportIdle && Reconnect?.Active != true && !_clientCoopWorldLoaded)
             {
                 if (_linkHealth.Issue != LinkIssueKind.None) _linkHealth.Reset();
@@ -1317,7 +1268,7 @@ namespace SailwindCoop.Runtime
         {
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
-            TeardownSession("destroy", saveClientProfile: true);
+            TeardownSession("destroy");
             RadioCompat.Shutdown();
             EmbeddedHost?.Dispose();
             Voice?.Dispose();
@@ -1337,9 +1288,6 @@ namespace SailwindCoop.Runtime
         private void OnApplicationQuit()
         {
             AvatarCatalog.FlushPending();
-            if (!IsInOwnHostedBubbleWorld)
-                SaveClientProfileBeforeStop("quit");
-            SaveProfileAfterSession("quit");
             RadioCompat.Shutdown();
             Voice?.Dispose();
             LanSearch.Stop();
@@ -1353,61 +1301,6 @@ namespace SailwindCoop.Runtime
 #if !THUNDERSTORE
             ModSync.FlushPendingUpdatesOnExit();
 #endif
-        }
-
-        // A stale disconnected scene may be discarded after an explicit reset or a successful
-        // switch. It must never be captured into another slot. Dedicated characters are server-owned.
-        private bool TryPreserveClassicGuestProfile()
-        {
-            if (CurrentMainMenuExitMode != MainMenuExitMode.ClassicGuest) return true;
-            if (LocalInstanceSlot.ActiveResetRequiresRecovery) return false;
-            try
-            {
-                return ClassicGuestExit.TryPreserveProfile(CanSaveActiveClientProfile, Net?.Role == Role.Client,
-                    () => GameState.playing && !GameState.currentlyLoading && CoopProfile.SaveCompleteFromGame());
-            }
-            catch (System.Exception e)
-            {
-                Plugin.Logger?.LogError("[Coop] Could not preserve the Classic guest profile: " + e);
-                return false;
-            }
-        }
-
-        // A retired host copy is never a Solo or another slot's character source.
-        private bool CanSaveDetachedClassicProfile =>
-            !HasDedicatedSceneOrTransition && !_clientCoopWorldLoaded &&
-            Net is CoopNet classic && classic.Role != Role.Host && CanSaveActiveClientProfile;
-
-        /// <summary>The profile was written when the session ended; what the guest did in the host's
-        /// world after that is added here, before that world is left.</summary>
-        private void SaveProfileAfterSession(string reason)
-        {
-            try
-            {
-                if (!CanSaveDetachedClassicProfile) return;
-                if (!GameState.playing || GameState.currentlyLoading) return;
-                if (CoopProfile.SaveCompleteFromGame())
-                    Plugin.Logger.LogInfo("[Coop] Client profile saved after the session: " + reason);
-            }
-            catch (System.Exception e) { Plugin.Logger.LogError("[Coop] Profile not saved (" + reason + "): " + e); }
-        }
-
-        private void SaveClientProfileBeforeStop(string reason)
-        {
-            if (_clientProfileSavedOnShutdown) return;
-            try
-            {
-                if (!_clientCoopWorldLoaded || !CanSaveActiveClientProfile) return;
-                if (CoopProfile.SaveCompleteFromGame())
-                {
-                    _clientProfileSavedOnShutdown = true;
-                    Plugin.Logger.LogInfo("[Coop] Client profile saved before session stop: " + reason);
-                }
-            }
-            catch (System.Exception e)
-            {
-                Plugin.Logger.LogWarning("[Coop] Failed to save client profile before stop: " + e.Message);
-            }
         }
 
         public void ToggleAvatarMenu()

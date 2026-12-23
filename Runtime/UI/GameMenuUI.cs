@@ -1126,7 +1126,6 @@ namespace SailwindCoop.Runtime
                 string detail, label;
                 switch (mode)
                 {
-                    case MainMenuExitMode.ClassicHost:
                     case MainMenuExitMode.EmbeddedHost:
                         detail = "Save this world and return to the main menu?\nThis will disconnect everyone.";
                         label = "Save and End Session";
@@ -1134,10 +1133,6 @@ namespace SailwindCoop.Runtime
                     case MainMenuExitMode.DedicatedGuest:
                         detail = "Leave this server and return to the main menu?\nThe server stays online.";
                         label = "Leave Server";
-                        break;
-                    case MainMenuExitMode.ClassicGuest:
-                        detail = "Save your character and leave this session?\nThe host and other players can keep playing.";
-                        label = "Leave Session";
                         break;
                     default:
                         detail = "Save your game and return to the main menu?";

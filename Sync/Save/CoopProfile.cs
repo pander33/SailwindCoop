@@ -7,17 +7,8 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// The guest's persistent CHARACTER profile, independent of any world save.
-    ///
-    /// <para>Co-op plays in the host's world (host's <see cref="SaveContainer"/>), but the guest must
-    /// keep its own progress: money, reputation, needs, known prices, missions/quests, trade receipts.
-    /// Those live in cleanly separated fields of <see cref="SaveContainer"/>; everything else
-    /// (world objects, items, economy, NPCs, time/weather) belongs to the host.</para>
-    ///
-    /// <para>On disconnect the guest writes these fields (read from the live game) to
-    /// <c>coop_profile.dat</c>. On join the host's streamed save is merged with this profile via
-    /// <see cref="MergeInto"/> before it is loaded, so the guest enters the host's world with its
-    /// own wallet/reputation.</para>
+    /// Legacy local character profile. Existing files are still readable by integrations.
+    /// WorldServer owns its guests' characters; joining or leaving does not write this file.
     ///
     /// <para>The profile also stores the guest’s belt inventory (the 5 <c>GPButtonInventorySlot</c> slots).
     /// Belt items are captured into the profile's <c>savedPrefabs</c> (each carries <c>inventorySlot</c>
@@ -69,16 +60,19 @@ namespace SailwindCoop.Sync
         /// gracefully instead of losing the whole profile.</summary>
         public static bool SaveFromGame() => SaveFromGameCore(requireComplete: false);
 
-        // A successful explicit transition promises to preserve the owning character, not just
-        // to write a file. Keep the existing best-effort API for ordinary saves and mod callbacks.
+        // Retained complete-capture variant; no WorldServer exit or join uses this writer.
         internal static bool SaveCompleteFromGame() => SaveFromGameCore(requireComplete: true);
 
         private static bool SaveFromGameCore(bool requireComplete)
         {
-            // Legacy mod callbacks may also request saves while a Dedicated world is active.
-            // That character belongs to WorldServer, not to the Classic guest profile.
-            if (SailwindCoop.Runtime.CoopBehaviour.Instance?.IsDedicatedWorldContext == true ||
-                SailwindCoop.Runtime.LocalInstanceSlot.ActiveResetRequiresRecovery) return false;
+            // The public legacy callback has no session argument: only a confirmed Solo scene
+            // can supply its local character. A failed, disconnected or staging guest is not Solo.
+            var origin = SailwindCoop.Runtime.CoopBehaviour.Instance;
+            if (origin?.CanUseSoloWorldFiles != true || SailwindCoop.Runtime.LocalInstanceSlot.ActiveResetRequiresRecovery)
+                return false;
+            int profileRevision = origin.ClientProfileRevision;
+            bool OwnsScene() => ReferenceEquals(origin, SailwindCoop.Runtime.CoopBehaviour.Instance) &&
+                origin.CanUseSoloWorldFiles && origin.ClientProfileRevision == profileRevision;
             lock (SaveGate)
             {
                 if (_saving) return false;
@@ -87,8 +81,7 @@ namespace SailwindCoop.Sync
                 {
                     bool Persist(int slot)
                     {
-                        if (requireComplete && SailwindCoop.Runtime.CoopBehaviour.Instance?.CanSaveActiveClientProfile != true)
-                            return false;
+                        if (!OwnsScene()) return false;
                         string path = ProfilePathForSlot(slot);
                         WriteCapturedProfile(path, _preserveBackup, () =>
                         {
@@ -100,6 +93,7 @@ namespace SailwindCoop.Sync
                             TradeSales.SaveProfile(c.modData);
                             CargoTrades.SaveProfile(c.modData);
                             VirtualCrewCompat.SaveProfile(c.modData);
+                            if (!OwnsScene()) throw new InvalidDataException("Local scene or profile changed during capture.");
                             return c;
                         });
                         _preserveBackup = false;

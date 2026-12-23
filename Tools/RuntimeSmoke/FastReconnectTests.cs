@@ -549,9 +549,9 @@ internal static class FastReconnectTests
             int guestConnIdx = preSaveInst.FindIndex(i => i.Operand is MethodReference m && m.Name == "GuestConnected");
             int playingIdx = preSaveInst.FindIndex(i => i.Operand is FieldReference f && f.DeclaringType.Name == "GameState" && f.Name == "playing");
             int saveProfileIdx = preSaveInst.FindIndex(i => i.Operand is MethodReference m && m.Name == "SaveFromGame");
-            Assert(guestConnIdx >= 0 && playingIdx > guestConnIdx && saveProfileIdx > playingIdx &&
-                Calls(Method(savePatches, "GuestConnected"), "get_PendingJoinLeavesHostCopy"),
-                "SavePatches.PreSaveGame must protect unpromoted host-world copies and guard SaveFromGame on GameState.playing");
+            Assert(guestConnIdx >= 0 && playingIdx > guestConnIdx && saveProfileIdx < 0 &&
+                Calls(Method(savePatches, "GuestConnected"), "get_CurrentMainMenuExitMode"),
+                "a native save in a retained or unpromoted guest copy never writes the local profile");
             Assert(Calls(Method(transferType, "ValidateLiveWorldCompatibility"), "get_VerifiedIdenticalMods") &&
                 Calls(Method(transferType, "TryApplyVerifiedWorld"), "get_VerifiedIdenticalMods") &&
                 Calls(Method(prefabRegistry, "LiveWorldItemProblem"), "CatalogProblem"),
@@ -779,8 +779,8 @@ internal static class FastReconnectTests
             Assert(stateSetIdx >= 0 && modFlushIdx > stateSetIdx && projectIdx >= 0 && modCompleteIdx > projectIdx,
                 "Catch-up must enter Playing for projection, flush pending baselines, then report Mod API completion");
 
-            Assert(Calls(Method(coop, "get_CanSaveActiveClientProfile"), "get_IsDedicatedWorldContext"),
-                "CoopBehaviour.CanSaveActiveClientProfile must check IsDedicatedWorldContext");
+            Assert(Calls(Method(coop, "get_CanUseSoloWorldFiles"), "get_CurrentMainMenuExitMode"),
+                "profile file ownership must exclude staged and retained guest scenes");
             Assert(Calls(teardownMethod, "CleanupAbortedRecoveryState"),
                 "CoopBehaviour.TeardownSession must call RecoveryPatches.CleanupAbortedRecoveryState when aborting recovery");
             Assert(Calls(Method(coop, "HandleVesselLifecycleState"), "OnDedicatedVesselRegistered") &&
