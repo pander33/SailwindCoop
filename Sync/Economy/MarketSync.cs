@@ -94,10 +94,6 @@ namespace SailwindCoop.Sync
         private static IslandMarket Market(IslandMarket[] markets, int port) =>
             port >= 0 && port < markets.Length && markets[port] != null && markets[port].currentSupply != null ? markets[port] : null;
 
-        partial void TickClassicCargo();
-        partial void ReceiveClassicCargo(EconomyStateMsg message, ref bool handled);
-        partial void ClearClassicCargo();
-
         public void Tick()
         {
             try
@@ -116,7 +112,6 @@ namespace SailwindCoop.Sync
                     if (_retryFx && GameState.playing && !GameState.currentlyLoading) ApplyHostFx();
                 }
                 TryApplyNativeMarketContinuation();
-                TickClassicCargo();
             }
             catch (Exception e) { Plugin.Logger.ReportError("[Markets] Tick failed", e, ref _failures); }
         }
@@ -728,9 +723,8 @@ namespace SailwindCoop.Sync
                 if (!SessionGateway.CanReceiveModState() || msg == null || (msg.VanillaStock
                     ? EconomyOverhaulCompat.MarketsOn
                     : !EconomyOverhaulCompat.MarketsOn || !SessionGateway.HasRemoteModFeature(ModFeatures.SharedMarkets))) return;
-                bool handled = false;
-                ReceiveClassicCargo(msg, ref handled);
-                if (handled) return;
+                // Reserved Classic payloads describe no market and must not pass for one.
+                if (msg.ClassicCargo != null || msg.ClassicFeeLevels != null) return;
                 if (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp)
                 {
                     if (msg.MarketRevision < _dedicatedMarketRevision) return;
@@ -1018,13 +1012,6 @@ namespace SailwindCoop.Sync
             _scanAt = 0f;
         }
 
-        internal void ResendClassicSnapshot(uint id)
-        {
-            if (ClassicHost == null || id == 0) return;
-            if (_peers.TryGetValue(id, out var view)) view.FullAt = 0f;
-            _scanAt = 0f;
-        }
-
         internal void SendCargoTradeMarkets(TradeMarketEffect[] effects)
         {
             if (effects.Length == 0) return;
@@ -1257,7 +1244,6 @@ namespace SailwindCoop.Sync
             _nativeContinuationWorld = null;
             _nativeContinuationAt = 0f;
             _marketSettingsReported = false;
-            ClearClassicCargo();
             _peers.Clear();
             foreach (var sent in _sentQuotes) sent.Clear();
             _dedicatedView.Ports.Clear();

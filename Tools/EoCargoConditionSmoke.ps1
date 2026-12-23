@@ -64,6 +64,9 @@ namespace EconomyOverhaul {
         public static Dictionary<int,CargoState> Cargo=new Dictionary<int,CargoState>();
     }
 }
+namespace SailwindCoop.ModApi {
+    internal static class ModSyncOwnership { internal static bool AdapterMayRun(string guid)=>true; }
+}
 namespace SailwindCoop.Sync {
     public class ItemSync {
         public static ItemSync Instance=new ItemSync();
@@ -76,13 +79,13 @@ namespace SailwindCoop.Sync {
         public static bool HasRemoteModFeature(ModFeatures f)=>Runtime.CoopBehaviour.Instance.Net.Negotiated;
     }
     internal static partial class EconomyOverhaulCompat {
+        private const string Guid="eo";
         private static readonly Assembly _assembly=typeof(EconomyOverhaulCompat).Assembly;
         private static Type T(string name)=>_assembly.GetType("EconomyOverhaul."+name);
         private static FieldInfo Field(string type,string name)=>T(type).GetField(name,
             BindingFlags.Static|BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public);
         private static void Fault(string name,Exception e)=>throw new Exception(name,e);
         private static bool Patch(Harmony h,string type,string method,string prefix)=>true;
-        private static bool ClassicP2PReady=>true;
         private static void Check(bool ok,string detail) { if(!ok) throw new Exception(detail); }
 
         internal static void Verify() {
@@ -109,18 +112,18 @@ namespace SailwindCoop.Sync {
             Check(!BeforeConditionTick(c,item,c.save) && c.state.health==61 && c.state.impact==14 &&
                 c.state.fragile && c.state.opened && c.state.exposure==2 && c.Wetting && c.coveredFraction==0.8f &&
                 item.health==5 && c.state.principal==120 && c.state.loan && c.Refreshes==1,"projection or finance isolation");
-            Check(CaptureCondition(net,item,8,21,null).Length==0,"follower published");
+            Check(CaptureCondition(item,8,21,null).Length==0,"follower published");
             net.Leader=true;
             Check(BeforeConditionTick(c,item,c.save) && BeforeConditionHit() && c.ClockResets==2,"promotion clock");
-            Check(row.Matches(CaptureCondition(net,item,8,21,null)),"dedicated leader baseline");
+            Check(row.Matches(CaptureCondition(item,8,21,null)),"dedicated leader baseline");
             EconomyOverhaul.World.Cargo.Clear();
             ClearConditions();
-            Check(row.Matches(CaptureCondition(net,item,8,21,null)) && EconomyOverhaul.World.Cargo.ContainsKey(8),
+            Check(row.Matches(CaptureCondition(item,8,21,null)) && EconomyOverhaul.World.Cargo.ContainsKey(8),
                 "server checkout did not acquire a sample through EO's native tracking");
             SessionGateway.IsDedicatedActive=false;
             net.Negotiated=false;
-            net.Host=true;
-            Check(ReferenceEquals(fields,CaptureCondition(net,item,8,21,fields)),"classic host did not reuse snapshot");
+            Check(CaptureCondition(item,8,21,fields).Length==0 && BeforeConditionTick(c,item,c.save) && BeforeConditionHit(),
+                "a world outside a server session published or skipped its own cargo condition");
             ClearConditions();
         }
     }

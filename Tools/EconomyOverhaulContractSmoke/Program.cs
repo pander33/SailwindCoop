@@ -294,17 +294,6 @@ try
         "CargoTransportDude::carrierIndex", "CargoCarrier::portIndex" }.All(name => hiredFields.Any(f => f.EndsWith(name))) &&
         hired.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_R4 && Equals(i.Operand, 180f)),
         "EO native cart links the market horizon, scenery and merchant within 180m");
-    Check(ClassicCartRoute.Matches(7, 7, null, 2, 2, 180f * 180f),
-        "The verified cart can have an independent index from the market island");
-    Check(ClassicCartRoute.Matches(7, null, 7, 7, 7, 100f) &&
-        !ClassicCartRoute.Matches(7, null, null, 7, 7, 100f) &&
-        !ClassicCartRoute.Matches(7, null, 7, 2, 2, 100f) &&
-        !ClassicCartRoute.Matches(7, 8, 7, 2, 2, 100f),
-        "Require true scenery affiliation or the verified native horizon fallback");
-    Check(!ClassicCartRoute.Matches(7, 7, null, 2, 7, 100f) &&
-        !ClassicCartRoute.Matches(7, 7, null, 2, 2, 180.1f * 180.1f) &&
-        !ClassicCartRoute.Matches(7, 7, null, 2, 2, float.NaN),
-        "Reject mismatched cart IDs, distant merchants, and invalid actor positions");
     Check(native.GetType("SaveablePrefab")?.Fields.Any(f => !f.IsStatic && f.Name == "parentObject" &&
         f.FieldType.FullName == I) == true, "Native saveable parent scope distinguishes loose and stored cargo");
     Method("WharfGoods", "AtPort", "System.Collections.Generic.IEnumerable`1<Good>", "IslandMarket");

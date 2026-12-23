@@ -87,10 +87,6 @@ namespace SailwindCoop.Sync
         internal static bool CanReverseRejectedCargoWallet(bool dedicated, bool knownPersonalDelta)
             => !dedicated && knownPersonalDelta;
 
-        // A leader's in-memory trade journal is not a Dedicated persistence acknowledgement.
-        internal static bool AwaitingPersistence(bool dedicated, bool pendingWorldWrite)
-            => dedicated || pendingWorldWrite;
-
         // Preserve the full profile record without resubmitting an already applied trade
         // to the next leader. Only P2P receives a subsequent local save acknowledgement.
         internal static bool StageForReconciliation<T>(bool dedicated, List<T> pending, List<T> review, T trade)

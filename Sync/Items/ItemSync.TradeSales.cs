@@ -153,17 +153,13 @@ namespace SailwindCoop.Sync
             _tradeWorld = Guid.Empty;
             _nextTradeRetry = 0f;
             _tradeProfileDirty = false;
-            _sentCargoTrades.Clear();
             _appliedCargoTrades.Clear();
-            _unsavedCargoTrades.Clear();
             foreach (var preparation in _cargoPreparations.Values) DiscardCargoPreparation(preparation);
             _cargoPreparations.Clear();
             _rejectedCargoTrades.Clear();
             _deferredCargoSpawns.Clear();
             _nextCargoTradeRetry = 0f;
-            _nextCargoSave = 0f;
             _cargoTradeDirty = false;
-            _notifiedClassicOrdersPaused = false;
         }
 
         private void TombstoneClientSoldInstance(int instanceId)
@@ -279,7 +275,7 @@ namespace SailwindCoop.Sync
             bool allowEconomyOverhaul = EconomyOverhaulCompat.TradeSalesOn &&
                 (SessionGateway.IsDedicatedPlaying || (LegacyHostFeatures & ModFeatures.EconomyTradeSales) != 0);
             if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsFromServer(fromPeer) ||
-                msg.World == Guid.Empty || (!HostCargoTrade && !allowEconomyOverhaul)) return;
+                msg.World == Guid.Empty || (!SessionGateway.IsDedicatedPlaying && !allowEconomyOverhaul)) return;
             if (!TradeProfileReady() || (SessionGateway.IsDedicatedActive && msg.World != _tradeWorld)) return;
             if (msg.Sale == Guid.Empty)
             {

@@ -40,8 +40,6 @@ namespace SailwindCoop.Sync
         internal static bool Present => Resolve();
         private static bool AdapterOn => ModApi.ModSyncOwnership.AdapterMayRun(Guid);
         internal static bool TradeSalesOn => Resolve() && _tradeSalesOn && AdapterOn;
-        internal static bool ClassicP2PReady { get => _classicP2PReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _classicP2PReady = value; }
-        private static bool _classicP2PReady;
 
         private static bool Resolve()
         {
@@ -158,11 +156,7 @@ namespace SailwindCoop.Sync
             _tradeCargo = Field("TradeUnit", "Cargo");
 
             // The trade book's own goods.
-            bool tradeHookReady = Patch(harmony, "BulkTrade", "Execute", prefix: nameof(BatchBegin), finalizer: nameof(BatchEnd));
-            if (tradeHookReady)
-            {
-                InstallClassicBatch(harmony);
-            }
+            bool tradeHookReady = Patch(harmony, "BulkTrade", "Execute", prefix: nameof(TradeBegin), finalizer: nameof(TradeEnd));
             total++; if (tradeHookReady) ok++;
             total++;
             try
@@ -187,13 +181,13 @@ namespace SailwindCoop.Sync
 
             var cargo = Field("World", "Cargo");
             var loan = Field("CargoState", "loan");
-            _classicP2PReady = _marketsOn && _tradeSalesOn && total - ok == beforeMarkets &&
+            bool tradeReady = _marketsOn && _tradeSalesOn && total - ok == beforeMarkets &&
                 financeHooksReady && financeGuardsReady && tradeHookReady &&
                 _tradeQuote != null && _tradeUnits != null && _tradeCargo != null &&
                 cargo != null && cargo.IsStatic && typeof(IDictionary).IsAssignableFrom(cargo.FieldType) &&
                 loan != null && !loan.IsStatic && loan.FieldType == typeof(bool);
 
-            _financeReady = _classicP2PReady && InstallFinanceGuards(harmony);
+            _financeReady = tradeReady && InstallFinanceGuards(harmony);
             ApplyManagedCarrierTradeGuard(harmony, ref ok, ref total);
             ApplyPhysical(harmony, ref ok, ref total);
             ApplyTraderVisuals(harmony, ref ok, ref total);

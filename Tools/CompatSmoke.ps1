@@ -116,7 +116,8 @@ namespace SailwindCoop.Net {
  public class MarketQuotesMsg { public ulong MarketRevision; public short Port; public byte CurrencyIndex; public int[] Buy,Sell; }
  public class TradeBookQuotesMsg : MarketQuotesMsg { public byte LocalCurrency; public bool AllowsConversion; public int[] Available; }
  public sealed class EoMarketContinuation { public struct Clock {public short Port;} public Clock[] Clocks=Array.Empty<Clock>(); public bool IsValid(EconomyStateMsg message)=>message!=null; }
- public class EconomyStateMsg { public object NativeFleet; public EoMarketContinuation NativeContinuation; public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
+ public class ClassicCargoEntry { }
+ public class EconomyStateMsg { public ClassicCargoEntry[] ClassicCargo; public byte[] ClassicFeeLevels; public object NativeFleet; public EoMarketContinuation NativeContinuation; public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
  public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
  internal static class CargoTxWire { internal const int NativeLimit=20; }
  public struct CargoLoanTerms { public int Id, Principal; public bool Valid=>Id>0 && Principal>0; }
@@ -228,7 +229,7 @@ namespace SailwindCoop.Sync {
     public static bool CanUseLocal(object item, string deny = null) => true;
     public static void MarkPurchase(ShipItem item) {}
  }
- public partial class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public bool ClassicCarrierSaveProtects(ShipItem item)=>false; public IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches => Array.Empty<TradePurchaseMsg>(); public bool OverlayCargoTrade(TradePurchaseMsg e)=>false; }
+ public partial class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches => Array.Empty<TradePurchaseMsg>(); public bool OverlayCargoTrade(TradePurchaseMsg e)=>false; }
  public static partial class ItemPatches { private static void WarnPatch(string s){throw new Exception(s);}public static bool Forward(ShipItemCrate item,bool run)=>PreUnseal(item,run); }
  internal static partial class EconomyOverhaulCompat {
  private static bool IsClient=>true;
@@ -361,64 +362,14 @@ public static class CompatChecks {
  SessionGateway.Current=net;
  var reply=(EconomyStateMsg)hostNet.Sent[0];sync.OnEconomyState(reply);
  Check(reply.AckSeq==1 && reply.Ports.Length==0 && Port.ports[0].Market.currentSupply[0]==10,"actual host ack-only reply reconciles on actual client");
- Check(!ItemSync.CanDispatchCargoTrade(3,false,true) && ItemSync.CanDispatchCargoTrade(-1,false,true) &&
-      ItemSync.CanDispatchCargoTrade(3,true,false),"Classic pending order pauses on legacy host without blocking vanilla/virtual crew queue");
- var stat=new ClassicEconomyReputation();
- var worldFees=new Dictionary<string,string>{{"unrelated","keep"}};
- var earned=new List<ClassicReputationDelta>();
- ClassicEconomyReputation.RecordAward(earned,4,0,45);
- ClassicEconomyReputation.RecordAward(earned,4,3,200);
- ClassicEconomyReputation.RecordAward(earned,4,-1,88);
- ClassicEconomyReputation.RecordAward(earned,4,4,88);
- Check(stat.Add(worldFees,90,76561234567890123ul,4,earned) && stat.Read(worldFees,91,76561234567890124ul,4).All(x=>x==0),
-      "Classic tariff reputation uses separately earned accounts, not the host's reputation");
- var restarted=new ClassicEconomyReputation();
- Check(restarted.Read(worldFees,7,76561234567890123ul,4).SequenceEqual(new[]{45,0,0,200}) &&
-      restarted.Read(new Dictionary<string,string>(),7,76561234567890123ul,4).All(x=>x==0),
-      "Classic Steam reputation survives reconnect/reload only in the same host world");
- Check(stat.Add(worldFees,90,0,4,earned) && stat.Read(worldFees,91,0,4).All(x=>x==0) &&
-      restarted.Read(worldFees,90,0,4).All(x=>x==0),"Classic LAN reputation cannot be claimed by an unauthenticated reconnect");
- stat.Clear();
- Check(stat.Read(worldFees,90,0,4).All(x=>x==0),"Classic LAN tariff ledger expires with the session");
- stat.Add(worldFees,90,76561234567890123ul,4,new[]{
-      new ClassicReputationDelta(0,int.MaxValue),new ClassicReputationDelta(3,int.MinValue)});
- var ordered=new List<ClassicReputationDelta>();
- var abandoned=new List<ClassicReputationDelta>{new ClassicReputationDelta(0,-1000000)};
- var callbacks=0;
- ClassicEconomyReputation.CompleteAwardScope(ordered,abandoned,true,_=>callbacks++);
- ClassicEconomyReputation.CompleteAwardScope(ordered,
-      new List<ClassicReputationDelta>{new ClassicReputationDelta(0,int.MaxValue)},false,_=>callbacks++);
- ClassicEconomyReputation.RecordAward(ordered,4,0,100);
- ClassicEconomyReputation.CompleteAwardScope(null,ordered,true,awards=>{
-     callbacks++;
-     stat.Add(worldFees,7,76561234567890124ul,4,awards);
- });
- Check(callbacks==1 && stat.Read(worldFees,7,76561234567890124ul,4)[0]==100,
-     "Classic nested mission penalties apply exactly once before later rewards; failed scopes do not affect standings");
- Check(stat.Read(worldFees,90,76561234567890123ul,4).SequenceEqual(new[]{999999,0,0,0}),
-      "Native Classic award is capped against recipient rather than capped host points");
- var guestView=new Dictionary<string,string>(worldFees);
+ var guestView=new Dictionary<string,string>{{"unrelated","keep"},{"SailwindCoop.EO.FeeReputation.Steam.76561234567890123","45,0,0,200"}};
  Check(ClassicEconomyReputation.StripFromGuestSnapshot(guestView) && guestView.Count==1 && guestView["unrelated"]=="keep" &&
-      worldFees.Count==3,"Classic save transfer keeps personal tariff history on the host");
- var feeLevels=new byte[]{9,1,4,10};
- Check(EconomyOverhaulCompat.TryClassicFeeLevel(feeLevels,1,3,out int level) && level==10 &&
-      !EconomyOverhaulCompat.TryClassicFeeLevel(feeLevels,0,3,out _) &&
-      !EconomyOverhaulCompat.TryClassicFeeLevel(feeLevels,1,4,out _) &&
-      !EconomyOverhaulCompat.TryClassicFeeLevel(null,1,0,out _),
-      "Classic uses the host Chronos fee context only inside trade-book quotes after the baseline");
- var classic=new TradePurchaseMsg{SharedWallet=new[]{-31,0,-2,0}};
- var bill=new long[]{-31,0,-2,0};var funds=new[]{31,2,2,0};
- Check(EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,true,funds),"Classic host accepts exact shared quote and second-currency cart fee");
- funds[0]--;
- Check(!EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,true,funds),"Classic simultaneous purchases cannot overdraw shared wallet");
- Check(!EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,false,funds),"Classic shared receipts cannot debit a personal-wallet session");
- classic.PersonalWallet=classic.SharedWallet;classic.SharedWallet=new int[0];
- Check(EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,false,null),"Classic personal charge does not read the host wallet");
- bill[0]++;
- Check(!EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,false,null),"Classic stale price rejected before commit");
- Check(EconomyOverhaulCompat.ClassicStockStep(true,0,false)==-1 && EconomyOverhaulCompat.ClassicStockStep(true,3,false)==-.5f &&
-       EconomyOverhaulCompat.ClassicStockStep(true,3,true)==0 && EconomyOverhaulCompat.ClassicStockStep(false,3,false)==1,
-       "Classic office purchases draw half supply or use daily allowance while sales replenish one unit");
+      !ClassicEconomyReputation.StripFromGuestSnapshot(guestView),"a guest snapshot drops only the fee reputation older versions kept");
+ sync=Client(out net);Trade(sync,0,-1);
+ sync.OnEconomyState(new EconomyStateMsg{AckSeq=1,ClassicFeeLevels=new byte[]{1}});
+ sync.OnEconomyState(new EconomyStateMsg{AckSeq=1,ClassicCargo=new ClassicCargoEntry[0]});
+ Check(Port.ports[0].Market.currentSupply[0]==9,"a reserved Classic payload neither acknowledges nor changes the market");
+ sync=Client(out net);Trade(sync,0,-1);Port.ports[0].Market.currentSupply[0]=10;
  SessionGateway.Current=hostNet;
  host.OnEconomyDelta((EconomyDeltaMsg)net.Sent[0],new NetPeer());host.Tick();
  Check(Port.ports[0].Market.currentSupply[0]==10 && ((EconomyStateMsg)hostNet.Sent.Last()).AckSeq==1,"duplicate Classic market delta re-acks without changing supply");
@@ -1027,22 +978,15 @@ $sources += 'namespace SailwindCoop.Runtime { internal sealed partial class Coop
 $guards = foreach ($signature in @('private static bool RefuseFinancedUnseal(', 'private static bool RefuseFinancedSacrifice(', 'private static void RefuseFinancedSale(', 'private static bool RefuseFinancedUse(', 'private static bool TradeBegin(', 'internal static void OnGuestWorldLoaded(', 'internal static void ClearSettledLoans(')) {
     Get-ProductionMethod $compat $signature
 }
-$batch = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat.Classic.cs') -Raw
-$guards += Get-ProductionMethod $batch 'internal static bool ClassicOrderMatches('
-$guards += Get-ProductionMethod $batch 'internal static float ClassicStockStep('
 $financeSource = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat.Finance.cs') -Raw
 foreach ($signature in @('private static bool AllowLoanDebit(', 'private static bool BeforeLoanClose(', 'private static void AfterLoanClose(')) {
     $guards += Get-ProductionMethod $financeSource $signature
 }
-$guards += Get-ProductionMethod $batch 'internal static bool TryClassicFeeLevel('
 $pilotCompat = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat.CargoPilot.cs') -Raw
 $guards += Get-ProductionMethod $pilotCompat 'internal static bool AllowLiveMarketTrade('
 $tradePatches = Get-Content (Join-Path $repo 'Sync/Economy/AuthoritativeCargoTradePatches.cs') -Raw
 $sources += 'namespace SailwindCoop.Sync { internal static partial class AuthoritativeCargoTradePatches {' +
     (Get-ProductionMethod $tradePatches 'private static bool AllowFallbackTrade(') + '}}'
-$cargoQueue = Get-Content (Join-Path $repo 'Sync/Items/ItemSync.CargoTrades.cs') -Raw
-$cargoQueueSource = 'namespace SailwindCoop.Sync { public partial class ItemSync {' +
-    (Get-ProductionMethod $cargoQueue 'internal static bool CanDispatchCargoTrade(') + '}}'
 $guardSource = 'namespace SailwindCoop.Sync { internal static partial class EconomyOverhaulCompat {' + ($guards -join "`n") + '}}'
 $boat = Get-Content (Join-Path $repo 'Sync/Boats/BoatSync.cs') -Raw
 $scopedNearGuard = @($boat -split "\r?\n" | Where-Object { $_ -match '^\s*private bool HoldsScopedNearBoat\(' })
@@ -1068,5 +1012,5 @@ $itemSource = 'namespace SailwindCoop.Sync { public static partial class ItemPat
     public static void CompleteWarehouseFixture(ShipItem item,bool ran)=>PostWarehouseDestroy(item,ran,null);
     }}
 '@
-Add-Type -TypeDefinition ($stub + ($sources -join "`n") + $guardSource + $cargoQueueSource + $boatSource + $itemSource) -IgnoreWarnings -WarningAction SilentlyContinue
+Add-Type -TypeDefinition ($stub + ($sources -join "`n") + $guardSource + $boatSource + $itemSource) -IgnoreWarnings -WarningAction SilentlyContinue
 [CompatChecks]::Run()

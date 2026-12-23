@@ -127,10 +127,6 @@ internal static class DedicatedItemTests
             var reloaded = new Dictionary<string, string>(journal);
             Check(TradeSaleJournal.IsCargoCommitted(reloaded, world, trade) &&
                   !TradeSaleJournal.IsCargoCommitted(reloaded, Guid.NewGuid(), trade), "trade identity crossed worlds");
-            Check(DedicatedItemPolicy.AwaitingPersistence(true, false) &&
-                  DedicatedItemPolicy.AwaitingPersistence(true, true), "local journal triggered a durable acknowledgement");
-            Check(DedicatedItemPolicy.AwaitingPersistence(false, true) &&
-                  !DedicatedItemPolicy.AwaitingPersistence(false, false), "P2P checkpoint was bypassed");
             var pending = new List<Guid> { trade, Guid.NewGuid() };
             var review = new List<Guid>();
             Check(!DedicatedItemPolicy.StageForReconciliation(false, pending, review, trade) &&
@@ -518,10 +514,9 @@ internal static class DedicatedItemTests
                 .Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == target);
             Check(Calls("CanLocalControlItem", "CanControlUnassigned") &&
                   Calls("CanLocalControlItem", "get_HasWorldServerItemContext"), "missing control gate for active or detached WorldServer scenes");
-            Check(Calls("TickCargoTrades", "get_IsDedicatedActive") &&
-                  Calls("TickCargoTrades", "SaveCargoCheckpoint") &&
-                  Calls("OnTradePurchase", "AwaitingPersistence") &&
-                  Calls("ReceiveCargoTradeReceipt", "StageForReconciliation"), "missing trade gates");
+            Check(Calls("ReceiveCargoTradeReceipt", "StageForReconciliation") &&
+                  !Calls("OnTradePurchase", "SaveCargoCheckpoint") && !Calls("TickCargoTrades", "SaveCargoCheckpoint"),
+                "a bubble leader must not save its native world to confirm a trade");
             Check(Calls("Tick", "FlushBlockedDeckSpawns") && Calls("BroadcastSpawn", "DeckSpawnPending") &&
                   Calls("FlushBlockedDeckSpawns", "MayResumeDeckSpawn") &&
                   Calls("FlushBlockedDeckSpawns", "TryPublishAuthor") &&

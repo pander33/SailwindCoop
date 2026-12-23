@@ -356,8 +356,6 @@ namespace SailwindCoop.Sync
             }
             if (data is SaveContainer saved)
             {
-                PatchGuard.Run(() => ItemSync.Instance?.AfterCargoWorldWrite(saved),
-                    error => Plugin.Logger.LogWarning("[SavePatches] Cargo confirmation: " + error.Message));
                 PatchGuard.Run(() => ShipyardSync.Instance?.AfterClassicRentalWorldWrite(saved),
                     error => Plugin.Logger.LogWarning("[SavePatches] Rental confirmation: " + error.Message));
             }

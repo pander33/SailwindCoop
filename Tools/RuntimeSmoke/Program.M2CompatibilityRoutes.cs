@@ -20,6 +20,10 @@ internal static partial class Program
             Calls(flush, "TarpStateMsg", "Fits") && Calls(flush, "SessionGateway", "SendMod") &&
             !Calls(flush, "TentandPlankCompat", "get_Net"),
             "tarps keep the existing payload and feature route without a Classic socket");
+        var names = Find(economyIl, "Apply").Body.Instructions.Select(i => i.Operand as string).ToList();
+        int execute = names.FindIndex(name => name == "Execute");
+        Assert(execute > 0 && names[execute - 1] == "BulkTrade" && names.Skip(execute).Where(name => name != null).Skip(1).Take(2)
+            .SequenceEqual(new[] { "TradeBegin", "TradeEnd" }), "Economy Overhaul trades still pass through the server session's guards");
         foreach (string capture in new[] { "CaptureCarrierFeeReference", "CaptureNativeQuoteReference" })
         {
             var method = Find(economyIl, capture);

@@ -20,9 +20,6 @@ namespace SailwindCoop.Sync
         private static bool _installed;
 
         internal static bool Active => _active != null;
-        internal int ClassicCurrency = -1;
-        internal int ClassicCart = -1;
-        internal int ClassicOffice;
 
         internal void RememberMarket(IslandMarket market, int good)
         {
@@ -115,9 +112,6 @@ namespace SailwindCoop.Sync
                     .Where(item => item != null && !_knownGoods.Contains(item) && item.sold && item.GetComponent<Good>() != null &&
                         !_destroyed.Any(sale => ReferenceEquals(sale.Item, item)))
                     .ToArray();
-                if (ClassicCurrency >= 0 && purchases.Length > 1)
-                    Array.Sort(purchases, (a, b) => a.GetComponent<SaveablePrefab>().instanceId.CompareTo(
-                        b.GetComponent<SaveablePrefab>().instanceId));
                 foreach (var purchase in purchases) ItemOwnership.MarkPurchase(purchase);
                 var sales = _knownGoods == null ? _destroyed.ToArray() : Array.Empty<TradeSaleCapture>();
                 if (purchases.Length == 0 && sales.Length == 0) return;
@@ -129,7 +123,7 @@ namespace SailwindCoop.Sync
                     foreach (var good in pair.Value)
                     {
                         float supply = market.currentSupply[good.Key] - good.Value;
-                        if (supply != 0f || traded != 0f || ClassicCurrency >= 0)
+                        if (supply != 0f || traded != 0f)
                             effects.Add(new TradeMarketEffect
                             {
                                 Port = (short)market.GetPortIndex(), Good = (short)good.Key, Supply = supply, Traded = traded,
@@ -138,8 +132,7 @@ namespace SailwindCoop.Sync
                     }
                 }
                 if (_hosting) MarketSync.Instance?.SendCargoTradeMarkets(effects.ToArray());
-                else ItemSync.Instance?.QueueCargoTrade(_betterTradeBook, purchases, sales, effects.ToArray(), _wallet,
-                    overhaul ?? (ClassicCurrency >= 0 ? new EconomyDeltaMsg() : null), ClassicCurrency, ClassicCart, ClassicOffice);
+                else ItemSync.Instance?.QueueCargoTrade(_betterTradeBook, purchases, sales, effects.ToArray(), _wallet, overhaul);
             }
             catch (Exception error)
             {

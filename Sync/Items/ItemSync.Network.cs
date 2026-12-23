@@ -1546,7 +1546,7 @@ namespace SailwindCoop.Sync
             state.Requester = e.AckRequester;
             state.RequestId = e.AckRequest;
             state.LightOn = e.Light != null && LightSync.IsOn(e.Light);
-            state.Extras = EconomyOverhaulCompat.CaptureCondition(LegacyTransport, e.Item, e.InstanceId, e.PrefabIndex, e.LastSemantic?.Extras);
+            state.Extras = EconomyOverhaulCompat.CaptureCondition(e.Item, e.InstanceId, e.PrefabIndex, e.LastSemantic?.Extras);
             if (state.Details == null) state.Details = new ItemDetails();
             ItemComponents.CaptureInto(
                 e.Item, state.Details, e.Food, e.Cook, e.Fuel, e.Mug,

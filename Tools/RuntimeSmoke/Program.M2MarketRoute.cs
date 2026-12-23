@@ -53,21 +53,6 @@ internal static partial class Program
                 link.SetValue(net, Enum.Parse(link.PropertyType, "Connected"));
                 copy.SetValue(coop, true);
                 Assert(oldRoute.GetValue(legacy) == null, "a retained Dedicated scene cannot inherit the Classic market");
-                var feeReader = type.GetMethod("ClassicPersonalFeeLevels", hidden);
-                try
-                {
-                    feeReader.Invoke(legacy, new object[] { 22u });
-                    Assert(false, "a negotiated personal quote cannot silently fall back to host rates");
-                }
-                catch (TargetInvocationException e) when (e.InnerException is InvalidOperationException) { }
-
-                var msgType = asm.GetType("SailwindCoop.Net.EconomyStateMsg", true);
-                var oldMessage = Activator.CreateInstance(msgType);
-                msgType.GetField("ClassicFeeLevels").SetValue(oldMessage, new byte[] { 1, 2 });
-                var args = new object[] { oldMessage, false };
-                type.GetMethod("ReceiveClassicCargo", hidden).Invoke(production, args);
-                Assert((bool)args[1] && type.GetField("_classicFeeLevels", hidden).GetValue(production) == null,
-                    "an unnegotiated Classic envelope is consumed before it can resemble Dedicated stock");
             }
             finally
             {
