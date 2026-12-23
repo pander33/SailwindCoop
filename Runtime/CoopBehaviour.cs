@@ -179,6 +179,13 @@ namespace SailwindCoop.Runtime
             _sessionIsDedicated || IsDedicatedWorldContext || _loadedDedicatedWorldCopy || _loadingDedicatedStagedWorld ||
             _dedicatedSlotSaved || _discardDedicatedWorldOnLoadEnd;
 
+        // Map exports are personal files. A transport handshake alone is not ownership of
+        // the current scene; an Embedded host can also explicitly load its own native slot.
+        internal bool HoldsBorrowedMapFiles =>
+            _loadingDedicatedStagedWorld || _loadedDedicatedWorldCopy || _discardDedicatedWorldOnLoadEnd ||
+            BorrowedTitleHoldsSaves || (_dedicatedSlotSaved && _dedicatedSavedTargetSlot == CoopSettingsLogic.DedicatedCoopSaveSlot &&
+                !_bubbleStayInOwnWorld && Dedicated?.SkipDiskStageForLocalHost != true);
+
         // Mod permissions also cover uncommitted and retained copies, not just Playing.
         internal bool HasModMultiplayerWorldContext => HasDedicatedSceneOrTransition ||
             PendingJoinLeavesHostCopy || ClientAwaitingWorldSync || IsBubbleHosting || HasPendingWorldJoin ||

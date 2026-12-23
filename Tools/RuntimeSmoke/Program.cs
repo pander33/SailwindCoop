@@ -449,6 +449,14 @@ internal static partial class Program
             Console.WriteLine("Dedicated caulk runtime: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--scrambled-map-files-only"))
+        {
+            Test("Scrambled Seas uses borrowed scene ownership for its native map file hooks", VerifyBorrowedScrambledMapFiles);
+            Test("Scrambled Seas map saves retain modData, nesting, failures and true Solo settings", VerifyScrambledMapTransactions);
+            Test("Scrambled Seas redirects only the exact released typed call", VerifyScrambledMapCallSites);
+            Console.WriteLine("Scrambled map files: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--native-rental-only"))
         {
             Test("Economy Overhaul rentals run in solo and are refused in a server world", VerifyNativeRentalGuards);

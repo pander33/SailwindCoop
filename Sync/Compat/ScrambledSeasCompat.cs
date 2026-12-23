@@ -12,7 +12,7 @@ using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
-    internal static class ScrambledSeasCompat
+    internal static partial class ScrambledSeasCompat
     {
         internal const string SaveKey = "ScrambledSeas";
         internal static bool Ready { get; private set; }
@@ -64,8 +64,9 @@ namespace SailwindCoop.Sync
             harmony.Patch(export, prefix: Callback(nameof(AllowExport)));
             harmony.Patch(move, prefix: Callback(nameof(RefreshWorld)));
             harmony.Patch(scramble, prefix: Callback(nameof(RefreshWorld)));
+            bool saveSites = TryInstallMapSaveSites(harmony, info.Metadata.Version, assembly, files, move);
             Ready = true;
-            PatchHealth.Report("Scrambled Seas", 4, 4);
+            PatchHealth.Report("Scrambled Seas", saveSites ? 7 : 4, 7, saveSites ? null : "Unverified map save call sites; XML protection outside load is unavailable.");
         }
 
         private static HarmonyMethod Callback(string name) => new HarmonyMethod(typeof(ScrambledSeasCompat), name);
@@ -126,50 +127,6 @@ namespace SailwindCoop.Sync
                 return null;
             }
         }
-
-        private struct ExportSettings
-        {
-            internal bool Active, SaveOnSet, External, Json;
-        }
-
-        private static bool LoadingHostWorld => Ready && CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true;
-
-        private static void BeforeLoad(out ExportSettings __state)
-        {
-            __state = default;
-            try
-            {
-                if (!LoadingHostWorld) return;
-
-                // The native loader prefers its per-slot XML to the copy embedded in the save and
-                // writes the chosen map back during Move. Limit the overrides to this synchronous call.
-                __state = new ExportSettings { Active = true, SaveOnSet = _config.SaveOnConfigSet,
-                    External = _external.Value, Json = _exportJson.Value };
-                _config.SaveOnConfigSet = false;
-                _external.Value = false;
-                _exportJson.Value = false;
-            }
-            catch (Exception error)
-            {
-                Plugin.Logger.LogWarning("[Scrambled Seas] BeforeLoad failed: " + error.Message);
-                __state = default;
-            }
-        }
-
-        private static void AfterLoad(ExportSettings __state)
-        {
-            if (!__state.Active) return;
-            try
-            {
-                try { _external.Value = __state.External; }
-                finally { _exportJson.Value = __state.Json; }
-            }
-            catch (Exception error) { Plugin.Logger.LogError("[Scrambled Seas] Could not restore export settings: " + error); }
-            finally { _config.SaveOnConfigSet = __state.SaveOnSet; }
-        }
-
-        // The non-scrambled branch calls the JSON exporter directly, outside its config check.
-        private static bool AllowExport() => !LoadingHostWorld;
 
         private static void RefreshWorld()
         {
