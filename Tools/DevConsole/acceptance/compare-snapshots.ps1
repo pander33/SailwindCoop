@@ -1,0 +1,159 @@
+#Requires -Version 7.3
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string] $Left,
+    [Parameter(Mandatory)] [string] $Right,
+    [ValidateSet('Peers','Continue','RecoverOwner','RecoverGuest')] [string] $Mode = 'Peers',
+    [double] $PositionTolerance = 0.02,
+    [double] $RotationToleranceDegrees = 1.0,
+    [double] $LiterTolerance = 0.01,
+    [long] $ExpectedGeneration,
+    [ValidateSet('None','Forward','Reverse')] [string] $A4 = 'None',
+    [uint32] $BottleId,
+    [uint32] $KettleId
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+foreach ($t in $PositionTolerance, $RotationToleranceDegrees, $LiterTolerance) {
+    if (![double]::IsFinite($t) -or $t -lt 0) { throw 'Tolerances must be finite and nonnegative.' }
+}
+if ($A4 -ne 'None' -and (!$BottleId -or !$KettleId -or $BottleId -eq $KettleId)) {
+    throw 'A4 requires distinct bottle and kettle IDs.'
+}
+function Snapshot([string] $File) {
+    $s = Get-Content -LiteralPath $File -Raw | ConvertFrom-Json -AsHashtable
+    foreach ($k in 'schema','client','slot','process','build','pluginSha256','published','connected','world','epoch',
+        'session','player','netId','leader','bubble','bubbleEpoch','locked','stage','port','generation','items') {
+        if (!$s.Contains($k)) { throw "Missing field '$k' in $File." }
+    }
+    $guid = [guid]::Empty
+    $parsed = [uint64]0
+    if ($s.schema -ne 1 -or $s.client -cnotin 'A','B' -or
+        $s.slot -ne ([int][char]$s.client - [int][char]'A') -or !$s.connected -or !$s.published -or
+        ![guid]::TryParse($s.world, [ref]$guid) -or $guid -eq [guid]::Empty -or
+        ![guid]::TryParse($s.player, [ref]$guid) -or $guid -eq [guid]::Empty -or
+        ![uint64]::TryParse($s.session, [ref]$parsed) -or $parsed -eq 0 -or
+        ![uint64]::TryParse($s.epoch, [ref]$parsed) -or $parsed -eq 0 -or
+        ![uint64]::TryParse($s.generation, [ref]$parsed) -or !$s.netId -or
+        $s.build -notmatch '^[0-9a-f]{40}$' -or $s.pluginSha256 -notmatch '^[0-9a-f]{64}$') {
+        throw "Not a published acceptance snapshot: $File."
+    }
+    $map = @{}
+    foreach ($item in $s.items) {
+        foreach ($k in 'id','visible','hasLedger','owner','parentItemId','boatIndex','revision','tombstone','holderNetId','slot') {
+            if (!$item.Contains($k)) { throw "Missing item field '$k' in $File." }
+        }
+        if ($item.id -le 0 -or $map.ContainsKey([string]$item.id)) { throw "Invalid or duplicate ID in $File." }
+        if ($item.visible) {
+            foreach ($k in 'poseFrame','parent','prefabIndex','amount','liters','x','y','z','qx','qy','qz','qw') {
+                if (!$item.Contains($k)) { throw "Missing visible-item field '$k' in $File." }
+            }
+            foreach ($k in 'amount','x','y','z','qx','qy','qz','qw') {
+                if ($null -eq $item[$k] -or $item[$k] -is [string] -or ![double]::IsFinite([double]$item[$k])) {
+                    throw "Invalid visible-item pose '$k' in $File."
+                }
+            }
+            if ($null -ne $item.liters -and ($item.liters -is [string] -or
+                ![double]::IsFinite([double]$item.liters) -or $item.liters -lt 0)) { throw "Invalid liters in $File." }
+        }
+        $map[[string]$item.id] = $item
+    }
+    $s.map = $map
+    return $s
+}
+
+$a = Snapshot $Left
+$b = Snapshot $Right
+$diffs = [System.Collections.Generic.List[string]]::new()
+function Equal($x, $y, [string] $Key) {
+    if (($null -eq $x) -ne ($null -eq $y) -or $x -cne $y) { $diffs.Add("${Key}: '$x' != '$y'") }
+}
+function Different($x, $y, [string] $Key) {
+    if ($x -ceq $y) { $diffs.Add("${Key}: unexpectedly unchanged ('$x')") }
+}
+foreach ($k in 'world','epoch','build','pluginSha256') { Equal $a[$k] $b[$k] $k }
+if ($Mode -eq 'Peers') {
+    Different $a.client $b.client 'client'
+    Different $a.process $b.process 'process'
+    Different $a.player $b.player 'player'
+    Different $a.session $b.session 'session'
+    foreach ($k in 'leader','bubble','bubbleEpoch') { Equal $a[$k] $b[$k] $k }
+} else {
+    Equal $a.client $b.client 'client'
+    Equal $a.player $b.player 'player'
+    if ($Mode -eq 'Continue') {
+        if (!$PSBoundParameters.ContainsKey('ExpectedGeneration') -or $ExpectedGeneration -le 0) {
+            throw 'Continue requires the verified final checkpoint generation from A.'
+        }
+        Different $a.session $b.session 'session'
+        if ($b.client -ceq 'A') { Equal ([long]$b.generation) $ExpectedGeneration 'generation' }
+    } else {
+        $required = if ($Mode -eq 'RecoverOwner') { 'A' } else { 'B' }
+        Equal $a.client $required 'client'
+        Equal $a.process $b.process 'process'
+        if ($Mode -eq 'RecoverOwner') {
+            Different $a.session $b.session 'session'
+            Equal $a.stage 'Running' 'before.stage'
+            Equal $b.stage 'Running' 'after.stage'
+            if ($a.port -le 0) { $diffs.Add('No UDP port in the original owner snapshot.') }
+            Equal $a.port $b.port 'port'
+            Equal $a.locked $b.locked 'locked'
+        } else {
+            Equal $a.session $b.session 'session'
+            Equal $a.netId $b.netId 'netId'
+        }
+    }
+}
+
+foreach ($id in @($a.map.Keys) + @($b.map.Keys) | Sort-Object -Unique) {
+    $l, $r = $a.map[$id], $b.map[$id]
+    if ($null -eq $l -or $null -eq $r) { $diffs.Add("item ${id}: missing in one snapshot"); continue }
+    foreach ($k in 'visible','hasLedger','owner','parentItemId','boatIndex','tombstone','slot') {
+        Equal $l[$k] $r[$k] "item $id.$k"
+    }
+    if ($l.visible -and $r.visible) {
+        foreach ($k in 'poseFrame','parent','prefabIndex') { Equal $l[$k] $r[$k] "item $id.$k" }
+        # Reconnect can reassign net IDs; do not compare a transient identity across sessions.
+        if ($Mode -in 'Peers','RecoverGuest') { Equal $l.holderNetId $r.holderNetId "item $id.holderNetId" }
+        if ($l.slot -lt 0 -and $r.slot -lt 0 -and !$l.holderNetId -and !$r.holderNetId) {
+            $p2 = 0.0; $na = 0.0; $nb = 0.0; $dot = 0.0
+            foreach ($axis in 'x','y','z') { $delta = [double]$l[$axis] - [double]$r[$axis]; $p2 += $delta * $delta }
+            foreach ($q in 'qx','qy','qz','qw') {
+                $vl = [double]$l[$q]; $vr = [double]$r[$q]
+                $dot += $vl * $vr; $na += $vl * $vl; $nb += $vr * $vr
+            }
+            if ([math]::Sqrt($p2) -gt $PositionTolerance) { $diffs.Add("item ${id}: local position outside tolerance") }
+            if ($na -le 0 -or $nb -le 0 -or
+                (2 * [math]::Acos([math]::Min(1.0, [math]::Abs($dot) / [math]::Sqrt($na * $nb))) * 180 / [math]::PI) -gt $RotationToleranceDegrees) {
+                $diffs.Add("item ${id}: local rotation outside tolerance")
+            }
+        }
+        if ([math]::Abs([double]$l.amount - [double]$r.amount) -gt .001) {
+            $diffs.Add("item ${id}: amount outside tolerance")
+        }
+        if ($null -eq $l.liters -or $null -eq $r.liters) { Equal $l.liters $r.liters "item $id.liters" }
+        elseif ([math]::Abs([double]$l.liters - [double]$r.liters) -gt $LiterTolerance) {
+            $diffs.Add("item ${id}: volume outside tolerance")
+        }
+    } elseif (!$l.visible -and !$r.visible) {
+        $diffs.Add("item ${id}: not visible in either snapshot; scene parity not proven")
+    }
+}
+if ($A4 -ne 'None') {
+    foreach ($s in $a,$b) {
+        $bottle, $kettle = $s.map[[string]$BottleId], $s.map[[string]$KettleId]
+        $expectedBottle = if ($A4 -eq 'Forward') { 0 } else { 5 }
+        $expectedKettle = 5 - $expectedBottle
+        if (!$bottle -or !$kettle -or !$bottle.visible -or !$kettle.visible -or
+            $null -eq $bottle.liters -or $null -eq $kettle.liters -or
+            [math]::Abs([double]$bottle.liters - $expectedBottle) -gt $LiterTolerance -or
+            [math]::Abs([double]$kettle.liters - $expectedKettle) -gt $LiterTolerance -or
+            [math]::Abs(([double]$bottle.liters + [double]$kettle.liters) - 5) -gt $LiterTolerance) {
+            $diffs.Add("A4 $($s.client): expected visible bottle=$expectedBottle, kettle=$expectedKettle, total=5")
+        }
+    }
+}
+
+[ordered]@{ ok=($diffs.Count -eq 0); mode=$Mode; a4=$A4; items=$a.map.Count; differences=@($diffs.ToArray()) } |
+    ConvertTo-Json -Depth 4
+if ($diffs.Count -ne 0) { exit 1 }
