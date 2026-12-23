@@ -244,8 +244,7 @@ namespace SailwindCoop.Sync
             UnityEngine.Quaternion sourcePlayerRot = UnityEngine.Quaternion.identity;
             if (source.savedObjects != null)
             {
-                var factoryRopeScenes = new HashSet<int>();
-                bool anyCustomizationSeen = false;
+                bool catalogless = true;
                 bool anyExtraSeen = false;
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
@@ -263,42 +262,29 @@ namespace SailwindCoop.Sync
                         }
                         continue;
                     }
-                    if (obj.customization != null) anyCustomizationSeen = true;
+                    if (catalogless && VanillaSaveImporter.HasHullIdentity(obj.sceneIndex, obj.customization != null))
+                        catalogless = false;
                     if (obj.extraSetting) anyExtraSeen = true;
-                    if (obj.extraSetting && obj.customization == null &&
-                        VesselCatalogService.Default.TryGetVessel(obj.sceneIndex, out var hull) && !hull.IsHouse)
-                        for (int child = 1; child <= 8; child++) factoryRopeScenes.Add(obj.sceneIndex + child);
                 }
 
-                // Factory hulls can have no customization. Their attached ropes also
-                // have extraSetting set, and must not reserve a second vessel.
-                bool IsSavedRope(SaveObjectData obj) =>
-                    factoryRopeScenes.Contains(obj.sceneIndex) && VanillaSaveImporter.HasSavedMooringLength(obj.extraValue, obj.extraValue1) &&
-                    !VesselCatalogService.Default.TryGetVessel(obj.sceneIndex, out _);
+                // Retain this converter's original fallback only for completely unmarked,
+                // catalog-less input; ordinary saves use the same hull identity as the CLI.
+                bool unmarked = catalogless && !anyExtraSeen;
+                bool IsOwnedHull(SaveObjectData obj) => obj != null && VanillaSaveImporter.IsOwnedHullRecord(
+                    obj.sceneIndex, obj.customization != null, obj.extraSetting || unmarked, catalogless);
                 var reservedBoatIndices = new HashSet<ushort>();
                 // Pass 1: reserve explicit positive scene indices of owned boats so fallback allocations cannot collide.
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue ||
-                        WorldPortCatalog.IsHouseSceneIndex((ushort)obj.sceneIndex)) continue;
-                    bool isOwnedBoat = anyCustomizationSeen ? (obj.customization != null && obj.extraSetting)
-                                     : anyExtraSeen ? obj.extraSetting && !IsSavedRope(obj)
-                                     : true;
-                    if (isOwnedBoat)
-                        reservedBoatIndices.Add((ushort)obj.sceneIndex);
+                    if (IsOwnedHull(obj)) reservedBoatIndices.Add((ushort)obj.sceneIndex);
                 }
 
                 var assignedDirect = new HashSet<ushort>();
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue ||
-                        WorldPortCatalog.IsHouseSceneIndex((ushort)obj.sceneIndex)) continue;
-                    bool isOwnedBoat = anyCustomizationSeen ? (obj.customization != null && obj.extraSetting)
-                                     : anyExtraSeen ? obj.extraSetting && !IsSavedRope(obj)
-                                     : true;
-                    if (!isOwnedBoat) continue;
+                    if (!IsOwnedHull(obj)) continue;
 
                     ushort boatIdx;
                     if (assignedDirect.Add((ushort)obj.sceneIndex))

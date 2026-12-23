@@ -460,9 +460,13 @@ internal static partial class Program
                 "Boat attachments must use bounded unique native scene records near the corresponding hull");
             import = new object[] { Bytes(anchorSave), "reimport-attachments", null, null, null };
             Assert((bool)importer.Invoke(null, import), "Native attachment records could not be re-imported");
-            void CheckRopes(object state)
+            void CheckRopes(object state, params ushort[] expectedHulls)
             {
-                object ship = ((System.Collections.IDictionary)db.GetField("Vessels").GetValue(state)).Values.Cast<object>().Single();
+                var ships = ((System.Collections.IDictionary)db.GetField("Vessels").GetValue(state)).Values.Cast<object>().ToArray();
+                var indices = ships.Select(s => (ushort)vesselType.GetField("BoatIndex").GetValue(s)).OrderBy(v => v).ToArray();
+                Assert(indices.SequenceEqual(expectedHulls.Length == 0 ? new ushort[] { 10 } : expectedHulls),
+                    "Wrong imported hulls: " + string.Join(",", indices));
+                object ship = ships.Single(s => (ushort)vesselType.GetField("BoatIndex").GetValue(s) == 10);
                 var links = (System.Collections.IList)vesselType.GetField("Moorings").GetValue(ship);
                 Assert((bool)vesselType.GetField("AnchorSet").GetValue(ship) &&
                     (float)vesselType.GetField("AnchorLength").GetValue(ship) == 0.6f && links.Count == 3,
@@ -477,6 +481,7 @@ internal static partial class Program
                 }
                 CheckLink(0, 8f, 4.25f);
                 CheckLink(1, 6f, 5.5f);
+                CheckLink(2, 3f, 3f * 1.05f); // native slot zero does not restore an explicit length
             }
             CheckRopes(import[2]);
             string moored = Path.Combine(tempRoot, "moored-106");
@@ -484,16 +489,34 @@ internal static partial class Program
                 new[] { anchorSave, Bytes(anchorSave), moored, "Moored", (object)player });
             CheckRopes(ReadPack(moored));
 
-            // A factory-rig hull and its two length-bearing ropes have no customization.
+            // Both paths must agree on native hulls before assigning the rope and anchor records.
+            // A factory hull has no customization, even when another owned boat does.
             customization.SetValue(hull, null);
-            list.RemoveAt(4); // anchor
-            list.RemoveAt(3); // legacy slot zero
-            string factory = Path.Combine(tempRoot, "moored-106-factory");
-            pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null,
-                new[] { anchorSave, Bytes(anchorSave), factory, "Factory", (object)player });
-            var fleet = (System.Collections.IDictionary)db.GetField("Vessels").GetValue(ReadPack(factory));
-            Assert(fleet.Count == 1 && ((System.Collections.IList)vesselType.GetField("Moorings")
-                .GetValue(fleet.Values.Cast<object>().Single())).Count == 2, "Factory ropes became extra hulls.");
+            void AddEntry(int scene, object rig, bool owned)
+            {
+                object entry = ObjectEntry(scene, rig);
+                nativeObject.GetField("extraSetting").SetValue(entry, owned);
+                list.Insert(0, entry);
+            }
+            AddEntry(812, null, true); // an unrelated saved asset is not a hull
+            AddEntry(30, null, false); // a catalogue listing alone does not grant ownership
+            foreach (int count in new[] { 1, 3 })
+            {
+                if (count == 3)
+                {
+                    AddEntry(20, worldRig, true);
+                    AddEntry(611, worldRig, true); // a custom rig remains a hull outside the vanilla catalogue
+                }
+                ushort[] expected = count == 1 ? new ushort[] { 10 } : new ushort[] { 10, 20, 611 };
+                byte[] fleetSave = Bytes(anchorSave);
+                import = new object[] { fleetSave, "reimport-factory-" + count, null, null, null };
+                Assert((bool)importer.Invoke(null, import), "Headless factory fleet could not be imported.");
+                CheckRopes(import[2], expected);
+                string target = Path.Combine(tempRoot, "moored-106-factory-" + count);
+                pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null,
+                    new[] { anchorSave, fleetSave, target, "Factory", (object)player });
+                CheckRopes(ReadPack(target), expected);
+            }
         });
     }
 }

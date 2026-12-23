@@ -82,6 +82,15 @@ namespace SailwindCoop.WorldServer
         internal static bool HasSavedMooringLength(float slot, float length) =>
             slot >= 1f && slot < int.MaxValue && slot == Math.Floor(slot) && length > 0f && length <= 120f;
 
+        // Scene records for anchors and moored ropes are also marked extraSetting.
+        // Identify the hull independently of that ownership flag, in both Solo readers.
+        internal static bool HasHullIdentity(int scene, bool hasCustomization) =>
+            hasCustomization || (VesselCatalogService.Default.TryGetVessel(scene, out var hull) && !hull.IsHouse);
+
+        internal static bool IsOwnedHullRecord(int scene, bool hasCustomization, bool owned, bool catalogless) =>
+            scene > 0 && scene < ushort.MaxValue && !WorldPortCatalog.IsHouseSceneIndex((ushort)scene) &&
+            owned && (catalogless || HasHullIdentity(scene, hasCustomization));
+
         private const int MaxSaveBytes = 64 * 1024 * 1024;
         private const int MaxRecords = 2000000;
         private const int MaxArrayLen = 8 * 1024 * 1024;
@@ -234,12 +243,9 @@ namespace SailwindCoop.WorldServer
             // has a custom rig. A dock rope also has extraSetting=true but is NOT
             // a hull. Only retain the old catalog-less fallback for saves with
             // neither a recognized hull nor any customization marker.
-            bool IsHull(ParsedSaveObject obj) => obj.HasCustomization ||
-                (VesselCatalogService.Default.TryGetVessel(obj.SceneIndex, out var entry) && !entry.IsHouse);
-            bool catalogless = !parsed.Objects.Exists(IsHull);
-            bool IsOwnedHull(ParsedSaveObject obj) => obj.SceneIndex > 0 && obj.SceneIndex < ushort.MaxValue &&
-                !WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex) && obj.ExtraSetting &&
-                (catalogless || IsHull(obj));
+            bool catalogless = !parsed.Objects.Exists(obj => HasHullIdentity(obj.SceneIndex, obj.HasCustomization));
+            bool IsOwnedHull(ParsedSaveObject obj) =>
+                IsOwnedHullRecord(obj.SceneIndex, obj.HasCustomization, obj.ExtraSetting, catalogless);
 
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
