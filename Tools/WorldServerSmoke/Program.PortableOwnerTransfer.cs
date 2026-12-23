@@ -206,11 +206,15 @@ internal static partial class Program
         // Follow the current crew rather than a historical buyer when the hull was reassigned.
         var stored = db.AddStarterVessel(40, Vector3.zero);
         string previousCopyHash = CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(output));
-        void StoredScenario(Guid crew, Guid buyer, byte kind, bool reject, string scenario)
+        const string restore = "restore the vessel";
+        const string personalScope = "Crew ownership alone does not grant personal export rights.";
+        void StoredScenario(Guid crew, Guid buyer, byte kind, string scenario, string refusal = null,
+            bool included = false, bool privateControls = false)
         {
             stored.OwnerCrewId = crew;
             stored.OriginalOwnerPlayerId = buyer;
             stored.StorageKind = kind;
+            stored.PrivateControls = privateControls;
             Checkpoint(false);
             string[] oldSource = SourceHashes();
             string target = Path.Combine(root, scenario + ".json");
@@ -223,29 +227,36 @@ internal static partial class Program
                 exit = Invoke("--world", world, "--export-transfer", target, "--owner-copy", id.ToString("D"), "--no-pause");
             }
             finally { Console.SetError(previousError); }
-            if (reject)
-                Assert(exit == 3 && !File.Exists(target) &&
-                    error.ToString().Contains("restore", StringComparison.OrdinalIgnoreCase),
-                    scenario + ": expected actionable CLI refusal before publication.");
+            if (refusal != null)
+            {
+                string reason = error.ToString();
+                Assert(exit == 3 && !File.Exists(target) && reason.Contains(refusal, StringComparison.Ordinal) &&
+                    (refusal == restore || !reason.Contains(restore, StringComparison.OrdinalIgnoreCase)),
+                    scenario + ": expected the correct CLI refusal without publishing a partial copy.");
+            }
             else
             {
-                Assert(exit == 0, scenario + ": a different player's stored vessel must not block export.");
+                Assert(exit == 0, scenario + ": a supported private projection must succeed.");
                 var result = PortableTransferReader.Parse(File.ReadAllBytes(target));
                 result.RequireOwner(id);
                 Assert(result.Bootstrap.Vessels.Any(v => v.VesselId == ship.VesselId) &&
-                    !result.Bootstrap.Vessels.Any(v => v.VesselId == stored.VesselId),
-                    scenario + ": preserve the player's active ship and omit the foreign stored ship.");
+                    result.Bootstrap.Vessels.Any(v => v.VesselId == stored.VesselId) == included,
+                    scenario + ": preserve the active ship and include only vessels eligible for the owner copy.");
             }
             Assert(oldSource.SequenceEqual(SourceHashes()) &&
                 previousCopyHash == CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(output)) &&
                 !Directory.GetFiles(root, "*.stage-*").Any(), scenario + ": source, prior copy or staging changed.");
         }
-        StoredScenario(Guid.Empty, id, 1, true, "stored-personal");
-        StoredScenario(player.CrewId, otherId, 1, true, "stored-crew");
-        StoredScenario(player.CrewId, id, 2, true, "stored-quarantined");
-        StoredScenario(player.CrewId, id, 3, true, "stored-trash");
-        StoredScenario(other.CrewId, id, 1, false, "stored-former-owner");
-        StoredScenario(Guid.Empty, otherId, 1, false, "stored-other-personal");
+        StoredScenario(Guid.Empty, id, 1, "stored-personal", restore);
+        StoredScenario(Guid.Empty, id, 0, "restored-personal", included: true);
+        StoredScenario(player.CrewId, otherId, 1, "stored-crew", personalScope);
+        StoredScenario(player.CrewId, otherId, 0, "restored-crew", personalScope);
+        StoredScenario(player.CrewId, Guid.Empty, 1, "stored-crew-private-unassigned", personalScope, privateControls: true);
+        StoredScenario(player.CrewId, Guid.Empty, 1, "stored-crew-unrestricted", restore);
+        StoredScenario(player.CrewId, id, 2, "stored-quarantined", restore);
+        StoredScenario(player.CrewId, id, 3, "stored-trash", restore);
+        StoredScenario(other.CrewId, id, 1, "stored-former-owner");
+        StoredScenario(Guid.Empty, otherId, 1, "stored-other-personal");
 
         player.BeltItemIds[3] = 0;
         Checkpoint(false);

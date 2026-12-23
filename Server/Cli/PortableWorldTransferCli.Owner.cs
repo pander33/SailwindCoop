@@ -51,17 +51,23 @@ namespace SailwindCoop.Server
             {
                 foreach (var vessel in _db.Vessels.Values)
                 {
+                    bool belongsToCrew = vessel.OwnerCrewId == _crew.CrewId;
+                    // Restoring a hull does not change the private export rules. Use the same
+                    // ownership decision as the active vessel selection, before suggesting a restore.
+                    if (belongsToCrew && !IncludeVessel(vessel))
+                        throw new InvalidDataException("A crew vessel is not eligible for this player's Solo copy. " +
+                            "Crew ownership alone does not grant personal export rights. For a whole-world transfer, use World Pack.");
                     if (vessel.IsStored)
                     {
                         // Solo has no vessel storage. A stored hull belongs to its current
                         // crew, or (only while unassigned) its recorded personal owner.
-                        if (vessel.OwnerCrewId == _crew.CrewId ||
+                        if (belongsToCrew ||
                             (vessel.OwnerCrewId == Guid.Empty && vessel.OriginalOwnerPlayerId == _owner.PlayerId))
                             throw new InvalidDataException("A vessel belonging to the selected player or crew is in storage. " +
-                                "Ask the server operator to restore the vessel, then stop the world and export again.");
+                                "Ask the server operator to restore the vessel, then stop the world and retry the export.");
                         continue;
                     }
-                    if ((vessel.OwnerCrewId == _crew.CrewId || vessel.OriginalOwnerPlayerId == _owner.PlayerId) &&
+                    if ((belongsToCrew || vessel.OriginalOwnerPlayerId == _owner.PlayerId) &&
                         !ships.Contains(vessel.VesselId))
                         throw new InvalidDataException("An owned vessel has no supported vanilla mapping.");
                 }
