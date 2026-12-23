@@ -2,7 +2,7 @@
 
 [Architecture Overview](README.md) · [Authority & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md) · [Client SDK](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md)
 
-This document defines the third-party mod registration lifecycle in `SailwindCoop.ModApi`, validation during `HelloExt` (`200`) / `HelloExtAck` (`201`) and P2P `ModManifest` (`107`) / `ModSyncResult` (`108`), compact 6-byte addressing, and exact binary wire layouts for `MsgType 223..228`.
+This document defines the third-party mod registration lifecycle in `SailwindCoop.ModApi`, validation during `HelloExt` (`200`) / `HelloExtAck` (`201`), compact 6-byte addressing, and exact binary wire layouts for `MsgType 223..228`.
 
 ---
 
@@ -67,7 +67,7 @@ uint modId = Crc32.Compute(Encoding.UTF8.GetBytes(modGuid.Trim().ToLowerInvarian
 
 - `ModId == 0` is forbidden (if `Crc32` evaluates to `0`, bit `1u` is forced; `ModIdHasher.SystemPeerDirectoryModId = ModIdHasher.ComputeModId("com.sailwind.coop.modapi.peers")` is reserved for system peer directory entries).
 - `ModGuid` travels over the wire **only at handshake time**. Runtime messages carry just **6 bytes of addressing**: `uint ModId` + `ushort MessageId` (`0..65535` per mod).
-- **Handshake collision guard:** both `ServerModCompatCoordinator` and P2P `ModSync` verify `ModId == ComputeModId(NormalizeGuid(ModGuid))` and check `ModId -> ModGuid` uniqueness; collisions reject with `RejectReason.ModVersionMismatch` naming the conflicting mod.
+- **Handshake collision guard:** `ServerModCompatCoordinator` verifies `ModId == ComputeModId(NormalizeGuid(ModGuid))` and checks `ModId -> ModGuid` uniqueness; collisions reject with `RejectReason.ModVersionMismatch` naming the conflicting mod.
 
 ---
 
@@ -96,9 +96,7 @@ To avoid consuming bits in the 64-bit `ModFeatures` enum (which remains reserved
      - on first join, `WorldCritical` mods are pinned permanently into `SMC3` (and when `PinFirstClientMods = true`, `SessionSymmetric` mods are pinned too); joining clients cannot introduce a *new* `WorldCritical` mod once the world is pinned without it;
      - mismatches on `SessionSymmetric` or `WorldCritical` (`Missing`, `Requirement`, `SchemaVersion`, `ConfigFingerprint`, or `PrefabFingerprint`) reject cleanly with `RejectReason.ModVersionMismatch` formatted as `DisplayName (ModGuid vX, schema Y)` — with zero mod file transfers.
    - `HelloExtAckMsg` returns `NegotiatedModApiEntry[] EffectiveModApis` (`uint ModId`, `ushort SchemaVersion`, `byte Requirement`, `uint NegotiatedFlags`) so clients immediately know active session endpoints (including `.NET 10` `IServerModEndpoint` support via flag bit `1u`).
-2. **Legacy P2P (`ModManifestMsg` `107` / `ModSyncResultMsg` `108`):**
-   - Carry `HostModApis` and `ClientModApis` (`ModRegistrationRecord[]`) for identical validation rules in classic P2P sessions.
-   - Live availability of `ClientOptional` peers is propagated via internal `ModStateBaseline`/`ModStateDelta` entries on `ModStateStore.SystemPeerDirectoryModId`, powering `ICoopModHandle.HasActiveRemotePeer` and `IsPeerCompatible(netId)`.
+2. **Optional mods of other players:** availability of `ClientOptional` peers is propagated via internal `ModStateBaseline`/`ModStateDelta` entries on `ModStateStore.SystemPeerDirectoryModId`, powering `ICoopModHandle.HasActiveRemotePeer` and `IsPeerCompatible(netId)`.
 
 **Dedicated inventory pins are separate from ModApi registration pins.** For a new inventory pinned with `PinFirstClientMods`, the server skips HelmVR (`com.skeptic043.sailwind.helmvr`) and known client-optional releases Sailwind Herald Chat `0.1.0` and New Year Fireworks `1.0.0`. This exception does not apply when the operator explicitly requires the mod in `RequiredModGuids` or the mod registers a shared policy. An arbitrary `ClientOptional` declaration cannot disable inventory pinning. Existing inventory pins are enforced as saved; this change does not migrate an existing world.
 
@@ -113,8 +111,8 @@ In [Net/Messages/Messages.cs](../../Net/Messages/Messages.cs), slots `173..199` 
 | `ModPacketReliable` | `223` | `MsgFlow.Both` | Always when handshaked; `ToBubbleMembers` / `ToBoatSimulators` enforce bubble leader/membership in `ModApiRouter` | `InteractiveChannel (0)`, `ReliableOrdered` | Discrete commands, RPCs, reliable state signals |
 | `ModPacketUnreliable` | `224` | `MsgFlow.Both` | Same; never upgraded to `ReliableOrdered`; `ToNearbyPeers` allowed here only | `InteractiveChannel (0)`, `Unreliable` | Continuous poses, animations, FX & proximity triggers (`<= 900 B`) |
 | `ModStateWrite` | `225` | `MsgFlow.ToHost` | Authenticated playing session + `ModWritePolicy` checks | `InteractiveChannel (0)`, `ReliableOrdered` | State upsert/delete/CAS WAL transaction (+ `WalOpKind 18`) |
-| `ModStateDelta` | `226` | `MsgFlow.ToClient` | Server / host -> client only | `InteractiveChannel (0)` (`WaitingCatchUpAck`) / `BulkStateChannel (2)` (`Playing` & P2P), `ReliableOrdered` | Live replicated key deltas with monotonic `Revision` |
-| `ModStateBaseline` | `227` | `MsgFlow.ToClient` | Server / host -> client only | `InteractiveChannel (0)` (Dedicated/Embedded `WorldJoin` & live transitions) / `BulkStateChannel (2)` (P2P `WorldJoin`), `ReliableOrdered` | Batched snapshot for join, `BubblePrewarm`, `VesselHandover`, `Failover`, resync |
+| `ModStateDelta` | `226` | `MsgFlow.ToClient` | Server / host -> client only | `InteractiveChannel (0)` (`WaitingCatchUpAck`) / `BulkStateChannel (2)` (`Playing`), `ReliableOrdered` | Live replicated key deltas with monotonic `Revision` |
+| `ModStateBaseline` | `227` | `MsgFlow.ToClient` | Server / host -> client only | `InteractiveChannel (0)` (Dedicated/Embedded `WorldJoin` & live transitions), `ReliableOrdered` | Batched snapshot for join, `BubblePrewarm`, `VesselHandover`, `Failover`, resync |
 | `ModStreamChunk` | `228` | `MsgFlow.Both` | Handshaked; pre-inspect + rate-limited on `Channel 3` | `FileTransferChannel (3)`, `ReliableOrdered` | Signature-verified non-executable media blobs up to `1 MiB` |
 
 > **`InteractiveChannel (0)` Protection:** Just like `VoiceData` (`160`) and `RadioAudio` (`169`), `ChannelForSend` never upgrades `ModPacketUnreliable` (`224`) to `ReliableOrdered`. Payloads `> 900 B` are dropped at send/deserialize time to avoid head-of-line blocking on channel `0`.

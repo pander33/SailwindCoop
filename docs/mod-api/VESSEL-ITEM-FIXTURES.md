@@ -20,4 +20,4 @@ Back up the complete world before enabling a fixture provider. The first changed
 
 This does not test Unity rendering, feel of input, native asset loading, or an active handover between real clients. Before shipping any integration, test the exact separate client/server release on a disposable Dedicated world: confirm the same item on both clients, visually check fastening and release on a moving deck, late join during each state, leader failover and restart. The V4 service described above doesn't run in Classic or Embedded.
 
-Legacy Classic fixture entry points remain available for source compatibility only. Use the Dedicated V4 service above for multiplayer.
+The former Classic fixture entry points are gone. See [removed symbols](../../Tools/ModApiSdk/README-SDK-PACKAGE.md#migrating-an-existing-mod-to-dedicated).

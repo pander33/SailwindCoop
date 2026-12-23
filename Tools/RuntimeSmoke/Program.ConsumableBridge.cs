@@ -46,6 +46,27 @@ internal static partial class Program
                 wallet[0] == 57 && wallet[1] == 200 && journal.Find(A) == null, "insufficient funds/profile rejection");
         });
 
+        Test("Consumable bridge: only the server's own receipt for this player counts", () => WithRuntimeAssembly(asm =>
+        {
+            var type = asm.GetType("SailwindCoop.Net.ModPacketReliableMsg", true);
+            var check = asm.GetType("SailwindCoop.ModApi.ModApiRuntime", true).GetMethod("IsServerReceipt", V5Static);
+            bool Accepts(uint peer = 1, ushort message = 0xFB11, string target = "ToSpecificPlayer", ushort scope = 0, bool payload = true)
+            {
+                object msg = Activator.CreateInstance(type);
+                type.GetField("PeerNetId").SetValue(msg, peer);
+                type.GetField("MessageId").SetValue(msg, message);
+                type.GetField("ScopeRef").SetValue(msg, scope);
+                type.GetField("Payload").SetValue(msg, payload ? new byte[1] : null);
+                var route = type.GetField("RoutingTarget");
+                route.SetValue(msg, Enum.Parse(route.FieldType, target));
+                return (bool)check.Invoke(null, new[] { msg });
+            }
+            Assert(Accepts(), "a server receipt");
+            Assert(!Accepts(peer: 2) && !Accepts(peer: 0), "another player cannot confirm a purchase");
+            Assert(!Accepts(message: 0xFB10) && !Accepts(target: "ToBubbleMembers") && !Accepts(scope: 1) && !Accepts(payload: false),
+                "a request, a broadcast, a scoped or an empty packet is no receipt");
+        }));
+
         Test("Signal Flares release version is independent of wire schema", () =>
         {
             using (var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
@@ -100,6 +121,13 @@ internal static partial class Program
                 Assert(Calls("ItemSync", "ApplyConsumableReceipt", "ItemSync", "RemoveConsumedProjection") &&
                        Calls("ItemSync", "TryBindConsumable", "ItemSync", "TrackConsumable"),
                     "native grant/consume path is disconnected");
+                Assert(Calls(route, "HandleConsumablePacket", route, "IsServerReceipt"), "receipts must pass the sender check");
+                // Players may still have a payment without a known outcome in their profile.
+                bool Reaches(string name) => asm.MainModule.Types.Where(t => t.Name == "CoopProfile")
+                    .SelectMany(t => t.NestedTypes.Concat(new[] { t })).SelectMany(t => t.Methods).Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference r &&
+                        r.Name == name && r.DeclaringType.Name == "ConsumableEscrow");
+                Assert(Reaches("LoadProfile") && Reaches("SaveProfile"), "the profile must keep unresolved consumable payments");
                 // Classic P2P is gone from the whole Mod API: nothing there may reach its transport again.
                 Assert(!asm.MainModule.Types.Where(t => t.Namespace == "SailwindCoop.ModApi").SelectMany(t => t.NestedTypes.Concat(new[] { t }))
                     .SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)

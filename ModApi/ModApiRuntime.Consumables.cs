@@ -166,10 +166,13 @@ namespace SailwindCoop.ModApi
         }
 
         // Only a receipt of the server for this player counts, never a packet of another player with the same mod id.
+        private static bool IsServerReceipt(ModPacketReliableMsg msg) =>
+            msg.Payload != null && msg.PeerNetId == 1 && msg.MessageId == ModConsumable.ResponseId &&
+            msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && msg.ScopeRef == 0;
+
         private static void HandleConsumablePacket(ModPacketReliableMsg msg)
         {
-            if (msg.Payload == null || !IsInSession || msg.PeerNetId != 1 || msg.MessageId != ModConsumable.ResponseId ||
-                msg.RoutingTarget != ModRoutingTarget.ToSpecificPlayer || msg.ScopeRef != 0) return;
+            if (!IsInSession || !IsServerReceipt(msg)) return;
             ModConsumable.Reply reply;
             if (msg.ModId == ModConsumable.ModId)
             {

@@ -54,6 +54,11 @@ Classic P2P no longer exists, and its symbols left the source bridge:
 
 A mod already built with an older copy of the bridge still loads: these calls return `false`.
 
+`DeclareClassicItemFixtures` also set the prefab fingerprint that the server compares, and the vessel item
+fixture service requires one. Set it with `RegisterCustomPrefabs`, or pass `prefabFingerprint` to
+`TryCreateSelfSynced`. This affects only development builds: no release contained that method. A development world that
+pinned the old fingerprint refuses the mod with "Prefab catalog mismatch" until the fingerprint matches again.
+
 #### Minimum Dedicated test matrix
 
 | Run on a disposable world | Check |

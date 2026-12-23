@@ -166,7 +166,7 @@ namespace SailwindCoop.ModApi
                 _peerPlayerIdByNetId[netId] = playerId;
         }
 
-        public void RemovePeer(uint netId)
+        private void RemovePeer(uint netId)
         {
             _peerModSchemasByNetId.Remove(netId);
             _peerPlayerIdByNetId.Remove(netId);

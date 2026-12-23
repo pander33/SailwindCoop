@@ -156,12 +156,12 @@ internal static partial class Program
         adapter.SetValue(null, true);
 
         Assert(MayRun(colors) && StatusOf(colors) == "Optional" && (bool)adapter.GetValue(null), "An unregistered mod keeps its adapter");
-        Register(colors, self: false, flags: 0x601u);
+        Register(colors, self: false, flags: 0x701u);
         Assert(MayRun(colors) && (bool)adapter.GetValue(null) && Advertised(colors) != 0UL,
             "A mod registered only for hotkeys or menus keeps its adapter");
         uint worldOperations = (uint)asm.GetType("SailwindCoop.Net.ModWorldOperationWire", true)
             .GetField("RegistrationFlag", V5Static).GetRawConstantValue();
-        Assert(WireFlags(colors) == (0x401u | worldOperations), "The marker cannot be set through Flags");
+        Assert(WireFlags(colors) == (0x401u | worldOperations), "Neither the marker nor the reserved 0x100 can be set through Flags");
 
         Register(colors, self: true, flags: 1u);
         Assert(!MayRun(colors) && !MayRun(colors.ToUpperInvariant()) && !(bool)adapter.GetValue(null), "The adapter yields to the mod");
