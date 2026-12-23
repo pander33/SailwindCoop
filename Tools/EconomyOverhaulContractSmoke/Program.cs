@@ -268,7 +268,6 @@ try
     Check(bulkCalls != null && bulkCalls.Contains("Stage") && bulkCalls.Contains("Detach"),
         "EO bulk cart bypasses both vanilla carrier checkout entrypoints");
     Method("BulkTrade", "HeldQuantity", I);
-    Method("BulkTrade", "SaleGoods", "System.Collections.Generic.IEnumerable`1<Good>", "IslandMarket", I, "CargoCarrier");
     Method("BulkTradeUI", "RefreshLabels", V);
     Fields("BulkTradeUI", "EconomyUI", "ui");
     Fields("BulkTradeUI", "EconomyUIButton", "buy sell");
@@ -296,7 +295,6 @@ try
         "EO native cart links the market horizon, scenery and merchant within 180m");
     Check(native.GetType("SaveablePrefab")?.Fields.Any(f => !f.IsStatic && f.Name == "parentObject" &&
         f.FieldType.FullName == I) == true, "Native saveable parent scope distinguishes loose and stored cargo");
-    Method("WharfGoods", "AtPort", "System.Collections.Generic.IEnumerable`1<Good>", "IslandMarket");
     Method("CargoCondition", "Track", E + "CargoState", "ShipItem");
     Method("CargoCondition", "Factor", F, "ShipItem");
     Method("Rules", "Spread", D, D);
@@ -306,19 +304,6 @@ try
     Method("Reputations", "Level", I, I);
     Method("Fx", "Currency", I, "IslandMarket");
     Method("Fx", "Quote", E + "MoneyQuote", D, "IslandMarket", I, B, D, B);
-    Method("Fx", "Reputation", I, I);
-    Method("Reputations", "Change", V, I, I);
-    Method("game:Mission", "EndMission", V);
-    Method("Reputations", "LevelAt", I, I, I);
-    var chronos = eo.GetType(E + "Reputations")?.Fields.SingleOrDefault(f => f.Name == "Chronos");
-    Check(chronos?.IsStatic == true && chronos.FieldType.FullName == I, "EO Chronos reputation account");
-    var nativeReputation = native.GetType("PlayerReputation")?.Methods.SingleOrDefault(m =>
-        m.Name == "ChangeReputation" && m.IsStatic && m.ReturnType.FullName == V &&
-        m.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(new[] { I, "PortRegion" }));
-    Check(nativeReputation?.HasBody == true, "PlayerReputation.ChangeReputation(int, PortRegion)");
-    Method("Fx", "PurchasePressure", B, "ShipItem", I + "&", D + "&");
-    Method("FxRules", "Queue", D, E + "FxState", I, D, B, E + "TradeSource");
-    Method("FxRules", "QueueSale", V, E + "FxState", I, D, E + "TradeSource", B, I, D);
     Method("FxBooth", "Confirm", V);
     Method("FxShops", "Trade", V, "Shopkeeper", "ShipItem", B);
     Method("Fx", "AdvanceDay", V, I);

@@ -16,8 +16,7 @@ namespace HarmonyLib {
 namespace SailwindCoop.Net {
     [Flags] public enum ModFeatures : ulong { EconomyOverhaul=1, EconomyCargoCondition124=1UL<<37 }
     public class CoopNet {
-        public bool Leader, Host, Negotiated;
-        public static bool IsP2PHost(CoopNet net)=>net.Host;
+        public bool Leader;
     }
 }
 namespace SailwindCoop.Runtime {
@@ -76,7 +75,6 @@ namespace SailwindCoop.Sync {
         public static bool IsDedicatedActive;
         public static bool IsBubbleMember()=>!IsBubbleLeader();
         public static bool IsBubbleLeader()=>Runtime.CoopBehaviour.Instance.Net.Leader;
-        public static bool HasRemoteModFeature(ModFeatures f)=>Runtime.CoopBehaviour.Instance.Net.Negotiated;
     }
     internal static partial class EconomyOverhaulCompat {
         private const string Guid="eo";
@@ -99,7 +97,6 @@ namespace SailwindCoop.Sync {
             var fields=row.Append(null);
             ReceiveCondition(8,21,fields,item);
             Check(c.state.health==100 && BeforeConditionTick(c,item,c.save) && BeforeConditionHit(),"legacy session modified");
-            net.Negotiated=true;
             SessionGateway.IsDedicatedActive=true;
             ReceiveCondition(8,21,fields,item);
             Check(c.state.health==100 && BeforeConditionTick(c,item,c.save) && BeforeConditionHit(),
@@ -121,7 +118,6 @@ namespace SailwindCoop.Sync {
             Check(row.Matches(CaptureCondition(item,8,21,null)) && EconomyOverhaul.World.Cargo.ContainsKey(8),
                 "server checkout did not acquire a sample through EO's native tracking");
             SessionGateway.IsDedicatedActive=false;
-            net.Negotiated=false;
             Check(CaptureCondition(item,8,21,fields).Length==0 && BeforeConditionTick(c,item,c.save) && BeforeConditionHit(),
                 "a world outside a server session published or skipped its own cargo condition");
             ClearConditions();
@@ -137,4 +133,4 @@ $source = $adapter.Substring(0,$adapter.IndexOf('namespace SailwindCoop.Sync')) 
     $adapter.Substring($adapter.IndexOf('namespace SailwindCoop.Sync'))
 Add-Type -TypeDefinition $source
 [CargoProjectionProbe]::Run()
-Write-Output 'PASS EO condition projection, legacy, deferred load, isolated finance, leader handoff and Classic host (stub only)'
+Write-Output 'PASS EO condition projection, legacy, deferred load, isolated finance, leader handoff and no server session (stub only)'

@@ -36,8 +36,8 @@ namespace SailwindCoop.Net
         public int[] PersonalWallet = Array.Empty<int>();
         internal bool PersonalWalletUnknown;
         public EconomyDeltaMsg Overhaul;
-        // Only negotiated Classic EO trades append this marker. Older journal entries, Virtual Crew
-        // trades and Dedicated packets keep their exact previous representation.
+        // Older versions appended this marker to Classic EO orders, and profiles may still hold them.
+        // Nothing sets it now; a marked order is neither sent nor applied.
         public int ClassicCurrency = -1;
         public int ClassicCart = -1;
         public int ClassicOffice;

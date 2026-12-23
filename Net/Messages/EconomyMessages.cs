@@ -876,7 +876,7 @@ namespace SailwindCoop.Net
         }
     }
 
-    /// <summary>Negotiated Classic cargo only. Never written to the persisted Dedicated economy.</summary>
+    /// <summary>Retired Classic cargo rows. Still decoded so the packet layout is unchanged; every receiver ignores them.</summary>
     public struct ClassicCargoEntry
     {
         public const int PageSize = 128;
