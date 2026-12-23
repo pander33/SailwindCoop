@@ -1697,6 +1697,12 @@ namespace SailwindCoop.Runtime
                 }
                 primary = new Entry("Cancel", CancelEndSessionConfirm);
             }
+            else if (mode == CoopMenuUI.Mode.Offline && _coop.NeedsServerKeyPrompt)
+            {
+                body = "The key of " + _coop.JoinDestination + " has changed.\n" + CoopMenuUI.ServerKeyChangedText;
+                rows.Add(new Entry("Trust new key", _coop.TrustServerKeyAndRetry));
+                primary = new Entry("Cancel", _coop.DismissJoinFailure);
+            }
             else if (mode == CoopMenuUI.Mode.Offline && (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt))
             {
                 string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";

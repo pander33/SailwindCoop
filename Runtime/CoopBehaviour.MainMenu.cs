@@ -305,7 +305,7 @@ namespace SailwindCoop.Runtime
             Reconnect?.Cancel();
             _activeJoinTarget = _retryJoinTarget = null;
             _dedicatedPasscode = "";
-            NeedsPasscodePrompt = PasscodePromptWrongAttempt = false;
+            ClearJoinPrompts();
             JoinFailure = "";
             ForgetSteamJoinRequests();
             if (_menuUI != null) _menuUI.Visible = false;

@@ -171,6 +171,8 @@ internal static partial class Program
         Test("Dedicated UI review: admin reply matching and Steam friend routing", TestDedicatedUiReview);
         Test("M2 vessel and player sync consume the client session clock and registry", VerifyM2VesselPlayerDependencies);
         Test("Game client uses the encrypted login", VerifySecureClientLogin);
+        Test("Known server keys", TestKnownServerKeys);
+        Test("Server key prompt is wired in both menus", VerifyServerKeyPrompt);
         Test("Client lifecycle keeps exclusively Dedicated stages separate from Solo without a Classic object", TestWorldServerClientLifecycleWithoutClassic);
         Test("WorldServer sleep acknowledgement and pause locks ignore provisional routes", TestWorldServerSleepAndPause);
         RunDedicatedSteamInviteTests();

@@ -59,6 +59,7 @@ namespace SailwindCoop.Runtime
         internal byte[] ServerPublicKey => _secure?.ServerPublicKey;
         // Asked before anything about the player is sent. False stops the login.
         internal Func<byte[], bool> ServerKeyGate;
+        internal bool SecureLoginFailed { get; private set; }
         internal long NextJoinTicket => _joinAttempt.NextTicket;
         internal bool IsCurrentJoin(long ticket) => _joinAttempt.IsCurrent(ticket);
         internal void NotifyWorldSceneStarted(long ticket) => _joinAttempt.SceneStarted(ticket);
@@ -805,6 +806,7 @@ namespace SailwindCoop.Runtime
         private void ResetPerConnectSessionFields()
         {
             // A new connection has no negotiated grant, even if the previous cleanup was interrupted.
+            SecureLoginFailed = false;
             EffectiveModFeatures = ModFeatures.None;
             WorldId = "";
             WorldEpoch = 0UL;
@@ -927,6 +929,7 @@ namespace SailwindCoop.Runtime
                 if (reply != null) Send(reply, DeliveryMethod.ReliableOrdered);
                 return !(msg is SecureOfferMsg);
             }
+            SecureLoginFailed = true;
             EndLink(failure, failure == SecureClientLogin.ServerKeyRefused
                 ? "The key of this server has changed." : "Could not establish a secure connection to this server.");
             return false;
