@@ -455,11 +455,11 @@ internal static partial class Program
             Console.WriteLine("Runtime Better Fishing aliases: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
-        if (args.Contains("--classic-mission-reward-only"))
+        if (args.Contains("--mission-reward-only"))
         {
             Test("a delivery reward goes to the server and comes back as a projection", VerifyMissionRewardRoute);
             Test("Money hand confirmation uses the repainted terms and matching generation", VerifyExactMoneyOfferUi);
-            Console.WriteLine("Runtime Classic mission rewards and hand offers: " + _passed + " passed, " + _failed + " failed");
+            Console.WriteLine("Runtime mission rewards and hand offers: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
         if (args.Contains("--legacy-boat-cargo-only"))

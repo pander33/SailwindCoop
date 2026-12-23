@@ -69,6 +69,8 @@ internal static partial class Program
             var sync = assembly.GetType("SailwindCoop.Sync.MissionSync", true);
             var instance = sync.GetProperty("Instance");
             object previous = instance.GetValue(null);
+            var gold = Type.GetType("PlayerGold, Assembly-CSharp", true).GetField("currency");
+            object previousGold = gold.GetValue(null);
             try
             {
                 object active = Activator.CreateInstance(sync, nonPublic: true);
@@ -76,11 +78,21 @@ internal static partial class Program
                 object reward = Activator.CreateInstance(type);
                 type.GetField("Region").SetValue(reward, 0);
                 type.GetField("Amount").SetValue(reward, 25);
-                sync.GetMethod("ForwardReward", any).Invoke(active, new[] { reward });
-                Assert((int)type.GetField("Amount").GetValue(reward) == 25, "a solo delivery keeps its whole native reward");
+                var wallet = new[] { 100, 0, 0, 0 };
+                gold.SetValue(null, wallet);
+                // A forwarded slot passes the leader check, so only the session check protects the wallet.
+                foreach (int slot in new[] { -1, 0 })
+                {
+                    sync.GetField("_forwardedSlot", any).SetValue(active, slot);
+                    sync.GetMethod("ForwardReward", any).Invoke(active, new[] { reward });
+                    Assert((int)type.GetField("Amount").GetValue(reward) == 25 && wallet[0] == 100 &&
+                        !(bool)sync.GetField("_forwardedReward", any).GetValue(active),
+                        "a solo delivery keeps its whole native reward");
+                }
             }
             finally
             {
+                gold.SetValue(null, previousGold);
                 instance.SetValue(null, previous);
             }
         });
