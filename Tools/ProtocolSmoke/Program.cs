@@ -409,6 +409,8 @@ namespace ProtocolSmoke
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
+            Dedicated143WireGoldens.Run(failures);
+            Routed143WireGoldens.Run(failures);
             var mooringCancel = new MooringCarryCancelMsg
             {
                 BoatIndex = 1000, LayoutHash = 0x12345678, Generation = 9, Index = 2,
