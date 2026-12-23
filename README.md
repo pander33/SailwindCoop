@@ -26,6 +26,10 @@ or connect to a standalone dedicated server.
 
 The mod is in early development. Expect bugs, and please report them.
 
+**Coming next:** version 0.20.0 with dedicated servers, many ships in one world and teams. It is in
+development, without a release date yet. A public server is opening soon: <https://sailwind-mp.online/>.
+Versions 0.14.x and 0.20.0 cannot play together.
+
 ## Features
 
 - **One shared world:** the host's save is sent to every guest into a dedicated hidden co-op slot

@@ -18,6 +18,21 @@ Sailwind 1.0.6 support. Wire protocol **132** is unchanged. Update both host and
 - Sailwind 1.0.6 restores saved moorings differently from 1.0.5, so the two cannot join each other. Use
   the same game build on every PC.
 
+### Coming next: 0.20.0
+
+Version 0.20.0 is in development. There is no release date yet. Planned:
+
+- **Dedicated servers:** a world that keeps running on its own server (Windows, Linux or Docker) and
+  stores each character's needs, belt and money.
+- **Many ships in one world:** crews can sail separate ships in different archipelagos at the same time.
+- **Teams:** open teams, requests and invitations, and personal, team or public cargo.
+- **Faster return after a dropped connection**, without loading the world again.
+- **Your own sailor in third person**, and sounds muffled by decks, walls and closed doors.
+
+A public server is opening soon. News and the server address: <https://sailwind-mp.online/>
+
+Versions 0.14.x and 0.20.0 cannot play together. Stay on 0.14.5 for games hosted by a player.
+
 ## [0.14.4] - 2026-12-22
 
 Fixes only. Wire protocol **132** is unchanged. Update both host and guests to **0.14.4**.
