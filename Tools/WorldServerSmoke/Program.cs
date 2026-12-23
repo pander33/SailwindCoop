@@ -123,6 +123,7 @@ internal static partial class Program
         RunEmbeddedWorldOriginTests();
         RunEmbeddedOwnedWorldTests(tempRoot);
         RunStorageRegressionTests(tempRoot);
+        Test("Dedicated server loop waits 1 ms on Windows instead of a 15 ms timer step", TestWindowsTimerPeriod);
         RunM5OwnedPackStageTests(tempRoot);
         Test("Fresh Dedicated profile admits verified native domains without a hard patch-version gate", () => TestNativeDomainAdmission(tempRoot));
         AtomicCatalogCases.Run(Test, tempRoot);
@@ -616,6 +617,7 @@ internal static partial class Program
             if (args.Contains("--storage-regressions-only"))
             {
                 RunStorageRegressionTests(tempRoot);
+                Test("Dedicated server loop waits 1 ms on Windows instead of a 15 ms timer step", TestWindowsTimerPeriod);
                 Console.WriteLine("Storage regressions: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }

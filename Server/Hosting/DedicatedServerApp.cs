@@ -187,6 +187,7 @@ namespace SailwindCoop.Server
 
                                 try
                                 {
+                                    using (WindowsTimerPeriod.Request())
                                     using (var backups = new WorldBackupService(host, logger.Info, logger.Error))
                                     {
                                         RunInteractiveLoop(host, cfg.TicksPerSecond, logger, backups, () =>
