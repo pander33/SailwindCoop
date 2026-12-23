@@ -619,11 +619,6 @@ internal static partial class Program
             Test("Save slots rotate only a plausible previous save and retain the last backup", () => VerifySlotAudit(dir));
             Test("Prepared vanilla exports retire only the right cargo overlay, even for identical bytes", () => VerifyPreparedCargoOverlayRetirement(dir));
             Test("Native save writers coordinate between two processes without blocking other slots", () => VerifyVanillaSlotWriterProtocol(dir));
-            if (args.Contains("--classic-calendar-only"))
-            {
-                Console.WriteLine("Runtime Classic calendar: " + _passed + " passed, " + _failed + " failed");
-                return _failed == 0 ? 0 : 1;
-            }
             Test("Crest fallback phase matches the direct solution", AuditCrestFallback);
             Test("World timing uses the explicit session clock", TestWorldTimingUsesSessionClock);
             Test("Crest prewarm projects both clock directions across origin changes", TestCrestClockProjection);

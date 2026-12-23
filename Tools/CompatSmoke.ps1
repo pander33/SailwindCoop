@@ -137,7 +137,6 @@ namespace SailwindCoop.Sync {
  internal static class CoordSpace { internal static bool Ready=true; public static Vector3 LocalToReal(Vector3 p)=>p; }
  internal static class ModConsumable { public const int FirstBox=300,FirstUnit=304,RestockMs=120000; }
  internal static class ModApi { internal static class ModApiRuntime {
-  public static bool TryGetClassicShelf(int port,int prefab,out long ms,out Vector3 pos){ms=0;pos=default;return false;}
   public static int WorldContentBoxCapacity(int prefab)=>prefab==310?8:0;
  }}
  public partial class ItemSync {
@@ -423,7 +422,7 @@ public static class CompatChecks {
  SessionGateway.Current=hostNet;
  host.OnEconomyDelta((EconomyDeltaMsg)net.Sent[0],new NetPeer());host.Tick();
  Check(Port.ports[0].Market.currentSupply[0]==10 && ((EconomyStateMsg)hostNet.Sent.Last()).AckSeq==1,"duplicate Classic market delta re-acks without changing supply");
- net=new CoopNet{Role=Role.Client};var finance=new FinancedCargoSync(net);var item=new ShipItem{Save=new SaveablePrefab{instanceId=7}};
+ net=new CoopNet{Role=Role.Client};var finance=new FinancedCargoSync();var item=new ShipItem{Save=new SaveablePrefab{instanceId=7}};
  Check(finance.Blocks(item),"before baseline the loaded loan record protects cargo");
  EconomyOverhaulCompat.TestCargo[7]=new EconomyOverhaulCompat.LoanRecord{loan=true};
  EconomyOverhaulCompat.TestCargo[99]=new EconomyOverhaulCompat.LoanRecord{loan=true};
@@ -478,36 +477,29 @@ public static class CompatChecks {
  finance.Receive(new FinancedCargoMsg{Enabled=true,InstanceIds=new[]{99}});net.State=LinkState.Disconnected;
  Check(!finance.Blocks(item),"disconnect restores local play");net.State=LinkState.Connected;finance.Clear();
  Check(!finance.Blocks(item),"new session does not retain old host loan ids");
- hostNet=new CoopNet{Role=Role.Host};finance=new FinancedCargoSync(hostNet);EconomyOverhaulCompat.Loans=new[]{99};finance.Tick(true);
+ hostNet=new CoopNet{Role=Role.Host};finance=new FinancedCargoSync();
+ SessionGateway.IsDedicatedPlaying=SessionGateway.DedicatedEconomyAuthority=true;
+ EconomyOverhaulCompat.Loans=new[]{99};finance.Tick(true);
  Check(EconomyOverhaulCompat.Sacrifice(altarContact),"host altar retains its authoritative collection and destruction path");
- Check(hostNet.Sent.Count==1 && ((FinancedCargoMsg)hostNet.Sent[0]).InstanceIds.SequenceEqual(new[]{99}),"host publishes newly financed cargo immediately");
+ Check(hostNet.Sent.Count==1 && ((FinancedCargoMsg)hostNet.Sent[0]).InstanceIds.SequenceEqual(new[]{99}),"the economy leader publishes newly financed cargo immediately");
  finance.Tick(true);Check(hostNet.Sent.Count==1,"unchanged loans do not create duplicate broadcasts");
  EconomyOverhaulCompat.Loans=new int[0];finance.Tick(true);Check(hostNet.Sent.Count==2,"closing the last loan publishes an empty snapshot");
- var peer=new NetPeer();EconomyOverhaulCompat.Loans=new[]{42};finance.SendBaseline(peer);
- Check(((FinancedCargoMsg)peer.Sent.Single()).InstanceIds.SequenceEqual(new[]{42}),"joining guest receives fresh loan ids independently of scan timer");
- var previousCoop = CoopBehaviour.Instance;
- try
- {
-   CoopBehaviour.Instance = new CoopBehaviour { _loadedDedicatedWorldCopy = true };
-   int baselineScans = EconomyOverhaulCompat.LoanScans, baselineSends = hostNet.Sent.Count;
-   var staleJoin = new NetPeer();
-   finance.Tick(true);
-   finance.SendBaseline(staleJoin);
-   Check(staleJoin.Sent.Count==0 && hostNet.Sent.Count==baselineSends && EconomyOverhaulCompat.LoanScans==baselineScans,
-     "a detached WorldServer copy cannot scan or send through an explicitly supplied Classic adapter");
- }
- finally { CoopBehaviour.Instance = previousCoop; }
- var quietNet=new CoopNet{Role=Role.Host,PeerFeatures=ModFeatures.None};var quietFinance=new FinancedCargoSync(quietNet);
- var quietMarket=new MarketSync(quietNet);var quietPeer=new NetPeer();
+ SessionGateway.IsDedicatedPlaying=SessionGateway.DedicatedEconomyAuthority=false;SessionGateway.Current=null;
+ EconomyOverhaulCompat.Loans=new[]{42};
+ int detachedScans=EconomyOverhaulCompat.LoanScans;
+ finance.Tick(true);
+ Check(hostNet.Sent.Count==2 && EconomyOverhaulCompat.LoanScans==detachedScans,"a detached world copy neither scans nor publishes loans");
+ var quietNet=new CoopNet{Role=Role.Host,PeerFeatures=ModFeatures.None};
+ var quietMarket=new MarketSync(quietNet);
  int loanScans=EconomyOverhaulCompat.LoanScans,fxScans=EconomyOverhaulCompat.FxScans;
- quietFinance.Tick(true);quietFinance.SendBaseline(quietPeer);quietMarket.Tick();
- Check(quietNet.Sent.Count==0 && quietPeer.Sent.Count==0 && EconomyOverhaulCompat.LoanScans==loanScans && EconomyOverhaulCompat.FxScans==fxScans,
-       "host skips market and finance work when no guest supports it");
+ quietMarket.Tick();
+ Check(quietNet.Sent.Count==0 && EconomyOverhaulCompat.LoanScans==loanScans && EconomyOverhaulCompat.FxScans==fxScans,
+       "host skips market work when no guest supports it");
  EconomyOverhaulCompat.Present=false;EconomyOverhaulCompat.MarketsOn=false;
  quietNet.PeerFeatures=ModFeatures.EconomyOverhaul|ModFeatures.SharedMarkets;Time.unscaledTime+=2;
- quietFinance.Tick(true);quietFinance.SendBaseline(quietPeer);quietMarket.Tick();
+ quietMarket.Tick();
  Check(quietNet.Sent.Count==1 && quietNet.Sent[0] is EconomyStateMsg vm0 && vm0.VanillaStock &&
-       quietPeer.Sent.Count==0 && EconomyOverhaulCompat.LoanScans==loanScans && EconomyOverhaulCompat.FxScans==fxScans,
+       EconomyOverhaulCompat.LoanScans==loanScans && EconomyOverhaulCompat.FxScans==fxScans,
        "host without EO shares vanilla markets to connected guests while skipping EO scans");
  // Vanilla live economy: P2P client buys water, host applies delta and publishes updated stock, FX rates sync too.
  CurrencyMarket.instance=new CurrencyMarket{currentPrices=new[]{1f,0.5f,0.5f,2f}};
@@ -813,95 +805,13 @@ public static class CompatChecks {
        shelfReplay.RemainingSeconds(3,new Vector3{x=12.3f,y=2,z=20},40f)==0f,"replay only holds the matching shelf");
  Check(shelfReplay.RemainingSeconds(3,shelfPos,55f)==0f,"an expired shelf purchase permits restock");
  SessionGateway.IsDedicatedPlaying=false;
- var shopHostNet=new CoopNet{Role=Role.Host,State=LinkState.Connected};
- var shopHost=new ShopSync(shopHostNet);
- var shopClientNet=new CoopNet{Role=Role.Client,State=LinkState.Connected};
- var shopClient=new ShopSync(shopClientNet);
- SessionGateway.Current=shopHostNet;
- var shopPeer=new NetPeer();
+ var shopNet=new CoopNet{Role=Role.Client,State=LinkState.Connected};
+ var shop=new ShopSync();
  var spawner=new ShopItemSpawner{itemPrefab=new ShipItem{Save=new SaveablePrefab{prefabIndex=3}}};
  spawner.transform.position=shelfPos;
- // A retained Dedicated scene with an invalidated ID cannot restore Classic stock.
- var staleShop=new ShopSync(shopHostNet);
- var restoredClassic=typeof(ShopSync).GetField("_restoredClassicStock",BindingFlags.Instance|BindingFlags.NonPublic);
- CoopBehaviour.Instance=new CoopBehaviour{Net=shopHostNet,_loadedDedicatedWorldCopy=true};
- Check(staleShop.BeforeShelfUpdate(spawner) && !(bool)restoredClassic.GetValue(staleShop),
-    "a detached Dedicated copy cannot restore stock through a stale Classic host carrier");
- CoopBehaviour.Instance._loadedDedicatedWorldCopy=false;
- CoopBehaviour.Instance._loadingDedicatedStagedWorld=true;
- Check(staleShop.BeforeShelfUpdate(spawner) && !(bool)restoredClassic.GetValue(staleShop),
-    "Dedicated staging remains separated from Classic stock restoration");
- CoopBehaviour.Instance._loadingDedicatedStagedWorld=false;
- Check(staleShop.BeforeShelfUpdate(spawner) && (bool)restoredClassic.GetValue(staleShop),
-    "explicit Classic host compatibility still restores stock outside a Dedicated scene");
- CoopBehaviour.Instance=null;
- int shopDay=GameState.day;
- Time.time=50; Time.realtimeSinceStartup=100;
- shopHost.OnShelfBought(3,shelfPos);
- var bought=new ShipItem{sold=true}; spawner.Stock(bought);
- Check(!shopHost.BeforeShelfUpdate(spawner) && !bought.Destroyed && spawner.Empty && spawner.Timer==120,
-    "Classic buyer keeps the purchased object and holds the shelf without waiting for a relay");
- Time.time=140; Time.realtimeSinceStartup=300; GameState.day++;
- CoopBehaviour.Instance=new CoopBehaviour{Net=shopHostNet,_loadedDedicatedWorldCopy=true};
- shopHost.SendBaseline(shopPeer);
- CoopBehaviour.Instance._loadedDedicatedWorldCopy=false;
- CoopBehaviour.Instance._loadingDedicatedStagedWorld=true;
- shopHost.SendBaseline(shopPeer);
- Check(shopPeer.Sent.Count==0,"a real pending Classic sale cannot be sent from a detached or staging WorldServer copy");
- CoopBehaviour.Instance=null;
- shopHost.SendBaseline(shopPeer);
- var saleAt90=shopPeer.Sent.Cast<ShopTakenMsg>().Single();
- Check(saleAt90.RemainingMs==30000 && ((ShopTakenMsg)shopHostNet.Sent.Single()).RemainingMs==120000,
-    "Classic join after 90 scaled seconds across midnight has 30 seconds left without changing the sale");
- Time.time=2; CoordSpace.Ready=false;
- SessionGateway.Current=shopClientNet;
- shopClient.OnShopTaken(saleAt90,shopPeer);
- Time.time=12; CoordSpace.Ready=true;
- var displayed=new ShipItem{Save=spawner.itemPrefab.Save}; var shopArea=new ShopArea();
- displayed.Display(shopArea,shelfPos); spawner.Stock(displayed);
- Check(!shopClient.BeforeShelfUpdate(spawner) && displayed.Destroyed && shopArea.itemsForSale.Count==0 && spawner.Empty && spawner.Timer==20,
-    "Classic unloaded shelf removes a display created before the origin was ready");
- Time.realtimeSinceStartup+=400; Time.time=31.75f;
- Check(!shopClient.BeforeShelfUpdate(spawner) && spawner.Timer==0.25f,"Classic shelf still held after pause with 250 ms left");
- Time.time=32;
- Check(shopClient.BeforeShelfUpdate(spawner) && spawner.Empty && spawner.Timer==0,"Classic retry does not restart the native timer");
- Time.time=50;
- shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},shopPeer);
- Check(!shopClient.BeforeShelfUpdate(spawner) && spawner.Timer==30,"Classic holds an empty spawner");
- Time.time=81;
- var anotherShelf=new ShopItemSpawner{itemPrefab=spawner.itemPrefab};
- anotherShelf.transform.position=shelfPos;
- Check(shopClient.BeforeShelfUpdate(anotherShelf) && shopClient.BeforeShelfUpdate(spawner) && spawner.Timer==0,
-    "a dormant Classic spawner will not restart the timer after another shelf prunes the expired replay");
- SessionGateway.Current=shopHostNet;
- Time.time=180; shopPeer.Sent.Clear(); shopHost.SendBaseline(shopPeer);
- Check(shopPeer.Sent.Count==0 && shopHost.BeforeShelfUpdate(spawner),"Classic join at 130 seconds cannot replay an expired sale");
- shopHost.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=1},shopPeer);
- Time.time=190; shopHost.SendBaseline(shopPeer);
- Check(shopPeer.Sent.Cast<ShopTakenMsg>().Single().RemainingMs==110000,"guest reports a new purchase, not the host deadline");
- // A duplicate during the same cooldown cannot extend the host deadline or its relay.
- shopHost.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos},shopPeer);
- Check(((ShopTakenMsg)shopHostNet.Sent.Last()).RemainingMs==110000,"a duplicate Classic report does not restart the host deadline");
- displayed=new ShipItem{Save=spawner.itemPrefab.Save}; shopArea=new ShopArea();
- displayed.Display(shopArea,shelfPos); spawner.Stock(displayed);
- UnityEngine.Object.Areas=new[]{shopArea};
- Time.time=200;
- shopHost.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos},shopPeer);
- UnityEngine.Object.Areas=Array.Empty<ShopArea>();
- Check(displayed.Destroyed && spawner.Empty && spawner.Timer==100,"the immediate loaded removal sets the native remainder before any spawner tick");
- Time.time=260;
- Check(!shopHost.BeforeShelfUpdate(spawner) && spawner.Timer==40,"the empty spawner mirrors the current Classic remaining time");
- shopHost.Clear(); shopPeer.Sent.Clear(); shopHost.SendBaseline(shopPeer);
- Check(shopPeer.Sent.Count==0 && shopHost.BeforeShelfUpdate(spawner),"Classic shelf replay is scoped to the session");
- Check(spawner.Timer==40 && !spawner.VanillaCanRestock(39) && spawner.VanillaCanRestock(1),
-    "Classic host to Solo keeps the native remainder, not immediate stock or 120 extra seconds");
- spawner.itemPrefab.Save.prefabIndex=ModConsumable.FirstBox;
- shopHost.OnShopTaken(new ShopTakenMsg{PrefabIndex=ModConsumable.FirstBox,Pos=shelfPos,RemainingMs=2000},null);
- shopHost.SendBaseline(shopPeer);
- Check(!shopHost.BeforeShelfUpdate(spawner) && shopPeer.Sent.Count==0 && spawner.Timer==0,"managed stock does not enter the ordinary Classic baseline or native timer");
- Time.realtimeSinceStartup+=3;
- Check(shopHost.BeforeShelfUpdate(spawner),"managed stock still expires in real time during a Classic pause");
- GameState.day=shopDay;
+ Time.realtimeSinceStartup=2;
+ shop.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
+ Check(shop.BeforeShelfUpdate(spawner),"a shelf notice outside a WorldServer session is ignored");
  EconomyOverhaulCompat.Present=false;
  BetterTradeBookCompat.Ready=false;
  var tradeSync=ItemSync.Instance;
@@ -926,41 +836,56 @@ public static class CompatChecks {
  EconomyOverhaulCompat.Present=false;
  tradeSync.IsClientSession=false;
  SessionGateway.IsDedicatedPlaying=true;
- SessionGateway.Current=shopClientNet;
- shopClient=new ShopSync();
- spawner.itemPrefab.Save.prefabIndex=3;
- CoopBehaviour.Instance=new CoopBehaviour{Net=shopHostNet,_sessionIsDedicated=true};
- int legacyShelfSends=shopHostNet.Sent.Count;
- Time.realtimeSinceStartup=70;
+ SessionGateway.Current=shopNet;
+ shopNet.Sent.Clear();
+ shop.OnShelfBought(3,shelfPos);
+ Check(shopNet.Sent.Single() is ShopTakenMsg && shop.BeforeShelfUpdate(spawner),
+    "the buyer reports the purchase and waits for the server's own cooldown notice");
+ Time.realtimeSinceStartup=2; CoordSpace.Ready=false;
  var serverShelfReceipt=new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000};
- staleShop.OnShopTaken(serverShelfReceipt,shopPeer);
- Check(serverShelfReceipt.RemainingMs==30000 && shopHostNet.Sent.Count==legacyShelfSends && !staleShop.BeforeShelfUpdate(spawner),
-    "a playing WorldServer applies its shelf cooldown without restamping or relaying through Classic");
- CoopBehaviour.Instance=null;
+ shop.OnShopTaken(serverShelfReceipt,null);
+ Time.realtimeSinceStartup=12; CoordSpace.Ready=true;
+ var displayed=new ShipItem{Save=spawner.itemPrefab.Save}; var shopArea=new ShopArea();
+ displayed.Display(shopArea,shelfPos); spawner.Stock(displayed);
+ Check(!shop.BeforeShelfUpdate(spawner) && displayed.Destroyed && shopArea.itemsForSale.Count==0 && spawner.Empty && spawner.Timer==0,
+    "a notice received before the origin was ready still removes the display created later");
+ Check(serverShelfReceipt.RemainingMs==30000 && shopNet.Sent.Count==1,"a shelf notice is applied without restamping or relaying it");
+ Time.realtimeSinceStartup=32;
+ Check(shop.BeforeShelfUpdate(spawner) && spawner.VanillaCanRestock(1),"the game restocks the shelf once the server deadline has passed");
+ displayed=new ShipItem{Save=spawner.itemPrefab.Save}; shopArea=new ShopArea();
+ displayed.Display(shopArea,shelfPos); spawner.Stock(displayed);
+ UnityEngine.Object.Areas=new[]{shopArea};
+ shop.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
+ UnityEngine.Object.Areas=Array.Empty<ShopArea>();
+ Check(displayed.Destroyed && spawner.Empty && !shop.BeforeShelfUpdate(spawner),"a loaded display is removed at once and its shelf is held");
+ shop.Clear();
+ Check(shop.BeforeShelfUpdate(spawner) && spawner.VanillaCanRestock(1),"a shelf notice does not outlive its session");
  Time.realtimeSinceStartup=100;
- shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
+ shop.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
  Time.realtimeSinceStartup=127;
- shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=5000},null);
+ shop.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=5000},null);
  Time.realtimeSinceStartup=130;
- Check(shopClient.BeforeShelfUpdate(spawner),"delayed ordinary Dedicated replay never extends an active cooldown");
- shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
- Check(!shopClient.BeforeShelfUpdate(spawner),"a subsequent Dedicated sale after expiry starts a new cooldown");
+ Check(shop.BeforeShelfUpdate(spawner),"delayed ordinary Dedicated replay never extends an active cooldown");
+ shop.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
+ Check(!shop.BeforeShelfUpdate(spawner),"a subsequent Dedicated sale after expiry starts a new cooldown");
  SessionGateway.SupportsShelfReservations=true;
- shopClient.Clear();
+ shop.Clear();
  var stacked=new Vector3{x=shelfPos.x,y=shelfPos.y+0.021f,z=shelfPos.z};
- shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=stacked,RemainingMs=30000},null);
- Check(shopClient.BeforeShelfUpdate(spawner),"a reserved shelf never removes the same prefab 2.1 cm below");
- shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
- Check(!shopClient.BeforeShelfUpdate(spawner),"reserved shelf replay still holds the exact native spawner");
+ shop.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=stacked,RemainingMs=30000},null);
+ Check(shop.BeforeShelfUpdate(spawner),"a reserved shelf never removes the same prefab 2.1 cm below");
+ shop.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
+ Check(!shop.BeforeShelfUpdate(spawner),"reserved shelf replay still holds the exact native spawner");
  SessionGateway.SupportsShelfReservations=false;
  spawner.itemPrefab.Save.prefabIndex=310;
  Time.realtimeSinceStartup=200;
- shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=310,Pos=shelfPos,RemainingMs=30000},null);
+ shop.OnShopTaken(new ShopTakenMsg{PrefabIndex=310,Pos=shelfPos,RemainingMs=30000},null);
  Time.realtimeSinceStartup=227;
- shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=310,Pos=shelfPos,RemainingMs=5000},null);
+ shop.OnShopTaken(new ShopTakenMsg{PrefabIndex=310,Pos=shelfPos,RemainingMs=5000},null);
  Time.realtimeSinceStartup=230;
- Check(!shopClient.BeforeShelfUpdate(spawner),"managed world-content stock retains its own replay policy");
- shopClient.Clear();
+ Check(!shop.BeforeShelfUpdate(spawner),"managed world-content stock retains its own replay policy");
+ Time.realtimeSinceStartup=233;
+ Check(shop.BeforeShelfUpdate(spawner),"managed stock expires in real time");
+ shop.Clear();
  SessionGateway.IsDedicatedPlaying=false;
  SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
  net=new CoopNet{Role=Role.Client};sync=new MarketSync(net);
