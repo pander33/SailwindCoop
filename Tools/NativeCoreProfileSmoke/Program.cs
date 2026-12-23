@@ -20,10 +20,35 @@ internal static class Program
                 {
                     foreach (var spec in new[] { NativeGameplayShape.Meals,NativeGameplayShape.Water,NativeGameplayShape.Charts,NativeGameplayShape.Caulk,NativeGameplayShape.Freight })
                         Console.WriteLine(spec+" => "+NativeGameplayShape.Digest(module,spec));
+                    var latest = SailwindBuildProfile.FindCatalog("1.0.6", "27613042", SailwindBuildProfile.Assembly106);
+                    bool is106 = module.Mvid == latest.ModuleId;
+                    string label = is106 ? "1.0.6" : "1.0.x";
                     using (var s = File.OpenRead(dll))
-                        Check(NativeGameplayShape.Verify(s,module.Mvid) == SailwindBuildProfile.SharedNative,"Qualified methods/fields differ.");
+                        Check(NativeGameplayShape.Verify(s,module.Mvid,label,out var layout) == SailwindBuildProfile.SharedNative &&
+                            layout != NativeMooringLayout.Unsupported, "Qualified methods/fields differ.");
+                    if (is106)
+                    {
+                        string Hash(string path)
+                        {
+                            using (var input = File.OpenRead(path))
+                            using (var sha = System.Security.Cryptography.SHA256.Create())
+                                return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "").ToLowerInvariant();
+                        }
+                        Check(Hash(dll) == latest.AssemblySha256 && Hash(Path.Combine(dir,"level24")) == latest.MissionSceneDigest &&
+                            Hash(Path.Combine(dir,"globalgamemanagers.assets")) == latest.MissionMetadataDigest, "Wrong 1.0.6 binaries or scene.");
+                        Check(NativeGameplayShape.MooringLayout(module,label) == NativeMooringLayout.SavedLength,
+                            "1.0.6 must restore the saved length after MoorTo.");
+                        var load = module.GetType("SaveableObject").Methods.Single(m => m.Name == "Load").Body.Instructions;
+                        var call = load.Single(i => i.Operand is MethodReference m && m.Name == "LoadLength");
+                        var originalCall = call.Operand;
+                        call.Operand = load.Single(i => i.Operand is MethodReference m && m.Name == "ForceMoorToClosest").Operand;
+                        Check(NativeGameplayShape.MooringLayout(module,label) == NativeMooringLayout.Unsupported,
+                            "Changing the length restore to a different dock operation must fail closed.");
+                        call.Operand = originalCall;
+                        Console.WriteLine("PASS 1.0.6 assembly, freight scene, dock registration and rope length restore. Changed layout refused.");
+                    }
                     using (var s = File.OpenRead(dll))
-                        Check(NativeGameplayShape.Verify(s,Guid.NewGuid()) == SailwindBuildCapability.None, "Disk module did not match loaded module.");
+                        Check(NativeGameplayShape.Verify(s,Guid.NewGuid(),label,out var mismatch) == SailwindBuildCapability.None && mismatch == NativeMooringLayout.Unsupported, "Disk module did not match loaded module.");
                     // Version/MVID and unrelated native code are outside the feature signatures.
                     module.Mvid = Guid.NewGuid();
                     module.GetType("PlayerEmbarkRadius").Name += "_hotfix";
@@ -32,9 +57,9 @@ internal static class Program
                         FieldAttributes.Private, module.TypeSystem.Int32));
                     Check(NativeGameplayShape.Digest(module, NativeGameplayShape.Meals) == NativeGameplayShape.MealsId,
                         "An unused, private, non-serialized diagnostic field is not a food contract.");
-                    var label = module.GetType("ShipItemSoup").Methods.Single(m => m.Name == "UpdateLookText").Body.Instructions
+                    var description = module.GetType("ShipItemSoup").Methods.Single(m => m.Name == "UpdateLookText").Body.Instructions
                         .First(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldstr);
-                    label.Operand = "localised pot description";
+                    description.Operand = "localised pot description";
                     Check(NativeGameplayShape.Digest(module, NativeGameplayShape.Meals) == NativeGameplayShape.MealsId &&
                         NativeGameplayShape.Digest(module, NativeGameplayShape.Water) == NativeGameplayShape.WaterId,
                         "A cosmetic shop label cannot disable eating or pouring.");

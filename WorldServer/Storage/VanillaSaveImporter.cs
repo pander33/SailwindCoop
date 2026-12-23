@@ -77,6 +77,11 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public static class VanillaSaveImporter
     {
+        // A nonzero dock slot in 1.0.6 carries the linear length in extraValue1.
+        // Slot 1 overlaps a fully lowered anchor. A fraction alone is never a rope.
+        internal static bool HasSavedMooringLength(float slot, float length) =>
+            slot >= 1f && slot < int.MaxValue && slot == Math.Floor(slot) && length > 0f && length <= 120f;
+
         private const int MaxSaveBytes = 64 * 1024 * 1024;
         private const int MaxRecords = 2000000;
         private const int MaxArrayLen = 8 * 1024 * 1024;
@@ -340,16 +345,18 @@ namespace SailwindCoop.WorldServer
                 }
                 if (ownerVessel == null) continue;
 
+                bool savedRope = offset < 8 && HasSavedMooringLength(obj.ExtraValue, obj.ExtraValue1);
                 // Lowered Anchor record stores rope length fraction (0..1) in extraValue.
-                if (obj.ExtraValue > 0.001f && obj.ExtraValue <= 1.05f && !ownerVessel.AnchorSet)
+                if (!savedRope && obj.ExtraValue > 0.001f && obj.ExtraValue <= 1.05f && !ownerVessel.AnchorSet)
                 {
                     ownerVessel.AnchorSet = true;
                     ownerVessel.AnchorLength = obj.ExtraValue;
                     continue;
                 }
 
-                // Moored PickupableBoatMooringRope sits at extraSetting == true with extraValue == 0 and real bollard world position.
-                if (offset < 8 && Math.Abs(obj.ExtraValue) <= 0.001f)
+                // A Unity registration slot is not a Dedicated dock hash. Use the saved
+                // bollard position for imported links, retaining legacy slot-zero recovery.
+                if (savedRope || (offset < 8 && Math.Abs(obj.ExtraValue) <= 0.001f))
                 {
                     float dist = Vector3.Distance(ownerVessel.RealPos, obj.Position);
                     ownerVessel.Moorings.Add(new MooringLinkDto
@@ -359,7 +366,7 @@ namespace SailwindCoop.WorldServer
                         TargetDockId = 0,
                         TargetBoatIndex = 0,
                         TargetCleatIndex = 0,
-                        SpringLength = Math.Max(1.5f, dist * 1.05f),
+                        SpringLength = savedRope ? obj.ExtraValue1 : Math.Max(1.5f, dist * 1.05f),
                         IsActive = true,
                         TargetRealPos = obj.Position,
                     });

@@ -430,7 +430,7 @@ internal static partial class Program
             Directory.CreateDirectory(root);
             try
             {
-                Test("1.0.5 and compatible hotfix reach spawn; mismatched or unqualified clients leave no profile", () => TestNativeDomainAdmission(root));
+                Test("1.0.5, 1.0.6 and compatible hotfix reach spawn; mismatched or unqualified clients leave no profile", () => TestNativeDomainAdmission(root));
                 Test("Exact native and per-feature profiles", TestSailwindBuildProfiles);
                 Console.WriteLine("Native domain admission: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;

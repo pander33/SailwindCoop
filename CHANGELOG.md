@@ -4,8 +4,9 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Target version **0.20.0**. Dedicated is the only supported multiplayer mode. Use Sailwind **1.0.4** and matching client and server builds (protocol **143**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+Target version **0.20.0**. Dedicated is the only supported multiplayer mode. Use Sailwind **1.0.6** and matching client and server builds (protocol **143**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
+- Sailwind 1.0.6 clients recognize the updated prefab references and restore the saved rope length when a boat is moored again. The Dedicated protocol remains 143.
 - Retired client config keys: `Network.ListenIp`, `Server.AnnounceOnLan`, `Steam.FriendsOnly`, `Steam.JoinId`, `Save.CoopSaveSlot`, `Save.ForceHostSaveOnJoin`, `Save.PauseHostOnJoin`, `Save.AutoSyncEmbeddedWorldOnStop`, `Coop.HostMode`, `Economy.SharedWallet`, `Economy.ClassicHostCarrierTransactions`, `Economy.ClassicLanCartIdentity`, `Economy.ClassicLanCartPeer`, `Economy.ClassicHostRentals`, `Dice.AllowStakes`, `Gameplay.KnockdownByItems`, and `Gameplay.CatchThrownItems`. Old values have no effect. Set Dedicated access and address in the server configuration; choose a treasury when creating a team.
 - Source compatibility: mods that used the retired public `CoopConfig` fields, `HostModeMultiShip`, `HostModeClassicP2P`, or `IsClassicP2PHostMode` must remove those dependencies. This does not change the documented Mod API.
 - The current Dedicated server and client must be updated together. The complete native consumption adapter now batches soup input while one confirmation is pending. Eating a strange mushroom durably commits the item and nourishment; the separate temporary effect can be lost when a client disconnects before receiving the result or closes before the vanilla dose completes.

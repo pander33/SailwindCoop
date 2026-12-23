@@ -16,13 +16,20 @@ internal static partial class Program
             current.MissionSceneDigest != live.MissionSceneDigest && current.MissionMetadataDigest != live.MissionMetadataDigest,
             "1.0.5 has a separately surveyed assembly, scene and metadata.");
 
-        const SailwindBuildCapability qualified104And105 = SailwindBuildCapability.VanillaMissionScene |
+        var latest = SailwindBuildProfile.FindCatalog("1.0.6", "27613042", SailwindBuildProfile.Assembly106);
+        Assert(latest != null && latest.ModuleId == new Guid("13f021ee-fed6-4005-b1a5-d0f7dbe59990") &&
+            latest.MissionSceneDigest != current.MissionSceneDigest && latest.MissionMetadataDigest != current.MissionMetadataDigest &&
+            SailwindBuildProfile.FindClient("1.0.6", SailwindBuildProfile.Assembly105) == null &&
+            SailwindBuildProfile.FindCatalog("1.0.6", "27539301", SailwindBuildProfile.Assembly106) == null,
+            "1.0.6 must match its own binary and survey.");
+
+        const SailwindBuildCapability qualifiedShared = SailwindBuildCapability.VanillaMissionScene |
             SailwindBuildCapability.NativeConsumptionV1 | SailwindBuildCapability.DeckCharts |
             SailwindBuildCapability.NativeWater | SailwindBuildCapability.NativeCaulk;
-        foreach (var profile in new[] { live, current })
+        foreach (var profile in new[] { live, current, latest })
             foreach (SailwindBuildCapability feature in Enum.GetValues(typeof(SailwindBuildCapability)))
             {
-                bool expected = feature != SailwindBuildCapability.None && (feature & qualified104And105) == feature;
+                bool expected = feature != SailwindBuildCapability.None && (feature & qualifiedShared) == feature;
                 Assert(profile.Supports(feature) == expected,
                     "the exact " + profile.GameVersion + " profile grants only independently verified capabilities: " + feature);
             }

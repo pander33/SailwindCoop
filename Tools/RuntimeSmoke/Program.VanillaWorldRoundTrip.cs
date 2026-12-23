@@ -452,18 +452,48 @@ internal static partial class Program
             object identity = quaternion.GetProperty("identity").GetValue(null);
             var add = plugin.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true)
                 .GetMethod("TryAddVanillaBoatAttachment", BindingFlags.Static | BindingFlags.NonPublic);
-            bool Attachment(int idx, bool anchor, float x) =>
-                (bool)add.Invoke(null, new[] { anchorSave, vessel, (object)10, idx, Activator.CreateInstance(vector, x, 0f, 0f), identity, anchor });
+            bool Attachment(int idx, bool anchor, float x, int slot = 0, float length = 0f) =>
+                (bool)add.Invoke(null, new[] { anchorSave, vessel, (object)10, idx, Activator.CreateInstance(vector, x, 0f, 0f), identity, anchor, slot, length });
             Assert(!Attachment(25, true, 0f) && !Attachment(19, true, 200f) &&
-                   Attachment(19, true, 0f) && Attachment(11, false, 8f) && !Attachment(11, false, 8f),
+                   Attachment(11, false, 8f, 1, 4.25f) && !Attachment(11, false, 8f) &&
+                   Attachment(12, false, 6f, 37, 5.5f) && Attachment(13, false, 3f) && Attachment(19, true, 0f),
                 "Boat attachments must use bounded unique native scene records near the corresponding hull");
             import = new object[] { Bytes(anchorSave), "reimport-attachments", null, null, null };
             Assert((bool)importer.Invoke(null, import), "Native attachment records could not be re-imported");
-            object restoredVessel = ((System.Collections.IDictionary)db.GetField("Vessels").GetValue(import[2])).Values.Cast<object>().Single();
-            Assert((bool)vesselType.GetField("AnchorSet").GetValue(restoredVessel) &&
-                   Math.Abs((float)vesselType.GetField("AnchorLength").GetValue(restoredVessel) - 0.6f) < 0.0001f &&
-                   ((System.Collections.IList)vesselType.GetField("Moorings").GetValue(restoredVessel)).Count == 1,
-                "Lowered anchor and moored rope must survive native export record re-import");
+            void CheckRopes(object state)
+            {
+                object ship = ((System.Collections.IDictionary)db.GetField("Vessels").GetValue(state)).Values.Cast<object>().Single();
+                var links = (System.Collections.IList)vesselType.GetField("Moorings").GetValue(ship);
+                Assert((bool)vesselType.GetField("AnchorSet").GetValue(ship) &&
+                    (float)vesselType.GetField("AnchorLength").GetValue(ship) == 0.6f && links.Count == 3,
+                    "Dock slot 1 became an anchor or a rope disappeared.");
+                void CheckLink(int index, float x, float length)
+                {
+                    object link = links[index];
+                    object Field(string name) => link.GetType().GetField(name).GetValue(link);
+                    Assert((byte)Field("MooringIndex") == index && (int)Field("TargetDockId") == 0 &&
+                        (float)vector.GetField("x").GetValue(Field("TargetRealPos")) == x &&
+                        (float)Field("SpringLength") == length, "Native dock position or linear length lost.");
+                }
+                CheckLink(0, 8f, 4.25f);
+                CheckLink(1, 6f, 5.5f);
+            }
+            CheckRopes(import[2]);
+            string moored = Path.Combine(tempRoot, "moored-106");
+            pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null,
+                new[] { anchorSave, Bytes(anchorSave), moored, "Moored", (object)player });
+            CheckRopes(ReadPack(moored));
+
+            // A factory-rig hull and its two length-bearing ropes have no customization.
+            customization.SetValue(hull, null);
+            list.RemoveAt(4); // anchor
+            list.RemoveAt(3); // legacy slot zero
+            string factory = Path.Combine(tempRoot, "moored-106-factory");
+            pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null,
+                new[] { anchorSave, Bytes(anchorSave), factory, "Factory", (object)player });
+            var fleet = (System.Collections.IDictionary)db.GetField("Vessels").GetValue(ReadPack(factory));
+            Assert(fleet.Count == 1 && ((System.Collections.IList)vesselType.GetField("Moorings")
+                .GetValue(fleet.Values.Cast<object>().Single())).Count == 2, "Factory ropes became extra hulls.");
         });
     }
 }

@@ -61,6 +61,12 @@ Domain notes:
   A relayed drop returns the end to the deck if the Moor request is still waiting for its dock.
   Requests with a dock identity wait for that identity. Position lookup is used for messages
   without an identity.
+  On Sailwind 1.0.6 the client calls `LoadLength` after `MoorTo` so the next native update keeps
+  the restored spring length. Dedicated protocol 143 already sends dock identity and length.
+  The client checks the native layout locally during admission. Vanilla saves use `extraValue`
+  for a registered dock slot and `extraValue1` for linear length. Import uses the saved bollard
+  position because the native slot is local to the scene. Export writes a positive slot only
+  if the loaded registry resolves the matching dock. Slot zero keeps vanilla's nearest-dock fallback.
   Game 0.40.1 parents a moored rope to `Refs.shiftingWorld` (0.40: under the dock's spring), so
   `MooringSync.DockFor` takes the dock from the spring's GameObject, never from the rope's parent.
 - **Anchor:** bound through `RopeControllerAnchor.joint` (`Anchor.Awake` moves it above the hull).

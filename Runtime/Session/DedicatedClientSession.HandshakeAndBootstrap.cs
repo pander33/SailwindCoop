@@ -547,6 +547,13 @@ namespace SailwindCoop.Runtime
                 // A server advertises the independent adapter only after opt-in.
                 _offeredHandTransfers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
                 if (_offeredHandTransfers) coreFeatures |= HelloExtClientFeatures.HandTransfersV1;
+                // Dedicated sends dock identity and length explicitly. Each client must
+                // be able to project that state into its own verified native layout.
+                if (NativeSailwindBuild.MooringLayout == NativeMooringLayout.Unsupported)
+                {
+                    EndLink("native-mooring-build-mismatch", "The installed game has an unsupported mooring save layout.");
+                    return;
+                }
                 _offeredNativeDomains = ack.NativeDomainContracts;
                 if (!_offeredNativeDomains && !SailwindBuildProfile.AcceptsNative(Application.version, NativeDomainContract.None,
                     SailwindBuildCapability.NativeConsumptionV1))

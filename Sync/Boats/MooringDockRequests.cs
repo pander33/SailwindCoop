@@ -845,6 +845,21 @@ namespace SailwindCoop.Sync
             SendRopeState(index);
         }
 
+        // A Dedicated dock hash is not a native registration slot. Only export
+        // a slot that still resolves to this exact bollard in the loaded scene.
+        internal static int NativeSaveSlot(MooringLinkDto link)
+        {
+            if (!Runtime.NativeSailwindBuild.SavesMooringLength || Moorings.instance == null ||
+                !CoordSpace.Ready || link.TargetRealPos == Vector3.zero) return 0;
+            var docks = Moorings.instance.moorings;
+            if (docks == null) return 0;
+            var dock = FindHandoverDock(link, ref docks);
+            if (dock == null || (CoordSpace.LocalToReal(dock.transform.position) - link.TargetRealPos).sqrMagnitude > 0.04f)
+                return 0;
+            int slot = dock.mooringIndex;
+            return slot > 0 && slot < docks.Length && docks[slot] == dock ? slot : 0;
+        }
+
         private static GPButtonDockMooring FindHandoverDock(
             MooringLinkDto entry,
             ref GPButtonDockMooring[] sceneDocks,

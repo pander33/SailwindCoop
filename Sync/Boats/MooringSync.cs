@@ -675,11 +675,27 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        // Bind lazily so older game assemblies never need to resolve LoadLength.
+        private static Action<PickupableBoatMooringRope, float> _loadLength;
+
         private static void ApplyLength(PickupableBoatMooringRope rope, float lengthSq)
         {
+            if (float.IsNaN(lengthSq) || float.IsInfinity(lengthSq)) return;
+            float length = Mathf.Sqrt(Mathf.Max(0f, lengthSq));
+            if (Runtime.NativeSailwindBuild.SavesMooringLength)
+            {
+                // In 1.0.6 Update recalculates the spring unless LoadLength also sets
+                // lengthKnown and the linear save value after MoorTo.
+                if (_loadLength == null)
+                    _loadLength = (Action<PickupableBoatMooringRope, float>)Delegate.CreateDelegate(
+                        typeof(Action<PickupableBoatMooringRope, float>),
+                        typeof(PickupableBoatMooringRope).GetMethod("LoadLength", new[] { typeof(float) }));
+                _loadLength(rope, length);
+                return;
+            }
             rope.currentRopeLengthSquared = lengthSq;
             var spring = GetMooredSpring(rope);
-            if (spring != null) spring.maxDistance = Mathf.Sqrt(Mathf.Max(0f, lengthSq)); // Sqrt of a negative is NaN in the joint
+            if (spring != null) spring.maxDistance = length;
         }
 
         // Helpers

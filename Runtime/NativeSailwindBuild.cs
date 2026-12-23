@@ -18,6 +18,9 @@ namespace SailwindCoop.Runtime
         // fallback contracts do not impersonate a previously surveyed build.
         internal static SailwindBuildProfile ObservedExactProfile => _profile;
 
+        internal static NativeMooringLayout MooringLayout { get; private set; }
+        internal static bool SavesMooringLength => MooringLayout == NativeMooringLayout.SavedLength;
+
         // Called once from the plugin startup, before Harmony. Feature checks
         // never read the native DLL, even when a patch is rebuilt or a peer joins.
         internal static void Initialize()
@@ -37,6 +40,8 @@ namespace SailwindCoop.Runtime
                     if (found != null && loaded == found.ModuleId)
                     {
                         _profile = found;
+                        MooringLayout = found.AssemblySha256 == SailwindBuildProfile.Assembly106
+                            ? NativeMooringLayout.SavedLength : NativeMooringLayout.Legacy;
                         if (found.Supports(SailwindBuildCapability.NativeConsumptionV1))
                             _nativeCapabilities = NativeGameplayAssets.Verify(Application.dataPath);
                         VerifyMissionScene(found);
@@ -46,7 +51,8 @@ namespace SailwindCoop.Runtime
                     else if (SailwindBuildProfile.IsNativePatchFamily(label))
                     {
                         input.Position = 0;
-                        var code = NativeGameplayShape.Verify(input, loaded);
+                        var code = NativeGameplayShape.Verify(input, loaded, label, out var layout);
+                        MooringLayout = layout;
                         var prefabs = NativeGameplayAssets.Verify(Application.dataPath);
                         _nativeCapabilities = code & prefabs;
                         if ((code & SailwindBuildCapability.VanillaMissionScene) != 0)
@@ -64,13 +70,14 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        // A DLL-only hotfix may use either surveyed freight scene. A changed scene cannot
+        // A DLL-only hotfix may use a surveyed freight scene. A changed scene cannot
         // change server hand-in positions, port regions or grants solely via its version label.
         private static bool VerifyKnownFreightData()
         {
             try
             {
-                foreach (var known in new[] { SailwindBuildProfile.FindClient("1.0.5", SailwindBuildProfile.Assembly105),
+                foreach (var known in new[] { SailwindBuildProfile.FindClient("1.0.6", SailwindBuildProfile.Assembly106),
+                    SailwindBuildProfile.FindClient("1.0.5", SailwindBuildProfile.Assembly105),
                     SailwindBuildProfile.FindClient("1.0.4", SailwindBuildProfile.Assembly104) })
                     if (MatchFile("level24", known.MissionSceneDigest) && MatchFile("globalgamemanagers.assets", known.MissionMetadataDigest))
                         return true;

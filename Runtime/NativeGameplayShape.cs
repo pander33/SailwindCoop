@@ -11,6 +11,8 @@ using SailwindCoop.Net;
 
 namespace SailwindCoop.Runtime
 {
+    internal enum NativeMooringLayout { Unsupported, Legacy, SavedLength }
+
     // BepInEx already ships Cecil. Read metadata only; never load or invoke a game's methods.
     // Hash the adapter's own types, member signatures and normalized code, not numeric tokens,
     // MVID, build labels or unrelated classes. The assembly must still match the running module.
@@ -46,11 +48,27 @@ namespace SailwindCoop.Runtime
         internal const string ChartsId = "c67fa8fb7d9e8faab5e6539c782ef60855f89dde07e246a242fb1b62d3554584";
         internal const string FreightId = "7ab04ff4e8f76e523c57ac3653acb468d160437c8b9444ea123e39253e2e8d01";
 
-        internal static SailwindBuildCapability Verify(Stream source, Guid runningModule)
+        // 27613042 restores extraValue1 after MoorTo, and slot zero uses ForceMoorToClosest.
+        // Include the registration and update paths that assign the slot and latch lengthKnown.
+        private const string Mooring = "PickupableBoatMooringRope:MoorTo,LoadLength,ForceMoorToClosest,Update,ExtraLateUpdate Moorings:RegisterMoorings SaveableObject:Load";
+        private const string Mooring106Id = "7c91fd62cb7c3491ad6b909f0837fa0c6c78e739a2f055afe6f02321a7bc03f2";
+
+        internal static NativeMooringLayout MooringLayout(ModuleDefinition module, string label)
         {
+            var rope = module.GetType("PickupableBoatMooringRope");
+            if (rope == null) return NativeMooringLayout.Unsupported;
+            if (label != "1.0.6" && !rope.Methods.Any(m => m.Name == "LoadLength") &&
+                !rope.Fields.Any(f => f.Name == "lengthKnown")) return NativeMooringLayout.Legacy;
+            return Digest(module, Mooring) == Mooring106Id ? NativeMooringLayout.SavedLength : NativeMooringLayout.Unsupported;
+        }
+
+        internal static SailwindBuildCapability Verify(Stream source, Guid runningModule, string label, out NativeMooringLayout mooring)
+        {
+            mooring = NativeMooringLayout.Unsupported;
             using (var module = ModuleDefinition.ReadModule(source))
             {
                 if (runningModule == Guid.Empty || module.Mvid != runningModule) return SailwindBuildCapability.None;
+                mooring = MooringLayout(module, label);
                 var flags = SailwindBuildCapability.None;
                 if (Digest(module, Meals) == MealsId) flags |= SailwindBuildCapability.NativeConsumptionV1;
                 if (Digest(module, Water) == WaterId) flags |= SailwindBuildCapability.NativeWater;

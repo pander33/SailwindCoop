@@ -244,6 +244,7 @@ namespace SailwindCoop.Sync
             UnityEngine.Quaternion sourcePlayerRot = UnityEngine.Quaternion.identity;
             if (source.savedObjects != null)
             {
+                var factoryRopeScenes = new HashSet<int>();
                 bool anyCustomizationSeen = false;
                 bool anyExtraSeen = false;
                 for (int i = 0; i < source.savedObjects.Count; i++)
@@ -264,8 +265,16 @@ namespace SailwindCoop.Sync
                     }
                     if (obj.customization != null) anyCustomizationSeen = true;
                     if (obj.extraSetting) anyExtraSeen = true;
+                    if (obj.extraSetting && obj.customization == null &&
+                        VesselCatalogService.Default.TryGetVessel(obj.sceneIndex, out var hull) && !hull.IsHouse)
+                        for (int child = 1; child <= 8; child++) factoryRopeScenes.Add(obj.sceneIndex + child);
                 }
 
+                // Factory hulls can have no customization. Their attached ropes also
+                // have extraSetting set, and must not reserve a second vessel.
+                bool IsSavedRope(SaveObjectData obj) =>
+                    factoryRopeScenes.Contains(obj.sceneIndex) && VanillaSaveImporter.HasSavedMooringLength(obj.extraValue, obj.extraValue1) &&
+                    !VesselCatalogService.Default.TryGetVessel(obj.sceneIndex, out _);
                 var reservedBoatIndices = new HashSet<ushort>();
                 // Pass 1: reserve explicit positive scene indices of owned boats so fallback allocations cannot collide.
                 for (int i = 0; i < source.savedObjects.Count; i++)
@@ -274,7 +283,7 @@ namespace SailwindCoop.Sync
                     if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue ||
                         WorldPortCatalog.IsHouseSceneIndex((ushort)obj.sceneIndex)) continue;
                     bool isOwnedBoat = anyCustomizationSeen ? (obj.customization != null && obj.extraSetting)
-                                     : anyExtraSeen ? obj.extraSetting
+                                     : anyExtraSeen ? obj.extraSetting && !IsSavedRope(obj)
                                      : true;
                     if (isOwnedBoat)
                         reservedBoatIndices.Add((ushort)obj.sceneIndex);
@@ -287,7 +296,7 @@ namespace SailwindCoop.Sync
                     if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue ||
                         WorldPortCatalog.IsHouseSceneIndex((ushort)obj.sceneIndex)) continue;
                     bool isOwnedBoat = anyCustomizationSeen ? (obj.customization != null && obj.extraSetting)
-                                     : anyExtraSeen ? obj.extraSetting
+                                     : anyExtraSeen ? obj.extraSetting && !IsSavedRope(obj)
                                      : true;
                     if (!isOwnedBoat) continue;
 
@@ -471,14 +480,15 @@ namespace SailwindCoop.Sync
                     }
                     if (ownerVessel == null) continue;
 
-                    if (obj.extraValue > 0.001f && obj.extraValue <= 1.05f && !ownerVessel.AnchorSet)
+                    bool savedRope = offset < 8 && VanillaSaveImporter.HasSavedMooringLength(obj.extraValue, obj.extraValue1);
+                    if (!savedRope && obj.extraValue > 0.001f && obj.extraValue <= 1.05f && !ownerVessel.AnchorSet)
                     {
                         ownerVessel.AnchorSet = true;
                         ownerVessel.AnchorLength = obj.extraValue;
                         continue;
                     }
 
-                    if (offset < 8 && Math.Abs(obj.extraValue) <= 0.001f)
+                    if (savedRope || (offset < 8 && Math.Abs(obj.extraValue) <= 0.001f))
                     {
                         float dist = UnityEngine.Vector3.Distance(ownerVessel.RealPos, obj.position);
                         ownerVessel.Moorings.Add(new MooringLinkDto
@@ -488,7 +498,7 @@ namespace SailwindCoop.Sync
                             TargetDockId = 0,
                             TargetBoatIndex = 0,
                             TargetCleatIndex = 0,
-                            SpringLength = Math.Max(1.5f, dist * 1.05f),
+                            SpringLength = savedRope ? obj.extraValue1 : Math.Max(1.5f, dist * 1.05f),
                             IsActive = true,
                             TargetRealPos = obj.position,
                         });

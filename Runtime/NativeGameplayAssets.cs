@@ -36,16 +36,32 @@ namespace SailwindCoop.Runtime
                 if (line.Length > 8192 || rows.Count >= 128) throw Invalid();
                 rows.Add(new Row(line));
             }
+            // Unity inserted a MonoScript in 27613042. Only that exact metadata table may
+            // translate the surveyed script pointers. Keep hashing the script bodies, file IDs,
+            // type layouts, prefab slots and all other bytes against the original v1 contract.
+            bool shifted;
+            try
+            {
+                using (var file = File.OpenRead(Path.Combine(path, "globalgamemanagers.assets")))
+                using (var sha = SHA256.Create())
+                    shifted = string.Equals(BitConverter.ToString(sha.ComputeHash(file)).Replace("-", ""),
+                        SailwindBuildProfile.Metadata106, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            { return SailwindBuildCapability.None; }
+
             var accepted = Domains;
             foreach (var group in rows.GroupBy(r => r.File, StringComparer.Ordinal))
             {
                 try
                 {
                     var requested = new HashSet<long>(group.SelectMany(r => r.Directory ? r.Ids.Take(1) : r.Ids));
+                    if (shifted && group.Key == "globalgamemanagers.assets")
+                        requested = new HashSet<long>(requested.Select(Script106));
                     using (var file = File.OpenRead(Path.Combine(path, group.Key)))
                     {
                         var index = new Index(file, requested);
-                        foreach (var row in group) if (!index.Matches(file, row)) accepted &= ~row.Domain;
+                        foreach (var row in group) if (!index.Matches(file, row, shifted)) accepted &= ~row.Domain;
                     }
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException ||
@@ -60,6 +76,9 @@ namespace SailwindCoop.Runtime
                     accepted &= ~domain;
             return accepted;
         }
+
+        // The first affected script in this manifest is CookableFoodSoup (308 -> 309).
+        private static long Script106(long id) => id >= 308 ? checked(id + 1) : id;
 
         private sealed class Row
         {
@@ -140,7 +159,7 @@ namespace SailwindCoop.Runtime
                     }
                 }
             }
-            internal bool Matches(Stream file, Row row)
+            internal bool Matches(Stream file, Row row, bool shifted)
             {
                 if (_externals.Length < row.Externals.Length || !row.Externals.SequenceEqual(_externals.Take(row.Externals.Length)))
                     return false;
@@ -150,10 +169,18 @@ namespace SailwindCoop.Runtime
                 {
                     foreach (var id in row.Directory ? row.Ids.Take(1) : row.Ids)
                     {
-                        if (!_objects.TryGetValue(id, out var o)) return false;
+                        long actual = shifted && row.File == "globalgamemanagers.assets" ? Script106(id) : id;
+                        if (!_objects.TryGetValue(actual, out var o)) return false;
                         w.Write(id); w.Write(o.Layout.Class); if (o.Layout.Script != null) w.Write(o.Layout.Script); w.Write(o.Layout.Hash);
                         var raw = new byte[o.Size];
                         file.Position = o.Start; ReadInto(file, raw);
+                        if (shifted && o.Layout.Class == 114)
+                        {
+                            if (raw.Length < 28 || !BitConverter.IsLittleEndian) return false;
+                            long script = BitConverter.ToInt64(raw, 20);
+                            if (script == 308) return false;
+                            if (script > 308) BitConverter.GetBytes(script - 1).CopyTo(raw, 20);
+                        }
                         if (!row.Directory) { w.Write(raw.Length); w.Write(raw); }
                         else
                         {

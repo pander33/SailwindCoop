@@ -2,7 +2,7 @@
 
 This guide explains how co-op gameplay works for actions that behave differently from single-player Sailwind.
 
-The Dedicated server owns world state and character progress. Use Sailwind **1.0.4** and matching
+The Dedicated server owns world state and character progress. Use Sailwind **1.0.6** and matching
 SailwindCoop client and server builds (protocol **143**). Previous multiplayer world profiles are
 not migrated. Keep their files separately and start in a new directory, or restore a compatible
 Dedicated backup.

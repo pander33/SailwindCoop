@@ -1,7 +1,7 @@
 # ⚓ SailwindCoop — Multiplayer & Co-op Mod
 
 [![Version](https://img.shields.io/github/v/release/pander33/SailwindCoop?label=version&color=blue)](https://github.com/pander33/SailwindCoop/releases/latest)
-[![Game](https://img.shields.io/badge/game-Sailwind%201.0.4-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
+[![Game](https://img.shields.io/badge/game-Sailwind%201.0.6-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/pander33/SailwindCoop/blob/main/LICENSE)
 
@@ -9,7 +9,7 @@ A multiplayer and co-op mod for Sailwind by **pander33**. Sail one ship together
 separate ships across different archipelagos in a persistent Dedicated world.
 
 - **Development version:** 0.20.0
-- **Requirements:** Sailwind 1.0.4, BepInEx 5.x, and matching client and Dedicated server builds (protocol 143).
+- **Requirements:** Sailwind 1.0.6, BepInEx 5.x, and matching client and Dedicated server builds (protocol 143).
 - **Hosting:** Run `SailwindCoop.Server` on Windows, Linux, or Docker. The game client only joins Dedicated worlds.
 - **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Old multiplayer
   worlds are not migrated or replaced. New worlds use the full gameplay profile without feature switches.

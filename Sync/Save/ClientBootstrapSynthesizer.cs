@@ -1269,7 +1269,7 @@ namespace SailwindCoop.Sync
                     if (component == null || component.sceneIndex <= scene || component.sceneIndex >= registry.Length ||
                         registry[component.sceneIndex] != component) continue;
                     TryAddVanillaBoatAttachment(container, vessel, scene, component.sceneIndex,
-                        link.TargetRealPos, component.transform.rotation, false);
+                        link.TargetRealPos, component.transform.rotation, false, MooringSync.NativeSaveSlot(link), link.SpringLength);
                 }
             }
         }
@@ -1283,7 +1283,8 @@ namespace SailwindCoop.Sync
         }
 
         internal static bool TryAddVanillaBoatAttachment(SaveContainer container, VesselRecord vessel,
-            int hullScene, int attachmentScene, Vector3 realPosition, Quaternion rotation, bool anchor)
+            int hullScene, int attachmentScene, Vector3 realPosition, Quaternion rotation, bool anchor,
+            int dockSlot = 0, float springLength = 0f)
         {
             if (attachmentScene <= hullScene || attachmentScene > hullScene + 10 ||
                 attachmentScene >= BoatClonePolicy.FirstClonedSceneIndex ||
@@ -1295,8 +1296,9 @@ namespace SailwindCoop.Sync
             foreach (SaveObjectData entry in container.savedObjects)
                 if (entry != null && entry.sceneIndex == attachmentScene)
                     return false;
+            bool savedRope = !anchor && VanillaSaveImporter.HasSavedMooringLength(dockSlot, springLength);
             container.savedObjects.Add(new SaveObjectData(realPosition, rotation, Quaternion.identity,
-                attachmentScene, true, length, 0f, 0f, null, null, null));
+                attachmentScene, true, savedRope ? dockSlot : length, savedRope ? springLength : 0f, 0f, null, null, null));
             return true;
         }
 
