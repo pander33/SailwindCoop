@@ -272,7 +272,7 @@ namespace SailwindCoop.Runtime
             _clock = clock;
 
             Bootstrap = new ClientBootstrapSynthesizer();
-            Bubbles = new BubbleClientController(_authority, _boats);
+            Bubbles = new BubbleClientController(_authority, _boats, () => JoinTicket);
             Handovers = new VesselHandoverClient(_authority, _boats, Bubbles);
             FarBoats = new FarBoatRenderer(_authority);
             WaveSlewer = new CrestPhaseSlewer(clock);

@@ -214,6 +214,51 @@ internal static partial class Program
                     !Body(Hull(vessel), Hull(sub, vessel, hullRefit: true)) &&
                     !Body(Hull(sub, vessel, rootRefit: true), Hull(vessel)),
                     "a proven same-body geometric hull uses its root lease; a missing root or either suspended refit denies the entire body");
+                // A server assignment can arrive on the control lane before the first manifest or pose.
+                var msgType = assembly.GetType("SailwindCoop.Net.BubbleAssignMsg", true);
+                bubbles.GetType().GetProperty("ScopedAuthorityEnabled", hidden).SetValue(bubbles, true);
+                var protocol = assembly.GetType("SailwindCoop.Net.Protocol", true);
+                byte[] WorldAssignPacket(ushort[] sim, ushort[] slaved, ushort[] pendingBoats, uint epoch)
+                {
+                    var msg = Activator.CreateInstance(msgType);
+                    msgType.GetField("BubbleId").SetValue(msg, 3u);
+                    msgType.GetField("BubbleEpoch").SetValue(msg, epoch);
+                    msgType.GetField("LeaderNetId").SetValue(msg, 7u);
+                    msgType.GetField("SimulatedBoatIndices").SetValue(msg, sim);
+                    msgType.GetField("SlavedBoatIndices").SetValue(msg, slaved);
+                    msgType.GetField("PendingHandoverBoatIndices").SetValue(msg, pendingBoats);
+                    var writer = (LiteNetLib.Utils.NetDataWriter)protocol.GetMethod("Write").Invoke(null, new[] { msg });
+                    return writer.CopyData();
+                }
+                bool WorldAssign(ushort[] sim, ushort[] slaved, ushort[] pendingBoats, uint epoch = 2)
+                {
+                    var reader = new LiteNetLib.Utils.NetDataReader(WorldAssignPacket(sim, slaved, pendingBoats, epoch));
+                    object kind = Enum.ToObject(assembly.GetType("SailwindCoop.Net.MsgType", true), reader.GetByte());
+                    var msg = protocol.GetMethod("ReadBody").Invoke(null, new[] { kind, (object)reader });
+                    Assert(msg?.GetType() == msgType && reader.EndOfData, "assignment is a complete wire-valid packet");
+                    return (bool)bubbles.GetType().GetMethod("OnBubbleAssign").Invoke(bubbles, new object[] { msg, 7u, true });
+                }
+                bool Independent(ushort boat) => (bool)bubbles.GetType().GetMethod("IsIndependentWorldVesselIndex", hidden)
+                    .Invoke(bubbles, new object[] { boat });
+                const ushort promoted = (2 << 8) | vessel, following = (3 << 8) | vessel, pendingOnly = (4 << 8) | vessel;
+                // Native Unity time is not hosted by this managed smoke. Seed only incidental timing state,
+                // never a lease, manifest, assignment or server-evidence bit.
+                ((System.Collections.Generic.HashSet<ushort>)bubbles.GetType().GetField("_freshColdWakeupBoats", hidden).GetValue(bubbles)).Remove(vessel);
+                var fixtureTimes = (IDictionary)bubbles.GetType().GetField("_pendingHandoverReleaseAt", hidden).GetValue(bubbles);
+                fixtureTimes[promoted] = 0f; fixtureTimes[pendingOnly] = 0f;
+                var explicitlyMentioned = new[] { promoted, following, pendingOnly };
+                bool DeniedInBothOrders(ushort index) => !Body(Hull(vessel), Hull(index, vessel)) &&
+                    !Body(Hull(index, vessel), Hull(vessel));
+                Assert(WorldAssign(new[] { vessel, promoted, pendingOnly }, new[] { following }, new[] { promoted }) &&
+                    Mass(vessel) && explicitlyMentioned.All(DeniedInBothOrders),
+                    "before any individual manifest or driven body, assigned pending/slaved/withdrawn indices cannot borrow a root lease in either order");
+                Assert(WorldAssign(new[] { vessel }, Array.Empty<ushort>(), Array.Empty<ushort>()) &&
+                    explicitlyMentioned.All(DeniedInBothOrders) && Body(Hull(sub, vessel), Hull(vessel)),
+                    "withdrawn WorldServer indices stay independent until teardown; untouched geometry stays covered");
+                Assert(!WorldAssign(new[] { vessel }, new[] { sub }, Array.Empty<ushort>(), epoch: 1) &&
+                    Body(Hull(sub, vessel), Hull(vessel)), "a stale rejected assignment must not poison a legitimate geometric alias");
+                bubbles.GetType().GetMethod("Clear").Invoke(bubbles, null);
+                PublishManifest(vesselId, 1); Assign(2); RequireLease(); Grant(2);
                 // Even an index with the shape of a synthetic sub-hull owns its grant if the WorldServer registered it.
                 var secondId = Guid.NewGuid();
                 PublishManifest(secondId, 1, sub);
@@ -226,6 +271,7 @@ internal static partial class Program
                 authorityType.GetMethod("ConfigureScopedLeases", hidden).Invoke(authority, new object[] { true, new[] { sub } });
                 Assert(!Body(Hull(vessel), Hull(sub, vessel)), "second hull revocation closes the whole native body");
                 bubbles.GetType().GetMethod("RemoveVessel").Invoke(bubbles, new object[] { sub });
+                Assert(DeniedInBothOrders(sub), "removing an independently registered vessel cannot authorize its old slot through the root");
                 Assign(2);
                 Flag("_scopedLiveReceived", false);
                 Assert(!Mass(vessel) && !Visible(vessel), "cached lease and pending teleport cannot run during provisional Playing");
@@ -255,15 +301,43 @@ internal static partial class Program
                 Assert(Begin(currentPeer) && Use(vessel) && poses.Count == 0, "The new exact cut clears the previous pose set");
                 poses.Add(42u, Activator.CreateInstance(poseType));
 
+                // Keep one genuine, now-withdrawn assignment from this join for the ticket-replacement check.
+                ((System.Collections.Generic.HashSet<ushort>)bubbles.GetType().GetField("_freshColdWakeupBoats", hidden).GetValue(bubbles)).Remove(vessel);
+                Assert(WorldAssign(new[] { vessel }, new[] { following }, null, epoch: 3) &&
+                    WorldAssign(new[] { vessel }, Array.Empty<ushort>(), null, epoch: 3) &&
+                    Mass(vessel) && DeniedInBothOrders(following), "a withdrawn slot is independently fenced on this join");
                 Peer(previousPeer);
                 Assert(Actor(currentPeer, 42) == 0 && Actor(previousPeer, 42) == 42 && !Use(vessel) && !Begin(currentPeer),
                     "A peer replacement invalidates the observed poses immediately");
                 Assert(Begin(previousPeer) && poses.Count == 0, "The newly selected peer starts with no previously observed activity");
+                Assert(Independent(following), "changing only the peer cannot forget the current join's retired slots");
                 beginJoin.Invoke(join, Array.Empty<object>());
-                Assert(!Use(vessel), "Even reused session and peer identifiers cannot keep poses across join attempts");
+                Assert(!Use(vessel) && !Independent(following),
+                    "a new ticket invalidates old activity and retired-slot evidence, even before module teardown");
                 Assign(4, leader: 8);
                 Assert(!Begin(previousPeer) && !Use(vessel), "A follower cannot read or record activity for another simulator");
                 Assert(Visible(vessel) && !Mass(vessel), "followers may use the explicit wake but may not run physical mass");
+                // Also verify ordinary module teardown clears independently of ticket rollover.
+                bubbles.GetType().GetMethod("RemoveVessel").Invoke(bubbles, new object[] { pendingOnly });
+                Assert(Independent(pendingOnly), "an authoritative removal before a manifest is itself evidence");
+                var module = Activator.CreateInstance(assembly.GetType("SailwindCoop.Runtime.BubblesDedicatedModule", true), new[] { dedicated });
+                module.GetType().GetMethod("OnTeardown").Invoke(module, null);
+                Assert(!Independent(pendingOnly), "normal Bubbles module teardown drops negative evidence");
+                authorityType.GetMethod("Reset").Invoke(authority, null);
+                PublishManifest(vesselId, 1);
+                Assign(5); RequireLease(); Grant(5);
+                // Send a wire-valid same-epoch assignment from the previous peer into the real receive callback.
+                // AutoRecycle leaves the unread position observable; no network manager is ever started.
+                var listener = (LiteNetLib.INetEventListener)dedicated;
+                var net = new LiteNetLib.NetManager(listener) { AutoRecycle = true };
+                var packet = (LiteNetLib.NetPacketReader)Activator.CreateInstance(typeof(LiteNetLib.NetPacketReader), hidden,
+                    null, new object[] { net, null }, null);
+                var bytes = WorldAssignPacket(new[] { vessel }, new[] { pendingOnly }, null, 5);
+                packet.SetSource(bytes);
+                listener.OnNetworkReceive((LiteNetLib.NetPeer)currentPeer, packet, 0, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                Assert(packet.AvailableBytes == bytes.Length && !Independent(pendingOnly) &&
+                    Body(Hull(vessel), Hull(pendingOnly, vessel)),
+                    "the retired peer cannot poison an unmentioned geometric alias after rejoin, even with matching world/bubble epoch");
                 Phase("Failed");
                 coopType.GetField("_loadedDedicatedWorldCopy", hidden).SetValue(runtime, true);
                 Assert(!Mass(vessel) && !Visible(vessel), "detached WorldServer scenes cannot keep an earlier override");

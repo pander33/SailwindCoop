@@ -20,6 +20,11 @@ namespace SailwindCoop.Sync
 
         private readonly CoopSessionContext _authority;
         private readonly BoatSync _boats;
+        // A server slot may be assigned or withdrawn before any manifest/pose. It never becomes a
+        // locally derived geometric alias during this join. This is negative evidence, not a grant.
+        private readonly System.Collections.BitArray _worldVesselSlots = new System.Collections.BitArray(1 << 16);
+        private readonly Func<long> _currentJoinTicket;
+        private long _worldVesselSlotsTicket;
         private readonly List<ushort> _simulatedBoats = new List<ushort>();
         // Reuse storage, never the hierarchy: refits and a new leader can change rope order.
         private readonly List<RopeController> _farRopes = new List<RopeController>();
@@ -70,10 +75,34 @@ namespace SailwindCoop.Sync
             return snapshot;
         }
 
-        public BubbleClientController(CoopSessionContext authority, BoatSync boats)
+        public BubbleClientController(CoopSessionContext authority, BoatSync boats) : this(authority, boats, null) { }
+
+        internal BubbleClientController(CoopSessionContext authority, BoatSync boats, Func<long> currentJoinTicket)
         {
             _authority = authority ?? throw new ArgumentNullException(nameof(authority));
             _boats = boats;
+            _currentJoinTicket = currentJoinTicket;
+        }
+
+        private void SyncWorldVesselSlotsTicket()
+        {
+            long ticket = _currentJoinTicket?.Invoke() ?? 0L;
+            if (ticket == _worldVesselSlotsTicket) return;
+            _worldVesselSlots.SetAll(false);
+            _worldVesselSlotsTicket = ticket;
+        }
+
+        private void RememberWorldVesselSlots(ushort[] indices)
+        {
+            if (indices == null) return;
+            for (int i = 0; i < indices.Length; i++) _worldVesselSlots[indices[i]] = true;
+        }
+
+        internal bool IsIndependentWorldVesselIndex(ushort boat)
+        {
+            SyncWorldVesselSlotsTicket();
+            return _worldVesselSlots[boat] || _knownVesselStates.ContainsKey(boat) ||
+                _authority.SimulatesBoat(boat) || _authority.DrivesRemoteBoat(boat);
         }
 
         public void RegisterBootstrapVessels(JoinBootstrapData bootstrap)
@@ -202,6 +231,8 @@ namespace SailwindCoop.Sync
 
         public void RemoveVessel(ushort boatIndex)
         {
+            SyncWorldVesselSlotsTicket();
+            _worldVesselSlots[boatIndex] = true;
             _vesselIdsByBoat.Remove(boatIndex);
             _knownVesselStates.Remove(boatIndex);
             _simulatedBoats.Remove(boatIndex);
@@ -275,6 +306,11 @@ namespace SailwindCoop.Sync
                 return false;
             }
 
+            // Only accepted assignments can fence geometric aliases; a delayed rejected packet cannot.
+            SyncWorldVesselSlotsTicket();
+            RememberWorldVesselSlots(msg.SimulatedBoatIndices);
+            RememberWorldVesselSlots(msg.SlavedBoatIndices);
+            RememberWorldVesselSlots(msg.PendingHandoverBoatIndices);
             _authority.ConfigureScopedLeases(ScopedAuthorityEnabled, msg.PendingHandoverBoatIndices);
 
             ModFeatures lostProducers = ProducerFeatures.GetValueOrDefault() & ~msg.ProducerFeatures.GetValueOrDefault();
@@ -1209,6 +1245,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            _worldVesselSlots.SetAll(false);
             _simulatedBoats.Clear();
             _slavedBoats.Clear();
             _pendingHandoverReleaseAt.Clear();

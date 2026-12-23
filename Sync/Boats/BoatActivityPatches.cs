@@ -137,9 +137,10 @@ namespace SailwindCoop.Sync
             {
                 if (_denied) return false;
                 _seen = true;
-                bool ownIdentity = runtime?.Dedicated?.Bubbles?.TryGetKnownVesselState(hull, out _) == true;
-                _denied = hull == BoatLocator.NoBoat || hullRefit || (!ownIdentity && rootRefit) ||
-                    !CanAuthorHullPhysics(runtime, ownIdentity ? hull : sameBodyRoot);
+                bool worldSlot = runtime?.Dedicated?.Bubbles?.IsIndependentWorldVesselIndex(hull) == true ||
+                    BoatSync.IsHandoverAwaitingSnapshot(hull);
+                _denied = hull == BoatLocator.NoBoat || hullRefit || (!worldSlot && rootRefit) ||
+                    !CanAuthorHullPhysics(runtime, worldSlot ? hull : sameBodyRoot);
                 return !_denied;
             }
         }
