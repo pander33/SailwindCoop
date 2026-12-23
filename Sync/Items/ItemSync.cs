@@ -487,11 +487,13 @@ namespace SailwindCoop.Sync
                         !IsBeltProjectionPending(e.InstanceId) && !PreserveStoredItemOnPromotion(e))
                         SetPuppet(e, DeckAuthorityHeld(e), e.Item.itemRigidbodyC);
                 }
+                PublishUnansweredItems();
                 _refreshTimer = 2f;
             }
             else
             {
                 _pendingDedicatedManifest = false;
+                SendUnpublishedItems();
                 _blockedDeckSpawns.Clear();
                 _authorSpawnRetries.Clear();
                 _pendingDynamic.Clear();

@@ -93,6 +93,21 @@ namespace SailwindCoop.Sync
         /// that item's host copy and must wait for it rather than create a second one.</summary>
         internal bool Awaits(uint request, System.Func<T, bool> exists)
             => requests.TryGetValue(request, out var pending) && exists(pending.Item);
+        /// <summary>Items still waiting for the leader's answer. Their requests are forgotten: this player
+        /// leads now and publishes them itself. A request whose item was already sold is kept for its receipt.</summary>
+        internal List<T> TakeUnanswered(System.Func<T, bool> mayPublish)
+        {
+            var items = new List<T>();
+            var taken = new List<uint>();
+            foreach (var pair in requests)
+                if (pair.Value.HostId == 0 && !pair.Value.Sold && mayPublish(pair.Value.Item))
+                {
+                    items.Add(pair.Value.Item);
+                    taken.Add(pair.Key);
+                }
+            foreach (uint request in taken) requests.Remove(request);
+            return items;
+        }
         internal void Clear() => requests.Clear();
         internal int Count => requests.Count;
         /// <summary>Drops the requests that already have a host id and whose item no longer exists:

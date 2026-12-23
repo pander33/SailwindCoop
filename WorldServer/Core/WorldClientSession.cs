@@ -186,6 +186,8 @@ namespace SailwindCoop.WorldServer
         internal readonly FreightSpawnLease[] SpawningFreight = new FreightSpawnLease[CrewMissionStateMsg.MaxMissions];
         internal ulong RequiredReputationGeneration;
         internal long NextReputationProjectionWallMs;
+        /// <summary>Logic time of the last demotion from bubble leader, 0 if never.</summary>
+        internal long LostLeaderAtMs;
         public long LastCharStateLogicMs = -60000L;
         public long LastRepSyncLogicMs = -60000L;
         public byte SleepPresenceFlags;
