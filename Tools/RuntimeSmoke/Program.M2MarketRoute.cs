@@ -1,7 +1,4 @@
-using System;
 using System.Linq;
-using System.Reflection;
-using System.Runtime.Serialization;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
@@ -17,48 +14,17 @@ internal static partial class Program
         var market = module.MainModule.Types.Single(t => t.Name == "MarketSync");
         var stock = market.Methods.Single(m => m.Name == "TickHost").Body.Instructions.ToList();
         int Call(string name) => stock.FindIndex(i => i.Operand is MethodReference method && method.Name == name);
-        Assert(Call("get_IsDedicatedPlaying") >= 0 && Call("get_ClassicHost") > Call("get_IsDedicatedPlaying") &&
-            Call("TryApplyNativeMarketContinuation") > Call("get_ClassicHost") &&
-            Call("ReadyClientIds") > Call("TryApplyNativeMarketContinuation"),
-            "Dedicated stock must continue before the guarded Classic peer path");
-
-        WithRuntimeAssembly(asm =>
+        Assert(Call("TryApplyNativeMarketContinuation") >= 0 && Call("SendMod") > Call("TryApplyNativeMarketContinuation"),
+            "the economy leader must apply the server's market clocks before it publishes stock");
+        // The market and the Economy Overhaul adapter talk only to the server session.
+        foreach (var type in module.MainModule.Types.Where(t => t.Name == "MarketSync" || t.Name == "MarketPatches" ||
+            t.Name == "EconomyOverhaulCompat").SelectMany(t => t.NestedTypes.Concat(new[] { t })))
         {
-            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
-            var coopType = asm.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
-            var active = coopType.GetProperty("Instance");
-            var previousCoop = active.GetValue(null);
-            var coop = FormatterServices.GetUninitializedObject(coopType);
-            var type = asm.GetType("SailwindCoop.Sync.MarketSync", true);
-            var instance = type.GetProperty("Instance");
-            var previous = instance.GetValue(null);
-            var netType = asm.GetType("SailwindCoop.Net.CoopNet", true);
-            var net = FormatterServices.GetUninitializedObject(netType);
-            var role = netType.GetProperty("Role");
-            var link = netType.GetProperty("State");
-            role.SetValue(net, Enum.Parse(role.PropertyType, "Host"));
-            link.SetValue(net, Enum.Parse(link.PropertyType, "Connected"));
-            var oldRoute = type.GetProperty("ClassicHost", hidden);
-            var copy = coopType.GetField("_loadedDedicatedWorldCopy", hidden);
-
-            try
-            {
-                active.SetValue(null, coop);
-                var production = Activator.CreateInstance(type, nonPublic: true);
-                var legacy = Activator.CreateInstance(type, net);
-                Assert(oldRoute.GetValue(production) == null && ReferenceEquals(oldRoute.GetValue(legacy), net),
-                    "only an explicit connected Classic host may offer old stock and fees outside Dedicated");
-                link.SetValue(net, Enum.Parse(link.PropertyType, "Connecting"));
-                Assert(oldRoute.GetValue(legacy) == null, "an unopened Classic route cannot publish");
-                link.SetValue(net, Enum.Parse(link.PropertyType, "Connected"));
-                copy.SetValue(coop, true);
-                Assert(oldRoute.GetValue(legacy) == null, "a retained Dedicated scene cannot inherit the Classic market");
-            }
-            finally
-            {
-                instance.SetValue(null, previous);
-                active.SetValue(null, previousCoop);
-            }
-        });
+            Assert(type.Fields.All(f => f.FieldType.Name != "CoopNet"), "a market keeps a Classic transport: " + type.Name);
+            foreach (var method in type.Methods)
+                Assert(method.Parameters.All(p => p.ParameterType.Name != "CoopNet") && (!method.HasBody ||
+                    !method.Body.Instructions.Any(i => i.Operand is MethodReference called && called.DeclaringType.Name == "CoopNet")),
+                    "a market path reaches the Classic transport: " + type.Name + "." + method.Name);
+        }
     }
 }

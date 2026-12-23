@@ -22,13 +22,13 @@ namespace SailwindCoop.Sync
             internal static FieldInfo[] Boat, Report, Book;
             internal static ConstructorInfo NewBoat, NewReport, NewBook, NewReportList, NewBoatList, NewBookList;
             internal static MethodInfo BlocksGameplay, KnownGroup, Clocked;
-            internal static Guid Writer, Viewer, Classic;
+            internal static Guid Writer, Viewer;
             internal static ulong Published, Viewed;
-            internal static EoTraderFleetMsg Seed, LatestClassic;
+            internal static EoTraderFleetMsg Seed;
             internal static EoTraderFleetState View;
             internal static object AppliedSeedTo, AppliedViewTo;
             internal static bool ViewPending;
-            internal static float NextPublish, NextQuery;
+            internal static float NextQuery;
 
             internal static FieldInfo PlayerBook, Indexed, Reclassed;
             internal static FieldInfo[] PortHistory, Entry, Departure;
@@ -427,17 +427,11 @@ namespace SailwindCoop.Sync
         private static bool BeforeLogicalFleetTick(double __0)
         {
             if (!TraderFleetReady) return true;
-            var net = CoopBehaviour.Instance?.Net;
             if (SessionGateway.IsDedicatedCatchingUp &&
                 SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124)) return false;
-            if (!SessionGateway.IsGameplayConnected()) return true;
-            if (LogicalDedicated())
-            {
-                if (SessionGateway.IsEconomyAuthority())
-                    return !AwaitingFleetSeed() && MarketSync.Instance?.PauseNativeMarketProgress == false;
-            }
-            else if (CoopNet.IsP2PHost(net) || SessionGateway.IsDedicatedActive ||
-                !SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature)) return true;
+            if (!SessionGateway.IsGameplayConnected() || !LogicalDedicated()) return true;
+            if (SessionGateway.IsEconomyAuthority())
+                return !AwaitingFleetSeed() && MarketSync.Instance?.PauseNativeMarketProgress == false;
             try
             {
                 if (LogicalFleet.AppliedViewTo == null ||
@@ -474,7 +468,7 @@ namespace SailwindCoop.Sync
             catch (Exception ex) { Fault("logical trader fleet binding", ex); }
         }
 
-        internal static void ReceiveTraderFleet(CoopNet net, EoTraderFleetMsg msg, NetPeer fromPeer)
+        internal static void ReceiveTraderFleet(EoTraderFleetMsg msg, NetPeer fromPeer)
         {
             if (!TraderFleetReady || !SessionGateway.CanReceiveModState() || SessionGateway.IsReceivingUnreliable() ||
                 !SessionGateway.HasRemoteModFeature(EoTraderFleetMsg.Feature) ||
@@ -489,7 +483,7 @@ namespace SailwindCoop.Sync
                         LogicalFleet.Seed = msg;
                     return;
                 }
-                if (msg.Stage != EoTraderFleetMsg.Phase.View || CoopNet.IsP2PHost(net) ||
+                if (msg.Stage != EoTraderFleetMsg.Phase.View ||
                     (LogicalFleet.View != null && msg.Lease == LogicalFleet.Viewer && msg.Sequence <= LogicalFleet.Viewed)) return;
                 var snapshot = EoTraderFleetState.Decode(msg.Data);
                 LogicalFleet.View = snapshot;
@@ -557,35 +551,11 @@ namespace SailwindCoop.Sync
                     LogicalFleet.AppliedViewTo = world;
                     LogicalFleet.ViewPending = false;
                 }
-
-                bool classic = CoopNet.IsP2PHost(CoopBehaviour.Instance?.Net) && SessionGateway.HasAnyModPeer(EoTraderFleetMsg.Feature);
-                if (!classic || Time.unscaledTime < LogicalFleet.NextPublish) return;
-                LogicalFleet.NextPublish = Time.unscaledTime + 2.5f;
-                var data = LogicalFleet.Capture(world).Encode();
-                if (LogicalFleet.Classic == System.Guid.Empty) LogicalFleet.Classic = System.Guid.NewGuid();
-                var msg = new EoTraderFleetMsg
-                {
-                    Stage = EoTraderFleetMsg.Phase.View, Lease = LogicalFleet.Classic,
-                    Sequence = ++LogicalFleet.Published, Data = data
-                };
-                LogicalFleet.LatestClassic = msg;
-                SessionGateway.SendMod(msg, EoTraderFleetMsg.Feature);
             }
-            catch (Exception ex)
-            {
-                LogicalFleet.NextPublish = Time.unscaledTime + 2.5f;
-                Fault("logical trader fleet update", ex);
-            }
+            catch (Exception ex) { Fault("logical trader fleet update", ex); }
         }
 
-        internal static void SendTraderFleetBaseline(CoopNet net, NetPeer peer)
-        {
-            if (LogicalFleet.LatestClassic != null && CoopNet.IsP2PHost(net) &&
-                SessionGateway.HasPeerModFeature(EoTraderFleetMsg.Feature))
-                SessionGateway.Send(LogicalFleet.LatestClassic);
-        }
-
-        private static bool FleetOwnsTraderVisuals(CoopNet net) => TraderFleetReady &&
+        private static bool FleetOwnsTraderVisuals() => TraderFleetReady &&
             LogicalFleet.AppliedViewTo != null && !SessionGateway.IsEconomyAuthority();
 
         // Handle demotion in receive order, including a loss and re-grant in one Unity frame.
@@ -599,13 +569,13 @@ namespace SailwindCoop.Sync
 
         private static void ClearTraderFleet()
         {
-            LogicalFleet.Seed = LogicalFleet.LatestClassic = null;
+            LogicalFleet.Seed = null;
             LogicalFleet.View = null;
-            LogicalFleet.Writer = LogicalFleet.Viewer = LogicalFleet.Classic = System.Guid.Empty;
+            LogicalFleet.Writer = LogicalFleet.Viewer = System.Guid.Empty;
             LogicalFleet.Published = LogicalFleet.Viewed = 0;
             LogicalFleet.AppliedSeedTo = LogicalFleet.AppliedViewTo = null;
             LogicalFleet.ViewPending = false;
-            LogicalFleet.NextPublish = LogicalFleet.NextQuery = 0;
+            LogicalFleet.NextQuery = 0;
         }
     }
 }

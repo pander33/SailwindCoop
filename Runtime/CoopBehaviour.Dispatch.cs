@@ -380,10 +380,10 @@ namespace SailwindCoop.Runtime
                     else Offices?.ReceivePayWages(admin, fromPeer);
                     break;
                 case MsgType.EoTraderVisual:
-                    EconomyOverhaulCompat.ReceiveTraderVisuals(legacyTransport, (EoTraderVisualMsg)msg, fromPeer);
+                    EconomyOverhaulCompat.ReceiveTraderVisuals((EoTraderVisualMsg)msg, fromPeer);
                     break;
                 case MsgType.EoTraderFleet:
-                    EconomyOverhaulCompat.ReceiveTraderFleet(legacyTransport, (EoTraderFleetMsg)msg, fromPeer);
+                    EconomyOverhaulCompat.ReceiveTraderFleet((EoTraderFleetMsg)msg, fromPeer);
                     break;
                 case MsgType.OfficeState:
                     Offices.Receive((OfficeStateMsg)msg);
@@ -488,8 +488,6 @@ namespace SailwindCoop.Runtime
                         if (ok && netId != 0)
                         {
                             Shipyard.SendBaseline(fromPeer);
-                            EconomyOverhaulCompat.SendTraderVisualBaseline(legacyTransport, fromPeer);
-                            EconomyOverhaulCompat.SendTraderFleetBaseline(legacyTransport, fromPeer);
                             Items.SendTradeSaleBaseline(fromPeer);
                             Missions.SendBaseline(fromPeer);
                             ResendBoatState();

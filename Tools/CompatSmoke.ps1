@@ -315,7 +315,7 @@ public static class CompatChecks {
  static void Check(bool ok,string name){if(!ok)throw new Exception(name);passed++;Console.WriteLine("PASS "+name);}
  static MarketSync Client(out CoopNet net){
  Time.unscaledTime=0; Port.ports=new[]{new Port{Market=new IslandMarket{currentSupply=new float[]{10}}},new Port{Market=new IslandMarket{currentSupply=new float[]{20}}}};
- net=new CoopNet{Role=Role.Client}; var sync=new MarketSync(net);
+ net=new CoopNet{Role=Role.Client}; var sync=new MarketSync();
  sync.OnEconomyState(new EconomyStateMsg{Ports=new[]{new MarketPort{Port=0,Supply=new float[]{10}},new MarketPort{Port=1,Supply=new float[]{20}}},HasFx=true,Rates=new double[]{1,2,3,4},Basis=new double[]{1,2,3,4},Smooth=new double[]{1,2,3,4}});
  return sync;
  }
@@ -357,11 +357,8 @@ public static class CompatChecks {
  sync.Clear();sync.OnEconomyState(new EconomyStateMsg{AckSeq=2});
  Check(EconomyOverhaulCompat.Fx[0]==1.5,"session clear discards old host currency base");
  sync=Client(out net);Trade(sync,0,-1);
- var hostNet=new CoopNet{Role=Role.Host};var host=new MarketSync(hostNet);Port.ports[0].Market.currentSupply[0]=10;host.Tick();hostNet.Sent.Clear();
- Port.ports[0].Market.currentSupply[0]++;host.OnEconomyDelta((EconomyDeltaMsg)net.Sent[0],new NetPeer());Time.unscaledTime=1;host.Tick();
- SessionGateway.Current=net;
- var reply=(EconomyStateMsg)hostNet.Sent[0];sync.OnEconomyState(reply);
- Check(reply.AckSeq==1 && reply.Ports.Length==0 && Port.ports[0].Market.currentSupply[0]==10,"actual host ack-only reply reconciles on actual client");
+ sync.OnEconomyState(new EconomyStateMsg{AckSeq=1});
+ Check(Port.ports[0].Market.currentSupply[0]==10,"an ack-only reply drops the acknowledged change from the shown stock");
  var guestView=new Dictionary<string,string>{{"unrelated","keep"},{"SailwindCoop.EO.FeeReputation.Steam.76561234567890123","45,0,0,200"}};
  Check(ClassicEconomyReputation.StripFromGuestSnapshot(guestView) && guestView.Count==1 && guestView["unrelated"]=="keep" &&
       !ClassicEconomyReputation.StripFromGuestSnapshot(guestView),"a guest snapshot drops only the fee reputation older versions kept");
@@ -369,10 +366,7 @@ public static class CompatChecks {
  sync.OnEconomyState(new EconomyStateMsg{AckSeq=1,ClassicFeeLevels=new byte[]{1}});
  sync.OnEconomyState(new EconomyStateMsg{AckSeq=1,ClassicCargo=new ClassicCargoEntry[0]});
  Check(Port.ports[0].Market.currentSupply[0]==9,"a reserved Classic payload neither acknowledges nor changes the market");
- sync=Client(out net);Trade(sync,0,-1);Port.ports[0].Market.currentSupply[0]=10;
- SessionGateway.Current=hostNet;
- host.OnEconomyDelta((EconomyDeltaMsg)net.Sent[0],new NetPeer());host.Tick();
- Check(Port.ports[0].Market.currentSupply[0]==10 && ((EconomyStateMsg)hostNet.Sent.Last()).AckSeq==1,"duplicate Classic market delta re-acks without changing supply");
+ var hostNet=new CoopNet{Role=Role.Host};
  net=new CoopNet{Role=Role.Client};var finance=new FinancedCargoSync();var item=new ShipItem{Save=new SaveablePrefab{instanceId=7}};
  Check(finance.Blocks(item),"before baseline the loaded loan record protects cargo");
  EconomyOverhaulCompat.TestCargo[7]=new EconomyOverhaulCompat.LoanRecord{loan=true};
@@ -440,35 +434,18 @@ public static class CompatChecks {
  int detachedScans=EconomyOverhaulCompat.LoanScans;
  finance.Tick(true);
  Check(hostNet.Sent.Count==2 && EconomyOverhaulCompat.LoanScans==detachedScans,"a detached world copy neither scans nor publishes loans");
- var quietNet=new CoopNet{Role=Role.Host,PeerFeatures=ModFeatures.None};
- var quietMarket=new MarketSync(quietNet);
- int loanScans=EconomyOverhaulCompat.LoanScans,fxScans=EconomyOverhaulCompat.FxScans;
- quietMarket.Tick();
- Check(quietNet.Sent.Count==0 && EconomyOverhaulCompat.LoanScans==loanScans && EconomyOverhaulCompat.FxScans==fxScans,
-       "host skips market work when no guest supports it");
  EconomyOverhaulCompat.Present=false;EconomyOverhaulCompat.MarketsOn=false;
- quietNet.PeerFeatures=ModFeatures.EconomyOverhaul|ModFeatures.SharedMarkets;Time.unscaledTime+=2;
- quietMarket.Tick();
- Check(quietNet.Sent.Count==1 && quietNet.Sent[0] is EconomyStateMsg vm0 && vm0.VanillaStock &&
-       EconomyOverhaulCompat.LoanScans==loanScans && EconomyOverhaulCompat.FxScans==fxScans,
-       "host without EO shares vanilla markets to connected guests while skipping EO scans");
- // Vanilla live economy: P2P client buys water, host applies delta and publishes updated stock, FX rates sync too.
+ // Vanilla live economy: a follower buys water, the economy leader applies the delta; only the server moves FX rates.
  CurrencyMarket.instance=new CurrencyMarket{currentPrices=new[]{1f,0.5f,0.5f,2f}};
  CurrencyExchangeUI.instance=new CurrencyExchangeUI();
  EconomyUI.instance=new EconomyUI();
  Port.ports=new[]{new Port{Market=new IslandMarket{currentSupply=new[]{20f},knownPrices=new[]{new PriceReport()}}}};
- var vHostNet=new CoopNet{Role=Role.Host,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
  var vClientNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
- var vHost=new MarketSync(vHostNet); var vClient=new MarketSync(vClientNet);
- SessionGateway.Current=vHostNet;
- Time.unscaledTime+=2; vHost.Tick();
- var vSeed=(EconomyStateMsg)vHostNet.Sent.Single();
- Check(vSeed.VanillaStock && vSeed.Ports.Single().Supply[0]==20f && vSeed.HasFx && vSeed.Rates[0]==1.0,
-       "vanilla P2P host publishes live port stock and currency rates without any mods");
- SessionGateway.Current=vClientNet;
+ var vClient=new MarketSync();
+ var vSeed=new EconomyStateMsg{VanillaStock=true,HasFx=true,Rates=new[]{1.0,0.5,0.5,2.0},Ports=new[]{new MarketPort{Port=0,Supply=new[]{20f}}}};
  vClient.OnEconomyState(vSeed);
  Check(vClient.Mirrors && vClient.MirrorsVanilla && Port.ports[0].Market.PriceUpdates==1 && EconomyUI.instance.Refreshes==1,
-       "vanilla P2P client mirrors markets and refreshes EconomyUI on snapshot");
+       "vanilla follower mirrors markets and refreshes EconomyUI on snapshot");
  vClient.BeginTrade();
  Port.ports[0].Market.currentSupply[0]-=2f;
  CurrencyMarket.instance.currentPrices[0]+=0.1f;
@@ -476,19 +453,19 @@ public static class CompatChecks {
  var vDelta=(EconomyDeltaMsg)vClientNet.Sent.Single();
  Check(vDelta.Changes.Single().Delta==-2f && Math.Abs(vDelta.Rates[0]-0.1)<0.001,
        "vanilla client sends stock and currency trade deltas");
+ SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=true;
+ var vLeader=new MarketSync();
  Port.ports[0].Market.currentSupply[0]=20f; CurrencyMarket.instance.currentPrices[0]=1f;
- vHostNet.Sent.Clear();
- SessionGateway.Current=vHostNet;
- vHost.OnEconomyDelta(vDelta,new NetPeer());
- Check(Port.ports[0].Market.currentSupply[0]==18f && Math.Abs(CurrencyMarket.instance.currentPrices[0]-1.1f)<0.001f,
-       "vanilla P2P host applies client stock and currency deltas immediately");
- Time.unscaledTime+=2; vHost.Tick();
- var vReply=(EconomyStateMsg)vHostNet.Sent.Single();
- Check(vReply.VanillaStock && vReply.AckSeq==vDelta.Seq && vReply.Ports.Single().Supply[0]==18f,
-       "vanilla P2P host broadcasts updated supply and acknowledges client trade");
+ vLeader.OnEconomyDelta(vDelta,new NetPeer());
+ Check(Port.ports[0].Market.currentSupply[0]==18f && CurrencyMarket.instance.currentPrices[0]==1f,
+       "the economy leader applies a follower's stock delta and leaves currency rates to the server");
+ SessionGateway.DedicatedEconomyAuthority=false;
+ vLeader.OnEconomyDelta(vDelta,new NetPeer());
+ Check(Port.ports[0].Market.currentSupply[0]==18f,"a follower never applies another player's market delta");
  // Vanilla live economy on Dedicated: both economy authority and non-authority send trades as deltas and receive canonical stock.
  SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=true;
  var vDedNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
+ int fxScans=EconomyOverhaulCompat.FxScans;
  var vDed=new MarketSync();
  Port.ports[0].Market.currentSupply[0]=20f;
  vDed.BeginTrade();
@@ -497,6 +474,7 @@ public static class CompatChecks {
  Check(vDedNet.Sent.Count==2 && vDedNet.Sent[0] is EconomyStateMsg vs0 && vs0.VanillaStock &&
        vDedNet.Sent[1] is EconomyDeltaMsg && ((EconomyDeltaMsg)vDedNet.Sent[1]).Changes.Single().Delta==-3f,
        "vanilla dedicated economy authority seeds market and sends its own trade as a delta");
+ Check(EconomyOverhaulCompat.FxScans==fxScans,"a world without EO never scans EO rates");
  var vd1=(EconomyDeltaMsg)vDedNet.Sent[1];
  vDed.OnEconomyState(new EconomyStateMsg{VanillaStock=true,MarketRevision=2,Ports=new[]{new MarketPort{Port=0,Supply=new[]{18f}}}});
  Check(Port.ports[0].Market.currentSupply[0]==15f,
@@ -522,7 +500,7 @@ public static class CompatChecks {
  SessionGateway.SupportsVanillaWarehouseStockFence=true;
  SessionGateway.DedicatedEconomyAuthority=true;
  net=new CoopNet{Role=Role.Client,State=LinkState.Connected,HostModFeatures=ModFeatures.None};
- var warehouseSync=new MarketSync(net);
+ var warehouseSync=new MarketSync();
  var warehouseMarket=new IslandMarket{currentSupply=new[]{8f,9f},knownPrices=new[]{new PriceReport()}};
  Port.ports=new[]{new Port{Market=warehouseMarket}};
  var warehouseUi=new EconomyUI{SelectedMarket=warehouseMarket,currentSelectedGood=1};
@@ -568,7 +546,7 @@ public static class CompatChecks {
  // Stale unacknowledged pending trade on dedicated authority times out instead of deadlocking TickHost forever.
  SessionGateway.DedicatedEconomyAuthority=true;
  var vTimeoutNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
- var vTimeout=new MarketSync(vTimeoutNet);
+ var vTimeout=new MarketSync();
  Time.unscaledTime=100f;
  vTimeout.BeginTrade(); Port.ports[0].Market.currentSupply[0]-=1f; vTimeout.EndTrade();
  vTimeoutNet.Sent.Clear();
@@ -839,7 +817,7 @@ public static class CompatChecks {
  shop.Clear();
  SessionGateway.IsDedicatedPlaying=false;
  SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
- net=new CoopNet{Role=Role.Client};sync=new MarketSync(net);
+ net=new CoopNet{Role=Role.Client};sync=new MarketSync();
  var missing=new Port();
  Port.ports=Enumerable.Range(0,33).Select(i=>i==2 ? missing : new Port{Market=new IslandMarket{currentSupply=new[]{0f}}}).ToArray();
  var full=new EconomyStateMsg{Ports=Enumerable.Range(0,33).Select(i=>new MarketPort{Port=(short)i,Supply=new[]{10f*(i+1)}}).ToArray()};
@@ -871,7 +849,7 @@ public static class CompatChecks {
  // Exercise the real network receive, promotion, deferred paint and publish paths.
  SessionGateway.IsDedicatedPlaying=true; SessionGateway.DedicatedEconomyAuthority=false;
  var clockNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.SharedMarkets|ModFeatures.EoMarketContinuation124|ModFeatures.EconomyOverhaul};
- var clockSync=new MarketSync(clockNet);
+ var clockSync=new MarketSync();
  var late=new Port();Port.ports=new[]{late};
  CoopBehaviour.Instance=new CoopBehaviour{Net=clockNet};
  var book=new EconomyUI();

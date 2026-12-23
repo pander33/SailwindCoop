@@ -134,7 +134,7 @@ namespace SailwindCoop.Sync
             catch (Exception ex) { Fault("before trader begin", ex); return true; }
         }
 
-        internal static void ReceiveTraderVisuals(CoopNet net, EoTraderVisualMsg message, NetPeer fromPeer)
+        internal static void ReceiveTraderVisuals(EoTraderVisualMsg message, NetPeer fromPeer)
         {
             if (!TraderVisualsReady || !SessionGateway.CanReceiveModState() ||
                 !SessionGateway.HasRemoteModFeature(EoTraderVisualMsg.Feature) ||
@@ -148,10 +148,9 @@ namespace SailwindCoop.Sync
         private static void AfterTraderUpdate()
         {
             if (!TraderVisualsReady) return;
-            var net = CoopBehaviour.Instance?.Net;
             try
             {
-                if (!SessionGateway.IsGameplayConnected() || FleetOwnsTraderVisuals(net) ||
+                if (!SessionGateway.IsGameplayConnected() || FleetOwnsTraderVisuals() ||
                     CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid == true)
                 {
                     StopMirroring();
@@ -172,7 +171,7 @@ namespace SailwindCoop.Sync
                     if (Time.unscaledTime >= TraderView.SendAt)
                     {
                         TraderView.SendAt = Time.unscaledTime + 0.5f;
-                        var view = ReadTraderVisuals(at, SessionGateway.IsDedicatedPlaying ? 0u : SessionGateway.LocalNetId());
+                        var view = ReadTraderVisuals(at);
                         if (view == null) return;
                         TraderView.LastSent = view;
                         SessionGateway.SendMod(view, EoTraderVisualMsg.Feature, DeliveryMethod.ReliableOrdered);
@@ -213,7 +212,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static EoTraderVisualMsg ReadTraderVisuals(Vector3 at, uint source)
+        private static EoTraderVisualMsg ReadTraderVisuals(Vector3 at)
         {
             if (!(TraderView.Shown.GetValue(null) is IDictionary shown)) return null;
             var rows = TraderView.Capture;
@@ -241,20 +240,7 @@ namespace SailwindCoop.Sync
             if (rows.Count == 0 && (TraderView.LastSent == null || TraderView.LastSent.Actors.Length == 0)) return null;
             rows.Sort((a, b) => a.Id.CompareTo(b.Id));
             if (++TraderView.Sequence == 0) ++TraderView.Sequence;
-            return new EoTraderVisualMsg { Center = at, Source = source, Sequence = TraderView.Sequence, Actors = rows.ToArray() };
-        }
-
-        internal static void SendTraderVisualBaseline(CoopNet net, NetPeer peer)
-        {
-            if (!TraderVisualsReady || !CoopNet.IsP2PHost(net) || peer == null ||
-                !SessionGateway.HasPeerModFeature(EoTraderVisualMsg.Feature)) return;
-            try
-            {
-                if (!TraderView.DrawingReady || !TraderView.TryCenter(out var at)) return;
-                var view = ReadTraderVisuals(at, SessionGateway.LocalNetId());
-                if (view != null) peer.Send(view, DeliveryMethod.ReliableOrdered);
-            }
-            catch (Exception ex) { Fault("trader baseline", ex); }
+            return new EoTraderVisualMsg { Center = at, Sequence = TraderView.Sequence, Actors = rows.ToArray() };
         }
 
         private static void ReleaseNativeTraders()

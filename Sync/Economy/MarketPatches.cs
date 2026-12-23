@@ -227,7 +227,6 @@ namespace SailwindCoop.Sync
                 var sync = MarketSync.Instance;
                 if (sync == null) return __exception;
                 sync.EndTrade();
-                sync.NotifyHostTradeCompleted();
             }
             catch (Exception e)
             {

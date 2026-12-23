@@ -433,8 +433,8 @@ Domain notes:
   cannot prove the identity or epoch of its samples. Replays enforce the age of the producer's
   original capture, not just its time of arrival. Live updates remain unreliable with a rotating
   urgent budget and room for dormant keepalives.
-- **EO 1.2.4 NPC traders in a shared area:** With matching updated adapters, the Classic host
-  or Dedicated economy authority publishes the native trader hulls it is actually drawing.
+- **EO 1.2.4 NPC traders in a shared area:** With matching updated adapters, the
+  economy authority publishes the native trader hulls it is actually drawing.
   Within 1.2 km of that observer, other players see those same actors via EO's own hull pool.
   The projections have no physical collisions, never enter the fleet scheduler and do not trade.
   The server caches a live baseline for late joins and removes it on authority loss. Silence

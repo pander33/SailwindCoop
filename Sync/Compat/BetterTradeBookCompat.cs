@@ -80,10 +80,7 @@ namespace SailwindCoop.Sync
             {
                 PatchGuard.Run(() =>
                 {
-                    var sync = MarketSync.Instance;
-                    if (sync == null) return;
-                    sync.EndTrade();
-                    sync.NotifyHostTradeCompleted();
+                    MarketSync.Instance?.EndTrade();
                 }, CargoTradeCapture.Report);
             }
         }

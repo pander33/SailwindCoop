@@ -21,28 +21,9 @@ namespace SailwindCoop.Sync
         private const float ScanSecs = 1f;
         private const float FullSecs = 20f;
 
-        private readonly CoopNet _classicTransport;
         private Runtime.CoopLog.Repeat _failures;
 
-        internal MarketSync() : this(null) { }
-
-        public MarketSync(CoopNet net)
-        {
-            _classicTransport = net;
-            Instance = this;
-        }
-
-        private CoopNet ClassicTransport => Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true &&
-            _classicTransport?.State == LinkState.Connected ? _classicTransport : null;
-
-        private CoopNet ClassicHost
-        {
-            get
-            {
-                var classic = ClassicTransport;
-                return CoopNet.IsP2PHost(classic) ? classic : null;
-            }
-        }
+        internal MarketSync() { Instance = this; }
 
         /// <summary>Client: the host shares its markets, so this machine's own market simulation stays off.</summary>
         public bool Mirrors => _mirrors && SessionGateway.IsGameplayConnected() && !SessionGateway.IsEconomyAuthority();
@@ -156,15 +137,10 @@ namespace SailwindCoop.Sync
             public readonly Dictionary<int, float[]> Ports = new Dictionary<int, float[]>();
             public double[] Fx;
             public double[] Demand;
-            public float FullAt;
         }
 
-        private readonly Dictionary<uint, PeerView> _peers = new Dictionary<uint, PeerView>();
-        private readonly Dictionary<uint, uint> _ackByClient = new Dictionary<uint, uint>();
-        private readonly HashSet<uint> _owesAck = new HashSet<uint>();
         private readonly List<MarketPort> _portBuffer = new List<MarketPort>();
         private readonly List<MarketPort> _livePorts = new List<MarketPort>();
-        private readonly List<uint> _gonePeers = new List<uint>();
         private float _scanAt;
 
         private const float PendingTimeoutSecs = 10f;
@@ -244,222 +220,151 @@ namespace SailwindCoop.Sync
         private void TickHost()
         {
             if (!GameState.playing || GameState.currentlyLoading) return;
-            bool dedicated = SessionGateway.IsDedicatedPlaying;
-            var classic = dedicated ? null : ClassicHost;
-            if (!dedicated && classic == null) return;
             float now = Time.unscaledTime;
-            if (now < _scanAt && _owesAck.Count == 0) return;
+            if (now < _scanAt) return;
             _scanAt = now + ScanSecs;
 
             bool vanilla = !EconomyOverhaulCompat.MarketsOn;
-            if (dedicated)
+            RetryUnloadedMarkets();
+            if (_pending.Count != 0) return; // Local trades publish deltas and wait for their canonical acknowledgement.
+            if (_retryFx) ApplyHostFx();
+            RestoreGrantedPressure();
+            TryApplyNativeMarketContinuation();
+            if (PauseNativeMarketProgress)
             {
-                RetryUnloadedMarkets();
-                if (_pending.Count != 0) return; // Local trades publish deltas and wait for their canonical acknowledgement.
-                if (_retryFx) ApplyHostFx();
-                RestoreGrantedPressure();
-                TryApplyNativeMarketContinuation();
-                if (PauseNativeMarketProgress)
+                if (!_marketSettingsReported && !EconomyOverhaulCompat.BoundMarketSettingsReady &&
+                    SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124))
                 {
-                    if (!_marketSettingsReported && !EconomyOverhaulCompat.BoundMarketSettingsReady &&
-                        SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124))
+                    _marketSettingsReported = true;
+                    EconomyOverhaulCompat.ReportMarketSettingsChange();
+                }
+                return;
+            }
+            double[] dedFx, dedRates, dedBasis, dedSmooth, dedCloses;
+            int dedFxDay;
+            MarketEvent[] dedEvents;
+            double[] dedDemandView;
+            if (vanilla)
+            {
+                dedFx = dedRates = ReadVanillaFx();
+                dedFxDay = GameState.day;
+                dedBasis = dedSmooth = dedCloses = Array.Empty<double>();
+                dedEvents = null;
+                dedDemandView = null;
+            }
+            else
+            {
+                dedFx = EconomyOverhaulCompat.ReadFx(out dedFxDay, out dedRates, out dedBasis, out dedSmooth, out dedCloses);
+                dedEvents = EconomyOverhaulCompat.ReadDemand(out dedDemandView);
+            }
+            var dedMarkets = Markets();
+            if (!vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124))
+            {
+                foreach (var known in _hostPorts.Keys)
+                    if (!IsLiveStock(known, Market(dedMarkets, known))) return;
+            }
+            if (!vanilla && _checkDedicatedDemand && dedDemandView != null)
+            {
+                _checkDedicatedDemand = false;
+                bool checkedEvent = false;
+                foreach (var ev in dedEvents)
+                {
+                    IslandMarket destination = Market(dedMarkets, ev.Demand);
+                    if (destination == null || _unappliedPorts.Contains(ev.Demand) ||
+                        !_hostPorts.TryGetValue(ev.Demand, out var port) ||
+                        _pendingStock.ContainsKey(((long)ev.Demand << 16) | (ushort)ev.Good) ||
+                        !DedicatedDemand.Matches(ev, port, destination.currentSupply,
+                            EconomyOverhaulCompat.MarketBonus(ev.Demand)))
                     {
-                        _marketSettingsReported = true;
-                        EconomyOverhaulCompat.ReportMarketSettingsChange();
+                        _checkDedicatedDemand = true;
+                        continue;
                     }
-                    return;
+                    // Remote Dedicated sales arrive as absolute stock snapshots,
+                    // not as Classic deltas. Only EO can end the actual event.
+                    EconomyOverhaulCompat.CheckDemand(ev.Demand, ev.Good);
+                    checkedEvent = true;
                 }
-                double[] dedFx, dedRates, dedBasis, dedSmooth, dedCloses;
-                int dedFxDay;
-                MarketEvent[] dedEvents;
-                double[] dedDemandView;
-                if (vanilla)
+                if (checkedEvent)
                 {
-                    dedFx = dedRates = ReadVanillaFx();
-                    dedFxDay = GameState.day;
-                    dedBasis = dedSmooth = dedCloses = Array.Empty<double>();
-                    dedEvents = null;
-                    dedDemandView = null;
-                }
-                else
-                {
-                    dedFx = EconomyOverhaulCompat.ReadFx(out dedFxDay, out dedRates, out dedBasis, out dedSmooth, out dedCloses);
+                    var before = dedDemandView;
                     dedEvents = EconomyOverhaulCompat.ReadDemand(out dedDemandView);
+                    if (!Same(before, dedDemandView)) _dedicatedView.Demand = null;
                 }
-                var dedMarkets = Markets();
-                if (!vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124))
-                {
-                    foreach (var known in _hostPorts.Keys)
-                        if (!IsLiveStock(known, Market(dedMarkets, known))) return;
-                }
-                if (!vanilla && _checkDedicatedDemand && dedDemandView != null)
-                {
-                    _checkDedicatedDemand = false;
-                    bool checkedEvent = false;
-                    foreach (var ev in dedEvents)
-                    {
-                        IslandMarket destination = Market(dedMarkets, ev.Demand);
-                        if (destination == null || _unappliedPorts.Contains(ev.Demand) ||
-                            !_hostPorts.TryGetValue(ev.Demand, out var port) ||
-                            _pendingStock.ContainsKey(((long)ev.Demand << 16) | (ushort)ev.Good) ||
-                            !DedicatedDemand.Matches(ev, port, destination.currentSupply,
-                                EconomyOverhaulCompat.MarketBonus(ev.Demand)))
-                        {
-                            _checkDedicatedDemand = true;
-                            continue;
-                        }
-                        // Remote Dedicated sales arrive as absolute stock snapshots,
-                        // not as Classic deltas. Only EO can end the actual event.
-                        EconomyOverhaulCompat.CheckDemand(ev.Demand, ev.Good);
-                        checkedEvent = true;
-                    }
-                    if (checkedEvent)
-                    {
-                        var before = dedDemandView;
-                        dedEvents = EconomyOverhaulCompat.ReadDemand(out dedDemandView);
-                        if (!Same(before, dedDemandView)) _dedicatedView.Demand = null;
-                    }
-                }
-                _livePorts.Clear();
-                for (int port = 0; port < dedMarkets.Length; port++)
-                {
-                    var m = Market(dedMarkets, port);
-                    if (m != null && !_unappliedPorts.Contains(port))
-                        _livePorts.Add(new MarketPort { Port = (short)port, Bonus = vanilla ? float.NaN : EconomyOverhaulCompat.MarketBonus(port), Supply = m.currentSupply });
-                }
-                _portBuffer.Clear();
-                bool retryVanillaSeed = vanilla && UsesVanillaWarehouseStockFence;
-                foreach (var port in _livePorts)
-                {
-                    // The initial vanilla seed cannot depend on a trade. A sent
-                    // offer is not an ACK: retry missing ports on each scan.
-                    if ((retryVanillaSeed && !_hostPorts.ContainsKey(port.Port)) ||
-                        (!vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124)
-                            ? !MatchesAcknowledgedPort(port)
-                            : Changed(_dedicatedView, port.Port, port.Supply, port.Bonus)))
-                        _portBuffer.Add(port);
-                }
-                // EO will not roll back a settled day. Let that newer day reach the server
-                // but never overwrite an unapplied snapshot with stale local rates.
-                bool dedFxChanged = dedFx != null && (!_retryFx || (!vanilla && dedFxDay > _hostFx.FxDay)) &&
-                    !Same(_dedicatedView.Fx, dedFx);
-                bool dedDemandChanged = !vanilla && dedDemandView != null && !Same(_dedicatedView.Demand, dedDemandView);
-                if (!dedFxChanged) PublishQuotes(dedMarkets, now);
-                bool native = !vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124);
-                // Native clock ticks alone do not justify invalidating all live quote revisions every frame.
-                bool continuationDue = native && (now >= _nativeContinuationAt || _hostFx == null || dedFxDay > _hostFx.FxDay);
-                if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged && !continuationDue) return;
-                EoMarketContinuation continuation = native ? EconomyOverhaulCompat.ReadMarketContinuation() : null;
-                // A previous-day ACK can arrive after this leader settled midnight.
-                // WriteFx refuses to roll back. Send the newer complete day instead
-                // of waiting forever for an older rate snapshot to apply.
-                if (native && (continuation == null || dedFx == null || dedDemandView == null ||
-                    (_retryFx && (_hostFx == null || dedFxDay <= _hostFx.FxDay))))
+            }
+            _livePorts.Clear();
+            for (int port = 0; port < dedMarkets.Length; port++)
+            {
+                var m = Market(dedMarkets, port);
+                if (m != null && !_unappliedPorts.Contains(port))
+                    _livePorts.Add(new MarketPort { Port = (short)port, Bonus = vanilla ? float.NaN : EconomyOverhaulCompat.MarketBonus(port), Supply = m.currentSupply });
+            }
+            _portBuffer.Clear();
+            bool retryVanillaSeed = vanilla && UsesVanillaWarehouseStockFence;
+            foreach (var port in _livePorts)
+            {
+                // The initial vanilla seed cannot depend on a trade. A sent
+                // offer is not an ACK: retry missing ports on each scan.
+                if ((retryVanillaSeed && !_hostPorts.ContainsKey(port.Port)) ||
+                    (!vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124)
+                        ? !MatchesAcknowledgedPort(port)
+                        : Changed(_dedicatedView, port.Port, port.Supply, port.Bonus)))
+                    _portBuffer.Add(port);
+            }
+            // EO will not roll back a settled day. Let that newer day reach the server
+            // but never overwrite an unapplied snapshot with stale local rates.
+            bool dedFxChanged = dedFx != null && (!_retryFx || (!vanilla && dedFxDay > _hostFx.FxDay)) &&
+                !Same(_dedicatedView.Fx, dedFx);
+            bool dedDemandChanged = !vanilla && dedDemandView != null && !Same(_dedicatedView.Demand, dedDemandView);
+            if (!dedFxChanged) PublishQuotes(dedMarkets, now);
+            bool native = !vanilla && SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124);
+            // Native clock ticks alone do not justify invalidating all live quote revisions every frame.
+            bool continuationDue = native && (now >= _nativeContinuationAt || _hostFx == null || dedFxDay > _hostFx.FxDay);
+            if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged && !continuationDue) return;
+            EoMarketContinuation continuation = native ? EconomyOverhaulCompat.ReadMarketContinuation() : null;
+            // A previous-day ACK can arrive after this leader settled midnight.
+            // WriteFx refuses to roll back. Send the newer complete day instead
+            // of waiting forever for an older rate snapshot to apply.
+            if (native && (continuation == null || dedFx == null || dedDemandView == null ||
+                (_retryFx && (_hostFx == null || dedFxDay <= _hostFx.FxDay))))
+            {
+                _dedicatedView.Ports.Clear();
+                return;
+            }
+            var dedMsg = new EconomyStateMsg
+            {
+                MarketRevision = _dedicatedMarketRevision, Ports = _portBuffer.ToArray(), VanillaStock = vanilla,
+                NativeContinuation = continuation,
+            };
+            if (dedFxChanged || native)
+            {
+                dedMsg.HasFx = true; dedMsg.FxDay = dedFxDay; dedMsg.Rates = dedRates;
+                dedMsg.Basis = dedBasis; dedMsg.Smooth = dedSmooth; dedMsg.Closes = dedCloses;
+            }
+            if (dedDemandChanged || native)
+            {
+                dedMsg.HasDemand = true; dedMsg.Events = dedEvents;
+            }
+            if (native)
+            {
+                if (!continuation.IsValid(dedMsg) || !CoversAllClocks(continuation, dedMsg.Ports) || !EconomyOverhaulCompat.TryPairTraderFleet(dedMsg))
                 {
                     _dedicatedView.Ports.Clear();
                     return;
                 }
-                var dedMsg = new EconomyStateMsg
-                {
-                    MarketRevision = _dedicatedMarketRevision, Ports = _portBuffer.ToArray(), VanillaStock = vanilla,
-                    NativeContinuation = continuation,
-                };
-                if (dedFxChanged || native)
-                {
-                    dedMsg.HasFx = true; dedMsg.FxDay = dedFxDay; dedMsg.Rates = dedRates;
-                    dedMsg.Basis = dedBasis; dedMsg.Smooth = dedSmooth; dedMsg.Closes = dedCloses;
-                }
-                if (dedDemandChanged || native)
-                {
-                    dedMsg.HasDemand = true; dedMsg.Events = dedEvents;
-                }
-                if (native)
-                {
-                    if (!continuation.IsValid(dedMsg) || !CoversAllClocks(continuation, dedMsg.Ports) || !EconomyOverhaulCompat.TryPairTraderFleet(dedMsg))
-                    {
-                        _dedicatedView.Ports.Clear();
-                        return;
-                    }
-                    if (dedMsg.NativeFleet != null)
-                        foreach (var port in _portBuffer)
-                            if (!_hostPorts.ContainsKey(port.Port)) _paintedStock[port.Port] = port.Supply;
-                    _nativeContinuationAt = now + (dedMsg.NativeFleet == null ? FullSecs : 2.5f);
-                }
-                if (dedMsg.HasFx) _dedicatedView.Fx = dedFx;
-                if (dedMsg.HasDemand) _dedicatedView.Demand = dedDemandView;
-                if (vanilla)
-                    SessionGateway.Send(dedMsg, DeliveryMethod.ReliableOrdered);
-                else
-                    SessionGateway.SendMod(dedMsg, ModFeatures.SharedMarkets, DeliveryMethod.ReliableOrdered);
-                return;
+                if (dedMsg.NativeFleet != null)
+                    foreach (var port in _portBuffer)
+                        if (!_hostPorts.ContainsKey(port.Port)) _paintedStock[port.Port] = port.Supply;
+                _nativeContinuationAt = now + (dedMsg.NativeFleet == null ? FullSecs : 2.5f);
             }
-
-            uint[] ready = vanilla ? classic.ReadyClientIds(ModFeatures.None) : classic.ReadyClientIds(ModFeatures.SharedMarkets);
-            // A client that left takes its view and its acknowledgement along: one that comes back
-            // starts with everything and a fresh count.
-            _gonePeers.Clear();
-            foreach (uint id in _peers.Keys) if (Array.IndexOf(ready, id) < 0) _gonePeers.Add(id);
-            foreach (uint id in _ackByClient.Keys) if (Array.IndexOf(ready, id) < 0 && !_peers.ContainsKey(id)) _gonePeers.Add(id);
-            foreach (uint id in _gonePeers) { _peers.Remove(id); _ackByClient.Remove(id); }
-            if (ready.Length == 0) { _owesAck.Clear(); return; }
-
-            double[] fx, rates, basis, smooth, closes;
-            int fxDay;
-            MarketEvent[] events;
-            double[] demandView;
+            if (dedMsg.HasFx) _dedicatedView.Fx = dedFx;
+            if (dedMsg.HasDemand) _dedicatedView.Demand = dedDemandView;
             if (vanilla)
-            {
-                fx = rates = ReadVanillaFx();
-                fxDay = GameState.day;
-                basis = smooth = closes = Array.Empty<double>();
-                events = null;
-                demandView = null;
-            }
+                SessionGateway.Send(dedMsg, DeliveryMethod.ReliableOrdered);
             else
-            {
-                fx = EconomyOverhaulCompat.ReadFx(out fxDay, out rates, out basis, out smooth, out closes);
-                events = EconomyOverhaulCompat.ReadDemand(out demandView);
-            }
-            var markets = Markets();
-            // Shared across peer comparisons. SendToPlayer serializes inline and copies the bytes.
-            _livePorts.Clear();
-            for (int port = 0; port < markets.Length; port++)
-            {
-                var m = Market(markets, port);
-                if (m != null)
-                    _livePorts.Add(new MarketPort { Port = (short)port, Bonus = vanilla ? float.NaN : EconomyOverhaulCompat.MarketBonus(port), Supply = m.currentSupply });
-            }
-
-            foreach (uint id in ready)
-            {
-                if (!_peers.TryGetValue(id, out PeerView view)) { view = new PeerView(); _peers[id] = view; }
-                bool full = now >= view.FullAt;
-                if (full) view.FullAt = now + FullSecs;
-
-                _portBuffer.Clear();
-                foreach (var port in _livePorts)
-                {
-                    if (Changed(view, port.Port, port.Supply, port.Bonus) || full) _portBuffer.Add(port);
-                }
-                bool fxChanged = fx != null && (full || !Same(view.Fx, fx));
-                bool demandChanged = !vanilla && demandView != null && (full || !Same(view.Demand, demandView));
-                bool owes = _owesAck.Remove(id);
-                if (_portBuffer.Count == 0 && !fxChanged && !demandChanged && !owes) continue;
-
-                _ackByClient.TryGetValue(id, out uint ack);
-                var msg = new EconomyStateMsg { AckSeq = ack, Ports = _portBuffer.ToArray(), VanillaStock = vanilla };
-                if (fxChanged)
-                {
-                    msg.HasFx = true; msg.FxDay = fxDay; msg.Rates = rates; msg.Basis = basis; msg.Smooth = smooth; msg.Closes = closes;
-                    view.Fx = fx;
-                }
-                if (demandChanged) { msg.HasDemand = true; msg.Events = events; view.Demand = demandView; }
-                classic.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
-            }
-            _owesAck.Clear();
+                SessionGateway.SendMod(dedMsg, ModFeatures.SharedMarkets, DeliveryMethod.ReliableOrdered);
         }
 
-        /// <summary>Whether the port differs from what this client was last sent; remembers the new value.</summary>
+        /// <summary>Whether the port differs from what the server was last sent; remembers the new value.</summary>
         private static bool Changed(PeerView view, int port, float[] supply, float bonus)
         {
             if (view.Ports.TryGetValue(port, out float[] seen) && seen.Length == supply.Length + 1)
@@ -494,15 +399,7 @@ namespace SailwindCoop.Sync
                 bool vanilla = !EconomyOverhaulCompat.MarketsOn;
                 if (!SessionGateway.IsEconomyAuthority() || msg == null ||
                     (!vanilla && !SessionGateway.HasPeerModFeature(ModFeatures.SharedMarkets))) return;
-                uint from = SessionGateway.SenderNetId();
-                if (from == 0) return;
-                bool dedicatedFwd = SessionGateway.IsDedicatedPlaying;
-                if (!dedicatedFwd)
-                {
-                    _owesAck.Add(from);
-                    if (_ackByClient.TryGetValue(from, out uint applied) && msg.Seq <= applied) return;
-                    _ackByClient[from] = msg.Seq;
-                }
+                if (SessionGateway.SenderNetId() == 0) return;
                 var touched = new HashSet<int>();
                 var markets = msg.Changes != null && msg.Changes.Length > 0 ? Markets(retryUnresolved: true) : Array.Empty<IslandMarket>();
                 if (msg.Changes != null)
@@ -528,14 +425,12 @@ namespace SailwindCoop.Sync
                     }
                     if (touched.Count > 0)
                         EconomyUI.instance?.RefreshPage();
-                    if (!dedicatedFwd && msg.Rates != null && msg.Rates.Length > 0)
-                        AddVanillaFxDelta(msg.Rates);
                 }
                 else
                 {
                     foreach (int port in touched) EconomyOverhaulCompat.RefreshMarket(Market(markets, port));
-                    if (dedicatedFwd && _fxGrant != null) StagePressure(msg);
-                    else EconomyOverhaulCompat.AddFx(msg.Cargo, msg.Shops, dedicatedFwd ? null : msg.Rates);
+                    if (_fxGrant != null) StagePressure(msg);
+                    else EconomyOverhaulCompat.AddFx(msg.Cargo, msg.Shops, null);
                     EconomyOverhaulCompat.RefreshTradeBook();
                 }
             }
@@ -1043,10 +938,7 @@ namespace SailwindCoop.Sync
                 var deltaMsg = new EconomyDeltaMsg { Seq = ++_seq, Changes = changes.ToArray() };
                 EnqueuePendingDelta(deltaMsg);
                 SessionGateway.Send(deltaMsg, DeliveryMethod.ReliableOrdered);
-                return;
             }
-            if (ClassicHost != null)
-                _scanAt = 0f;
         }
 
         // A client's trade: what it changes is measured from before to after. Nested trades (a shop
@@ -1056,12 +948,6 @@ namespace SailwindCoop.Sync
         private double[] _cargoBefore, _shopsBefore, _ratesBefore;
 
         private bool TracksTrades => Mirrors || (SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority());
-
-        internal void NotifyHostTradeCompleted()
-        {
-            if (ClassicHost != null)
-                _scanAt = 0f;
-        }
 
         internal void BeginTrade()
         {
@@ -1186,29 +1072,6 @@ namespace SailwindCoop.Sync
             return changed;
         }
 
-        private static void AddVanillaFxDelta(double[] rateDeltas)
-        {
-            var cm = CurrencyMarket.instance;
-            float[] prices = cm != null ? cm.currentPrices : null;
-            if (prices == null || rateDeltas == null || rateDeltas.Length == 0) return;
-            int count = Math.Min(prices.Length, rateDeltas.Length);
-            bool changed = false;
-            for (int i = 0; i < count; i++)
-            {
-                double d = rateDeltas[i];
-                if (double.IsNaN(d) || double.IsInfinity(d) || d == 0.0) continue;
-                double next = prices[i] + d;
-                if (double.IsNaN(next) || double.IsInfinity(next) || next <= 0.0001) continue;
-                prices[i] = (float)next;
-                changed = true;
-            }
-            if (changed)
-            {
-                try { CurrencyExchangeUI.instance?.RefreshUI(); }
-                catch { }
-            }
-        }
-
         /// <summary>after − before, or empty when nothing moved.</summary>
         private static double[] Difference(double[] after, double[] before)
         {
@@ -1244,19 +1107,15 @@ namespace SailwindCoop.Sync
             _nativeContinuationWorld = null;
             _nativeContinuationAt = 0f;
             _marketSettingsReported = false;
-            _peers.Clear();
             foreach (var sent in _sentQuotes) sent.Clear();
             _dedicatedView.Ports.Clear();
             _dedicatedView.Fx = null;
             _dedicatedView.Demand = null;
             _dedicatedMarketRevision = 0;
             _pendingSince = -1f;
-            _ackByClient.Clear();
-            _owesAck.Clear();
             _scanAt = 0f;
             _livePorts.Clear();
             _portBuffer.Clear();
-            _gonePeers.Clear();
             if (_mirrors) Plugin.Logger.LogInfo("[Markets] session over; this machine's market simulation is back on");
             _mirrors = false;
             _seq = 0;

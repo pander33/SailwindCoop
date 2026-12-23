@@ -4,10 +4,6 @@ Use matching Sailwind 1.0.2 and unmodified Economy Overhaul 1.2.4 installations.
 Enable **Visible Traders** in EO on each client that should render the ships.
 No additional save, API plug-in or third-party DLL change is required.
 
-* **Classic**: the host advances native routes. Negotiated guests receive the
-  global NPC list, not just hulls visible in the host's camera. Each client
-  uses EO's own local hull selection, visibility settings, pool and berth logic.
-  A late join gets the current host view and periodic refreshes.
 * **Dedicated / Embedded with native dynamic markets**: the elected client
   supplies an observation of EO's simulation. The server validates the writer,
   lease, sequence, market revision, port coverage and traffic clock. A single
@@ -17,6 +13,8 @@ No additional save, API plug-in or third-party DLL change is required.
   server revokes the previous lease and sends a fresh paired baseline before
   it can advance again. Without a compatible simulator, the last accepted state remains
   available; the headless server does not run EO itself.
+  Other players receive the global NPC list and use EO's own local hull
+  selection, visibility settings, pool and berth logic.
 * **Static price-grid servers** do not negotiate this dynamic adapter. Older
   peers without route synchronization may still see the previous limited
   nearby visual stream. Do not downgrade a world with paired route checkpoints
