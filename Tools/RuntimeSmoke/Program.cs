@@ -156,6 +156,7 @@ internal static partial class Program
         Test("Distant boat activity uses the current WorldServer pose route", VerifyM2BoatAuthorityRoute);
         Test("Shipyard composition keeps refits and paid ownership on the WorldServer route", VerifyM2ShipyardComposition);
         Test("Economy Overhaul rentals run in solo and are refused in a server world", VerifyNativeRentalGuards);
+        RunScrambledMapFiles();
         Test("Tarps and offline reference capture use their separate WorldServer and Solo routes", VerifyM2CompatibilityRoutes);
         Test("Normal client root and Dedicated join labels do not require Classic", VerifyM2RootWithoutClassic);
         Test("M2 auxiliary projections use session dependencies without a Classic transport", VerifyM2AuxiliarySessionInputs);
@@ -451,9 +452,7 @@ internal static partial class Program
         }
         if (args.Contains("--scrambled-map-files-only"))
         {
-            Test("Scrambled Seas uses borrowed scene ownership for its native map file hooks", VerifyBorrowedScrambledMapFiles);
-            Test("Scrambled Seas map saves retain modData, nesting, failures and true Solo settings", VerifyScrambledMapTransactions);
-            Test("Scrambled Seas redirects only the exact released typed call", VerifyScrambledMapCallSites);
+            RunScrambledMapFiles();
             Console.WriteLine("Scrambled map files: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }

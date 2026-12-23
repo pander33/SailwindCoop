@@ -10,6 +10,13 @@ using System.Runtime.Serialization;
 
 internal static partial class Program
 {
+    private static void RunScrambledMapFiles()
+    {
+        Test("Scrambled Seas uses borrowed scene ownership for its native map file hooks", VerifyBorrowedScrambledMapFiles);
+        Test("Scrambled Seas map saves retain modData, nesting, failures and true Solo settings", VerifyScrambledMapTransactions);
+        Test("Scrambled Seas redirects only the exact released typed call", VerifyScrambledMapCallSites);
+    }
+
     private static void VerifyBorrowedScrambledMapFiles() => WithRuntimeAssembly(assembly =>
         WithPluginLog(assembly, new List<string>(), () =>
         {
