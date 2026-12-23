@@ -649,7 +649,7 @@ if (c == null) throw new Exception("CoopBehaviour missing");
 if (c.Missions == null || c.Wallet == null)
     throw new Exception("MissionSync or WalletSync missing");
 
-bool postalSupported = SessionGateway.IsBubbleLeader()
+bool postalSupported = c.Authority.IsBubbleLeader
     ? PostalExpansionCompat.SyncEnabled
     : Dev.Get<bool>(typeof(PostalExpansionCompat), "GuestBoard");
 
