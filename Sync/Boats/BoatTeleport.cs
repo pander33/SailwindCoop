@@ -43,7 +43,8 @@ namespace SailwindCoop.Sync
         private bool _targetDisembarked;
         private Guid _crewJoinVessel;
         internal bool JoiningCrewVessel => _targetPending && _crewJoinVessel != Guid.Empty;
-        internal bool WakingForJoin(ushort index) => JoiningCrewVessel && index == _targetBoatIndex;
+        internal bool WakingForJoin(ushort index, Guid vessel) =>
+            JoiningCrewVessel && index == _targetBoatIndex && vessel == _crewJoinVessel;
 
         /// <summary>Called once per request: success flag and a line for the menu.</summary>
         public Action<bool, string> Done;

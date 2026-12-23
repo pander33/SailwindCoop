@@ -83,22 +83,65 @@ namespace SailwindCoop.Sync
             PatchHealth.Report("BoatActivity", patched, 5);
         }
 
-        private static bool TryResolveBoatIndex(Transform target, out ushort boatIndex)
+        private static bool HasLiveBoatAssignment(CoopBehaviour runtime) =>
+            runtime?.Authority?.HasBubbleAssignment == true && SessionGateway.IsGameplayConnected() &&
+            runtime.Authority.LocalNetId != 0 && runtime.Authority.LocalNetId == runtime.Dedicated.AssignedNetId;
+
+        // A Join vessel target or an already driven replica can stay visible to a follower.
+        // Neither visual hint grants permission to run BoatMass on the underlying body.
+        private static bool WantsHullVisible(CoopBehaviour runtime, ushort boat, Transform hull)
         {
-            boatIndex = BoatLocator.NoBoat;
-            if (target == null) return false;
+            if (boat == BoatLocator.NoBoat || !HasLiveBoatAssignment(runtime)) return false;
+            if (runtime.Authority.SimulatesBoat(boat) ||
+                (runtime.Authority.DrivesRemoteBoat(boat) && runtime.Boats?.Drives(hull) == true)) return true;
+            var teleport = runtime.Teleport;
+            return teleport?.JoiningCrewVessel == true &&
+                runtime.Dedicated.Bubbles.TryGetKnownVesselState(boat, out var target) && target != null &&
+                teleport.WakingForJoin(boat, target.VesselId);
+        }
+
+        private static bool ShouldKeepHorizonAwake(CoopBehaviour runtime, Transform root)
+        {
+            if (!HasLiveBoatAssignment(runtime)) return false;
             var boats = BoatLocator.FindAllBoats();
             for (int i = 0; i < boats.Count; i++)
             {
-                Transform boat = boats[i];
-                if (boat == null) continue;
-                if (boat == target || boat.IsChildOf(target) || target.IsChildOf(boat))
-                {
-                    boatIndex = BoatLocator.IndexOf(boat);
-                    return boatIndex != BoatLocator.NoBoat;
-                }
+                Transform hull = boats[i];
+                if (hull == null || (hull != root && !hull.IsChildOf(root) && !root.IsChildOf(hull))) continue;
+                if (WantsHullVisible(runtime, BoatLocator.IndexOf(hull), hull)) return true;
             }
             return false;
+        }
+
+        private static bool CanRefreshMassHull(CoopBehaviour runtime, ushort boat)
+        {
+            if (boat == BoatLocator.NoBoat || !HasLiveBoatAssignment(runtime) || !runtime.Dedicated.SupportsScopedAuthorityV1 ||
+                !runtime.Authority.TryGetActiveScopedLease(boat, out var lease) || lease.Vessel == Guid.Empty ||
+                lease.Boat != boat || lease.Transfer == 0 || lease.Generation == 0 ||
+                BoatGenerationBook.Session.Get(boat) != lease.Generation ||
+                !runtime.Dedicated.Bubbles.TryGetKnownVesselState(boat, out var vessel) || vessel == null ||
+                vessel.BoatIndex != boat || vessel.VesselId != lease.Vessel || vessel.Generation != lease.Generation)
+                return false;
+            return !BoatSync.IsHandoverAwaitingSnapshot(boat);
+        }
+
+        // Two embark hulls can share one physical body. Updating that body's centre of mass is
+        // safe only if all of its registered hulls have their current WorldServer grant.
+        private static bool CanRefreshMassBody(CoopBehaviour runtime, Rigidbody body)
+        {
+            bool found = false;
+            var rig = body.transform;
+            var boats = BoatLocator.FindAllBoats();
+            for (int i = 0; i < boats.Count; i++)
+            {
+                Transform hull = boats[i];
+                if (hull == null || (hull != rig && !hull.IsChildOf(rig)) || BoatSync.FindBody(hull) != body) continue;
+                ushort boat = BoatLocator.IndexOf(hull);
+                if (!CanRefreshMassHull(runtime, boat)) return false;
+                if (ShipyardSync.Suspended(boat)) return false;
+                found = true;
+            }
+            return found;
         }
 
         private static void PreSetHidden(BoatHorizon horizon, ref bool newState)
@@ -109,22 +152,8 @@ namespace SailwindCoop.Sync
                 if (runtime == null || horizon == null || newState || GameState.currentlyLoading || !GameState.playing)
                     return;
 
-                bool legacyHost = runtime.Net != null && runtime.Net.Role == Role.Host && runtime.Net.State == LinkState.Connected;
-                bool hasBubble = runtime.Authority != null && runtime.Authority.HasBubbleAssignment;
-                if (!legacyHost && !hasBubble) return;
-
                 Transform root = horizon.transform.parent != null ? horizon.transform.parent : horizon.transform;
-                if (TryResolveBoatIndex(root, out ushort boatIndex))
-                {
-                    if (hasBubble && (runtime.Authority.SimulatesBoat(boatIndex) || runtime.Teleport?.WakingForJoin(boatIndex) == true))
-                    {
-                        newState = true;
-                        return;
-                    }
-                    Transform boat = BoatLocator.FindByIndex(boatIndex);
-                    if (legacyHost && boat != null && (BoatAuthority.Instance?.AnyActorNear(boat, horizon.fullySunkDistance) ?? false))
-                        newState = true;
-                }
+                if (ShouldKeepHorizonAwake(runtime, root)) newState = true;
             }
             catch (Exception e)
             {
@@ -138,17 +167,8 @@ namespace SailwindCoop.Sync
             {
                 var runtime = CoopBehaviour.Instance;
                 if (runtime == null || __instance == null || !GameState.playing || GameState.currentlyLoading) return;
-                if (runtime.Authority == null || !runtime.Authority.HasBubbleAssignment) return;
-
-                if (runtime.Boats != null && runtime.Boats.Drives(__instance.transform))
-                {
-                    __instance.closeToPlayer = true;
-                    return;
-                }
-
                 Transform root = __instance.transform.parent != null ? __instance.transform.parent : __instance.transform;
-                if (TryResolveBoatIndex(root, out ushort boatIndex) && (runtime.Authority.SimulatesBoat(boatIndex) || runtime.Teleport?.WakingForJoin(boatIndex) == true))
-                    __instance.closeToPlayer = true;
+                if (ShouldKeepHorizonAwake(runtime, root)) __instance.closeToPlayer = true;
             }
             catch (Exception e)
             {
@@ -157,7 +177,7 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>
-        /// In multiplayer (Dedicated/Embedded and P2P), unpurchased showroom boats are not synced by
+        /// In a WorldServer world, unpurchased showroom boats are not synced by
         /// BoatSync, so running vanilla BoatMass.Update() only on the peer whose GameState.lastBoat
         /// matches that hull adds +1100–1300 kg locally and shifts waterline depth relative to other
         /// players. Keep stock hull mass uniform across all peers until the boat is purchased.
@@ -192,11 +212,8 @@ namespace SailwindCoop.Sync
                 var runtime = CoopBehaviour.Instance;
                 if (runtime == null || __instance == null || !GameState.playing || GameState.currentlyLoading) return;
                 if (GameState.lastBoat == __instance.transform) return;
-                bool hasBubble = runtime.Authority != null && runtime.Authority.HasBubbleAssignment;
-                bool p2pHost = !hasBubble && CoopNet.IsP2PHost(runtime.Net);
-                if (!hasBubble && !p2pHost) return;
-                if (BoatMassUpdateMassMethod == null) return;
-
+                if (!HasLiveBoatAssignment(runtime) || !runtime.Authority.IsBubbleLeader || BoatMassUpdateMassMethod == null)
+                    return;
                 int id = __instance.GetInstanceID();
                 float now = Time.unscaledTime;
                 if (_lastMassUpdate.TryGetValue(id, out float prev) && now - prev < 0.1f)
@@ -208,21 +225,7 @@ namespace SailwindCoop.Sync
                 if (rb == null || rb.isKinematic)
                     return;
 
-                if (!TryResolveBoatIndex(__instance.transform, out ushort boatIndex))
-                    return;
-                if (hasBubble)
-                {
-                    if (!runtime.Authority.SimulatesBoat(boatIndex)) return;
-                }
-                else
-                {
-                    if (BoatLocator.FindByIndex(boatIndex, out bool unowned) == null || unowned)
-                        return;
-                    SaveableObject so = __instance.GetComponent<SaveableObject>();
-                    if (so != null && !so.extraSetting)
-                        return;
-                }
-
+                if (!CanRefreshMassBody(runtime, rb)) return;
                 BoatMassUpdateMassMethod.Invoke(__instance, null);
             }
             catch (Exception e)
