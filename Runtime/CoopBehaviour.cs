@@ -265,8 +265,7 @@ namespace SailwindCoop.Runtime
         internal bool ClientAwaitingWorldSync =>
             (IsDedicatedActive && !IsDedicatedPlaying) ||
             _fastReconnectInFlight ||
-            _fastReconnectFallbackPending ||
-            (Net != null && Net.Role == Role.Client && GameState.playing && !_clientCoopWorldLoaded);
+            _fastReconnectFallbackPending;
         internal bool PlayingCoop =>
             ((Net?.State == LinkState.Connected && !ClientAwaitingWorldSync) || IsDedicatedPlaying) &&
             GameState.playing &&

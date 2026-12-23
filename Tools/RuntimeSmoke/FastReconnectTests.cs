@@ -102,6 +102,8 @@ internal static class FastReconnectTests
 
         test("Retained guest copy drops old host-private rows without changing the saved source",
             () => withRuntime(VerifyClassicGuestSnapshot));
+        test("WorldServer reserves the Escape clock during joining but holds gameplay until publication",
+            () => withRuntime(VerifySessionGuards));
         test("Dedicated and Embedded only accept WorldServer template chunks during bootstrap",
             () => withRuntime(VerifyWorldServerTemplateIngress));
         test("Dedicated and Embedded ignore retired save and pause frames at scoped network ingress",
@@ -142,6 +144,71 @@ internal static class FastReconnectTests
         var reread = (Dictionary<string, string>)field.GetValue(formatter.Deserialize(source));
         Assert(reread.Count == saved.Count && saved.All(row => reread[row.Key] == row.Value),
             "old pending records on the source disk image must remain unchanged");
+    }
+
+    private static void VerifySessionGuards(Assembly plugin)
+    {
+        const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var root = plugin.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
+        var link = plugin.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+        var runtime = FormatterServices.GetUninitializedObject(root);
+        bool Get(string name) => (bool)root.GetProperty(name, Hidden).GetValue(runtime);
+        void Flag(string name, bool on) => root.GetField(name, Hidden).SetValue(runtime, on);
+        void Expect(bool clock, bool awaiting, string stage) => Assert(
+            Get("IsDedicatedActive") == clock && Get("ClientAwaitingWorldSync") == awaiting, stage);
+        Expect(false, false, "Solo uses its native clock and does not wait on a network world");
+
+        // This disconnected historical object is never composed by production. Its old Client role
+        // alone used to hold a Solo frame indefinitely even without a WorldServer connection.
+        var classicProperty = root.GetProperty("Net");
+        var classic = FormatterServices.GetUninitializedObject(classicProperty.PropertyType);
+        var role = classicProperty.PropertyType.GetProperty("Role");
+        role.SetValue(classic, Enum.Parse(role.PropertyType, "Client"));
+        var playing = Type.GetType("GameState, Assembly-CSharp", true).GetField("playing",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+        var previousPlaying = playing.GetValue(null);
+        try
+        {
+            classicProperty.SetValue(runtime, classic);
+            playing.SetValue(null, true);
+            Expect(false, false, "an orphan Classic adapter does not freeze a Solo frame");
+        }
+        finally
+        {
+            classicProperty.SetValue(runtime, null);
+            playing.SetValue(null, previousPlaying);
+        }
+
+        foreach (bool owner in new[] { false, true })
+        {
+            object client = FormatterServices.GetUninitializedObject(link);
+            root.GetProperty("Dedicated").SetValue(runtime, client);
+            link.GetProperty("IsLocalEmbeddedOwner", Hidden).SetValue(client, owner);
+            var state = link.GetProperty("State");
+            void Phase(string name) => state.SetValue(client, Enum.Parse(state.PropertyType, name));
+            foreach (string phase in new[] { "Connecting", "Handshaking", "CheckingMods", "FetchingTemplate",
+                "WaitingSpawnSelection", "LoadingBootstrap", "WaitingCatchUp", "WaitingLiveGrant", "Playing" })
+            {
+                Phase(phase);
+                Expect(true, true, phase + " before live publication holds both the clock and gameplay");
+            }
+            link.GetField("_joinCommitted", Hidden).SetValue(client, true);
+            Expect(true, false, "published world keeps the clock but releases ordinary gameplay");
+            link.GetField("_projectingScopedJoin", Hidden).SetValue(client, true);
+            Expect(true, true, "provisional catch-up must not admit gameplay");
+            link.GetField("_projectingScopedJoin", Hidden).SetValue(client, false);
+            Phase("Failed");
+            Expect(false, false, "terminal failure releases the network clock");
+            Flag("_fastReconnectInFlight", true);
+            Expect(false, true, "in-place recovery can still hold gameplay after link loss");
+            Flag("_fastReconnectInFlight", false);
+            Flag("_fastReconnectFallbackPending", true);
+            Phase("Idle");
+            Expect(false, true, "a queued reconnect fallback keeps gameplay held without a running connection");
+            Flag("_fastReconnectFallbackPending", false);
+            root.GetProperty("Dedicated").SetValue(runtime, null);
+            Expect(false, false, "after teardown the next Solo world is not held");
+        }
     }
 
     private static void VerifyWorldServerTemplateIngress(Assembly plugin)
@@ -323,8 +390,8 @@ internal static class FastReconnectTests
                 Calls(Method(coop, "StartReconnectAttempt"), "CanFastReconnectTo"),
                 "Both manual RequestWorldJoin and StartReconnectAttempt must gate on CanFastReconnectTo");
 
-            // Handshake safety: host WorldIdProvider never returns a token (Role.Client gated); ValidateHello checks WorldIdProvider;
-            // HandleHello saves ClientWorldId on PeerSession.
+            // The retained transport's validator still reads its provider and stores its result.
+            // Production does not install a Classic token provider when resuming a WorldServer.
             Assert(peerSession.Fields.Any(f => f.Name == "ClientWorldId"),
                 "PeerSession missing ClientWorldId field");
             var validateHello = Method(coopNet, "ValidateHello");
@@ -334,10 +401,11 @@ internal static class FastReconnectTests
                 "CoopNet.ValidateHello lost WorldIdProvider check");
             Assert(handleHello.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "ClientWorldId"),
                 "CoopNet.HandleHello must store PeerSession.ClientWorldId");
-            var awakeWorldIdLambda = AllMethods(coop).Where(m => m.HasBody &&
-                m.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_fastReconnectInFlight")).ToArray();
-            Assert(awakeWorldIdLambda.Any(m => Calls(m, "get_Role")),
-                "CoopBehaviour WorldIdProvider delegate must restrict client token sending strictly to Role.Client");
+            var tokenWriters = plugin.MainModule.Types.SelectMany(AllMethods).Where(m => m.HasBody &&
+                m.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f &&
+                    f.DeclaringType.FullName == coopNet.FullName && f.Name == "WorldIdProvider")).ToArray();
+            Assert(tokenWriters.Length != 0 && tokenWriters.All(m => m.DeclaringType == coopNet && m.IsConstructor),
+                "only the retained transport's own initializer can install the Classic WorldIdProvider, not any gameplay or resume route");
 
             // State, interaction & world-baseline reconciliation wiring.
             Assert(Calls(Method(coop, "HandleDedicatedInPlaceReconnectCompleted"), "get_WorldEpoch") &&
@@ -484,9 +552,12 @@ internal static class FastReconnectTests
                 Calls(Method(windTotem, "Clear"), "ResetWindInputStream") &&
                 Calls(Method(windTotem, "ResetWindInputStream"), "Reset"),
                 "Gameplay Harmony hooks must stay gated during ClientAwaitingWorldSync and WindTotemSync.Clear must reset stream");
-            Assert(Calls(Method(gameMenuPause, "get_InSession"), "get_ClientAwaitingWorldSync") &&
+            var escapeSession = Method(gameMenuPause, "get_InSession");
+            var awaitingWorld = Method(coop, "get_ClientAwaitingWorldSync");
+            Assert(Calls(escapeSession, "get_IsDedicatedActive") && !Calls(escapeSession, "get_Net") &&
+                !Calls(escapeSession, "get_ClientAwaitingWorldSync") && !Calls(awaitingWorld, "get_Net") &&
                 Calls(Method(coop, "HandleDedicatedInPlaceReconnectCompleted"), "HandOffToSession"),
-                "GameMenuPause must hand off Escape-menu clock ownership on fast resume");
+                "Escape reserves the clock throughout the current WorldServer join and hands it off on resume, without consulting Classic");
             Assert(Method(sleep, "EndSoloSleepForRejoin").Body.Instructions.Count(i =>
                 i.Operand is MethodReference m && m.Name == "StopAllCoroutines") >= 2,
                 "EndSoloSleepForRejoin must stop Sleep.WakeUp's slow Blackout coroutine after waking");

@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
-using SailwindCoop.Net;
 using UnityEngine;
 
 namespace SailwindCoop.Runtime
@@ -23,10 +22,8 @@ namespace SailwindCoop.Runtime
             get
             {
                 var coop = CoopBehaviour.Instance;
-                var net = coop != null ? coop.Net : null;
-                return (net != null && net.Role != Role.None && net.State == LinkState.Connected &&
-                        (net.Role != Role.Client || !coop.ClientAwaitingWorldSync)) ||
-                       (coop != null && coop.IsDedicatedActive);
+                // WorldServer owns the Escape-menu clock from handshake, before gameplay is published.
+                return coop != null && coop.IsDedicatedActive;
             }
         }
 
