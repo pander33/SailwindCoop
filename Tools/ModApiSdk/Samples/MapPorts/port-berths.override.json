@@ -1,0 +1,21 @@
+{
+  "ports": [{
+    "portIndex": 200,
+    "name": "Example Harbour",
+    "region": 0,
+    "portPos": [9123.25, -8456.5],
+    "isShipyardHub": false,
+    "berths": [{
+      "boatPos": [9130.5, -0.5, -8440.25],
+      "boatRot": [0, 0, 0, 1],
+      "firstBollard": "example pier bow",
+      "secondBollard": "example pier stern"
+    }],
+    "anchorage": {
+      "origin": [9100, -0.5, -8460],
+      "waterward": [-1, 0, 0],
+      "lateral": [0, 0, 1],
+      "rowStep": 25
+    }
+  }]
+}

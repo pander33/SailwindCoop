@@ -203,6 +203,7 @@ internal static partial class Program
         Test("Embedded metadata-only mod compatibility", () => TestModManifestParity(tempRoot));
         Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
         Test("Verified crew backup restores players, treasury, cargo and mission state to a fresh directory", () => TestCrewBackupRestore(tempRoot));
+        Test("Author port preflight matches WorldServer and preserves the source", () => TestMapAuthorPortCatalog(tempRoot));
         Test("Pinned catalogs and offline hands survive standalone hot backup", () => TestPinnedBackupRecovery(tempRoot));
         Test("Checkpoint templates require exact baseline on restart", () => TestTemplateRecovery(tempRoot));
         Test("WAL rejects complete corruption and gaps without truncation", () => TestJournalCorruption(tempRoot));
@@ -656,6 +657,11 @@ internal static partial class Program
             if (args.Contains("--scoped-item-streams-only"))
             {
                 Test("Scoped instrument streams preserve final delivery across negotiated route changes", () => TestScopedItemStreamRouting(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--port-author-only"))
+            {
+                Test("Author port preflight matches WorldServer and preserves the source", () => TestMapAuthorPortCatalog(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--scoped-authority-only"))
