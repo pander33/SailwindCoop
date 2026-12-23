@@ -8,6 +8,7 @@ internal static partial class Program
 {
     private static void TestDedicatedEconomyOverhaulContinuity(string tempRoot)
     {
+        TestEconomyCatalogAdmission(tempRoot);
         const ModFeatures readyFlags = ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul;
         var cfg = new ServerConfig { WorldId = "eo-continuity", Port = 0, ShareMods = false, UseRealStarterWorld = false };
         cfg.RequiredModGuids.Add("DogEggz.EconomyOverhaul@1.2.4");

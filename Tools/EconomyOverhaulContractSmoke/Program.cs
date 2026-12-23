@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
-using SailwindCoop.Net;
 using SailwindCoop.Sync;
 
 // Read managed metadata only: no Assembly.Load of the game/mod, Unity, Harmony or player files.
@@ -45,8 +44,8 @@ try
     Check(native.Assembly.Name.Name == "Assembly-CSharp", "Sailwind assembly");
     var plugin = eo.GetType(E + "Plugin")?.CustomAttributes.SingleOrDefault(a => a.AttributeType.FullName == "BepInEx.BepInPlugin");
     Check(plugin?.ConstructorArguments.Count == 3 &&
-        plugin.ConstructorArguments[0].Value as string == ModCatalog.ClassicEconomyGuid &&
-        plugin.ConstructorArguments[2].Value as string == ModCatalog.ClassicEconomyVersion, "BepInEx plugin GUID/version");
+        plugin.ConstructorArguments[0].Value as string == ModCatalog.EconomyOverhaulGuid &&
+        plugin.ConstructorArguments[2].Value as string == ModCatalog.EconomyOverhaul124Version, "BepInEx plugin GUID/version");
 
     MethodDefinition Method(string owner, string name, string result, params string[] parameters)
     {
@@ -346,10 +345,10 @@ try
         "PoleBrace.Push force call sites");
 
     // Bind uses adjacent ldstr section/key pairs. Match catalog entries against actual EO binding calls,
-    // not just a set of strings in the DLL. Compare synthetic values only, never the user's config.
+    // not just a set of strings in the DLL. No live configuration is read.
     var bind = Method("Settings", "Bind", V, "BepInEx.Configuration.ConfigFile");
-    var rules = ModCatalog.ClassicEconomySettings;
-    Check(rules.Select(r => (r.Section, r.Key)).Distinct().Count() == 15 && rules.Length == 15, "Classic setting count");
+    var rules = ModCatalog.EconomyOverhaul124Settings;
+    Check(rules.Select(r => (r.Section, r.Key)).Distinct().Count() == 15 && rules.Length == 15, "EO 1.2.4 known configuration keys");
     var bindings = new HashSet<(string section, string key)>();
     string section = null, key = null;
     if (bind?.HasBody == true)
@@ -364,23 +363,12 @@ try
                 bindings.Add((section, key));
             section = key = null;
         }
-    var settings = new List<ModSetting>();
+
     foreach (var rule in rules)
     {
         bool exists = bindings.Contains((rule.Section, rule.Key));
-        Check(exists && rule.Guid == ModCatalog.ClassicEconomyGuid, $"Settings.Bind [{rule.Section}] {rule.Key}");
-        settings.Add(new ModSetting { Guid = rule.Guid, Section = rule.Section, Key = rule.Key, Value = "matching" });
+        Check(exists && rule.Guid == ModCatalog.EconomyOverhaulGuid, $"Settings.Bind [{rule.Section}] {rule.Key}");
     }
-    var buildId = ModCatalog.ClassicEconomyVersion + " " + digest.ToUpperInvariant();
-    var host = settings.Append(new ModSetting { Guid = ModCatalog.ClassicEconomyGuid,
-        Section = ModCatalog.ClassicEconomySection, Key = ModCatalog.ClassicEconomyBuildKey, Value = buildId }).ToArray();
-    string Reject(string build, bool ready, IEnumerable<ModSetting> local) =>
-        ModCatalog.ClassicEconomyProblem(ModCatalog.ClassicEconomyFeatures, true, true, ready, build, host, local);
-    Check(Reject(buildId, true, settings) == null, "matching Classic build + settings");
-    Check(Reject(buildId, false, settings) != null, "refuse unloaded adapter");
-    Check(Reject(new string('0', 64), true, settings) != null, "refuse different build");
-    foreach (var setting in settings)
-        Check(Reject(buildId, true, settings.Where(s => s != setting)) != null, "refuse missing " + setting.Key);
 
     Console.WriteLine(JsonSerializer.Serialize(new { expectedRelease = "1.2.4", digest, checks, failures,
         passed = failures.Count == 0, liveGameTested = false }));

@@ -69,13 +69,8 @@ namespace SailwindCoop.Sync
         internal const string BetterFishingGuid = "com.raddude.betterfishing";
         internal const string RegionsSection = "Shared world";
         internal const string RegionsKey = "regions.json";
-        internal const string ClassicEconomyGuid = "DogEggz.EconomyOverhaul";
-        internal const string ClassicEconomyVersion = "1.2.4";
-        internal const string ClassicEconomySection = "Classic shared economy";
-        internal const string ClassicEconomyBuildKey = "Plugin build";
-        internal const ModFeatures ClassicEconomyFeatures = ModFeatures.ClassicEconomyOverhaul124 |
-            ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.EconomyTradeSales;
-
+        internal const string EconomyOverhaulGuid = "DogEggz.EconomyOverhaul";
+        internal const string EconomyOverhaul124Version = "1.2.4";
         /// <summary>Files this mod writes into another mod's folder start with this; never listed.</summary>
         public const string MarkerPrefix = ".coop-";
 #if !THUNDERSTORE
@@ -565,7 +560,7 @@ namespace SailwindCoop.Sync
             " [" + diff.Rule.Section + "], " + diff.Rule.Note;
 
         // EO 1.2.4 Settings.Bind (not cosmetic controls, hints, textures or colors).
-        internal static readonly ModSettingRule[] ClassicEconomySettings =
+        internal static readonly ModSettingRule[] EconomyOverhaul124Settings =
         {
             EconomySetting("Traders", "Visible traders"),
             EconomySetting("Cargo", "Enable water damage"),
@@ -585,85 +580,17 @@ namespace SailwindCoop.Sync
         };
 
         private static ModSettingRule EconomySetting(string section, string key) =>
-            new ModSettingRule("Economy Overhaul", ClassicEconomyGuid, section, key, "restart and rejoin");
+            new ModSettingRule("Economy Overhaul", EconomyOverhaulGuid, section, key, "restart and rejoin");
 
-        internal static bool IsClassicEconomyVersion(string version) =>
+        internal static bool IsEconomyOverhaul124(string version) =>
             Version.TryParse(version, out var parsed) && parsed.Major == 1 && parsed.Minor == 2 &&
             parsed.Build == 4 && parsed.Revision <= 0;
-
-        internal static bool ManifestHasClassicEconomy(IEnumerable<ModEntry> mods)
-        {
-            if (mods == null) return false;
-            foreach (var mod in mods)
-                if (IsClassicEconomyPackage(mod)) return true;
-            return false;
-        }
-
-        private static bool IsClassicEconomyPackage(ModEntry mod)
-        {
-            if (mod?.Plugins == null) return false;
-            foreach (var plugin in mod.Plugins)
-                if (plugin != null && Same(plugin.Guid, ClassicEconomyGuid) && IsClassicEconomyVersion(plugin.Version))
-                    return true;
-            return false;
-        }
-
-        internal static string ClassicEconomyPackageProblem(IEnumerable<ModDiff> diffs)
-        {
-            bool packageMatched = false;
-            if (diffs != null)
-                foreach (var diff in diffs)
-                {
-                    if (!IsClassicEconomyPackage(diff?.Entry)) continue;
-                    if (diff.Kind != ModDiffKind.Same || !diff.Entry.Complete || ModPathRules.Validate(diff.Entry) != null)
-                        return "The Economy Overhaul 1.2.4 package differs or could not be verified. Install the host's package and restart.";
-                    packageMatched = true;
-                }
-            return packageMatched ? null : "The host did not list a verifiable Economy Overhaul 1.2.4 package.";
-        }
-
-        internal static bool CanAcceptClassicEconomyGuest(ModFeatures features) =>
-            (features & ClassicEconomyFeatures) == ClassicEconomyFeatures;
-
-        internal static string ClassicEconomyProblem(ModFeatures hostFeatures, bool hostLists124, bool local124,
-            bool localAdapterReady, string localBuild, IEnumerable<ModSetting> hostSettings,
-            IEnumerable<ModSetting> localSettings)
-        {
-            bool hostSupportsGate = (hostFeatures & ModFeatures.ClassicEconomyOverhaul124) != 0;
-            if (!hostSupportsGate && !hostLists124)
-                return local124 ? "Economy Overhaul 1.2.4 requires a Classic host with the same mod and updated Sailwind Co-op." : null;
-            if (!hostSupportsGate)
-                return "Update Sailwind Co-op on the host before joining its Economy Overhaul 1.2.4 world.";
-            if (!local124)
-                return "Install the host's Economy Overhaul 1.2.4 package, then restart and rejoin.";
-            if (!CanAcceptClassicEconomyGuest(hostFeatures) || !localAdapterReady)
-                return "The Economy Overhaul 1.2.4 shared market, trade or finance adapter is not ready.";
-            string hostBuild = SettingValue(hostSettings, ClassicEconomyGuid, ClassicEconomySection, ClassicEconomyBuildKey);
-            if (string.IsNullOrEmpty(localBuild) || !string.Equals(hostBuild, localBuild, StringComparison.Ordinal))
-                return "The Economy Overhaul 1.2.4 DLL differs or could not be verified. Install the host's package and restart.";
-            return ClassicEconomySettingsProblem(hostSettings, localSettings);
-        }
-
-        internal static string ClassicEconomySettingsProblem(IEnumerable<ModSetting> host, IEnumerable<ModSetting> local)
-        {
-            foreach (var rule in ClassicEconomySettings)
-            {
-                string hostValue = SettingValue(host, rule.Guid, rule.Section, rule.Key);
-                string localValue = SettingValue(local, rule.Guid, rule.Section, rule.Key);
-                string label = rule.Mod + " [" + rule.Section + "] " + rule.Key;
-                if (string.IsNullOrEmpty(hostValue) || string.IsNullOrEmpty(localValue))
-                    return "Could not read " + label + " on both machines. Check the installed mod and its configuration.";
-                if (!Same(hostValue, localValue))
-                    return label + " must match the host (" + hostValue + "). Update the setting and restart.";
-            }
-            return null;
-        }
 
         public static ModSettingRule FindRule(string guid, string section, string key)
         {
             foreach (ModSettingRule rule in SimulationSettings)
                 if (Same(rule.Guid, guid) && Same(rule.Section, section) && Same(rule.Key, key)) return rule;
-            foreach (ModSettingRule rule in ClassicEconomySettings)
+            foreach (ModSettingRule rule in EconomyOverhaul124Settings)
                 if (Same(rule.Guid, guid) && Same(rule.Section, section) && Same(rule.Key, key)) return rule;
             return null;
         }

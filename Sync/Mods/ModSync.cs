@@ -841,9 +841,9 @@ namespace SailwindCoop.Sync
         }
 
         private static bool HasEconomyOverhaul124() =>
-            BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModCatalog.ClassicEconomyGuid, out var info) &&
+            BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModCatalog.EconomyOverhaulGuid, out var info) &&
             info?.Instance != null && info.Instance.enabled &&
-            ModCatalog.IsClassicEconomyVersion(info.Metadata.Version?.ToString());
+            ModCatalog.IsEconomyOverhaul124(info.Metadata.Version?.ToString());
 
         private static ModFeatures LocalFeatures =>
             WorldContentCompat.Features |
