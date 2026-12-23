@@ -61,11 +61,6 @@ partial class Program
         var gameType = Type.GetType("GameState, Assembly-CSharp", throwOnError: true);
         var playing = gameType.GetField("playing", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
         object previousPlaying = playing.GetValue(null);
-        var eo = asm.GetType("SailwindCoop.Sync.EconomyOverhaulCompat", true);
-        var eoAssembly = eo.GetField("_assembly", BindingFlags.Static | BindingFlags.NonPublic);
-        var eoTrade = eo.GetField("_tradeSalesOn", BindingFlags.Static | BindingFlags.NonPublic);
-        var oldEoAssembly = eoAssembly.GetValue(null);
-        var oldEoTrade = eoTrade.GetValue(null);
         MethodInfo Method(string name) => itemType.GetMethod(name, Hidden | BindingFlags.Public);
         void SetProp(Type target, object subject, string name, object value) =>
             target.GetProperty(name).GetSetMethod(true).Invoke(subject, new[] { value });
@@ -84,10 +79,6 @@ partial class Program
                     "an unqualified old receipt must not adopt a trade world");
             }
 
-            // Model only the already-resolved EO capability. The headless fixture
-            // has no BepInEx Chainloader and cannot discover live plugins.
-            eoAssembly.SetValue(null, asm);
-            eoTrade.SetValue(null, true);
             // Do not open a real trade profile or Unity scene in this managed fixture.
             playing.SetValue(null, false);
             StaleReceipt();
@@ -142,8 +133,6 @@ partial class Program
         finally
         {
             playing.SetValue(null, previousPlaying);
-            eoAssembly.SetValue(null, oldEoAssembly);
-            eoTrade.SetValue(null, oldEoTrade);
             itemInstance.SetValue(null, previousItems);
             coopInstance.SetValue(null, previousWorld);
         }

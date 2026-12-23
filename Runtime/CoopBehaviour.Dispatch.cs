@@ -389,7 +389,7 @@ namespace SailwindCoop.Runtime
                     Offices.Receive((OfficeStateMsg)msg);
                     break;
                 case MsgType.TradeSale:
-                    Items.OnTradeSale((TradeSaleMsg)msg, fromPeer);
+                    Items.OnTradeSale((TradeSaleMsg)msg);
                     break;
                 case MsgType.TradePurchase:
                     Items.OnTradePurchase((TradePurchaseMsg)msg, fromPeer);

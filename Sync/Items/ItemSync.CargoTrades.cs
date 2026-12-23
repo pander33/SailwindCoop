@@ -9,7 +9,6 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class ItemSync
     {
-        private readonly HashSet<Guid> _appliedCargoTrades = new HashSet<Guid>();
         private readonly Dictionary<Guid, CargoPreparation> _cargoPreparations = new Dictionary<Guid, CargoPreparation>();
         private readonly HashSet<Guid> _rejectedCargoTrades = new HashSet<Guid>();
         private readonly Dictionary<int, SpawnObjectMsg> _deferredCargoSpawns = new Dictionary<int, SpawnObjectMsg>();
@@ -43,7 +42,7 @@ namespace SailwindCoop.Sync
 
         internal bool PendingCargoTrade(TradePurchaseMsg trade) => SessionGateway.IsDedicatedPlaying && TradeProfileReady() &&
             trade.World == _tradeWorld && trade.ClassicCurrency < 0;
-        internal bool OverlayCargoTrade(TradePurchaseMsg trade) => PendingCargoTrade(trade) && !_appliedCargoTrades.Contains(trade.Trade);
+        internal bool OverlayCargoTrade(TradePurchaseMsg trade) => PendingCargoTrade(trade);
 
         internal void QueueCargoTrade(bool betterTradeBook, IEnumerable<ShipItem> purchased, IEnumerable<TradeSaleCapture> sold,
             TradeMarketEffect[] market, int[] walletBefore, EconomyDeltaMsg overhaul)
@@ -338,10 +337,7 @@ namespace SailwindCoop.Sync
                     var peer = pair.Value.Peer;
                     if (peer != null && peer.ConnectionState == ConnectionState.Connected)
                     {
-                        if (SessionGateway.IsDedicatedPlaying)
-                            Runtime.CoopBehaviour.Instance.Dedicated.Bubbles.RunWithEnvelopeSender(pair.Value.Actor, () => OnTradePurchase(pair.Value.Trade, peer));
-                        else
-                            OnTradePurchase(pair.Value.Trade, peer);
+                        Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles.RunWithEnvelopeSender(pair.Value.Actor, () => OnTradePurchase(pair.Value.Trade, peer));
                     }
                     else if (now >= pair.Value.Deadline)
                     {
@@ -429,7 +425,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < pending.Count; i++)
             {
                 var trade = pending[i];
-                if (trade == null || !PendingCargoTrade(trade) || _appliedCargoTrades.Contains(trade.Trade) || trade.Sales == null)
+                if (trade == null || !PendingCargoTrade(trade) || trade.Sales == null)
                     continue;
                 for (int j = 0; j < trade.Sales.Length; j++)
                 {
@@ -517,17 +513,14 @@ namespace SailwindCoop.Sync
                 if (DedicatedItemPolicy.StageForReconciliation(SessionGateway.IsDedicatedActive,
                     pending, journal.NeedsReconciliation, trade))
                 {
-                    _appliedCargoTrades.Remove(receipt.Sale);
                     _cargoTradeDirty = !PersistTradeProfile();
                     _nextCargoTradeRetry = 0f;
                 }
-                else _appliedCargoTrades.Add(receipt.Sale);
                 PurgeAcceptedCargoSales(trade);
                 ReplayDeferredCargoSpawns(fromPeer);
                 return true;
             }
             pending.Remove(trade);
-            _appliedCargoTrades.Remove(receipt.Sale);
             if (receipt.CargoStatus == CargoTradeReceipt.Rejected)
             {
                 foreach (int id in receipt.RestoredCargo) ReviveTombstone(id);

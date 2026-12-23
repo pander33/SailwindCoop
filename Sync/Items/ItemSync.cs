@@ -1173,7 +1173,7 @@ namespace SailwindCoop.Sync
             if (!incremental)
             {
                 PrepareInPlaceRejoin();
-                if (SessionGateway.IsDedicatedActive) _seededServerRevisions.Clear();
+                _seededServerRevisions.Clear();
                 _hostIds.Clear();
                 _saveIdentity.Clear();
                 _lastLoadedSaveIdentity.Clear();
@@ -1318,38 +1318,35 @@ namespace SailwindCoop.Sync
                         {
                             uint restoredRevision = Math.Max(1u, rec.ItemRevision);
                             if (incremental && live.Revision > restoredRevision) continue;
-                            if (SessionGateway.IsDedicatedActive && live.PrefabIndex != rec.PrefabIndex) continue;
+                            if (live.PrefabIndex != rec.PrefabIndex) continue;
                             // A complete reconnect starts before catch-up. Do not
                             // let an old local revision cancel this new baseline.
-                            live.Revision = !incremental && SessionGateway.IsDedicatedActive
+                            live.Revision = !incremental
                                 ? restoredRevision : Math.Max(live.Revision, restoredRevision);
                             live.Gate.Clear();
                             if (!LocalHand(live.Item) && live.Item.held == null && !InPersonalInventory(live.Item))
                             {
-                                if (SessionGateway.IsDedicatedActive)
+                                // Do not let interpolation, a leader promotion or a late
+                                // manifest publish the previous session's attachment.
+                                ResetItemPose(live);
+                                live.RemotePose = live.AppliedRemoteState = null;
+                                if (rec.Placement != SailwindCoop.WorldServer.ItemPlacementKind.PlayerHand)
                                 {
-                                    // Do not let interpolation, a leader promotion or a late
-                                    // manifest publish the previous session's attachment.
-                                    ResetItemPose(live);
-                                    live.RemotePose = live.AppliedRemoteState = null;
-                                    if (rec.Placement != SailwindCoop.WorldServer.ItemPlacementKind.PlayerHand)
-                                    {
-                                        SetHolder(live, 0);
-                                        live.HeldSample = null;
-                                        live.InventorySlot = -1;
-                                    }
-                                    attachmentReady = attachmentReady && BootstrapSourceMembershipReady(live.Item, cargoPort, desiredCrate);
-                                    if (!spatialReady || !attachmentReady)
-                                    {
-                                        if (!retryDeferred && DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj, ancestryIssue, live.Item))
-                                        {
-                                            _pendingBootstrapMemberships.Remove(id);
-                                            FreezePendingStoredReplica(live.Item);
-                                        }
-                                        continue;
-                                    }
-                                    _pendingDedicatedBootstrapSpawns.Remove(id);
+                                    SetHolder(live, 0);
+                                    live.HeldSample = null;
+                                    live.InventorySlot = -1;
                                 }
+                                attachmentReady = attachmentReady && BootstrapSourceMembershipReady(live.Item, cargoPort, desiredCrate);
+                                if (!spatialReady || !attachmentReady)
+                                {
+                                    if (!retryDeferred && DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj, ancestryIssue, live.Item))
+                                    {
+                                        _pendingBootstrapMemberships.Remove(id);
+                                        FreezePendingStoredReplica(live.Item);
+                                    }
+                                    continue;
+                                }
+                                _pendingDedicatedBootstrapSpawns.Remove(id);
                                 ApplyScalarState(live.Item, rec.Amount, rec.Health, sold: true, rec.Nailed);
                                 ApplyMissionIndex(live.Item, id, rec.MissionIndex);
                                 if (spatialReady && attachmentReady)
@@ -1381,7 +1378,7 @@ namespace SailwindCoop.Sync
                         }
                         else if (!spatialReady || !attachmentReady)
                         {
-                            if (!retryDeferred && SessionGateway.IsDedicatedActive)
+                            if (!retryDeferred)
                                 DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj, ancestryIssue);
                         }
                         else if (CanReceiveSharedPrefab(rec.PrefabIndex))
@@ -1402,7 +1399,7 @@ namespace SailwindCoop.Sync
                                 // The hull can be ready before its prefab directory. The
                                 // incoming restore batch is consumed below, so keep the ID
                                 // and resolved placement in the bounded bootstrap queue.
-                                if (!retryDeferred && SessionGateway.IsDedicatedActive)
+                                if (!retryDeferred)
                                     DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj, ancestryIssue);
                             }
                             else
@@ -1422,7 +1419,7 @@ namespace SailwindCoop.Sync
                                     EnsureBoatParentState(spawned, boatIndex);
                                 }
                                 ItemEntry bound = BindClientSpawn(spawned, id, rec.PrefabIndex,
-                                    confirmedGrant: incremental && SessionGateway.IsDedicatedActive);
+                                    confirmedGrant: incremental);
                                 if (bound != null)
                                 {
                                     bound.Revision = Math.Max(bound.Revision, Math.Max(1u, rec.ItemRevision));

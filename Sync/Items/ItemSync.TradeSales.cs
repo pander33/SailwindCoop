@@ -138,7 +138,6 @@ namespace SailwindCoop.Sync
             _tradeWorld = Guid.Empty;
             _nextTradeRetry = 0f;
             _tradeProfileDirty = false;
-            _appliedCargoTrades.Clear();
             foreach (var preparation in _cargoPreparations.Values) DiscardCargoPreparation(preparation);
             _cargoPreparations.Clear();
             _rejectedCargoTrades.Clear();
@@ -202,7 +201,7 @@ namespace SailwindCoop.Sync
             {
                 var sale = entry.Value;
                 if (sale.World != _tradeWorld) continue;
-                if (SessionGateway.IsDedicatedPlaying && !_dedicatedTradeProfile.TryBeginDispatch(entry.Key, Time.unscaledTime)) continue;
+                if (!_dedicatedTradeProfile.TryBeginDispatch(entry.Key, Time.unscaledTime)) continue;
                 TombstoneClientSoldInstance(sale.Instance);
                 var saleMsg = new TradeSaleMsg
                 {
@@ -213,7 +212,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal void OnTradeSale(TradeSaleMsg msg, NetPeer peer)
+        internal void OnTradeSale(TradeSaleMsg msg)
         {
             if (!SessionGateway.IsBubbleLeader() || msg.Sale == Guid.Empty) return;
             Guid world = HostTradeWorld();

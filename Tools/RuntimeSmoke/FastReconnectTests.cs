@@ -318,10 +318,10 @@ internal static class FastReconnectTests
                 items.Methods.Where(m => m.Name == "RefreshItems" && m.HasBody).Any(m => Calls(m, "get_ClientAwaitingWorldSync")),
                 "ClientAwaitingWorldSync must gate pre-resume gameplay sync across runtime and ItemSync");
             var request = Method(items, "OnItemRequest");
-Assert(CalledBefore(request, "IsBubbleLeader", "ApplyAcceptedItemRequest") &&
+            Assert(CalledBefore(request, "IsBubbleLeader", "ApplyAcceptedItemRequest") &&
                 CalledBefore(request, "SenderNetId", "ApplyAcceptedItemRequest") &&
                 CalledBefore(request, "LocalNetId", "ApplyAcceptedItemRequest"),
-                "only a bubble leader applies a request, and only from another current player");
+                "a request is applied after the leader check and after its sender is read");
             Assert(Method(coop, "CancelReconnect").Body.Instructions.Any(i =>
                 i.Operand is FieldReference f && f.Name == "_fastReconnectFallbackPending"),
                 "CancelReconnect must handle pending fast-reconnect fallback");

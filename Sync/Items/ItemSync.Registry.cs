@@ -1533,8 +1533,7 @@ namespace SailwindCoop.Sync
             if (!IsLeaderManifestReady()) return;
 
             _pendingDedicatedManifest = false;
-            if (SessionGateway.IsDedicatedPlaying)
-                SendManifest(null, allowDedicatedBroadcast: true);
+            SendManifest(null, allowDedicatedBroadcast: true);
         }
 
         /// <summary>Host: send a SpawnObject for every replicated item so a freshly-ready client can match/spawn.</summary>
