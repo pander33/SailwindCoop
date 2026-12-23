@@ -581,6 +581,9 @@ namespace SailwindCoop.Runtime
                 modWrite.ClientRequestGuid != Guid.Empty && modWrite.Ops != null && modWrite.Ops.Length > 0)
                 Telemetry.BeginOperation(modWrite.ClientRequestGuid);
             PeerExt.Send(_serverPeer, msg, method);
+            if (msg is WorldAdminEnvelopeMsg water && water.SubType == NativeWaterCommitWire.IntentSubtype &&
+                NativeWaterCommitWire.TryIntent(water, out var intent))
+                LastSentNativeWaterIntent = intent;
 #if EMBEDDED_OWNER_UNITY_QA
             if (method == DeliveryMethod.ReliableOrdered && State == DedicatedClientState.CheckingMods &&
                 IsServerPeer(PrivateQaIncomingManifestPeer) && msg is ModSyncResultMsg mods &&

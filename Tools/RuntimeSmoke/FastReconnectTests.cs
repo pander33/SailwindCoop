@@ -108,6 +108,8 @@ internal static class FastReconnectTests
             () => withRuntime(VerifyWorldServerTemplateIngress));
         test("Dedicated and Embedded ignore retired save and pause frames at scoped network ingress",
             () => withRuntime(VerifyScopedSnapshotIngress));
+        test("Water probes ignore unsent operations and clear the last send on session reset",
+            () => withRuntime(VerifyWaterSendObservation));
         test("fast reconnect, fallback, handshake and reconciliation without a Classic host sender", VerifyFastReconnectWiring);
         test("WorldPortCatalog resolves 32 ports, ships/houses, 50% sell refund, and compass LocationHint",
             () => VerifyWorldPortCatalog(findRepoRoot(), resolveGameRootDir(findRepoRoot())));
@@ -260,6 +262,30 @@ internal static class FastReconnectTests
                 ((byte[])answer[0]).SequenceEqual(expected) && forwarded == 1,
                 "same live WorldServer ingress still assembles the requested bytes, owner=" + owner);
         }
+    }
+
+    private static void VerifyWaterSendObservation(Assembly plugin)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var session = plugin.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+        var context = plugin.GetType("SailwindCoop.Sync.CoopSessionContext", true);
+        object client = Activator.CreateInstance(session, Activator.CreateInstance(context), null, null, null);
+        var last = session.GetProperty("LastSentNativeWaterIntent", hidden);
+        uint Sent() => (uint)last.PropertyType.GetField("Operation", hidden).GetValue(last.GetValue(client));
+        uint operation = (uint)session.GetMethod("NextNativeWaterOperation", hidden).Invoke(client, null);
+        Assert(operation != 0 && Sent() == 0, "Proposal failure after allocation cannot look like a send");
+        var scope = Activator.CreateInstance(plugin.GetType("SailwindCoop.Net.NativeWaterProjection+Scope", true),
+            hidden, null, new object[] { 1UL, 2u, 3u, 4u }, null);
+        var intent = Activator.CreateInstance(last.PropertyType, hidden, null,
+            new object[] { scope, 4u, operation, 17u, 10, 23u, 11 }, null);
+        var pack = last.PropertyType.DeclaringType.GetMethod("Pack", BindingFlags.Static | BindingFlags.NonPublic,
+            null, new[] { last.PropertyType }, null);
+        session.GetMethod("Send").Invoke(client, new[] { pack.Invoke(null, new[] { intent }), LiteNetLib.DeliveryMethod.ReliableOrdered });
+        Assert(Sent() == 0, "A disconnected client cannot report a sent water request");
+        last.SetValue(client, intent);
+        Assert(Sent() == operation, "The probe can read the operation of a recorded intent");
+        session.GetMethod("ResetNativeWater", hidden).Invoke(client, null);
+        Assert(Sent() == 0, "A later join cannot inherit the last water request");
     }
 
     private static void VerifyScopedSnapshotIngress(Assembly plugin)

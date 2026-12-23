@@ -131,6 +131,7 @@ public static class Snippet
                 { "published", ded != null && (bool)Read(ded, "HasPublishedWorldSession") },
                 { "world", ded?.WorldId }, { "epoch", ded == null ? null : Dec(ded.WorldEpoch) },
                 { "session", ded == null ? null : Dec(ded.SessionId) }, { "player", ded?.PlayerId.ToString("D") },
+                { "joinTicket", ded == null ? null : Read(ded, "JoinTicket") },
                 { "netId", ded?.AssignedNetId }, { "leader", scope?.LeaderNetId },
                 { "bubble", scope?.ActiveBubbleId }, { "bubbleEpoch", scope?.ActiveBubbleEpoch },
                 { "stage", Read(status, "Stage").ToString() }, { "port", Read(status, "UdpPort") },
@@ -221,16 +222,22 @@ public static class Snippet
             throw new InvalidOperationException("A4 needs a purchased held 5 L bottle and a nearby empty kettle.");
 
         var before = (uint)Read(ded, "_nextNativeWaterOperation");
+        var sentBefore = (uint)Read(Read(ded, "LastSentNativeWaterIntent"), "Operation");
         if (Action == "BeltThenPour") PutAway(pointer, bottle, slot);
         // Only pass the item actually in the hand. Reverse order does not synthesize a request.
         if (pointer.GetHeldItem() == bottle) kettle.OnItemClick(bottle);
         if (Action == "PourThenBelt") PutAway(pointer, bottle, slot);
         var after = (uint)Read(ded, "_nextNativeWaterOperation");
+        var sent = Read(ded, "LastSentNativeWaterIntent");
+        var operation = (uint)Read(sent, "Operation");
+        bool requested = operation != sentBefore && operation != 0 && operation == after &&
+            (uint)Read(sent, "Source") == Ids[0] && (uint)Read(sent, "Target") == Ids[1];
+        bool expected = Action == "PourThenBelt" ? requested : operation == sentBefore && after == before;
         return new Dictionary<string, object> {
             { "order", Action }, { "frameBefore", frame }, { "frameAfter", Time.frameCount },
             { "operationBefore", before }, { "operationAfter", after },
-            { "requested", after != before },
-            { "expectedOrderObserved", frame == Time.frameCount && (after != before) == (Action == "PourThenBelt") },
+            { "requested", requested }, { "sentOperation", requested ? (object)operation : null },
+            { "expectedOrderObserved", frame == Time.frameCount && expected },
             { "bottleId", Ids[0] }, { "kettleId", Ids[1] },
             { "bottleLitersLocal", bottle.health }, { "kettleLitersLocal", kettle.currentWater }
         };

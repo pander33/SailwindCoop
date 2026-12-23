@@ -20,7 +20,7 @@ function Fixture([string] $Client) {
            poseFrame='boat'; parent='Deck'; prefabIndex=$id; amount=1; x=1.5; y=2.3; z=3.0
            qx=0; qy=0; qz=0; qw=1; liters=($(if ($id -eq 17) {0} else {5})) }
     })
-    @{ schema=1; client=$Client; slot=[int]$b; process=(102+[int]$b)
+    @{ schema=1; client=$Client; slot=[int]$b; process=(102+[int]$b); joinTicket=1
        build=('a' * 40); pluginSha256=('b' * 64); published=$true; connected=$true
        world='00000000-0000-0000-0000-000000000011'; epoch='18446744073709551614'
        session=($(if ($b) {'18446744073709551613'} else {'18446744073709551612'}))
@@ -61,9 +61,18 @@ try {
 
     $a = Fixture A
     $aAfter = Fixture A
-    $aAfter.session = '18446744073709551610'; $aAfter.generation = '8'
+    $aAfter.joinTicket = 2; $aAfter.generation = '8'
     Assert-Comparison 'Continue generation and preserved items' $a $aAfter @('-Mode','Continue','-ExpectedGeneration','8') ''
     Assert-Comparison 'deliberate generation mismatch' $a $aAfter @('-Mode','Continue','-ExpectedGeneration','9') 'generation'
+    $continued = @('-Mode','Continue','-ExpectedGeneration','8')
+    Assert-Comparison 'same snapshot is not a new join' $aAfter $aAfter $continued 'joinTicket'
+    $guestAfter = Fixture B
+    $guestAfter.joinTicket = 2
+    Assert-Comparison 'guest reuses transport ID after Continue' (Fixture B) $guestAfter $continued ''
+    $guestAfter.joinTicket = 1; $guestAfter.process = 204
+    Assert-Comparison 'restarted guest has a fresh ticket sequence' (Fixture B) $guestAfter $continued ''
+    Assert-Comparison 'owner recovery still needs a new session' $a $aAfter @('-Mode','RecoverOwner') 'session'
+    $aAfter.session = '18446744073709551610'
     Assert-Comparison 'owner reacquires route with new session' $a $aAfter @('-Mode','RecoverOwner') ''
     $b = Fixture B
     Assert-Comparison 'guest keeps route during owner recovery' $b (Fixture B) @('-Mode','RecoverGuest') ''

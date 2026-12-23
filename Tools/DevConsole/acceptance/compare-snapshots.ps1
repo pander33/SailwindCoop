@@ -85,7 +85,16 @@ if ($Mode -eq 'Peers') {
         if (!$PSBoundParameters.ContainsKey('ExpectedGeneration') -or $ExpectedGeneration -le 0) {
             throw 'Continue requires the verified final checkpoint generation from A.'
         }
-        Different $a.session $b.session 'session'
+        # A fresh Embedded transport allocates sessions from 1 again. The client
+        # ticket advances on each join within the same running client.
+        foreach ($s in $a,$b) {
+            if (!$s.Contains('joinTicket') -or [long]$s.joinTicket -le 0 -or [long]$s.process -le 0) {
+                throw 'Continue requires fresh snapshots with a process ID and a positive joinTicket.'
+            }
+        }
+        if ($a.process -eq $b.process -and [long]$b.joinTicket -le [long]$a.joinTicket) {
+            $diffs.Add('joinTicket: no later client join in this process')
+        }
         if ($b.client -ceq 'A') { Equal ([long]$b.generation) $ExpectedGeneration 'generation' }
     } else {
         $required = if ($Mode -eq 'RecoverOwner') { 'A' } else { 'B' }

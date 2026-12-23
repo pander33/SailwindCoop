@@ -10,6 +10,8 @@ namespace SailwindCoop.Runtime
         internal bool DeckCharts { get; private set; }
         internal bool RequiresAtomicNativeWater { get; private set; }
         private uint _nextNativeWaterOperation;
+        // A4 observes the local send boundary. Allocating an operation can precede a failed proposal.
+        private NativeWaterCommitWire.Intent LastSentNativeWaterIntent { get; set; }
 
         internal uint NextNativeWaterOperation()
         {
@@ -30,6 +32,7 @@ namespace SailwindCoop.Runtime
         {
             DeckCharts = RequiresAtomicNativeWater = false;
             _nextNativeWaterOperation = 0;
+            LastSentNativeWaterIntent = default;
             _nativeWaterObserverInbox.Clear();
             _pendingNativeWaterCommits.Clear();
             _pendingDetachedWater.Clear();
