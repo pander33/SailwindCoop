@@ -498,7 +498,7 @@ internal static partial class Program
                 nativeObject.GetField("extraSetting").SetValue(entry, owned);
                 list.Insert(0, entry);
             }
-            AddEntry(812, null, true); // an unrelated saved asset is not a hull
+            AddEntry(812, null, false); // an unrelated unowned scene prop is not a hull
             AddEntry(30, null, false); // a catalogue listing alone does not grant ownership
             foreach (int count in new[] { 1, 3 })
             {
@@ -517,6 +517,121 @@ internal static partial class Program
                     new[] { anchorSave, fleetSave, target, "Factory", (object)player });
                 CheckRopes(ReadPack(target), expected);
             }
+
+            // extraSetting on a factory hull from an unregistered content mod is
+            // indistinguishable from an active scene prop. Never "succeed" and
+            // place its cargo on shore; only the vessel catalogue or a rig identifies it.
+            object uncertain = MakeSave(data, initialFx);
+            var untypedRows = (System.Collections.IList)Activator.CreateInstance(objects.FieldType);
+            object unknownHull = ObjectEntry(611, null);
+            nativeObject.GetField("extraSetting").SetValue(unknownHull, true);
+            untypedRows.Add(ObjectEntry(30, null)); // unowned stock hull, no customized vessel
+            untypedRows.Add(unknownHull);
+            object house = ObjectEntry(201, null);
+            nativeObject.GetField("extraSetting").SetValue(house, true);
+            untypedRows.Add(house);
+            untypedRows.Add(ObjectEntry(812, null)); // unrelated dock / shore parent
+            foreach (int i in new[] { 31, 100, 112, 121, 252, 253, 254 })
+            {
+                object active = ObjectEntry(i, null); // unowned Dhow's rope, active NPCs and wandering storms
+                nativeObject.GetField("extraSetting").SetValue(active, true);
+                untypedRows.Add(active);
+            }
+            objects.SetValue(uncertain, untypedRows);
+            object Cargo(int id, int parent)
+            {
+                object placed = FormatterServices.GetUninitializedObject(prefab);
+                prefab.GetField("instanceId").SetValue(placed, id);
+                prefab.GetField("prefabIndex").SetValue(placed, 5);
+                prefab.GetField("itemMissionIndex").SetValue(placed, -1);
+                prefab.GetField("inventorySlot").SetValue(placed, -1);
+                prefab.GetField("itemParentObject").SetValue(placed, parent);
+                return placed;
+            }
+            var cargo = (System.Collections.IList)Activator.CreateInstance(prefabs.FieldType);
+            cargo.Add(Cargo(7402, 201));
+            cargo.Add(Cargo(7403, 812));
+            prefabs.SetValue(uncertain, cargo);
+            byte[] fleet = null;
+            foreach (bool cargoOnUnknown in new[] { true, false })
+            {
+                if (cargoOnUnknown) cargo.Add(Cargo(7401, 611));
+                else cargo.RemoveAt(cargo.Count - 1);
+                byte[] originalFleet = Bytes(uncertain);
+                if (cargoOnUnknown) fleet = originalFleet;
+                string badName = "untyped-611-" + (cargoOnUnknown ? "loaded" : "empty");
+                object[] attempt = { originalFleet, badName, null, null, null };
+                Assert(!(bool)importer.Invoke(null, attempt) && attempt[2] == null &&
+                    ((string)attempt[4]).Contains("611"), "CLI silently lost or promoted ambiguous owned scene 611 (" + badName + ").");
+                void Refused(Action importAction, string mode)
+                {
+                    bool rejected = false;
+                    try { importAction(); }
+                    catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException &&
+                        ex.InnerException.Message.Contains("611")) { rejected = true; }
+                    Assert(rejected, mode + " silently lost or promoted ambiguous scene 611.");
+                }
+                string direct = Path.Combine(tempRoot, badName + "-direct"), fresh = Path.Combine(tempRoot, badName + "-fresh");
+                Refused(() => pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null,
+                    new[] { uncertain, originalFleet, direct, badName, (object)player }), "Direct export");
+                int publishes = 0;
+                Refused(() => publish.Invoke(null, new object[] { originalFleet, fresh, badName,
+                    (Func<bool>)(() => { publishes++; return true; }) }), "World Pack");
+                string privateStage = Path.Combine(tempRoot, badName + "-private");
+                int reserves = 0;
+                Type ownerPin = plugin.GetType("SailwindCoop.WorldServer.EmbeddedLocalOwnerPin", true);
+                object pin = Activator.CreateInstance(ownerPin, BindingFlags.NonPublic | BindingFlags.Instance, null,
+                    new object[] { privateStage, player, new string('1', 64), false }, null);
+                Refused(() => pack.GetMethod("StageVerifiedPrivateSolo", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null,
+                    new object[] { uncertain, originalFleet, privateStage, Guid.NewGuid(), badName, pin,
+                        (Action)(() => reserves++), null }), "From Solo private stage");
+                Assert(publishes == 0 && reserves == 0 && !Directory.Exists(direct) && !Directory.Exists(fresh) &&
+                    !Directory.Exists(privateStage) && Directory.GetFileSystemEntries(tempRoot, "." + badName + "-fresh-staging-*").Length == 0 &&
+                    Bytes(uncertain).SequenceEqual(originalFleet), "Ambiguous import wrote/reserved before refusal or changed the source.");
+            }
+
+            // An author-registered factory boat needs no customization payload.
+            // A house or unrelated dock with items is not itself a vessel.
+            Type catalogType = plugin.GetType("SailwindCoop.WorldServer.VesselCatalogService", true);
+            object catalogue = catalogType.GetProperty("Default").GetValue(null);
+            var register = catalogType.GetMethod("RegisterOrOverride");
+            register.Invoke(catalogue, new[] { Activator.CreateInstance(register.GetParameters()[0].ParameterType,
+                611, "Author test vessel", 0, false, false, false, 0, 0, 0.5f, 18f) });
+            void CheckRegistered(object state)
+            {
+                var ids = (System.Collections.IDictionary)db.GetField("VesselByBoatIndex").GetValue(state);
+                var items = (System.Collections.IDictionary)db.GetField("Items").GetValue(state);
+                Assert(ids.Count == 1 && ids.Contains((ushort)611), "Registered factory hull was lost or a shore parent became a hull.");
+                object box = items[7401u];
+                Type itemType = box.GetType();
+                Assert(itemType.GetField("Placement").GetValue(box).ToString() == "VesselDeck" &&
+                    (Guid)itemType.GetField("VesselId").GetValue(box) == (Guid)ids[(ushort)611] &&
+                    itemType.GetField("Placement").GetValue(items[7402u]).ToString() == "WorldShore" &&
+                    itemType.GetField("Placement").GetValue(items[7403u]).ToString() == "WorldShore",
+                    "Cargo custody changed on a registered hull, house or dock.");
+            }
+            object[] known = { fleet, "registered-factory", null, null, null };
+            Assert((bool)importer.Invoke(null, known), "Registered factory hull refused by CLI: " + known[4]);
+            CheckRegistered(known[2]);
+            cargo.Add(Cargo(7401, 611));
+            string registeredTarget = Path.Combine(tempRoot, "registered-factory");
+            pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null,
+                new[] { uncertain, fleet, registeredTarget, "Registered factory", (object)player });
+            CheckRegistered(ReadPack(registeredTarget));
+
+            cargo.Add(Cargo(7404, 252)); // native storm and legacy Cutter share this index; do not silently shed the cargo
+            byte[] collision = Bytes(uncertain);
+            object[] ambiguous252 = { collision, "legacy-hull-or-storm", null, null, null };
+            Assert(!(bool)importer.Invoke(null, ambiguous252) && ambiguous252[2] == null &&
+                ((string)ambiguous252[4]).Contains("252"), "A legacy Cutter carrying cargo was silently interpreted as a storm.");
+            string collidedTarget = Path.Combine(tempRoot, "legacy-hull-or-storm");
+            bool collisionRefused = false;
+            try { publish.Invoke(null, new object[] { collision, collidedTarget, "Ambiguous Cutter", (Func<bool>)(() => true) }); }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException && ex.InnerException.Message.Contains("252"))
+            { collisionRefused = true; }
+            Assert(collisionRefused && !Directory.Exists(collidedTarget) &&
+                Directory.GetFileSystemEntries(tempRoot, ".legacy-hull-or-storm-staging-*").Length == 0,
+                "Ambiguous Cutter publication mutated a target.");
         });
     }
 }

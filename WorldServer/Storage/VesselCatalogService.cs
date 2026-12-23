@@ -91,6 +91,16 @@ namespace SailwindCoop.WorldServer
             lock (_lock) return _entries.TryGetValue(sceneIndex, out entry);
         }
 
+        // The stock catalogue reserves legacy Cutter #252 so old WorldServer worlds
+        // can still read it. Current Solo scene 252 is a storm, not a factory Cutter.
+        // An explicit author registration removes the legacy reservation.
+        internal bool IsNativeSaveHull(int sceneIndex)
+        {
+            lock (_lock)
+                return _entries.TryGetValue(sceneIndex, out VesselCatalogEntry entry) && !entry.IsHouse &&
+                    !(sceneIndex == 252 && _saleBlocked.Contains(sceneIndex));
+        }
+
         public List<VesselCatalogEntry> GetAllVessels()
         {
             lock (_lock) return new List<VesselCatalogEntry>(_entries.Values);

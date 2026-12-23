@@ -172,6 +172,7 @@ namespace SailwindCoop.Sync
                 throw new ArgumentException("Target world directory must not be empty.", nameof(targetWorldDir));
 
             if (worldEpoch == 0UL) throw new ArgumentOutOfRangeException(nameof(worldEpoch));
+            var fleet = RequireFleetIdentity(source); // before creating a directory, lock or config
             RequireFreshCheckpointTarget(targetWorldDir);
             using var cp = new CheckpointWriter(targetWorldDir);
             cp.AcquireWorldLock();
@@ -185,7 +186,7 @@ namespace SailwindCoop.Sync
                 }, canonicalDedicated: true);
             DedicatedWorldProfile.RequireWorldId(cfg.WorldId);
             var db = ConvertTrustedSolo(source, rawSourceBytes, cfg.WorldId, ownerPlayerId, worldEpoch,
-                privateOwnerTransfer, Guid.Empty, out byte[] neutralTemplate, () =>
+                fleet, privateOwnerTransfer, Guid.Empty, out byte[] neutralTemplate, () =>
                 {
                     if (!string.IsNullOrWhiteSpace(worldName)) cfg.WorldName = worldName.Trim();
                     cfg.Save(Path.Combine(targetWorldDir, "server.config.json"));
@@ -201,6 +202,7 @@ namespace SailwindCoop.Sync
             string directory, Guid worldId, string worldName, EmbeddedLocalOwnerPin owner, Action reserveApprovedStage,
             out string configDigest)
         {
+            var fleet = RequireFleetIdentity(trustedLocal); // before reserving the private staging directory
             var cfg = new ServerConfig
             {
                 WorldId = worldId.ToString("N"), WorldDirectory = ".", WorldName = worldName,
@@ -208,7 +210,7 @@ namespace SailwindCoop.Sync
             };
             DedicatedGameplayPolicy.Apply(cfg);
             var db = ConvertTrustedSolo(trustedLocal, sourceBytes, cfg.WorldId, Guid.Empty, 1UL,
-                privateOwnerTransfer: true, intendedPrivateRecipient: owner.PlayerId, out byte[] neutralTemplate);
+                fleet, privateOwnerTransfer: true, intendedPrivateRecipient: owner.PlayerId, out byte[] neutralTemplate);
             EmbeddedWorldOrigin.RecordNew(db, owner.PlayerId, owner.PublicKey);
             var snapshot = db.CloneSnapshot();
             // The detached conversion may materialize additional sidecars.
@@ -219,8 +221,18 @@ namespace SailwindCoop.Sync
             return CheckpointWriter.WriteFreshSoloImportGenesis(directory, snapshot, cfg, neutralTemplate, out configDigest);
         }
 
+        private static VanillaSaveImporter.FleetLayout RequireFleetIdentity(SaveContainer source)
+        {
+            string error = VanillaSaveImporter.ReadFleet(source.savedObjects,
+                o => new VanillaSaveImporter.FleetScene(o.sceneIndex, o.position, o.extraSetting, o.customization != null,
+                    o.texture != null || o.textures != null, o.extraValue, o.extraValue1), source.savedPrefabs,
+                p => p.crateId <= 0 && (p.inventorySlot < 0 || p.inventorySlot >= 100) ? p.itemParentObject : 0, out var fleet);
+            if (error != null) throw new InvalidDataException(error);
+            return fleet;
+        }
+
         private static WorldDatabase ConvertTrustedSolo(SaveContainer source, byte[] rawSourceBytes, string worldId,
-            Guid ownerPlayerId, ulong worldEpoch, bool privateOwnerTransfer, Guid intendedPrivateRecipient,
+            Guid ownerPlayerId, ulong worldEpoch, VanillaSaveImporter.FleetLayout fleet, bool privateOwnerTransfer, Guid intendedPrivateRecipient,
             out byte[] neutralTemplate, Action afterTemplate = null)
         {
             var db = WorldDatabase.CreateDefault(worldId);
@@ -244,8 +256,6 @@ namespace SailwindCoop.Sync
             UnityEngine.Quaternion sourcePlayerRot = UnityEngine.Quaternion.identity;
             if (source.savedObjects != null)
             {
-                bool catalogless = true;
-                bool anyExtraSeen = false;
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
@@ -260,31 +270,22 @@ namespace SailwindCoop.Sync
                             db.DefaultSpawnPos = sourcePlayerPos;
                             db.DefaultSpawnRot = sourcePlayerRot;
                         }
-                        continue;
                     }
-                    if (catalogless && VanillaSaveImporter.HasHullIdentity(obj.sceneIndex, obj.customization != null))
-                        catalogless = false;
-                    if (obj.extraSetting) anyExtraSeen = true;
                 }
 
-                // Retain this converter's original fallback only for completely unmarked,
-                // catalog-less input; ordinary saves use the same hull identity as the CLI.
-                bool unmarked = catalogless && !anyExtraSeen;
-                bool IsOwnedHull(SaveObjectData obj) => obj != null && VanillaSaveImporter.IsOwnedHullRecord(
-                    obj.sceneIndex, obj.customization != null, obj.extraSetting || unmarked, catalogless);
                 var reservedBoatIndices = new HashSet<ushort>();
                 // Pass 1: reserve explicit positive scene indices of owned boats so fallback allocations cannot collide.
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (IsOwnedHull(obj)) reservedBoatIndices.Add((ushort)obj.sceneIndex);
+                    if (fleet.Owned[i]) reservedBoatIndices.Add((ushort)obj.sceneIndex);
                 }
 
                 var assignedDirect = new HashSet<ushort>();
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (!IsOwnedHull(obj)) continue;
+                    if (!fleet.Owned[i]) continue;
 
                     ushort boatIdx;
                     if (assignedDirect.Add((ushort)obj.sceneIndex))
@@ -433,63 +434,7 @@ namespace SailwindCoop.Sync
                 if (importedAnyHouse || db.OwnedHouses.Count > 0)
                     db.PersistHousesSidecar();
 
-                // Pass 2: extract moored dock ropes and lowered anchors belonging to exported vessels.
-                for (int i = 0; i < source.savedObjects.Count; i++)
-                {
-                    SaveObjectData obj = source.savedObjects[i];
-                    if (obj == null ||
-                        obj.sceneIndex <= 0 ||
-                        obj.sceneIndex >= ushort.MaxValue ||
-                        obj.customization != null ||
-                        obj.texture != null ||
-                        obj.textures != null ||
-                        !obj.extraSetting ||
-                        WorldPortCatalog.IsHouseSceneIndex((ushort)obj.sceneIndex))
-                        continue;
-
-                    VesselRecord ownerVessel = null;
-                    int offset = -1;
-                    foreach (var kv in boatByScene)
-                    {
-                        int candidateOffset = obj.sceneIndex - kv.Key - 1;
-                        if (candidateOffset >= 0 && candidateOffset < 10 &&
-                            db.Vessels.TryGetValue(kv.Value, out VesselRecord candidate))
-                        {
-                            float distSq = (obj.position - candidate.RealPos).sqrMagnitude;
-                            if (distSq <= 120f * 120f)
-                            {
-                                ownerVessel = candidate;
-                                offset = candidateOffset;
-                                break;
-                            }
-                        }
-                    }
-                    if (ownerVessel == null) continue;
-
-                    bool savedRope = offset < 8 && VanillaSaveImporter.HasSavedMooringLength(obj.extraValue, obj.extraValue1);
-                    if (!savedRope && obj.extraValue > 0.001f && obj.extraValue <= 1.05f && !ownerVessel.AnchorSet)
-                    {
-                        ownerVessel.AnchorSet = true;
-                        ownerVessel.AnchorLength = obj.extraValue;
-                        continue;
-                    }
-
-                    if (savedRope || (offset < 8 && Math.Abs(obj.extraValue) <= 0.001f))
-                    {
-                        float dist = UnityEngine.Vector3.Distance(ownerVessel.RealPos, obj.position);
-                        ownerVessel.Moorings.Add(new MooringLinkDto
-                        {
-                            MooringIndex = (byte)offset,
-                            IsVesselTarget = false,
-                            TargetDockId = 0,
-                            TargetBoatIndex = 0,
-                            TargetCleatIndex = 0,
-                            SpringLength = savedRope ? obj.extraValue1 : Math.Max(1.5f, dist * 1.05f),
-                            IsActive = true,
-                            TargetRealPos = obj.position,
-                        });
-                    }
-                }
+                fleet.ApplyAttachments(db, boatByScene);
             }
 
             if (source.savedPrefabs != null)

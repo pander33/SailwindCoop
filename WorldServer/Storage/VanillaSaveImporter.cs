@@ -18,6 +18,7 @@ namespace SailwindCoop.WorldServer
         public float ExtraValue1;
         public float ExtraValue2;
         public bool HasCustomization;
+        internal bool HasTexture;
         public int[] PartLayout = Array.Empty<int>();
         public int[] HullColors = Array.Empty<int>();
         public bool HasSailsList;
@@ -84,12 +85,134 @@ namespace SailwindCoop.WorldServer
 
         // Scene records for anchors and moored ropes are also marked extraSetting.
         // Identify the hull independently of that ownership flag, in both Solo readers.
-        internal static bool HasHullIdentity(int scene, bool hasCustomization) =>
-            hasCustomization || (VesselCatalogService.Default.TryGetVessel(scene, out var hull) && !hull.IsHouse);
+        private static bool HasHullIdentity(int scene, bool hasCustomization) =>
+            hasCustomization || VesselCatalogService.Default.IsNativeSaveHull(scene);
 
-        internal static bool IsOwnedHullRecord(int scene, bool hasCustomization, bool owned, bool catalogless) =>
-            scene > 0 && scene < ushort.MaxValue && !WorldPortCatalog.IsHouseSceneIndex((ushort)scene) &&
-            owned && (catalogless || HasHullIdentity(scene, hasCustomization));
+        // Active 1.0.6 level24 SaveableObject identities, not ranges of arbitrary item parents:
+        // NPCBoatController groups and WanderingStorm. The registered Cutter at 252 is a
+        // legacy identity, not proof that the stock wandering storm is a player vessel.
+        private static bool IsStockScenery(int i) =>
+            (i >= 100 && i <= 104) || (i >= 110 && i <= 113) || (i >= 120 && i <= 123) || (i >= 252 && i <= 254);
+
+        internal readonly struct FleetScene
+        {
+            internal readonly int Id;
+            internal readonly Vector3 Position;
+            internal readonly float Value, Length;
+            internal readonly bool Active, Rig, Texture;
+            internal FleetScene(int id, Vector3 pos, bool active, bool rig, bool texture, float value, float length)
+            { Id = id; Position = pos; Active = active; Rig = rig; Texture = texture; Value = value; Length = length; }
+        }
+
+        internal sealed class FleetLayout
+        {
+            internal readonly bool[] Owned;
+            internal readonly List<Attachment> Links = new List<Attachment>();
+            internal FleetLayout(int count) { Owned = new bool[count]; }
+
+            internal void ApplyAttachments(WorldDatabase db, Dictionary<int, Guid> boatByScene)
+            {
+                foreach (Attachment link in Links)
+                {
+                    if (!boatByScene.TryGetValue(link.Parent, out Guid id) || !db.Vessels.TryGetValue(id, out VesselRecord hull))
+                        continue; // known gear belonging to an unowned vessel
+                    if (link.Anchor)
+                    {
+                        if (!hull.AnchorSet) { hull.AnchorSet = true; hull.AnchorLength = link.Row.Value; }
+                    }
+                    else
+                    {
+                        // A Unity mooring slot is not a Dedicated dock ID.
+                        float distance = Vector3.Distance(hull.RealPos, link.Row.Position);
+                        hull.Moorings.Add(new MooringLinkDto
+                        {
+                            MooringIndex = (byte)link.Offset, IsActive = true, TargetRealPos = link.Row.Position,
+                            SpringLength = link.SavedLength ? link.Row.Length : Math.Max(1.5f, distance * 1.05f),
+                        });
+                    }
+                }
+            }
+        }
+
+        internal readonly struct Attachment
+        {
+            internal readonly FleetScene Row;
+            internal readonly int Parent, Offset;
+            internal readonly bool Anchor, SavedLength;
+            internal Attachment(FleetScene row, int parent, int offset, bool anchor, bool savedLength)
+            { Row = row; Parent = parent; Offset = offset; Anchor = anchor; SavedLength = savedLength; }
+        }
+
+        // Resolve once, while detached: inspection and BOTH converters must use exactly
+        // the same hull/attachment proof before reserving a destination. itemParentObject
+        // also names docks and houses; a child item alone never identifies a boat.
+        internal static string ReadFleet<T, P>(IList<T> rows, Func<T, FleetScene> read,
+            IList<P> prefabs, Func<P, int> deckParent, out FleetLayout layout) where T : class where P : class
+        {
+            layout = new FleetLayout(rows?.Count ?? 0);
+            if (layout.Owned.Length == 0) return null;
+            var hulls = new Dictionary<int, FleetScene>();
+            var undecided = new List<FleetScene>();
+            for (int i = 0; i < rows.Count; i++)
+            {
+                if (rows[i] == null) continue;
+                FleetScene row = read(rows[i]);
+                if (row.Id <= 0 || row.Id >= ushort.MaxValue || WorldPortCatalog.IsHouseSceneIndex((ushort)row.Id)) continue;
+                if (HasHullIdentity(row.Id, row.Rig))
+                {
+                    layout.Owned[i] = row.Active;
+                    // The first owned native row supplies this ID's authoritative pose.
+                    // An unowned hull still positively identifies its mooring gear.
+                    if (!hulls.TryGetValue(row.Id, out FleetScene previous) || (!previous.Active && row.Active))
+                        hulls[row.Id] = row;
+                    continue;
+                }
+                if (row.Active && (row.Id == 252 || !IsStockScenery(row.Id))) undecided.Add(row);
+            }
+            if (undecided.Count == 0) return null;
+            var parents = new HashSet<int>();
+            if (prefabs != null)
+                foreach (P item in prefabs)
+                    if (item != null)
+                    {
+                        int parent = deckParent(item);
+                        if (parent > 0) parents.Add(parent);
+                    }
+
+            foreach (FleetScene row in undecided)
+            {
+                // Both the legacy Cutter and the current native storm use 252. A storm
+                // has no deck, so do not strip attached cargo from an unverified 252.
+                bool cargo = parents.Contains(row.Id);
+                if (row.Id == 252 && !cargo) continue;
+                Attachment match = default;
+                if (!row.Texture && !cargo)
+                {
+                    for (int offset = 0; offset < 10; offset++)
+                    {
+                        int parent = row.Id - offset - 1;
+                        if (!hulls.TryGetValue(parent, out FleetScene hull) ||
+                            !((row.Position - hull.Position).sqrMagnitude <= 120f * 120f)) continue;
+                        bool saved = offset < 8 && HasSavedMooringLength(row.Value, row.Length);
+                        bool anchor = !saved && row.Value > 0.001f && row.Value <= 1.05f;
+                        if (!saved && !anchor && !(offset < 8 && Math.Abs(row.Value) <= 0.001f)) continue;
+                        if (match.Parent != 0)
+                            return "Cannot identify one parent vessel for Solo attachment " + row.Id + ". The source save was not changed.";
+                        match = new Attachment(row, parent, offset, anchor, saved);
+                    }
+                }
+                if (match.Parent == 0)
+                    return "Cannot identify active Solo scene object " + row.Id + (cargo ? " with attached cargo" : "") +
+                        ". Modded boats need a vessel identity known to the importer. The source save was not changed.";
+                layout.Links.Add(match);
+            }
+            return null;
+        }
+
+        internal static string ReadFleet(ParsedVanillaSave parsed, out FleetLayout layout) =>
+            ReadFleet(parsed.Objects, o => new FleetScene(o.SceneIndex, o.Position, o.ExtraSetting,
+                o.HasCustomization, o.HasTexture, o.ExtraValue, o.ExtraValue1), parsed.Prefabs,
+                p => p.CrateId <= 0 && (p.InventorySlot < 0 || p.InventorySlot >= 100) ? p.ItemParentObject : 0, out layout);
 
         private const int MaxSaveBytes = 64 * 1024 * 1024;
         private const int MaxRecords = 2000000;
@@ -209,6 +332,8 @@ namespace SailwindCoop.WorldServer
             db = null;
             if (!TryParse(rawSaveBytes, out parsed, out error))
                 return false;
+            error = ReadFleet(parsed, out FleetLayout fleet);
+            if (error != null) return false;
 
             db = WorldDatabase.CreateDefault(worldId);
             db.IsNewWorld = false;
@@ -239,18 +364,10 @@ namespace SailwindCoop.WorldServer
             var boatByScene = new Dictionary<int, Guid>();
             var reservedBoatIndices = new HashSet<ushort>();
 
-            // A factory-rig hull can have null customization even when another ship
-            // has a custom rig. A dock rope also has extraSetting=true but is NOT
-            // a hull. Only retain the old catalog-less fallback for saves with
-            // neither a recognized hull nor any customization marker.
-            bool catalogless = !parsed.Objects.Exists(obj => HasHullIdentity(obj.SceneIndex, obj.HasCustomization));
-            bool IsOwnedHull(ParsedSaveObject obj) =>
-                IsOwnedHullRecord(obj.SceneIndex, obj.HasCustomization, obj.ExtraSetting, catalogless);
-
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
                 ParsedSaveObject obj = parsed.Objects[i];
-                if (!IsOwnedHull(obj)) continue;
+                if (!fleet.Owned[i]) continue;
                 reservedBoatIndices.Add((ushort)obj.SceneIndex);
             }
 
@@ -258,7 +375,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
                 ParsedSaveObject obj = parsed.Objects[i];
-                if (!IsOwnedHull(obj)) continue;
+                if (!fleet.Owned[i]) continue;
 
                 ushort boatIdx;
                 if (assignedDirect.Add((ushort)obj.SceneIndex))
@@ -322,62 +439,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            // Pass 2: extract moored dock ropes and lowered anchors belonging to imported vessels.
-            for (int i = 0; i < parsed.Objects.Count; i++)
-            {
-                ParsedSaveObject obj = parsed.Objects[i];
-                if (obj.SceneIndex <= 0 ||
-                    obj.SceneIndex >= ushort.MaxValue ||
-                    obj.HasCustomization || boatByScene.ContainsKey(obj.SceneIndex) ||
-                    !obj.ExtraSetting ||
-                    WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex)) continue;
-
-                VesselRecord ownerVessel = null;
-                int offset = -1;
-                foreach (var kv in boatByScene)
-                {
-                    int candidateOffset = obj.SceneIndex - kv.Key - 1;
-                    if (candidateOffset >= 0 && candidateOffset < 10 &&
-                        db.Vessels.TryGetValue(kv.Value, out VesselRecord candidate))
-                    {
-                        float distSq = (obj.Position - candidate.RealPos).sqrMagnitude;
-                        if (distSq <= 120f * 120f)
-                        {
-                            ownerVessel = candidate;
-                            offset = candidateOffset;
-                            break;
-                        }
-                    }
-                }
-                if (ownerVessel == null) continue;
-
-                bool savedRope = offset < 8 && HasSavedMooringLength(obj.ExtraValue, obj.ExtraValue1);
-                // Lowered Anchor record stores rope length fraction (0..1) in extraValue.
-                if (!savedRope && obj.ExtraValue > 0.001f && obj.ExtraValue <= 1.05f && !ownerVessel.AnchorSet)
-                {
-                    ownerVessel.AnchorSet = true;
-                    ownerVessel.AnchorLength = obj.ExtraValue;
-                    continue;
-                }
-
-                // A Unity registration slot is not a Dedicated dock hash. Use the saved
-                // bollard position for imported links, retaining legacy slot-zero recovery.
-                if (savedRope || (offset < 8 && Math.Abs(obj.ExtraValue) <= 0.001f))
-                {
-                    float dist = Vector3.Distance(ownerVessel.RealPos, obj.Position);
-                    ownerVessel.Moorings.Add(new MooringLinkDto
-                    {
-                        MooringIndex = (byte)offset,
-                        IsVesselTarget = false,
-                        TargetDockId = 0,
-                        TargetBoatIndex = 0,
-                        TargetCleatIndex = 0,
-                        SpringLength = savedRope ? obj.ExtraValue1 : Math.Max(1.5f, dist * 1.05f),
-                        IsActive = true,
-                        TargetRealPos = obj.Position,
-                    });
-                }
-            }
+            fleet.ApplyAttachments(db, boatByScene);
 
             // If no player pose was found in sceneIndex 0, spawn near the first owned boat.
             if (!parsed.HasPlayerPose)
@@ -623,6 +685,7 @@ namespace SailwindCoop.WorldServer
                         ExtraValue1 = GetFloat(inst, "extraValue1", 0f),
                         ExtraValue2 = GetFloat(inst, "extraValue2", 0f),
                         HasCustomization = custObj != null,
+                        HasTexture = reader.Resolve(GetField(inst, "texture")) != null || reader.Resolve(GetField(inst, "textures")) != null,
                         PartLayout = partLayout,
                         HullColors = hullColors,
                         HasSailsList = hasSailsList,

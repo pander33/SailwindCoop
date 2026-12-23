@@ -25,6 +25,8 @@ namespace SailwindCoop.Server
                 }
                 Console.WriteLine("Save=\"" + path + "\" day=" + parsed.GameDay + " time=" + parsed.TimeOfDay.ToString("F2", CultureInfo.InvariantCulture) +
                     " lastPort=" + parsed.LastVisitedPort + " objects=" + parsed.Objects.Count + " prefabs=" + parsed.Prefabs.Count);
+                string fleetWarning = VanillaSaveImporter.ReadFleet(parsed, out var fleet);
+                if (fleetWarning != null) Console.WriteLine("  fleet: " + fleetWarning);
                 if (parsed.HasPlayerPose)
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "  player pos=({0:F1},{1:F1},{2:F1}) rot=({3:F3},{4:F3},{5:F3},{6:F3})",
                         parsed.PlayerPosition.x, parsed.PlayerPosition.y, parsed.PlayerPosition.z,
@@ -36,7 +38,7 @@ namespace SailwindCoop.Server
                     {
                         Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                             "  obj idx={0} boat={1} extra={2} pos=({3:F1},{4:F1},{5:F1}) rot=({6:F3},{7:F3},{8:F3},{9:F3})",
-                            o.SceneIndex, o.HasCustomization, o.ExtraSetting,
+                            o.SceneIndex, fleet.Owned[i], o.ExtraSetting,
                             o.Position.x, o.Position.y, o.Position.z,
                             o.Rotation.x, o.Rotation.y, o.Rotation.z, o.Rotation.w));
                     }
@@ -74,25 +76,12 @@ namespace SailwindCoop.Server
                     return 3;
                 }
 
-                bool anyCustomizationSeen = false;
-                for (int i = 0; i < parsed.Objects.Count; i++)
-                {
-                    if (parsed.Objects[i].HasCustomization)
-                    {
-                        anyCustomizationSeen = true;
-                        break;
-                    }
-                }
+                string fleetWarning = VanillaSaveImporter.ReadFleet(parsed, out var fleet);
                 var ownedBoats = new List<object>();
                 for (int i = 0; i < parsed.Objects.Count; i++)
                 {
                     ParsedSaveObject o = parsed.Objects[i];
-                    if (o.SceneIndex <= 0 || o.SceneIndex >= ushort.MaxValue ||
-                        WorldPortCatalog.IsHouseSceneIndex((ushort)o.SceneIndex)) continue;
-                    bool isOwnedBoat = anyCustomizationSeen
-                        ? (o.HasCustomization && o.ExtraSetting)
-                        : o.ExtraSetting;
-                    if (!isOwnedBoat) continue;
+                    if (!fleet.Owned[i]) continue;
                     ownedBoats.Add(new Dictionary<string, object>(StringComparer.Ordinal)
                     {
                         { "sceneIndex", o.SceneIndex },
@@ -133,6 +122,7 @@ namespace SailwindCoop.Server
                     { "objectCount", parsed.Objects.Count },
                     { "itemCount", worldItemCount },
                     { "ownedBoats", ownedBoats },
+                    { "fleetImportWarning", fleetWarning ?? "" },
                 }, pretty: false));
                 return 0;
             }
