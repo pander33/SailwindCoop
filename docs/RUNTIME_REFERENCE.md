@@ -4,6 +4,8 @@ Current implementation: plugin 0.14.4 (Protocol 132), Classic co-op on Sailwind 
 compatible 1.0.x patches from 1.0.3 onward. The Hello handshake checks the wire version,
 native mooring save behaviour and ordered dock table before transferring the world. Existing
 prefab and save checks still apply; the version label alone does not establish compatibility.
+`ClassicMooringSchema` names the native mooring save layouts: `LiveField` (1.0.3, 1.0.4), `SavedField`
+(1.0.5) and `SavedLength` (1.0.6, which also restores the rope length). Different layouts never join.
 An unmarked legacy peer is supported only on the original stock 1.0.3 game build.
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).

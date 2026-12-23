@@ -13,11 +13,12 @@ local network, a VPN, or Steam.
 
 **Game:** Sailwind 1.0.5 (Steam build 27539301) and compatible 1.0.x patches from 1.0.3
 onward, on Windows x64 with BepInEx 5.x. The Co-op menu was checked in game on 1.0.5.
-Automated native-code checks also cover 1.0.3 and 1.0.4.
+Automated native-code checks also cover 1.0.3, 1.0.4 and 1.0.6 (Steam build 27613042).
+Sailwind 1.0.6 needs a mod build newer than 0.14.4: 0.14.4 disables co-op on it.
 
 **Wire protocol:** 132. Update the host and all guests to 0.14.4. Different game patches can
 join if their native mooring behaviour, ordered dock table, save format and world item registrations agree.
-Sailwind 1.0.4 and 1.0.5 restore moorings differently and cannot join each other.
+Sailwind 1.0.4, 1.0.5 and 1.0.6 restore moorings differently and cannot join each other.
 The original 0.14.0 mod can still join on stock Steam 1.0.3 (build 27456040), but it cannot
 report its own dock table. Use 0.14.4 on both sides for modified worlds.
 

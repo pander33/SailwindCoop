@@ -891,7 +891,7 @@ namespace ProtocolSmoke
                 ClassicMooringSchema Schema(INetMessage msg) => msg is HelloAckMsg a ? a.NativeMooringSchema : ((HelloMsg)msg).NativeMooringSchema;
                 byte[] Layout(INetMessage msg) => msg is HelloAckMsg a ? a.NativeMooringLayout : ((HelloMsg)msg).NativeMooringLayout;
                 if (Schema(Read(original, original.Length)) != ClassicMooringSchema.None || Layout(Read(original, original.Length)) != null) failures.Add("Old handshake unexpectedly advertised a contract");
-                foreach (var schema in new[] { ClassicMooringSchema.LiveField, ClassicMooringSchema.SavedField })
+                foreach (var schema in new[] { ClassicMooringSchema.LiveField, ClassicMooringSchema.SavedField, ClassicMooringSchema.SavedLength })
                 {
                     byte[] current = Protocol.Write(Message(schema)).CopyData();
                     if (current.Length != original.Length + 4 + ClassicMooringLayout.DigestBytes || !current.Take(original.Length).SequenceEqual(original) ||
@@ -900,6 +900,10 @@ namespace ProtocolSmoke
                         failures.Add("Updated handshake did not preserve the old " + (ack ? "Ack" : "Hello") + " prefix");
                     for (int extra = 1; extra < 4 + ClassicMooringLayout.DigestBytes; extra++)
                         if (Read(current, original.Length + extra) != null) failures.Add("Partial native handshake marker was accepted");
+                    byte[] later = (byte[])current.Clone();
+                    later[original.Length + 3] = (byte)'9';
+                    if (Schema(Read(later, later.Length)) != ClassicMooringSchema.Unsupported)
+                        failures.Add("A layout of a later build must reach the peer check instead of being dropped");
                     current[original.Length] = 0xff;
                     if (Read(current, current.Length) != null) failures.Add("Unknown native handshake marker was accepted");
                     if (Read(current.Concat(new byte[] { 0 }).ToArray(), current.Length + 1) != null)

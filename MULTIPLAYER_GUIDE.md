@@ -7,8 +7,9 @@ The short rule is: the host owns the world, while each player keeps their own ch
 Use Sailwind Co-op 0.14.4 on the host and each guest. On Sailwind 1.0.5 and compatible 1.0.x
 patches from 1.0.3 onward, game versions do not need to be identical if the native mooring and save
 layouts agree. The mod checks registered docks by their slot, island and position within that island,
-not just how many there are. Sailwind 1.0.4 and 1.0.5 restore moorings differently and cannot join each
-other. If the check fails, use the same supported game build on both sides.
+not just how many there are. Sailwind 1.0.4, 1.0.5 and 1.0.6 restore moorings differently and cannot join
+each other. Sailwind 1.0.6 needs a mod build newer than 0.14.4 on every PC.
+If the check fails, use the same supported game build on both sides.
 The original 0.14.0 mod can join only on its original stock 1.0.3 game build. The current build
 uses **protocol 132** for Classic player-hosted co-op over Steam, LAN or VPN. Standalone dedicated
 servers are not supported by this release.

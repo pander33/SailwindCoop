@@ -135,6 +135,26 @@ namespace SailwindCoop.Runtime
             return TypedLocal(register, index, "System.Int32") && Local(il[write-1]) == index;
         }
 
+        // 1.0.6 restores the saved rope length after MoorTo and ties a rope saved on slot 0 to the
+        // closest free dock. d is the load of the dock table.
+        private static bool RestoresLength(ModuleDefinition m, IList<Instruction> il, int d)
+        {
+            const string length = "System.Single SaveObjectData::extraValue1";
+            var rope = m.GetType(Rope);
+            if (d + 17 >= il.Count || !(il[d+17].Operand is Instruction done) ||
+                Method(rope, "LoadLength", "System.Void", "System.Single") == null ||
+                Method(rope, "ForceMoorToClosest", "System.Void") == null) return false;
+            int actor = Local(il[d-2]);
+            return Target(il[d-3], il[d+15], Code.Beq, Code.Beq_S) &&
+                Is(il[d+6], Code.Ldarg_1) && Is(il[d+7], Code.Ldfld, length) &&
+                Is(il[d+8], Code.Ldc_R4) && Equals(il[d+8].Operand, 0f) && Target(il[d+9], done, Code.Ble_Un, Code.Ble_Un_S) &&
+                Local(il[d+10]) == actor && Is(il[d+11], Code.Ldarg_1) && Is(il[d+12], Code.Ldfld, length) &&
+                Is(il[d+13], Code.Callvirt, "System.Void " + Rope + "::LoadLength(System.Single)") &&
+                Target(il[d+14], done, Code.Br, Code.Br_S) &&
+                Local(il[d+15]) == actor && Is(il[d+16], Code.Callvirt, "System.Void " + Rope + "::ForceMoorToClosest()") &&
+                Target(il[d+17], done, Code.Br, Code.Br_S);
+        }
+
         internal static ClassicMooringSchema SaveSchema(ModuleDefinition m)
         {
             if (!RegistersDockOrdinals(m)) return ClassicMooringSchema.None;
@@ -146,13 +166,15 @@ namespace SailwindCoop.Runtime
             var il = load.Body.Instructions;
             int d = Unique(il, i => Is(i, Code.Ldfld, Dock + "[] Moorings::moorings"));
             if (d < 6 || d + 6 >= il.Count || !Is(il[d-4], Code.Ldc_R4) || !Equals(il[d-4].Operand, 0f) ||
-                !(il[d+6].Operand is Instruction done) || !Target(il[d+6], done, Code.Br, Code.Br_S) ||
-                !Target(il[d-3], done, Code.Beq, Code.Beq_S) || !TypedLocal(load, Local(il[d-2]), Rope) || !Is(il[d-1], Code.Ldsfld, "Moorings Moorings::instance") ||
+                !TypedLocal(load, Local(il[d-2]), Rope) || !Is(il[d-1], Code.Ldsfld, "Moorings Moorings::instance") ||
                 !Is(il[d+1], Code.Ldarg_1) || !Is(il[d+2], Code.Ldfld, "System.Single SaveObjectData::extraValue") ||
                 !Is(il[d+3], Code.Conv_I4) || !Is(il[d+4], Code.Ldelem_Ref) ||
                 !Is(il[d+5], Code.Callvirt, "System.Void " + Rope + "::MoorTo(" + Dock + ")")) return ClassicMooringSchema.None;
-            if (serialized && Is(il[d-6], Code.Ldarg_1) && Is(il[d-5], Code.Ldfld, "System.Single SaveObjectData::extraValue"))
-                return ClassicMooringSchema.SavedField;
+            bool saved = serialized && Is(il[d-6], Code.Ldarg_1) && Is(il[d-5], Code.Ldfld, "System.Single SaveObjectData::extraValue");
+            if (saved && RestoresLength(m, il, d)) return ClassicMooringSchema.SavedLength;
+            if (!(il[d+6].Operand is Instruction done) || !Target(il[d+6], done, Code.Br, Code.Br_S) ||
+                !Target(il[d-3], done, Code.Beq, Code.Beq_S)) return ClassicMooringSchema.None;
+            if (saved) return ClassicMooringSchema.SavedField;
             if (!serialized && Is(il[d-6], Code.Ldarg_0) && Is(il[d-5], Code.Ldfld, "System.Single SaveableObject::extraValue"))
                 return ClassicMooringSchema.LiveField;
             return ClassicMooringSchema.None;

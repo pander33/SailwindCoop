@@ -6,11 +6,12 @@ using LiteNetLib.Utils;
 namespace SailwindCoop.Net
 {
     // These are behaviour contracts, not game versions. An unknown layout cannot advertise either.
-    public enum ClassicMooringSchema : byte { None, LiveField, SavedField }
+    public enum ClassicMooringSchema : byte { None, LiveField, SavedField, SavedLength, Unsupported = 255 }
 
     internal static class ClassicGameCompatibility
     {
-        private const uint LiveTag = 0x31434D53, SavedTag = 0x32434D53; // SMC1/SMC2
+        private const uint LiveTag = 0x31434D53, SavedTag = 0x32434D53, LengthTag = 0x33434D53; // SMC1/SMC2/SMC3
+        private const uint TagFamily = 0x00434D53; // SMC and any last character
         internal const string Family = "1.0.x (1.0.3 or later)";
         private static readonly Regex Release = new Regex(@"\A[vV]?([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)(?:f[0-9]+)?\z");
         internal static bool TryRelease(string text, out Version value)
@@ -23,7 +24,7 @@ namespace SailwindCoop.Net
         internal static bool InFamily(string text)
             => TryRelease(text, out var v) && v.Major == 1 && v.Minor == 0 && v.Build >= 3;
         internal static bool Known(ClassicMooringSchema s)
-            => s == ClassicMooringSchema.LiveField || s == ClassicMooringSchema.SavedField;
+            => s == ClassicMooringSchema.LiveField || s == ClassicMooringSchema.SavedField || s == ClassicMooringSchema.SavedLength;
 
         // Protocol 132 old peers ignore trailing bytes. Absence is not a successful ABI check:
         // it is only usable on the precise previously released 1.0.3 installation.
@@ -32,7 +33,7 @@ namespace SailwindCoop.Net
             if (schema == ClassicMooringSchema.None) return;
             if (!Known(schema) || layout == null || layout.Length != ClassicMooringLayout.DigestBytes)
                 throw new InvalidDataException("Unverified native mooring contract.");
-            writer.Put(schema == ClassicMooringSchema.LiveField ? LiveTag : SavedTag);
+            writer.Put(schema == ClassicMooringSchema.LiveField ? LiveTag : schema == ClassicMooringSchema.SavedField ? SavedTag : LengthTag);
             writer.Put(layout);
         }
 
@@ -46,6 +47,9 @@ namespace SailwindCoop.Net
             reader.GetBytes(layout, layout.Length);
             if (tag == LiveTag) return ClassicMooringSchema.LiveField;
             if (tag == SavedTag) return ClassicMooringSchema.SavedField;
+            if (tag == LengthTag) return ClassicMooringSchema.SavedLength;
+            // A layout added by a later mod build still has to reach the peer check, which answers with a reason.
+            if ((tag & 0x00FFFFFF) == TagFamily) return ClassicMooringSchema.Unsupported;
             throw new InvalidDataException("Unknown native contract trailer.");
         }
 

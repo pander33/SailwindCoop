@@ -661,6 +661,7 @@ namespace SailwindCoop.Net
             SteamLink.Tick();   // free unless Steam was started
             if (_net == null) return;
             if (OverSteam && TickSteam()) return;
+            if (TickHandshake()) return;
 
             // Client drives TimeSync at ~3 Hz once connected.
             if (Role == Role.Client && _hostPeer != null && State == LinkState.Connected)
@@ -685,6 +686,23 @@ namespace SailwindCoop.Net
                     _hostPeer.Send(_outboundTimeSync, DeliveryMethod.Unreliable);
                 }
             }
+        }
+
+        // The host answers on its main thread, so this leaves room for a long stall there.
+        private const long HelloAnswerTimeoutMs = 20000;
+
+        /// <summary>Ends a join the host never answers. Mod builds up to 0.14.4 drop a Hello with a mooring
+        /// layout they do not know, without a Reject. Runs after the receive pass, so an answer that is
+        /// already here wins. True when the session was ended here.</summary>
+        private bool TickHandshake()
+        {
+            if (Role != Role.Client || State != LinkState.Handshaking || Clock.LocalTick - _helloSentTick < HelloAnswerTimeoutMs) return false;
+            Stop();
+            State = LinkState.Failed;
+            LastError = "The host did not answer the compatibility check. Most likely it runs another version of the game " +
+                        "or of the mod (yours are Sailwind " + GameBuild + " and mod " + ModVersion + "): all players need the same ones.";
+            _log("[CoopNet] " + LastError);
+            return true;
         }
 
         /// <summary>Steam bookkeeping of a session that runs over Steam. True when the session was ended here.</summary>

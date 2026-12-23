@@ -9,6 +9,7 @@ internal static partial class Program
 {
     private static readonly Guid Checked104 = new Guid("29728ed1-14bb-4b0b-b0e3-692350a8edfd");
     private static readonly Guid Checked105 = new Guid("2327da23-1c21-44fb-81e4-e9fab92b4c69");
+    private static readonly Guid Checked106 = new Guid("13f021ee-fed6-4005-b1a5-d0f7dbe59990");
 
     private static void RunClassicNativeTests()
     {
@@ -42,6 +43,7 @@ internal static partial class Program
     {
         var old = ClassicMooringSchema.LiveField;
         var current = ClassicMooringSchema.SavedField;
+        var length = ClassicMooringSchema.SavedLength;
         var missing = ClassicMooringSchema.None;
         byte[] layout = ClassicMooringLayout.Fingerprint(new[] { "dock A", "dock B", "dock A" }, (w,d) => w.Write(d));
         byte[] swapped = ClassicMooringLayout.Fingerprint(new[] { "dock B", "dock A", "dock A" }, (w,d) => w.Write(d));
@@ -54,6 +56,12 @@ internal static partial class Program
             Check("1.0.5", "1.0.5", current, current) == null, "same behaviour across maintenance patches");
         Assert(Check("1.0.4", "1.0.5", old, current) != null && Check("1.0.5", "1.0.4", current, old) != null &&
             Check("1.0.5", "1.0.5", old, current) != null, "different native behaviour never joins even if labels match");
+        Assert(Check("1.0.6", "1.0.6", length, length) == null && Check("1.0.6", "1.0.7", length, length) == null &&
+            Check("1.0.5", "1.0.6", current, length) != null && Check("1.0.6", "1.0.5", length, current) != null &&
+            Check("1.0.4", "1.0.6", old, length) != null && Check("1.0.6", "1.0.6", length, missing) != null &&
+            Check("1.0.6", "1.0.7", length, ClassicMooringSchema.Unsupported) != null &&
+            !ClassicGameCompatibility.Known(ClassicMooringSchema.Unsupported),
+            "builds that restore the saved rope length join only each other");
         Assert(Check("1.0.3", "1.0.3", old, missing, true) == null && Check("1.0.3", "1.0.3", old, missing) != null &&
             Check("1.0.3", "1.0.4", old, missing, true) != null && Check("1.0.5", "1.0.5", current, missing) != null &&
             Check("1.0.5", "1.0.5", missing, current) != null, "unmarked peer accepted only on released vanilla 1.0.3");
@@ -64,6 +72,10 @@ internal static partial class Program
             Assert(Check("1.0.5", other, current, current) != null && Check(other, "1.0.5", current, current) != null, "invalid family: " + other);
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         var net = plugin.MainModule.Types.Single(t => t.Name == "CoopNet");
+        var poll = net.Methods.Single(m => m.Name == "PollEvents").Body.Instructions.ToList();
+        int received = poll.FindIndex(i => i.Operand is MethodReference c && c.DeclaringType.Name == "NetManager" && c.Name == "PollEvents");
+        Assert(received >= 0 && received < poll.FindIndex(i => i.Operand is MethodReference c && c.Name == "TickHandshake"),
+            "an unanswered Hello ends the join, after the answers already received are handled");
         var hello = net.Methods.Single(m => m.Name == "ValidateHello").Body.Instructions.ToList();
         var wire = hello.FindIndex(i => i.Operand is FieldReference f && f.Name == "ProtocolVersion");
         var check = hello.FindIndex(i => i.Operand is MethodReference c && c.Name == "CheckHello");
@@ -111,6 +123,7 @@ internal static partial class Program
         var schema = ClassicNativeContract.SaveSchema(m);
         Assert(ClassicGameCompatibility.Known(schema), "unrecognized native mooring save layout in " + m.Mvid);
         if (m.Mvid == Checked105) Assert(schema == ClassicMooringSchema.SavedField, "1.0.5 reads the saved record and serializes the spring");
+        if (m.Mvid == Checked106) Assert(schema == ClassicMooringSchema.SavedLength, "1.0.6 also restores the saved rope length");
         if (m.Mvid == Stable103Module || m.Mvid == Checked104)
             Assert(schema == ClassicMooringSchema.LiveField, "older builds read the instance field");
         Assert(ClassicNativeContract.Shipyard(m) && ClassicNativeContract.RopeThrow(m), "observed native game stock anchors/throw tail");
@@ -134,6 +147,17 @@ internal static partial class Program
         Assert(!ClassicNativeContract.Shipyard(m), "different yard threshold isn't treated as qualified");
         var list = m.GetType("SaveableObject").Methods.Single(x => x.Name == "Load").Body.Instructions;
         var index = list.Single(i => i.Operand is FieldReference f && f.FullName == "GPButtonDockMooring[] Moorings::moorings");
+        if (schema == ClassicMooringSchema.SavedLength)
+        {
+            foreach (string name in new[] { "LoadLength", "ForceMoorToClosest" })
+            {
+                var restore = list.Single(i => i.Operand is MethodReference c && c.Name == name);
+                restore.OpCode = OpCodes.Nop;
+                Assert(ClassicNativeContract.SaveSchema(m) == ClassicMooringSchema.None, "a changed " + name + " step is not taken for an older layout");
+                restore.OpCode = OpCodes.Callvirt;
+                Assert(ClassicNativeContract.SaveSchema(m) == schema, name + " restored");
+            }
+        }
         index.Next.Next.Next.OpCode = OpCodes.Nop;
         Assert(ClassicNativeContract.SaveSchema(m) == ClassicMooringSchema.None, "unknown native save decoder cannot advertise a contract");
     }

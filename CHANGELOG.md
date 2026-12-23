@@ -2,6 +2,22 @@
 
 All notable user-facing changes are documented in this file.
 
+## [Unreleased]
+
+Wire protocol **132** is unchanged. Update both host and guests.
+
+### Fixed
+
+- Hosting and joining work again on Sailwind 1.0.6. The game now saves the length of each mooring rope,
+  and 0.14.4 did not recognize the new save layout and disabled co-op.
+- Joining a host that never answers the compatibility check now ends with an explanation after 20 seconds
+  instead of waiting forever. A 0.14.4 host does this to a guest on Sailwind 1.0.6.
+
+### Compatibility
+
+- Sailwind 1.0.6 restores saved moorings differently from 1.0.5, so the two cannot join each other. Use
+  the same game build on every PC.
+
 ## [0.14.4] - 2026-12-22
 
 Fixes only. Wire protocol **132** is unchanged. Update both host and guests to **0.14.4**.
