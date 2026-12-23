@@ -198,6 +198,7 @@ internal static partial class Program
             TestPreparedMissionLog(tempRoot, shared: false, zero: false, threeWayPrice: 5);
         });
         RunJoinAttemptLimiterTests(tempRoot);
+        Test("Secure crypto matches reference", TestSecureCryptoReference);
         Test("Dedicated pause and resume by token without AdminIds", () => TestDedicatedAdminTokenPause(tempRoot));
         Test("Access changes commit before permissions, roster and disconnects", () => TestAccessConfigTransaction(tempRoot));
         Test("Live Dedicated admin commands ignore retired config keys without restoring stale operator settings",

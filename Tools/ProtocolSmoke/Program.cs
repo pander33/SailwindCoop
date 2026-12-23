@@ -428,6 +428,7 @@ namespace ProtocolSmoke
             NativeLampSocketProjectionTests.Run(failures);
             TestHorizonVisualWire(failures);
             TestExactMoneyOffers(failures);
+            SecureCryptoTests.Run(failures);
             TestPayoffWire(failures);
             TestCargoAgeNegotiationWire(failures);
             TestMissionPortPolicyAcknowledgement(failures);

@@ -46,6 +46,8 @@
     <Compile Include="..\..\Net\Transport\FacepunchRelayBoundInviteListener.cs" Link="Net\Transport\FacepunchRelayBoundInviteListener.cs" />
     <Compile Include="..\..\Net\Transport\RelaySockets.cs" Link="Net\Transport\RelaySockets.cs" />
     <Compile Include="..\..\Net\Transport\RelayHostListener.cs" Link="Net\Transport\RelayHostListener.cs" />
+    <!-- Reference X25519 for tests only. Never referenced by the mod or the server. -->
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.6.2" />
     <ProjectReference Include="..\..\Server\SailwindCoop.Server.csproj" />
     <Reference Include="LiteNetLib">
       <HintPath>..\..\libs\LiteNetLib.dll</HintPath>
