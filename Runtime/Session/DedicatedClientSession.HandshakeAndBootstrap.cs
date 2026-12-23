@@ -234,7 +234,7 @@ namespace SailwindCoop.Runtime
 
         private void HandleMessage(MsgType type, INetMessage msg, NetPeer peer)
         {
-            if (IsRetiredSlotTransfer(type)) return; // Also applies to internal dispatch/replay.
+            if (IsRetiredHostInput(type)) return; // Also applies to internal dispatch/replay.
             if (HoldNativeRescueWalletState(msg)) return;
             if (Modules.TryDispatchPacket(type, msg, peer))
                 return;

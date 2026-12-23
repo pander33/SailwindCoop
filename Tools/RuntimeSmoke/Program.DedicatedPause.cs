@@ -1,4 +1,7 @@
+using System;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.Serialization;
 using Mono.Cecil;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
@@ -7,6 +10,7 @@ internal static partial class Program
 {
     private static void TestDedicatedPauseParity()
     {
+        VerifyPublishedWorldPauseRoute();
         // A leader can enter the server pause during a local origin shift and then resume
         // before the remainder of the unscaled settle window has elapsed.
         var clock = new WorldPauseClock();
@@ -59,6 +63,13 @@ internal static partial class Program
             Assert(Calls(Find("Sync.CrestWaterSync", "OnWavePhases"), "OriginCatchUp", "TryGetHostOriginSteps"),
                 "member must account for phases arriving before its origin shift");
 
+            var toggle = Find("Runtime.CoopBehaviour", "ToggleWorldPause");
+            var owner = Find("Runtime.EmbeddedHostController", "HasPublishedOwnerControls");
+            Assert(Calls(toggle, "EmbeddedHostActionGateway", "TrySetWorldPaused") &&
+                Calls(owner, "EmbeddedHostController", "HasVerifiedPublishedCanonicalOwner") &&
+                Calls(toggle, "CoopBehaviour", "SendDedicatedAdminCommand") && !Calls(toggle, "JoinPause", "SetManual") &&
+                !Calls(toggle, "EmbeddedHostController", "get_AdminToken") && !Calls(toggle, "CoopNet", "Broadcast"),
+                "pause must revalidate the canonical Embedded owner or use the remote operator, without forwarding a host token");
             var join = Find("Runtime.CoopMenuUI", "DrawSessionJoined");
             Assert(join.Body.Instructions.Any(i => i.Operand as string == "Admin token...") &&
                 Calls(join, "CoopMenuUI", "DrawDedicatedAdminSection"), "joined operator has no admin token entry point");
@@ -70,5 +81,132 @@ internal static partial class Program
                 Calls(Find("Runtime.DedicatedClientSession", "StopCore"), "DedicatedClientSession", "set_EnteredAdminToken"),
                 "F8 and Escape must share the session token and clear it on disconnect");
         }
+    }
+    private static void VerifyPublishedWorldPauseRoute()
+    {
+        WithRuntimeAssembly(plugin =>
+        {
+            const BindingFlags all = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            Type R(string type) => plugin.GetType("SailwindCoop." + type, true);
+            object Blank(Type type) => FormatterServices.GetUninitializedObject(type);
+            object New(string name) => Activator.CreateInstance(R(name), nonPublic: true);
+            object Get(object obj, string prop) => obj.GetType().GetProperty(prop, all).GetValue(obj);
+            void Set(object obj, string prop, object value) => obj.GetType().GetProperty(prop, all).SetValue(obj, value);
+            void Field(object obj, string name, object value) => obj.GetType().GetField(name, all).SetValue(obj, value);
+            var coop = Blank(R("Runtime.CoopBehaviour"));
+            var session = Activator.CreateInstance(R("Runtime.DedicatedClientSession"),
+                New("Sync.CoopSessionContext"), null, null, null);
+            var local = New("Sync.JoinPause");
+            var remote = New("Sync.HostPauseSync");
+            var reason = R("Net.WorldPauseReason");
+            var packet = New("Net.PauseStateMsg");
+            Field(packet, "Revision", 1u);
+            Field(packet, "Reasons", Enum.Parse(reason, "Manual"));
+            remote.GetType().GetMethod("OnState", all).Invoke(remote, new[] { packet });
+            var clock = local.GetType().GetField("_clock", all).GetValue(local);
+            clock.GetType().GetMethod("SetReasons", all).Invoke(clock, new object[] { Enum.Parse(reason, "Loading, Settling"), 1f, true });
+            Set(coop, "HostPause", remote);
+            Set(coop, "Pause", local);
+            bool Can() => (bool)Get(coop, "CanUseWorldPause");
+            bool Manual() => (bool)Get(coop, "ManualWorldPaused");
+            int Reasons() => Convert.ToInt32(Get(coop, "WorldPauseReasons"));
+            var game = Type.GetType("GameState, Assembly-CSharp", true);
+            var playing = game.GetField("playing");
+            var loading = game.GetField("currentlyLoading");
+            var active = coop.GetType().GetProperty("Instance");
+            var wasCoop = active.GetValue(null);
+            var wasPlaying = playing.GetValue(null);
+            var wasLoading = loading.GetValue(null);
+            try
+            {
+                active.SetValue(null, coop);
+                playing.SetValue(null, true);
+                loading.SetValue(null, false);
+                Assert(!Manual() && !Can() && Reasons() == 0, "Solo must not inherit pause from the departed world");
+                Set(coop, "Dedicated", session);
+                var phase = session.GetType().GetProperty("State");
+                phase.SetValue(session, Enum.Parse(phase.PropertyType, "Playing"));
+                Set(session, "SupportsScopedAuthorityV1", true);
+                Set(session, "EnteredAdminToken", "test-token");
+                var peer = Blank(typeof(LiteNetLib.NetPeer));
+                var connection = typeof(LiteNetLib.ConnectionState);
+                typeof(LiteNetLib.NetPeer).GetFields(all).Single(f => f.FieldType == connection)
+                    .SetValue(peer, Enum.Parse(connection, "Connected"));
+                Field(session, "_serverPeer", peer);
+                Field(session, "_joinCommitted", true);
+                Assert(!Manual() && !Can() && Reasons() == 0, "provisional scoped join exposed the old world pause");
+                Field(session, "_scopedLiveReceived", true);
+                Assert(Manual() && Can() && Reasons() == (int)(WorldPauseReason.Settling | WorldPauseReason.Manual),
+                    "published token operator needs the server pause plus only its own settle reason");
+                foreach (string pending in new[] { "_fastReconnectInFlight", "_fastReconnectFallbackPending" })
+                {
+                    Field(coop, pending, true);
+                    Assert(!Can() && !Manual() && Reasons() == 0, "a queued reconnect cannot control the old world");
+                    Field(coop, pending, false);
+                }
+                Set(session, "EnteredAdminToken", "");
+                Assert(!Can(), "ordinary published guest cannot pause by default");
+                var host = New("Runtime.EmbeddedHostController");
+                foreach (string field in new[] { "_transport", "_host" })
+                    Field(host, field, Blank(host.GetType().GetField(field, all).FieldType));
+                Field(host, "_running", true);
+                Set(coop, "EmbeddedHost", host);
+                Assert(!Can(), "a different local Embedded host cannot authorize this remote guest");
+                Set(session, "IsLocalEmbeddedOwner", true);
+                Assert(!Can(), "a raw owner flag cannot replace the verified published owner link");
+                coop.GetType().GetMethod("ToggleWorldPause", all).Invoke(coop, Array.Empty<object>());
+                Set(session, "IsLocalEmbeddedOwner", false);
+                var roster = New("Net.CrewRosterStateMsg");
+                Field(roster, "ViewerIsAdmin", true);
+                Set(session, "LatestCrewRoster", roster);
+                Assert(Can(), "a WorldServer roster admin can pause without entering a token");
+                loading.SetValue(null, true);
+                Assert(!Can(), "pause control is not available during a game load");
+                loading.SetValue(null, false);
+                // Teardown resets the snapshot before a reconnect publishes its (possibly lower) revision.
+                remote.GetType().GetMethod("ResetState", all).Invoke(remote, new object[0]);
+                var replacementPeer = Blank(typeof(LiteNetLib.NetPeer));
+                typeof(LiteNetLib.NetPeer).GetFields(all).Single(f => f.FieldType == connection)
+                    .SetValue(replacementPeer, Enum.Parse(connection, "Connected"));
+                Field(session, "_serverPeer", replacementPeer);
+                var dispatch = coop.GetType().GetMethod("DispatchDedicatedMessage", all);
+                var type = Enum.Parse(R("Net.MsgType"), "PauseState");
+                var receive = coop.GetType().GetMethod("TryReceiveWorldPause", all);
+                void Deliver(object source, uint revision, string reasons, bool accepted = false)
+                {
+                    Field(packet, "Revision", revision);
+                    Field(packet, "Reasons", Enum.Parse(reason, reasons));
+                    // Rejected events must also return from the full dispatch without touching the Unity clock.
+                    if (!accepted) dispatch.Invoke(coop, new[] { type, packet, source });
+                    Assert((bool)receive.Invoke(coop, new[] { packet, source }) == accepted, "pause ingress authority");
+                }
+                Deliver(peer, 500u, "Manual");
+                Assert(!Manual() && !(bool)Get(remote, "HasState"), "delayed state from the old session must not pause the replacement");
+                var bubbles = Get(session, "Bubbles");
+                Set(bubbles, "CurrentEnvelopeSenderNetId", 42u);
+                Deliver(replacementPeer, 400u, "Manual");
+                Assert(!(bool)Get(remote, "HasState"), "a player envelope cannot supply global pause state");
+                Set(bubbles, "CurrentEnvelopeSenderNetId", 0u);
+                // The raw host flag cannot make a different in-process clock authoritative.
+                Set(session, "IsLocalEmbeddedOwner", true);
+                Field(Get(host, "Host"), "_paused", true);
+                Deliver(replacementPeer, 2u, "None", true);
+                Assert((bool)Get(remote, "HasState") && !Manual() && (uint)Get(remote, "Revision") == 2u,
+                    "the replacement server first baseline must win even at a lower revision");
+                Set(session, "IsLocalEmbeddedOwner", false);
+                Deliver(replacementPeer, 3u, "Manual", true);
+                Assert(Manual(), "a current server pause must still apply");
+                Deliver(peer, 999u, "None");
+                Assert(Manual() && (uint)Get(remote, "Revision") == 3u, "a late old resume must not override the new server");
+                Field(session, "_serverPeer", null);
+                Assert(!Manual() && !Can() && Reasons() == 0, "link loss must hide the departed world pause immediately");
+            }
+            finally
+            {
+                active.SetValue(null, wasCoop);
+                playing.SetValue(null, wasPlaying);
+                loading.SetValue(null, wasLoading);
+            }
+        });
     }
 }

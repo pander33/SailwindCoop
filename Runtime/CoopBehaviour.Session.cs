@@ -1485,7 +1485,10 @@ namespace SailwindCoop.Runtime
             if (!IsDedicatedPlaying || !Dedicated.IsConnected) return false;
 
             string token = adminToken;
-            if (string.IsNullOrWhiteSpace(token) && IsBubbleHosting && Dedicated.IsLocalEmbeddedOwner)
+            // Pause uses either the verified owner action or the operator of this server.
+            // Never transfer a co-resident host's credential on a pause request.
+            if (subType != WorldAdminSubType.PauseToggle && string.IsNullOrWhiteSpace(token) &&
+                IsBubbleHosting && Dedicated.IsLocalEmbeddedOwner)
                 token = EmbeddedHost.AdminToken ?? "";
             return Dedicated.SendAdminCommand(subType, arg, token);
         }

@@ -20,6 +20,15 @@ namespace SailwindCoop.Runtime
             return client != null && client.IsActive && client.IsServerPeer(peer);
         }
 
+        // The authoritative pause snapshot is independent of the Unity clock projection.
+        private bool TryReceiveWorldPause(PauseStateMsg state, LiteNetLib.NetPeer fromPeer)
+        {
+            if (!HasLivePauseWorld || !Dedicated.IsServerPeer(fromPeer) ||
+                !SessionGateway.IsServerPushInDedicated(fromPeer)) return false;
+            HostPause.OnState(state);
+            return true;
+        }
+
         private static ModFeatures RequiredP2PSenderFeature(MsgType type)
         {
             switch (type)
@@ -41,21 +50,12 @@ namespace SailwindCoop.Runtime
             var legacyTransport = dedicated ? null : Net;
             if (!dedicated && (legacyTransport == null || legacyTransport.Role == Role.None)) return;
 
-            // Pause control stays live through other subsystems' buffering windows.
-            if (type == MsgType.PauseRequest)
-            {
-                if (legacyTransport?.Role == Role.Host && CanUseWorldPause && legacyTransport.CanPeerExchangeItems(fromPeer))
-                    Pause.SetManual(((PauseRequestMsg)msg).Paused);
-                return;
-            }
+            // Global pause is an operator command, never an input from a peer or local clock.
+            if (type == MsgType.PauseRequest) return;
             if (type == MsgType.PauseState)
             {
-                if (dedicated ? SessionGateway.IsDedicatedPlaying && SessionGateway.IsServerPushInDedicated(fromPeer) : legacyTransport.Role == Role.Client && !ClientAwaitingWorldSync)
-                {
-                    var state = (PauseStateMsg)msg;
-                    HostPause.OnState(state);
-                    Env.OnPauseState(state);
-                }
+                var state = (PauseStateMsg)msg;
+                if (dedicated && TryReceiveWorldPause(state, fromPeer)) Env.OnPauseState(state);
                 return;
             }
             if (legacyTransport?.Role == Role.Host && !legacyTransport.CanPeerExchangeItems(fromPeer))

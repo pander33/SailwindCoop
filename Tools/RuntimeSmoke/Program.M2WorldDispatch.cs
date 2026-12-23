@@ -41,9 +41,12 @@ internal static partial class Program
                 i.OpCode.FlowControl == FlowControl.Cond_Branch && i.Operand is Instruction target && target.OpCode == OpCodes.Ldnull),
             "deferred replays must validate the supplied peer and not read Classic transport on the Dedicated path");
 
-        var pause = dispatch.Body.Instructions.ToList().FindIndex(i => i.Operand is MethodReference call &&
-            call.Name == "OnState" && call.DeclaringType.Name == "HostPauseSync");
-        Assert(CallIndex(dispatch, "IsServerPushInDedicated") >= 0 && CallIndex(dispatch, "IsServerPushInDedicated") < pause &&
+        var pause = Find("CoopBehaviour", "TryReceiveWorldPause");
+        Assert(CallIndex(pause, "get_HasLivePauseWorld") >= 0 && CallIndex(pause, "IsServerPeer") >= 0 &&
+            CallIndex(pause, "IsServerPushInDedicated") > CallIndex(pause, "IsServerPeer") &&
+            CallIndex(pause, "OnState") > CallIndex(pause, "IsServerPushInDedicated") &&
+            CallIndex(dispatch, "TryReceiveWorldPause") >= 0 &&
+            CallIndex(dispatch, "OnPauseState") > CallIndex(dispatch, "TryReceiveWorldPause") &&
             CallIndex(dispatch, "IsApplyingJoinCatchUp") >= 0 && CallIndex(dispatch, "IsApplyingJoinCatchUp") < CallIndex(dispatch, "BeforeReceive") &&
             CallIndex(dispatch, "BeforeReceive") < CallIndex(dispatch, "Defer"),
             "pause authority, provisional catch-up and native deferral must keep their independent gates");

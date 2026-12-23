@@ -104,7 +104,7 @@ internal static class FastReconnectTests
             () => withRuntime(VerifyClassicGuestSnapshot));
         test("Dedicated and Embedded only accept WorldServer template chunks during bootstrap",
             () => withRuntime(VerifyWorldServerTemplateIngress));
-        test("Dedicated and Embedded ignore retired whole-slot frames at scoped network ingress",
+        test("Dedicated and Embedded ignore retired save and pause frames at scoped network ingress",
             () => withRuntime(VerifyScopedSnapshotIngress));
         test("fast reconnect, fallback, handshake and reconciliation without a Classic host sender", VerifyFastReconnectWiring);
         test("WorldPortCatalog resolves 32 ports, ships/houses, 50% sell refund, and compass LocationHint",
@@ -178,10 +178,10 @@ internal static class FastReconnectTests
             foreach (string phase in new[] { "FetchingTemplate", "WaitingCatchUp", "Playing" })
             {
                 state.SetValue(client, Enum.Parse(state.PropertyType, phase));
-                foreach (string name in new[] { "SaveSnapshotBegin", "SaveSnapshotChunk", "SaveSnapshotEnd", "ClientWorldLoaded" })
+                foreach (string name in new[] { "SaveSnapshotBegin", "SaveSnapshotChunk", "SaveSnapshotEnd", "ClientWorldLoaded", "PauseRequest" })
                     Receive(name, Message(name));
                 Assert(forwarded == 1 && state.GetValue(client).ToString() == phase,
-                    "no stale whole-slot event, load or session change in " + phase + ", owner=" + owner);
+                    "no retired save or pause event, load or session change in " + phase + ", owner=" + owner);
             }
             state.SetValue(client, Enum.Parse(state.PropertyType, "FetchingTemplate"));
             object frame = Message("TemplateChunk");
@@ -245,7 +245,7 @@ internal static class FastReconnectTests
             int bytes = (int)Field("_scopedBufferedBytes");
             Assert(realFrame.EndOfData && before.Count == 1 && after.Count == 0 && bytes == realFrame.Position,
                 "control: expected the current gameplay frame in the reliable cut; read=" + realFrame.Position + ", remaining=" + realFrame.AvailableBytes + ", queues=" + before.Count + "/" + after.Count + ", bytes=" + bytes);
-            foreach (string name in new[] { "SaveSnapshotBegin", "SaveSnapshotChunk", "SaveSnapshotEnd", "ClientWorldLoaded" })
+            foreach (string name in new[] { "SaveSnapshotBegin", "SaveSnapshotChunk", "SaveSnapshotEnd", "ClientWorldLoaded", "PauseRequest" })
             {
                 var old = Receive(Activator.CreateInstance(plugin.GetType("SailwindCoop.Net." + name + "Msg", true)));
                 Assert(before.Count == 1 && after.Count == 0 && (int)Field("_scopedBufferedBytes") == bytes &&

@@ -61,6 +61,9 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
+        internal bool HasPublishedOwnerControls(DedicatedClientSession client) =>
+            HasVerifiedPublishedCanonicalOwner(client, out _);
+
         internal bool TrySetCanonicalSessionLocked(DedicatedClientSession client, bool locked, out bool effectiveLocked)
         {
             effectiveLocked = false;

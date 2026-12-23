@@ -76,28 +76,18 @@ namespace SailwindCoop.Runtime
         /// <summary>In-process multi-ship bubble WorldServer host.</summary>
         public EmbeddedHostController EmbeddedHost { get; private set; }
 
-        private WorldPauseReason WorldPauseReasons
-        {
-            get
-            {
-                var remote = HostPause?.Reasons ?? WorldPauseReason.None;
-                var local = Pause?.Reasons ?? WorldPauseReason.None;
-                if (IsDedicatedPlaying) return remote | (local & WorldPauseReason.Settling);
-                if (HasDedicatedSceneOrTransition) return WorldPauseReason.None;
-                return Net?.Role == Role.Host ? local : remote;
-            }
-        }
-        internal bool ManualWorldPaused =>
-            IsBubbleHosting
-                ? (EmbeddedHost?.Host?.IsPaused == true || ((HostPause?.Reasons ?? WorldPauseReason.None) & WorldPauseReason.Manual) != 0)
-                : ((WorldPauseReasons & WorldPauseReason.Manual) != 0);
-        internal bool CanUseWorldPause => GameState.playing && !GameState.currentlyLoading &&
-            (IsDedicatedActive
-                ? IsDedicatedPlaying && Dedicated.IsConnected &&
-                  (IsBubbleHosting || Dedicated.LatestCrewRoster?.ViewerIsAdmin == true ||
-                   !string.IsNullOrWhiteSpace(Dedicated.EnteredAdminToken))
-                : !HasDedicatedSceneOrTransition && Net?.State == LinkState.Connected &&
-                  (Net.Role == Role.Host || (ClientJoined && HostPause?.HasState == true)));
+        private bool HasLivePauseWorld => IsDedicatedPlaying && Dedicated.IsConnected &&
+            !_fastReconnectInFlight && !_fastReconnectFallbackPending;
+        private bool IsCanonicalPauseOwner => EmbeddedHost?.HasPublishedOwnerControls(Dedicated) == true;
+
+        private WorldPauseReason WorldPauseReasons => HasLivePauseWorld
+            ? (HostPause?.Reasons ?? WorldPauseReason.None) |
+                ((Pause?.Reasons ?? WorldPauseReason.None) & WorldPauseReason.Settling)
+            : WorldPauseReason.None;
+        internal bool ManualWorldPaused => (WorldPauseReasons & WorldPauseReason.Manual) != 0;
+        internal bool CanUseWorldPause => GameState.playing && !GameState.currentlyLoading && HasLivePauseWorld &&
+            (IsCanonicalPauseOwner || Dedicated.LatestCrewRoster?.ViewerIsAdmin == true ||
+             !string.IsNullOrWhiteSpace(Dedicated.EnteredAdminToken));
         internal string WorldPauseLabel => ManualWorldPaused ? "Resume world" : "Pause world";
         internal bool DedicatedAdminCommandPending => IsDedicatedPlaying && Dedicated.AdminReplies.CommandPending;
         internal string DedicatedAdminStatus(bool pauseMenu = false) => IsDedicatedPlaying
@@ -107,23 +97,16 @@ namespace SailwindCoop.Runtime
         internal void ToggleWorldPause()
         {
             if (!CanUseWorldPause || DedicatedAdminCommandPending) return;
-            if (IsBubbleHosting || IsDedicatedPlaying)
+            bool paused = !ManualWorldPaused;
+            if (IsCanonicalPauseOwner)
             {
-                bool nextPaused = !ManualWorldPaused;
-                SendDedicatedAdminCommand(WorldAdminSubType.PauseToggle, nextPaused ? "on" : "off",
-                    IsBubbleHosting ? (EmbeddedHost?.AdminToken ?? "") : Dedicated.EnteredAdminToken);
+                // Recheck the exact published owner link in the action gateway. Never fall
+                // through to a network command if that link changes before the action.
+                if (!HostActions.TrySetWorldPaused(paused, out _)) Notice("The host session changed. Try again.");
                 return;
             }
-            if (Net.Role == Role.Host) Pause.SetManual(!ManualWorldPaused);
-            else Net.Broadcast(new PauseRequestMsg { Paused = !ManualWorldPaused }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SendDedicatedAdminCommand(WorldAdminSubType.PauseToggle, paused ? "on" : "off", Dedicated.EnteredAdminToken);
         }
-
-        private PauseStateMsg CaptureWorldPause() => new PauseStateMsg
-        {
-            Revision = Pause.Revision,
-            Reasons = Pause.Reasons,
-            HostTimeScale = Time.timeScale,
-        };
 
         private DebugOverlay _overlay;
         private bool _overlayVisible = false;
@@ -512,12 +495,6 @@ namespace SailwindCoop.Runtime
             };
             Pause = new JoinPause();
             HostPause = new HostPauseSync();
-            Pause.Changed += () =>
-            {
-                // Dedicated leaders can settle their own bubble, not pause the entire server.
-                if (CoopNet.IsP2PHost(Net))
-                    Net.Broadcast(CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
-            };
             EmbeddedHost = new EmbeddedHostController();
             Dedicated = new DedicatedClientSession(Authority, Boats, CrestWater, SessionClock)
             {
@@ -791,14 +768,11 @@ namespace SailwindCoop.Runtime
 
         private void TickHostPause()
         {
-            bool leader = IsDedicatedPlaying && Authority?.HasBubbleAssignment == true && Authority.IsBubbleLeader;
-            if (IsDedicatedPlaying)
-            {
-                // A control lock alone does not stop Unity advancing a leader's rigidbodies.
-                // Reuse the same clock as recovery so overlapping holds restore the scale once.
-                bool manual = leader && (HostPause.Reasons & WorldPauseReason.Manual) != 0;
-                if (Pause.Manual != manual) Pause.SetManual(manual);
-            }
+            bool leader = HasLivePauseWorld && Authority?.HasBubbleAssignment == true && Authority.IsBubbleLeader;
+            // A control lock alone does not stop a leader's rigidbodies. On link loss
+            // release only the manual reason: an independent local settle remains in force.
+            bool manual = leader && (HostPause.Reasons & WorldPauseReason.Manual) != 0;
+            if (Pause.Manual != manual) Pause.SetManual(manual);
             HostPause.Tick(leader && Pause.Active);
         }
 
