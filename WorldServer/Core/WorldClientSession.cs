@@ -29,6 +29,10 @@ namespace SailwindCoop.WorldServer
         public PeerJoinStage Stage = PeerJoinStage.Connected;
         public byte[] Challenge = Array.Empty<byte>();
         public bool ChallengeIssued;
+        // Key exchange of this connection. The player signs the transcript, which covers the challenge.
+        internal SecureOfferMsg SecureOffer;
+        internal byte[] SecureEphemeral;
+        internal byte[] SecureTranscript;
         public long ConnectedAtMs;
         // Transport telemetry only, independent of gameplay timeout/clock offsets.
         internal long? PendingTransportConnectedTimestamp;

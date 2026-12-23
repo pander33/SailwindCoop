@@ -17,7 +17,7 @@ namespace SailwindCoop.Runtime
     /// </summary>
     public sealed partial class EmbeddedHostController : IDisposable
     {
-        private readonly EmbeddedStartCandidates _startCandidates = new EmbeddedStartCandidates();
+        private readonly EmbeddedStartCandidates _startCandidates = new EmbeddedStartCandidates(LoadServerIdentity);
         private LiteNetLibWorldTransport _transport;
         private WorldServerHost _host;
         private Guid _ownerPlayerId;
@@ -334,6 +334,7 @@ namespace SailwindCoop.Runtime
                 _transport = new LiteNetLibWorldTransport(updateTimeMs: 15, disconnectTimeoutMs: 45000, mtuOverride: 0)
                 {
                     LanHostProvider = () => BuildLanHostInfo(Plugin.Version),
+                    Identity = LoadServerIdentity(),
                 };
                 if (!_transport.Start(cfg.BindAddress, port, Math.Max(1, cfg.MaxClients)))
                 {
@@ -906,9 +907,15 @@ namespace SailwindCoop.Runtime
             catch { return ""; }
         }
 
-        private static ClientIdentity LoadOrCreateOwnerIdentity()
+        private static ClientIdentity LoadOrCreateOwnerIdentity() =>
+            IdentityCrypto.LoadOrCreateKeyFile(ResolveKeyPath("coop_identity.key"));
+
+        private static ServerIdentity LoadServerIdentity() =>
+            ServerIdentity.LoadOrCreate(ResolveKeyPath(ServerIdentity.FileName));
+
+        private static string ResolveKeyPath(string baseName)
         {
-            string fileName = LocalInstanceSlot.FormatSlotFileName("coop_identity.key", LocalInstanceSlot.CurrentSlot);
+            string fileName = LocalInstanceSlot.FormatSlotFileName(baseName, LocalInstanceSlot.CurrentSlot);
             string keyPath = null;
             try
             {
@@ -923,7 +930,7 @@ namespace SailwindCoop.Runtime
             if (string.IsNullOrWhiteSpace(keyPath))
                 keyPath = Path.Combine(Path.GetTempPath(), "SailwindCoop", fileName);
 
-            return IdentityCrypto.LoadOrCreateKeyFile(keyPath);
+            return keyPath;
         }
 
         private static string ResolveWorldDirectory(string explicitWorldDir, string worldName)

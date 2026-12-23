@@ -811,6 +811,7 @@ internal static partial class Program
         public readonly ClientIdentity Identity;
         public readonly EventBasedNetListener Listener = new EventBasedNetListener();
         public readonly NetManager Net;
+        private readonly SecureTestHandshake _secure = new SecureTestHandshake();
         public NetPeer Peer;
         public uint AssignedNetId;
         public long PacketsReceived;
@@ -825,7 +826,7 @@ internal static partial class Program
             Identity = id;
             _worldId = worldId;
             _templateSha = templateSha;
-            Net = new NetManager(Listener)
+            Net = new NetManager(Listener, _secure.Layer)
             {
                 ChannelsCount = PeerExt.ChannelCount,
                 UpdateTime = 5,
@@ -851,10 +852,12 @@ internal static partial class Program
                 BytesReceived += avail;
                 if (avail < 1) return;
                 MsgType type = (MsgType)reader.GetByte();
-                if (type == MsgType.HelloExtAck)
+                if (type == MsgType.SecureOffer) _secure.TryHandle(peer, Protocol.ReadBody(type, reader));
+                else if (type == MsgType.HelloExtAck)
                 {
                     var ack = new HelloExtAckMsg();
                     ack.Deserialize(reader);
+                    _secure.TryHandle(peer, ack);
                     if (ack.Mode == 0)
                     {
                         byte[] sig = IdentityCrypto.Sign(Identity.PrivateKey,

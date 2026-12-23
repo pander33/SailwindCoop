@@ -176,7 +176,9 @@ namespace SailwindCoop.Net
         CarrierPlacement = 180, // direct canonical carrier transition, Dedicated server -> simulator
         EoTraderFleet = 181,   // negotiated, full native EO 1.2.4 NPC fleet and authority lease
         MooringCarryCancel = 182, // Dedicated: release one exact superseded pickup, never a generic Drop
-        // 183..199 reserved for parallel development on main.
+        // 183..197 reserved for parallel development on main.
+        SecureOffer = 198,     // server -> client: signed temporary key, the last open server message
+        SecureStart = 199,     // client -> server: temporary key; everything after it is encrypted
 
         // Protocol 200+: unified WorldServer + Bubble Authority
         HelloExt = 200,

@@ -71,7 +71,16 @@ namespace SailwindCoop.Server
                 if (opt.PasscodeOverride != null) cfg.Passcode = opt.PasscodeOverride;
                 if (opt.RegionOverride.HasValue) cfg.StartRegion = opt.RegionOverride.Value;
 
-                using (var transport = new LiteNetLibWorldTransport(2, 45000))
+                ServerIdentity identity;
+                try { identity = ServerIdentity.LoadOrCreate(Path.Combine(configDir, ServerIdentity.FileName)); }
+                catch (Exception ex)
+                {
+                    logger.Error(ex.Message);
+                    return ServerCliOptions.ReturnError(2, opt.SmokeBoot, opt.NoPause);
+                }
+                logger.Info("Server key: " + IdentityCrypto.ToHex(identity.PublicKey));
+
+                using (var transport = new LiteNetLibWorldTransport(2, 45000) { Identity = identity })
                 {
                     bool transportStarted;
                     try

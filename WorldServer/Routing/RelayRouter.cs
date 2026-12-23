@@ -5,7 +5,9 @@ using System.Net.Sockets;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
+using SailwindCoop.Net.Secure;
 using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace SailwindCoop.WorldServer
 {
@@ -257,9 +259,33 @@ namespace SailwindCoop.WorldServer
         }
     }
 
-    public sealed partial class LiteNetLibWorldTransport : IWorldServerTransport, IWorldFrameTransport, INetEventListener, IDisposable
+    public sealed partial class LiteNetLibWorldTransport : IWorldServerTransport, IWorldFrameTransport, ISecureWorldTransport, INetEventListener, IDisposable
     {
         public const string ConnectionKey = "sailwind_coop";
+
+        private readonly Stopwatch _secureClock = Stopwatch.StartNew();
+        private readonly SecurePacketLayer _secureLayer;
+        private ServerIdentity _identity;
+
+        // Every published server sets the key players remember. Without it the key lives as long as the transport.
+        internal ServerIdentity Identity
+        {
+            get => _identity ?? (_identity = ServerIdentity.CreateTemporary());
+            set => _identity = value;
+        }
+
+        SecureOfferMsg ISecureWorldTransport.CreateOffer(string worldId, byte[] challenge, out byte[] ephemeralPrivate) =>
+            Identity.CreateOffer(worldId, challenge, _secureClock.ElapsedMilliseconds, out ephemeralPrivate);
+
+        bool ISecureWorldTransport.InstallSession(uint sessionId, SecureSession session)
+        {
+            if (_disposed || !_peersById.TryGetValue(sessionId, out NetPeer peer)) return false;
+            _secureLayer.Install(peer, session);
+            return true;
+        }
+
+        bool ISecureWorldTransport.IsConfirmed(uint sessionId) =>
+            _peersById.TryGetValue(sessionId, out NetPeer peer) && _secureLayer.IsConfirmed(peer);
 
         private readonly NetManager _net;
         private readonly WorldTrafficCounters[] _traffic = new WorldTrafficCounters[256];
@@ -292,7 +318,8 @@ namespace SailwindCoop.WorldServer
 
         public LiteNetLibWorldTransport(int updateTimeMs = 15, int disconnectTimeoutMs = 45000, int mtuOverride = 0)
         {
-            _net = new NetManager(this)
+            _secureLayer = new SecurePacketLayer(true, () => _secureClock.ElapsedMilliseconds);
+            _net = new NetManager(this, _secureLayer)
             {
                 ChannelsCount = PeerExt.ChannelCount,
                 UpdateTime = updateTimeMs,
@@ -700,6 +727,7 @@ namespace SailwindCoop.WorldServer
 
         void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
+            _secureLayer.Retire(peer);
             var data = disconnectInfo.AdditionalData;
             bool hasPacket = data != null && !data.IsNull;
             try

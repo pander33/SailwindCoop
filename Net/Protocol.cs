@@ -64,7 +64,8 @@ namespace SailwindCoop.Net
         // 140: team policies, ownership, private boat controls and Schema v5.
         // 141: crew mission edits carry the pre-edit journal for per-slot conflict checks.
         // 142: require clients with operator-gated debug tools and updated crew/vessel handling.
-        public const int Version = 143; // Dedicated / EmbeddedHost.
+        // 144: signed key exchange before login (198..199) and encrypted datagrams.
+        public const int Version = 144; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;
@@ -364,6 +365,8 @@ namespace SailwindCoop.Net
                 case MsgType.ModFileChunk: return new ModFileChunkMsg();
                 case MsgType.ModFileEnd: return new ModFileEndMsg();
 #endif
+                case MsgType.SecureOffer: return new SecureOfferMsg();
+                case MsgType.SecureStart: return new SecureStartMsg();
                 case MsgType.HelloExt: return new HelloExtMsg();
                 case MsgType.HelloExtAck: return new HelloExtAckMsg();
                 case MsgType.TemplateRequest: return new TemplateRequestMsg();

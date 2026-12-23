@@ -199,6 +199,7 @@ internal static partial class Program
         });
         RunJoinAttemptLimiterTests(tempRoot);
         RunSecureLayerTests();
+        RunSecureJoinTests(tempRoot);
         Test("Secure crypto matches reference", TestSecureCryptoReference);
         Test("Dedicated pause and resume by token without AdminIds", () => TestDedicatedAdminTokenPause(tempRoot));
         Test("Access changes commit before permissions, roster and disconnects", () => TestAccessConfigTransaction(tempRoot));
@@ -2008,6 +2009,9 @@ internal static partial class Program
         public bool WasDisconnected;
         public bool ReceivedFinalServerDrain;
         public RejectReason LastRejectReason;
+        public string LastRejectDetail = "";
+        public DisconnectReason LastDisconnectReason;
+        public readonly SecureTestHandshake Secure = new SecureTestHandshake();
         public readonly List<byte[]> ReceivedTemplateChunks = new List<byte[]>();
         public readonly List<RelayStampedEnvelopeMsg> StampedEnvelopes = new List<RelayStampedEnvelopeMsg>();
         public readonly List<MsgType> ReceivedTypes = new List<MsgType>();
@@ -2032,7 +2036,7 @@ internal static partial class Program
         public TestUdpClient(ClientIdentity existingIdentity = null)
         {
             Identity = existingIdentity ?? IdentityCrypto.GenerateIdentity();
-            Net = new NetManager(this)
+            Net = new NetManager(this, Secure.Layer)
             {
                 ChannelsCount = PeerExt.ChannelCount,
                 UpdateTime = 10,
@@ -2059,12 +2063,6 @@ internal static partial class Program
                 ProtocolVersion = Protocol.Version,
                 RequestedMode = 0,
                 WorldId = PendingWorldId,
-                PlayerName = PendingName,
-                IdentityPubKey = Identity.PublicKey,
-                Capabilities = PendingCapabilities ?? Array.Empty<ModCapabilityEntry>(),
-                ClientModApis = PendingClientModApis ?? Array.Empty<ModRegistrationRecord>(),
-                GameBuild = PendingGameBuild,
-                SupportsInteractiveSpawn = SupportsInteractiveSpawn,
             });
         }
 
@@ -2077,6 +2075,7 @@ internal static partial class Program
         void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo info)
         {
             WasDisconnected = true;
+            LastDisconnectReason = info.Reason;
             try
             {
                 if (info.AdditionalData != null && !info.AdditionalData.EndOfData)
@@ -2087,6 +2086,7 @@ internal static partial class Program
                         ReceivedTypes.Add(dt);
                         ReceivedAll.Add(rj);
                         LastRejectReason = rj.Reason;
+                        LastRejectDetail = rj.Detail ?? "";
                     }
                     else if (dt == MsgType.Disconnect && Protocol.ReadBody(dt, info.AdditionalData) is DisconnectMsg stop &&
                         info.Reason == DisconnectReason.RemoteConnectionClose && info.AdditionalData.EndOfData &&
@@ -2106,8 +2106,9 @@ internal static partial class Program
             try
             {
                 MsgType type = Protocol.PeekType(reader);
-                ReceivedTypes.Add(type);
                 INetMessage msg = Protocol.ReadBody(type, reader);
+                if (Secure.TryHandle(peer, msg)) return;
+                ReceivedTypes.Add(type);
                 if (msg != null)
                 {
                     ReceivedAll.Add(msg);
@@ -5317,6 +5318,7 @@ internal static partial class Program
                 string gotDetail = "";
                 bool passDisc = false;
                 ClientIdentity cid = IdentityCrypto.GenerateIdentity();
+                var secure = new SecureTestHandshake();
                 var cListener = new EventBasedNetListener();
                 cListener.PeerConnectedEvent += p =>
                 {
@@ -5335,7 +5337,8 @@ internal static partial class Program
                     {
                         if (reader.AvailableBytes < 1) return;
                         MsgType mt = Protocol.PeekType(reader);
-                        if (mt == MsgType.HelloExtAck && Protocol.ReadBody(mt, reader) is HelloExtAckMsg ack && ack.Mode == 0)
+                        INetMessage message = Protocol.ReadBody(mt, reader);
+                        if (!secure.TryHandle(p, message) && message is HelloExtAckMsg ack && ack.Mode == 0)
                         {
                             byte[] hash = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, passCfg.WorldId, cid.PublicKey, ack.ChallengeOrAck);
                             p.Send(Protocol.Write(new HelloExtMsg
@@ -5365,7 +5368,7 @@ internal static partial class Program
                         }
                     }
                 };
-                var udpClient = new NetManager(cListener) { AutoRecycle = true, ChannelsCount = PeerExt.ChannelCount, IPv6Enabled = false };
+                var udpClient = new NetManager(cListener, secure.Layer) { AutoRecycle = true, ChannelsCount = PeerExt.ChannelCount, IPv6Enabled = false };
                 Assert(udpClient.Start(), "udpClient start failed");
                 try
                 {
