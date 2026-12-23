@@ -24,7 +24,7 @@ namespace SailwindCoop.Net
         private long _stamp;
         private int _finalBatches;
         private Stopwatch _finalDelivery;
-        private bool _ending, _closed;
+        private bool _ending, _departing, _closed;
 
         private RelayGuestDial(IRelaySockets sockets, DedicatedClientSession session,
             EmbeddedRelayClient.Attempt attempt, ulong account)
@@ -94,11 +94,14 @@ namespace SailwindCoop.Net
             return !_closed && _sockets.Receive(_handle, _stamp, _sink) >= 0 && !_closed;
         }
 
+        // The player leaves. A close with linger waits only for reliable data.
+        internal void BeginDeparture() => _departing = true;
+
         private EmbeddedRelaySendResult Send(byte[] datagram, int length)
         {
             if (_closed || !_sockets.Alive) return EmbeddedRelaySendResult.ConnectionLost;
             // Poll observes the end of the connection after the last received data.
-            return !_ending && _sockets.Send(_handle, datagram, length, reliable: false) == EmbeddedRelaySendResult.Sent
+            return !_ending && _sockets.Send(_handle, datagram, length, _departing) == EmbeddedRelaySendResult.Sent
                 ? EmbeddedRelaySendResult.Sent : EmbeddedRelaySendResult.Dropped;
         }
 
@@ -106,6 +109,7 @@ namespace SailwindCoop.Net
         {
             if (_closed) return;
             _closed = true;
+            if (_departing && _binding != null) RelaySockets.NoteLastData();
             try { if (_handle != 0) _sockets.Close(_handle); }
             catch (Exception) { }
             finally { _sockets.Dispose(); }

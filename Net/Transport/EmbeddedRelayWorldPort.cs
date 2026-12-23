@@ -18,6 +18,9 @@ namespace SailwindCoop.Net
             try
             {
                 _socket.ExclusiveAddressUse = true;
+                // While the main thread saves the world, nobody reads this socket. A full buffer
+                // would drop the newest packet, and at a stop that is the farewell.
+                _socket.ReceiveBufferSize = 1 << 20;
                 _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
                 _socket.Connect(new IPEndPoint(IPAddress.Loopback, boundPeerPort));
                 _socket.Blocking = false;

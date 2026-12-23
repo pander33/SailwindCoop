@@ -1,5 +1,6 @@
 #if EMBEDDED_HOST_PREVIEW
 using System;
+using System.Diagnostics;
 using System.Threading;
 
 namespace SailwindCoop.Net
@@ -50,6 +51,19 @@ namespace SailwindCoop.Net
         private static long _stamp;
         // Never reused in this process, so a recycled native number cannot match an older owner.
         internal static long NextStamp() => Interlocked.Increment(ref _stamp);
+
+        // Steam sends the last data of a closed connection from its own thread. Closing the listen
+        // socket or the Steam client stops that, so the game gives it this long before it exits.
+        private const int LastDataMs = 250;
+        private static Stopwatch _lastData;
+        internal static void NoteLastData() => _lastData = Stopwatch.StartNew();
+        internal static void WaitForLastData()
+        {
+            var since = _lastData;
+            _lastData = null;
+            long left = since == null ? 0 : LastDataMs - since.ElapsedMilliseconds;
+            if (left > 0) Thread.Sleep((int)left);
+        }
     }
 }
 #endif

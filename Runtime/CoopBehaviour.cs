@@ -1369,6 +1369,9 @@ namespace SailwindCoop.Runtime
             Voice?.Dispose();
             GameMenuPause.Reset();
             LanSearch.Stop();
+#if EMBEDDED_HOST_PREVIEW
+            RelaySockets.WaitForLastData(); // A guest's own last state.
+#endif
             SteamLink.Shutdown();
             FurstMateCompat.Unpatch();
             _harmony?.UnpatchSelf();
@@ -1389,6 +1392,9 @@ namespace SailwindCoop.Runtime
             Dedicated?.Stop("quit", failed: false);
             EmbeddedHost?.Dispose();
             ResetClientSession();
+#if EMBEDDED_HOST_PREVIEW
+            RelaySockets.WaitForLastData(); // A guest's own last state.
+#endif
             SteamLink.Shutdown();
 #if !THUNDERSTORE
             ModSync.FlushPendingUpdatesOnExit();

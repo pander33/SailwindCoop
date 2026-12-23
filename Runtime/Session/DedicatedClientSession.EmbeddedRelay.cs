@@ -363,6 +363,9 @@ namespace SailwindCoop.Runtime
             _embeddedRelayBinding = null;
             if (relay != null && active != null)
             {
+#if EMBEDDED_HOST_PREVIEW
+                _privateRelayDial?.BeginDeparture();
+#endif
                 relay.FlushDeparture(binding);
                 relay.Stop(active);
             }

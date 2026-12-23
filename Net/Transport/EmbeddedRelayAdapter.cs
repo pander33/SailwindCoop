@@ -239,13 +239,31 @@ namespace SailwindCoop.Net
         internal void PumpWorld() => Pump(false);
         internal void FlushSteam() => Pump(true);
 
-        // The world has stopped. Its last packets are already in the route sockets: carry all of them
-        // out and nothing in.
+        // The world has stopped. Its last packets are already in the route sockets: carry them out
+        // and nothing in.
         internal void FlushDeparture()
         {
             if (!RunningOnOwner || _pumping) return;
-            foreach (var route in _routes) route?.ToWorld.Clear();
-            for (int i = 0; i < EmbeddedRelayQueue.MaxPackets / BatchPerRoute; i++) { Pump(false); Pump(true); }
+            _pumping = true;
+            try
+            {
+                for (int i = 0; i < _routes.Length && RunningOnOwner; i++)
+                {
+                    var r = _routes[i];
+                    if (r == null) continue;
+                    r.ToWorld.Clear();
+                    long now = _now();
+                    try
+                    {
+                        r.ToSteam.AddAll(r.World, _scratch, now);
+                        byte[] packet;
+                        while (Current(r.Key) != null && (packet = r.ToSteam.Take(now)) != null) r.Steam.TrySendUnreliable(packet);
+                    }
+                    catch (System.Net.Sockets.SocketException) { Retire(r.Key); }
+                    catch (ObjectDisposedException) { Retire(r.Key); }
+                }
+            }
+            finally { _pumping = false; }
         }
 
         private void Pump(bool flushSteam)

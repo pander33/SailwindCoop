@@ -161,6 +161,7 @@ namespace SailwindCoop.Net
                 Remove(guest);
             }
             _departure.Restart();
+            if (lingering) RelaySockets.NoteLastData();
             return lingering && !_stopped && _sockets.Alive;
         }
 

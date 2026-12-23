@@ -271,10 +271,13 @@ namespace SailwindCoop.Net
             _pumping = true;
             try
             {
-                for (int i = 0; i < EmbeddedRelayQueue.MaxPackets && ReferenceEquals(_current, state) &&
-                    Observes(state.NativeStillConnected) && state.Port.TryRead(_scratch, out int length); i++)
-                    if (length > 0 && length <= DatagramTunnel.MaxDatagram &&
-                        state.Send(_scratch, length) == EmbeddedRelaySendResult.ConnectionLost) return;
+                long now = _now();
+                var last = new EmbeddedRelayQueue();
+                last.AddAll(state.Port, _scratch, now);
+                byte[] packet;
+                while (ReferenceEquals(_current, state) && Observes(state.NativeStillConnected) &&
+                    (packet = last.Take(now)) != null)
+                    if (state.Send(packet, packet.Length) == EmbeddedRelaySendResult.ConnectionLost) return;
             }
             catch (SocketException) { }
             catch (ObjectDisposedException) { }

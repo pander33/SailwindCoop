@@ -30,6 +30,10 @@ namespace SailwindCoop.Net
         internal const int MaxPackets = 64;
         internal const int MaxBytes = 32 * 1024;
         internal const int MaxAgeMs = 2000;
+        // For the last flush before a close. It goes out reliably, so it must fit into Steam's own
+        // send buffer (512 KiB by default), or Steam refuses the end of it.
+        internal const int MaxDepartureBytes = 256 * 1024;
+        private const int MaxDepartureReads = 1 << 16; // Only a port that never runs dry reaches it.
         private readonly Queue<Entry> _queue = new Queue<Entry>();
         private int _bytes;
 
@@ -51,6 +55,21 @@ namespace SailwindCoop.Net
             _queue.Enqueue(new Entry { At = now, Payload = payload });
             _bytes += length;
             return true;
+        }
+
+        // Takes over everything that still waits in the port. The farewell comes last, so a long
+        // backlog loses its oldest packets instead of the newest.
+        internal void AddAll(IEmbeddedWorldDatagrams port, byte[] scratch, long now)
+        {
+            for (int i = 0; i < MaxDepartureReads && port.TryRead(scratch, out int length); i++)
+            {
+                if (length <= 0 || length > DatagramTunnel.MaxDatagram) continue;
+                while (_queue.Count != 0 && length > MaxDepartureBytes - _bytes) Pop();
+                var payload = new byte[length];
+                Buffer.BlockCopy(scratch, 0, payload, 0, length);
+                _queue.Enqueue(new Entry { At = now, Payload = payload });
+                _bytes += length;
+            }
         }
 
         internal byte[] Take(long now)

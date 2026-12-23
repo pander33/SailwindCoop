@@ -751,7 +751,9 @@ namespace SailwindCoop.Runtime
                 try { _startCandidates.Dispose(); }
                 catch (Exception e) { RequireRecovery(_startCandidates.LastReleaseDirectory, e.Message); }
 #if EMBEDDED_HOST_PREVIEW
-                CloseDepartingRelayListener(); // No later frame will do it.
+                // No later frame will do it.
+                if (_departingRelayListener != null) RelaySockets.WaitForLastData();
+                CloseDepartingRelayListener();
 #endif
             }
         }

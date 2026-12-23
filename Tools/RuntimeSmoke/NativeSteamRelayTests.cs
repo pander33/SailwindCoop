@@ -297,6 +297,53 @@ internal static class NativeSteamRelayTests
             rig.Frame();
         });
 
+        // The final save blocks the main thread, so everything sent meanwhile waits in the route's socket.
+        foreach (bool reliable in new[] { false, true })
+        Preview("M6 native Relay farewell survives a backlog of " + (reliable ? "repeated" : "plain") + " packets", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener();
+            rig.PublishOwner();
+            using var guest = new Guest(rig, Ann);
+            rig.Wait(() => guest.Connected, "join");
+            foreach (var peer in rig.Server.ConnectedPeerList.ToArray())
+                for (int i = 0; i < (reliable ? 40 : 300); i++)
+                    peer.Send(new byte[900], reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            Thread.Sleep(reliable ? 600 : 150);
+            rig.DrainWorld();
+            rig.Stop();
+            guest.WaitFarewell(Farewell);
+        });
+
+        Preview("M6 native Relay gives the farewell a short, bounded time when the game closes", asm =>
+        {
+            using var rig = new Rig(asm);
+            rig.OpenListener();
+            rig.PublishOwner();
+            using var guest = new Guest(rig, Ann);
+            rig.Wait(() => guest.Connected, "join");
+            rig.DrainWorld();
+            // Steam's own thread keeps sending while the game closes. This one stands in for it.
+            var carried = new List<byte[]>();
+            bool closed = false;
+            var network = new Thread(() =>
+            {
+                while (!Volatile.Read(ref closed))
+                {
+                    Thread.Sleep(50);
+                    lock (rig.Steam.Gate) while (guest.End.In.Count > 0) carried.Add(guest.End.In.Dequeue());
+                }
+            });
+            network.Start();
+            var clock = Stopwatch.StartNew();
+            try { rig.Quit(); }
+            finally { Volatile.Write(ref closed, true); network.Join(); }
+            Check(clock.ElapsedMilliseconds < 2000, "the game does not hang on exit: " + clock.ElapsedMilliseconds);
+            Check(rig.Steam.HostNode.ListenCloses == 1 && rig.Steam.HostNode.Disposed, "nothing stays open");
+            lock (rig.Steam.Gate) foreach (var data in carried) guest.End.In.Enqueue(data);
+            guest.WaitFarewell(Farewell);
+        });
+
         Preview("M6 native Relay lets the next world listen while the last one still departs", asm =>
         {
             using var rig = new Rig(asm);
@@ -398,6 +445,7 @@ internal static class NativeSteamRelayTests
 
                 Check(client.Start(), "dial");
                 rig.Wait(() => { client.Pump(); return client.Bound && rig.Server.ConnectedPeersCount == 1; }, "carried to the world");
+                rig.Steam.LoseUnreliable = true; // Only reliable data survives a close with linger.
                 client.Stop();
                 client.Stop();
                 Check(client.End.Closes == 1 && client.Node.Disposed, "Stop closes once");
@@ -858,6 +906,8 @@ internal static class NativeSteamRelayTests
             _drained = false;
             Check((bool)Call("TryCancelCanonicalCandidate", _ticket), "release the world");
         }
+
+        internal void Quit() => ((IDisposable)_host).Dispose();
 
         internal void Depart()
         {
