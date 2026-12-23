@@ -5708,12 +5708,12 @@ internal static partial class Program
             var seedPaintings = paintings.Methods.Single(m => m.Name == "SeedEmbeddedHostPaintings");
             var canReceivePaintings = paintings.Methods.Single(m => m.Name == "get_CanReceive");
             var preGuestRandom = paintings.Methods.Single(m => m.Name == "PreGuestRandom");
-            var reqImg = paintings.Methods.Single(m => m.Name == "RequestImageFromPeer");
+            var reqImg = paintings.Methods.Single(m => m.Name == "RequestImage");
             var reqInstrs = reqImg.Body.Instructions.ToList();
             int gwConnectedIdx = reqInstrs.FindIndex(i => i.Operand is MethodReference mr &&
                 mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsGameplayConnected");
             int sendModIdx = reqInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "SendMod");
-            Assert(afterPick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsEffectiveHost") &&
+            Assert(afterPick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsBubbleLeader") &&
                    paintingsTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SeedEmbeddedHostPaintings") &&
                    canReceivePaintings.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CanReceiveModState") &&
                    seedPaintings.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_HasPublishedWorldSession") &&
@@ -5722,7 +5722,7 @@ internal static partial class Program
                    preGuestRandom.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsDedicatedActive") &&
                    preGuestRandom.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsBubbleLeader") &&
                    gwConnectedIdx >= 0 && sendModIdx > gwConnectedIdx,
-                "CustomPaintingsCompat must accept baselines via CanReceiveModState, clear unbaselined local paintings on Dedicated/Embedded co-op slots, and gate RequestImageFromPeer on IsGameplayConnected");
+                "CustomPaintingsCompat must accept baselines via CanReceiveModState, clear unbaselined local paintings on Dedicated/Embedded co-op slots, and gate RequestImage on IsGameplayConnected");
 
             var sailCust = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SailCustomizationCompat");
             var sailCustTick = sailCust.Methods.Single(m => m.Name == "Tick");

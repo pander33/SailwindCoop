@@ -23,10 +23,9 @@ internal static partial class Program
 
         var boatCtor = boat.Methods.Single(m => m.IsConstructor && m.IsPublic);
         var playerCtor = player.Methods.Single(m => m.IsConstructor && m.IsPublic);
-        var boatOptional = boat.Methods.Single(m => m.IsConstructor && m.IsAssembly);
         Assert(boatCtor.Parameters.Select(p => p.ParameterType.Name).SequenceEqual(
                 new[] { "NetClock", "NetRegistry" }) &&
-            Stores(boatOptional, "_clock") && Stores(boatOptional, "_registry") &&
+            Stores(boatCtor, "_clock") && Stores(boatCtor, "_registry") &&
             playerCtor.Parameters.Select(p => p.ParameterType.Name).SequenceEqual(new[] { "NetClock" }) &&
             Stores(playerCtor, "_clock"),
             "boat/player constructors must receive and retain their actual session dependencies");
@@ -64,8 +63,7 @@ internal static partial class Program
             Calls(sender, "SessionGateway", "IsDedicatedKnownVessel") &&
             Calls(receiver, "PlayerSync", "CanAcceptRemotePose") && Calls(ingress, "SessionGateway", "LocalNetId") &&
             Calls(ingress, "SessionGateway", "IsFromServer") && Calls(ingress, "BubbleClientController", "HasMember") &&
-            Calls(boat.Methods.Single(m => m.Name == "get_ClassicHost"), "SessionGateway", "get_IsDedicatedActive") &&
-            Calls(boat.Methods.Single(m => m.Name == "get_ClassicGuest"), "SessionGateway", "get_IsDedicatedActive"),
+            Calls(boat.Methods.Single(m => m.Name == "get_SessionConnected"), "SessionGateway", "get_IsDedicatedPlaying"),
             "pose identity, sending and acceptance use the current WorldServer and its bubble");
         Assert(player.Fields.All(field => field.FieldType.Name != "CoopNet") &&
             MethodsIncludingNested(player).All(m => m.ReturnType.Name != "CoopNet" &&
@@ -192,10 +190,11 @@ internal static partial class Program
                 peerField.SetValue(session, connected ? peer : null);
                 Assert((bool)boatType.GetProperty("SessionConnected", Hidden).GetValue(boat) ==
                     (clientState == "Playing" && published) &&
-                    !(bool)boatType.GetProperty("ClassicHost", Hidden).GetValue(boat) &&
-                    !(bool)boatType.GetProperty("ClassicGuest", Hidden).GetValue(boat) &&
+                    !(bool)boatType.GetProperty("IsAuthoringAny", Hidden).GetValue(boat) &&
+                    !(bool)boatType.GetMethod("CanSimulateBoat", Hidden).Invoke(boat, new object[] { (ushort)1 }) &&
+                    !(bool)boatType.GetMethod("ShouldSlaveBoat", Hidden).Invoke(boat, new object[] { (ushort)1 }) &&
                     (int)boatType.GetProperty("BoatCount").GetValue(boat) == 0,
-                    "no legacy role, link or vessel authority without a client assignment at " + cut);
+                    "no link or vessel authority without a client assignment at " + cut);
                 uint expectedId = clientState == "Playing" || clientState == "WaitingCatchUp" ? 77u : 0u;
                 assignedId.SetValue(session, expectedId);
                 Assert((bool)outbound.Invoke(null, new[] { solo ? null : session }) == maySend &&

@@ -88,8 +88,6 @@ namespace SailwindCoop.Sync
         /// has already left.</summary>
         private const int SamplesBeforeEngage = 2;
 
-
-        private readonly CoopNet _classic;
         private readonly NetClock _clock;
         private readonly NetRegistry _registry;
         private readonly Dictionary<ushort, HostBoat> _hostBoats = new Dictionary<ushort, HostBoat>();
@@ -135,10 +133,8 @@ namespace SailwindCoop.Sync
         public int BoatCount => IsAuthoringAny ? _hostBoats.Count : _clientBoats.Count;
 
         private IAuthorityContext Auth => Runtime.CoopBehaviour.Instance?.Authority;
-        private bool ClassicHost => !SessionGateway.IsDedicatedActive && _classic?.Role == Role.Host;
-        private bool ClassicGuest => !SessionGateway.IsDedicatedActive && _classic?.Role == Role.Client;
-        private bool IsAuthoringAny => Auth != null && Auth.HasBubbleAssignment ? Auth.IsBubbleLeader : ClassicHost;
-        private bool CanSimulateBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.SimulatesBoat(index) : ClassicHost;
+        private bool IsAuthoringAny => Auth != null && Auth.HasBubbleAssignment && Auth.IsBubbleLeader;
+        private bool CanSimulateBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment && Auth.SimulatesBoat(index);
         public static bool IsHandoverAwaitingSnapshot(ushort boatIndex)
         {
             var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
@@ -146,26 +142,19 @@ namespace SailwindCoop.Sync
             return (ded.Bubbles != null && ded.Bubbles.IsHandoverAwaitingSnapshot(boatIndex)) ||
                    (ded.Handovers != null && ded.Handovers.IsHandoverAwaitingSnapshot(boatIndex));
         }
-        private bool ShouldSlaveBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.DrivesRemoteBoat(index) : ClassicGuest;
+        private bool ShouldSlaveBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment && Auth.DrivesRemoteBoat(index);
         private bool HoldsScopedNearBoat(ushort index) => (Auth as CoopSessionContext)?.IsScopedLeasePending(index) == true;
-        private bool SessionConnected => SessionGateway.IsDedicatedActive
-            ? SessionGateway.IsDedicatedPlaying
-            : _classic?.State == LinkState.Connected;
+        private bool SessionConnected => SessionGateway.IsDedicatedActive && SessionGateway.IsDedicatedPlaying;
 
         private void EmitBoatState(BoatStateMsg msg, LiteNetLib.DeliveryMethod method)
         {
             var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
             if (ded != null && ded.IsConnected)
                 ded.Send(msg, method);
-            else if (ded?.IsActive != true)
-                _classic?.Broadcast(msg, method);
         }
 
-        public BoatSync(NetClock clock, NetRegistry registry) : this(clock, registry, null) { }
-
-        internal BoatSync(NetClock clock, NetRegistry registry, CoopNet classic)
+        public BoatSync(NetClock clock, NetRegistry registry)
         {
-            _classic = classic;
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         }
@@ -603,9 +592,9 @@ namespace SailwindCoop.Sync
 
         public Transform GetBoatByIndex(ushort index)
         {
-            if ((ClassicGuest || ShouldSlaveBoat(index)) && _clientBoats.TryGetValue(index, out var cb) && cb.Boat != null)
+            if (ShouldSlaveBoat(index) && _clientBoats.TryGetValue(index, out var cb) && cb.Boat != null)
                 return cb.Boat;
-            if ((ClassicHost || IsAuthoringAny) && _hostBoats.TryGetValue(index, out var hb) && hb.Boat != null)
+            if (IsAuthoringAny && _hostBoats.TryGetValue(index, out var hb) && hb.Boat != null)
                 return hb.Boat;
             return BoatLocator.FindByIndex(index);
         }

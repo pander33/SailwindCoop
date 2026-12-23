@@ -23,7 +23,7 @@ internal static partial class Program
         Assert(Find("CoopBehaviour", "Awake").Body.Instructions.Any(i => i.Operand is MethodReference ctor &&
             ctor.Name == ".ctor" && ctor.DeclaringType.Name == "ShopSync" && ctor.Parameters.Count == 0),
             "production shelf synchronization must not take a mandatory Classic transport");
-        foreach (string name in new[] { "ShopSync", "FinancedCargoSync", "EnvironmentSync" })
+        foreach (string name in new[] { "ShopSync", "FinancedCargoSync", "EnvironmentSync", "BoatSync", "CustomPaintingsCompat" })
         {
             var type = plugin.MainModule.Types.Single(t => t.Name == name);
             Assert(!type.Fields.Any(f => f.FieldType.Name == "CoopNet") &&

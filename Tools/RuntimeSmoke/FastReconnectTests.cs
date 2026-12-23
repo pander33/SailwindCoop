@@ -539,21 +539,15 @@ internal static class FastReconnectTests
                 "CoopBehaviour.Update pre-sync ClientAwaitingWorldSync branch must call Voice.TickIdlePreview(AllowVoiceKeybinds())");
 
             Assert(Calls(Method(paintings, "get_CanReceive"), "get_Active") &&
-                Calls(Method(paintings, "OnImageRequest"), "IsHostPeer") &&
-                Calls(Method(paintings, "OnImageChunk"), "IsHostPeer") &&
-                Method(paintings, "ClearRemoteActor").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "SourceNetId"),
-                "CustomPaintingsCompat must gate CanReceive on Active, verify host peer, and clear stale SourceNetId references");
+                Calls(Method(paintings, "OnState"), "get_CanReceive") &&
+                Calls(Method(paintings, "OnImageRequest"), "get_CanReceive") &&
+                Calls(Method(paintings, "OnImageChunk"), "get_CanReceive"),
+                "CustomPaintingsCompat must accept paintings only from a WorldServer session with the negotiated feature");
 
-            var paintingSendSites = new[] { Method(paintings, "TickTransfers"), Method(paintings, "RequestImageFromPeer") };
+            var paintingSendSites = new[] { Method(paintings, "TickTransfers"), Method(paintings, "RequestImage") };
             Assert(paintingSendSites.All(m =>
-                {
-                    var inst = m.Body.Instructions.ToList();
-                    int hostIdx = inst.FindIndex(i => i.Operand is MethodReference r && r.Name == "get_Host");
-                    int peerExtSendIdx = inst.FindIndex(i => i.Operand is MethodReference r &&
-                        r.DeclaringType.Name == "PeerExt" && r.Name == "Send");
-                    return Calls(m, "SendMod") && hostIdx >= 0 && peerExtSendIdx > hostIdx;
-                }),
-                "CustomPaintingsCompat client transfers and requests must guard PeerExt.Send on Host and route clients via Net.SendMod");
+                    Calls(m, "SendMod") && !m.Body.Instructions.Any(i => i.Operand is MethodReference r && r.DeclaringType.Name == "PeerExt")),
+                "CustomPaintingsCompat transfers and requests must go through the negotiated session, never straight to a peer");
 
             var dedicated = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DedicatedClientSession");
             var cloneMgr = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.DynamicBoatCloneManager");

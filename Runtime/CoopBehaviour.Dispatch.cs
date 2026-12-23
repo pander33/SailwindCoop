@@ -530,7 +530,6 @@ namespace SailwindCoop.Runtime
                             EconomyOverhaulCompat.SendTraderVisualBaseline(legacyTransport, fromPeer);
                             EconomyOverhaulCompat.SendTraderFleetBaseline(legacyTransport, fromPeer);
                             Items.SendTradeSaleBaseline(fromPeer);
-                            CustomPaintingsCompat.ResyncTo(fromPeer);
                             Missions.SendBaseline(fromPeer);
                             SailwindCoop.ModApi.ModApiRuntime.OnP2PClientReady(netId, fromPeer);
                             ResendBoatState();

@@ -547,7 +547,6 @@ namespace SailwindCoop.Runtime
                 BoatAuthority.Instance?.ClearActor(netId);
                 CrewMusic.ClearRemoteActor(netId);
                 ThrowingHooksCompat.ClearRemoteActor(netId);
-                CustomPaintingsCompat.ClearRemoteActor(netId);
                 LeopardCompat.ClearRemoteActor(netId);
                 Charts?.RemoveActor(netId);
             };
