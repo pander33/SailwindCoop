@@ -147,6 +147,7 @@ internal static partial class Program
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);
         Test("Dedicated client session and vessel handover guardrails", VerifyDedicatedClientParity);
         Test("Vanilla save round trip preserves private mod data, freight attribution and authoritative rates", () => VerifyVanillaWorldExportRoundTrip(dir));
+        Test("Portable owner copy: only checked game builds may write a Solo copy", VerifyNativeCopyQualification);
         Test("Portable owner copy: loaded DTO roundtrip; unverified live scene authoring refused", () =>
             WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, dir)));
         Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);

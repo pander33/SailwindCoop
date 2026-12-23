@@ -75,6 +75,12 @@ namespace SailwindCoop.WorldServer
         public readonly List<ParsedSavePrefab> Prefabs = new List<ParsedSavePrefab>();
         public readonly List<MissionEntry> SavedMissions = new List<MissionEntry>(5);
         public readonly Dictionary<string, string> ModData = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        // Filled only by TryParseNativeCopy: the port tables exactly as written, null where absent.
+        // A price row is its length, or -1. Import never reads them.
+        internal float[][] NativeSupply;
+        internal int[] NativePriceRows;
+        internal int NativeDemandRows = -1;
     }
 
     /// <summary>
@@ -686,6 +692,8 @@ namespace SailwindCoop.WorldServer
                     parsed.CurrencyRates = rates;
                 }
 
+                if (sailListType != null) ObserveNativePorts(reader, root, parsed);
+
                 ExtractStringDictionary(reader, GetField(root, "modData"), parsed.ModData);
                 if (reader.Resolve(GetField(root, "savedMissions")) is object[] journal)
                 {
@@ -858,6 +866,23 @@ namespace SailwindCoop.WorldServer
                 }
             }
             return Array.Empty<int>();
+        }
+
+        private static void ObserveNativePorts(NrbfParser reader, NrbfInstance root, ParsedVanillaSave parsed)
+        {
+            if (reader.Resolve(GetField(root, "marketsSupply")) is object[] supply)
+            {
+                parsed.NativeSupply = new float[supply.Length][];
+                for (int i = 0; i < supply.Length; i++)
+                    parsed.NativeSupply[i] = reader.Resolve(supply[i]) as float[];
+            }
+            if (reader.Resolve(GetField(root, "marketsKnownPrices")) is object[] prices)
+            {
+                parsed.NativePriceRows = new int[prices.Length];
+                for (int i = 0; i < prices.Length; i++)
+                    parsed.NativePriceRows[i] = (reader.Resolve(prices[i]) as object[])?.Length ?? -1;
+            }
+            parsed.NativeDemandRows = (reader.Resolve(GetField(root, "portDemands")) as object[])?.Length ?? -1;
         }
 
         // Native List<T> serializes its capacity as _items, but only [0.._size)

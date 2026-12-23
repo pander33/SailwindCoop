@@ -111,8 +111,11 @@ This is a separate copy, not a World Pack: the world stays the original. Two exp
 `--export-transfer <new-file.json> --owner-copy <UUID>` ([PortableWorldTransferCli.Owner.cs](../../Server/Cli/PortableWorldTransferCli.Owner.cs))
 reads a stopped world. The game client then projects that file into a **new** `OwnerCopy-*.save` next to BepInEx
 ([PortableTransferAuthoring.cs](../../Sync/Save/PortableTransferAuthoring.cs)). Neither step writes to a game slot, and nothing
-is exported when a session stops. The second step only accepts Sailwind 1.0.3: its scene and prefab registries are the only
-ones checked. On later game versions it refuses before writing.
+is exported when a session stops. The second step accepts Sailwind 1.0.3. The closed HostPreview
+build also accepts exactly 1.0.6: every hull, rope, dock, item and port is matched against the loaded scene, and the finished
+bytes are read back before a file appears. Loading such a copy in a new slot has not been tried in the game yet, so the public
+editions refuse on every version after 1.0.3. Port supplies are copied exactly and prices follow from them. Local mission demand
+is not copied: the scene creates it and draws it again every day.
 
 | Data of the selected player | In the copy |
 |---|---|

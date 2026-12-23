@@ -149,6 +149,25 @@ namespace SailwindCoop.Sync
             return RigLoss.None;
         }
 
+        // The loader keeps the scene's own demand and price reports only when it finds no rows to
+        // apply. It needs an empty demand table, not a missing one, and it takes the length of the
+        // price row of every port that has a supply. Prices themselves follow from the supply.
+        private static bool PreservesPorts(ParsedVanillaSave actual, SaveContainer expected)
+        {
+            if (actual.NativeDemandRows != 0) return false;
+            var supply = expected.marketsSupply;
+            if (supply == null) return actual.NativeSupply == null;
+            if (actual.NativeSupply == null || actual.NativeSupply.Length != supply.Length ||
+                actual.NativePriceRows == null || actual.NativePriceRows.Length != supply.Length) return false;
+            for (int i = 0; i < supply.Length; i++)
+            {
+                var row = actual.NativeSupply[i];
+                if (supply[i] == null ? row != null
+                    : row == null || !row.SequenceEqual(supply[i]) || actual.NativePriceRows[i] != 0) return false;
+            }
+            return true;
+        }
+
         internal static void VerifyNativeCopy(SaveContainer expected, byte[] bytes)
         {
             // Only inspect bytes just produced by this process, via the bounded data-only
@@ -173,6 +192,7 @@ namespace SailwindCoop.Sync
                 actual.Objects.Count == expected.savedObjects.Count && actual.Prefabs.Count == expected.savedPrefabs.Count &&
                 actual.SavedMissions.Count == expected.savedMissions.Count(m => m != null),
                 "Native save failed player, clock or coverage verification.");
+            Require(PreservesPorts(actual, expected), "Native copy cannot preserve port supplies, prices or demand. No save was written.");
             for (int i = 0; i < actual.Objects.Count; i++)
             {
                 var a = actual.Objects[i];

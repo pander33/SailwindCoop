@@ -15,13 +15,26 @@ namespace SailwindCoop.Sync
     {
         private const string Input = "WorldTransfer.json";
 
-        // A portable DTO can roundtrip on 1.0.4, but the live scene projection
-        // has only been verified against the 1.0.3 prefab and object registries.
+        // The scene and prefab registries of 1.0.3 were surveyed in full.
         private static readonly SailwindBuildProfile VerifiedNativeCopyBuild =
             SailwindBuildProfile.FindCatalog("1.0.3", "27456040", SailwindBuildProfile.Assembly103);
 
+        // 1.0.6: its save writer and loader were read, and every hull, rope, dock, item and port is
+        // matched against the live scene before writing. No such copy has been loaded in the game
+        // yet, so only the closed host build offers it.
+        private static bool QualifiesNativeCopy(Guid loadedModule, SailwindBuildProfile observed)
+        {
+            if (VerifiedNativeCopyBuild != null && loadedModule == VerifiedNativeCopyBuild.ModuleId) return true;
+#if EMBEDDED_HOST_PREVIEW
+            return observed != null && observed.ModuleId == loadedModule &&
+                observed.AssemblySha256 == SailwindBuildProfile.Assembly106;
+#else
+            return false;
+#endif
+        }
+
         internal static bool SupportsNativeCopy =>
-            VerifiedNativeCopyBuild != null && typeof(SaveContainer).Module.ModuleVersionId == VerifiedNativeCopyBuild.ModuleId &&
+            QualifiesNativeCopy(typeof(SaveContainer).Module.ModuleVersionId, NativeSailwindBuild.ObservedExactProfile) &&
             NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
 
         internal static string Preview(Func<Guid> identity, out string digest, out bool ownerCopy)
@@ -127,7 +140,7 @@ namespace SailwindCoop.Sync
 
         private static SaveContainer BuildContainer(PortableTransferReader transfer)
         {
-            Require(SupportsNativeCopy, "Native copy requires verified Sailwind 1.0.3 and vanilla scene data.");
+            Require(SupportsNativeCopy, "Native copy is not available for this Sailwind build or scene.");
             Require(GameState.playing && !GameState.currentlyLoading && SaveLoadManager.instance != null &&
                 PrefabsDirectory.instance != null && PlayerGold.currency != null && PlayerGold.currency.Length == 4,
                 "Load a local vanilla-compatible world first.");
