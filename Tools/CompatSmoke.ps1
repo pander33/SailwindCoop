@@ -471,7 +471,7 @@ public static class CompatChecks {
  vDed.BeginTrade();
  Port.ports[0].Market.currentSupply[0]-=3f;
  vDed.EndTrade();
- Check(vDedNet.Sent.Count==2 && vDedNet.Sent[0] is EconomyStateMsg vs0 && vs0.VanillaStock &&
+ Check(vDedNet.Sent.Count==2 && vDedNet.Sent[0] is EconomyStateMsg vs0 && vs0.VanillaStock && vs0.HasFx && vs0.Rates[0]==1.0 &&
        vDedNet.Sent[1] is EconomyDeltaMsg && ((EconomyDeltaMsg)vDedNet.Sent[1]).Changes.Single().Delta==-3f,
        "vanilla dedicated economy authority seeds market and sends its own trade as a delta");
  Check(EconomyOverhaulCompat.FxScans==fxScans,"a world without EO never scans EO rates");

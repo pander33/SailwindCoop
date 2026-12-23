@@ -7,12 +7,13 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Mirrors the host’s Economy Overhaul markets on guests. The host checks for changes every second and sends
-    /// a full snapshot every 20 seconds. Snapshots carry port supply, capacity bonuses, currency rates and demand events.
-    /// <para>A guest applies its trade immediately at the displayed price and sends the difference in an
-    /// <see cref="EconomyDeltaMsg"/>. Until the host acknowledges its sequence number, the guest applies the pending
-    /// delta on top of incoming snapshots. <see cref="Mirrors"/> gates local market simulation.</para>
-    /// <para>Classic EO peers also share cargo price and origin. Trader hulls and price rumours remain local.</para>
+    /// Keeps island markets the same for the whole server. The player elected as economy leader runs the
+    /// market simulation, checks it every second and publishes what changed: port supply, capacity bonuses,
+    /// currency rates and demand events. The server keeps the accepted state and sends it to everyone.
+    /// <para>A player's own trade applies immediately at the displayed price and goes to the server as an
+    /// <see cref="EconomyDeltaMsg"/>. Until it is acknowledged, the pending change stays on top of incoming
+    /// states. <see cref="Mirrors"/> turns the local market simulation off for everyone but the leader.</para>
+    /// <para>Price rumours remain local.</para>
     /// </summary>
     public sealed partial class MarketSync
     {

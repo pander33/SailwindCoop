@@ -23,7 +23,8 @@ internal static partial class Program
             Assert(type.Fields.All(f => f.FieldType.Name != "CoopNet"), "a market keeps a Classic transport: " + type.Name);
             foreach (var method in type.Methods)
                 Assert(method.Parameters.All(p => p.ParameterType.Name != "CoopNet") && (!method.HasBody ||
-                    !method.Body.Instructions.Any(i => i.Operand is MethodReference called && called.DeclaringType.Name == "CoopNet")),
+                    !method.Body.Instructions.Any(i => i.Operand is MethodReference called &&
+                        (called.DeclaringType.Name == "CoopNet" || called.ReturnType.Name == "CoopNet"))),
                     "a market path reaches the Classic transport: " + type.Name + "." + method.Name);
         }
     }

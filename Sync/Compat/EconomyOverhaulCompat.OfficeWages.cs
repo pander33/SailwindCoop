@@ -123,7 +123,6 @@ namespace SailwindCoop.Sync
                 // method on a receipt-capable Dedicated session, even on the leader.
                 if (_applyingVerifiedOfficeWages) return true;
                 var offices = OfficeStateSync.Instance;
-                var net = CoopBehaviour.Instance?.Net;
                 bool serverReceipts = SessionGateway.IsDedicatedPlaying &&
                     SessionGateway.HasRemoteModFeature(OfficeWagesReceipt.Feature);
                 if (!IsClient && !serverReceipts)

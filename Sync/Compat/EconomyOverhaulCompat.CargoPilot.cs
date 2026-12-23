@@ -68,7 +68,6 @@ namespace SailwindCoop.Sync
 
         internal static bool AllowLiveMarketTrade(EconomyUI ui)
         {
-            var net = CoopBehaviour.Instance?.Net;
             if (!MarketsOn || !SessionGateway.IsDedicatedPlaying ||
                 !SessionGateway.HasRemoteModFeature(ModFeatures.EoMarketContinuation124)) return true;
             if (MarketSync.Instance?.CanTradeAtCanonicalPort(AuthoritativeCargoTradePatches.ReadSelectedMarket(ui)) == true)
