@@ -29,6 +29,7 @@ internal static partial class Program
         Test("Dice storage promotion recovers at each boundary and never drops another promotion", () => TestDiceLayoutPromotion(root));
         Test("Dice journal without its marker, and unknown feature masks, fail closed", () => TestDiceLayoutRefusals(root));
         Test("Official backup and restore accept an interrupted promotion", () => TestInterruptedPromotionBackup(root));
+        Test("ZIP validates the Dice cut before publication while retaining legitimate unsettled stakes", () => TestDiceZipCut(root));
     }
 
     private const DurableWorldFeatures DicePlayable = DedicatedWorldProfile.RequiredFeatures | DurableWorldFeatures.DiceMatchesV1;
@@ -165,6 +166,85 @@ internal static partial class Program
         var files = M4FileSnapshot(Path.Combine(ordinary, "generations"));
         AssertLayoutRefused(() => { using var h = M5OrdinaryStartup(ordinary).Open(new NullTransport()); });
         Assert(M4SameFiles(Path.Combine(ordinary, "generations"), files), "a future pointer leaves every generation untouched");
+    }
+
+    private static void TestDiceZipCut(string root)
+    {
+        foreach (string shape in new[] { "released", "marker-only", "open", "partial", "missing-ledger", "missing-history", "missing-both" })
+        {
+            string source = NewPlayableWorld(root, "dice-zip-" + shape), target = Path.Combine(root, "restored-" + shape), zip;
+            Guid match = Guid.NewGuid(), escrow = Guid.NewGuid();
+            Guid[] players;
+            string sourceCut;
+            ulong through;
+            using (var host = OpenDiceWorld(source, writer: shape != "released"))
+            {
+                players = SeedDicePlayers(host);
+                if (shape == "marker-only") host.Checkpoints.FenceDiceMatches(host.Database);
+                else
+                {
+                    Assert(host.Economy.TryFundDiceMatch(match, escrow, 1, 0, 10, players, DiceUtc), "fixture takes its stakes");
+                    if (shape == "partial")
+                    {
+                        Assert(host.Economy.ApplyBalanceAdjustment(players[0], Guid.NewGuid(), 0, int.MaxValue - 90, DiceUtc).Status ==
+                            (byte)SailwindCoop.Net.OperationReceiptStatus.Applied, "fill destination");
+                        Assert(host.Economy.FinishDiceMatch(DiceResult(match, escrow, players, 10), DiceUtc).Status == DiceMatchStatus.Recorded,
+                            "store the decision even when the wallet cannot fit its payout");
+                    }
+                    if (shape == "missing-ledger" || shape == "missing-both") host.Database.Sidecars.Remove(DiceMatchStore.LedgerKey);
+                    if (shape == "missing-history" || shape == "missing-both") host.Database.Sidecars.Remove(DiceMatchStore.HistoryKey);
+                }
+                sourceCut = DiceCut(host.Database);
+                through = host.Database.LastOperationId;
+                string error = null;
+                using (var service = new SailwindCoop.Server.WorldBackupService(host, _ => { }, msg => error = msg)) service.Request();
+                Assert(error == null, "content and manifest are written by the official backup service: " + error);
+                zip = Directory.GetFiles(Path.Combine(source, "backups"), "*.zip").Single();
+                host.SimulateCrashDispose();
+            }
+            var sourceFiles = M4FileSnapshot(source);
+            if (shape.StartsWith("missing-", StringComparison.Ordinal))
+            {
+                AssertLayoutRefused(() => SailwindCoop.Server.WorldBackupRestoreCli.Restore(zip, target));
+                Assert(!Directory.Exists(target) && M4SameFiles(source, sourceFiles),
+                    shape + ": semantic rejection precedes publication and leaves the source untouched");
+                continue;
+            }
+            SailwindCoop.Server.WorldBackupRestoreCli.Restore(zip, target);
+            Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(target, out var restored, out _, out _) &&
+                DiceCut(restored) == sourceCut && restored.LastOperationId == through &&
+                !Directory.Exists(Path.Combine(target, "operations")) && M4SameFiles(source, sourceFiles),
+                shape + ": restore preserves the exact cut without creating a journal, replaying or refunding");
+            if (shape == "marker-only")
+                Assert(DiceMatchStore.IsEnabled(restored) && !restored.Sidecars.ContainsKey(DiceMatchStore.LedgerKey) &&
+                    !restored.Sidecars.ContainsKey(DiceMatchStore.HistoryKey), "an empty fenced checkpoint does not need synthetic history");
+            if (shape == "open" || shape == "released")
+            {
+                // In contrast, the stopped World Pack reader must not export these exact, restorable stakes.
+                AssertLayoutRefused(() => PortableWorldTransfer.ReadSnapshot(source, new ServerConfig { WorldId = restored.WorldId }));
+                for (int boot = 0; boot < 2; boot++)
+                {
+                    using var h = OpenDiceWorld(target, writer: false);
+                    Assert(players.All(p => DiceCoins(h, p) == 100) && !h.Economy.HasUnsettledDiceEscrow() &&
+                        h.Economy.GetDiceHistory().Count == 0, "ordinary startup, not ZIP, refunds the open stakes once");
+                    if (shape == "open")
+                        Assert(h.Economy.TryGetDiceMatch(match, out var decision) && decision.Outcome == DiceMatchOutcome.Cancelled,
+                            "new-format refund is a single cancelled decision");
+                    h.SimulateCrashDispose();
+                }
+            }
+            if (shape == "partial")
+            {
+                using var h = OpenDiceWorld(target, writer: false);
+                Assert(h.Economy.DiceObligation(0) == 20 && h.Economy.GetDiceHistory().Single().MatchId == match &&
+                    DiceCoins(h, players[0]) == int.MaxValue, "the terminal decision and its unpaid share both survive");
+                Assert(h.Economy.ApplyBalanceAdjustment(players[0], Guid.NewGuid(), 0, -30, DiceUtc).Status ==
+                    (byte)SailwindCoop.Net.OperationReceiptStatus.Applied, "make room for the original share");
+                Assert(h.Economy.RecoverDiceEscrows(false, DiceUtc) && !h.Economy.RecoverDiceEscrows(false, DiceUtc) &&
+                    DiceCoins(h, players[0]) == int.MaxValue - 10 && h.Economy.GetDiceHistory().Count == 1, "settle exactly once");
+                h.SimulateCrashDispose();
+            }
+        }
     }
 
     private static void TestInterruptedPromotionBackup(string root)

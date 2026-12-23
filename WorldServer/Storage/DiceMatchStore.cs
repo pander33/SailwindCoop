@@ -12,11 +12,12 @@ namespace SailwindCoop.WorldServer
 
     internal enum DiceMatchStatus : byte
     {
-        // Nothing durable was written about the match: the world has no match storage, or no open stakes carry it.
+        // Released-format games do not write history. Not a failure to commit in a world that requires history.
         NotRecorded = 0,
         Recorded = 1,
         AlreadyRecorded = 2,
         Conflict = 3,
+        Refused = 4,
     }
 
     internal readonly struct DiceMatchReceipt
@@ -64,8 +65,8 @@ namespace SailwindCoop.WorldServer
     /// <summary>
     /// Two bounded sidecars of a world with <see cref="DurableWorldFeatures.DiceMatchesV1"/>.
     /// The ledger is the receipt window: which match ended, how, and in which operation. The history is the much
-    /// shorter list of completed matches players may read. A repeat older than the ledger still cannot pay: money
-    /// leaves only an open escrow that carries the same MatchId, and the closing operation removes that link.
+    /// shorter list of completed matches players may read. A repeat older than both windows still cannot assign
+    /// a payout: only a matching open escrow can do so. Any closing escrow holds already-assigned shares.
     /// </summary>
     internal static class DiceMatchStore
     {
@@ -88,13 +89,15 @@ namespace SailwindCoop.WorldServer
             (db.RequiredDurableFeatures & DurableWorldFeatures.DiceMatchesV1) != 0;
 
         // Reserved when stakes are taken: closing a match later must never need another sidecar entry.
-        internal static bool HasRoom(WorldDatabase db)
+        internal static bool HasRoom(WorldDatabase db, bool needsEscrow)
         {
-            int missing = 0;
-            foreach (string key in new[] { LedgerKey, HistoryKey, EconomyEngine.DiceEscrowKey, DurableWorldLayout.FeatureSidecar })
-                if (!db.Sidecars.ContainsKey(key)) missing++;
+            // Releasing the last obligation also frees its section in this same cut.
+            bool hadEscrow = db.Sidecars.ContainsKey(EconomyEngine.DiceEscrowKey);
+            int additional = (needsEscrow ? 1 : 0) - (hadEscrow ? 1 : 0);
+            foreach (string key in new[] { LedgerKey, HistoryKey, DurableWorldLayout.FeatureSidecar })
+                if (!db.Sidecars.ContainsKey(key)) additional++;
             // Unrelated sidecars may have filled the limit since the stakes were taken; replacing entries needs no room.
-            return missing == 0 || CheckpointWriter.HasSidecarRoom(db, missing);
+            return additional <= 0 || CheckpointWriter.HasSidecarRoom(db, additional);
         }
 
         internal static void EnsureCreated(WorldDatabase db)
@@ -123,6 +126,18 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Invalid dice match outcome.");
                 receipt = new DiceMatchReceipt(DiceMatchStatus.AlreadyRecorded, outcome, BitConverter.ToUInt64(bytes, at + 48));
                 return true;
+            }
+            // Cancellations can evict a receipt before 200 later games have actually completed. Such a result is
+            // still an authoritative decision; its operation number, unlike its terms, is no longer available.
+            if (count == MaxLedger)
+            {
+                var row = ReadHistory(db).Find(m => m.MatchId == match);
+                if (row != null)
+                {
+                    digest = Digest(row);
+                    receipt = new DiceMatchReceipt(DiceMatchStatus.AlreadyRecorded, row.Outcome);
+                    return true;
+                }
             }
             return false;
         }
@@ -297,11 +312,12 @@ namespace SailwindCoop.WorldServer
         }
 
         /// <summary>Complete check of both sidecars, before a host opens its writer and before a transfer.</summary>
-        internal static void Validate(WorldDatabase db, IEnumerable<Guid> openMatches)
+        internal static IReadOnlyList<DiceMatchResult> Validate(WorldDatabase db, IReadOnlyDictionary<Guid, bool> closingByMatch)
         {
             bool ledgerKey = db.Sidecars.ContainsKey(LedgerKey), historyKey = db.Sidecars.ContainsKey(HistoryKey);
-            if (ledgerKey != historyKey) throw new InvalidDataException("Dice match storage is incomplete.");
-            if (!ledgerKey) return;
+            if (ledgerKey != historyKey || !ledgerKey && closingByMatch.Count != 0)
+                throw new InvalidDataException("Dice match storage is incomplete.");
+            if (!ledgerKey) return Array.Empty<DiceMatchResult>();
             if (!IsEnabled(db)) throw new InvalidDataException("Dice match storage exists without its required world feature.");
             byte[] bytes = Ledger(db, out int count);
             var known = new Dictionary<Guid, int>(count);
@@ -318,8 +334,11 @@ namespace SailwindCoop.WorldServer
                 known.Add(match, at);
                 last = op;
             }
-            foreach (var row in ReadHistory(db))
+            var historyIds = new HashSet<Guid>();
+            var history = ReadHistory(db);
+            foreach (var row in history)
             {
+                historyIds.Add(row.MatchId);
                 if (!known.TryGetValue(row.MatchId, out int at))
                 {
                     if (count == MaxLedger) continue; // Many later cancellations may outlive the row's receipt.
@@ -330,8 +349,15 @@ namespace SailwindCoop.WorldServer
                     if (bytes[at + 16 + k] != digest[k]) throw new InvalidDataException("Dice match history contradicts its ledger.");
                 if (bytes[at + 56] != (byte)row.Outcome) throw new InvalidDataException("Dice match history contradicts its ledger.");
             }
-            foreach (Guid open in openMatches)
-                if (known.ContainsKey(open)) throw new InvalidDataException("A closed dice match still holds open stakes.");
+            foreach (var link in closingByMatch)
+            {
+                bool hasDecision = known.ContainsKey(link.Key) || historyIds.Contains(link.Key);
+                if (!link.Value && hasDecision)
+                    throw new InvalidDataException("A closed dice match still holds open stakes.");
+                if (link.Value && !hasDecision && count != MaxLedger)
+                    throw new InvalidDataException("A pending dice payout has no terminal decision.");
+            }
+            return history;
         }
 
         internal static void FillLedgerForTest(WorldDatabase db)

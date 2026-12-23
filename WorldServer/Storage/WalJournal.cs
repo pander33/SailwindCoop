@@ -281,8 +281,8 @@ namespace SailwindCoop.WorldServer
         private Func<bool> _durableSettlementEnabled;
         // Paying or refunding what the world already holds. Unlike a new command, this must also work while
         // the host drains and during its final cleanup, or the stop could not write its last checkpoint.
-        internal bool CanSettleDurableFeature(DurableWorldFeatures feature) => !IsStartupReadOnly &&
-            _durableSettlementEnabled?.Invoke() == true &&
+        internal bool CanSettleDurableCommands => !IsStartupReadOnly && _durableSettlementEnabled?.Invoke() == true;
+        internal bool CanSettleDurableFeature(DurableWorldFeatures feature) => CanSettleDurableCommands &&
             ((_requiredDurableFeatures?.Invoke() ?? DurableWorldFeatures.None) & feature) == feature;
         internal void BindDurableCommandGate(Func<bool> gate, Func<DurableWorldFeatures> features, Func<bool> settlementGate = null)
         {

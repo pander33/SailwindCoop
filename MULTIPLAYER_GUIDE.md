@@ -1,6 +1,6 @@
-# Sailwind Co-op Multiplayer Guide
+# Sailwind Co-op Player Guide
 
-This guide explains how co-op gameplay works for actions that behave differently from single-player Sailwind.
+This guide is for the 0.20.0 Dedicated development build. It explains what changes when you sail with other players.
 
 A Dedicated server runs the world and keeps your character progress. SailwindCoop does not host a
 world from the game client. Use Sailwind **1.0.6** and matching SailwindCoop client and server
@@ -10,7 +10,7 @@ separately and start in a new directory, or restore a compatible Dedicated backu
 ## Start Here
 
 1. Get the matching build, server address and passcode, if required, from the server operator.
-   The client and server need matching SailwindCoop builds (protocol **143**), Sailwind **1.0.6**
+   The client and server need matching SailwindCoop **0.20.0** builds (protocol **143**), Sailwind **1.0.6**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.
@@ -29,6 +29,7 @@ cancels your solo missions and removes their mission cargo.
 | **Dedicated (available)** | A separate server keeps the world running and saves shared state and character progress. You join it from the game. The server operator supplies a reachable address and the matching build. |
 | **Host from the game (planned)** | The finished Host flow is intended to run the same world inside the owner's game: start or continue a world, invite friends, and save and stop from the menu. Public Host and its Steam Relay are not available yet. |
 
+Classic 0.14.x clients cannot join this Dedicated build. Keep old Classic saves separate.
 Use a server your group already has access to. This guide does not mean that the project's public
 server is open.
 
@@ -341,7 +342,7 @@ Player position is synchronized in either boat-local or world-real coordinates.
 
 ## Proximity Voice Chat
 
-Spatial 3D voice chat works in every build without external servers.
+Spatial voice travels with your Co-op session. You do not need a separate Steam Voice call.
 
 - **Talk modes:** **Push-to-Talk** (default, hold `V` / `Voice.PushToTalkKey`), **Open Mic** with
   voice activity detection (`Voice.VoiceOpenMic`), or **Mic Off**. Switch modes, pick a
@@ -370,11 +371,12 @@ The table owner chooses **Three Rounds** or **Liar's Dice** in close view while 
 the lobby. Changing the game resets everyone's ready confirmation. The hint under the crosshair
 names what the pick-up button and the use button do on the part of the table you are looking at.
 
-- **Set up a table:** hold `G`, choose **Dice table**, look at a level spot on the deck, a pier or
-  the ground, turn the table with the mouse wheel and press the pick-up button. The use button
-  cancels. A player has one table at a time; a new table cannot be placed when five already share
-  the bubble. Setting up a table again moves the one you already have unless a party is in
-  progress.
+- **Set up a table:** hold `G`, choose **Dice table** and point at a solid surface within 3 metres.
+  It can be a sloping deck, pier, crate, control or the ground. Turn the table with the mouse
+  wheel and press the pick-up button to place it; the use button cancels. Aboard a boat the
+  table moves with the hull. Ashore it stays at the chosen spot, even if you move the crate.
+  Each player can have one table, with one table per boat and up to five in one bubble.
+  Setting up yours again moves it unless a game is in progress.
 - **Sit down and start:** look at any part of the table and press the pick-up button to join.
   Press the cup or **Ready** in close view to say you are ready. The party starts by itself as
   soon as everyone seated is ready (two players or more).
@@ -396,8 +398,9 @@ names what the pick-up button and the use button do on the part of the table you
   party instead of pausing it, and the server refunds any stake.
 - **After the party:** the cup offers a rematch. The owner can fold the table using the score
   board, including during a pause. Tables belong to the running session and are not saved with the
-  world. A completed result stays on the score board while its table remains open. On default
-  Dedicated worlds the board shows **Match history unavailable on this server**.
+  world. The result stays on the score board while its table remains open. If the world supports
+  saved dice history, participants can look up recent completed games after reconnecting. Otherwise
+  the board shows **Match history unavailable on this server**; stakes are still paid or refunded.
 - **Stakes:** seated players can change the stake with the mouse wheel on the score board before
   starting. A change asks everyone to confirm again. The server handles the in-game coins,
   including payouts and refunds, for personal wallets and shared treasuries.
@@ -444,7 +447,7 @@ names what the pick-up button and the use button do on the part of the table you
 On a Dedicated server configured with `AllowSteamFriendJoin = true` and a reachable public
 endpoint, players can share that server through Steam. Click **Join Game** for a friend on that
 server or accept an invitation. Steam is a way to find the same Dedicated server, not a way to
-host a different type of world. The game still connects directly to the advertised UDP endpoint.
+host a different type of world. The game still connects directly to the advertised UDP endpoint. Steam Relay for the planned in-game Host is a different feature and is not public yet.
 
 ## Dedicated WorldServer
 
@@ -653,5 +656,5 @@ the log will not contain the moment it broke. Report issues on
 - Unusual item subclasses may need specific sync support.
 - High latency can cause temporary visual delay even when the authoritative result eventually
   converges.
-- Match history is unavailable on default Dedicated worlds; the score board keeps completed results
-  only while its table remains open.
+- Saved dice history is not enabled by default. Without it, a result remains visible only while its
+  table is open; this does not change payouts or refunds.

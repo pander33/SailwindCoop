@@ -1,6 +1,6 @@
 # ⚓ SailwindCoop — Multiplayer & Co-op Mod
 
-[![Version](https://img.shields.io/github/v/release/pander33/SailwindCoop?label=version&color=blue)](https://github.com/pander33/SailwindCoop/releases/latest)
+![Dedicated build 0.20.0](https://img.shields.io/badge/Dedicated-0.20.0-blue)
 [![Game](https://img.shields.io/badge/game-Sailwind%201.0.6-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -15,6 +15,16 @@ separate ships across different archipelagos in a persistent Dedicated world.
   worlds are not migrated or replaced. New worlds use the full gameplay profile without feature switches.
 
 Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op core.
+
+## Start here
+
+1. Ask your server operator for its **0.20.0 Dedicated client build**, address, and passcode if required. Use Sailwind **1.0.6**, BepInEx **5.x**, and matching client and server builds (protocol **143**, including the matching world profile).
+2. Follow [Installation](#installation). Start Sailwind and choose **Co-op → Join by address**, or select a discovered Dedicated server or bookmark.
+3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
+
+**Available in this build:** join a separate Dedicated server. **Planned:** start or continue your own co-op world from an in-game Host menu, using the same world-server model. The public Host and its Steam Relay are not open. A Steam invitation to an existing Dedicated server is a shortcut to its regular server address.
+
+**Older Classic releases are separate.** A Classic 0.14.x client or a Classic world is not compatible with this Dedicated build. Keep those saves separate. Do not assume that the latest public package on a distribution site is the build your server runs.
 
 ## Features
 
@@ -42,7 +52,7 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
   to a crew.
 
 ### Voice Chat, Avatars & Deck Life
-- **3D proximity voice chat:** talk over LAN, VPN or Steam using push-to-talk (**V**) or open mic
+- **3D proximity voice chat:** talk to nearby players on the same server using push-to-talk (**V**) or open mic
   with Opus 48 kHz audio, optional RNNoise noise filtering (**Noise filter** in **Co-op Settings ->
   Audio** or **F8 -> Settings (show) -> VOICE CHAT**), extended shout range, underwater muffling,
   structural hull/cabin/building sound occlusion,
@@ -92,7 +102,7 @@ status overlay (**F8 -> Settings (show) -> DIAGNOSTICS -> Show Status**) shows t
 Manual install of the full edition:
 
 1. Close the game. Download `SailwindCoop-<version>.zip` from
-   [GitHub Releases](https://github.com/pander33/SailwindCoop/releases) (the ZIP asset, not
+   your server operator or the [matching release](https://github.com/pander33/SailwindCoop/releases) (the ZIP asset, not
    **Source code**). It includes BepInEx 5.4.23.5 for Windows x64.
 2. In Steam, right-click **Sailwind** -> **Manage** -> **Browse local files** to open the folder
    with `Sailwind.exe`.
@@ -109,7 +119,7 @@ BepInEx you already have, copy only the `BepInEx/plugins/SailwindCoop` folder fr
 Do not mix a manual install with a mod manager profile.
 <!--/full-->
 <!--thunderstore:
-1. Install **SailwindCoop** and its dependencies through your Thunderstore mod manager.
+1. Install the **SailwindCoop** version your server operator specifies and its dependencies through your Thunderstore mod manager.
 2. Start Sailwind from the modded profile, choose **Co-op** on the title screen and select
    **Join by address**. (**F8** opens the secondary **Sailwind Co-op** window.)
 3. For a manual install, first install BepInEx 5 for Windows x64 into the folder with

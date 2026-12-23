@@ -34,7 +34,7 @@ namespace SailwindCoop.Runtime
 		private ushort boatIndex;
 		private Vector3 position;
 		private string placementFailure;
-		private readonly Collider[] overlaps = new Collider[128];
+		private readonly RaycastHit[] placementHits = new RaycastHit[32];
 		private static readonly System.Reflection.FieldInfo currentBoat = HarmonyLib.AccessTools.Field(typeof(PlayerEmbarkerNew), "currentBoat");
 		private PlayerEmbarkerNew embarker;
 
@@ -71,7 +71,7 @@ namespace SailwindCoop.Runtime
 			}
 			if (sync.Tables.Count(t => t != mine) >= DiceTablePlace.MaxTables)
 			{
-				CoopBehaviour.Notice("There are already " + DiceTablePlace.MaxTables + " dice tables in this world.");
+				CoopBehaviour.Notice("There are already " + DiceTablePlace.MaxTables + " dice tables in this area.");
 				return;
 			}
 			preview?.Dispose(); preview = null; placing = true;
@@ -475,62 +475,18 @@ namespace SailwindCoop.Runtime
 			return current >= 0 && current < WalletSync.CurrencyCount ? current : 0;
 		}
 
-		private bool Placement(Ray ray, out Transform boat, out Vector3 local, out ushort index)
-		{
-			placementFailure = "Look down at a supported surface within 3 metres.";
-			var embarker = Embarker();
-			// Embarked hull first: debugOutCurrentBoat goes stale when another boat sails past.
-			boat = Sync.LocalEmbark.Hull();
-			if (boat == null) boat = embarker != null ? embarker.debugOutCurrentBoat : null;
-			if (boat == null) boat = CoopBehaviour.Instance.Players.ResolveLocalBoatNow();
-			local = default; index = BoatLocator.NoBoat;
-			Ray physicsRay = PhysicsRay(ray, boat, out Transform physicsBoat);
-			bool found = Physics.Raycast(physicsRay, out var hit, 3f, -604165, QueryTriggerInteraction.Ignore);
-			bool onBoat = found && physicsBoat != null && hit.collider.transform.IsChildOf(physicsBoat);
-			if (!onBoat)
-			{
-				boat = physicsBoat = null;
-				if (!Physics.Raycast(ray, out hit, 3f, -604165, QueryTriggerInteraction.Ignore)) return false;
-			}
-			if (onBoat && (index = BoatLocator.IndexOf(boat)) == BoatLocator.NoBoat)
-			{
-				placementFailure = "A dice table cannot be set up on this boat.";
-				return false;
-			}
-			ushort placeBoat = index; var mine = MyTable();
-			if (onBoat && sync.Tables.Any(t => t != mine && t.State.BoatIndex == placeBoat))
-			{
-				placementFailure = "This boat already has a dice table.";
-				return false;
-			}
-			local = onBoat ? physicsBoat.InverseTransformPoint(hit.point) : CoordSpace.LocalToReal(hit.point);
-			var up = onBoat ? physicsBoat.up : Vector3.up;
-			placementFailure = "Choose a level area away from items and controls.";
-			if (Vector3.Dot(hit.normal, up) < .90f || hit.collider.GetComponentInParent<ShipItem>() != null || hit.collider.GetComponentInParent<GoPointerButton>() != null) return false;
-			var rotation = (onBoat ? physicsBoat.rotation : Quaternion.identity) * Quaternion.Euler(0, yaw, 0);
-			placementFailure = "All four table legs need level support.";
-			for (int i = 0; i < 4; i++)
-			{
-				Vector3 foot = hit.point + rotation * new Vector3((i % 2 == 0 ? -1 : 1) * .28f, .12f, (i < 2 ? -1 : 1) * .18f);
-				if (!Physics.Raycast(foot, -up, out var support, .24f, -604165, QueryTriggerInteraction.Ignore) ||
-					(onBoat && !support.collider.transform.IsChildOf(physicsBoat)) || Mathf.Abs(Vector3.Dot(support.point - hit.point, up)) > .065f || support.collider.GetComponentInParent<GoPointerButton>() != null || support.collider.GetComponentInParent<ShipItem>() != null) return false;
-			}
-			int count = Physics.OverlapBoxNonAlloc(hit.point + up * .3f, new Vector3(.4f, .24f, .36f), overlaps, rotation, -604165, QueryTriggerInteraction.Ignore);
-			placementFailure = "Clear items and controls from the table area.";
-			if (count == overlaps.Length) return false;
-			for (int i = 0; i < count; i++)
-				if (overlaps[i].GetComponentInParent<GoPointerButton>() != null || overlaps[i].GetComponentInParent<ShipItem>() != null) return false;
-			return true;
-		}
-
 		private Ray PhysicsRay(Ray ray, Transform boat, out Transform physicsBoat)
 		{
 			physicsBoat = boat;
 			if (boat == null) return ray;
-			var embarker = Embarker();
-			var embark = embarker != null ? currentBoat.GetValue(embarker) as EmbarkBoat : null;
-			if (embark == null || embark.worldBoat != boat || embark.walkCol == null) return ray;
-			physicsBoat = embark.walkCol;
+			if (LocalEmbark.TryGetFrame(out var hull, out var walk) && hull == boat) physicsBoat = walk;
+			else
+			{
+				var embarker = Embarker();
+				var embark = embarker != null ? currentBoat?.GetValue(embarker) as EmbarkBoat : null;
+				if (embark == null || embark.worldBoat != boat || embark.walkCol == null) return ray;
+				physicsBoat = embark.walkCol;
+			}
 			return new Ray(physicsBoat.TransformPoint(boat.InverseTransformPoint(ray.origin)),
 				physicsBoat.TransformDirection(boat.InverseTransformDirection(ray.direction)));
 		}

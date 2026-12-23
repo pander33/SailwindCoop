@@ -168,8 +168,10 @@ internal static partial class Program
             host.SimulateCrashDispose();
         }
         Assert(RunOldServer(old, out string control, "--restore-backup", plainBackup, "--world", Path.Combine(root, "dice-plain-restored"), "--no-pause") == 0, "control restore: " + control);
+        var sourceFiles = M4FileSnapshot(source);
         Assert(RunOldServer(old, out string restoreOutput, "--restore-backup", backup, "--world", restored, "--no-pause") != 0 &&
-            !File.Exists(Path.Combine(restored, "current.manifest")), "the old server must not restore a newer backup: " + restoreOutput);
+            !Directory.Exists(restored) && M4SameFiles(source, sourceFiles),
+            "the old server must neither publish a destination nor modify the source of a newer backup: " + restoreOutput);
     }
 
     private sealed class OldServerContext : AssemblyLoadContext

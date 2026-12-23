@@ -1,5 +1,11 @@
 # Mod Compatibility — SailwindCoop
 
+## Joining a Dedicated server
+
+Start with Sailwind **1.0.6**, matching **SailwindCoop 0.20.0** client and Dedicated server builds and protocol **143**. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
+
+For connection problems, check the mod comparison in **F8 → Mods**. Restart the game after changing plugins. If you are reporting a gameplay issue, say whether it also happens with only SailwindCoop installed. The tables below distinguish integrations and limitations; old Classic/P2P notes are not a promise of Dedicated support.
+
 ## Development scope
 
 Current work focuses on the multiplayer core and vanilla Sailwind. Dedicated is the only supported multiplayer mode. Existing integrations stay in place. New adapters and changes specific to individual mods are on hold. The next phase will extend the shared [Mod API](docs/MOD_API_GUIDE.md) so authors can implement multiplayer behavior in their own mods.
@@ -45,7 +51,7 @@ Unless noted as **client-side / local only**, every player in a session should i
 | **HelmVR** (`com.skeptic043.sailwind.helmvr`, 0.11.0) | Bridges VR hand pointers and rotary grabs (`VrHandInteractor`, `VrRotaryController`) into `ControlsSync`, `ItemSync`, `PlayerHands` and `InputScopePatches`, guarding dual-hand held-item, crate (`CrateInventoryButton.OnActivate`), cargo hold (`CargoCarrier.WithdrawItem`) and belt slot (`GPButtonInventorySlot.OnActivate`) withdrawals against conflicts; excluded from `ModSync.BuiltInExcludes` so VR and non-VR players can join together. | Optional per player. |
 | **Mission Rework** | Relays client deliveries from the port staging area (`MissionPatches.portLists`) through `MissionSync` (`StagedCargo`). | When enabled, all players need the same client build. Match the version required by the server, if specified. |
 
-### Added in 0.20.0 (develop)
+### Added in 0.20.0
 
 | Mod | What Sailwind Co-op syncs / handles | Notes |
 |---|---|---|

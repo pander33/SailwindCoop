@@ -1,6 +1,6 @@
 # SailwindCoop dedicated worlds and unified multiplayer: technical design
 
-This is a technical overview of the shared Dedicated and Embedded architecture. For installation, configuration, and current operating guidance, see the [dedicated server guide](../../Server/README-SERVER.md). For Classic LAN and Steam multiplayer, see the [multiplayer guide](../../MULTIPLAYER_GUIDE.md). Some implementation details below are historical; verify current protocol and schema values against the source.
+This is a technical overview of the shared Dedicated and Embedded architecture. For installation, configuration, and current operating guidance, see the [dedicated server guide](../../Server/README-SERVER.md). For setup and joining as a player, use the [Player Guide](../../MULTIPLAYER_GUIDE.md). The public client can join Dedicated servers; in-game Host and its Steam Relay are planned, not public. The Embedded flows below describe architecture and intended behavior, not an available player mode. Some implementation details below are historical; verify current protocol and schema values against the source.
 
 ## Design documents
 

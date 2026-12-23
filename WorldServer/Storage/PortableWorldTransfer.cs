@@ -62,6 +62,7 @@ namespace SailwindCoop.WorldServer
             var receipts = new ReceiptCache(cfg.ReceiptRetentionCount, cfg.ReceiptRetentionHours);
             foreach (var receipt in savedReceipts) receipts.Add(receipt);
             var economy = new EconomyEngine(db, receipts, cfg.IsSingleCrewMode, readOnlyMode: true);
+            economy.ValidateDiceStorage(); // Validate the source cut before replay has a chance to replace its sections.
             var modApi = new ModStateStore(db, economy, null, receipts, cfg, null);
             var transaction = WalTransactionService.CreateStandardReplayRouter(db, null, receipts, economy, modApi, readOnlyMode: true);
             transaction.StrictTransferReplay = true;
