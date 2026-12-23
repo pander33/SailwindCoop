@@ -114,10 +114,10 @@ For systemd, install the self-contained Linux build under `/opt/sailwind-server`
 mark `SailwindCoop.Server` executable and create a dedicated unprivileged user and
 group named `sailwind`. Copy `sailwind-server.service` to `/etc/systemd/system/`.
 After reviewing paths and access, use `systemctl daemon-reload` and
-`systemctl enable --now sailwind-server.service`. Configuration, logs and the world
-live under `/var/lib/sailwind-server`. The service accepts SIGTERM for a clean shutdown.
+`systemctl enable --now sailwind-server.service`. Configuration, logs, the world
+and the server's private key `server_identity.key` live under `/var/lib/sailwind-server`. The service accepts SIGTERM for a clean shutdown.
 
-Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`, `/world/server.config.json`, `/world/logs/` (`server.log`, `server.prev.log`, `server.status.json`), and `/world/server_plugins/` all reside inside `/world` and persist in the mounted `-v sailwind_world:/world` volume.
+Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`, `/world/server.config.json`, `/world/server_identity.key`, `/world/logs/` (`server.log`, `server.prev.log`, `server.status.json`), and `/world/server_plugins/` all reside inside `/world` and persist in the mounted `-v sailwind_world:/world` volume.
 
 ## Updating an Existing Server
 
