@@ -50,7 +50,8 @@ namespace SailwindCoop.Sync
             }
 
             var distCheck = typeof(BoatHorizon).GetMethod("DistanceCheck", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-            if (distCheck != null)
+            var horizonBody = typeof(BoatHorizon).GetField("rigidbody", BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            if (distCheck != null && horizonBody?.FieldType == typeof(Rigidbody))
             {
                 harmony.Patch(distCheck, postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostDistanceCheck)));
                 patched++;
@@ -113,7 +114,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        private static bool CanRefreshMassHull(CoopBehaviour runtime, ushort boat)
+        private static bool CanAuthorHullPhysics(CoopBehaviour runtime, ushort boat)
         {
             if (boat == BoatLocator.NoBoat || !HasLiveBoatAssignment(runtime) || !runtime.Dedicated.SupportsScopedAuthorityV1 ||
                 !runtime.Authority.TryGetActiveScopedLease(boat, out var lease) || lease.Vessel == Guid.Empty ||
@@ -125,11 +126,29 @@ namespace SailwindCoop.Sync
             return !BoatSync.IsHandoverAwaitingSnapshot(boat);
         }
 
-        // Two embark hulls can share one physical body. Updating that body's centre of mass is
-        // safe only if all of its registered hulls have their current WorldServer grant.
-        private static bool CanRefreshMassBody(CoopBehaviour runtime, Rigidbody body)
+        // Denial is sticky: one body can carry multiple independently registered hulls.
+        // An unregistered geometric sub-hull can only borrow its proven same-body, same-Saveable root.
+        private struct BodyCoverage
         {
-            bool found = false;
+            private bool _seen, _denied;
+            internal bool Granted => _seen && !_denied;
+
+            internal bool Include(CoopBehaviour runtime, ushort hull, ushort sameBodyRoot, bool hullRefit, bool rootRefit)
+            {
+                if (_denied) return false;
+                _seen = true;
+                bool ownIdentity = runtime?.Dedicated?.Bubbles?.TryGetKnownVesselState(hull, out _) == true;
+                _denied = hull == BoatLocator.NoBoat || hullRefit || (!ownIdentity && rootRefit) ||
+                    !CanAuthorHullPhysics(runtime, ownIdentity ? hull : sameBodyRoot);
+                return !_denied;
+            }
+        }
+
+        private static bool CanAuthorBodyPhysics(CoopBehaviour runtime, Rigidbody body)
+        {
+            if (body == null || !HasLiveBoatAssignment(runtime) || !runtime.Authority.IsBubbleLeader ||
+                runtime.Boats?.DrivesBody(body) == true) return false;
+            var coverage = new BodyCoverage();
             var rig = body.transform;
             var boats = BoatLocator.FindAllBoats();
             for (int i = 0; i < boats.Count; i++)
@@ -137,11 +156,14 @@ namespace SailwindCoop.Sync
                 Transform hull = boats[i];
                 if (hull == null || (hull != rig && !hull.IsChildOf(rig)) || BoatSync.FindBody(hull) != body) continue;
                 ushort boat = BoatLocator.IndexOf(hull);
-                if (!CanRefreshMassHull(runtime, boat)) return false;
-                if (ShipyardSync.Suspended(boat)) return false;
-                found = true;
+                if (boat == BoatLocator.NoBoat || BoatLocator.FindByIndex(boat) != hull) return false;
+                ushort root = BoatLocator.NoBoat;
+                if (BoatLocator.TryGetSameSaveableRoot(boat, out var rootId, out var rootHull) &&
+                    BoatSync.FindBody(rootHull) == body) root = rootId;
+                if (!coverage.Include(runtime, boat, root, ShipyardSync.Suspended(boat),
+                    root != BoatLocator.NoBoat && ShipyardSync.Suspended(root))) return false;
             }
-            return found;
+            return coverage.Granted;
         }
 
         private static void PreSetHidden(BoatHorizon horizon, ref bool newState)
@@ -161,14 +183,16 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void PostDistanceCheck(BoatHorizon __instance)
+        private static void PostDistanceCheck(BoatHorizon __instance, Rigidbody ___rigidbody)
         {
             try
             {
                 var runtime = CoopBehaviour.Instance;
-                if (runtime == null || __instance == null || !GameState.playing || GameState.currentlyLoading) return;
-                Transform root = __instance.transform.parent != null ? __instance.transform.parent : __instance.transform;
-                if (ShouldKeepHorizonAwake(runtime, root)) __instance.closeToPlayer = true;
+                if (runtime == null || __instance == null || __instance.closeToPlayer || !GameState.playing ||
+                    GameState.currentlyLoading) return;
+                // The native UpdateKinematic reads this flag and can make its cached body dynamic.
+                // A teleport or a visible replica may wake SetActive, never this physics flag.
+                if (CanAuthorBodyPhysics(runtime, ___rigidbody)) __instance.closeToPlayer = true;
             }
             catch (Exception e)
             {
@@ -225,7 +249,7 @@ namespace SailwindCoop.Sync
                 if (rb == null || rb.isKinematic)
                     return;
 
-                if (!CanRefreshMassBody(runtime, rb)) return;
+                if (!CanAuthorBodyPhysics(runtime, rb)) return;
                 BoatMassUpdateMassMethod.Invoke(__instance, null);
             }
             catch (Exception e)

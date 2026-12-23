@@ -144,6 +144,18 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        // A geometry-only embark hull may have a synthetic local index. Never deduce its canonical
+        // root from the index arithmetic: cloned hulls use a different assignment and slots can collide.
+        internal static bool TryGetSameSaveableRoot(ushort hullIndex, out ushort rootIndex, out Transform root)
+        {
+            root = null;
+            if (!TryGetVesselRoot(hullIndex, out rootIndex, out _) || hullIndex == rootIndex ||
+                !TryFind(hullIndex, out var hull) || !TryFind(rootIndex, out var primary) ||
+                primary.Saveable != hull.Saveable) return false;
+            root = primary.Boat;
+            return true;
+        }
+
         public static int SceneIndexOf(ushort index) =>
             index == NoBoat ? -1 : (index >= DynamicBoatCloneManager.FirstClonedSceneIndex ? index : (index & 0xFF));
 

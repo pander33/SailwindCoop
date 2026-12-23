@@ -827,6 +827,16 @@ namespace SailwindCoop.Sync
             }
         }
 
+        // DistanceCheck controls native body physics, not just visibility. Nearby crew only extend
+        // the NPC simulation radius; they never grant authority over an ordinary player hull.
+        private static bool CrewNearNpc(bool nativeNpc, Vector3 at, List<Vector3> actors)
+        {
+            if (!nativeNpc) return false;
+            for (int i = 0; i < actors.Count; i++)
+                if ((actors[i] - at).sqrMagnitude <= ActivationRadius * ActivationRadius) return true;
+            return false;
+        }
+
         private static void PostDistanceCheck(BoatHorizon __instance)
         {
             try
@@ -839,20 +849,13 @@ namespace SailwindCoop.Sync
 
                 _remotePositions.Clear();
                 players.CollectRemotePositions(_remotePositions);
-                if (_remotePositions.Count == 0) return;
-
-                Vector3 at = __instance.transform.position;
-                for (int i = 0; i < _remotePositions.Count; i++)
-                {
-                    if ((_remotePositions[i] - at).sqrMagnitude > ActivationRadius * ActivationRadius)
-                        continue;
-
-                    __instance.closeToPlayer = true;
-                    // Throttle horizon re-check to 0.5s instead of 0s so distant NPC ships aren't scanned every frame.
-                    if (_cooldownRef != null) _cooldownRef(__instance) = 0.5f;
-                    else if (_cooldownField != null) _cooldownField.SetValue(__instance, 0.5f);
+                if (_remotePositions.Count == 0 || !CrewNearNpc(__instance.NPCBoat, __instance.transform.position, _remotePositions))
                     return;
-                }
+
+                __instance.closeToPlayer = true;
+                // Throttle horizon re-check so distant NPC ships aren't scanned every frame.
+                if (_cooldownRef != null) _cooldownRef(__instance) = 0.5f;
+                else if (_cooldownField != null) _cooldownField.SetValue(__instance, 0.5f);
             }
             catch (Exception e)
             {

@@ -21,16 +21,45 @@ internal static partial class Program
         var patches = plugin.MainModule.Types.Single(t => t.Name == "BoatActivityPatches");
         MethodDefinition Hook(string name) => patches.Methods.Single(m => m.Name == name);
         var massHook = Hook("PostBoatMassUpdate");
-        var massBody = Hook("CanRefreshMassBody");
-        var deny = massBody.Body.Instructions.Single(i => (i.Operand as MethodReference)?.Name == "CanRefreshMassHull");
-        Assert(Calls(Hook("PreSetHidden"), "ShouldKeepHorizonAwake") && Calls(Hook("PostDistanceCheck"), "ShouldKeepHorizonAwake") &&
+        var body = Hook("CanAuthorBodyPhysics");
+        var dist = Hook("PostDistanceCheck");
+        var distanceGrant = dist.Body.Instructions.Single(i => (i.Operand as MethodReference)?.Name == "CanAuthorBodyPhysics");
+        var locator = plugin.MainModule.Types.Single(t => t.Name == "BoatLocator").Methods.Single(m => m.Name == "TryGetSameSaveableRoot");
+        Assert(Calls(Hook("PreSetHidden"), "ShouldKeepHorizonAwake") &&
             Calls(Hook("WantsHullVisible"), "WakingForJoin") && Calls(Hook("WantsHullVisible"), "DrivesRemoteBoat") &&
-            Calls(Hook("WantsHullVisible"), "Drives") && !Calls(massHook, "WantsHullVisible") &&
-            Calls(massHook, "get_isKinematic") && Calls(massHook, "CanRefreshMassBody") && Calls(massHook, "Invoke") &&
-            Calls(massBody, "IsChildOf") && Calls(massBody, "FindBody") && Calls(massBody, "Suspended") &&
-            deny.Next?.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
-            deny.Next.Next?.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_0 && deny.Next.Next.Next?.OpCode.Code == Mono.Cecil.Cil.Code.Ret,
-            "both real horizon hooks share visual eligibility; a shared body must refuse the first ineligible hull, not apply only to the first eligible hull");
+            Calls(Hook("WantsHullVisible"), "Drives") && !Calls(dist, "ShouldKeepHorizonAwake") &&
+            !Calls(dist, "WantsHullVisible") && dist.Parameters[1].Name == "___rigidbody" &&
+            distanceGrant.Previous.OpCode.Code == Mono.Cecil.Cil.Code.Ldarg_1 &&
+            distanceGrant.Next.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
+            Calls(massHook, "get_isKinematic") && Calls(massHook, "CanAuthorBodyPhysics") && Calls(massHook, "Invoke") &&
+            Calls(body, "TryGetSameSaveableRoot") && Calls(body, "FindByIndex") && Calls(body, "DrivesBody") &&
+            Calls(body, "IsChildOf") && body.Body.Instructions.Count(i => (i.Operand as MethodReference)?.Name == "FindBody") == 2 &&
+            Calls(body, "Suspended") && Calls(body, "Include") && Calls(body, "get_Granted") &&
+            Calls(locator, "TryGetVesselRoot") && locator.Body.Instructions.Count(i =>
+                i.Operand is FieldReference f && f.Name == "Saveable") == 2,
+            "SetHidden alone accepts a visual wake; DistanceCheck and extra mass must require the same whole native body and prove aliases, drives and refits");
+
+        // Verify the installed game contract without running Unity. A flag that looks visual controls
+        // the cached Rigidbody, so a change to the native implementation needs a fresh review.
+        using (var game = AssemblyDefinition.ReadAssembly(System.IO.Path.Combine(ResolveGameRootDir(FindRepoRoot()),
+            "Sailwind_Data", "Managed", "Assembly-CSharp.dll")))
+        {
+            var horizon = game.MainModule.Types.Single(t => t.Name == "BoatHorizon");
+            var update = horizon.Methods.Single(m => m.Name == "Update").Body.Instructions
+                .Select(i => (i.Operand as MethodReference)?.Name).ToList();
+            var kinematic = horizon.Methods.Single(m => m.Name == "UpdateKinematic");
+            Assert(update.IndexOf("DistanceCheck") >= 0 && update.IndexOf("UpdateKinematic") > update.IndexOf("DistanceCheck") &&
+                horizon.Methods.Single(m => m.Name == "Awake").Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld &&
+                    i.Operand is FieldReference f && f.Name == "rigidbody" && f.FieldType.Name == "Rigidbody") &&
+                kinematic.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "closeToPlayer") &&
+                kinematic.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "rigidbody") && Calls(kinematic, "set_isKinematic") &&
+                Calls(game.MainModule.Types.Single(t => t.Name == "BoatHorizonPerformanceSwitcher").Methods.Single(m => m.Name == "SetHidden"), "SetActive"),
+                "native radius changes physics after DistanceCheck; SetHidden only controls activation");
+        }
+        var npc = plugin.MainModule.Types.Single(t => t.Name == "NpcBoatPatches").Methods.Single(m => m.Name == "PostDistanceCheck");
+        Assert(Calls(npc, "CrewNearNpc") && npc.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "NPCBoat") &&
+            npc.Body.Instructions.Single(i => (i.Operand as MethodReference)?.Name == "CrewNearNpc").Next.OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch,
+            "the separate NPC distance postfix may not wake an ordinary player body for a nearby sailor");
         Assert(!patches.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
             .Select(i => i.Operand as MethodReference).Any(m => m?.DeclaringType.Name == "CoopNet" || m?.Name == "get_Net"),
             "none of the native horizon or mass hooks may use a Classic carrier");
@@ -87,9 +116,26 @@ internal static partial class Program
                     (bool)boatType.GetMethod("CanUseActivity", hidden).Invoke(production, new object[] { vessel });
                 var hooks = assembly.GetType("SailwindCoop.Sync.BoatActivityPatches", true);
                 const BindingFlags stat = BindingFlags.Static | BindingFlags.NonPublic;
-                bool Mass(ushort id) => (bool)hooks.GetMethod("CanRefreshMassHull", stat).Invoke(null, new object[] { runtime, id });
+                bool Mass(ushort id) => (bool)hooks.GetMethod("CanAuthorHullPhysics", stat).Invoke(null, new object[] { runtime, id });
                 bool Visible(ushort id) => (bool)hooks.GetMethod("WantsHullVisible", stat).Invoke(null, new object[] { runtime, id, null });
                 Assert(!Mass(19) && !Visible(19), "Solo must not acquire a co-op mass or horizon override");
+                var npcRange = assembly.GetType("SailwindCoop.Sync.NpcBoatPatches", true).GetMethod("CrewNearNpc", stat);
+                var vector = npcRange.GetParameters()[1].ParameterType;
+                object At(float x) => Activator.CreateInstance(vector, x, 0f, 0f);
+                var sailors = (IList)Activator.CreateInstance(npcRange.GetParameters()[2].ParameterType);
+                sailors.Add(At(10f));
+                bool WakeNpc(bool flag, float x) => (bool)npcRange.Invoke(null, new object[] { flag, At(x), sailors });
+                Assert(!WakeNpc(false, 10f) && WakeNpc(true, 10f) && !WakeNpc(true, 1000000f),
+                    "a nearby remote sailor wakes a true NPC, never an ordinary hull; a distant sailor wakes neither");
+                var coverageType = hooks.GetNestedType("BodyCoverage", BindingFlags.NonPublic);
+                object[] Hull(ushort id, ushort sharedRoot = ushort.MaxValue, bool hullRefit = false, bool rootRefit = false) =>
+                    new object[] { runtime, id, sharedRoot, hullRefit, rootRefit };
+                bool Body(params object[][] rows)
+                {
+                    var coverage = Activator.CreateInstance(coverageType);
+                    foreach (var row in rows) coverageType.GetMethod("Include", hidden).Invoke(coverage, row);
+                    return (bool)coverageType.GetProperty("Granted", hidden).GetValue(coverage);
+                }
                 var poses = (IDictionary)boatType.GetField("_poses", hidden).GetValue(production);
                 var poseType = boatType.GetNestedType("Pose", BindingFlags.NonPublic);
                 Assert(Actor(currentPeer, 42) == 0 && !Begin(currentPeer), "Solo observations cannot feed the WorldServer cache");
@@ -136,11 +182,11 @@ internal static partial class Program
                 var vesselId = Guid.NewGuid();
                 var manifestType = assembly.GetType("SailwindCoop.Net.VesselManifestDto", true);
                 var bubbles = sessionType.GetProperty("Bubbles").GetValue(dedicated);
-                void PublishManifest(Guid uuid, uint generation)
+                void PublishManifest(Guid uuid, uint generation, ushort index = vessel)
                 {
                     var value = Activator.CreateInstance(manifestType);
                     manifestType.GetField("VesselId").SetValue(value, uuid);
-                    manifestType.GetField("BoatIndex").SetValue(value, vessel);
+                    manifestType.GetField("BoatIndex").SetValue(value, index);
                     manifestType.GetField("Generation").SetValue(value, generation);
                     bubbles.GetType().GetMethod("RegisterPurchasedVessel").Invoke(bubbles, new object[] { value, false });
                 }
@@ -156,12 +202,31 @@ internal static partial class Program
                 teleportType.GetField("_targetPending", hidden).SetValue(teleport, true);
                 teleportType.GetField("_targetBoatIndex", hidden).SetValue(teleport, vessel);
                 teleportType.GetField("_crewJoinVessel", hidden).SetValue(teleport, vesselId);
-                Assert(Visible(vessel) && !Visible(20) && !Mass(vessel), "a pending teleport may wake only its hull without enabling physics");
+                Assert(Visible(vessel) && !Visible(20) && !Mass(vessel) && !Body(Hull(vessel)), "a pending teleport on a hull without a driver or lease can activate SetHidden but not extend physics distance");
                 PublishManifest(Guid.NewGuid(), 1);
                 Assert(!Visible(vessel) && !Mass(vessel), "an earlier teleport must not wake a replacement vessel at the same slot");
                 PublishManifest(vesselId, 1);
                 Grant(2);
                 Assert(Mass(vessel) && !Mass(20) && !Mass(ushort.MaxValue), "only the current granted hull allows an extra mass update");
+                const ushort sub = (1 << 8) | vessel;
+                Assert(!Body() && Body(Hull(vessel), Hull(sub, vessel)) &&
+                    !Body(Hull(sub), Hull(vessel)) &&
+                    !Body(Hull(vessel), Hull(sub, vessel, hullRefit: true)) &&
+                    !Body(Hull(sub, vessel, rootRefit: true), Hull(vessel)),
+                    "a proven same-body geometric hull uses its root lease; a missing root or either suspended refit denies the entire body");
+                // Even an index with the shape of a synthetic sub-hull owns its grant if the WorldServer registered it.
+                var secondId = Guid.NewGuid();
+                PublishManifest(secondId, 1, sub);
+                assign.Invoke(authority, new object[] { 3u, 2u, 7u, 7u, new[] { vessel, sub }, Array.Empty<ushort>(), true });
+                Assert(!Body(Hull(vessel), Hull(sub, vessel)) &&
+                    !Body(Hull(sub, vessel), Hull(vessel)), "one valid boat cannot authorize another in either order");
+                authorityType.GetMethod("RecordActivatedScopedLease", hidden).Invoke(authority, new[] {
+                    Activator.CreateInstance(leaseType, hidden, null, new object[] { secondId, sub, 1u, 3u, 2u, 2u }, null) });
+                Assert(Body(Hull(sub, vessel), Hull(vessel)), "two independent valid leases permit their shared body");
+                authorityType.GetMethod("ConfigureScopedLeases", hidden).Invoke(authority, new object[] { true, new[] { sub } });
+                Assert(!Body(Hull(vessel), Hull(sub, vessel)), "second hull revocation closes the whole native body");
+                bubbles.GetType().GetMethod("RemoveVessel").Invoke(bubbles, new object[] { sub });
+                Assign(2);
                 Flag("_scopedLiveReceived", false);
                 Assert(!Mass(vessel) && !Visible(vessel), "cached lease and pending teleport cannot run during provisional Playing");
                 Flag("_scopedLiveReceived", true);
@@ -170,7 +235,7 @@ internal static partial class Program
                 Set("AssignedNetId", 7u);
                 var pending = (IDictionary)bubbles.GetType().GetField("_pendingHandoverReleaseAt", hidden).GetValue(bubbles);
                 pending.Add(vessel, 0f);
-                Assert(!Mass(vessel) && Visible(vessel), "a handover can keep visuals while mass still waits");
+                Assert(!Mass(vessel) && !Body(Hull(vessel)) && Visible(vessel), "a handover may keep visuals while physics distance and mass still wait");
                 pending.Clear();
                 PublishManifest(Guid.NewGuid(), 1);
                 Assert(!Mass(vessel), "reusing a boat slot at the same generation does not transfer its lease");
