@@ -99,6 +99,55 @@ namespace SailwindCoop.Sync
             };
         }
 
+        // The game constructs the mast reset table. LoadData uses its length to clear the
+        // factory rig, not its bits. Do not copy 1.0.6's numeric bound to other builds.
+        private static class NativeRigFormat
+        {
+            internal static readonly int MastSlots = new SaveBoatCustomizationData().masts?.Length ?? -1;
+        }
+
+        private enum RigLoss { None, Customization, MastCoverage, PartOptions, HullColors, SailLayout }
+
+        private static string RigLossLabel(RigLoss loss)
+        {
+            switch (loss)
+            {
+                case RigLoss.Customization: return "the customization record";
+                case RigLoss.MastCoverage: return "the mast reset span";
+                case RigLoss.PartOptions: return "the selected hull parts";
+                case RigLoss.HullColors: return "the hull colors";
+                case RigLoss.SailLayout: return "the installed sails and their settings";
+                default: throw new ArgumentOutOfRangeException(nameof(loss));
+            }
+        }
+
+        private static RigLoss CompareNativeRig(ParsedSaveObject actual, SaveBoatCustomizationData expected)
+        {
+            if (expected == null) return actual.HasCustomization ? RigLoss.Customization : RigLoss.None;
+            if (!actual.HasTypedHullCustomization) return RigLoss.Customization;
+            int span = expected.masts?.Length ?? -1;
+            if (span != NativeRigFormat.MastSlots || actual.SerializedMastSlots != span)
+                return RigLoss.MastCoverage;
+            if ((expected.partActiveOptions != null) != actual.HasSerializedPartOptions ||
+                (expected.partActiveOptions != null && !expected.partActiveOptions.SequenceEqual(actual.PartLayout)))
+                return RigLoss.PartOptions;
+            if ((expected.customColors != null) != actual.HasSerializedHullColors ||
+                (expected.customColors != null && !expected.customColors.SequenceEqual(actual.HullColors)))
+                return RigLoss.HullColors;
+            if (expected.sails == null || !actual.HasSailsList || actual.Sails.Length != expected.sails.Count)
+                return RigLoss.SailLayout;
+            for (int i = 0; i < actual.Sails.Length; i++)
+            {
+                var a = actual.Sails[i];
+                var b = expected.sails[i];
+                if (b == null || a == null || a.Prefab != b.prefabIndex || a.Mast != b.mastIndex ||
+                    a.Color != b.sailColor || a.Height != b.installHeight || a.MinAngle != b.minAngle ||
+                    a.MaxAngle != b.maxAngle || a.Health != b.health || a.ScaleY != b.scaleY || a.ScaleZ != b.scaleZ)
+                    return RigLoss.SailLayout;
+            }
+            return RigLoss.None;
+        }
+
         internal static void VerifyNativeCopy(SaveContainer expected, byte[] bytes)
         {
             // Only inspect bytes just produced by this process, via the bounded data-only
@@ -130,6 +179,10 @@ namespace SailwindCoop.Sync
                     a.ExtraValue1 == b.extraValue1 && a.ExtraValue2 == b.extraValue2 &&
                     a.Position.Equals((Vector3)b.position) && a.Rotation.Equals((Quaternion)b.rotation),
                     "Native save failed scene verification.");
+                var loss = CompareNativeRig(a, b.customization);
+                if (loss != RigLoss.None)
+                    throw new System.IO.InvalidDataException("Native copy cannot preserve " + RigLossLabel(loss) +
+                        " for hull #" + b.sceneIndex + ". No save was written.");
             }
             for (int i = 0; i < actual.Prefabs.Count; i++)
             {

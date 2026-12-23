@@ -103,13 +103,14 @@ internal static partial class Program
         var ships = (IDictionary)Get(import[2], "Vessels");
         Assert(ships.Count == 1 && ((IList)Get(ships.Values.Cast<object>().Single(), "Moorings")).Count == 1,
             "An attached rope incorrectly became a second factory hull.");
-        object custom = FormatterServices.GetUninitializedObject(type.GetField("customization").FieldType);
+        object custom = Activator.CreateInstance(type.GetField("customization").FieldType);
         objects.Add(Activator.CreateInstance(type, pilot, rotation, rotation, 20, true, 0f, 0f, 1f, null, null, custom));
         var mixed = (byte[])Call(writer, "SerializeContainer", native);
         Call(author, "VerifyNativeCopy", native, mixed);
         object[] mixedImport = { mixed, "test-reimport-mixed", null, null, null };
         Assert((bool)importer.Invoke(null, mixedImport) && ((IDictionary)Get(mixedImport[2], "Vessels")).Count == 2,
             "Adding a custom rig hid a factory hull.");
+        VerifyOwnerRigRoundtrip(plugin, native, objects[objects.Count - 1], transfer, tempRoot);
         string folder = Path.Combine(tempRoot, "owner-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         Call(author, "PublishNewFile", folder, transfer, bytes, (Func<bool>)(() => true));

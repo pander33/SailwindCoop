@@ -1,7 +1,7 @@
 #requires -Version 7.2
 <#
 .SYNOPSIS
-    Read-only Solo save reference precheck for Sailwind 1.0.5.
+    Read-only Solo save reference precheck for exact Sailwind 1.0.5 and 1.0.6 assemblies.
 .DESCRIPTION
     Inspects the stock slot writer and loader with a trusted local Mono.Cecil.
     A pass records the observed contract, not approval of any projection or export.
@@ -49,18 +49,28 @@ function FindField($method, [string]$opcode, [string]$field) {
 $GameDir = (Resolve-Path -LiteralPath $GameDir).Path
 if (!$CecilPath) { $CecilPath = Join-Path $GameDir 'BepInEx/core/Mono.Cecil.dll' }
 $path = Join-Path $GameDir 'Sailwind_Data/Managed/Assembly-CSharp.dll'
-$digest105 = '3721A35947D2EA75803A34D3E8F02A723E85BBD7EE191A3F7C19AF2FCCFFEB71'
-$mvid105 = [Guid]'2327da23-1c21-44fb-81e4-e9fab92b4c69'
+# The scene writer stays gated to 1.0.3 in-game. An audited assembly is evidence
+# for its own managed call paths only, never a grant for a new scene or save slot.
+$profiles = @{
+    '3721A35947D2EA75803A34D3E8F02A723E85BBD7EE191A3F7C19AF2FCCFFEB71' = @{
+        Game = '1.0.5'; Build = '27539301'; Module = [Guid]'2327da23-1c21-44fb-81e4-e9fab92b4c69'
+    }
+    '27A7107C8C840EC02740E78DFB1E6F42F96AE5DC6F4493E3606A970733F5D08F' = @{
+        Game = '1.0.6'; Build = '27613042'; Module = [Guid]'13f021ee-fed6-4005-b1a5-d0f7dbe59990'
+    }
+}
 $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
 try {
     $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
-    Need ($digest -ceq $digest105) 'This is not the audited Sailwind 1.0.5 Steam build 27539301 assembly.'
+    Need ($profiles.ContainsKey($digest)) 'This is not an audited 1.0.5 or 1.0.6 native save assembly.'
+    $profile = $profiles[$digest]
     $stream.Position = 0
     Add-Type -Path (Resolve-Path -LiteralPath $CecilPath).Path
     $assembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($stream)
     try {
         $module = $assembly.MainModule
-        Need ($module.Mvid -eq $mvid105) 'Unexpected Sailwind 1.0.5 module ID.'
+        Need ($module.Mvid -eq $profile.Module) 'Unexpected module ID for the exact native save profile.'
+        Write-Output "Managed reference: Sailwind $($profile.Game), Steam $($profile.Build), MVID $($module.Mvid)."
         $manager = $module.GetType('SaveLoadManager')
         $slots = $module.GetType('SaveSlots')
         $save = NativeMethod $manager 'SaveGame' @('System.Boolean')
@@ -150,9 +160,39 @@ try {
             @(FindCall $objectLoad 'System.Void PickupableBoatMooringRope::MoorTo(GPButtonDockMooring)').Count -eq 1 -and
             @(FindCall $objectLoad 'System.Void Anchor::OnLoad(System.Boolean,System.Single)').Count -eq 1) 'Native attachment load shape changed.'
         Write-Output 'PASS: active ropes use the persisted native mooring index; anchors use the native object data.'
+
+        $rigType = $module.GetType('SaveBoatCustomizationData')
+        $rigCtor = NativeMethod $rigType '.ctor'
+        $apply = NativeMethod ($module.GetType('SaveableBoatCustomization')) 'LoadData' @('SaveBoatCustomizationData')
+        $capture = NativeMethod ($module.GetType('SaveableBoatCustomization')) 'GetData'
+        $mask = 'System.Boolean[] SaveBoatCustomizationData::masts'
+        $init = @(FindField $rigCtor 'stfld' $mask)
+        $applyMask = @(FindField $apply 'ldfld' $mask)
+        Need ($init.Count -eq 1 -and $init[0].Previous.OpCode.Name -ceq 'newarr' -and
+            $init[0].Previous.Operand.FullName -ceq 'System.Boolean' -and
+            $init[0].Previous.Previous.OpCode.Name -ceq 'ldc.i4.s' -and
+            [int]$init[0].Previous.Previous.Operand -eq 48 -and
+            $applyMask.Count -eq 1 -and $applyMask[0].Next.OpCode.Name -ceq 'ldlen' -and
+            @(FindCall $apply 'System.Void Mast::RemoveAllSails()').Count -eq 1 -and
+            @(FindCall $objectLoad $apply.FullName).Count -eq 1 -and
+            $capture.ReturnType.FullName -ceq $rigType.FullName) 'Unexpected native hull rig reset / load contract.'
+        $sails = 'System.Collections.Generic.List`1<SaveSailData> SaveBoatCustomizationData::sails'
+        $parts = 'System.Collections.Generic.List`1<System.Int32> SaveBoatCustomizationData::partActiveOptions'
+        $colors = 'System.Int32[] SaveBoatCustomizationData::customColors'
+        foreach ($f in @($sails, $parts, $colors)) {
+            Need (@(FindField $apply 'ldfld' $f).Count -gt 0) "Native loader no longer consumes: $f"
+        }
+        foreach ($f in @('System.Int32 SaveSailData::prefabIndex', 'System.Int32 SaveSailData::mastIndex',
+            'System.Int32 SaveSailData::sailColor', 'System.Single SaveSailData::installHeight',
+            'System.Single SaveSailData::minAngle', 'System.Single SaveSailData::maxAngle',
+            'System.Single SaveSailData::health', 'System.Single SaveSailData::scaleY', 'System.Single SaveSailData::scaleZ')) {
+            Need (@(FindField $capture 'stfld' $f).Count -gt 0 -and
+                  @($module.GetType('SaveSailData').Fields | Where-Object FullName -CEQ $f).Count -eq 1) "Native sail capture changed: $f"
+        }
+        Write-Output 'PASS: native hull loading reads its mast reset span, then part, color and sail data; the stock sail capture records all nine adjustments.'
     }
     finally { $assembly.Dispose() }
 }
 finally { $stream.Dispose() }
 
-Write-Output '3 read-only checks passed. Solo export is still closed; real 1.0.5 scene projection and acceptance are not proven.'
+Write-Output "4 read-only checks passed. No native export enabled for $($profile.Game); scene projection and a cold Solo load are not proven."

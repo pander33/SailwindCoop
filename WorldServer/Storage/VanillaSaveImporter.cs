@@ -19,6 +19,10 @@ namespace SailwindCoop.WorldServer
         public float ExtraValue2;
         public bool HasCustomization;
         internal bool HasTypedHullCustomization, HasTexture;
+        // Detached reverse-export validation only. These observations are not world state and
+        // do not select a hull, change import defaults, or qualify a native scene.
+        internal int SerializedMastSlots = -1;
+        internal bool HasSerializedPartOptions, HasSerializedHullColors;
         public int[] PartLayout = Array.Empty<int>();
         public int[] HullColors = Array.Empty<int>();
         public bool HasSailsList;
@@ -694,11 +698,20 @@ namespace SailwindCoop.WorldServer
                     int[] hullColors = Array.Empty<int>();
                     bool hasSailsList = false;
                     NetSailConfiguration[] sails = Array.Empty<NetSailConfiguration>();
+                    int serializedMastSlots = -1;
+                    bool hasPartOptions = false, hasColors = false;
                     if (custObj is NrbfInstance custInst)
                     {
-                        partLayout = ExtractIntList(reader, GetField(custInst, "partActiveOptions"));
-                        if (reader.Resolve(GetField(custInst, "customColors")) is int[] hc && hc.Length > 0)
-                            hullColors = (int[])hc.Clone();
+                        serializedMastSlots = (reader.Resolve(GetField(custInst, "masts")) as bool[])?.Length ?? -1;
+                        object parts = GetField(custInst, "partActiveOptions");
+                        object resolvedParts = reader.Resolve(parts);
+                        hasPartOptions = resolvedParts is NrbfInstance || resolvedParts is int[];
+                        partLayout = ExtractIntList(reader, parts); // keep the reader's original reference-depth budget
+                        if (reader.Resolve(GetField(custInst, "customColors")) is int[] hc)
+                        {
+                            hasColors = true;
+                            if (hc.Length > 0) hullColors = (int[])hc.Clone();
+                        }
                         object sailsField = reader.Resolve(GetField(custInst, "sails"));
                         if (sailsField != null)
                         {
@@ -726,6 +739,9 @@ namespace SailwindCoop.WorldServer
                         HasTypedHullCustomization = custObj is NrbfInstance typedRig &&
                             string.Equals(typedRig.ClassName, "SaveBoatCustomizationData", StringComparison.Ordinal),
                         HasTexture = reader.Resolve(GetField(inst, "texture")) != null || reader.Resolve(GetField(inst, "textures")) != null,
+                        SerializedMastSlots = serializedMastSlots,
+                        HasSerializedPartOptions = hasPartOptions,
+                        HasSerializedHullColors = hasColors,
                         PartLayout = partLayout,
                         HullColors = hullColors,
                         HasSailsList = hasSailsList,
