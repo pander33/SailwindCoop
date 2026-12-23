@@ -13,6 +13,9 @@ namespace SailwindCoop.Server
     {
         private const string Usage = "--check-port-override <file> [--json] [--require-no-retained-berths]";
         private const int MaxBytes = 4 * 1024 * 1024;
+        // Author-tool budget only. At the 25 rows scanned by VesselSpawnService this allows
+        // 1,600 candidates and a 256-byte float offset array. Shipped surveyed grids use 4–5.
+        private const int MaxAuthorAnchorageColumns = 64;
 
         private sealed class Report
         {
@@ -133,11 +136,22 @@ namespace SailwindCoop.Server
                 bool moved = WorldPortCatalog.TryGetPort(id, out var original) && (original.X != port.X || original.Z != port.Z);
                 string anchorage = catalog.TryGetCustomAnchorageForPort(id, out var customAnchorage) ? "authored" :
                     catalog.TryGetAnchorageForPort(id, out _) ? "surveyed" : "none";
+                int? authoredAnchorageColumns = null;
+                if (customAnchorage != null)
+                {
+                    // Input counts were bounded before the catalog was applied. Inspect the actual
+                    // resolver; finite scalar inputs can still overflow when spacing a regular grid.
+                    var offsets = customAnchorage.ResolveColOffsets();
+                    authoredAnchorageColumns = offsets.Length;
+                    if (offsets.Any(n => !float.IsFinite(n))) report.Issue(path + ".anchorage.colSpacing",
+                        "WorldServer resolves non-finite column offsets; reduce the spacing or use finite explicit colOffsets.");
+                }
                 var first = actual.Count == 0 ? null : new { position = new[] { actual[0].Pos.x, actual[0].Pos.y, actual[0].Pos.z }, bollard = actual[0].BollardA };
                 report.Ports.Add(new { portIndex = id, name = port.Name, region = port.Region, positionXZ = new[] { port.X, port.Z },
                     movedVanillaCenter = moved, authoredBerths = actual.Count - surveyed.Length, retainedSurveyedBerths = surveyed.Length,
-                    firstCandidate = first, anchorage });
+                    firstCandidate = first, anchorage, authoredAnchorageColumns });
                 report.Summaries.Add(FormattableString.Invariant($"Port {id} ({port.Name}), region {port.Region}, center X/Z {port.X}/{port.Z}; authored berths: {actual.Count - surveyed.Length}, retained surveyed: {surveyed.Length}, anchorage: {anchorage}."));
+                if (authoredAnchorageColumns.HasValue) report.Summaries.Add("  Effective anchorage columns: " + authoredAnchorageColumns.Value + ".");
                 if (first != null) report.Summaries.Add(FormattableString.Invariant($"  First candidate: {first.bollard}, X/Y/Z {first.position[0]}/{first.position[1]}/{first.position[2]}."));
                 if (customAnchorage != null && ports[i].TryGetProperty("anchorage", out var authored))
                 {
@@ -223,11 +237,19 @@ namespace SailwindCoop.Server
             if (Field(a, path, r, "rowStep", "rowSpacing", false, out var step) && !Number(step)) r.Issue(path + ".rowStep", "Supply a finite row spacing.");
             foreach (string f in new[] { "waterlineY", "baseDist", "colSpacing" })
                 if (a.TryGetProperty(f, out var v) && !Number(v)) r.Issue(path + "." + f, "Supply a finite JSON number.");
-            if (a.TryGetProperty("columns", out var c) && (!Int32(c, out int cols) || cols < 1))
-                r.Issue(path + ".columns", "Supply a positive integer column count.");
-            if (a.TryGetProperty("colOffsets", out var offsets) &&
-                (offsets.ValueKind != JsonValueKind.Array || offsets.GetArrayLength() == 0 || !offsets.EnumerateArray().All(Number)))
-                r.Issue(path + ".colOffsets", "Supply a non-empty array of finite JSON numbers or omit it.");
+            bool hasColumns = a.TryGetProperty("columns", out var c);
+            int cols = 0;
+            if (hasColumns && (!Int32(c, out cols) || cols < 1 || cols > MaxAuthorAnchorageColumns))
+                r.Issue(path + ".columns", "The author preflight accepts 1–" + MaxAuthorAnchorageColumns + " integer columns per anchorage.");
+            if (!a.TryGetProperty("colOffsets", out var offsets)) return;
+            if (offsets.ValueKind != JsonValueKind.Array || offsets.GetArrayLength() < 1 ||
+                offsets.GetArrayLength() > MaxAuthorAnchorageColumns)
+            { r.Issue(path + ".colOffsets", "The author preflight accepts 1–" + MaxAuthorAnchorageColumns + " explicit offsets."); return; }
+            if (!offsets.EnumerateArray().All(Number)) r.Issue(path + ".colOffsets", "Use finite JSON numbers.");
+            if (hasColumns && cols != offsets.GetArrayLength()) r.Issue(path + ".columns",
+                "columns conflicts with the number of colOffsets; remove it or make the counts match.");
+            if (a.TryGetProperty("colSpacing", out _)) r.Issue(path + ".colSpacing",
+                "colSpacing is ignored when colOffsets is supplied. Choose explicit offsets or a regular grid.");
         }
     }
 }

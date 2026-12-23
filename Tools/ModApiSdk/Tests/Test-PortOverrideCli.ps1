@@ -63,6 +63,20 @@ try {
     $null = Check-Json '{"ports":[{"portIndex":2,"berths":[{"boatPos":[0,1,2],"firstBollard":null}]}]}' 1 'firstBollard'
     $null = Check-Json '{"ports":[{"portIndex":2,"anchorage":{"origin":[0,1,0],"waterward":[0,1,0]}}]}' 1 'horizontal direction'
     $null = Check-Json '{"ports":[{"portIndex":2,"anchorage":{"origin":[1,2,3],"waterward":[1,0,0],"baseDist":-1}}]}' 1 'WorldServer resolves this value'
+    function Anchorage-Input([string]$Grid) { return '{"ports":[{"portIndex":200,"portPos":[1,2],"anchorage":{"origin":[1,0,2],"waterward":[1,0,0],' + $Grid + '}}]}' }
+    $null = Check-Json (Anchorage-Input '"columns":3,"colOffsets":[-5,5]') 1 'columns.*colOffsets'
+    $null = Check-Json (Anchorage-Input '"colOffsets":[-5,5],"colSpacing":28') 1 'colSpacing.*ignored'
+    $equal = Check-Json (Anchorage-Input '"columns":2,"colOffsets":[-5,5]') 0
+    Assert-True ($equal.ports[0].authoredAnchorageColumns -eq 2) 'Equal explicit count must resolve to two actual offsets.'
+    $limit = Check-Json (Anchorage-Input '"columns":64,"colSpacing":4') 0
+    Assert-True ($limit.ports[0].authoredAnchorageColumns -eq 64) 'Regular grid at the author budget did not resolve.'
+    $null = Check-Json (Anchorage-Input '"columns":65') 1 'author.*64'
+    $list64 = (1..64) -join ','
+    $list65 = (1..65) -join ','
+    $limit = Check-Json (Anchorage-Input ('"colOffsets":[' + $list64 + ']')) 0
+    Assert-True ($limit.ports[0].authoredAnchorageColumns -eq 64) 'Explicit grid at the author budget did not resolve.'
+    $null = Check-Json (Anchorage-Input ('"colOffsets":[' + $list65 + ']')) 1 'author.*64'
+    $null = Check-Json (Anchorage-Input '"columns":64,"colSpacing":1e38') 1 'non-finite'
     $null = Check-Json '{' 1 'JSON|open|depth'
     [IO.File]::WriteAllText($file, $sample, $enc)
     $plain = & dotnet $server --check-port-override $file
