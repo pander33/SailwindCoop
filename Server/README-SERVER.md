@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Sailwind **1.0.4** and matching SailwindCoop Dedicated server and client builds (protocol **143**). The current world profile is mandatory; the protocol number alone is not sufficient.
+- Sailwind **1.0.6** and matching SailwindCoop Dedicated server and client builds (protocol **143**). The current world profile is mandatory; the protocol number alone is not sufficient.
 
 ## Teams and ownership
 
@@ -32,7 +32,7 @@ Normal item interactions require the item to be available, not in somebody else'
 
 ### Shared chart marks
 
-Shared marks on public paper charts placed directly on deck are part of the Dedicated world format. All clients must support this format on Sailwind 1.0.4. Use a generated or explicit UUID as `WorldId`; use `WorldName` for the display name.
+Shared marks on public paper charts placed directly on deck are part of the Dedicated world format. All clients must support this format on Sailwind 1.0.6. Use a generated or explicit UUID as `WorldId`; use `WorldName` for the display name.
 
 Hold a native chart, choose **Make held item public** in Teams, and place it directly on your boat's deck. Once the crew can see the chart, draw or erase as usual. The server confirms edits before sharing them. Confirmed public marks follow that chart after rescue or transfer to another public deck. Removing the last mark saves an empty chart. A private, held, nested, shore or modded chart is **not** shared by this feature. Private edits do not replace an existing server document. Cursor previews on eligible charts are transient and aren't saved.
 
@@ -155,7 +155,7 @@ needs the system ICU libraries for globalization.
    - `"StartRegion": "emerald"` (`1`): Dragon Cliffs starter dock + **Kakham** (`sceneIndex = 80`)
    - `"StartRegion": "aestrin"` (`2`): Fort Aestrin starter dock + **Cog** (`sceneIndex = 40`)
 2. **Create a new Dedicated world from a trusted solo save using a World Pack:**
-   Load a trusted local copy in Sailwind and choose **F8 > Settings > Export World Pack**. Install that complete private pack in a fresh, stopped world directory. New raw `slot*.save` imports on the server are refused: the headless NRBF inspector does not produce a verified privacy-safe guest template. Removing the raw save from the import location is required when starting a blank world. Use an export created by this release. Existing world directories are never converted in place.
+   Load a trusted local copy in Sailwind and choose **F8 -> Settings (show) -> DIAGNOSTICS -> Export World Pack**. Install that complete private pack in a fresh, stopped world directory. New raw `slot*.save` imports on the server are refused: the headless NRBF inspector does not produce a verified privacy-safe guest template. Removing the raw save from the import location is required when starting a blank world. Use an export created by this release. Existing world directories are never converted in place.
 
 ### Rolling back a server update
 
@@ -385,7 +385,7 @@ To roll back, restore the complete pre-migration backup and matching binaries to
 
 ## Logs, Console & Remote Admin Commands
 
-The in-game **F8 → Settings → Debug** panel requires an operator identity in `AdminIds` and `[Debug] EnableDebugPanel = true` in that player's BepInEx config. `op` and `deop` update this access during play. A shared `AdminToken` only authorizes the supported remote commands below.
+The in-game **F8 -> Settings (show) -> DIAGNOSTICS -> Debug** panel requires an operator identity in `AdminIds` and `[Debug] EnableDebugPanel = true` in that player's BepInEx config. `op` and `deop` update this access during play. A shared `AdminToken` only authorizes the supported remote commands below.
 
 Live server events (authentication, player joins/leaves with `NetId`/`Bubble`/`Online`, rejected connections, and remote admin calls) are printed with timestamps to both stdout and `logs/server.log` (the previous run's log is rotated to `logs/server.prev.log`). The server also writes periodic atomic JSON telemetry snapshots to `logs/server.status.json` (configurable via `--status-file`).
 
@@ -410,7 +410,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `drain [on|off]` — blocks new client connections (`on`, default) or cancels drain (`off`); while draining, standalone `SailwindCoop.Server` automatically writes a final checkpoint and exits cleanly once 0 peers remain connected.
 - `stop` / `quit` / `exit` — drains connections, writes a final checkpoint, and exits cleanly (`Ctrl+C` / `SIGINT`, `SIGTERM`, and `SIGHUP` trigger the same graceful shutdown).
 
-Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `kick`, `reset-player`, `ban`, `unban`, `whitelist`, `modapi`, `reload-mods`, `plugins`, `drain`, and `stop` (which enables drain mode remotely) via `WorldAdminEnvelope` (`MsgType 255`) — including through the in-game **F8 -> SERVER ADMIN** card — using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
+Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `kick`, `reset-player`, `ban`, `unban`, `whitelist`, `modapi`, `reload-mods`, `plugins`, `drain`, and `stop` (which enables drain mode remotely) via `WorldAdminEnvelope` (`MsgType 255`) — including through the in-game **F8 -> SESSION -> SERVER ADMIN** section (shown directly for identities in `AdminIds`; select **Admin token...** for token access) — using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
 
 ## Server Plugins (.NET 10)
 
@@ -428,7 +428,7 @@ For browser-based setup, live SSE console/status telemetry, drag-and-drop `slot*
 
 ## Using an Existing Save (`Export World Pack`)
 
-1. Load a trusted local copy of the vanilla save in Sailwind with SailwindCoop installed. Press **F8 -> Settings -> Export World Pack** (under **DIAGNOSTICS**).
+1. Load a trusted local copy of the vanilla save in Sailwind with SailwindCoop installed. Press **F8 -> Settings (show) -> DIAGNOSTICS -> Export World Pack**.
 2. Use the exact path reported by F8. The first export normally uses `BepInEx/WorldServerPack`; if that name already exists, the verified export uses a new `WorldServerPack-<timestamp>-<suffix>` directory without replacing the old pack. It contains `server.config.json`, `template.save`, and generation 1.
 3. Keep the pack private. Transfer it as a unit into a new, empty server world directory while the server is stopped. Do not copy it over an existing directory or merge checkpoint pointers, generations, or the operation log. Start with `--world <new-directory>` (or point `WorldDirectory` in the selected config at the new directory), after reviewing `PublicEndpoint`, `Port`, `Passcode`, and `AdminIds`.
 4. To restore the imported owner's private profile, wallet and belt, set `ImportOwnerPlayerId` in `server.config.json` to that player's verified UUID before the owner first joins. A trusted operator can obtain it from `players` / `list` while the intended owner is connected with the same client profile; it is the `PlayerId` column, not a Steam ID or display name. Leave it unset if you cannot verify it: an ordinary guest does not claim the pending data, wallet, boats or houses. Personal balances are not credited to a shared crew treasury. Conflicting mission slots are not overwritten.

@@ -26,5 +26,7 @@ instead. If neither source project nor SDK layout is available, pass
    restricting permissions with `ServerPluginPermissions`, this starter needs only
    `WorldRead` and `CustomCommands`.
 
-For additional privileges, typed RPC and lifecycle guidance, see the
-[server plugin API reference](https://github.com/pander33/SailwindCoop/blob/develop/docs/mod-api/04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md).
+For additional privileges, typed RPC and lifecycle guidance, open
+`docs/mod-api/04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md` in your matching checkout of the
+[SailwindCoop repository](https://github.com/pander33/SailwindCoop). If you are using the standalone
+SDK, its root `sdk-manifest.json` identifies the exact revision in `sourceBaseCommit`.

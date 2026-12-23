@@ -156,6 +156,15 @@ function EditionDocument([string]$source, [string]$target, [string]$name) {
             if ($line -match $forbiddenInThunderstoreDocs) { Fail "the Thunderstore $(Split-Path -Leaf $source) line $number describes mod download or the full edition: $line" }
         }
     }
+    # These guides are also read on Thunderstore and outside a checked-out repository.
+    # Pin only known project links to the matching release, preserving optional anchors.
+    $projectDocs = 'LICENSE|MULTIPLAYER_GUIDE\.md|MOD_COMPATIBILITY\.md|Server/README-SERVER\.md|docs/MOD_API_GUIDE\.md|docs/mod-api/README\.md|Tools/ModApiSdk/README-SDK-PACKAGE\.md'
+    $projectLink = '(?<=\]\()(?<target>(?:\./)?(?:' + $projectDocs + '))(?=(?:#[^\s()]+)?\))'
+    $text = [regex]::Replace($text, $projectLink, {
+        param($match)
+        $path = $match.Groups['target'].Value -replace '^\./', ''
+        "https://github.com/pander33/SailwindCoop/blob/v$version/$path"
+    })
     [System.IO.File]::WriteAllText($target, $text, [System.Text.UTF8Encoding]::new($false))
 }
 

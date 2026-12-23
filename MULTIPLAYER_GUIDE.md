@@ -2,42 +2,84 @@
 
 This guide explains how co-op gameplay works for actions that behave differently from single-player Sailwind.
 
-The Dedicated server owns world state and character progress. Use Sailwind **1.0.6** and matching
-SailwindCoop client and server builds (protocol **143**). Previous multiplayer world profiles are
-not migrated. Keep their files separately and start in a new directory, or restore a compatible
-Dedicated backup.
+A Dedicated server runs the world and keeps your character progress. SailwindCoop does not host a
+world from the game client. Use Sailwind **1.0.6** and matching SailwindCoop client and server
+builds (protocol **143**). Previous multiplayer world profiles are not migrated. Keep their files
+separately and start in a new directory, or restore a compatible Dedicated backup.
+
+## Start Here
+
+1. Get the matching build, server address and passcode, if required, from the server operator.
+   The client and server need matching SailwindCoop builds (protocol **143**), Sailwind **1.0.6**
+   and a matching world profile.
+2. Install SailwindCoop as described in the README or use the server's download link, then start
+   Sailwind.
+3. Choose **Co-op** on the title screen, select a discovered server, a bookmark, or **Join by
+   address**, and enter the address and passcode.
+4. Choose a starting location if asked. Sail together or take separate ships. When you finish,
+   choose **Co-op -> Disconnect**. Rejoin with the same client identity to keep your progress.
+
+**Before joining another team:** finish any solo deliveries you want to keep. Joining another team
+cancels your solo missions and removes their mission cargo.
+
+## What You Can Play Now
+
+| Mode | What to expect |
+|---|---|
+| **Dedicated (available)** | A separate server keeps the world running and saves shared state and character progress. You join it from the game. The server operator supplies a reachable address and the matching build. |
+| **Host from the game (planned)** | The finished Host flow is intended to run the same world inside the owner's game: start or continue a world, invite friends, and save and stop from the menu. Public Host and its Steam Relay are not available yet. |
+
+Use a server your group already has access to. This guide does not mean that the project's public
+server is open.
 
 <!--full-->
 ## Editions
 
 The mod comes in two editions that use the same protocol and can play together. The **Thunderstore
-edition** (<https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>) plays over LAN, VPN or Steam and
-compares mods when joining. The **full edition** adds
-downloading missing mods from the host. The title of the status overlay shows the edition,
-for example `Sailwind Co-op 0.20.0 (Thunderstore)`. Sections below that apply to one edition say so.
+edition** (<https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>) joins servers and compares
+your mods with the server when connecting. The **full edition** adds downloading missing or
+updatable mods from the server. The title of the status overlay shows the edition, for example
+`Sailwind Co-op 0.20.0 (Thunderstore)`. Sections below that apply to one edition say so.
 
 <!--/full-->
 
-## Session Model
+## Joining A Server
 
-- A standalone server runs the world and manages crews, inventories and saves. Nearby crews share
-  a physics bubble; crews in different archipelagos can sail independently.
-- Open **Co-op**. Select a discovered Dedicated server, a bookmark, a friend on a public server,
-  or **Join by address**. The game prompts for a passcode if the server needs one.
+- Start Sailwind and choose **Co-op** on the title screen. The page lists discovered Dedicated
+  servers, saved bookmarks and friends on a public server. Select a server from the list, or select
+  **Join by address**, enter the address and press **Enter** (the button reads **Join** while you
+  type). If the server needs a passcode, the page prompts for **Passcode** before joining.
+- An address can be a host name or IP with an optional port, such as `sailwind-mp.online:7777`,
+  `127.0.0.1:7777`, `[IPv6]:port`, or a Steam server invite starting with `srv:`.
+- Select **Settings** on the Co-op page to open **Co-op Settings** (**General**, **Audio**,
+  **Controls**). These settings are also available in the pause menu under **Co-op -> Settings**.
+- Press **F8** (the **Co-op menu** key) to open the **Sailwind Co-op** window for joining again,
+  the **Teams** page, **Teleport to boat**, settings and diagnostics. The Co-op page shows
+  **More (F8)** for the same window.
 - Joining from a loaded personal world asks for confirmation and saves that world first. The
-  received template loads into the hidden Co-op slot, `slot6.save`. Ordinary save slots stay untouched.
-- Opening the pause menu does not pause a running server. **Co-op Settings** contains player,
-  audio and input preferences.
+  received template loads into the hidden Co-op slot, `slot6.save`. Ordinary save slots stay
+  untouched.
 - **Auto-reconnect** can recover an unexpected drop. A matching loaded scene may rejoin in place
   within five minutes; a changed world or incompatible scene requires a fresh join. Kicks and
   deliberate shutdowns are not retried.
 - Only join servers you trust. Your client loads the server's supplied world template.
 
+## How The Shared World Works
+
+- The Dedicated server owns durable world state: crews, inventories, wallets, missions, markets,
+  saves and character progress.
+- Nearby players share a physics bubble; crews in different archipelagos can sail independently.
+  One player in each bubble is elected as its **bubble leader** and simulates that bubble's boats,
+  waves and physical interactions. Leadership can change during play without ending the session.
+- If you disconnect, your character waits for you on the server; food, water and sleep needs do
+  not drain while you are away.
+
 ## Economy
 
 New Dedicated worlds start with personal wallets. When creating a team in **Teams**, choose
-**Personal wallets** or **Shared treasury**. Team leaders can change that choice in **Teams**;
-there is no host wallet toggle on the F8 Session card.
+**New team: Personal wallets** or **New team: Shared treasury**. In the F8 window, use
+**Shared Treasury: ON/off** with **Form Crew**. A team leader can change the choice later in
+**Teams**. The F8 **SESSION** card has no wallet toggle.
 
 **Shared treasury.** The server keeps team funds separately from each player's personal reserves.
 Actions paid from that treasury affect the team balance, not another player's personal wallet.
@@ -48,7 +90,7 @@ from personal reserves.
 
 - Each player pays with their own wallet.
 - Each player receives money into their own wallet.
-- Buying an item creates or claims a shared physical item so both players can see and use it.
+- Buying an item creates or claims a shared physical item so the crew can see it and use it.
 - Selling an item removes the shared physical item from the world.
 - Currency exchange and trade UI browsing are local UI actions.
 - You can hand money to a player standing next to you. Look at them and hold `H`: your avatar holds
@@ -58,15 +100,19 @@ from personal reserves.
   config file; change it if `H` is bound to something else. Money can only be handed over in
   person; there is no way to send it to a player who is somewhere else.
 
-Example: if the guest buys a good at a market, the guest pays locally. The bought item is then shared through item sync so the host can see it and interact with it.
+Example: when a player buys a good at a market, the purchase is charged to their wallet or team
+treasury on the server. The bought item is then shared so the crew can see it and interact with it.
 
 ## Missions
 
 The Dedicated server keeps the authoritative mission journal for each team, including solo teams.
 
 - Clients open the native mission UI. Mission offers need not share one local offer index.
-- Supported freight deliveries resolve the matched crate, journal progress, payout and reputation on the server.
-- With a shared treasury, the payout goes into the team's treasury. In personal-wallet mode, eligible online teammates share the payout, with any rounding remainder going to the player reporting the delivery. Players in other teams do not share it.
+- Supported freight deliveries resolve the matched crate, journal progress, payout and reputation on
+  the server.
+- With a shared treasury, the payout goes into the team's treasury. In personal-wallet mode,
+  eligible online teammates share the payout, with any rounding remainder going to the player
+  reporting the delivery. Players in other teams do not share it.
 
 If the local mission UI disagrees with the server, use the journal returned by the Dedicated server.
 
@@ -74,12 +120,13 @@ If the local mission UI disagrees with the server, use the journal returned by t
 
 Cargo uses local money, shared physical membership.
 
-- Loading or unloading cargo runs against the acting player's own wallet.
+- Loading or unloading cargo runs against the acting player's wallet or team treasury.
 - The result is mirrored as item membership in the cargo carrier.
-- A cargo item unloaded by the client should appear in the client's hand and be visible to the host.
+- A cargo item unloaded by a player should appear in their hand and be visible to the crew.
 - Cargo items are tracked as shared items once they are outside personal inventory.
 
-Known practical advice: after unloading cargo, wait a moment for the item to settle in hand before throwing or placing it.
+Known practical advice: after unloading cargo, wait a moment for the item to settle in hand before
+throwing or placing it.
 
 ## Items
 
@@ -89,42 +136,47 @@ Supported item behavior includes:
 
 - pickup and drop;
 - carrying items in hand;
-- throwing, knockdown, and mid-air catching (click Pick Up with an empty hand as a thrown item flies within reach). Set `Accessibility.ReduceKnockdownCameraMotion` in the client config to limit the camera effect;
+- throwing, knockdown, and mid-air catching (click Pick Up with an empty hand as a thrown item
+  flies within reach). Set `Accessibility.ReduceKnockdownCameraMotion` in the client config to limit
+  the camera effect;
 - placing or hanging items;
 - moving items while the boat is underway;
-- hatchet chopping into firewood and compound tool/consumable operations (cutting, salting, elixirs, oakum, oil, candles, tobacco);
+- hatchet chopping into firewood and compound tool/consumable operations (cutting, salting,
+  elixirs, oakum, oil, candles, tobacco);
 - item amount, heat, steam and health for many consumables/tools;
-- spyglass zoom/folding and quadrant eye-level poses, plus live 3D chart navigator cursor/ruler on map tables;
+- spyglass zoom/folding and quadrant eye-level poses, plus live 3D chart navigator cursor/ruler on
+  map tables;
 - crates and crate unsealing;
 - cargo carrier membership;
 - fishing rod cast visuals, rod hook state, and caught fish authoring;
 - personal belt transitions.
 
-Belt inventory is private to the player and saved by the Dedicated server. Items taken back out become visible to other players when held or placed in the shared world.
+Belt inventory is private to the player and saved by the Dedicated server. Items taken back out
+become visible to other players when held or placed in the shared world.
 
 ## Food, Drink, Consumables, And Tools
 
 - Eating or drinking affects the acting player's own needs.
 - The consumed shared item is removed or updated for everyone.
 - Bottles and similar items sync their amount/health when changed.
-- Hammer/nailing actions are forwarded so the target item's nailed state is shared.
-- Some held tool behavior is supported, but new unusual item types may still need dedicated sync handling.
+- Hammer/nailing actions are shared so the target item's nailed state is visible to everyone.
+- Some held tool behavior is supported, but new unusual item types may still need specific sync
+  handling.
 
 ## Fishing
 
 Fishing is partly local and partly shared.
 
 - The rod holder's bobber/line visuals are sent to other players.
-- The actual catch is authored through the host so the fish becomes a shared item.
+- The actual catch is confirmed by the bubble leader so the fish becomes a shared item.
 - Hook attach/detach state is synchronized.
 
-If a bobber looks slightly off during latency spikes, the catch result should still converge through item sync.
+If a bobber looks slightly off during latency spikes, the catch result should still converge
+through item sync.
 
 ## Boat Controls
 
-The host remains authoritative for boat physics.
-
-Shared controls include:
+The bubble leader simulates boat physics for its area. Shared controls include:
 
 - sail ropes and winches;
 - reefing;
@@ -134,61 +186,60 @@ Shared controls include:
 - several shared deck toggles;
 - pushing interactions that affect boat physics.
 
-Clients can interact with many controls, but the host applies the authoritative result and sends it back. Brief visual delay is normal on slower connections.
+You can interact with many controls, and the bubble leader applies the result and sends it back.
+Brief visual delay is normal on slower connections.
 
 ## Mooring And Anchor
 
-Mooring is synchronized as a host-authoritative state.
+Mooring is synchronized through the bubble leader.
 
-- Unmooring a rope on the client sends a request to the host.
+- Unmooring a rope sends a request to the bubble leader.
 - Mooring to a dock is matched by dock position.
 - Rope length changes are mirrored.
-- The anchor's position and set state are driven by the host.
+- The anchor's position and set state are driven by the bubble leader.
 
 Edge cases to watch:
 
-- joining while the host is already moored;
-- unmooring immediately after a client finishes loading;
+- joining while another player is already moored;
+- unmooring immediately after joining finishes loading;
 - dropping or raising anchor near docks or shallow water.
 
-If a rope looks wrong after a join, try unmooring and mooring again after both players are fully loaded.
+If a rope looks wrong after a join, try unmooring and mooring again after everyone is fully loaded.
 
 ## Damage, Water, And Repairs
 
-Boat damage is host-authoritative.
+Boat damage follows the bubble leader.
 
-- Hull damage, water level, oakum, water intake, and sunk state are mirrored from the host.
-- Client bilge-pump use is sent as a held action to the host.
-- Oakum repair and water bailing are sent to the host as damage requests.
-- The host applies the real damage state and broadcasts snapshots back.
-
-For testing, keep the status overlay open and watch the damage line while using the pump or repairing.
+- Hull damage, water level, oakum, water intake, and sunk state are mirrored to the crew.
+- Bilge-pump use is sent as a held action to the bubble leader.
+- Oakum repair and water bailing are sent as damage requests.
+- The bubble leader applies the real damage state and broadcasts snapshots back.
 
 ## Sleep, Time, And Pausing
 
-Sleep and time advance are shared-world actions.
+The Dedicated server controls world time and sleep.
 
-- The host controls world time.
-- Time is skipped only when **every player lies down** (a paid tavern night counts): whoever lies,
-  sleeps, rested or not. Then every screen goes dark and the host runs the world at up to four
-  times normal speed. Everyone recovers, and everyone gets hungry and thirsty at the same rate.
-  One rested player does not wake the others: at sea the sleep ends when the whole crew is
-  rested, at a mooring or ashore it lasts the usual length. A crew that is already rested skips
-  time only at a mooring or ashore.
+- World time advances on the server's clock.
+- Time is skipped only when **every eligible player lies down** (a paid tavern night counts):
+  whoever lies, sleeps, rested or not. Then every screen goes dark and the server fast-forwards the
+  shared world clock: 9 times normal speed at sea, or 18 times when everyone permits a time skip.
+  Everyone recovers, and everyone gets hungry and thirsty at the same rate. One rested player does
+  not wake the others: at sea the sleep ends when the whole crew is rested, at a mooring or ashore
+  it lasts the usual length. A crew that is already rested skips time only at a mooring or ashore.
 - When the shared sleep ends, everyone is put out of bed.
 - A player who lies down while someone stays up, or collapses from exhaustion, sleeps by himself.
   His screen goes dark and his sleep need recovers at four times the normal rate. Hunger and
   thirst stand still, and the world keeps its normal pace for the others.
 - That sleep ends when he is rested: the screen clears and he can stay in bed. Lying there he
   does not get tired, hungry or thirsty, and still counts as asleep, so the shared sleep starts as
-  soon as the rest of the crew lies down. Any key gets him up; a player who collapsed outside a
-  bed is woken by any key too.
+  soon as the rest of the crew lies down. Any key gets him up after the first 3 seconds; a player
+  who collapsed outside a bed is woken by any key too.
 - A hit that damages his boat, or water coming over its side, wakes a player asleep by himself.
 - A tavern night taken alone restores the player but does not skip to the morning.
-- Once the screen is dark, press Escape, Activate or Pick Up to leave a shared sleep. World time
-  returns to normal, and the other players continue sleeping individually. If the world is paused,
-  resume it from the menu before leaving shared sleep. A collision, running aground or water coming into
-  the hull wakes the whole crew, as in the single-player game.
+- Once the screen is dark, press Escape or use the native bed controls (after about 3 real seconds)
+  to leave a shared sleep. World time returns to normal, and the other players continue sleeping
+  individually. A collision, running aground or water coming into the hull wakes the whole crew,
+  as in the single-player game.
 - Loose cargo stays where it was on deck while the crew sleeps. Its weight still affects the ship.
 - A player woken by his own hunger or thirst gets up alone. Time stops running fast, and the
   others sleep on, each by himself, until he lies down again. A player who is nearly out of water
@@ -196,32 +247,39 @@ Sleep and time advance are shared-world actions.
 - At a mooring, ashore and in a tavern the game speeds up the day clock further, so the crew spends
   less real time asleep.
 
-Clients should not expect independent time skipping.
+Time only advances while the server is running; you cannot independently skip time on your client.
 
-Any player can pause or resume the shared world from Escape or F8. During a pause, players can
-open the menu to resume. A brief automatic pause can also occur while a new player receives the
-host's world.
+Only server operators (with an admin identity or admin token) can pause or resume the shared
+world, from **Escape** or **F8**. Other players see `World paused by the server.` The Dedicated
+world does not pause for joins; players already sailing keep playing while a new player loads.
 
-Hot springs (onsen) entrances share their open state. The first opening uses the native client payment; the experimental server-authoritative payment is disabled in the current Dedicated profile. An entrance already known to be open displays **Open** and does not ask that client to pay again.
+Hot springs (onsen) entrances share their open state. The first opening is paid in the native
+client, and the entrance then shows **Open** for everyone, including late joiners. Nobody pays to
+open the same hot spring again.
 
 ## Sea, Waves, And Weather
 
-The sea is host-authoritative and identical on every machine.
+The sea is calculated from the server's clock and the active bubble simulation, so it matches on
+every machine.
 
-- Wave shape, size and direction, wind, time of day and the weather cycle all run on the host's clock.
-- The water is drawn at the same instant as the boat, so hull and wave stay in step even on a slow link.
+- Wave shape, size and direction, wind, time of day and the weather cycle all run on the server's
+  clock.
+- The water is drawn at the same instant as the boat, so hull and wave stay in step even on a slow
+  link.
 - The sea stops while the world is paused, and resumes with it.
 
-If the water ever looks different on one machine, press **Dump water state** (F8 menu, **Settings**) on both machines
-at the same moment and compare the two `debug/water-*.txt` files — they are plain `key = value` text meant to
-be diffed.
+If the water ever looks different on one machine, press **Dump water state** (**F8 -> Settings
+(show) -> DIAGNOSTICS -> Dump water state**) on both machines at the same moment and compare the
+two `debug/water-*.txt` files - they are plain `key = value` text meant to be diffed.
 
 ## Shipyard And Boat Purchases
 
-Shipyard browsing is local UI, but world-changing results must converge through the host/save model.
+Shipyard browsing is local UI, but world-changing results are confirmed through the server.
 
-- Boat purchases are mirrored so both peers know the boat was bought.
-- More complex shipyard customization should be applied carefully.
+- Boat purchases are confirmed by the Dedicated server, which sets the price and assigns the boat
+  to your crew. A simultaneous second buyer is refused without being charged.
+- Shipyard refits and paint are paid in your client and then synchronized to the server save.
+  Complex customization is only partly synchronized.
 
 Avoid making rapid shipyard changes during unstable connections.
 
@@ -231,34 +289,35 @@ Player position is synchronized in either boat-local or world-real coordinates.
 
 - Walking on the same boat is the best-supported case.
 - Disembarking to land is supported through player pose sync.
-- **Teleport to boat** in the F8 menu (or **Co-op -> Settings -> General**) puts you back on a deck if you fell overboard or the boat left
-  without you. It picks the boat you last stood on, otherwise the host's boat, and places you where
-  you last stood, next to the crew, or amidships. A rope end, anchor or winch in your hand is
-  released first; an ordinary item stays in your hand.
-
+- **Teleport to boat** (**F8**, or **Co-op -> Settings -> General**) puts you back on a deck if you
+  fell overboard or the boat left without you. It picks the boat you last stood on, otherwise the
+  bubble leader's boat, then another nearby eligible crew boat, and places you where you last
+  stood, next to the crew, or amidships. A rope end, anchor or winch in your hand is released
+  first; an ordinary item stays in your hand.
 
 ## Avatars And Skins
 
-- Open **Co-op -> Settings -> General -> Avatar** (or **F8 -> Settings -> Avatar**) to launch the
-  live 3D Character Studio (`Customize`, `Outfits`, and `World NPCs`).
-- By default (`npc:auto`), Sailwind Co-op builds modular NPC sailors strictly from the game's own native Synty
-  character parts without external `avatar.bundle` assets, so every player sees the exact same crew
-  appearances. Your own sailor casts an animated shadow in first person (using the game's shadow
-  settings, without drawing the character or belt over the camera) and is rendered locally in
-  third-person and detached/free-camera views. Players with colliding default looks are automatically
-  differentiated, while custom outfits
-  (`npc:custom|...`) stay exact so a crew can wear matching uniforms.
-- Avatars (both remote crewmates and your local third-person sailor) animate with a calibrated procedural
-  directional gait (360-degree walking, strafing, backing, swimming, airborne/landing, crouched, seated,
-  leaning, and sea-legs deck tilt), two-bone arm and wrist IK (steering wheel spokes, revolving winch
-  cranks, bilge pumps, oars, brooms, large items, and eye-level instruments), and upper-body action
-  overlays (eating, drinking, pipe smoking, axe/hammer/knife/broom/oakum tool strokes, oar rowing,
-  fishing rod cast/reel, rigging climb, item catching, instrument playing, and mooring hauling).
+- Open **Co-op -> Settings -> General -> Avatar**, or **F8 -> Settings (show) -> PLAYER -> Avatar**,
+  to launch the live 3D Character Studio (`Customize`, `Outfits`, and `World NPCs`).
+- By default (`npc:auto`), Sailwind Co-op builds modular NPC sailors strictly from the game's own
+  native Synty character parts without external `avatar.bundle` assets, so every player sees the
+  exact same crew appearances. Your own sailor casts an animated shadow in first person (using the
+  game's shadow settings, without drawing the character or belt over the camera) and is rendered
+  locally in third-person and detached/free-camera views. Players with colliding default looks are
+  automatically differentiated, while custom outfits (`npc:custom|...`) stay exact so a crew can
+  wear matching uniforms.
+- Avatars (both remote crewmates and your local third-person sailor) animate with a calibrated
+  procedural directional gait (360-degree walking, strafing, backing, swimming, airborne/landing,
+  crouched, seated, leaning, and sea-legs deck tilt), two-bone arm and wrist IK (steering wheel
+  spokes, revolving winch cranks, bilge pumps, oars, brooms, large items, and eye-level
+  instruments), and upper-body action overlays (eating, drinking, pipe smoking, axe/hammer/knife/
+  broom/oakum tool strokes, oar rowing, fishing rod cast/reel, rigging climb, item catching,
+  instrument playing, and mooring hauling).
 - Customize 17 body, hair and clothing slots plus whole-body and per-part colors, and save/load
   presets in `BepInEx/config/SailwindCoop/outfits.txt`.
 - Skin and color changes update live on other players in place during a session. If the game's
-  shared NPC template has not loaded yet, players temporarily appear as a simple capsule proxy until
-  the template is captured.
+  shared NPC template has not loaded yet, players temporarily appear as a simple capsule proxy
+  until the template is captured.
 
 ### Gestures, Sitting, And Deck Atmosphere
 
@@ -268,106 +327,117 @@ Player position is synchronized in either boat-local or world-real coordinates.
   (clinks mugs/bottles with a nearby crewmate), **Sit**, **Lean**, and **Dice table** (sets up a
   deck dice table; see below). "Land ho!" and "Point" aim where you are looking; "Land ho!" also
   shouts in 3D space.
-- **Sit** (`Coop.SitKey` or the gesture wheel) seats you where you look — on the deck, benches,
-  gunwales, piers, or placed barrels and crates, including across pier and neighboring boat decks.
-- **Lean** (`Coop.LeanKey` or the gesture wheel) leans against railings/gunwales or back against a
-  wall or mast while keeping your hands free for a pipe or mug.
+- **Sit** (the gesture wheel, or `Coop.SitKey` if you bind one) seats you where you look - on the
+  deck, benches, gunwales, piers, or placed barrels and crates, including across pier and
+  neighboring boat decks.
+- **Lean** (the gesture wheel, or `Coop.LeanKey` if you bind one) leans against railings/gunwales
+  or back against a wall or mast while keeping your hands free for a pipe or mug.
 - Crewmates also display 3D footsteps, splashes and work/tool sounds (adjustable in **Co-op ->
   Settings -> Audio**), pipe smoke and glowing embers, wet drips after climbing out of the water,
   drunk sway, and cold-weather breath vapor.
 - Walking or pressing `Space` ends a gesture, sit or lean. Keys can be remapped in **Co-op ->
-  Settings -> Controls** or in `com.sailwind.coop.cfg`.
+  Settings -> Controls**, or under **F8 -> Settings (show) -> Controls** and in
+  `com.sailwind.coop.cfg`.
 
 ## Proximity Voice Chat
 
-Spatial 3D voice chat works over LAN, VPN and Steam in every build without external servers.
+Spatial 3D voice chat works in every build without external servers.
 
-- **Talk modes:** **Push-to-Talk** (default, hold `V` / `Voice.PushToTalkKey`) or **Open Mic**
-  with voice activity detection (`Voice.VoiceOpenMic`). Switch modes, pick a microphone, toggle
-  the optional **Noise filter** (RNNoise neural noise suppression, `Voice.VoiceNoiseSuppression`,
-  off by default), adjust **Mic gain** and **Open-mic gate**, or verify your input locally with
-  **Test Mic** under **F8 -> Settings -> VOICE CHAT** (key sliders and toggles are also in
-  **Co-op -> Settings -> Audio** and **Controls**).
+- **Talk modes:** **Push-to-Talk** (default, hold `V` / `Voice.PushToTalkKey`), **Open Mic** with
+  voice activity detection (`Voice.VoiceOpenMic`), or **Mic Off**. Switch modes, pick a
+  microphone, toggle the optional **Noise filter** (RNNoise neural noise suppression,
+  `Voice.VoiceNoiseSuppression`, off by default), adjust **Mic gain** and **Open-mic gate**, or
+  verify your input locally with **Test Mic** under **F8 -> Settings (show) -> VOICE CHAT** (key
+  sliders and toggles are also in **Co-op -> Settings -> Audio** and **Controls**).
 - **3D range & acoustics:** normal voice carries up to ~55 m; holding the optional **Shout** key
   (`Voice.VoiceShoutKey`) extends range up to ~120 m with a focused shout tone and a free-hand
   cupping gesture. Diving underwater muffles speech on both the speaker and listener sides. With
   **Sound occlusion** enabled (`Audio.SoundOcclusion = true` by default, toggleable under
-  **Co-op -> Settings -> Audio** and **F8 -> Settings**), crew actions, footsteps, ship gear, and
-  voice chat are muffled smoothly through ship decks, cabin walls, closed hatches/doors, and island
-  buildings.
-- **Per-crewmate controls:** mute or scale any crewmate from `0%` to `200%` in the F8 **CREW**
-  list; preferences persist in `BepInEx/config/SailwindCoop/voice_peers.txt`.
+  **Co-op -> Settings -> Audio** and **F8 -> Settings (show)**), crew actions, footsteps, ship
+  gear, and voice chat are muffled smoothly through ship decks, cabin walls, closed hatches/doors,
+  and island buildings.
+- **Per-crewmate controls:** mute or scale any crewmate from `0%` to `200%` in the **CREW** list
+  under **F8 -> Teams**; preferences persist in
+  `BepInEx/config/SailwindCoop/voice_peers.txt`.
 - **Speaking visuals:** speaking crewmates show subtle head micro-nods, cold-weather speech vapor,
   underwater air bubbles when speaking submerged, and optional mouth sound-wave rings
-  (`Voice.VoiceVisualMode`: `Always`, `Shout only`, or `Off`).
+  (`Voice.VoiceVisualMode`: `Always`, `Shout only`, or `Off`, also **Avatar waves** in settings).
 
 ### Deck Dice
 
 Two games for two to five players at a low folding table, played sitting on the deck (crouch).
-The table owner chooses **Three Rounds** or **Liar's Dice** in close view while the table is in the lobby.
-Changing the game resets everyone's ready confirmation. The hint under the crosshair names what the pick-up button and the use button do
-on the part of the table you are looking at.
+The table owner chooses **Three Rounds** or **Liar's Dice** in close view while the table is in
+the lobby. Changing the game resets everyone's ready confirmation. The hint under the crosshair
+names what the pick-up button and the use button do on the part of the table you are looking at.
 
 - **Set up a table:** hold `G`, choose **Dice table**, look at a level spot on the deck, a pier or
-  the ground, turn the table with the mouse wheel and press the pick-up button. The use button cancels.
-  A player has one table at a time; a new table cannot be placed when five already share the bubble. Setting up a table
-  again moves the one you already have unless a party is in progress.
-- **Sit down and start:** look at any part of the table and press the pick-up button to join. Press the cup or **Ready** in close view to say you are
-  ready. The party starts by itself as soon as everyone seated is ready (two players or more).
-- **Three Rounds:** the cup rolls three dice. Press a die to keep it, the cup to reroll the others once,
-  or the score board to take the points. Points are the sum of the dice, plus 4 for a pair or 12
-  for a triple. Three rounds; the highest total wins and equal totals share the victory.
-- **Liar's Dice:** everyone starts with five hidden dice. Hold **P**, the right mouse button,
-  or **Hold to peek** in close view to inspect your own hand. Ones are ordinary faces, not wild.
-  In your turn, bid how many dice of a face you believe exist across all hands. Increase the
-  quantity, or increase the face while keeping the quantity. The panel offers quantity and
-  face buttons; arrows adjust them and **Enter** submits the bid.
-  Press **L** or **Liar!** to challenge the previous bid. All hands are revealed: if the bid
-  exists, the caller loses a die; otherwise the bidder loses one. Read the result, then press
-  **Space / Next round**. The loser opens the next round, or the next surviving player if the
-  loser has no dice left. The last player with dice wins. Spectators receive no hidden faces.
-- **Pause:** the use button on the score board pauses the party. Stepping away from the table
-  or going to bed can pause it too. Everyone seated presses the cup to go on. The board offers a
-  vote to cancel; a seated player can also leave at the cup. A connection loss ends an in-progress
-  party instead of pausing it. The server handles any stake refund.
-- **After the party:** the cup offers a rematch. The owner can fold the table using the score board,
-  including during a pause. Tables belong to the running session and are not saved with the world.
-  A completed result stays on the score board while its table remains open. **Completed match history
-  is not available in WorldServer sessions yet.**
+  the ground, turn the table with the mouse wheel and press the pick-up button. The use button
+  cancels. A player has one table at a time; a new table cannot be placed when five already share
+  the bubble. Setting up a table again moves the one you already have unless a party is in
+  progress.
+- **Sit down and start:** look at any part of the table and press the pick-up button to join.
+  Press the cup or **Ready** in close view to say you are ready. The party starts by itself as
+  soon as everyone seated is ready (two players or more).
+- **Three Rounds:** the cup rolls three dice. Press a die to keep it, the cup to reroll the others
+  once, or the score board to take the points. Points are the sum of the dice, plus 4 for a pair
+  or 12 for a triple. Three rounds; the highest total wins and equal totals share the victory.
+- **Liar's Dice:** everyone starts with five hidden dice. Hold **P**, the right mouse button, or
+  **Hold to peek** in close view to inspect your own hand. Ones are ordinary faces, not wild. In
+  your turn, bid how many dice of a face you believe exist across all hands. Increase the
+  quantity, or increase the face while keeping the quantity. The panel offers quantity and face
+  buttons; arrows adjust them and **Enter** submits the bid. Press **L** or **Liar!** to challenge
+  the previous bid. All hands are revealed: if the bid exists, the caller loses a die; otherwise
+  the bidder loses one. Read the result, then press **Space / Next round**. The loser opens the
+  next round, or the next surviving player if the loser has no dice left. The last player with
+  dice wins. Spectators receive no hidden faces.
+- **Pause:** the use button on the score board pauses the party. Stepping away from the table or
+  going to bed can pause it too. Everyone seated presses the cup to go on. The board offers a vote
+  to cancel; a seated player can also leave at the cup. A connection loss ends an in-progress
+  party instead of pausing it, and the server refunds any stake.
+- **After the party:** the cup offers a rematch. The owner can fold the table using the score
+  board, including during a pause. Tables belong to the running session and are not saved with the
+  world. A completed result stays on the score board while its table remains open. On default
+  Dedicated worlds the board shows **Match history unavailable on this server**.
 - **Stakes:** seated players can change the stake with the mouse wheel on the score board before
-  starting. A change asks everyone to confirm again. WorldServer handles the in-game coins,
-  including payouts and refunds.
+  starting. A change asks everyone to confirm again. The server handles the in-game coins,
+  including payouts and refunds, for personal wallets and shared treasuries.
 - **Close view:** sitting down brings the table close, so that it fills the screen. The cursor is
   free there: the left mouse button does what the pick-up button does and the right one what the
-  use button does in Three Rounds. Press `Esc`, `T`, **Step back**, or take a step aside to step back;
-  a seated player comes close again with the pick-up button on the cup, and `T` on a table you are
-  looking at opens the view for anyone, also for a player who only watches.
-  The other players see no difference. `Dice.CloseUp = false` stops the view from opening by
-  itself, and `UI.DiceViewKey` changes the key.
+  use button does in Three Rounds. Press `Esc`, `T`, **Step back**, or take a step aside to step
+  back; a seated player comes close again with the pick-up button on the cup, and `T` on a table
+  you are looking at opens the view for anyone, also for a player who only watches. The other
+  players see no difference. `Dice.CloseUp = false` stops the view from opening by itself, and
+  `UI.DiceViewKey` changes the key.
 - Players who do not sit down see the table, the rolls and the score like everyone else.
 - If the table looks wrong, turn off `Dice.LitMaterials` in the config file.
 
-## Saving And Guest Progress
+## Saving And Character Progress
 
-- The host world save is the source of truth for the shared world.
-- The client loads a streamed copy into a dedicated co-op slot.
-- Character progress belongs to the Dedicated server and survives reconnecting with the same identity.
-- Disconnect from the F8 menu when possible so the guest profile is saved cleanly.
-
-While disconnected, use F8 to select another client. **New Client** selects an empty slot; it never replaces an existing character.
-
-**Reset Start** requires a second confirmation. It archives the selected slot's local character and co-op identity in matching `.coop-reset-…` folders alongside the original profile directories. It doesn't reset single-player slots or delete data on the server.
-
-If the log reports an interrupted reset, close all game windows and back up the affected files before recovery. The log names the slot's `.reset.pending` marker, whose contents identify its archive folders. Restore missing files from those folders to their original locations without overwriting newer files. Remove the marker only after verifying the original files are back. If files conflict, keep both copies and ask for help before reopening that slot.
-
-Before a long session, make a normal backup of important Sailwind saves.
+- The Dedicated server's world save is the source of truth for the shared world.
+- Your character progress belongs to the Dedicated server and survives reconnecting with the same
+  identity.
+- Choose **Disconnect** from **Co-op** or **F8** when you finish, so your character is saved on the
+  server and your session ends cleanly.
+- While disconnected, the F8 window shows **Client** with **New Client** to select an empty local
+  client slot; it never replaces an existing character.
+- **Reset Start** requires a second confirmation. It archives the selected slot's local character
+  and co-op identity in matching `.coop-reset-:` folders alongside the original profile directories.
+  It doesn't reset single-player slots or delete data on the server.
+- If the log reports an interrupted reset, close all game windows and back up the affected files
+  before recovery. The log names the slot's `.reset.pending` marker, whose contents identify its
+  archive folders. Restore missing files from those folders to their original locations without
+  overwriting newer files. Remove the marker only after verifying the original files are back. If
+  files conflict, keep both copies and ask for help before reopening that slot.
+- Before a long session, make a normal backup of important Sailwind saves.
 
 ## Recommended Play Flow
 
-1. Start `SailwindCoop.Server` with the [Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/develop/Server/README-SERVER.md).
-2. In Sailwind open **Co-op** and join by address, from the server list, or from a bookmark.
+1. The server operator starts `SailwindCoop.Server` with the [Dedicated Server Guide](Server/README-SERVER.md).
+2. In Sailwind, choose **Co-op** on the title screen and join the server from the list or with
+   **Join by address**.
 3. Wait for the world to load and choose a starting location if prompted.
-4. When finished, choose **Disconnect** from **Co-op** or **F8**.
+4. Press **F8** or **Pause (Escape) -> Co-op** when you need **Teams**, **Settings** or
+   **Disconnect**.
 
 ## Playing Over Steam
 
@@ -378,96 +448,103 @@ host a different type of world. The game still connects directly to the advertis
 
 ## Dedicated WorldServer
 
-The standalone server runs without Unity or a GPU. It writes operations and periodic
-checkpoints. Run `backup` at the server console to make a portable archive; restore it only
-into a new directory using a matching build. This operation does not move your server config
+The standalone server runs without Unity or a GPU. It writes operations and periodic checkpoints.
+The server operator can run `backup` at the server console to make a portable archive; restore it
+only into a new directory using a matching build. This operation does not move the server config
 or separately installed plugins. It does not convert the world into a solo save.
 
-LAN beacons can discover local servers. For an internet server, bookmark its public address or
-follow a Steam link. A world created by an old Co-op build may not open in this build. Keep its
-files in a separate directory and do not overwrite them.
+LAN beacons can discover local servers. For an internet server, save its public address as a
+bookmark or follow a Steam link. A world created by an old Co-op build may not open in this build.
+Keep its files in a separate directory and do not overwrite them.
 
-### Teams And Item Ownership (Dedicated)
+## Teams And Item Ownership
 
-In `solo_teams` mode (the default on new Dedicated servers), open **Teams** in the 3D menu or F8 to browse teams. Join an open team, apply for approval or accept an invitation. The leader can change the join policy (`InviteOnly`, `Open`, or `ByRequest`) and review requests. **Joining cancels all current solo missions and removes their cargo**, including missions taken while an application was pending. Creating your own team keeps your journal. Leaving starts an empty solo journal.
+Dedicated worlds let you play solo or in a team. Open **Teams** in the 3D Co-op page or
+press **F8 -> Teams** to browse teams. Join an open team, apply for approval or accept an
+invitation. The leader can change the join policy (**Access: Open**, **Invite only**, or by
+request) and review requests with **Approve** / **Decline**. **Joining cancels all current solo
+missions and removes their cargo**, including missions taken while an application was pending.
+Creating your own team keeps your journal. Leaving starts an empty solo journal.
 
-With the default `CoopProtected` ownership policy, you can carry another player's goods and help unload them, but only the owner can sell a personal purchase (even within a team). Purchases paid from the shared treasury belong to the team. Hold an item and open **Teams** to give it to another online player, share it with your team, or make it public. Public goods can be sold by anyone. The last member leaving inherits the remaining team goods.
+With the default `CoopProtected` ownership policy, you can carry another player's goods and help
+unload them, but only the owner can sell a personal purchase (even within a team). Purchases paid
+from the shared treasury belong to the team. Hold an item and open **Teams** to give it to another
+online player, share it with your team, or make it public. Public goods can be sold by anyone. The
+last member leaving inherits the remaining team goods.
 
-### Server Admin Commands
+Team leaders can also set **Share controls** or **Private controls** for the crew's ships, promote
+or kick team members, and leave the crew.
 
-Server operators can manage a live `SailwindCoop.Server` instance from the server console, remotely via `WorldAdminEnvelope`, or in-game using the **F8 -> SERVER ADMIN** card (available to authorized operators):
+## Server Operators
 
-| Command | Effect |
-|---|---|
-| `players` / `list` | Lists online player count and each connected peer's `NetId`, name, stage, `Bubble` (`*` on leader), `Boat`, ping, and `PlayerId`. |
-| `status` | Shows `WorldId`, tick, game day, connected peers, active playing count, bubble count, WAL `OpId`, checkpoint generation, and pause state (`status --json` / `panel-snapshot` for JSON). |
-| `save` | Writes an immediate checkpoint generation to disk. |
-| `pause [on\|off]` | Toggles or sets global world pause and broadcasts `PauseState` to connected players. |
-| `kick <netId\|playerName>` | Disconnects the online peer matching the given `NetId` or unique player name. |
-| `ban <netId\|playerId\|pubKeyHex>` | Resolves an online `NetId` (or explicit `PlayerId` GUID / 64-char public key hex), adds it to `BlacklistIds`, saves `server.config.json`, and disconnects any matching active session. |
-| `unban <playerId\|pubKeyHex>` | Removes an identifier from `BlacklistIds` (alias `pardon`) and saves `server.config.json`; use `bans` (`banlist`) to inspect banned entries. |
-| `op` / `deop` / `ops` (`admins`) | Grants or revokes operator status (`op <netId\|playerId\|pubKeyHex>`, `deop <netId\|playerId\|pubKeyHex>`) in `AdminIds`, or lists current admins. |
-| `whitelist` | Manages allowlist access (`whitelist [list\|add <netId\|playerId\|pubKeyHex>\|remove <netId\|playerId\|pubKeyHex>]`) and disconnects non-whitelisted peers. |
-| `modapi` | Prints `ModApi` state/rate counters (`modapi [status]`) or prunes stored state (`modapi prune <modGuid\|0xModId>`). |
-| `plugins` | Lists loaded `.NET 10` server plugins, active/suspended status, and fault counts. |
-| `drain [on\|off]` | Blocks new joins (`on`, default) or cancels drain (`off`); on standalone `SailwindCoop.Server`, auto-saves a final checkpoint and exits cleanly once 0 peers remain. |
-| `stop` / `quit` / `exit` | Console-only: drains sessions, writes a final checkpoint, and exits cleanly (`stop` remotely enables drain mode). |
-
-Remote admin requests are accepted from operators whose `PlayerId` GUID or public key hex appears in `AdminIds`, or from requests carrying `AdminToken` (configured in `server.config.json`; **F8 -> SERVER ADMIN** uses the **Token** field, or blank token on an embedded host). Privilege-escalating `op`, `deop`, and owner promotion require an operator keypair in `AdminIds` or the local server console, never `AdminToken` alone.
+Dedicated server operators manage the live server from the server console, from remote admin
+commands, or in-game from **F8 -> SESSION -> SERVER ADMIN**. Listed operators see the controls
+immediately; if you use a token instead, select **Admin token...** to reveal them. In-game controls
+include **Status**, **Save**, **Pause / Resume**, **Drain**, **Kick**, **Ban** and a command
+field. Ordinary players do not need these controls. Setup, configuration, backups and the full
+command reference are in the [Dedicated Server Guide](Server/README-SERVER.md).
 
 ## Other Mods
 
-See [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for the full list of mods with dedicated co-op integration and mods reviewed as compatible out of the box.
+See [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for the full list of mods with dedicated co-op
+integration and mods reviewed as compatible out of the box.
 
-Right after connecting, and before the world is sent, the host tells the joining player which other
-BepInEx mods it runs. Nothing happens when both sides have the same ones.
+Before sending the world, the server sends its list of client mods. Your game compares that list
+with the BepInEx mods you have installed. The Dedicated server does not run those client DLLs.
 
-If the joining player lacks some of the host's mods, or has another version, the F8 menu opens with a
-**Mods** section listing the differences and its buttons.<!--thunderstore: Install the missing mods
+If the joining player lacks some of the server's mods, or has another version, the **Sailwind
+Co-op** F8 window opens on its **MODS** card listing the differences and its buttons.<!--thunderstore: Install the missing mods
 yourself, restart the game and join again.-->
 <!--full-->
-The Thunderstore edition has no
-**Download** button: install the missing mods yourself, restart the game and join again. A host
-running the Thunderstore edition does not offer downloads either.
+The Thunderstore edition has no **Download** button: install the missing mods yourself, restart
+the game and join again. Downloads are offered only by a Dedicated server with `ShareMods`
+enabled.
 <!--/full-->
 
 <!--full-->
-- **Download** (full edition) — fetch the missing mods from the host. Available while the host has
-  **Sharing: ON** in its F8 menu (`ShareMods`, on by default). The files are checked against the host's
-  list and placed into `BepInEx/plugins`; the session then ends and **the game must be restarted** before
-  joining again. Existing files and folders are never overwritten.
+- **Download / Update / Sync N (X MB)** (full edition) - fetch the missing mods, or update
+  differing ones, from the Dedicated server. Available while the server has sharing on
+  (`ShareMods` in `server.config.json`, on by default). The files are checked against the server's
+  list and placed into `BepInEx/plugins`; the session then ends and **the game must be restarted**
+  before joining again. New mods go to new folders; a differing mod is updated in place only when
+  its folder or file has no unrelated or excluded plugins.
 <!--/full-->
-- **Join anyway** — join with your current mods. Things those mods change may not match the host.
-- **Cancel** — do not join.
+- **Join anyway** is available for advisory differences. It does not override required mods or
+  enforced simulation settings; match the listed requirements and reconnect.
+- **Cancel** - do not join.
 
 <!--full-->
-Mods are programs: a downloaded mod runs on your PC with your rights. **Download only from a host you
-trust.** The checksum shown in the list guards against a damaged transfer, not against a dishonest host.
+Mods are programs: a downloaded mod runs on your PC with your rights. **Download only from a
+server you trust.** The checksum shown in the list guards against a damaged transfer, not against
+a dishonest server.
 
 <!--/full-->
 Details:
 
 <!--full-->
-- Only missing mods are downloaded. A mod you already have in another version is reported, but you
-  update it yourself.
-- A downloaded folder contains `.coop-installed.json`, which lists what was installed and from which host.
-  Delete the folder to remove the mod.
+- Missing mods and safely updatable differing mods can be downloaded; a differing mod that cannot
+  be updated in place is reported as `(update it yourself)`.
+- A downloaded folder contains `.coop-installed.json`, which lists what was installed and from
+  which server. Delete the folder to remove the mod.
 <!--/full-->
-- `ModSyncExclude` in the config lists plugin GUIDs that are never compared<!--full--> or shared<!--/full-->. By default it
-  holds the XUnity translator, and `SailwindCoop` also automatically skips `BuiltInExcludes`
-  (`HelmVR`, `DropSafety`, `EasySweeper`, `ReceiptAlert`, `Voyage Recorder`, and `New Beginnings`);
-  add other personal or host-only mods to `ModSyncExclude` as needed.
+- `ModSyncExclude` does not override server requirements. It lists optional plugins to skip when comparing mods<!--full--> or
+  offering them to other players<!--/full-->. By default it holds the XUnity translator, and `SailwindCoop` also
+  automatically skips `BuiltInExcludes` (`HelmVR`, `DropSafety`, `EasySweeper`, `ReceiptAlert`,
+  `Voyage Recorder`, and `New Beginnings`); add other personal or server-only mods to
+  `ModSyncExclude` as needed.
 <!--full-->
-- Hosts (full edition): sharing is on by default, so anyone who joins can download your listed mods. Press
-  **Sharing** under **Settings** in the F8 menu to turn it off, and share only mods whose authors allow redistribution.
+- Server operators (full edition): a Dedicated server shares its listed mods by default (`ShareMods`
+  in `server.config.json`). Set it to `false` there to turn sharing off, and share only mods whose
+  authors allow redistribution.
 <!--/full-->
 
 ### Settings Of Other Mods
 
-A few settings of other mods change the shared world, so the host and the joining player should
-have the same value. The joining player sees the ones that differ in the F8 **Mods** section and in
-`BepInEx/LogOutput.log`. The join is never refused over them. Change the value in that mod's file in
-`BepInEx/config` and restart the game.
+A few settings of other mods change the shared world, so the server and the joining player should
+have the same value. The joining player sees the ones that differ in the **Sailwind Co-op** F8
+window's **MODS** card and in `BepInEx/LogOutput.log`. By default these differences are warnings.
+If the operator enables `EnforceSimulationConfigs`, mismatches with the server's declared settings
+block the join. Match the indicated values in `BepInEx/config`, restart the game and reconnect.
 
 | Mod | Setting | Why it must match |
 |---|---|---|
@@ -478,81 +555,103 @@ have the same value. The joining player sees the ones that differ in the F8 **Mo
 | Economy Overhaul | `[Traders] Visible traders` | Hides the game's NPC ships and sails its own traders |
 
 Additional shared-world settings (such as **Vittles**, **Better Stoves**, **Dizzy.Clothesline**,
-**Climate**, **SimpleTides**, **Tent and Plank**, **Boat Colors**, **Player Home**, **Ship Shuffle**,
-**Scrambled Seas**, and **Terra Incognita**) are also checked automatically at join; see
+**Climate**, **SimpleTides**, **Tent and Plank**, **Boat Colors**, **Player Home**, **Ship
+Shuffle**, **Scrambled Seas**, and **Terra Incognita**) are also checked automatically at join; see
 [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for the complete list. Purely local settings may
 differ between players.
 
 Known behaviour with other mods:
 
-- **Shipyard Expansion**: sail angle, jib flip and sail texture are sent with a refit, and a guest's
-  refit updates them in the host's save.
+- **Shipyard Expansion**: sail angle, jib flip and sail texture are sent with a refit, and a
+  player's refit updates them in the server's save.
 - **Anchor Improvements**: version 1.1.7 on Thunderstore fails to load on game 0.38 and newer, with
   or without co-op (reported by its users). With version 2.0.0 (its GitHub source), an anchor thrown
-  by a guest is sent to the host with the throw's speed.
-- **Towable Boats**: tow lines go through the host like any mooring rope, and guests' copies of
-  towed boats stay driven by the host during a shared sleep.
-- **Sail Collision Fix**: a rig the host builds with it reaches everyone; a player without it just
-  cannot build the same rig at a shipyard.
+  by a player is sent with the throw's speed.
+- **Towable Boats**: tow lines go through the bubble leader like any mooring rope, and copies of
+  towed boats stay driven by the leader during a shared sleep.
+- **Sail Collision Fix**: a rig built with it reaches everyone; a player without it just cannot
+  build the same rig at a shipyard.
 - **HMS Leopard**: bell, lower/upper/quarter gunports, cannons and carriages (single and broadside),
   cutter launch/hoist and cutter rowing sync across the crew and on late join.
 - **Vittles, Better Stoves, Dizzy.Clothesline, BetterPorts, Crystal Isles Sail Pack, MooringLineFix,
-  NANDCommand, Sailwind Radio, Custom Paintings, New Beginnings, and Voyage Recorder**: have dedicated
-  co-op integration; see [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for exact scope and required
-  install folders.
+  NANDCommand, Sailwind Radio, Custom Paintings, New Beginnings, and Voyage Recorder**: have
+  dedicated co-op integration; see [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for exact scope and
+  required install folders.
 - A mod that fails while the game starts is not listed by the loader, so it is missing from the mod
-  comparison. **Export report** (F8, Settings) lists such DLLs as `plugin.notLoaded`.
+  comparison. **Export report** (**F8 -> Settings (show) -> DIAGNOSTICS -> Export report**) lists
+  such DLLs as `plugin.notLoaded`.
 
 ### Economy Overhaul
 
-Economy Overhaul (1.1.5–1.2.2) keeps one economy, one set of loans, and one set of trade offices
-(1.2.0+, synchronized via `OfficeStateSync`) for one player. In co-op the host owns them:
+Economy Overhaul (1.2.4 is required for negotiated shared markets, finance, cargo condition and
+NPC traders) keeps one economy and one set of loans and trade offices for the server:
 
-- **Loans, ship rentals, repayments, bankruptcy, and trade offices (1.2.0+) are the host's.** A guest
-  who tries one is told so. The daily loan, rental, and trade-office processing runs only on the
-  host, so a guest is never charged for the host's loans and mirrors office state via `OfficeStateSync`.
-  Financed cargo (bought on a loan) is the host's to open, use and sell. Leave it
-  to the host. The host shares the current list of financed cargo, including loans made after a
-  guest joins. Guests are refused opening, using or selling that cargo.
-- Ships the host rents, returns or loses to a lender change owner for everyone.
-- Goods a guest buys or sells through the trade book, also in bulk and through a hired cart, appear
-  or disappear for everyone.
-- Mission modifiers (Bulk, Pristine, Rush, Fragile) stay on a mission a guest accepts.
-- A guest's plank repair and pole bracing act on the host's ship.
-- **The host's markets are everyone's.** Stock and prices at every port, port capacity, demand
-  events and currency rates follow the host's game; a guest's own market simulation stays off while
-  connected. Guest trades in the book, at shops and at currency booths update the shared markets.
+- The server owns durable wallets, markets and office state. One compatible player is elected
+  automatically as the **economy authority** to run Economy Overhaul's native simulation. Loans
+  and office administration run only on that authority; other players cannot independently borrow
+  or administer them.
+- **Native ship rentals and returns are disabled on Dedicated servers.**
+- Financed cargo (bought on a loan) belongs to the player who took the loan. Other players cannot
+  open, use or sell it. The authority shares the current list of financed cargo, including loans
+  made after a player joins.
+- Trades by any player update the shared trade book and markets. Mission modifiers (Bulk, Pristine,
+  Rush, Fragile) stay on a mission a player accepts.
+- A player's plank repair and pole bracing act on the shared ship.
+- **The server's markets are everyone's.** Stock, prices, port capacity, demand events and currency
+  rates follow the server-confirmed shared market; a player's own market simulation stays off while
+  connected. Trades at shops and currency booths update the shared markets.
 - A completed shop sale removes the item for the crew. Buying from a shelf shares the purchased
-  item and clears its place. A guest's buyback clears the seizure from the host's world.
-- **Still per player:** the price reports of other ports in the trade book, the visible traders
-  (each game sails its own), cargo water damage and fragile damage. A guest may see a trader the
-  host does not, or a slightly different condition on the same crate.
-- Install it on every player or on none. With it on a guest only, it treats the host's world as a
-  first installation (market stock cleared, a preparation before play).
+  item and clears its place. A buyback clears the seizure from the server's world.
+- **Still local:** distant-port price reports in the trade book stay local estimates. With
+  Economy Overhaul 1.2.4 and a negotiated server, NPC traders and cargo condition replicate through
+  the server; otherwise trader visibility or crate condition may differ between players.
+- Install the same Economy Overhaul version on every player.
 
 ## Crew Status And Session Access
 
-- The F8 **Crew** list shows whether each player is waiting, comparing mods, receiving/loading the world, ready, or failed.
-- Ping and the last known boat are shown beside each player.
-- The host may close the session to new joins without removing anyone already connected.
-- Removing a guest uses a two-step confirmation and sends that guest a readable reason.
-- **Fast in-place reconnect** resumes the same Dedicated world within five minutes if the server still recognizes the character and loaded world. Otherwise the game starts a full join.
-- **Export report** (under **Settings**) creates a single diagnostic text file that can be attached to a bug report.
-  It holds the session state, your character's needs, the installed plugins and the last few
-  hundred lines the mod would have logged, even if logging was off. Press it on every machine
-  right after the problem, before restarting the game: the lines live in memory only. The file
-  name ends with the role (`-host`, `-client`). It can contain player names, LAN addresses and
-  Steam IDs.
+- The **Teams** page (**Co-op -> Teams**, or **F8 -> Teams**) lists crew members with their online
+  state, ping and location (`Boat #n` or `Shore`).
+- A team leader can promote or kick team members; removing a member asks for confirmation.
+- Server operators can stop new joins with **Drain** in **F8 -> SERVER ADMIN** or the console
+  `drain on`. Players already connected stay connected.
+- Server operators can **Kick** or **Ban** players in **F8 -> SERVER ADMIN**.
+- **Fast in-place reconnect** resumes the same Dedicated world within five minutes if the server
+  still recognizes the character and loaded world. Otherwise the game starts a full join.
+- **Export report** (**F8 -> Settings (show) -> DIAGNOSTICS -> Export report**) creates a single
+  diagnostic text file that can be attached to a bug report. It holds the session state, your
+  character's needs, the installed plugins and the last few hundred lines the mod would have
+  logged, even if logging was off. Press it on every machine right after the problem, before
+  restarting the game: the lines live in memory only. The file name ends with
+  `-worldserverclient`. It can contain player names, LAN addresses and Steam IDs.
+
+## Reconnecting And Getting Help
+
+After an unexpected drop, allow Auto-reconnect to try the same server. If the loaded scene no
+longer matches, the game needs a fresh join. If you deliberately left, were kicked, or the server
+stopped, check with its operator before retrying.
+
+If you cannot connect, check the exact game build, mod build, server address and passcode first.
+Then confirm the server is running and ask the operator about any required mods or access rules.
 
 ## Reporting A Problem
 
-Routine logging is off by default; serious errors still use a limited log budget. Press F8 → **Logging** to switch full diagnostics on,
-reproduce the problem, then attach `BepInEx/LogOutput.log` and say which mod version each machine was
-running. Turning logging on afterwards does not help — the log will not contain the moment it broke.
+Routine logging is off by default; serious errors still use a limited log budget. Press **F8 ->
+Settings (show) -> DIAGNOSTICS -> Logging: off** to switch full diagnostics on, reproduce the
+problem, then attach `BepInEx/LogOutput.log` (or use **Export report** in the same card) and say
+which mod version each machine was running. Review reports and logs before posting them: they may
+include player names, local addresses and Steam IDs. Turning logging on afterwards does not help -
+the log will not contain the moment it broke. Report issues on
+<https://github.com/pander33/SailwindCoop/issues>, or contact pander33 on Discord:
+<https://discord.com/users/314436692498972672>.
 
 ## Known Limitations
 
 - This is an early mod; expect occasional edge cases.
-- The host world is authoritative; independent guest world changes are not merged back.
+- The Dedicated server's world is authoritative; unsynced local changes are not merged back.
+  Editing a single-player save does not change a Dedicated world, and progress on one server does
+  not carry to a different world.
 - Unusual item subclasses may need specific sync support.
-- High latency can cause temporary visual delay even when the authoritative result eventually converges.
+- High latency can cause temporary visual delay even when the authoritative result eventually
+  converges.
+- Match history is unavailable on default Dedicated worlds; the score board keeps completed results
+  only while its table remains open.

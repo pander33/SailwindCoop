@@ -3,7 +3,7 @@
 [![Version](https://img.shields.io/github/v/release/pander33/SailwindCoop?label=version&color=blue)](https://github.com/pander33/SailwindCoop/releases/latest)
 [![Game](https://img.shields.io/badge/game-Sailwind%201.0.6-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
-[![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/pander33/SailwindCoop/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 A multiplayer and co-op mod for Sailwind by **pander33**. Sail one ship together or captain
 separate ships across different archipelagos in a persistent Dedicated world.
@@ -19,9 +19,9 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
 ## Features
 
 ### Sailing, World & Multi-Ship
-- **One shared world & safe guest slot:** the world is loaded into a dedicated hidden co-op slot
-  (`slot6.save` by default, leaving single-player slots 1–6 untouched); boats, items, weather,
-  waves and time of day stay synchronized across all players.
+- **One shared world & safe co-op slot:** the world is loaded into a dedicated hidden co-op slot
+  (`slot6.save`, leaving single-player slots 1-6 untouched); boats, items, weather, waves and time
+  of day stay synchronized across all players.
 - **Sail together:** sails, winches, rudder, anchor, mooring, hatches, bilge pumps and repairs work
   from any player's hands.
 - **Multi-ship Bubble Authority:** crews sail
@@ -37,14 +37,15 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
 ### Economy, Missions & Teams
 - **Missions & money:** share one crew wallet or keep personal wallets with split delivery rewards;
   hand coins directly to a crewmate standing next to you (hold **H**).
-- **Teams & cargo ownership (Dedicated):** in `solo_teams` mode, browse and join open teams, send
-  applications or invitations, transfer personal/team/public cargo ownership, and optionally lock
-  vessel controls to a crew.
+- **Teams & cargo ownership (Dedicated):** browse and join open teams, send applications or
+  invitations, transfer personal/team/public cargo ownership, and optionally lock vessel controls
+  to a crew.
 
 ### Voice Chat, Avatars & Deck Life
 - **3D proximity voice chat:** talk over LAN, VPN or Steam using push-to-talk (**V**) or open mic
-  with Opus 48 kHz audio, optional RNNoise noise filtering (**Noise filter** in 3D Audio settings),
-  extended shout range, underwater muffling, structural hull/cabin/building sound occlusion,
+  with Opus 48 kHz audio, optional RNNoise noise filtering (**Noise filter** in **Co-op Settings ->
+  Audio** or **F8 -> Settings (show) -> VOICE CHAT**), extended shout range, underwater muffling,
+  structural hull/cabin/building sound occlusion,
   per-crewmate mute/volume controls and optional speaking visuals on avatars.
 - **Modular native NPC sailors:** customizable sailors built from native game NPC parts with a live
   3D Character Studio, automatic look differentiation, first-person animated shadows and
@@ -56,10 +57,13 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
   optional coin stakes.
 
 ### Menus, Reconnect & Modding
-- **Native 3D Co-op & Escape menus:** **Co-op** on the title screen joins via **Join by address**, live local games, `[Server]` dedicated worlds, Steam friends, and live-pinged bookmarks
-  (with automatic dedicated-server detection and inline passcode entry); **Escape** opens a native
-  3D pause menu with **Pause world** / **Resume world**, **Co-op** and **Co-op Settings**
-  (`General`, `Audio`, `Controls`).
+- **Native 3D Co-op & Escape menus:** on the title screen choose **Co-op**; its main button is
+  **Join by address**, with live `[Server]` servers, bookmarks and Steam friends on the scroll and
+  an inline **Passcode** prompt when needed. **Settings** opens **Co-op Settings**. **Escape**
+  opens the native 3D pause menu with **Resume**, **Pause world** / **Resume world** (server
+  operators only), **Co-op**, vanilla **Settings** and **Quit Game**. **Co-op -> Settings** opens
+  **Co-op Settings** (`General`, `Audio`, `Controls`). Press **F8** for the **Sailwind Co-op**
+  window (join, reconnect, Teams, Teleport to boat, settings and diagnostics).
 - **Fast in-place reconnect & auto-reconnect:** resume a matching Dedicated world within
   5 minutes without reloading the scene (disconnected Dedicated players keep their character needs
   frozen while waiting).
@@ -71,18 +75,18 @@ The Dedicated server saves character progress, including needs, belt and money.
 
 ## Documentation
 
-- [Multiplayer Guide](https://github.com/pander33/SailwindCoop/blob/main/MULTIPLAYER_GUIDE.md) — gameplay, Steam invitations, teams, voice chat and deck dice.
-- [Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/develop/Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
-- [Mod Compatibility](https://github.com/pander33/SailwindCoop/blob/main/MOD_COMPATIBILITY.md) — supported third-party mods, out-of-the-box compatibility and shared settings.
-- [Mod Network API Guide](https://github.com/pander33/SailwindCoop/blob/main/docs/MOD_API_GUIDE.md) — building co-op native mods with `SailwindCoop.ModApi` and `.NET 10` server plugins.
+- [Multiplayer Guide](MULTIPLAYER_GUIDE.md) - gameplay, joining a server, teams, voice chat and deck dice.
+- [Dedicated Server Guide](Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
+- [Mod Compatibility](MOD_COMPATIBILITY.md) - supported third-party mods, out-of-the-box compatibility and shared settings.
+- [Mod Network API Guide](docs/MOD_API_GUIDE.md) - building co-op native mods with `SailwindCoop.ModApi` and `.NET 10` server plugins.
 
 ## Installation
 
 <!--full-->
 The mod comes in two editions that play together. The **Thunderstore edition** installs through
 a mod manager: <https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>. The **full
-edition** (GitHub) can also download mods the host has and you are missing. The title of the
-status overlay (F8 -> Settings -> Show Status) shows the edition, for example
+edition** (GitHub) can also download missing or updatable mods the server has. The title of the
+status overlay (**F8 -> Settings (show) -> DIAGNOSTICS -> Show Status**) shows the edition, for example
 `Sailwind Co-op 0.20.0 (Thunderstore)`.
 
 Manual install of the full edition:
@@ -96,7 +100,8 @@ Manual install of the full edition:
    Not into `BepInEx/plugins/`, and not into a new folder named after the ZIP.
 4. Check that `winhttp.dll` is next to `Sailwind.exe` and the mod is at
    `BepInEx/plugins/SailwindCoop/SailwindCoop.dll`.
-5. Start the game and press **F8** for the co-op menu.
+5. Start the game, choose **Co-op** on the title screen and select **Join by address**. (**F8**
+   opens the secondary **Sailwind Co-op** window and diagnostics.)
 
 **Updating:** extract the new archive the same way. Saves and configs are not touched. To keep a
 BepInEx you already have, copy only the `BepInEx/plugins/SailwindCoop` folder from the archive.
@@ -105,7 +110,8 @@ Do not mix a manual install with a mod manager profile.
 <!--/full-->
 <!--thunderstore:
 1. Install **SailwindCoop** and its dependencies through your Thunderstore mod manager.
-2. Start Sailwind from the modded profile and press **F8** for the co-op menu.
+2. Start Sailwind from the modded profile, choose **Co-op** on the title screen and select
+   **Join by address**. (**F8** opens the secondary **Sailwind Co-op** window.)
 3. For a manual install, first install BepInEx 5 for Windows x64 into the folder with
    `Sailwind.exe`, then extract this package into `BepInEx/plugins/SailwindCoop/`.
 -->
@@ -114,18 +120,23 @@ Do not mix a manual install with a mod manager profile.
 
 **Dedicated Server:** run `SailwindCoop.Server` on Windows, Linux, or Docker for an always-on
 multi-ship world with WAL persistence, backups, teams and admin controls — see the
-[Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/develop/Server/README-SERVER.md).
+[Dedicated Server Guide](Server/README-SERVER.md).
 
-**Join:** on the title screen choose **Co-op**. Discovered local Dedicated servers,
-active Steam friends and saved bookmarks appear on the scroll; otherwise select **Join by address**, enter the server address (`IP`, `domain`, `IP:port`, `[IPv6]:port`, or `srv:<endpoint>`) and
-press **Enter**. The server prompts inline for a **Passcode** if required. The world is loaded into a
-hidden co-op save slot (`slot6.save`); ordinary single-player slots are not overwritten.
-Joining from a loaded world asks first and saves it before leaving.
+**Join:** choose **Co-op** on the title screen; its main button is **Join by address**. Available
+`[Server]` LAN or bookmarked servers and Steam friends appear on the scroll. Select **Join by
+address**, enter the server address (`IP`, `domain`, `IP:port`, `[IPv6]:port`, or `srv:<endpoint>`)
+and press **Enter** (the button reads **Join** while you type). Enter the inline **Passcode** if
+required. The world is loaded into the hidden co-op save slot (`slot6.save`); ordinary
+single-player slots are not overwritten. Joining from a loaded world asks first and saves it
+before leaving.
 
-**Leave:** **Escape** -> **Co-op** -> **Disconnect**, or **F8** -> **Disconnect**.
+**Leave:** **Escape** -> **Co-op** -> **Disconnect** -> **Yes, disconnect**, or **F8** ->
+**Disconnect**.
 
-The **Crew** section of the menu shows each player's state, ping and boat; the host can lock
-the session or remove a guest. **Teleport to boat** puts you back on deck if you fell overboard.
+The **Teams** page (**Co-op -> Teams**, or **F8 -> Teams**) shows each crew member's state, ping
+and boat (`Boat #n` or `Shore`). A team leader can promote or kick team members; server operators
+can kick or ban players in **F8 -> SERVER ADMIN**. **Teleport to boat** (**F8**, or **Co-op ->
+Settings -> General**) puts you back on deck if you fell overboard.
 
 LAN servers are discovered automatically. For a remote server, use its public address, a bookmark,
 or a Steam link shared by a player on that server. Steam provides the address; game traffic goes
@@ -143,26 +154,28 @@ in the file. The ones most often changed:
 | `Audio.CrewSoundsVolume` | 0.7 | Volume for other players' footsteps, splashes and work sounds |
 | `Audio.SoundOcclusion` | true | Muffle crew actions, footsteps, ship gear and voice through decks, cabin walls and buildings |
 | `Voice.VoiceEnabled` | true | Enable 3D spatial proximity voice chat |
-| `Voice.VoiceNoiseSuppression` | false | Optional RNNoise neural noise filter (**Noise filter** in 3D Audio settings) |
+| `Voice.VoiceNoiseSuppression` | false | Optional RNNoise neural noise filter (**Noise filter** in **Co-op Settings -> Audio** or **F8 -> VOICE CHAT**) |
 | `Voice.PushToTalkKey` | V | Hold key to talk in push-to-talk voice mode |
 | `Network.AutoReconnect` | true | Automatically try to reconnect after an unexpected drop |
-| `Steam.UseSteam` | false | The co-op menu opens in Steam mode |
-| `UI.MenuKey` / `EmoteKey` / `GiveKey` | F8 / G / H | Co-op menu, gesture wheel, handing money (also editable in **Co-op -> Settings -> Controls**) |
+| `Steam.UseSteam` | false | The **F8 Sailwind Co-op** window opens on **Steam friends** instead of **LAN** |
+| `UI.MenuKey` / `UI.EmoteKey` / `UI.GiveKey` | F8 / G / H | **Sailwind Co-op** window, gesture wheel, handing money (also editable in **Co-op -> Settings -> Controls** or **F8 -> Settings (show) -> Controls**) |
 
 ## Troubleshooting
 
-- **Friends can't connect:** all machines need the same protocol (the version line above). Allow
-  the game through the firewall on the host; over the internet without a VPN, forward UDP 7777.
+- **Friends can't connect:** the server and every client need matching SailwindCoop builds
+  (protocol **143**) and Sailwind **1.0.6**. Allow `SailwindCoop.Server` through the server
+  firewall; over the internet, forward UDP 7777 and set `PublicEndpoint` in `server.config.json`.
 - **The mod does not start:** check that BepInEx is installed (a `BepInEx/LogOutput.log` appears
   after a start) and that `SailwindCoop.dll` is in `BepInEx/plugins/SailwindCoop/`. If a notice
   appears on screen at start, it reports the game version or the startup error.
 - **Other players appear as simple capsules:** modular NPC sailors (`npc:auto`) build automatically
   from the game's shared NPC template once the world finishes loading, and retry every few seconds
   if the template was not ready yet.
-- **Lag:** prefer a wired connection; the host's machine matters most.
-- **Reporting a bug:** press **F8** -> **Settings** -> **Logging** before reproducing the
-  problem, then attach `BepInEx/LogOutput.log` (or **Export report**) and say which version each
-  machine runs. Issues: <https://github.com/pander33/SailwindCoop/issues>.
+- **Lag:** prefer a wired connection; the server machine and its connection matter most.
+- **Reporting a bug:** press **F8 -> Settings (show) -> DIAGNOSTICS -> Logging: off** to switch
+  full diagnostics on before reproducing the problem, then attach `BepInEx/LogOutput.log` (or
+  use **Export report** in the same card) and say which version each machine runs. Issues:
+  <https://github.com/pander33/SailwindCoop/issues>.
 
 ## Thanks
 
@@ -171,4 +184,4 @@ in the file. The ones most often changed:
 
 ## License
 
-SailwindCoop source code is MIT-licensed; see [LICENSE](https://github.com/pander33/SailwindCoop/blob/main/LICENSE). Bundled dependencies retain their own licenses. The archive includes the LiteNetLib and Facepunch.Steamworks notices beside the plugin and the Opus and RNNoise notices in `native/`.
+SailwindCoop source code is MIT-licensed; see [LICENSE](LICENSE). Bundled dependencies retain their own licenses. The archive includes the LiteNetLib and Facepunch.Steamworks notices beside the plugin and the Opus and RNNoise notices in `native/`.

@@ -167,8 +167,9 @@ any claim about an installed server's supported capabilities or live world state
 - Build against the oldest SDK you support and against the current SDK. Verify solo without
   co-op, supported co-op topologies, missing/older mods, a late join, leader handover, and
   restart on copies of saves. Report only combinations you verified.
-- Find the maintained API reference and cookbook at
-  [SailwindCoop](https://github.com/pander33/SailwindCoop/blob/develop/docs/MOD_API_GUIDE.md).
+- For the API reference and cookbook that match this SDK, open `docs/MOD_API_GUIDE.md` in the
+  [SailwindCoop repository](https://github.com/pander33/SailwindCoop) at the `sourceBaseCommit`
+  listed in the SDK's `sdk-manifest.json`, or at that commit in your local checkout.
   The [LanternCrate example](../ModApiSamples/LanternCrate/README.md)
   shows the separate Dedicated-only, world-critical content flow.
 
