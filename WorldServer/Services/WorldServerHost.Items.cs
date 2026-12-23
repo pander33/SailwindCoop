@@ -693,7 +693,8 @@ namespace SailwindCoop.WorldServer
             if (freight)
             {
                 if (!Database.Players.TryGetValue(leaderSess.PlayerId, out var author) ||
-                    !leaderSess.SpawningFreight[sp.MissionIndex].Matches(leaderSess, sp.FreightId) ||
+                    !leaderSess.SpawningFreight[sp.MissionIndex].Matches(leaderSess, sp.FreightId) &&
+                    !leaderSess.SpawningFreight[sp.MissionIndex].ContinuesAfterDemotion(leaderSess, sp.FreightId) ||
                     !Economy.RegisterFreight(author, rec, sp.FreightId, wallNowMs, out bool complete)) return false;
                 if (complete) leaderSess.SpawningFreight[sp.MissionIndex] = default;
                 rec = Database.Items[iid];

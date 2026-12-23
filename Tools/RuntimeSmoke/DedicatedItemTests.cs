@@ -343,7 +343,8 @@ internal static class DedicatedItemTests
             var role = Calls("OnBubbleAuthorityChanged");
             Check(Array.IndexOf(role, "SendUnpublishedItems") >= 0 && Array.IndexOf(role, "PublishUnansweredItems") >= 0 &&
                 Calls("SendUnpublishedItems").Contains("TryPublishAuthor") && Calls("SendUnpublishedItems").Contains("KnownServerItem") &&
-                Calls("PublishUnansweredItems").Contains("TakeUnanswered") && Calls("PublishUnansweredItems").Contains("TryPublishAuthor"),
+                Calls("SendUnpublishedItems").Contains("RefreshItems") &&
+                Calls("PublishUnansweredItems").Contains("TakeUnanswered") && Calls("PublishUnansweredItems").Contains("RefreshItems") && Calls("PublishUnansweredItems").Contains("TryPublishAuthor"),
                 "a change of leader must not forget items the server has not heard of");
             var receive = Calls("OnSpawnObject");
             int apply = Array.IndexOf(receive, "TryApplyItemState");

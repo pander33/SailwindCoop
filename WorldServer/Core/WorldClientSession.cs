@@ -182,6 +182,11 @@ namespace SailwindCoop.WorldServer
                 Id == id && id != Guid.Empty && Subscription == author.SubscriptionId &&
                 author.Stage == PeerJoinStage.Playing && author.Routing.IsBubbleLeader &&
                 author.Routing.BubbleId == Bubble && author.Routing.BubbleEpoch == Epoch;
+
+            /// <summary>The same spawn after its author was replaced as leader. The journal still counts the crates.</summary>
+            internal bool ContinuesAfterDemotion(WorldClientSession author, Guid id) =>
+                Id == id && id != Guid.Empty && Subscription == author.SubscriptionId &&
+                author.Stage == PeerJoinStage.Playing && !author.Routing.IsBubbleLeader && author.LostLeaderAtMs != 0;
         }
         internal readonly FreightSpawnLease[] SpawningFreight = new FreightSpawnLease[CrewMissionStateMsg.MaxMissions];
         internal ulong RequiredReputationGeneration;

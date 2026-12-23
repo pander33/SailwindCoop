@@ -55,6 +55,15 @@ internal static partial class Program
             var late = Item(4100);
             former.Send(late);
             former.Send(late);
+            // The contents arrive before their crate, and one more item is gone again before the deck is free.
+            var inside = Item(4090);
+            inside.CrateId = 4091;
+            former.Send(inside);
+            former.Send(Item(4091));
+            former.Send(Item(4092));
+            former.Send(Item(4093));
+            former.Send(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = 4092, PrefabIndex = 55 });
+            former.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 4093 });
             PumpAllClients(host, new[] { a, b }, 30);
             Assert(host.Handovers.HasActiveHandover(boat) && !host.Database.Items.ContainsKey(4100), "no new item on a frozen deck");
             foreach (ushort index in Bubble().SimulatedBoatIndices) host.Handovers.CancelBoat(index); // these clients never confirm it
@@ -67,6 +76,11 @@ internal static partial class Program
             Assert(Seen(leader, 4100).Length == 1 && Seen(leader, 4100)[0].IsSnapshot && Seen(leader, 4100)[0].IsBaselineItem,
                 "the new leader learns the item once, in the form a leader accepts");
             Assert(Seen(former, 4100).Length == 0, "the creator already has the item");
+            Assert(host.Database.Items.TryGetValue(4090, out var content) && content.ParentItemId == 4091 && content.Placement == ItemPlacementKind.Container,
+                "the contents wait for their crate");
+            int Heard(int id) => leader.ReceivedAll.FindIndex(x => x is SpawnObjectMsg s && s.InstanceId == id);
+            Assert(Heard(4091) >= 0 && Heard(4091) < Heard(4090), "the new leader hears about the crate first");
+            Assert(!host.Database.Items.ContainsKey(4092) && !host.Database.Items.ContainsKey(4093), "an item removed while it waited must not appear");
 
             var held = Item(4101);
             held.HolderNetId = former.AssignedNetId;

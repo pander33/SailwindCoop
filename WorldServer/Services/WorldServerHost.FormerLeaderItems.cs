@@ -33,11 +33,21 @@ namespace SailwindCoop.WorldServer
                 item.Kind != (byte)NetObjKind.Item || item.InstanceId <= 0) return false;
 
             var late = new FormerLeaderSpawn { Creator = session, Item = item, DeadlineMs = nowMs + FormerLeaderDeckWaitMs };
-            // Keep the order: a crate has to exist before the items inside it.
+            // Keep the order in which the creator sent them.
             if ((_formerLeaderSpawns.Count > 0 || !TryApplyFormerLeaderSpawn(late)) &&
                 _formerLeaderSpawns.Count < MaxFormerLeaderSpawns)
                 _formerLeaderSpawns.Add(late);
             return true;
+        }
+
+        /// <summary>The creator removed an item that still waits here: it must not appear afterwards.</summary>
+        private void ForgetRemovedFormerLeaderSpawn(WorldClientSession session, MsgType type, System.ArraySegment<byte> payload)
+        {
+            var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+            INetMessage message = Protocol.ReadBody(type, reader);
+            int id = message is ItemRequestMsg request && request.Action == ItemAction.Consume ? request.InstanceId
+                : message is DespawnObjectMsg despawn && despawn.Kind == (byte)NetObjKind.Item ? despawn.InstanceId : 0;
+            if (id > 0) _formerLeaderSpawns.RemoveAll(late => ReferenceEquals(late.Creator, session) && late.Item.InstanceId == id);
         }
 
         private void FlushFormerLeaderSpawns(long nowMs)
@@ -50,7 +60,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        /// <summary>False while the item has to wait for its deck to finish changing hands.</summary>
+        /// <summary>False while the item has to wait for its crate or for its deck to finish changing hands.</summary>
         private bool TryApplyFormerLeaderSpawn(FormerLeaderSpawn late)
         {
             var creator = late.Creator;
@@ -59,18 +69,23 @@ namespace SailwindCoop.WorldServer
             if (Database.Items.ContainsKey(id) ||
                 !Clusterer.CurrentBubbles.TryGetValue(creator.Routing.BubbleId, out ActiveBubble bubble)) return true;
 
-            // The player it was made for leads now and publishes the original. Bound freight has its own
-            // lease and is asked for again. In both cases only the creator's copy has to go.
-            if (item.FreightId != System.Guid.Empty ||
-                item.AuthorRequester != 0 && item.AuthorRequester != creator.NetId && item.AuthorRequester == bubble.LeaderNetId)
+            // The player it was made for leads now and publishes the original: only this copy has to go.
+            if (item.AuthorRequester != 0 && item.AuthorRequester != creator.NetId && item.AuthorRequester == bubble.LeaderNetId)
             {
-                SendItemMessageToPeer(creator, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = item.InstanceId }, null);
+                TakeBackFormerLeaderItem(creator, item);
                 return true;
             }
             if (IsDeckAuthorityPending(item.Frame == CoordFrame.Boat ? item.BoatIndex : (ushort)0, id,
-                (uint)System.Math.Max(0, item.CrateId))) return false;
+                (uint)System.Math.Max(0, item.CrateId)) ||
+                item.CrateId > 0 && !Database.Items.ContainsKey((uint)item.CrateId)) return false;
             if (!HandleBubbleLeaderSpawnObject(bubble, creator, item, System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) ||
-                !Database.Items.TryGetValue(id, out ItemRecord row)) return true;
+                !Database.Items.TryGetValue(id, out ItemRecord row))
+            {
+                // A crate the mission does not count could never be handed in.
+                if (item.FreightId != System.Guid.Empty) TakeBackFormerLeaderItem(creator, item);
+                return true;
+            }
+            item.FreightId = System.Guid.Empty; // the mission tag is private to its creator
 
             foreach (uint netId in bubble.MemberNetIds)
             {
@@ -78,22 +93,28 @@ namespace SailwindCoop.WorldServer
                     !_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer)) continue;
                 SendItemMessageToPeer(peer, item, null);
             }
-            if (_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out WorldClientSession leader))
-                SendFormerLeaderItem(leader, item, row);
+            if (bubble.LeaderNetId != creator.NetId && _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out WorldClientSession leader))
+                SendFormerLeaderItem(leader, bubble, row);
             // An F8 debug item made after the demotion looks the same, and its author waits for this answer.
-            if (IsOperatorDebugSession(creator)) SendFormerLeaderItem(creator, item, row);
+            if (IsOperatorDebugSession(creator)) SendFormerLeaderItem(creator, bubble, row);
             return true;
         }
 
+        private void TakeBackFormerLeaderItem(WorldClientSession creator, SpawnObjectMsg item) =>
+            SendItemMessageToPeer(creator, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = item.InstanceId }, null);
+
         /// <summary>A leader ignores another player's ordinary spawn, so it gets the server's own forms.</summary>
-        private void SendFormerLeaderItem(WorldClientSession peer, SpawnObjectMsg item, ItemRecord row)
+        private void SendFormerLeaderItem(WorldClientSession peer, ActiveBubble bubble, ItemRecord row)
         {
             if (row.Placement == ItemPlacementKind.PlayerBelt) return;
             if (row.Placement == ItemPlacementKind.PlayerHand)
             {
-                item.IsSnapshot = true;
-                item.IsBaselineItem = false;
-                if (PublicHandSnapshot.IsSnapshot(item)) SendItemMessageToPeer(peer, item, BuildOwnershipMessage(row));
+                foreach (WorldClientSession holder in _sessionsByNetId.Values)
+                    if (holder.PlayerId == row.HolderPlayerId && holder != peer && holder.PublicHands != null)
+                        foreach (var hand in holder.PublicHands)
+                            if ((uint)hand.State.InstanceId == row.ItemId &&
+                                TryBuildPublicHandSnapshot(bubble, holder, hand, out var held, out var owner))
+                                SendItemMessageToPeer(peer, held, owner);
                 return;
             }
             VesselRecord vessel = null;
