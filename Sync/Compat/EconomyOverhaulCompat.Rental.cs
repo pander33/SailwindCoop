@@ -3,27 +3,44 @@ using HarmonyLib;
 
 namespace SailwindCoop.Sync
 {
-    // Economy Overhaul's own boat rental changes the wallet, the ownership of a hull and its state in one
-    // local call. A server world has no such transaction, so the native rental is refused there.
+    // Keep EO's local wallet/hull mutation out of a server world. The server checkout
+    // has its own catalog, custody, settlement and receipts; these guards do not enable it.
     internal static partial class EconomyOverhaulCompat
     {
-        // Only for the exact release these methods were checked against.
         private static void GuardNativeRentals(Harmony harmony)
         {
-            if (_assembly?.GetName().Version != new Version(1, 2, 4, 0) || _state == null ||
-                !TryCarrierFeeIdentity(out _, out _, out _)) return;
-            foreach (string action in new[] { "Rent", "Return" })
-                Patch(harmony, "Rentals", action, prefix: nameof(GuardNativeRentalAction));
-            foreach (string ending in new[] { "ForcedEnd", "Bankruptcy", "Sank", "SinkAndCharge", "TakenByLender", "EndForUninstall" })
-                Patch(harmony, "Rentals", ending, prefix: nameof(GuardNativeRentalChange));
+            if (_assembly == null) return;
+            try
+            {
+                if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
+                    info?.Instance == null || info.Instance.GetType().Assembly != _assembly) return;
+                // The prefixes only suppress methods in the known EO binary. A carrier
+                // tariff fingerprint (including Sailwind 1.0.2) is not their contract.
+                RegisterReleasedRentalGuards(_assembly.GetName().Version, Sha256File(info.Location),
+                    (method, guard) => Patch(harmony, "Rentals", method, prefix: guard));
+            }
+            catch (Exception e) { Fault("bind native rental guards", e); }
         }
+
+        private static void RegisterReleasedRentalGuards(Version version, string digest, Action<string, string> bind)
+        {
+            if (version != new Version(1, 2, 4, 0) ||
+                !string.Equals(digest, WorldServer.CargoPriceGridProvider.ReleasedEoDigest, StringComparison.Ordinal)) return;
+            foreach (string action in new[] { "Rent", "Return" })
+                bind(action, nameof(GuardNativeRentalAction));
+            foreach (string ending in new[] { "ForcedEnd", "Bankruptcy", "Sank", "SinkAndCharge", "TakenByLender", "EndForUninstall" })
+                bind(ending, nameof(GuardNativeRentalChange));
+        }
+
+        // An idle/failed link may still own the copied scene; it is not the player's solo world.
+        private static bool RentalInServerScene => Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true;
 
         private static bool GuardNativeRentalAction()
         {
             if (!AdapterOn) return true;
             try
             {
-                if (!SessionGateway.IsDedicatedActive) return !IsClient;
+                if (!RentalInServerScene) return !IsClient;
                 Notify("Native Economy Overhaul rentals are not available on Dedicated worlds.");
                 return false;
             }
@@ -35,8 +52,8 @@ namespace SailwindCoop.Sync
             if (!AdapterOn) return true;
             try
             {
-                if (!SessionGateway.IsDedicatedActive && !IsClient) return true;
-                __result = SessionGateway.IsDedicatedActive ? "Native rentals are not available on Dedicated worlds." : HostOnlyText;
+                if (!RentalInServerScene && !IsClient) return true;
+                __result = RentalInServerScene ? "Native rentals are not available on Dedicated worlds." : HostOnlyText;
                 return false;
             }
             catch (Exception e) { Fault("guard rental refusal", e); __result = HostOnlyText; return false; }
@@ -53,7 +70,7 @@ namespace SailwindCoop.Sync
         private static bool GuardNativeRentalChange()
         {
             if (!AdapterOn) return true;
-            try { return !IsClient && !SessionGateway.IsDedicatedActive; }
+            try { return !IsClient && !RentalInServerScene; }
             catch (Exception e) { Fault("guard native rental change", e); return false; }
         }
     }
