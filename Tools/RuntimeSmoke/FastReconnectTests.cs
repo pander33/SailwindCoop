@@ -297,30 +297,22 @@ internal static class FastReconnectTests
                 "ReadHostSaveBytes", "StampLiveSessionToken", "TickSend", "SendSaveTo" };
             Assert(!coop.Methods.Concat(transfer.Methods).Any(m => removed.Contains(m.Name)),
                 "no full-slot host-save stream, token producer, pause queue or outbound sender remains");
-            Assert(CalledBefore(Method(transfer, "ApplyHostSave"), "RemovePrivateEntries", "MergeInto"),
-                "retained guest file handling drops host-private fields before applying the local profile");
+            var inert = new[] { "OnBegin", "OnChunk", "OnEnd" };
+            Assert(inert.All(n => Method(transfer, n).Body.Instructions.All(i => i.OpCode == OpCodes.Ret || i.OpCode == OpCodes.Nop)) &&
+                !plugin.MainModule.Types.SelectMany(AllMethods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                    .Any(i => i.Operand is MethodReference called && called.DeclaringType.FullName == transfer.FullName &&
+                        (inert.Contains(called.Name) || called.Name == ".ctor" && called.Parameters.Count != 0)),
+                "the public Classic save ABI must be inert, and the shipped plugin must not register or call any of its packet handlers");
             Assert(Calls(Method(coop, "ReloadGameScenes"), "NotifyWorldChanging") &&
                 Calls(Method(coop, "TeardownSession"), "NotifyWorldChanging") &&
                 AllMethods(dicePatches).Any(m => m.HasBody && Calls(m, "NotifyWorldChanging")),
                 "World load, new game, ReloadGameScenes, and TeardownSession must discard any previously persisted host marker");
 
-            // Client fallback: TriggerFastReconnectFallback notifies host before Raise -> ExecuteFastReconnectFallback -> BeginWorldJoin.
-            var onBegin = Method(transfer, "OnBegin");
-            var handleFast = Method(transfer, "HandleFastResumeBegin");
-            var fallback = Method(transfer, "TriggerFastReconnectFallback");
             var execFallback = Method(coop, "ExecuteFastReconnectFallback");
-            Assert(Calls(onBegin, "HandleFastResumeBegin") && Calls(onBegin, "TriggerFastReconnectFallback"),
-                "SaveTransferSync.OnBegin must route fast-resume sentinel and fallback");
-            Assert(handleFast.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "CanCompleteFastResume") &&
+            Assert(Calls(Method(coop, "HandleDedicatedJoinFinished"), "HandleFastReconnectFallbackRequired") &&
                 Calls(Method(coop, "CanFastReconnectTo"), "CanAttemptFastReconnect") &&
                 Method(coop, "CanFastReconnectTo").Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_R8 && i.Operand is double d && double.IsPositiveInfinity(d)),
-                "HandleFastResumeBegin must re-check CanCompleteFastResume and CanFastReconnectTo must fail closed when offline clock is unset");
-            Assert(CalledBefore(fallback, "NotifyHostLoaded", "Invoke"),
-                "TriggerFastReconnectFallback must call NotifyHostLoaded(false) before firing fallback");
-            Assert(Calls(Method(transfer, "NotifyHostLoaded"), "Broadcast") &&
-                Method(transfer, "NotifyHostLoaded").Body.Instructions.Any(i => i.Operand is MethodReference m &&
-                    m.DeclaringType.Name == "ClientWorldLoadedMsg" && m.Name == ".ctor"),
-                "NotifyHostLoaded must broadcast ClientWorldLoadedMsg");
+                "WorldServer reload-required must actuate the regular reconnect fallback and refuse an unset offline clock");
             Assert(Calls(execFallback, "TeardownSession") && Calls(execFallback, "BeginWorldJoin") &&
                 Calls(Method(coop, "BeginWorldJoin"), "LeaveWorld"),
                 "ExecuteFastReconnectFallback must tear down socket and enter BeginWorldJoin -> LeaveWorld");
@@ -348,11 +340,9 @@ internal static class FastReconnectTests
                 "CoopBehaviour WorldIdProvider delegate must restrict client token sending strictly to Role.Client");
 
             // State, interaction & world-baseline reconciliation wiring.
-            var handleFastInst = handleFast.Body.Instructions.ToList();
-            int completedIdx = handleFastInst.FindIndex(i => i.Operand is FieldReference f && f.Name == "OnFastResumeCompleted");
-            int prepIdx = handleFastInst.FindIndex(i => i.Operand is MethodReference m && m.Name == "PrepareInPlaceRejoin");
-            Assert(completedIdx >= 0 && prepIdx > completedIdx && Calls(handleFast, "NotifyHostLoaded"),
-                "HandleFastResumeBegin must invoke OnFastResumeCompleted before PrepareInPlaceRejoin and NotifyHostLoaded");
+            Assert(Calls(Method(coop, "HandleDedicatedInPlaceReconnectCompleted"), "get_WorldEpoch") &&
+                Calls(Method(coop, "HandleDedicatedInPlaceReconnectCompleted"), "get_TemplateSha256"),
+                "only the accepted WorldServer session supplies the world and template identity for an in-place rejoin");
 
             var sessionGateway = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SessionGateway");
             var send = Method(sessionGateway, "Send");
@@ -454,10 +444,8 @@ internal static class FastReconnectTests
                 Calls(Method(originCatchUp, "IsClient"), "get_PlayingCoop"),
                 "ItemSync Harmony hooks and OriginCatchUp must gate client execution on IsClientSession / PlayingCoop");
             Assert(Calls(Method(shattered, "LiveWorldBoatProblem"), "LocalWorldUsesBoat") &&
-                Method(shattered, "LocalWorldUsesBoat").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "extraSetting") &&
-                Calls(handleFast, "InvalidateLoadedHostWorld") &&
-                Calls(handleFast, "TriggerFastReconnectFallback"),
-                "ShatteredSeasCompat.LiveWorldBoatProblem must allow unused local-only dock boats and HandleFastResumeBegin must fallback/invalidate on divergence or rejection");
+                Method(shattered, "LocalWorldUsesBoat").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "extraSetting"),
+                "ShatteredSeasCompat.LiveWorldBoatProblem must still allow unused local-only dock boats");
             Assert(Calls(Method(items, "ForwardUnseal"), "get_HasWorldServerItemContext") &&
                 Calls(Method(items, "ForwardUnseal"), "get_IsClientSession"),
                 "ForwardUnseal must allow vanilla only outside a server world and hold unseals while awaiting world sync");
@@ -481,7 +469,7 @@ internal static class FastReconnectTests
                 Calls(detach, "ReleaseHeldFromPointer") &&
                 CalledBefore(releaseHeld, "OnDrop", "DropItem"),
                 "DetachFromContainersBeforeDestroy must clean up containers/UIs and call OnDrop before DropItem");
-            Assert(Calls(Method(coop, "HandleFastResumeCompleted"), "EndSoloSleepForRejoin") &&
+            Assert(Calls(Method(coop, "HandleDedicatedInPlaceReconnectCompleted"), "EndSoloSleepForRejoin") &&
                 GatesAwaitingWorldSync(Method(sleep, "get_Connected")) &&
                 Calls(Method(sleepPatches, "PreWakeUp"), "get_OwnsSleep"),
                 "SleepSync and SleepPatches must allow vanilla solo wake-up and clean solo sleep on fast resume");
@@ -497,7 +485,7 @@ internal static class FastReconnectTests
                 Calls(Method(windTotem, "ResetWindInputStream"), "Reset"),
                 "Gameplay Harmony hooks must stay gated during ClientAwaitingWorldSync and WindTotemSync.Clear must reset stream");
             Assert(Calls(Method(gameMenuPause, "get_InSession"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(coop, "HandleFastResumeCompleted"), "HandOffToSession"),
+                Calls(Method(coop, "HandleDedicatedInPlaceReconnectCompleted"), "HandOffToSession"),
                 "GameMenuPause must hand off Escape-menu clock ownership on fast resume");
             Assert(Method(sleep, "EndSoloSleepForRejoin").Body.Instructions.Count(i =>
                 i.Operand is MethodReference m && m.Name == "StopAllCoroutines") >= 2,
@@ -529,7 +517,6 @@ internal static class FastReconnectTests
             var furst = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.FurstMateCompat");
             var modSyncType = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ModSync");
             var savePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SavePatches");
-            var transferType = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SaveTransferSync");
             var prefabRegistry = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SharedPrefabRegistry");
             var shopPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShopPatches");
             var shipSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
@@ -553,10 +540,8 @@ internal static class FastReconnectTests
             Assert(guestConnIdx >= 0 && playingIdx > guestConnIdx && saveProfileIdx < 0 &&
                 Calls(Method(savePatches, "GuestConnected"), "get_CurrentMainMenuExitMode"),
                 "a native save in a retained or unpromoted guest copy never writes the local profile");
-            Assert(Calls(Method(transferType, "ValidateLiveWorldCompatibility"), "get_VerifiedIdenticalMods") &&
-                Calls(Method(transferType, "TryApplyVerifiedWorld"), "get_VerifiedIdenticalMods") &&
-                Calls(Method(prefabRegistry, "LiveWorldItemProblem"), "CatalogProblem"),
-                "SaveTransferSync and SharedPrefabRegistry must enforce exact catalog parity when mod sets match");
+            Assert(Calls(Method(prefabRegistry, "LiveWorldItemProblem"), "CatalogProblem"),
+                "retiring the save receiver does not remove validation from the shared item catalog");
             Assert(Calls(Method(shopPatches, "FinishBuy"), "CanAuthorSharedPrefab") &&
                 Calls(Method(missions, "RequestAccept"), "CanAuthorSharedPrefab"),
                 "ShopPatches.FinishBuy and MissionSync.RequestAccept must guard against unauthorable guest-only prefabs");

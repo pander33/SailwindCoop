@@ -27,6 +27,10 @@ internal static partial class Program
             object coop = FormatterServices.GetUninitializedObject(coopType);
             object dedicated = FormatterServices.GetUninitializedObject(sessionType);
             object transfer = Activator.CreateInstance(transferType, nonPublic: true);
+            // Exercise the binary-compatible public overload as well as the actual application instance.
+            // No peer or transport is initialized: an old consumer cannot restart Classic with this object.
+            object netStub = FormatterServices.GetUninitializedObject(assembly.GetType("SailwindCoop.Net.CoopNet", true));
+            object legacyConsumer = Activator.CreateInstance(transferType, new[] { netStub });
             var loading = gameType.GetField("currentlyLoading", statics);
             var playing = gameType.GetField("playing", statics);
             var resetRecovery = slotType.GetField("_activeResetRequiresRecovery", statics);
@@ -41,9 +45,14 @@ internal static partial class Program
                 var state = sessionType.GetProperty("State");
                 state.GetSetMethod(true).Invoke(dedicated, new object[] { Enum.Parse(state.PropertyType, name) });
             }
-            void SetTransfer(string name, object value) => transferType.GetField(name, hidden).SetValue(transfer, value);
-            object GetTransfer(string name) => transferType.GetField(name, hidden).GetValue(transfer);
-            void Invoke(string name, params object[] args) => transferType.GetMethod(name).Invoke(transfer, args);
+            var nativeSlot = Type.GetType("SaveSlots, Assembly-CSharp", true).GetField("currentSlot", statics);
+            object originalSlot = nativeSlot.GetValue(null);
+            void Invoke(string name, params object[] args)
+            {
+                MethodInfo method = transferType.GetMethod(name);
+                method.Invoke(transfer, args);
+                if (name != "Reset") method.Invoke(legacyConsumer, args);
+            }
 
             try
             {
@@ -79,43 +88,45 @@ internal static partial class Program
                 loading.SetValue(null, true);
                 Assert(!Manage(), "native staging is not a stable detached scene");
 
-                SetTransfer("_hostLoadSlot", 6);
-                SetTransfer("_loadPending", true);
-                SetTransfer("_stagedLoadPath", "pending-test-only");
-                SetTransfer("_receivedChunks", 2);
-                SetTransfer("_routineGen", 4);
-                SetTransfer("_loadEpoch", 10);
-                SetTransfer("_receiving", true);
-                SetTransfer("_expectedChunks", 3);
-                var heldAssembly = new byte[3];
-                SetTransfer("_assembled", heldAssembly);
-                object Packet(string entry, string count, object value)
+                var bootstrapType = assembly.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true);
+                object bootstrap = FormatterServices.GetUninitializedObject(bootstrapType);
+                sessionType.GetField("<Bootstrap>k__BackingField", hidden).SetValue(dedicated, bootstrap);
+                bootstrapType.GetProperty("StagedLoadPath", hidden).GetSetMethod(true).Invoke(bootstrap, new object[] { "pending-dedicated-test" });
+                coopType.GetProperty("SaveTransfer").GetSetMethod(true).Invoke(coop, new[] { transfer });
+                Flag("_loadingDedicatedStagedWorld", true);
+                nativeSlot.SetValue(null, 6);
+                string Stage() => (string)coopType.GetMethod("GetDedicatedStagedLoadPath", hidden).Invoke(coop, null);
+                Assert(Stage() == "pending-dedicated-test", "the WorldServer stage is held by the current client");
+                int callbacks = 0;
+                foreach (object receiver in new[] { transfer, legacyConsumer })
                 {
-                    Type packetType = transferType.GetMethod(entry).GetParameters()[0].ParameterType;
-                    object packet = Activator.CreateInstance(packetType);
-                    packetType.GetField(count).SetValue(packet, value);
-                    return packet;
+                    transferType.GetEvent("OnSaveLoaded").AddEventHandler(receiver, (Action<bool>)(_ => callbacks++));
+                    transferType.GetField("OnFastResumeCompleted").SetValue(receiver, (Action)(() => callbacks++));
+                    transferType.GetField("OnFastReconnectFallbackRequired").SetValue(receiver, (Action)(() => callbacks++));
+                    transferType.GetField("CanCompleteFastResume").SetValue(receiver, (Func<bool>)(() => { callbacks++; return true; }));
                 }
-                object begin = Packet("OnBegin", "TotalBytes", 1);
-                begin.GetType().GetField("ChunkCount").SetValue(begin, 1);
-                Invoke("OnBegin", begin);
+                object Packet(string entry, string field, object value)
+                {
+                    var p = Activator.CreateInstance(transferType.GetMethod(entry).GetParameters()[0].ParameterType);
+                    p.GetType().GetField(field).SetValue(p, value);
+                    return p;
+                }
+                Invoke("OnBegin", Packet("OnBegin", "RawBytes", -1));
+                Invoke("OnBegin", Packet("OnBegin", "ChunkCount", 1));
                 Invoke("OnChunk", Packet("OnChunk", "Data", new byte[] { 1 }));
                 Invoke("OnEnd", Packet("OnEnd", "Ok", true));
-                Assert((int)GetTransfer("_receivedChunks") == 2 && (int)GetTransfer("_expectedChunks") == 3 &&
-                    (bool)GetTransfer("_receiving") && object.ReferenceEquals(GetTransfer("_assembled"), heldAssembly) &&
-                    heldAssembly[0] == 0 && !(bool)transferType.GetProperty("Failed").GetValue(transfer),
-                    "detached save state must not accept Classic traffic, even for non-null snapshots");
                 Invoke("Reset");
-                Assert((int)GetTransfer("_receivedChunks") == 0 && (int)GetTransfer("_loadEpoch") == 11 &&
-                    (int)GetTransfer("_hostLoadSlot") == 6 && (int)GetTransfer("_routineGen") == 4 &&
-                    (bool)GetTransfer("_loadPending") && (string)GetTransfer("_stagedLoadPath") == "pending-test-only",
-                    "network reset invalidates transfer work but may not release the active native load");
-
+                Assert(callbacks == 0 && !(bool)transferType.GetProperty("Receiving").GetValue(transfer) &&
+                    !(bool)transferType.GetProperty("Failed").GetValue(transfer) && (float)transferType.GetProperty("Progress").GetValue(transfer) == 0f &&
+                    Stage() == "pending-dedicated-test" && (int)nativeSlot.GetValue(null) == 6,
+                    "reserved data, reconnect markers and a reset cannot promote a session or change its native slot/WorldServer stage");
                 loading.SetValue(null, false);
                 Invoke("Reset");
-                Assert((int)GetTransfer("_hostLoadSlot") == -1 && !(bool)GetTransfer("_loadPending") &&
-                    GetTransfer("_stagedLoadPath") == null && (int)GetTransfer("_routineGen") == 5,
-                    "after the native load completes, reset clears the retired slot bookkeeping");
+                Assert(Stage() == "pending-dedicated-test", "the retired receiver cannot release a WorldServer stage after native load either");
+                Flag("_loadingDedicatedStagedWorld", false);
+                coopType.GetField("_dedicatedSavedPrevSlot", hidden).SetValue(coop, 2);
+                coopType.GetMethod("RestoreDedicatedSlotState", hidden).Invoke(coop, null);
+                Assert(Stage() == null && (int)nativeSlot.GetValue(null) == 2, "real WorldServer teardown releases its own slot");
                 Flag("_inHostWorldCopy", false);
                 Flag("_loadedDedicatedWorldCopy", false);
                 Flag("_dedicatedSlotSaved", false);
@@ -123,6 +134,7 @@ internal static partial class Program
             }
             finally
             {
+                nativeSlot.SetValue(null, originalSlot);
                 loading.SetValue(null, beforeLoading);
                 playing.SetValue(null, beforePlaying);
                 resetRecovery.SetValue(null, beforeRecovery);

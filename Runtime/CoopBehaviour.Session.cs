@@ -247,7 +247,6 @@ namespace SailwindCoop.Runtime
             _loadedDedicatedPlayerId = System.Guid.Empty;
             _hasSessionLostRealtime = false;
             // A rejected resume invalidates network identity, not ownership of the live character.
-            SaveTransfer?.ClearLoadedWorldToken();
         }
 
         internal string CoopConfigSubDir => System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop");
@@ -374,7 +373,6 @@ namespace SailwindCoop.Runtime
 
         private void ApplyActiveClientSlotChanged()
         {
-            _loadedHostWorldProfileSlot = -1;
             Reconnect.Cancel();
             InvalidateLoadedHostWorld();
             JoinFailure = "";
@@ -438,27 +436,10 @@ namespace SailwindCoop.Runtime
                 GameState.currentShipyard != null);
         }
 
-        private void HandleFastResumeCompleted()
-        {
-            _inHostWorldCopy = true;
-            _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
-            _clientCoopWorldLoaded = true;
-            _fastReconnectInFlight = false;
-            GameMenuPause.HandOffToSession();
-            _hasSessionLostRealtime = false;
-            if (_activeJoinTarget != null) _loadedHostTarget = _activeJoinTarget;
-            Sleep?.EndSoloSleepForRejoin();
-            WindTotem?.Clear();
-            Charts?.Clear();
-            ClearNotice();
-            Plugin.Logger.LogInfo("[Coop] Fast in-place reconnect ready");
-        }
-
         private void HandleDedicatedInPlaceReconnectCompleted(DedicatedClientSession ded)
         {
             _inHostWorldCopy = true;
             _loadedDedicatedWorldCopy = !IsInOwnHostedBubbleWorld;
-            _loadedHostWorldProfileSlot = -1;
             _clientCoopWorldLoaded = true;
             _fastReconnectInFlight = false;
             _hasSessionLostRealtime = false;
@@ -908,7 +889,6 @@ namespace SailwindCoop.Runtime
                 Dedicated.Bootstrap.CommitStagedLoadFile();
                 _inHostWorldCopy = true;
                 _loadedDedicatedWorldCopy = !IsInOwnHostedBubbleWorld;
-                _loadedHostWorldProfileSlot = -1;
             }
             else
                 Dedicated.Bootstrap.ClearStagedLoadFile();
@@ -1707,12 +1687,10 @@ namespace SailwindCoop.Runtime
             ForgetCargoCarriers();
             _inHostWorldCopy = false;
             _loadedDedicatedWorldCopy = false;
-            _loadedHostWorldProfileSlot = -1;
             _loadingDedicatedStagedWorld = false;
             _discardDedicatedWorldOnLoadEnd = _expectedBorrowedTitle != null;
             Dedicated?.Bootstrap?.ClearStagedLoadFile();
             RestoreDedicatedSlotState();
-            SaveTransfer?.RestoreGuestSlot();
             _dedicatedSlotSaved = false;
             _fastReconnectInFlight = false;
             _fastReconnectFallbackPending = false;

@@ -612,20 +612,16 @@ internal static class ItemReliabilityTests
         using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath()))
         {
             var save = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.SavePatches");
-            var transfer = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.SaveTransferSync");
-            var load = transfer.NestedTypes.Single(type => type.Name.StartsWith("<LoadRoutine>", StringComparison.Ordinal));
-            var moveNext = Method(load, "MoveNext");
-            var apply = Method(transfer, "ApplyHostSave");
-            Assert(Calls(Method(save, "OpenWorldReadFile"), "GetStagedLoadPath") &&
+            var runtime = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+            var bootstrap = plugin.MainModule.Types.Single(t => t.Name == "ClientBootstrapSynthesizer");
+            var promote = Method(runtime, "CompleteDedicatedJoin");
+            Assert(Calls(Method(save, "OpenWorldReadFile"), "GetDedicatedStagedLoadPath") &&
+                !Calls(Method(save, "OpenWorldReadFile"), "GetStagedLoadPath") &&
                 Calls(Method(save, "PreSaveGame"), "get_ProtectLocalSlot") &&
-                !Calls(apply, "Commit") && !Calls(apply, "CommitVanillaSlot") &&
-                Calls(apply, "ClampSaveSlot") &&
-                Calls(apply, "IsDedicatedCoopSlot") &&
-                Calls(moveNext, "ButtonClick") &&
-                Calls(moveNext, "Invoke") &&
-                CalledBefore(moveNext, "ValidateLoadedWorld", "CommitVanillaSlot") && !Calls(moveNext, "Commit") &&
-                Methods(load).Any(method => method.HasBody && Calls(method, "RemoveStagedWorld")),
-                "guest slot can be committed before verification, bypass dedicated slot guards, or escape an unverified world");
+                CalledBefore(promote, "get_IsDedicatedPlaying", "CommitStagedLoadFile") &&
+                CalledBefore(promote, "get_SkipDiskStageForLocalHost", "CommitStagedLoadFile") &&
+                Calls(promote, "ClearStagedLoadFile") && Calls(Method(bootstrap, "CommitStagedLoadFile"), "CommitVanillaSlot"),
+                "only the confirmed WorldServer session can promote its staged slot; the local owner does not overwrite its native slot");
 
             var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
             var prepare = Method(items, "PrepareSealedCrate");
@@ -681,15 +677,16 @@ internal static class ItemReliabilityTests
             var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
             var components = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemComponents");
             var gate = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemStateGate");
-            var save = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.SaveTransferSync");
             var resolve = Method(items, "ResolveClient");
             Assert(resolve.Body.Instructions.Any(instruction => instruction.Operand is MethodReference called &&
                 called.DeclaringType.Name == "ItemSaveIdentity" && called.Name == "Contains") &&
                 Calls(resolve, "SaveLoaded") && !Calls(resolve, "FindUnclaimedMatch"), "snapshot correlation not used by resolver");
             Assert(Method(components, "SaveLoaded").Body.Instructions.Any(instruction => Equals(instruction.Operand, "loaded")), "resolver accepts objects without proof of save load");
-            var transfer = Method(save, "ApplyHostSave").Body.Instructions.Select(instruction => instruction.Operand as MethodReference).Where(value => value != null).ToList();
-            Assert(transfer.FindIndex(value => value.Name == "SetSaveBaseline") >= 0 &&
-                transfer.FindIndex(value => value.Name == "SetSaveBaseline") < transfer.FindIndex(value => value.Name == "MergeInto"), "snapshot captured after personal belt injection");
+            var synth = plugin.MainModule.Types.Single(type => type.Name == "ClientBootstrapSynthesizer");
+            var end = synth.Methods.Single(m => m.Name == "OnJoinBootstrapEnd" && m.Parameters.Count == 4);
+            Assert(CalledBefore(end, "SynthesizeSaveContainer", "SetSaveBaseline") &&
+                CalledBefore(end, "SetSaveBaseline", "SeedBootstrapItemRevisions") && !Calls(end, "MergeInto"),
+                "the accepted WorldServer snapshot supplies the item baseline and revisions, not a local Classic profile");
             Assert(Calls(Method(items, "TryApplyItemState"), "Apply") && Calls(Method(gate, "Apply"), "Commit"), "production state bypasses success commit helper");
             var callbacks = Methods(items).Where(method => method.HasBody && Calls(method, "TryApplyCrateMembership") && Calls(method, "TryApplyCargoMembership")).ToArray();
             Assert(callbacks.Any(method => method.Name.Contains("TryApplyItemState")), "state does not propagate both membership results");

@@ -127,7 +127,6 @@ namespace SailwindCoop.Runtime
         private bool _loadedDedicatedWorldCopy;
         // Ownership of the loaded Classic guest character survives transport/token invalidation.
         // Clear it only on an explicit slot change/reset or when actually replacing the scene.
-        private int _loadedHostWorldProfileSlot = -1;
         private int _clientProfileRevision;
         private int _cachedProfileRev = -1;
         private int _cachedProfileSlot = -1;
@@ -420,27 +419,6 @@ namespace SailwindCoop.Runtime
             Shipyard.Dispatch = OnGameMessage;
             Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); WorldAudioOcclusion.Clear(); };
             SaveTransfer = new SaveTransferSync() { CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot };
-            // Two facts, not one: the loaded world is a host's copy whenever the load finished, and
-            // the guest is in that host's session only if the session outlived the load.
-            SaveTransfer.OnSaveLoaded += current =>
-            {
-                _loadedHostWorldToken = SaveTransfer.LastLoadedWorldToken ?? "";
-                _loadedHostTarget = _activeJoinTarget ?? _sessionJoinTarget ?? _loadedHostTarget;
-                _inHostWorldCopy = true;
-                _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
-                _clientCoopWorldLoaded = current;
-                if (current)
-                {
-                    _hasSessionLostRealtime = false;
-                }
-                else
-                {
-                    MarkHostWorldDisconnected();
-                }
-            };
-            SaveTransfer.OnFastResumeCompleted = HandleFastResumeCompleted;
-            SaveTransfer.OnFastReconnectFallbackRequired = HandleFastReconnectFallbackRequired;
-            SaveTransfer.CanCompleteFastResume = () => _fastReconnectInFlight && _activeJoinTarget != null && CanFastReconnectTo(_activeJoinTarget);
             Mods = new ModSync()
             {
                 ClientLeave = reason => DisconnectSession(reason),

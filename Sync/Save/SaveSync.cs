@@ -151,8 +151,6 @@ namespace SailwindCoop.Sync
             {
                 string ded = coop.GetDedicatedStagedLoadPath();
                 if (ded != null) return File.Open(ded, mode);
-                string p2p = coop.SaveTransfer != null ? coop.SaveTransfer.GetStagedLoadPath() : null;
-                if (p2p != null) return File.Open(p2p, mode);
             }
             return OpenVanillaSlotRead(InstanceSlotPath(nativePath, SaveSlots.currentSlot), mode);
         }

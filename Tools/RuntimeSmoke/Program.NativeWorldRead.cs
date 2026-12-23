@@ -44,9 +44,8 @@ internal static partial class Program
         var router = PatchProcessor.GetOriginalInstructions(open);
         int IndexOf(string method) => router.FindIndex(instruction => instruction.operand is MethodInfo info && info.Name == method);
         Assert(IndexOf("Open") >= 0 && IndexOf("Open") < IndexOf("GetDedicatedStagedLoadPath") &&
-            IndexOf("GetDedicatedStagedLoadPath") < IndexOf("GetStagedLoadPath") &&
-            IndexOf("GetStagedLoadPath") < IndexOf("OpenVanillaSlotRead") && CountCalls(router, "Open") == 3,
-            "numbered backups and both private staging paths must still use the original File.Open");
+            IndexOf("GetDedicatedStagedLoadPath") < IndexOf("OpenVanillaSlotRead") && IndexOf("GetStagedLoadPath") < 0 &&
+            CountCalls(router, "Open") == 2, "numbered backups and the WorldServer stage must retain native File.Open; retired staging is unreachable");
 
         var pinned = PatchProcessor.GetOriginalInstructions(hooks.GetMethod("OpenPinnedWorldRead", hidden));
         Assert(CountCalls(pinned, "OpenVanillaSlotRead") == 1 && CountCalls(pinned, "ResolveSlotSavePath") == 1,
