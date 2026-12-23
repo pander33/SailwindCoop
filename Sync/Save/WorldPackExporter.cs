@@ -421,9 +421,8 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue) continue;
+                    if (!fleet.Houses[i]) continue;
                     ushort houseIdx = (ushort)obj.sceneIndex;
-                    if (!WorldPortCatalog.IsHouseSceneIndex(houseIdx) || !obj.extraSetting) continue;
                     if (importedHouseCrewId == Guid.Empty)
                         importedHouseCrewId = db.GetOrCreateGlobalSingleCrew().CrewId;
                     db.OwnedHouses[houseIdx] = importedHouseCrewId;

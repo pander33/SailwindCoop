@@ -36,6 +36,15 @@ internal static class Program
                         }
                         Check(Hash(dll) == latest.AssemblySha256 && Hash(Path.Combine(dir,"level24")) == latest.MissionSceneDigest &&
                             Hash(Path.Combine(dir,"globalgamemanagers.assets")) == latest.MissionMetadataDigest, "Wrong 1.0.6 binaries or scene.");
+                        var registerRopes = module.GetType("MooringSet").Methods.Single(m => m.Name == "Awake").Body.Instructions;
+                        int store = registerRopes.ToList().FindIndex(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld &&
+                            i.Operand.ToString() == "System.Int32 SaveableObject::sceneIndex");
+                        Check(store >= 5 && registerRopes[store - 5].Operand.ToString() == "System.Int32 SaveableObject::sceneIndex" &&
+                            registerRopes[store - 4].OpCode.Code == Mono.Cecil.Cil.Code.Ldloc_0 &&
+                            registerRopes[store - 3].OpCode.Code == Mono.Cecil.Cil.Code.Add &&
+                            registerRopes[store - 2].OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_1 &&
+                            registerRopes[store - 1].OpCode.Code == Mono.Cecil.Cil.Code.Add,
+                            "Fleet import requires MooringSet.Awake assigning verified parent+1+slot.");
                         Check(NativeGameplayShape.MooringLayout(module,label) == NativeMooringLayout.SavedLength,
                             "1.0.6 must restore the saved length after MoorTo.");
                         var load = module.GetType("SaveableObject").Methods.Single(m => m.Name == "Load").Body.Instructions;

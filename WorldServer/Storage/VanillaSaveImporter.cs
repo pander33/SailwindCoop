@@ -18,7 +18,7 @@ namespace SailwindCoop.WorldServer
         public float ExtraValue1;
         public float ExtraValue2;
         public bool HasCustomization;
-        internal bool HasTexture;
+        internal bool HasTypedHullCustomization, HasTexture;
         public int[] PartLayout = Array.Empty<int>();
         public int[] HullColors = Array.Empty<int>();
         public bool HasSailsList;
@@ -83,11 +83,6 @@ namespace SailwindCoop.WorldServer
         internal static bool HasSavedMooringLength(float slot, float length) =>
             slot >= 1f && slot < int.MaxValue && slot == Math.Floor(slot) && length > 0f && length <= 120f;
 
-        // Scene records for anchors and moored ropes are also marked extraSetting.
-        // Identify the hull independently of that ownership flag, in both Solo readers.
-        private static bool HasHullIdentity(int scene, bool hasCustomization) =>
-            hasCustomization || VesselCatalogService.Default.IsNativeSaveHull(scene);
-
         // Active 1.0.6 level24 SaveableObject identities, not ranges of arbitrary item parents:
         // NPCBoatController groups and WanderingStorm. The registered Cutter at 252 is a
         // legacy identity, not proof that the stock wandering storm is a player vessel.
@@ -106,9 +101,9 @@ namespace SailwindCoop.WorldServer
 
         internal sealed class FleetLayout
         {
-            internal readonly bool[] Owned;
+            internal readonly bool[] Owned, Houses;
             internal readonly List<Attachment> Links = new List<Attachment>();
-            internal FleetLayout(int count) { Owned = new bool[count]; }
+            internal FleetLayout(int count) { Owned = new bool[count]; Houses = new bool[count]; }
 
             internal void ApplyAttachments(WorldDatabase db, Dictionary<int, Guid> boatByScene)
             {
@@ -143,6 +138,44 @@ namespace SailwindCoop.WorldServer
             { Row = row; Parent = parent; Offset = offset; Anchor = anchor; SavedLength = savedLength; }
         }
 
+        // In stock level24 (Steam 27613042) each of these eight MooringSets
+        // has exactly four SaveableObject ropes. MooringSet.Awake assigns parent+1+i.
+        // Their Anchor components are authored at parent+9. A custom catalogue entry
+        // describes the hull only: it does not reserve any neighboring scene IDs.
+        private static bool StockAttachmentSlot(int id, out int parent, out int slot)
+        {
+            parent = (id / 10) * 10;
+            slot = id - parent;
+            switch (parent)
+            {
+                case 10: case 20: case 30: case 40: case 50: case 70: case 80: case 90:
+                    return (slot >= 1 && slot <= 4) || slot == 9;
+                default: return false;
+            }
+        }
+
+        private static bool TryStockAttachment(FleetScene row, Dictionary<int, FleetScene> hulls, out Attachment link)
+        {
+            link = default;
+            if (!StockAttachmentSlot(row.Id, out int parent, out int slot) ||
+                !hulls.TryGetValue(parent, out FleetScene hull) ||
+                !((row.Position - hull.Position).sqrMagnitude <= 120f * 120f)) return false;
+            bool anchor = slot == 9, saved = false;
+            if (anchor)
+            {
+                if (!(row.Value > 0.001f && row.Value <= 1.05f)) return false;
+            }
+            else
+            {
+                saved = HasSavedMooringLength(row.Value, row.Length);
+                // Old native saves have a dock slot but no stored linear length.
+                bool legacy = row.Value >= 1f && row.Value < int.MaxValue && row.Value == Math.Floor(row.Value) && row.Length == 0f;
+                if (!saved && !legacy && !(Math.Abs(row.Value) <= 0.001f)) return false;
+            }
+            link = new Attachment(row, parent, slot - 1, anchor, saved);
+            return true;
+        }
+
         // Resolve once, while detached: inspection and BOTH converters must use exactly
         // the same hull/attachment proof before reserving a destination. itemParentObject
         // also names docks and houses; a child item alone never identifies a boat.
@@ -153,12 +186,29 @@ namespace SailwindCoop.WorldServer
             if (layout.Owned.Length == 0) return null;
             var hulls = new Dictionary<int, FleetScene>();
             var undecided = new List<FleetScene>();
+            var identityConflicts = new HashSet<int>();
             for (int i = 0; i < rows.Count; i++)
             {
                 if (rows[i] == null) continue;
                 FleetScene row = read(rows[i]);
-                if (row.Id <= 0 || row.Id >= ushort.MaxValue || WorldPortCatalog.IsHouseSceneIndex((ushort)row.Id)) continue;
-                if (HasHullIdentity(row.Id, row.Rig))
+                if (row.Id <= 0 || row.Id >= ushort.MaxValue) continue;
+                bool registered = VesselCatalogService.Default.TryGetVessel(row.Id, out VesselCatalogEntry entry);
+                bool scenery = IsStockScenery(row.Id);
+                if (!row.Rig && (scenery || (registered && StockAttachmentSlot(row.Id, out _, out _))))
+                {
+                    if (registered || row.Id == 252)
+                    {
+                        identityConflicts.Add(row.Id);
+                        undecided.Add(row);
+                    }
+                    continue;
+                }
+                if (!scenery && registered && entry.IsHouse)
+                {
+                    layout.Houses[i] = row.Active;
+                    continue;
+                }
+                if (row.Rig || registered)
                 {
                     layout.Owned[i] = row.Active;
                     // The first owned native row supplies this ID's authoritative pose.
@@ -167,7 +217,7 @@ namespace SailwindCoop.WorldServer
                         hulls[row.Id] = row;
                     continue;
                 }
-                if (row.Active && (row.Id == 252 || !IsStockScenery(row.Id))) undecided.Add(row);
+                if (row.Active) undecided.Add(row);
             }
             if (undecided.Count == 0) return null;
             var parents = new HashSet<int>();
@@ -181,29 +231,18 @@ namespace SailwindCoop.WorldServer
 
             foreach (FleetScene row in undecided)
             {
-                // Both the legacy Cutter and the current native storm use 252. A storm
-                // has no deck, so do not strip attached cargo from an unverified 252.
                 bool cargo = parents.Contains(row.Id);
-                if (row.Id == 252 && !cargo) continue;
-                Attachment match = default;
-                if (!row.Texture && !cargo)
+                if (identityConflicts.Contains(row.Id))
                 {
-                    for (int offset = 0; offset < 10; offset++)
-                    {
-                        int parent = row.Id - offset - 1;
-                        if (!hulls.TryGetValue(parent, out FleetScene hull) ||
-                            !((row.Position - hull.Position).sqrMagnitude <= 120f * 120f)) continue;
-                        bool saved = offset < 8 && HasSavedMooringLength(row.Value, row.Length);
-                        bool anchor = !saved && row.Value > 0.001f && row.Value <= 1.05f;
-                        if (!saved && !anchor && !(offset < 8 && Math.Abs(row.Value) <= 0.001f)) continue;
-                        if (match.Parent != 0)
-                            return "Cannot identify one parent vessel for Solo attachment " + row.Id + ". The source save was not changed.";
-                        match = new Attachment(row, parent, offset, anchor, saved);
-                    }
+                    // A legacy or mod catalogue entry can share a native scenery/gear ID.
+                    // Price, ID and ownership bit cannot distinguish two object types.
+                    if (!row.Active && !cargo) continue;
+                    return "Cannot distinguish a vessel from the native object at Solo scene " + row.Id +
+                        (cargo ? " with attached cargo" : "") + ". The source save was not changed.";
                 }
-                if (match.Parent == 0)
+                if (row.Texture || cargo || !TryStockAttachment(row, hulls, out Attachment match))
                     return "Cannot identify active Solo scene object " + row.Id + (cargo ? " with attached cargo" : "") +
-                        ". Modded boats need a vessel identity known to the importer. The source save was not changed.";
+                        ". A modded hull or attachment needs an identity known to the importer. The source save was not changed.";
                 layout.Links.Add(match);
             }
             return null;
@@ -211,7 +250,7 @@ namespace SailwindCoop.WorldServer
 
         internal static string ReadFleet(ParsedVanillaSave parsed, out FleetLayout layout) =>
             ReadFleet(parsed.Objects, o => new FleetScene(o.SceneIndex, o.Position, o.ExtraSetting,
-                o.HasCustomization, o.HasTexture, o.ExtraValue, o.ExtraValue1), parsed.Prefabs,
+                o.HasTypedHullCustomization, o.HasTexture, o.ExtraValue, o.ExtraValue1), parsed.Prefabs,
                 p => p.CrateId <= 0 && (p.InventorySlot < 0 || p.InventorySlot >= 100) ? p.ItemParentObject : 0, out layout);
 
         private const int MaxSaveBytes = 64 * 1024 * 1024;
@@ -428,10 +467,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
                 ParsedSaveObject obj = parsed.Objects[i];
-                if (obj.SceneIndex > 0 &&
-                    obj.SceneIndex < ushort.MaxValue &&
-                    WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex) &&
-                    obj.ExtraSetting)
+                if (fleet.Houses[i])
                 {
                     if (importedHouseCrew == null)
                         importedHouseCrew = db.GetOrCreateGlobalSingleCrew();
@@ -685,6 +721,10 @@ namespace SailwindCoop.WorldServer
                         ExtraValue1 = GetFloat(inst, "extraValue1", 0f),
                         ExtraValue2 = GetFloat(inst, "extraValue2", 0f),
                         HasCustomization = custObj != null,
+                        // The detached reader has no mod CLR type hierarchy. A non-null
+                        // opaque value is not proof of a boat at a conflicting native ID.
+                        HasTypedHullCustomization = custObj is NrbfInstance typedRig &&
+                            string.Equals(typedRig.ClassName, "SaveBoatCustomizationData", StringComparison.Ordinal),
                         HasTexture = reader.Resolve(GetField(inst, "texture")) != null || reader.Resolve(GetField(inst, "textures")) != null,
                         PartLayout = partLayout,
                         HullColors = hullColors,

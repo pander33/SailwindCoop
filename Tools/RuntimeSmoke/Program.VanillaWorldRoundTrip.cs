@@ -518,6 +518,25 @@ internal static partial class Program
                 CheckRopes(ReadPack(target), expected);
             }
 
+            // The fifth offset is not a stock mooring, even beside a real native hull.
+            AddEntry(15, null, true);
+            object[] fifth = { Bytes(anchorSave), "fifth-mooring", null, null, null };
+            Assert(!(bool)importer.Invoke(null, fifth) && ((string)fifth[4]).Contains("15"),
+                "No fifth native mooring exists in the surveyed 1.0.6 Dhow.");
+            list.RemoveAt(0);
+
+            // An old nonzero dock slot with no saved length is a rope, never an anchor.
+            object firstRope = list.Cast<object>().Single(o => (int)nativeObject.GetField("sceneIndex").GetValue(o) == 11);
+            nativeObject.GetField("extraValue1").SetValue(firstRope, 0f);
+            object[] legacyRope = { Bytes(anchorSave), "legacy-dock-one", null, null, null };
+            Assert((bool)importer.Invoke(null, legacyRope), "Old dock 1 without a saved length was refused.");
+            var legacyHulls = ((System.Collections.IDictionary)db.GetField("Vessels").GetValue(legacyRope[2])).Values.Cast<object>();
+            object dhow = legacyHulls.Single(v => (ushort)vesselType.GetField("BoatIndex").GetValue(v) == 10);
+            var moorings = (System.Collections.IList)vesselType.GetField("Moorings").GetValue(dhow);
+            Assert(moorings.Count == 3 && (float)vesselType.GetField("AnchorLength").GetValue(dhow) == 0.6f &&
+                (float)moorings[0].GetType().GetField("SpringLength").GetValue(moorings[0]) == 8f * 1.05f,
+                "Nonzero legacy dock was assigned to the anchor or lost its geometry fallback.");
+
             // extraSetting on a factory hull from an unregistered content mod is
             // indistinguishable from an active scene prop. Never "succeed" and
             // place its cargo on shore; only the vessel catalogue or a rig identifies it.
@@ -531,7 +550,9 @@ internal static partial class Program
             nativeObject.GetField("extraSetting").SetValue(house, true);
             untypedRows.Add(house);
             untypedRows.Add(ObjectEntry(812, null)); // unrelated dock / shore parent
-            foreach (int i in new[] { 31, 100, 112, 121, 252, 253, 254 })
+            object normalStorm = ObjectEntry(252, null); // stock WanderingStorm does not own anything
+            untypedRows.Add(normalStorm);
+            foreach (int i in new[] { 31, 100, 112, 121, 253, 254 })
             {
                 object active = ObjectEntry(i, null); // unowned Dhow's rope, active NPCs and wandering storms
                 nativeObject.GetField("extraSetting").SetValue(active, true);
@@ -552,17 +573,25 @@ internal static partial class Program
             cargo.Add(Cargo(7402, 201));
             cargo.Add(Cargo(7403, 812));
             prefabs.SetValue(uncertain, cargo);
-            byte[] fleet = null;
+            Type catalogType = plugin.GetType("SailwindCoop.WorldServer.VesselCatalogService", true);
+            object catalogue = catalogType.GetProperty("Default").GetValue(null);
+            var register = catalogType.GetMethod("RegisterOrOverride");
+            void Register(int scene) => register.Invoke(catalogue, new[] { Activator.CreateInstance(register.GetParameters()[0].ParameterType,
+                scene, "Author test vessel", 0, false, false, false, 0, 0, 0.5f, 18f) });
+            Register(610);
+            object neighbor = ObjectEntry(610, null);
+            untypedRows.Insert(0, neighbor);
+            foreach (bool parentOwned in new[] { false, true })
             foreach (bool cargoOnUnknown in new[] { true, false })
             {
+                nativeObject.GetField("extraSetting").SetValue(neighbor, parentOwned);
                 if (cargoOnUnknown) cargo.Add(Cargo(7401, 611));
                 else cargo.RemoveAt(cargo.Count - 1);
                 byte[] originalFleet = Bytes(uncertain);
-                if (cargoOnUnknown) fleet = originalFleet;
-                string badName = "untyped-611-" + (cargoOnUnknown ? "loaded" : "empty");
+                string badName = "untyped-611-" + (parentOwned ? "owned-" : "unowned-") + (cargoOnUnknown ? "loaded" : "empty");
                 object[] attempt = { originalFleet, badName, null, null, null };
                 Assert(!(bool)importer.Invoke(null, attempt) && attempt[2] == null &&
-                    ((string)attempt[4]).Contains("611"), "CLI silently lost or promoted ambiguous owned scene 611 (" + badName + ").");
+                    ((string)attempt[4]).Contains("611"), "NRBF importer silently lost or promoted ambiguous owned scene 611 (" + badName + ").");
                 void Refused(Action importAction, string mode)
                 {
                     bool rejected = false;
@@ -592,11 +621,10 @@ internal static partial class Program
 
             // An author-registered factory boat needs no customization payload.
             // A house or unrelated dock with items is not itself a vessel.
-            Type catalogType = plugin.GetType("SailwindCoop.WorldServer.VesselCatalogService", true);
-            object catalogue = catalogType.GetProperty("Default").GetValue(null);
-            var register = catalogType.GetMethod("RegisterOrOverride");
-            register.Invoke(catalogue, new[] { Activator.CreateInstance(register.GetParameters()[0].ParameterType,
-                611, "Author test vessel", 0, false, false, false, 0, 0, 0.5f, 18f) });
+            Register(611);
+            untypedRows.Remove(neighbor);
+            cargo.Add(Cargo(7401, 611));
+            byte[] fleet = Bytes(uncertain);
             void CheckRegistered(object state)
             {
                 var ids = (System.Collections.IDictionary)db.GetField("VesselByBoatIndex").GetValue(state);
@@ -611,27 +639,45 @@ internal static partial class Program
                     "Cargo custody changed on a registered hull, house or dock.");
             }
             object[] known = { fleet, "registered-factory", null, null, null };
-            Assert((bool)importer.Invoke(null, known), "Registered factory hull refused by CLI: " + known[4]);
+            Assert((bool)importer.Invoke(null, known), "Registered factory hull refused by NRBF importer: " + known[4]);
             CheckRegistered(known[2]);
-            cargo.Add(Cargo(7401, 611));
             string registeredTarget = Path.Combine(tempRoot, "registered-factory");
             pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null,
                 new[] { uncertain, fleet, registeredTarget, "Registered factory", (object)player });
             CheckRegistered(ReadPack(registeredTarget));
 
-            cargo.Add(Cargo(7404, 252)); // native storm and legacy Cutter share this index; do not silently shed the cargo
-            byte[] collision = Bytes(uncertain);
-            object[] ambiguous252 = { collision, "legacy-hull-or-storm", null, null, null };
-            Assert(!(bool)importer.Invoke(null, ambiguous252) && ambiguous252[2] == null &&
-                ((string)ambiguous252[4]).Contains("252"), "A legacy Cutter carrying cargo was silently interpreted as a storm.");
-            string collidedTarget = Path.Combine(tempRoot, "legacy-hull-or-storm");
-            bool collisionRefused = false;
-            try { publish.Invoke(null, new object[] { collision, collidedTarget, "Ambiguous Cutter", (Func<bool>)(() => true) }); }
-            catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException && ex.InnerException.Message.Contains("252"))
-            { collisionRefused = true; }
-            Assert(collisionRefused && !Directory.Exists(collidedTarget) &&
-                Directory.GetFileSystemEntries(tempRoot, ".legacy-hull-or-storm-staging-*").Length == 0,
-                "Ambiguous Cutter publication mutated a target.");
+            nativeObject.GetField("extraSetting").SetValue(normalStorm, true);
+            foreach (bool catalogueOverride in new[] { false, true })
+            foreach (bool haveCargo in new[] { false, true })
+            {
+                if (catalogueOverride) Register(252); // even an explicit price/name is not per-row proof
+                if (haveCargo) cargo.Add(Cargo(7404, 252));
+                byte[] collision = Bytes(uncertain);
+                object[] ambiguous252 = { collision, "legacy-hull-or-storm", null, null, null };
+                Assert(!(bool)importer.Invoke(null, ambiguous252) && ambiguous252[2] == null &&
+                    ((string)ambiguous252[4]).Contains("252"), "A legacy Cutter carrying cargo was silently interpreted as a storm.");
+                string collidedTarget = Path.Combine(tempRoot, "legacy-hull-or-storm");
+                bool collisionRefused = false;
+                try { publish.Invoke(null, new object[] { collision, collidedTarget, "Ambiguous Cutter", (Func<bool>)(() => true) }); }
+                catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException && ex.InnerException.Message.Contains("252"))
+                { collisionRefused = true; }
+                Assert(collisionRefused && !Directory.Exists(collidedTarget) &&
+                    Directory.GetFileSystemEntries(tempRoot, ".legacy-hull-or-storm-staging-*").Length == 0,
+                    "Ambiguous Cutter publication mutated a target.");
+                if (haveCargo) cargo.RemoveAt(cargo.Count - 1);
+            }
+
+            // An actual native customization record does distinguish a mod's hull at a reserved scene ID.
+            nativeObject.GetField("customization").SetValue(normalStorm, worldRig);
+            object[] explicitHull = { Bytes(uncertain), "typed-legacy-hull", null, null, null };
+            Assert((bool)importer.Invoke(null, explicitHull) &&
+                ((System.Collections.IDictionary)db.GetField("VesselByBoatIndex").GetValue(explicitHull[2])).Contains((ushort)252),
+                "A positively typed owned hull was lost because its index is shared with stock scenery.");
+
+            Register(11);
+            object[] pricedRope = { Bytes(anchorSave), "catalogue-vs-real-rope", null, null, null };
+            Assert(!(bool)importer.Invoke(null, pricedRope) && ((string)pricedRope[4]).Contains("11"),
+                "A catalogue-only hull identity silently promoted a real native Dhow mooring.");
         });
     }
 }
