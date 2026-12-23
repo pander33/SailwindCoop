@@ -29,9 +29,9 @@ internal static partial class Program
                 m.Parameters.Any(p => p.ParameterType.Name == "CoopNet") ||
                 m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.DeclaringType.Name == "CoopNet")),
             "the mod check knows only the WorldServer session");
-        Assert(!coop.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference call &&
-                call.DeclaringType.Name == "ModSync" && (call.Name == "OnManifest" || call.Name == "OnResult" || call.Name == "OnFileRequest")),
-            "a game message cannot start a mod check past the admission stage");
+        Assert(!coop.Methods.Single(m => m.Name == "OnGameMessage").Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                call.DeclaringType.Name == "ModSync"),
+            "the mod check gets its messages only from the admission stage of the session");
         var tickCalls = mod.Methods.Single(m => m.Name == "Tick").Body.Instructions
             .Select(i => (i.Operand as MethodReference)?.Name).ToList();
         int tickCheck = tickCalls.IndexOf("TickPendingCheck");
@@ -41,6 +41,11 @@ internal static partial class Program
                 : tickCalls.IndexOf("TickTransfers") >= 0 && tickCalls.IndexOf("TickTransfers") < tickCheck &&
                   tickCalls.IndexOf("CheckStall") > tickCheck),
             "Full keeps transfer processing before the check and stall processing after it; Thunderstore has neither");
+        // The feature list needs Unity, so the sending itself is checked in the code.
+        var reply = mod.Methods.Single(m => m.Name == "SendResult").Body.Instructions.ToList();
+        int route = reply.FindIndex(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldfld && i.Operand is FieldReference f && f.Name == "_dedicatedSendResult");
+        Assert(route >= 0 && reply.Skip(route).Any(i => i.Operand is MethodReference call && call.Name == "Invoke"),
+            "the player's answer must reach the server, or the join hangs");
         Assert(mod.Methods.Single(m => m.Name == "SendResult").Body.Instructions
             .Any(i => i.Operand is MethodReference call && call.Name == "DedicatedAdmissionFeatures"),
             "the real mod reply uses the transport-independent feature selection");
@@ -80,6 +85,27 @@ internal static partial class Program
         var view = type.GetMethod("BuildView").Invoke(sync, null);
         Assert((string)view.GetType().GetField("Text").GetValue(view) == (string)message.GetValue(sync),
             "view must not attempt to obtain a Classic host on Dedicated disconnect");
+        var problem = type.GetField("_clientSimulationProblem", privateInstance);
+        var sent = new System.Collections.Generic.List<object>();
+        connected = true;
+        setWaiting();
+        reads = 2;
+        type.GetField("_dedicatedSendResult", privateInstance).SetValue(sync, new Action<object>(sent.Add));
+        problem.SetValue(sync, "a required mod is missing");
+        type.GetMethod("JoinAnyway").Invoke(sync, null);
+        Assert(sent.Count == 0 && phase.GetValue(sync).ToString() == "Deciding" &&
+            (string)type.GetMethod("WorldSettingsProblem", privateInstance).Invoke(sync, new object[] { false, false }) == "a required mod is missing",
+            "a required difference cannot be skipped");
+        problem.SetValue(sync, null);
+        var files = type.GetField("_dedicatedSendFileRequest", privateInstance);
+        if (files != null)
+        {
+            var asked = new System.Collections.Generic.List<object>();
+            files.SetValue(sync, new Action<object>(asked.Add));
+            var request = type.GetMethod("SendFileRequest", privateInstance);
+            request.Invoke(sync, new[] { Activator.CreateInstance(request.GetParameters().Single().ParameterType) });
+            Assert(asked.Count == 1, "a file request reaches the server");
+        }
         setWaiting();
         reset.Invoke(sync, null);
         tick.Invoke(sync, null);

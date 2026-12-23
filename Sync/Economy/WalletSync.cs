@@ -52,8 +52,6 @@ namespace SailwindCoop.Sync
                 {
                     FromNetId = myNetId, ToNetId = toNetId, Currency = (byte)currency, Amount = amount,
                 };
-                // A retained world copy or Solo must never debit through an absent route.
-                if (!SessionGateway.IsDedicatedPlaying) return "No active session";
                 if (Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsHandTransfers == true)
                     return "This world requires a confirmed hand offer.";
                 // Same reliable channel as earlier wallet changes. A delayed
@@ -357,7 +355,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (SessionGateway.IsConnected() && SessionGateway.IsDedicatedPlaying) TickDedicated();
+                if (SessionGateway.IsDedicatedPlaying) TickDedicated();
             }
             catch (Exception e) { Plugin.Logger.ReportError("[Wallet] Tick failed", e, ref _tickFailures); }
         }
@@ -497,7 +495,7 @@ namespace SailwindCoop.Sync
         /// <summary>
         /// Client, shared wallet: the game has just taken a recovery fee from the balance it sees,
         /// which is the crew's. Whoever is recovered pays: the amount goes back before it is sent
-        /// to the host, and the same share is taken from the money set aside.
+        /// to the server, and the same share is taken from the player's personal reserve there.
         /// </summary>
         /// <returns>What the player paid.</returns>
         internal int MoveFeeToOwn(int currency, int taken, float share)

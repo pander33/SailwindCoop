@@ -649,7 +649,7 @@ if (c == null) throw new Exception("CoopBehaviour missing");
 if (c.Missions == null || c.Wallet == null)
     throw new Exception("MissionSync or WalletSync missing");
 
-bool postalSupported = c.Net.Role == Role.Host
+bool postalSupported = SessionGateway.IsBubbleLeader()
     ? PostalExpansionCompat.SyncEnabled
     : Dev.Get<bool>(typeof(PostalExpansionCompat), "GuestBoard");
 
@@ -690,7 +690,7 @@ string nonPostalSig = string.Join("|", nonPostalParts.ToArray());
 bool shared = c.Wallet.Shared;
 bool walletReady = WalletSync.Ready;
 int currencyCount = WalletSync.CurrencyCount;
-var pendingCol = Dev.Get(c.Wallet, "_pending") as ICollection;
+var pendingCol = Dev.Get(c.Wallet, "_dedicatedPending") as ICollection;
 var cargoTrades = Dev.Get(typeof(CoopProfile), "CargoTrades");
 var cargoPending = cargoTrades != null ? Dev.Get(cargoTrades, "Pending") as ICollection : null;
 int pendingCount = (pendingCol != null ? pendingCol.Count : 0) + (cargoPending != null ? cargoPending.Count : 0);

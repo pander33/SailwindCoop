@@ -238,7 +238,7 @@ Domain notes:
   fit only at the host's offset. Clients elsewhere keep theirs. A client's recovery skips `Recovery.RecoverBoat`
   and sets `boatRecovered` itself; the player is refilled and, off a boat, moved to his port.
   Whoever is recovered pays: with a shared wallet the fee is put back before it reaches the host
-  and taken from the client's money set aside (`WalletSync.MoveFeeToOwn`). The dark screen is
+  and taken from the player's personal reserve on the server (`WalletSync.MoveFeeToOwn`). The dark screen is
   the personal sleep; `SleepSync.TickRecovery` ends a recovery that lasts over 120 s, and
   that cancels the game's coroutines too: in a session `DoRecoverPlayer` and `RecoverBoat` are
   stepped by `RecoveryPatches.Run` under a generation number that `Cancel` and every new
@@ -325,24 +325,20 @@ Domain notes:
   purging `Handovers`), unclaims active/starter boats, preserves earned `GlobalSingleCrew.Treasury` in
   `single_crew`, and prunes orphaned `ModStateScope.Player`/`Vessel`/`Item` entries in `ModApiStore` both
   live (emitting `Deleted` deltas) and at each `CrewMutation` step during WAL replay.
-- **Mods:** after `HelloAck` the host sends `ModManifest` (107) and starts the world transfer only on
-  the client's `ModSyncResult` (108); member state `CheckingMods`. A client with the same mods answers
+- **Mods:** during the handshake the `WorldServer` sends `ModManifest` (107) and admits the client only
+  after its `ModSyncResult` (108); the session is in `CheckingMods`. A client with the same mods answers
   by itself; otherwise the F8 **Mods** section offers Download / Join anyway / Cancel. Files are
   requested by manifest index (109–111), staged in `BepInEx/cache/SailwindCoop/modsync`, checked by
-  size and SHA-256 and moved into `plugins` without overwriting anything; then the game must be
-  restarted. Only missing mods are installed. Better Fishing, Better Storm, Climate, Throwing
-  Hooks and Mission Rework require matching loaded builds on both machines and their co-op adapters must start.
-  Climate also checks the configured calendar and shared wind settings. Other manifest
-  differences can be accepted in the Mods section. Config section `Mods` (`ShareMods` is on by
-  default). The pure parts (`ModPathRules`, `ModCatalog`, `ModTransfer`) are covered by RuntimeSmoke.
-  `ModManifest` also carries the host's values of `ModCatalog.SimulationSettings` (config entries of
+  size and SHA-256 and installed into `plugins`; then the game must be restarted. The server decides
+  which mods are required and names the problem in the manifest; a required difference cannot be
+  skipped, other differences can be accepted in the Mods section. An embedded host offers its files
+  with `Mods/ShareMods` (on by default). The pure parts (`ModPathRules`, `ModCatalog`, `ModTransfer`)
+  are covered by RuntimeSmoke.
+  `ModManifest` also carries the server's values of `ModCatalog.SimulationSettings` (config entries of
   other mods that change the shared world, read through each plugin's `Config` by section and key;
-  `ModLimits.MaxSettings = 192` in Protocol 131 to cover all 67 rules plus build signatures and
-  `regions.json` without truncation);
-  the client lists differing ones in the Mods section and the log. A setting goes on
-  that list only when it changes what both machines simulate.
-  Fixed-folder bundle validation (`ModCatalog.TryFixedFolderPackage` / `FixedFolderProblem` and
-  `WorldContentCompat.BuildSignature`) covers `Shattered Seas` (`ShatteredSeasExpansion`,
+  `ModLimits.MaxSettings = 192`); the client lists differing ones in the Mods section and the log. A
+  setting goes on that list only when it changes what both machines simulate.
+  Fixed-folder bundle validation (`ModCatalog.TryFixedFolderPackage` / `FixedFolderProblem`) covers `Shattered Seas` (`ShatteredSeasExpansion`,
   `Shattered Seas Small`), `Better Ports` (`betterports`, `betterportsscenery`), and `Crystal Isles
   Sail Pack` (`s_topsail_gaff_135`), verifying bundle presence and hashes before the guest slot is
   written. The snapshot
@@ -529,19 +525,13 @@ Domain notes:
   Steam player is blocked until the next session. `libs/steam_api64.dll` is in git and ships in both
   editions. Two copies
   on one PC share a SteamID, so this transport can only be tested on two machines.
-- **Money:** two modes, the host chooses (`Economy/SharedWallet`, the Money row in the F8 SESSION
-  card). *Shared*: the host's `PlayerGold.currency` is the crew's wallet. A
-  client sets its own money aside (kept in its profile through `WalletSync.WalletForProfile`),
-  shows the host's balance in `PlayerGold.currency` and lets the game spend against it;
-  `WalletSync.Tick` sends what changed as `WalletDelta` (116) and the host answers with
-  `WalletState` (115, balance plus `AckSeq`). Rewards are not divided and hand-to-hand is off.
-  *Personal* (default): wallets are personal (`PlayerGold.currency` on each machine; shops, shipyard and
-  cargo run against the acting player's own wallet). A delivery reward is paid by the game into
-  the host's wallet and `MissionSync.ForwardReward` divides it equally between the host and the
-  `Ready` clients (`Sync/Economy/WalletShare.cs`; the remainder stays with the host; reputation is not
-  divided). `Sync/Economy/WalletSync.cs` lets a player give money to another: `MoneyTransfer` (113, both
-  directions) is debited by the giver, routed by the host and credited by the receiver; money with
-  no receiver comes back with `Returned`. The only way to give is hand to
+- **Money:** the `WorldServer` owns every balance, `PlayerGold.currency` only shows it. The server
+  setting selects the personal or the crew wallet; the crew wallet disables handing money to a crewmate.
+  `WalletSync.Tick` sends what the game changed as `WalletDelta` (116), the server answers with
+  `WalletState` (115, balance, `Shared` and `AckSeq`); changes that are not acknowledged yet stay on top
+  of the snapshot. `MoneyTransfer` (113) is moved by the server; the receiver only shows a notice and
+  must not credit its wallet, or the change would be sent back and counted twice. A transfer that was
+  not completed comes back with `Returned`. The only way to give is hand to
   hand (`Runtime/UI/MoneyHandUI.cs`): look at a player within
   3 m and hold `UI.GiveKey` (H); the wheel sets the amount, the other player presses the key to
   take. That adds `MoneyOffer` (114: Offer / Withdraw / Take), which moves no money — on `Take`

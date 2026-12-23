@@ -316,15 +316,6 @@ namespace SailwindCoop.Net
             return false;
         }
 
-        internal bool ReadyPlayerSupports(uint netId, ModFeatures required)
-        {
-            if (Role != Role.Host) return false;
-            foreach (var session in _sessions.Values)
-                if (session.HandshakeDone && session.JoinState == MemberJoinState.Ready &&
-                    session.PlayerNetId == netId && (session.ModFeatures & required) == required) return true;
-            return false;
-        }
-
         internal ulong AuthenticatedClassicSteamHost => Role == Role.Client && OverSteam
             ? _tunnel.ClientHostAccount : 0UL;
 

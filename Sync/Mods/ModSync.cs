@@ -388,14 +388,13 @@ namespace SailwindCoop.Sync
             DropDownload();
 #endif
             Count(out int missing, out int different);
-            bool dedicated = _dedicatedClientActive;
             if (!SendResult(ModSyncDecision.Proceed)) return;
             _phase = Phase.Idle;
             var text = new StringBuilder("Joined with a different mod set (" + missing + " missing, " + different +
                                          " different). Some things may not match the host.");
             AppendSettings(text);
             _message = text.ToString();
-            if (dedicated) _dedicatedLocalMods.Record(_localOnly);
+            _dedicatedLocalMods.Record(_localOnly);
             ClearDedicatedContext();
         }
 

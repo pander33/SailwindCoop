@@ -4989,6 +4989,18 @@ internal static partial class Program
         }
     }
 
+    // The plugin has no logger outside the game, so a method that logs would fail there.
+    private static void WithPluginLog(Assembly asm, List<string> lines, Action check)
+    {
+        var logger = asm.GetType("SailwindCoop.Plugin", true).GetProperty("Logger", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+        object previous = logger.GetValue(null);
+        var sink = new BepInEx.Logging.ManualLogSource("smoke");
+        sink.LogEvent += (sender, entry) => lines.Add(entry.Data?.ToString());
+        logger.SetValue(null, Activator.CreateInstance(logger.PropertyType, sink, true));
+        try { check(); }
+        finally { logger.SetValue(null, previous); }
+    }
+
     internal static void WithRuntimeAssembly(Action<Assembly> check)
     {
         string pluginPath = ItemReliabilityTests.PluginPath();

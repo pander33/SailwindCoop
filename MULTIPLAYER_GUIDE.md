@@ -528,8 +528,7 @@ Economy Overhaul (1.1.5–1.2.2) keeps one economy, one set of loans, and one se
   (each game sails its own), cargo water damage and fragile damage. A guest may see a trader the
   host does not, or a slightly different condition on the same crate.
 - Install it on every player or on none. With it on a guest only, it treats the host's world as a
-  first installation (market stock cleared, a preparation before play); the F8 Mods section warns
-  about this.
+  first installation (market stock cleared, a preparation before play).
 
 ## Crew Status And Session Access
 

@@ -68,6 +68,39 @@ internal static partial class Program
                     ((int[])type.GetField("_dedicatedBaseline", Hidden).GetValue(sync)).SequenceEqual(balances),
                     "the live wallet ingress projects the server's canonical personal balance and resets its baseline");
 
+                // The server moves the money. A local credit would go back to it as a wallet change and count twice.
+                var transferType = asm.GetType("SailwindCoop.Net.MoneyTransferMsg", true);
+                var pending = (System.Collections.ICollection)type.GetField("_dedicatedPending", Hidden).GetValue(sync);
+                var log = new System.Collections.Generic.List<string>();
+                string Told(byte currency, bool returned)
+                {
+                    type.GetProperty("WalletText").SetValue(sync, "-");
+                    object transfer = Activator.CreateInstance(transferType);
+                    transferType.GetField("FromNetId").SetValue(transfer, 41u);
+                    transferType.GetField("Currency").SetValue(transfer, currency);
+                    transferType.GetField("Amount").SetValue(transfer, 10);
+                    transferType.GetField("Returned").SetValue(transfer, returned);
+                    WithPluginLog(asm, log, () => type.GetMethod("OnMoneyTransfer").Invoke(sync, new[] { transfer }));
+                    type.GetMethod("FlushDedicatedDelta", Hidden).Invoke(sync, null);
+                    Assert(balances.SequenceEqual(new[] { 50, 7, 9, 10 }) && pending.Count == 0,
+                        "a transfer notice must not change the wallet: currency " + currency + ", returned " + returned);
+                    return (string)type.GetProperty("WalletText").GetValue(sync);
+                }
+                Assert(Told(0, false).StartsWith("received 10") && Told(0, true).StartsWith("got back 10"), "the player learns about both: " + string.Join("; ", log));
+                Assert(Told(9, false) == "-", "an unknown currency is ignored");
+                playing.SetValue(null, false);
+                Assert(Told(0, false) == "-", "no notice before the wallet exists");
+                playing.SetValue(null, true);
+
+                var fee = type.GetMethod("MoveFeeToOwn", Hidden);
+                Assert((int)fee.Invoke(sync, new object[] { 0, 5, 1f }) == 5 && balances[0] == 50, "a personal wallet has already paid the fee");
+                var crew = type.GetField("_dedicatedShared", Hidden);
+                bool CanGive() => (bool)type.GetMethod("CanHandTransferTo", Hidden).Invoke(sync, new object[] { 41u });
+                Assert(!(bool)type.GetProperty("Shared").GetValue(sync) && CanGive(), "personal wallets allow giving");
+                crew.SetValue(sync, true);
+                Assert((bool)type.GetProperty("Shared").GetValue(sync) && !CanGive(), "a crew with one wallet has nothing to hand over");
+                crew.SetValue(sync, false);
+
                 Phase("WaitingCatchUp");
                 Assert(!(bool)exact.Invoke(sync, null) && Give() == "No active session" && balances[0] == 50,
                     "catch-up neither offers nor debits money");
