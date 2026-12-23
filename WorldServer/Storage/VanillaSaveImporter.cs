@@ -19,6 +19,12 @@ namespace SailwindCoop.WorldServer
         public float ExtraValue2;
         public bool HasCustomization;
         internal bool HasTypedHullCustomization, HasTexture;
+        // Detached reverse-export validation only. These observations are not world state and
+        // do not select a hull, change import defaults, or qualify a native scene.
+        internal int SerializedMastSlots = -1;
+        internal bool HasSerializedPartOptions, HasSerializedHullColors;
+        internal int SerializedSailCount = -1;
+        internal bool HasExactNativeSails;
         public int[] PartLayout = Array.Empty<int>();
         public int[] HullColors = Array.Empty<int>();
         public bool HasSailsList;
@@ -266,6 +272,7 @@ namespace SailwindCoop.WorldServer
         private sealed class NrbfClassDef
         {
             public string Name;
+            public int LibraryId;
             public string[] FieldNames;
             public byte[] BinaryTypes;
             public object[] AdditionalInfos;
@@ -273,7 +280,8 @@ namespace SailwindCoop.WorldServer
 
         private sealed class NrbfInstance
         {
-            public string ClassName;
+            public NrbfClassDef Definition;
+            public string ClassName => Definition.Name;
             public readonly Dictionary<string, object> Fields = new Dictionary<string, object>(StringComparer.Ordinal);
         }
 
@@ -599,7 +607,17 @@ namespace SailwindCoop.WorldServer
             return "inv:" + nonBeltSlot;
         }
 
-        public static bool TryParse(byte[] rawSaveBytes, out ParsedVanillaSave result, out string error)
+        public static bool TryParse(byte[] rawSaveBytes, out ParsedVanillaSave result, out string error) =>
+            TryParseCore(rawSaveBytes, null, null, out result, out error);
+
+        // Only the detached reverse publisher needs to prove the exact typed source list.
+        // Ordinary inbound data still uses the permissive projection below.
+        internal static bool TryParseNativeCopy(byte[] bytes, string sailListType, string gameAssembly,
+            out ParsedVanillaSave result, out string error) =>
+            TryParseCore(bytes, sailListType, gameAssembly, out result, out error);
+
+        private static bool TryParseCore(byte[] rawSaveBytes, string sailListType, string gameAssembly,
+            out ParsedVanillaSave result, out string error)
         {
             result = null;
             error = null;
@@ -616,7 +634,7 @@ namespace SailwindCoop.WorldServer
 
             try
             {
-                var reader = new NrbfParser(rawSaveBytes);
+                var reader = new NrbfParser(rawSaveBytes, sailListType != null);
                 NrbfInstance root = reader.ParseRoot();
                 if (root == null || !root.ClassName.StartsWith("SaveContainer", StringComparison.Ordinal))
                 {
@@ -694,15 +712,27 @@ namespace SailwindCoop.WorldServer
                     int[] hullColors = Array.Empty<int>();
                     bool hasSailsList = false;
                     NetSailConfiguration[] sails = Array.Empty<NetSailConfiguration>();
+                    int serializedMastSlots = -1, serializedSailCount = -1;
+                    bool exactSails = false;
+                    bool hasPartOptions = false, hasColors = false;
                     if (custObj is NrbfInstance custInst)
                     {
-                        partLayout = ExtractIntList(reader, GetField(custInst, "partActiveOptions"));
-                        if (reader.Resolve(GetField(custInst, "customColors")) is int[] hc && hc.Length > 0)
-                            hullColors = (int[])hc.Clone();
+                        serializedMastSlots = (reader.Resolve(GetField(custInst, "masts")) as bool[])?.Length ?? -1;
+                        object parts = GetField(custInst, "partActiveOptions");
+                        object resolvedParts = reader.Resolve(parts);
+                        hasPartOptions = resolvedParts is NrbfInstance || resolvedParts is int[];
+                        partLayout = ExtractIntList(reader, parts); // keep the reader's original reference-depth budget
+                        if (reader.Resolve(GetField(custInst, "customColors")) is int[] hc)
+                        {
+                            hasColors = true;
+                            if (hc.Length > 0) hullColors = (int[])hc.Clone();
+                        }
                         object sailsField = reader.Resolve(GetField(custInst, "sails"));
                         if (sailsField != null)
                         {
                             hasSailsList = true;
+                            if (sailListType != null)
+                                exactSails = ObserveNativeSails(reader, sailsField, sailListType, gameAssembly, out serializedSailCount);
                             sails = ExtractSailsList(reader, sailsField);
                         }
                     }
@@ -726,6 +756,11 @@ namespace SailwindCoop.WorldServer
                         HasTypedHullCustomization = custObj is NrbfInstance typedRig &&
                             string.Equals(typedRig.ClassName, "SaveBoatCustomizationData", StringComparison.Ordinal),
                         HasTexture = reader.Resolve(GetField(inst, "texture")) != null || reader.Resolve(GetField(inst, "textures")) != null,
+                        SerializedMastSlots = serializedMastSlots,
+                        SerializedSailCount = serializedSailCount,
+                        HasExactNativeSails = exactSails,
+                        HasSerializedPartOptions = hasPartOptions,
+                        HasSerializedHullColors = hasColors,
                         PartLayout = partLayout,
                         HullColors = hullColors,
                         HasSailsList = hasSailsList,
@@ -820,6 +855,36 @@ namespace SailwindCoop.WorldServer
             }
             return Array.Empty<int>();
         }
+
+        // Native List<T> serializes its capacity as _items, but only [0.._size)
+        // is enumerated by the game. Never use a normalized/capped count as proof of that list.
+        private static bool ObserveNativeSails(NrbfParser reader, object raw, string listType, string gameAssembly,
+            out int count)
+        {
+            count = -1;
+            if (!(raw is NrbfInstance list) || list.ClassName != listType ||
+                !reader.IsCoreLibrary(list.Definition.LibraryId) ||
+                !list.Fields.TryGetValue("_size", out object sizeValue) || !(sizeValue is int size)) return false;
+            count = size;
+            if (size < 0 || size > VesselManifestDto.MaxSails ||
+                !list.Fields.TryGetValue("_items", out object items) || !(reader.Resolve(items) is object[] data) ||
+                size > data.Length || !reader.IsSailVector(data, gameAssembly)) return false;
+            for (int i = 0; i < size; i++)
+            {
+                if (!(reader.Resolve(data[i]) is NrbfInstance sail) || sail.ClassName != "SaveSailData" ||
+                    !reader.IsLibrary(sail.Definition.LibraryId, gameAssembly) ||
+                    !ExactInt(sail, "prefabIndex") || !ExactInt(sail, "mastIndex") || !ExactInt(sail, "sailColor") ||
+                    !ExactFloat(sail, "installHeight") || !ExactFloat(sail, "minAngle") || !ExactFloat(sail, "maxAngle") ||
+                    !ExactFloat(sail, "health") || !ExactFloat(sail, "scaleY") || !ExactFloat(sail, "scaleZ")) return false;
+            }
+            return true;
+        }
+
+        private static bool ExactInt(NrbfInstance row, string key) =>
+            row.Fields.TryGetValue(key, out object v) && v is int;
+
+        private static bool ExactFloat(NrbfInstance row, string key) =>
+            row.Fields.TryGetValue(key, out object v) && v is float f && !float.IsNaN(f) && !float.IsInfinity(f);
 
         private static NetSailConfiguration[] ExtractSailsList(NrbfParser reader, object sailsField)
         {
@@ -943,10 +1008,32 @@ namespace SailwindCoop.WorldServer
             private int _rootId;
             private int _recordCount;
 
-            public NrbfParser(byte[] bytes)
+            private readonly Dictionary<int, string> _nativeLibraries;
+            private readonly Dictionary<object[], int> _nativeSailVectors;
+            public NrbfParser(byte[] bytes, bool observeLibraries)
             {
                 _br = new BinaryReader(new MemoryStream(bytes, false), Encoding.UTF8);
+                if (observeLibraries)
+                {
+                    _nativeLibraries = new Dictionary<int, string>();
+                    _nativeSailVectors = new Dictionary<object[], int>();
+                }
             }
+
+            private void ReadLibrary()
+            {
+                int id = _br.ReadInt32();
+                string name = _br.ReadString();
+                if (_nativeLibraries != null) _nativeLibraries[id] = name;
+            }
+
+            public bool IsLibrary(int id, string name) =>
+                _nativeLibraries != null && id > 0 && _nativeLibraries.TryGetValue(id, out string declared) && declared == name;
+
+            public bool IsCoreLibrary(int id) => id == 0 || IsLibrary(id, typeof(List<>).Assembly.FullName);
+
+            public bool IsSailVector(object[] data, string assembly) =>
+                _nativeSailVectors.TryGetValue(data, out int id) && IsLibrary(id, assembly);
 
             public object Resolve(object value)
             {
@@ -994,8 +1081,7 @@ namespace SailwindCoop.WorldServer
                     byte recordType = _br.ReadByte();
                     if (recordType == 12) // BinaryLibrary can appear right before a class/array value
                     {
-                        _br.ReadInt32();
-                        _br.ReadString();
+                        ReadLibrary();
                         continue;
                     }
 
@@ -1019,8 +1105,7 @@ namespace SailwindCoop.WorldServer
                         return null;
 
                     case 12: // BinaryLibrary
-                        _br.ReadInt32();
-                        _br.ReadString();
+                        ReadLibrary();
                         return null;
 
                     case 1: // ClassWithId
@@ -1153,20 +1238,22 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < memberCount; i++)
                     addInfos[i] = ReadAdditionalTypeInfo(binTypes[i]);
 
-                if (hasLibraryId)
-                    _br.ReadInt32();
-
+                int libraryId = hasLibraryId ? _br.ReadInt32() : 0;
                 return new NrbfClassDef
                 {
                     Name = name,
+                    LibraryId = libraryId,
                     FieldNames = fieldNames,
                     BinaryTypes = binTypes,
                     AdditionalInfos = addInfos,
                 };
             }
 
-            private object ReadAdditionalTypeInfo(byte binaryType)
+            private object ReadAdditionalTypeInfo(byte binaryType) => ReadAdditionalTypeInfo(binaryType, out _);
+
+            private object ReadAdditionalTypeInfo(byte binaryType, out int libraryId)
             {
+                libraryId = 0;
                 switch (binaryType)
                 {
                     case 0: // Primitive
@@ -1177,7 +1264,7 @@ namespace SailwindCoop.WorldServer
                     case 4: // Class
                     {
                         string typeName = _br.ReadString();
-                        _br.ReadInt32(); // libraryId
+                        libraryId = _br.ReadInt32();
                         return typeName;
                     }
                     default:
@@ -1187,7 +1274,7 @@ namespace SailwindCoop.WorldServer
 
             private NrbfInstance ReadClassInstance(int objectId, NrbfClassDef def)
             {
-                var inst = new NrbfInstance { ClassName = def.Name };
+                var inst = new NrbfInstance { Definition = def };
                 if (objectId > 0)
                     _objects[objectId] = inst;
 
@@ -1240,7 +1327,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 byte elemBinaryType = _br.ReadByte();
-                object elemAddInfo = ReadAdditionalTypeInfo(elemBinaryType);
+                object elemAddInfo = ReadAdditionalTypeInfo(elemBinaryType, out int elementLibraryId);
 
                 int maxLen = elemBinaryType == 0 && (byte)elemAddInfo == 2 ? MaxSaveBytes : MaxArrayLen;
                 if (total > maxLen)
@@ -1262,6 +1349,9 @@ namespace SailwindCoop.WorldServer
 
                 var arr = new object[count];
                 _objects[objectId] = arr;
+                if (_nativeSailVectors != null && arrayType == 0 && rank == 1 && elemBinaryType == 4 &&
+                    elemAddInfo is string elementName && elementName == "SaveSailData")
+                    _nativeSailVectors.Add(arr, elementLibraryId);
                 int pendingNulls = 0;
                 for (int i = 0; i < count; i++)
                 {

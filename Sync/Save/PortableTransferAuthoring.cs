@@ -45,11 +45,19 @@ namespace SailwindCoop.Sync
             if (transfer.HasOwner) transfer.RequireOwner(identity());
             SaveContainer save = BuildContainer(transfer);
             byte[] data = ClientBootstrapSynthesizer.SerializeContainer(save);
-            Require(data.Length > 0 && data.Length <= ClientBootstrapSynthesizer.MaxTemplateBytes,
+            return PublishVerifiedCopy(SafeRoot(), transfer, save, data, canPublish);
+        }
+
+        // Separate the live scene from the final detached boundary. No file is staged (and
+        // no slot approval requested) if the bounded independent reader cannot recover the rig.
+        private static string PublishVerifiedCopy(string root, PortableTransferReader transfer, SaveContainer save,
+            byte[] data, Func<bool> canPublish)
+        {
+            Require(data != null && data.Length > 0 && data.Length <= ClientBootstrapSynthesizer.MaxTemplateBytes,
                 "Invalid native output length.");
             VerifyNativeCopy(save, data);
             Require(canPublish?.Invoke() == true, "The loaded Solo save changed. Preview the transfer again.");
-            return PublishNewFile(SafeRoot(), transfer, data, canPublish);
+            return PublishNewFile(root, transfer, data, canPublish);
         }
 
         internal static string PublishNewFile(string root, PortableTransferReader transfer, byte[] data, Func<bool> canPublish)
@@ -215,6 +223,8 @@ namespace SailwindCoop.Sync
             if (!ship.HasCustomRig && ship.Sails.Length == 0 && ship.PartLayout.Length == 0 && ship.HullColors.Length == 0)
                 return null; // No explicit rig: leave the vanilla hull's factory installation intact.
             Require(ship.HasCustomRig || ship.Sails.Length > 0, "No confirmed sail layout for customized hull #" + ship.PrefabIndex);
+            Require(ship.Sails.Length <= VesselManifestDto.MaxSails,
+                "Too many sails to verify a lossless native copy of hull #" + ship.PrefabIndex + ".");
             var result = new SaveBoatCustomizationData();
             var parts = hull.GetComponent<BoatCustomParts>();
             var refs = hull.GetComponent<BoatRefs>();
