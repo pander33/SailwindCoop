@@ -920,9 +920,7 @@ namespace SailwindCoop.Sync
             {
                 if (__instance == null) return true;
                 var coop = Runtime.CoopBehaviour.Instance;
-                if (coop == null) return true;
-                bool clientOrDed = (coop.Net != null && coop.Net.Role == Role.Client && coop.Net.State == LinkState.Connected) || coop.IsDedicatedPlaying;
-                if (!clientOrDed) return true;
+                if (coop == null || !coop.IsDedicatedPlaying) return true;
                 // BoatHorizon висит на дочернем объекте: корпус с Rigidbody — его родитель.
                 Transform body = __instance.transform.parent;
                 var sync = NpcBoatSync.Instance;

@@ -96,6 +96,10 @@ internal static partial class Program
                     Calls("Players.ApplyRemotes", "PlayerSync", "ApplyRemotes") &&
                     Calls("Items.ApplyRemote", "ItemSync", "ApplyRemote") &&
                     Calls("Belts.Tick", "PlayerBelt", "Tick") &&
+                    Calls("CrestWater.TickHost", "CoopBehaviour", "WavePhasePublisher") &&
+                    Calls("CrestWater.TickHost", "DedicatedClientSession", "Send") &&
+                    !Calls("CrestWater.TickHost", "CoopBehaviour", "get_Net") &&
+                    !Calls("CrestWater.TickHost", "CoopNet", "Broadcast") &&
                     Calls("CrestWater.TickHost", "CrestWaterSync", "TickHost"),
                     "the compiled delegates still call the real ordered subsystems");
 

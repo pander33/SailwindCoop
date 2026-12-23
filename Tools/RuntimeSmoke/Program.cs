@@ -174,7 +174,8 @@ internal static partial class Program
         RunConsumableBridgeTests();
         Test("M2 player actions keep native visuals but reject staged network routes", VerifyM2PlayerActions);
         Test("M2 belt visuals use the admitted session without a Classic carrier", VerifyM2PlayerBeltRoute);
-        Test("M2 NPC horizon follows the current bubble without a Classic carrier", VerifyM2NpcHorizonRoute);
+        Test("M2 NPC horizon and kinematics follow the published WorldServer without Classic", VerifyM2NpcHorizonRoute);
+        Test("Ocean phases may be published only by the assigned current WorldServer link", VerifyM2WavePhasePublisher);
         Test("Forage preserves local authoring and accepts only the current WorldServer cooldown", VerifyM2ForageRoute);
         Test("M2 ordered frame and Solo gates use real steps without a Classic object", VerifyM2OrderedFrameWithoutClassic);
         Test("Name settings and money hand UI work without a Classic transport", VerifyM2MenuNamesWithoutClassic);
@@ -556,6 +557,8 @@ internal static partial class Program
             if (args.Contains("--m2-npc-boats-only"))
             {
                 Test("NPC boats use the WorldServer baseline and the composed clock", VerifyWorldServerNpcClock);
+                Test("Native NPC horizon and kinematics follow the published WorldServer", VerifyM2NpcHorizonRoute);
+                Test("Ocean phases use only the assigned, current WorldServer link", VerifyM2WavePhasePublisher);
                 Console.WriteLine("M2 NPC boats: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }

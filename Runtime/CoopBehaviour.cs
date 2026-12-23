@@ -718,6 +718,16 @@ namespace SailwindCoop.Runtime
         private CoopLog.Repeat _paintingsIdleFailures;
         private CoopLog.Repeat _pollFailures;
 
+        // A retained assignment or a previous connection cannot publish the ocean for a new join.
+        private DedicatedClientSession WavePhasePublisher()
+        {
+            var session = Dedicated;
+            if (session?.HasPublishedWorldSession != true || !session.IsConnected) return null;
+            var assignment = session.AuthorityInternal;
+            return assignment?.IsBubbleLeader == true && assignment.LocalNetId == session.AssignedNetId
+                ? session : null;
+        }
+
         /// <summary>
         /// The per-frame pipeline, in the one order that works: boat/environment/control state settles
         /// before player application, since players are children of the boat and must land on an
@@ -754,13 +764,8 @@ namespace SailwindCoop.Runtime
             if (includeOptionalMods && VirtualCrewCompat.IsInstalled) steps.Add(new SyncStep("VirtualCrew.Tick", VirtualCrewCompat.Tick));
             steps.Add(new SyncStep("CrestWater.TickHost", () =>
             {
-                if (IsDedicatedWorldContext)
-                {
-                    if (IsDedicatedPlaying && Authority?.HasBubbleAssignment == true && Authority.IsBubbleLeader)
-                        CrestWater.TickHost((msg, m) => Dedicated?.Send(msg, m));
-                }
-                else if (Net?.Role == Role.Host)
-                    CrestWater.TickHost(Net.State == LinkState.Connected ? Net.Broadcast : null);
+                var publisher = WavePhasePublisher();
+                if (publisher != null) CrestWater.TickHost(publisher.Send);
             }));
             // Замер воды нужен только для WaterDump (Debug-панель) в активной сессии.
             steps.Add(new SyncStep("CrestWater.TickProbe", () =>
