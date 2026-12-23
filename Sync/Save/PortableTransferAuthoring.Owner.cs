@@ -126,7 +126,7 @@ namespace SailwindCoop.Sync
             if (expected == null) return actual.HasCustomization ? RigLoss.Customization : RigLoss.None;
             if (!actual.HasTypedHullCustomization) return RigLoss.Customization;
             int span = expected.masts?.Length ?? -1;
-            if (span != NativeRigFormat.MastSlots || actual.SerializedMastSlots != span)
+            if (span <= 0 || span != NativeRigFormat.MastSlots || actual.SerializedMastSlots != span)
                 return RigLoss.MastCoverage;
             if ((expected.partActiveOptions != null) != actual.HasSerializedPartOptions ||
                 (expected.partActiveOptions != null && !expected.partActiveOptions.SequenceEqual(actual.PartLayout)))
@@ -134,7 +134,8 @@ namespace SailwindCoop.Sync
             if ((expected.customColors != null) != actual.HasSerializedHullColors ||
                 (expected.customColors != null && !expected.customColors.SequenceEqual(actual.HullColors)))
                 return RigLoss.HullColors;
-            if (expected.sails == null || !actual.HasSailsList || actual.Sails.Length != expected.sails.Count)
+            if (expected.sails == null || !actual.HasExactNativeSails || actual.SerializedSailCount != expected.sails.Count ||
+                actual.Sails.Length != expected.sails.Count)
                 return RigLoss.SailLayout;
             for (int i = 0; i < actual.Sails.Length; i++)
             {
@@ -152,7 +153,8 @@ namespace SailwindCoop.Sync
         {
             // Only inspect bytes just produced by this process, via the bounded data-only
             // parser. No BinaryFormatter deserialization, callbacks or foreign templates.
-            Require(VanillaSaveImporter.TryParse(bytes, out var actual, out _),
+            Require(VanillaSaveImporter.TryParseNativeCopy(bytes, typeof(System.Collections.Generic.List<SaveSailData>).FullName,
+                typeof(SaveSailData).Assembly.FullName, out var actual, out _),
                 "Cannot verify the generated native save.");
             Require(actual.HasPlayerPose && actual.ModData.Count == 0 &&
                 actual.GameDay == expected.day && actual.TimeOfDay == expected.time % 24f &&

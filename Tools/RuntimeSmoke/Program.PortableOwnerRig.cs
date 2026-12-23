@@ -49,17 +49,38 @@ internal static partial class Program
             field.SetValue(hull, rig);
             return (byte[])serialize.Invoke(null, new[] { native });
         }
-        void Lost(string reason, object expected, object actual)
+        // Change just a metadata name in a synthetic record to model an older schema.
+        // Latin-1 is one byte per character; the length prefixes and all other data stay intact.
+        byte[] RenameInFixture(byte[] source, string oldName, string newName)
+        {
+            var bytes = System.Text.Encoding.GetEncoding(28591);
+            string raw = bytes.GetString(source);
+            Assert(oldName.Length == newName.Length && raw.Contains(oldName), "Absent or variable-length synthetic field: " + oldName);
+            return bytes.GetBytes(raw.Replace(oldName, newName));
+        }
+        void OrdinaryProjection(object candidate, int expectedCount)
+        {
+            var normal = plugin.GetType("SailwindCoop.WorldServer.VanillaSaveImporter", true).GetMethod("TryParse");
+            object[] args = { Bytes(candidate), null, null };
+            Assert((bool)normal.Invoke(null, args), "Normal importer rejected an otherwise tolerated list.");
+            var rows = (IList)Read(args[1], "Objects");
+            object lastHull = rows.Cast<object>().Single(x => (int)Read(x, "SceneIndex") == 20);
+            Assert(((IList)Read(lastHull, "Sails")).Count == expectedCount, "Normal import unexpectedly changed its projection.");
+        }
+        var acceptedLosses = new System.Collections.Generic.List<string>();
+        void Lost(string reason, object expected, object actual, string example = null, Func<byte[], byte[]> variant = null)
         {
             byte[] alternate = Bytes(actual);
+            if (variant != null) alternate = variant(alternate);
             field.SetValue(hull, expected);
             int approvals = 0;
-            try { publish.Invoke(null, new object[] { folder, transfer, native, alternate, (Func<bool>)(() => { approvals++; return true; }) }); }
-            catch (TargetInvocationException e) when (e.InnerException is InvalidDataException failure &&
-                failure.Message.IndexOf(reason, StringComparison.OrdinalIgnoreCase) >= 0 &&
-                failure.Message.Contains("#20"))
+            try { publish.Invoke(null, new object[] { folder, transfer, native, alternate, (Func<bool>)(() => { approvals++; return false; }) }); }
+            catch (TargetInvocationException e) when (e.InnerException is InvalidDataException failure)
             {
-                Assert(approvals == 0 && Directory.GetFiles(folder).SequenceEqual(new[] { prior }) &&
+                if (approvals != 0 || !failure.Message.Contains("#20") ||
+                    failure.Message.IndexOf(reason, StringComparison.OrdinalIgnoreCase) < 0)
+                    acceptedLosses.Add(example ?? reason);
+                Assert(Directory.GetFiles(folder).SequenceEqual(new[] { prior }) &&
                     File.ReadAllBytes(prior).SequenceEqual(marker), "An unverified native rig reached the output folder or approval.");
                 return;
             }
@@ -104,9 +125,42 @@ internal static partial class Program
                 else Set(s, name, (float)Read(s, name) + 0.5f);
                 Lost("sail", baseline, damaged);
             }
+            object empty = NewRig(); Sails(empty).Clear();
+            damaged = NewRig(); Sails(damaged).Clear(); Sails(damaged).Add(null);
+            Lost("sail", empty, damaged, "empty vs one null");
+            OrdinaryProjection(damaged, 0);
+            damaged = NewRig(); Sails(damaged).Insert(1, null);
+            Lost("sail", baseline, damaged, "a null between two otherwise identical sails");
+            object full = NewRig();
+            while (Sails(full).Count < 64) Sails(full).Add(Sails(full)[0]);
+            field.SetValue(hull, full);
+            verify.Invoke(null, new object[] { native, Bytes(full) });
             damaged = NewRig();
             while (Sails(damaged).Count <= 64) Sails(damaged).Add(Sails(damaged)[0]);
+            Lost("sail", full, damaged, "the same 64 sails plus a 65th");
+            OrdinaryProjection(damaged, 64);
             Lost("sail", damaged, damaged); // a bounded re-import must not silently truncate the source
+            object defaultHeight = NewRig();
+            foreach (object sail in Sails(defaultHeight)) Set(sail, "installHeight", 0f);
+            Lost("sail", defaultHeight, defaultHeight, "absent installHeight matching the import default",
+                b => RenameInFixture(b, "installHeight", "unusedHeight_"));
+            Lost("sail", empty, empty, "unknown generic list shape",
+                b => RenameInFixture(b, "List`1[[SaveSailData,", "List`1[[LostSailData,"));
+            Lost("sail", empty, empty, "empty list with the wrong backing element type",
+                b => RenameInFixture(b, "\fSaveSailData", "\fLostSailData"));
+            Lost("sail", baseline, baseline, "unexpected native sail record",
+                b => RenameInFixture(b, "\fSaveSailData", "\fLostSailData"));
+            object defaultHealth = NewRig(); damaged = NewRig();
+            Set(Sails(defaultHealth)[0], "health", 100f); Set(Sails(damaged)[0], "health", float.NaN);
+            Lost("sail", defaultHealth, damaged, "a non-finite value normalized to the expected native setting");
+            // Native List capacity is not count; spare backing cells are never loaded.
+            var roomy = Sails(baseline);
+            roomy.GetType().GetProperty("Capacity").SetValue(roomy, 17);
+            var unused = (Array)roomy.GetType().GetField("_items", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(roomy);
+            unused.SetValue(Activator.CreateInstance(sailType), 7);
+            field.SetValue(hull, baseline);
+            verify.Invoke(null, new object[] { native, Bytes(baseline) });
+            Assert(acceptedLosses.Count == 0, "Detached verifier accepted or misclassified: " + string.Join("; ", acceptedLosses));
             field.SetValue(hull, baseline);
             int approvals = 0;
             publish.Invoke(null, new object[] { folder, transfer, native, valid, (Func<bool>)(() => { approvals++; return true; }) });
