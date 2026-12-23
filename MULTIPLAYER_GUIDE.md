@@ -320,10 +320,12 @@ The table owner chooses **Three Rounds** or **Liar's Dice** in close view while 
 Changing the game resets everyone's ready confirmation. The hint under the crosshair names what the pick-up button and the use button do
 on the part of the table you are looking at.
 
-- **Set up a table:** hold `G`, choose **Dice table**, look at a level spot on the deck, a pier or
-  the ground, turn the table with the mouse wheel and press the pick-up button. The use button cancels.
-  A player has one table at a time; a new table cannot be placed when five already share the bubble. Setting up a table
-  again moves the one you already have unless a party is in progress.
+- **Set up a table:** hold `G`, choose **Dice table** and point at a solid surface within 3 metres.
+  A sloping deck, pier edge, crate or control is fine; you decide whether the spot is playable.
+  Turn the table with the mouse wheel and press the pick-up button to place it. The use button cancels.
+  Aboard a boat the table moves with the hull; ashore it stays at the chosen spot, even if you move the item you aimed at.
+  Each player can have one table, with one table per boat and up to five per bubble. Setting up yours again moves it
+  unless a party is in progress.
 - **Sit down and start:** look at any part of the table and press the pick-up button to join. Press the cup or **Ready** in close view to say you are
   ready. The party starts by itself as soon as everyone seated is ready (two players or more).
 - **Three Rounds:** the cup rolls three dice. Press a die to keep it, the cup to reroll the others once,

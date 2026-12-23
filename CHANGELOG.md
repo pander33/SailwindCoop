@@ -6,6 +6,7 @@ All notable user-facing changes are documented in this file.
 
 Target version **0.20.0**. Dedicated is the only supported multiplayer mode. Use Sailwind **1.0.6** and matching client and server builds (protocol **143**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
+- Deck Dice: place a table on any solid surface under the crosshair within 3 metres, including pier edges, slopes and cargo. Nearby boats keep their tables in their own moving frame.
 - Sailwind 1.0.6 clients recognize the updated prefab references and restore the saved rope length when a boat is moored again. The Dedicated protocol remains 143.
 - Retired client config keys: `Network.ListenIp`, `Server.AnnounceOnLan`, `Steam.FriendsOnly`, `Steam.JoinId`, `Save.CoopSaveSlot`, `Save.ForceHostSaveOnJoin`, `Save.PauseHostOnJoin`, `Save.AutoSyncEmbeddedWorldOnStop`, `Coop.HostMode`, `Economy.SharedWallet`, `Economy.ClassicHostCarrierTransactions`, `Economy.ClassicLanCartIdentity`, `Economy.ClassicLanCartPeer`, `Economy.ClassicHostRentals`, `Dice.AllowStakes`, `Gameplay.KnockdownByItems`, and `Gameplay.CatchThrownItems`. Old values have no effect. Set Dedicated access and address in the server configuration; choose a treasury when creating a team.
 - Source compatibility: mods that used the retired public `CoopConfig` fields, `HostModeMultiShip`, `HostModeClassicP2P`, or `IsClassicP2PHostMode` must remove those dependencies. This does not change the documented Mod API.
