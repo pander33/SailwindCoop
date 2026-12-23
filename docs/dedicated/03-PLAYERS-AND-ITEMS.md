@@ -10,8 +10,8 @@
 - connected to `EmbeddedWorldServer` (`PeerHost`) or a remote `SailwindCoop.Server` (`Dedicated`).
 
 The [IAuthorityContext.cs](../../Sync/Bubbles/IAuthorityContext.cs) interface, its [CoopSessionContext.cs](../../Sync/Bubbles/CoopSessionContext.cs) implementation, and the shared [SessionGateway.cs](../../Sync/Bubbles/SessionGateway.cs) handle these cases:
-- **`IsWorldAuthority`** is true on a classic `PeerHost` (when `!IsDedicatedClient` and `legacyIsHost()` are both true). On dedicated clients and for `DedicatedClientSession` participants, it is `false` because `WorldServerHost` holds world authority. When hosting a multi-ship world locally from a personal save, the client also tracks `CoopBehaviour.IsInOwnHostedBubbleWorld`.
-- **`HasBubbleAssignment` / `IsBubbleLeader`** reflect the client's active assignment `(ActiveBubbleId, ActiveBubbleEpoch)` or fall back to `legacyIsHost()` in classic P2P.
+- **IsWorldAuthority** is false for DedicatedClientSession participants: WorldServerHost holds world authority, including for the owner in an internal Embedded session. CoopBehaviour.IsInOwnHostedBubbleWorld identifies that local Embedded client, not authority to write world state.
+- **`HasBubbleAssignment` / `IsBubbleLeader`** reflect the client's active assignment `(ActiveBubbleId, ActiveBubbleEpoch)` in WorldServer sessions. Legacy fallbacks belong to retired Classic P2P and are not another supported session path.
 - **`SimulatesBoat(ushort boatIndex)`** is true on the `BubbleLeader` client if `boatIndex` appears in the active bubble's `SimulatedBoatIndices`.
 - **`SimulatesItem(uint itemId, ushort supportBoatIndex)`** checks whether `supportBoatIndex != ushort.MaxValue`. If so, it uses `SimulatesBoat(supportBoatIndex)`. Otherwise, for items on shore or in the water, it checks `IsBubbleLeader`.
 - **`DrivesRemoteBoat(ushort boatIndex)`** is true for all `Slaved` hulls in the bubble on a `BubbleMember`.

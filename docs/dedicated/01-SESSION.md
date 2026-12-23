@@ -4,15 +4,15 @@
 
 ## Roles and the two ways to run the `WorldServer` core
 
-In the current co-op implementation, `Role.Host` (see [CoopNet.cs](../../Net/CoopNet.cs)) combines three roles that cannot scale together across the entire map: maintaining the persistent save and economy, routing network traffic, and simulating physics for every boat. The new architecture defines a separate contract for each role while keeping **a single client mod**:
+In the retired Classic implementation, `Role.Host` (see [CoopNet.cs](../../Net/CoopNet.cs)) combines three roles that cannot scale together across the entire map: maintaining the persistent save and economy, routing network traffic, and simulating physics for every boat. The new architecture defines a separate contract for each role while keeping **a single client mod**:
 
 | Context | Responsibilities | Where it runs |
 |---|---|---|
-| **`WorldServer`** (`NetId = 1`, no avatar) | Maintains the persistent world, the `VesselId`/`ItemId`/`PlayerId` registry, the write-ahead log (WAL), markets, missions, the shipyard, dice games, the world clock, the storm map, and bubble clustering. It never spawns a player in the world or joins voice chat. | **Mode A (`Host multi-ship world` / `PeerHost`):** embedded in the host process using `EmbeddedHostController` and `SteamLink`/UDP with the active `slot0..5.save`. Classic P2P `CoopNet` remains available. **Mode B (`Dedicated`):** a standalone `SailwindCoop.Server` console process (`.NET 10`, `net10.0`, Windows/Linux/Docker, no GPU required). |
+| **`WorldServer`** (`NetId = 1`, no avatar) | Maintains the persistent world, the `VesselId`/`ItemId`/`PlayerId` registry, the write-ahead log (WAL), markets, missions, the shipyard, dice games, the world clock, the storm map, and bubble clustering. It never spawns a player in the world or joins voice chat. | **Mode A (`Host multi-ship world` / `PeerHost`):** embedded in the host process using `EmbeddedHostController` and `SteamLink`/UDP with the active `slot0..5.save`. Embedded Host is internal; Classic P2P is retired and its remaining code is being removed. **Mode B (`Dedicated`):** a standalone `SailwindCoop.Server` console process (`.NET 10`, `net10.0`, Windows/Linux/Docker, no GPU required). |
 | **`BubbleLeader`** | The server assigns a `Sailwind.exe` client to simulate physics for an active bubble `(BubbleId, BubbleEpoch)`. It runs `PhysX`, GPU-based `Crest` simulation, and calculations for sail forces, anchors, mooring lines, and loose items within the bubble. It broadcasts `BoatState`/`ControlState` updates and sends periodic `BubbleCheckpoint` messages. | On the lead player's machine in each bubble. If a second crew sails to another archipelago on a separate boat, its bubble gets its own `BubbleLeader`. |
 | **`BubbleMember`** | All other clients in the same `BubbleId`. | On each member's machine. Members keep hulls in the bubble kinematic (`BoatSync` + `NetTransform`), send control commands to the bubble, and use `CrestWaterSync` to synchronize water phases with the leader. |
 
-With the built-in `EmbeddedHostController` and the **Sync world to save** action, Steam co-op players can start a multi-ship session from their existing save in one click. The shared 3D join screen redirects friends automatically using the `SW_REDIRECT_DEDICATED` marker. Crews can sail to different archipelagos without the old 1 km limit. The dedicated server runs **exactly the same `WorldServer/` codebase** on `.NET 10` without referencing `UnityEngine.dll`.
+The public client can join a Dedicated server on Sailwind 1.0.6. In-game Embedded Host and its Steam Relay are not available to players; Embedded steps below describe internal flows or design. The Dedicated server runs the shared **WorldServer** core on .NET 10 without referencing UnityEngine.
 
 ## Building the shared `Net/` layer without Unity
 
@@ -24,7 +24,7 @@ With the built-in `EmbeddedHostController` and the **Sync world to save** action
 
 ## Protocol extensions: reserved P2P IDs and the `200..255` block
 
-[Messages.cs](../../Net/Messages/Messages.cs) defines **`177` `MsgType` values**. The `1..172` range contains **135** classic P2P and built-in adapter messages, including `167..169` for Sailwind Radio and `170..172` for Custom Paintings. There are `176` cases in `Protocol.Create`: `InteractRequest = 50` is reserved without a codec, and `109..111` are excluded under `#if !THUNDERSTORE`.
+Exact message IDs are defined in [Messages.cs](../../Net/Messages/Messages.cs); active routing and edition-specific handling are tracked in [RoutingMatrix.csv](../../Tools/ProtocolSmoke/RoutingMatrix.csv) and [Protocol.cs](../../Net/Protocol.cs). The table below highlights selected families, not the complete inventory.
 
 - **`173..199` (27 IDs):** reserved for classic P2P and built-in features (`173..182` allocated). The `235..237` range is reserved for `SailwindHeraldChat`. ID `250` is deliberately left unassigned for `ProtocolSmoke`.
 - **`200..222, 229..234, 238..249, 251..255`:** allocated to the shared `WorldServer` + `Bubble Authority` protocol (`Protocol 133..143`). IDs **`223..228`** are allocated to the public Mod Network API (`SailwindCoop.ModApi`, see [01-REGISTRATION-AND-WIRE-PROTOCOL.md](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md)):
@@ -75,12 +75,12 @@ Players do not need to register an account or enter a password by default:
 
 ### One-click joins through `SteamJoinLink`, including dedicated servers
 Extend [SteamJoinLink.cs](../../Net/Transport/SteamJoinLink.cs) to support two formats:
-- Format 1 (existing `PeerHost` behavior): `+sailwind_coop_join <17-digit SteamID64>` connects to the host via `SteamLink.OpenClient(hostId)`.
+- Format 1 (internal host-link path; not publicly available): `+sailwind_coop_join <17-digit SteamID64>` connects to the host via `SteamLink.OpenClient(hostId)`.
 - Format 2 (`Dedicated` with `AllowSteamFriendJoin = true`): `+sailwind_coop_join srv:<host-or-ip>:<port>`. A client already playing on the dedicated server sets the Steam Rich Presence `connect` key to this value. For a private or LAN IP without a public domain, the server can optionally supply `PublicEndpoint` from its configuration. Steam friends can click **Join Game** to launch Sailwind and connect directly to the dedicated server.
 
 ## Client join pipeline without a global `JoinPause`
 
-In classic co-op, [SaveTransferSync.cs](../../Sync/Save/SaveTransferSync.cs) transfers the host's entire live save (`SaveContainer`) while `JoinPause` freezes physics for every player (`Time.timeScale = 0`). In the new design, **the live world never pauses**:
+In retired Classic co-op, [SaveTransferSync.cs](../../Sync/Save/SaveTransferSync.cs) transfers the host's entire live save (`SaveContainer`) while `JoinPause` freezes physics for every player (`Time.timeScale = 0`). In Dedicated and Embedded sessions, a guest joining does not globally pause the live world:
 
 ```text
 1. HelloExt (Mode=0 -> Challenge) / HelloExt (Mode=1, BIP-340 + Passcode) -> HelloExtAck (Mode=1)

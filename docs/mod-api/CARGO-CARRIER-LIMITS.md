@@ -10,7 +10,7 @@ item after a native exception; an item rollback is not assumed. Modded game
 binaries or patches that change the verified debit site are not advertised as
 covered.
 
-In Classic and Dedicated bubbles, an ordinary cargo request waits for the
+In Dedicated bubbles, an ordinary cargo request waits for the
 authority's carrier to become ready. The authority publishes success only
 after installing the real cargo membership. Related pickup/drop actions wait
 behind the cargo request. On denial, the requester receives a separate
