@@ -125,7 +125,7 @@ internal static partial class Program
         int stillOurs = CallIndex(leave, "CanContinueApprovedMainMenuExit");
         Assert(busy >= 0 && stillOurs > busy && departure > stillOurs && CallIndex(leave, "PrepareToLeaveWorld") > departure,
             "after waiting for saves, revalidate before changing reconnect, Steam targets or unloading a world");
-        var holdFailedTitle = Find(coopCode, "HoldFailedEmbeddedTitle");
+        var holdFailedTitle = Find(coopCode, "HoldFailedBorrowedTitle");
         var departureFailed = leave.Body.Instructions.Select(i => i.Operand as MethodReference)
             .First(c => c?.Name.StartsWith("<LeaveWorld>g__DepartureFailed|", StringComparison.Ordinal) == true).Resolve();
         var titleFenceFields = holdFailedTitle.Body.Instructions.Where(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld)
@@ -133,15 +133,15 @@ internal static partial class Program
         Assert(leave.Body.Instructions.Count(i => i.Operand is MethodReference called &&
             called.FullName == departureFailed.FullName) == 4,
             "all failed departure branches use the closed-scene boundary rather than resuming Solo");
-        var deferredTitle = Iterator(coopCode, "FinishDeferredEmbeddedTitle");
+        var deferredTitle = Iterator(coopCode, "FinishDeferredBorrowedTitle");
         var joinFlow = Find(coopCode, "TickJoinFlow");
         Assert(Calls(departureFailed, "OwnsMainMenuExit") && Calls(departureFailed, "get_JoinTicket") &&
-            Calls(departureFailed, "get_RetainsHostedWorld") && Calls(departureFailed, "HoldFailedEmbeddedTitle") &&
-            Calls(joinFlow, "TryReloadStoppedEmbeddedTitle") && Calls(joinFlow, "HoldFailedEmbeddedTitle") &&
+            Calls(departureFailed, "get_RetainsHostedWorld") && Calls(departureFailed, "HoldFailedBorrowedTitle") &&
+            Calls(joinFlow, "BeginBorrowedTitleReturn") && Calls(joinFlow, "TryRunBorrowedTitleReload") && Calls(joinFlow, "HoldFailedBorrowedTitle") &&
             CallIndex(deferredTitle, "WaitForFreshNativeTitle") >= 0 &&
-            CallIndex(deferredTitle, "IsExpectedStoppedEmbeddedTitle") > CallIndex(deferredTitle, "WaitForFreshNativeTitle") &&
-            CallIndex(deferredTitle, "FinishStoppedEmbeddedTitle") > CallIndex(deferredTitle, "IsExpectedStoppedEmbeddedTitle") &&
-            CallIndex(leave, "FinishStoppedEmbeddedTitle") > CallIndex(leave, "WaitForFreshNativeTitle") &&
+            CallIndex(deferredTitle, "IsExpectedBorrowedTitle") > CallIndex(deferredTitle, "WaitForFreshNativeTitle") &&
+            CallIndex(deferredTitle, "FinishBorrowedTitle") > CallIndex(deferredTitle, "IsExpectedBorrowedTitle") &&
+            CallIndex(leave, "FinishBorrowedTitle") > CallIndex(leave, "WaitForFreshNativeTitle") &&
             titleFenceFields.Contains("_discardDedicatedWorldOnLoadEnd") && titleFenceFields.Contains("_mainMenuExitCommitted") &&
             !Calls(holdFailedTitle, "AbortLeaveWorld") && !Calls(holdFailedTitle, "ReturnToSolo"),
             "a failed title load of a stopped Embedded owner keeps the borrowed save and poll fences");

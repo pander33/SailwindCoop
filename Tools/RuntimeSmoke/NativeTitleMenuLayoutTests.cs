@@ -19,6 +19,7 @@ internal static partial class Program
         Test("Solo, retained WorldServer guests and Embedded owners use distinct exit authorities", VerifyWorldServerExitModes);
         Test("WorldServer departure uses the server character and preserves local profile files", VerifyWorldServerExitAuthorityWiring);
         Test("Archived mod callbacks and native autosave cannot capture a failed or detached WorldServer scene", VerifyBorrowedProfileCallbacks);
+        Test("A failed borrowed reload never exposes Solo until the exact fresh native title is confirmed", VerifyDiscardedGuestTitleHandoff);
         Test("Disconnected profile switches keep their lease on failure and never copy the borrowed character", VerifyClientProfileSelection);
         Test("Incomplete archived native capture cannot replace a persisted character or backup", VerifyIncompleteClassicProfileCapture);
         Test("Confirmed Reset Start archives owned files, or rolls back and never rotates identity", VerifyClassicSlotReset);
@@ -213,6 +214,83 @@ internal static partial class Program
                 active.SetValue(null, old); playing.SetValue(null, wasPlaying); loading.SetValue(null, wasLoading);
             }
         });
+    }
+
+    private static void VerifyDiscardedGuestTitleHandoff()
+    {
+        using var module = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var root = module.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+        var tick = root.Methods.Single(m => m.Name == "TickJoinFlow");
+        bool StartsVerifier = tick.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldftn)
+            .Select(i => (i.Operand as MethodReference)?.Resolve()).Any(m => m?.HasBody == true && Calls(m, "FinishDeferredBorrowedTitle"));
+        Assert(!Calls(tick, "ReloadGameScenes") && Calls(tick, "BeginBorrowedTitleReturn") &&
+            Calls(tick, "TryRunBorrowedTitleReload") && StartsVerifier,
+            "ordinary failed/cancelled guest cleanup must not clear ownership and call an unguarded native reload");
+        var pre = module.MainModule.Types.Single(t => t.Name == "SavePatches").Methods.Single(m => m.Name == "PreSaveGame");
+        Assert(CallIndex(pre, "get_BorrowedTitleHoldsSaves") >= 0 &&
+            CallIndex(pre, "get_BorrowedTitleHoldsSaves") < CallIndex(pre, "PrepareEmbeddedBubbleWorldForVanillaSave"),
+            "an uncertain title return blocks even an older owner handle from taking the native save path");
+        var leave = Iterator(root, "LeaveWorld");
+        Assert(CallIndex(leave, "BeginBorrowedTitleReturn") >= 0 && CallIndex(leave, "BeginBorrowedTitleReturn") < CallIndex(leave, "PrepareToLeaveWorld") &&
+            Calls(leave, "TryRunBorrowedTitleReload") && CallIndex(leave, "FinishBorrowedTitle") > CallIndex(leave, "WaitForFreshNativeTitle"),
+            "manual server guest departure pins that same fence before teardown and until a new title");
+
+        WithRuntimeAssembly(assembly => WithPluginLog(assembly, new List<string>(), () =>
+        {
+            const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            const System.Reflection.BindingFlags Statics = System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            var type = assembly.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
+            var active = type.GetProperty("Instance");
+            var playing = Type.GetType("GameState, Assembly-CSharp", true).GetField("playing", Statics);
+            var loading = playing.DeclaringType.GetField("currentlyLoading", Statics);
+            object old = active.GetValue(null), wasPlaying = playing.GetValue(null), wasLoading = loading.GetValue(null);
+            var rootInstance = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+            var allowed = type.GetProperty("CanUseSoloWorldFiles", Hidden);
+            var save = assembly.GetType("SailwindCoop.Sync.CoopProfile", true).GetMethod("SaveFromGame", Statics);
+            var preSave = assembly.GetType("SailwindCoop.Sync.SavePatches", true).GetMethod("PreSaveGame", Statics);
+            var begin = type.GetMethod("BeginBorrowedTitleReturn", Hidden);
+            var run = type.GetMethod("TryRunBorrowedTitleReload", Hidden);
+            var finish = type.GetMethod("FinishBorrowedTitle", Hidden);
+            var pending = type.GetField("_discardDedicatedWorldOnLoadEnd", Hidden);
+            var note = type.GetProperty("LastNotice", Statics);
+            object oldNote = note.GetValue(null);
+            void Blocked() => Assert((bool)pending.GetValue(rootInstance) && !(bool)allowed.GetValue(rootInstance) &&
+                !(bool)preSave.Invoke(null, null) && !(bool)save.Invoke(null, null),
+                "native autosave and an old mod callback must not write the borrowed world or character");
+            try
+            {
+                active.SetValue(null, rootInstance); playing.SetValue(null, true); loading.SetValue(null, false);
+                pending.SetValue(rootInstance, true);
+                object first = begin.Invoke(rootInstance, null);
+                int calls = 0;
+                var fail = new Action(() => { calls++; throw new InvalidOperationException("injected native reset failure"); });
+                Assert(!(bool)run.Invoke(rootInstance, new object[] { first, fail }) && calls == 1 && (bool)playing.GetValue(null),
+                    "a real reload callback failed before the former world stopped playing");
+                Blocked(); Blocked();
+                finish.Invoke(rootInstance, new[] { first });
+                Blocked(); // completion after a failed reload cannot release even its own old token
+                object next = begin.Invoke(rootInstance, null);
+                var accepted = new Action(() => { calls++; });
+                Assert(!(bool)run.Invoke(rootInstance, new object[] { first, accepted }) && calls == 1,
+                    "an earlier attempt cannot start reloading the replacement scene");
+                Assert((bool)run.Invoke(rootInstance, new object[] { next, accepted }) && calls == 2,
+                    "accepting a reload request is not yet a new title");
+                finish.Invoke(rootInstance, new[] { first });
+                Blocked(); Blocked();
+                playing.SetValue(null, false);
+                finish.Invoke(rootInstance, new[] { next }); // actual caller waits for a new ready native title
+                Assert(!(bool)allowed.GetValue(rootInstance), "the title itself is not a Solo world");
+                playing.SetValue(null, true);
+                Assert((bool)allowed.GetValue(rootInstance) && (bool)preSave.Invoke(null, null),
+                    "a genuinely new Solo game regains the native save path");
+            }
+            finally
+            {
+                active.SetValue(null, old); playing.SetValue(null, wasPlaying); loading.SetValue(null, wasLoading);
+                note.SetValue(null, oldNote);
+            }
+        }));
     }
 
     private static void VerifyClientProfileSelection()

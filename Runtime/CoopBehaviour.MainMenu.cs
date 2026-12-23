@@ -12,11 +12,12 @@ namespace SailwindCoop.Runtime
     public sealed partial class CoopBehaviour
     {
         private bool _returningToMainMenu, _mainMenuExitCommitted;
-        private bool _discardStoppedEmbeddedScene;
-        private object _expectedStoppedEmbeddedTitle;
+        private object _expectedBorrowedTitle;
         private SavePatches.MenuWorldSave _mainMenuNativeSave;
         private MainMenuExitApproval _activeMainMenuExitApproval;
         internal bool ReturningToMainMenu => _returningToMainMenu;
+        internal bool BorrowedTitleHoldsSaves => _expectedBorrowedTitle != null ||
+            _mainMenuExitCommitted && _discardDedicatedWorldOnLoadEnd;
         private bool MainMenuNativeSaveCommitted => _returningToMainMenu && _mainMenuNativeSave != null &&
             _mainMenuNativeSave.Finished && _mainMenuNativeSave.Written && _mainMenuNativeSave.Failure.Length == 0 &&
             _mainMenuNativeSave.Slot == SaveSlots.currentSlot && !SavePatches.WorldSaveBusy;
@@ -214,7 +215,7 @@ namespace SailwindCoop.Runtime
             bool preserveLocalHost = false)
         {
             _leavingWorld = true;
-            _discardStoppedEmbeddedScene = _discardDedicatedWorldOnLoadEnd = true;
+            _discardDedicatedWorldOnLoadEnd = true;
             CommitBoundMainMenuDeparture();
             _activeMainMenuExitApproval = null;
             _mainMenuNativeSave = null;
@@ -236,26 +237,30 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private bool TryReloadStoppedEmbeddedTitle(out object expected, Action beforeReload = null)
+        // A request to change scenes is not proof that the old world was unloaded.
+        // Set the token before touching slots, managed scene flags or native loading.
+        private object BeginBorrowedTitleReturn()
         {
-            expected = _expectedStoppedEmbeddedTitle = new object();
             _discardDedicatedWorldOnLoadEnd = _leavingWorld = _mainMenuExitCommitted = true;
-            if (Guarded("Returning to the title screen", () =>
-            {
-                beforeReload?.Invoke();
-                ReloadGameScenes();
-            })) return true;
-            HoldFailedEmbeddedTitle();
+            return _expectedBorrowedTitle = new object();
+        }
+
+        private bool TryRunBorrowedTitleReload(object expected, Action reload)
+        {
+            if (!IsExpectedBorrowedTitle(expected)) return false;
+            if (Guarded("Returning to the title screen", reload))
+                return IsExpectedBorrowedTitle(expected);
+            if (IsExpectedBorrowedTitle(expected)) HoldFailedBorrowedTitle();
             return false;
         }
 
-        private bool IsExpectedStoppedEmbeddedTitle(object expected) =>
-            expected != null && ReferenceEquals(_expectedStoppedEmbeddedTitle, expected);
+        private bool IsExpectedBorrowedTitle(object expected) =>
+            expected != null && ReferenceEquals(_expectedBorrowedTitle, expected);
 
-        private void FinishStoppedEmbeddedTitle(object expected)
+        private void FinishBorrowedTitle(object expected)
         {
-            if (!IsExpectedStoppedEmbeddedTitle(expected)) return;
-            _expectedStoppedEmbeddedTitle = null;
+            if (!IsExpectedBorrowedTitle(expected)) return;
+            _expectedBorrowedTitle = null;
             _discardDedicatedWorldOnLoadEnd = _leavingWorld = _mainMenuExitCommitted = false;
         }
 
@@ -275,25 +280,23 @@ namespace SailwindCoop.Runtime
             completed(false);
         }
 
-        private IEnumerator FinishDeferredEmbeddedTitle(StartMenu prior, object expected)
+        private IEnumerator FinishDeferredBorrowedTitle(StartMenu prior, object expected)
         {
             bool title = false;
             yield return WaitForFreshNativeTitle(prior, requireReady: true, completed: found => title = found);
-            if (!IsExpectedStoppedEmbeddedTitle(expected)) yield break;
-            if (title) FinishStoppedEmbeddedTitle(expected);
-            else HoldFailedEmbeddedTitle();
+            if (!IsExpectedBorrowedTitle(expected)) yield break;
+            if (title) FinishBorrowedTitle(expected);
+            else HoldFailedBorrowedTitle();
         }
 
-        private void HoldFailedEmbeddedTitle()
+        private void HoldFailedBorrowedTitle()
         {
-            // The writer is already retired. If Unity could not reload its
-            // title, keep both the no-poll and borrowed-world save fences.
-            // Restart, rather than resume or retry an uncertain scene change.
-            _discardStoppedEmbeddedScene = false;
-            _expectedStoppedEmbeddedTitle = null;
+            // A partial teardown or a failed reload proves nothing about the old scene.
+            // Retire this attempt while keeping polling and local saves fenced until restart.
+            _expectedBorrowedTitle = null;
             _discardDedicatedWorldOnLoadEnd = _leavingWorld = _mainMenuExitCommitted = true;
             CommitBoundMainMenuDeparture();
-            MainMenuExitError = "The hosted world stopped, but the main menu did not load. Restart Sailwind.";
+            MainMenuExitError = "The main menu did not finish loading. Restart Sailwind before resuming.";
             Notice(MainMenuExitError);
         }
 

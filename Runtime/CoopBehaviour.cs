@@ -195,7 +195,7 @@ namespace SailwindCoop.Runtime
 
         internal int ClientProfileRevision => _clientProfileRevision;
 
-        internal bool CanUseSoloWorldFiles => CanTickSoloScene && ClassicTransportIdle &&
+        internal bool CanUseSoloWorldFiles => CanTickSoloScene && ClassicTransportIdle && !BorrowedTitleHoldsSaves &&
             CurrentMainMenuExitMode == MainMenuExitMode.Solo;
 
         internal string PacketDiagnosticRole =>

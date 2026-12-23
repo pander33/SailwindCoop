@@ -38,50 +38,31 @@ namespace SailwindCoop.Runtime
 
             if (_activeJoinTarget == null && !HasDedicatedSceneOrTransition && SaveTransfer?.DiscardLoadedWorld == true && !GameState.currentlyLoading)
             {
+                _discardDedicatedWorldOnLoadEnd = true;
+                SaveTransfer.DiscardLoadedWorld = false;
                 InvalidateLoadedHostWorld();
-                if (Guarded("Returning to the title screen", ReloadGameScenes))
-                    SaveTransfer.DiscardLoadedWorld = false;
             }
             if (_discardDedicatedWorldOnLoadEnd && _activeJoinTarget == null && !IsDedicatedActive && !GameState.currentlyLoading)
             {
-                bool closedEmbedded = _discardStoppedEmbeddedScene;
-                if (closedEmbedded && SaveTransferSync.HostSaveBusy()) return;
-                if (closedEmbedded)
+                if (_expectedBorrowedTitle != null || _mainMenuExitCommitted || SaveTransferSync.HostSaveBusy()) return;
+                var prior = UnityEngine.Object.FindObjectOfType<StartMenu>();
+                bool atTitle = !_inHostWorldCopy && !_loadedDedicatedWorldCopy && GameMenuUI.IsNativeTitleReady(prior);
+                object expected = BeginBorrowedTitleReturn();
+                if (atTitle)
                 {
-                    _discardStoppedEmbeddedScene = false;
-                    // Do not clear the borrowed save fence before a real scene
-                    // change. A failed start already at a verified title only
-                    // needs to release its staging state.
-                    var prior = UnityEngine.Object.FindObjectOfType<StartMenu>();
-                    bool atTitle = !_inHostWorldCopy && !_loadedDedicatedWorldCopy && GameMenuUI.IsNativeTitleReady(prior);
-                    if (atTitle)
+                    if (TryRunBorrowedTitleReload(expected, () =>
                     {
-                        if (!Guarded("Finishing the stopped world", () =>
-                        {
-                            DynamicBoatCloneManager.ClearAllClones();
-                            Dedicated?.Bootstrap?.ClearStagedLoadFile();
-                            RestoreDedicatedSlotState();
-                            _discardDedicatedWorldOnLoadEnd = _loadingDedicatedStagedWorld = false;
-                        })) HoldFailedEmbeddedTitle();
-                    }
-                    else if (TryReloadStoppedEmbeddedTitle(out var expected, DynamicBoatCloneManager.ClearAllClones) &&
-                        !Guarded("Waiting for the title screen", () => StartCoroutine(FinishDeferredEmbeddedTitle(prior, expected))))
-                        HoldFailedEmbeddedTitle();
-                    return;
+                        DynamicBoatCloneManager.ClearAllClones();
+                        Dedicated?.Bootstrap?.ClearStagedLoadFile();
+                        RestoreDedicatedSlotState();
+                        _loadingDedicatedStagedWorld = false;
+                    })) FinishBorrowedTitle(expected);
                 }
-                _discardDedicatedWorldOnLoadEnd = false;
-                _loadingDedicatedStagedWorld = false;
-                Dedicated?.Bootstrap?.ClearStagedLoadFile();
-                RestoreDedicatedSlotState();
-                DynamicBoatCloneManager.ClearAllClones();
-                if (GameState.playing)
-                {
-                    _inHostWorldCopy = false;
-                    _loadedDedicatedWorldCopy = false;
-                    _clientCoopWorldLoaded = false;
-                    Guarded("Returning to the title screen", ReloadGameScenes);
-                    return;
-                }
+                else if (TryRunBorrowedTitleReload(expected, ReloadDiscardedBorrowedScene) &&
+                    !Guarded("Waiting for the title screen", () => StartCoroutine(FinishDeferredBorrowedTitle(prior, expected))) &&
+                    IsExpectedBorrowedTitle(expected))
+                    HoldFailedBorrowedTitle();
+                return;
             }
 
             if (Reconnect?.Active == true && !IsDedicatedActive && ClassicTransportIdle && !_leavingWorld && !_waitingForOwnSave &&
@@ -105,6 +86,12 @@ namespace SailwindCoop.Runtime
                 _menuUI.JoinConfirmationAccepted = false;
                 BeginWorldJoin(join);
             }
+        }
+
+        private void ReloadDiscardedBorrowedScene()
+        {
+            DynamicBoatCloneManager.ClearAllClones();
+            ReloadGameScenes();
         }
 
         private float _nextWatchedRefreshAt;
@@ -1502,14 +1489,20 @@ namespace SailwindCoop.Runtime
         {
             bool returningToMenu = join == null;
             bool stoppedEmbedded = approved?.Mode == MainMenuExitMode.EmbeddedHost;
+            bool borrowedScene = stoppedEmbedded || (approved?.Mode ?? CurrentMainMenuExitMode) == MainMenuExitMode.DedicatedGuest;
+            object borrowedTitle = null;
             var stoppedClient = stoppedEmbedded ? Dedicated : null;
             long stoppedTicket = stoppedClient?.JoinTicket ?? 0L;
             void DepartureFailed(string message)
             {
-                if (!stoppedEmbedded) AbortLeaveWorld(message, returningToMenu);
+                if (borrowedTitle != null)
+                {
+                    if (IsExpectedBorrowedTitle(borrowedTitle)) HoldFailedBorrowedTitle();
+                }
+                else if (!stoppedEmbedded) AbortLeaveWorld(message, returningToMenu);
                 else if (OwnsMainMenuExit(approved) && _mainMenuExitCommitted && EmbeddedHost?.RetainsHostedWorld == false &&
                     ReferenceEquals(Dedicated, stoppedClient) && (Dedicated?.JoinTicket ?? 0L) == stoppedTicket)
-                    HoldFailedEmbeddedTitle();
+                    HoldFailedBorrowedTitle();
             }
             StartMenu previousMenu = UnityEngine.Object.FindObjectOfType<StartMenu>();
             // Never destroy a native save iterator. A stopped Embedded world
@@ -1524,6 +1517,7 @@ namespace SailwindCoop.Runtime
             }
 
             if (approved != null) CommitBoundMainMenuDeparture();
+            if (borrowedScene) borrowedTitle = BeginBorrowedTitleReturn();
 
             if (!Guarded("Leaving the world", PrepareToLeaveWorld))
             {
@@ -1531,10 +1525,9 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
 
-            object stoppedTitle = null;
-            if (stoppedEmbedded)
+            if (borrowedScene)
             {
-                if (!TryReloadStoppedEmbeddedTitle(out stoppedTitle)) yield break;
+                if (!TryRunBorrowedTitleReload(borrowedTitle, ReloadGameScenes)) yield break;
             }
             else if (!Guarded("Returning to the title screen", ReloadGameScenes))
             {
@@ -1543,14 +1536,14 @@ namespace SailwindCoop.Runtime
             }
 
             bool title = false;
-            yield return WaitForFreshNativeTitle(previousMenu, returningToMenu, ready => title = ready);
-            if (stoppedEmbedded && !IsExpectedStoppedEmbeddedTitle(stoppedTitle)) yield break;
+            yield return WaitForFreshNativeTitle(previousMenu, returningToMenu || borrowedScene, ready => title = ready);
+            if (borrowedScene && !IsExpectedBorrowedTitle(borrowedTitle)) yield break;
             if (!title)
             {
                 DepartureFailed("The main menu did not finish loading. Restart the game.");
                 yield break;
             }
-            if (stoppedEmbedded) FinishStoppedEmbeddedTitle(stoppedTitle);
+            if (borrowedScene) FinishBorrowedTitle(borrowedTitle);
             _leavingWorld = false;
             _returningToMainMenu = _mainMenuExitCommitted = false;
             _mainMenuNativeSave = null;
@@ -1716,7 +1709,7 @@ namespace SailwindCoop.Runtime
             _loadedDedicatedWorldCopy = false;
             _loadedHostWorldProfileSlot = -1;
             _loadingDedicatedStagedWorld = false;
-            _discardDedicatedWorldOnLoadEnd = _expectedStoppedEmbeddedTitle != null;
+            _discardDedicatedWorldOnLoadEnd = _expectedBorrowedTitle != null;
             Dedicated?.Bootstrap?.ClearStagedLoadFile();
             RestoreDedicatedSlotState();
             SaveTransfer?.RestoreGuestSlot();

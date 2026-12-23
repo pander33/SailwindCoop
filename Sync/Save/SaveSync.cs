@@ -424,6 +424,7 @@ namespace SailwindCoop.Sync
                 CoopBehaviour coop = CoopBehaviour.Instance;
                 // There must be no background vanilla write after the exit has been
                 // committed. Only the exact native save requested by the exit can run.
+                if (coop?.BorrowedTitleHoldsSaves == true) return false;
                 if (coop != null && coop.ReturningToMainMenu && _nextMenuWorldSave == null) return false;
                 if (coop != null && coop.SaveTransfer != null && coop.SaveTransfer.ProtectLocalSlot) return false;
                 if (coop != null && coop.IsInOwnHostedBubbleWorld)
