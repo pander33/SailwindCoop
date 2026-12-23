@@ -75,7 +75,7 @@ namespace SailwindCoop.Runtime
             return _startCandidates.TrySetSessionLocked(ticket, locked, out effectiveLocked);
         }
 
-        internal bool TrySetCanonicalWorldPaused(DedicatedClientSession client, bool paused, out bool effectivePaused)
+        internal bool TrySetCanonicalWorldPaused(DedicatedClientSession client, bool? paused, out bool effectivePaused)
         {
             effectivePaused = false;
             if (!HasVerifiedPublishedCanonicalOwner(client, out var ticket))

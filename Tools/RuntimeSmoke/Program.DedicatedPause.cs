@@ -65,7 +65,11 @@ internal static partial class Program
 
             var toggle = Find("Runtime.CoopBehaviour", "ToggleWorldPause");
             var owner = Find("Runtime.EmbeddedHostController", "HasPublishedOwnerControls");
-            Assert(Calls(toggle, "EmbeddedHostActionGateway", "TrySetWorldPaused") &&
+            var command = Find("Runtime.CoopBehaviour", "TrySendDedicatedAdminCommand");
+            var run = Find("Runtime.CoopBehaviour", "TryRunWorldPause");
+            Assert(Calls(command, "WorldPauseCommand", "TryGetArgument") && Calls(command, "CoopBehaviour", "TryRunWorldPause") &&
+                Calls(run, "EmbeddedHostActionGateway", "TrySetWorldPaused") && Calls(run, "DedicatedClientSession", "SendAdminCommand") &&
+                !Calls(run, "EmbeddedHostController", "get_AdminToken") &&
                 Calls(owner, "EmbeddedHostController", "HasVerifiedPublishedCanonicalOwner") &&
                 Calls(toggle, "CoopBehaviour", "SendDedicatedAdminCommand") && !Calls(toggle, "JoinPause", "SetManual") &&
                 !Calls(toggle, "EmbeddedHostController", "get_AdminToken") && !Calls(toggle, "CoopNet", "Broadcast"),
@@ -155,6 +159,41 @@ internal static partial class Program
                 Set(session, "IsLocalEmbeddedOwner", true);
                 Assert(!Can(), "a raw owner flag cannot replace the verified published owner link");
                 coop.GetType().GetMethod("ToggleWorldPause", all).Invoke(coop, Array.Empty<object>());
+                // Exercise both public UI routes, not just the command classifier. No editor token
+                // or verified operator; a raw owner flag cannot supply its co-resident credential.
+                Set(host, "AdminToken", "co-resident-only");
+                bool TryAdmin(string subtype, string arg) => (bool)coop.GetType().GetMethod("TrySendDedicatedAdminCommand", all)
+                    .Invoke(coop, new[] { Enum.Parse(R("Net.WorldAdminSubType"), subtype), arg, "" });
+                var grammar = R("WorldServer.WorldPauseCommand");
+                var classify = grammar.GetMethod("TryGetArgument", BindingFlags.Static | BindingFlags.NonPublic);
+                var parse = grammar.GetMethod("TryGetIntent", BindingFlags.Static | BindingFlags.NonPublic);
+                void CheckForm(string subtype, string text, string expected, bool valid, bool? target)
+                {
+                    object[] args = { Enum.Parse(R("Net.WorldAdminSubType"), subtype), text, null };
+                    Assert((bool)classify.Invoke(null, args) == (expected != null), "pause classification: " + text);
+                    if (expected == null) return;
+                    Assert((string)args[2] == expected, "pause argument: " + text);
+                    object[] intent = { args[2], null };
+                    Assert((bool)parse.Invoke(null, intent) == valid && (bool?)intent[1] == target, "pause semantics: " + text);
+                }
+                foreach (string subtype in new[] { "None", "PauseToggle" })
+                {
+                    string Prefix(string arg) => subtype == "None" ? " PAuSe  " + arg : arg;
+                    CheckForm(subtype, Prefix(""), "", true, null);
+                    CheckForm(subtype, Prefix("on"), "on", true, true);
+                    CheckForm(subtype, Prefix("TRUE "), "TRUE", true, true);
+                    CheckForm(subtype, Prefix("Off"), "Off", true, false);
+                    CheckForm(subtype, Prefix("false"), "false", true, false);
+                    CheckForm(subtype, Prefix("toggle"), "toggle", false, null);
+                    CheckForm(subtype, Prefix("on off"), "on off", false, null);
+                }
+                foreach (string cmd in new[] { "help pause", "paused", "mod-pause on", "pause\ton" })
+                    CheckForm("None", cmd, null, false, null);
+                CheckForm("StatusQuery", "pause", null, false, null);
+                foreach (string command in new[] { "pause", " PAUSE  true ", "pause false", "pause toggle" })
+                    Assert(!TryAdmin("None", command), "F8 must not send using a co-resident credential: " + command);
+                foreach (string arg in new[] { "", "on", "false", "toggle" })
+                    Assert(!TryAdmin("PauseToggle", arg), "typed pause must use the same permission gate: " + arg);
                 Set(session, "IsLocalEmbeddedOwner", false);
                 var roster = New("Net.CrewRosterStateMsg");
                 Field(roster, "ViewerIsAdmin", true);
@@ -198,6 +237,14 @@ internal static partial class Program
                 Assert(Manual(), "a current server pause must still apply");
                 Deliver(peer, 999u, "None");
                 Assert(Manual() && (uint)Get(remote, "Revision") == 3u, "a late old resume must not override the new server");
+                // A local owner action can cause another command to start synchronously. Its local
+                // feedback belongs in history, but only a real network receipt can settle that command.
+                var history = Get(session, "AdminReplies");
+                Assert((bool)history.GetType().GetMethod("TryBeginCommand", all).Invoke(history, new object[] { 4f, true }),
+                    "expected an independent pending admin request");
+                session.GetType().GetMethod("RecordCanonicalPauseReply", all).Invoke(session, new object[] { "Usage: pause [on|off]" });
+                Assert((bool)Get(history, "CommandPending") && ((string[])history.GetType().GetMethod("Snapshot", all).Invoke(history, null))[0] ==
+                    "Usage: pause [on|off]", "local help must not complete an unrelated outstanding wire command");
                 Field(session, "_serverPeer", null);
                 Assert(!Manual() && !Can() && Reasons() == 0, "link loss must hide the departed world pause immediately");
             }

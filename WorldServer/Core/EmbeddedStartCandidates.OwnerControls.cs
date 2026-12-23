@@ -42,7 +42,7 @@ namespace SailwindCoop.WorldServer
             return effectiveLocked == locked;
         }
 
-        internal bool TrySetWorldPaused(Ticket ticket, bool paused, out bool effectivePaused)
+        internal bool TrySetWorldPaused(Ticket ticket, bool? paused, out bool effectivePaused)
         {
             effectivePaused = false;
             if (!CanRunBoundOwnerControl(ticket, out var host, out var transport))
@@ -53,8 +53,7 @@ namespace SailwindCoop.WorldServer
                 !ReferenceEquals(_transport, transport) || !host.CanPumpEmbeddedWorld ||
                 host.PreparingStop || host.RequiresStorageRecovery)
                 return false;
-            effectivePaused = host.IsPaused;
-            return effectivePaused == paused;
+            return host.IsPaused == effectivePaused;
         }
 
         internal bool TryWriteCheckpoint(Ticket ticket, out long generation, out bool recoveryRequired, out string error)

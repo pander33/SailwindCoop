@@ -28,14 +28,20 @@ internal static partial class Program
                     p.Msg is PauseStateMsg state && state.Revision == revision && state.Reasons == reasons),
                     "missing reliable pause revision " + revision + " for peer " + sid);
             }
-            void Toggle(string value)
+            string Command(uint sid, WorldAdminSubType subtype, string value, string token)
             {
-                SendModWireMsg(host, 71u, new WorldAdminEnvelopeMsg
+                int before = transport.Sent.Count;
+                SendModWireMsg(host, sid, new WorldAdminEnvelopeMsg
                 {
-                    SubType = (ushort)WorldAdminSubType.PauseToggle,
-                    Payload = Encoding.UTF8.GetBytes("token:" + config.AdminToken + "\n" + value),
+                    SubType = (ushort)subtype,
+                    Payload = Encoding.UTF8.GetBytes("token:" + token + "\n" + value),
                 });
+                var response = transport.Sent.Skip(before).Where(p => p.SessionId == sid)
+                    .Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
+                    .Single(m => m.SubType == (ushort)WorldAdminSubType.CommandResult);
+                return Encoding.UTF8.GetString(response.Payload);
             }
+            string Toggle(string value) => Command(71u, WorldAdminSubType.PauseToggle, value, config.AdminToken);
 
             Join(71u);
             Assert(host.Config.AdminIds.Count == 0 && !host.IsPaused, "expected a token-only operator");
@@ -50,6 +56,18 @@ internal static partial class Program
             CheckState(72u, 2u, WorldPauseReason.None);
             Join(73u);
             CheckState(73u, 2u, WorldPauseReason.None);
+            Assert(Command(73u, WorldAdminSubType.None, "pause", "").StartsWith("Unauthorized") && !host.IsPaused &&
+                Command(73u, WorldAdminSubType.PauseToggle, "true", "wrong").StartsWith("Unauthorized") && !host.IsPaused,
+                "neither text nor typed form authorizes a guest of this world");
+            Assert(Command(71u, WorldAdminSubType.None, " PAuSE   TRUE ", config.AdminToken) == "Paused=True" && host.IsPaused &&
+                Toggle("false") == "Paused=False" && !host.IsPaused, "both operator forms use the same boolean grammar");
+            Assert(Command(71u, WorldAdminSubType.None, "pause", config.AdminToken) == "Paused=True" &&
+                Toggle("") == "Paused=False" && !host.IsPaused, "back-to-back unlabeled toggles read current server state");
+            Assert(Toggle("toggle") == "Usage: pause [on|off]" &&
+                Command(71u, WorldAdminSubType.None, "pause invalid", config.AdminToken) == "Usage: pause [on|off]" && !host.IsPaused,
+                "invalid pause command must explain usage without mutating");
+            Assert(Command(71u, WorldAdminSubType.None, "help", config.AdminToken).Contains("pause [on|off]"),
+                "unrelated text admin commands and help retain their existing contract");
         }
     }
 }

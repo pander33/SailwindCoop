@@ -79,7 +79,7 @@ namespace SailwindCoop.Runtime
                 host.TrySetCanonicalSessionLocked(client, locked, out effectiveLocked);
         }
 
-        internal bool TrySetWorldPaused(bool paused, out bool effectivePaused)
+        internal bool TrySetWorldPaused(bool? paused, out bool effectivePaused)
         {
             effectivePaused = false;
             var host = _coop.EmbeddedHost;

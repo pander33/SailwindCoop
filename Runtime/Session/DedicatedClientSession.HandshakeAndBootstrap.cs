@@ -1034,14 +1034,20 @@ namespace SailwindCoop.Runtime
             string replyText = adminReply.Payload != null && adminReply.Payload.Length > 0
                 ? Encoding.UTF8.GetString(adminReply.Payload)
                 : "";
+            var type = (WorldAdminSubType)adminReply.SubType;
+            if (type == WorldAdminSubType.CommandResult) AdminReplies.CompleteCommand(replyText, Time.unscaledTime);
+            PresentAdminReply(type, replyText);
+        }
+
+        internal void RecordCanonicalPauseReply(string replyText) =>
+            PresentAdminReply(WorldAdminSubType.CommandResult, replyText);
+
+        private void PresentAdminReply(WorldAdminSubType type, string replyText)
+        {
             LastAdminCommandResult = replyText;
             LastAdminResultVersion++;
-            if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.CommandResult)
-            {
-                AdminReplies.Record(replyText);
-                AdminReplies.CompleteCommand(replyText, Time.unscaledTime);
-            }
-            Plugin.Logger?.LogInfo("[Dedicated] Admin (" + (WorldAdminSubType)adminReply.SubType + "): " + replyText);
+            if (type == WorldAdminSubType.CommandResult) AdminReplies.Record(replyText);
+            Plugin.Logger?.LogInfo("[Dedicated] Admin (" + type + "): " + replyText);
             OnAdminCommandResult?.Invoke(replyText);
         }
 

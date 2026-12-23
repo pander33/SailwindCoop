@@ -523,6 +523,10 @@ internal static partial class Program
             "TrySetWorldPaused(true) must pause canonical Embedded world");
         Assert(candidate.TrySetWorldPaused(ticket, paused: false, out pausedNow) && !pausedNow,
             "TrySetWorldPaused(false) must resume canonical Embedded world");
+        // Bare F8 pause is a true kernel toggle, even when neither command has seen a new client snapshot.
+        Assert(candidate.TrySetWorldPaused(ticket, null, out pausedNow) && pausedNow &&
+            candidate.TrySetWorldPaused(ticket, null, out pausedNow) && !pausedNow,
+            "two immediate canonical toggles must read the live state, not the last projected pause flag");
 
         // 3. Manual checkpoint advances generation cleanly
         Assert(candidate.TryWriteCheckpoint(ticket, out long gen1, out bool rec1, out string err1) &&

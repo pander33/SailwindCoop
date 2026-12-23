@@ -33,7 +33,10 @@ internal static partial class Program
                 Calls(Find("CoopMenuUI", "SendAdmin"), "CoopBehaviour", "TrySendDedicatedAdminCommand") &&
                 Calls(Find("CoopBehaviour", "TrySendDedicatedAdminCommand"), "DedicatedClientSession", "SendAdminCommand"),
                 "F8 commands must use the existing server-verified route");
-            Assert(Calls(Find("DedicatedClientSession", "HandleWorldAdminReply"), "DedicatedAdminReplyHistory", "Record") &&
+            Assert(Calls(Find("DedicatedClientSession", "HandleWorldAdminReply"), "DedicatedClientSession", "PresentAdminReply") &&
+                Calls(Find("DedicatedClientSession", "RecordCanonicalPauseReply"), "DedicatedClientSession", "PresentAdminReply") &&
+                Calls(Find("DedicatedClientSession", "PresentAdminReply"), "DedicatedAdminReplyHistory", "Record") &&
+                !Calls(Find("DedicatedClientSession", "PresentAdminReply"), "DedicatedAdminReplyHistory", "CompleteCommand") &&
                 Calls(Find("DedicatedClientSession", "Stop"), "DedicatedClientSession", "StopCore") &&
                 Calls(Find("DedicatedClientSession", "EndLink"), "DedicatedClientSession", "StopCore") &&
                 Calls(Find("DedicatedClientSession", "StopCore"), "DedicatedAdminReplyHistory", "Clear"),

@@ -97,15 +97,7 @@ namespace SailwindCoop.Runtime
         internal void ToggleWorldPause()
         {
             if (!CanUseWorldPause || DedicatedAdminCommandPending) return;
-            bool paused = !ManualWorldPaused;
-            if (IsCanonicalPauseOwner)
-            {
-                // Recheck the exact published owner link in the action gateway. Never fall
-                // through to a network command if that link changes before the action.
-                if (!HostActions.TrySetWorldPaused(paused, out _)) Notice("The host session changed. Try again.");
-                return;
-            }
-            SendDedicatedAdminCommand(WorldAdminSubType.PauseToggle, paused ? "on" : "off", Dedicated.EnteredAdminToken);
+            SendDedicatedAdminCommand(WorldAdminSubType.PauseToggle, ManualWorldPaused ? "off" : "on", Dedicated.EnteredAdminToken);
         }
 
         private DebugOverlay _overlay;

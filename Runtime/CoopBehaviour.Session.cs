@@ -3,6 +3,7 @@ using HarmonyLib;
 using SailwindCoop.Avatar;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
+using SailwindCoop.WorldServer;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -1484,13 +1485,41 @@ namespace SailwindCoop.Runtime
         {
             if (!IsDedicatedPlaying || !Dedicated.IsConnected) return false;
 
+            if (WorldPauseCommand.TryGetArgument(subType, arg, out string pauseArg))
+                return TryRunWorldPause(pauseArg, adminToken);
+
             string token = adminToken;
-            // Pause uses either the verified owner action or the operator of this server.
-            // Never transfer a co-resident host's credential on a pause request.
-            if (subType != WorldAdminSubType.PauseToggle && string.IsNullOrWhiteSpace(token) &&
-                IsBubbleHosting && Dedicated.IsLocalEmbeddedOwner)
+            if (string.IsNullOrWhiteSpace(token) && IsBubbleHosting && Dedicated.IsLocalEmbeddedOwner)
                 token = EmbeddedHost.AdminToken ?? "";
             return Dedicated.SendAdminCommand(subType, arg, token);
+        }
+
+        private bool TryRunWorldPause(string arg, string operatorToken)
+        {
+            var session = Dedicated;
+            if (!HasLivePauseWorld || !GameState.playing || GameState.currentlyLoading || session.AdminReplies.CommandPending)
+                return false;
+            if (IsCanonicalPauseOwner)
+            {
+                long ticket = session.JoinTicket;
+                string result = WorldPauseCommand.Usage;
+                if (WorldPauseCommand.TryGetIntent(arg, out bool? paused))
+                {
+                    if (!HostActions.TrySetWorldPaused(paused, out bool actual)) return false;
+                    result = "Paused=" + actual;
+                }
+                // Owner control can synchronously publish world events. Do not attach this
+                // result to a new join, or retry it against a different server.
+                if (ReferenceEquals(Dedicated, session) && session.JoinTicket == ticket && IsCanonicalPauseOwner)
+                    session.RecordCanonicalPauseReply(result);
+                return true;
+            }
+
+            // In particular a raw local-owner flag cannot forward a co-resident host credential.
+            // The server verifies both its own roster and any explicitly supplied operator token.
+            if (session.LatestCrewRoster?.ViewerIsAdmin != true && string.IsNullOrWhiteSpace(operatorToken))
+                return false;
+            return session.SendAdminCommand(WorldAdminSubType.PauseToggle, arg, operatorToken);
         }
 
         private void StartDedicatedWorldLoad(int slot, DedicatedClientSession session, JoinTarget target)

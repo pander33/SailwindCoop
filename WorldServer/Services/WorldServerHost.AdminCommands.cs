@@ -314,12 +314,13 @@ namespace SailwindCoop.WorldServer
                 return ExecuteCommittedAdminCommand(commandLine, callerSessionId, out postReplyAction);
         }
 
-        internal bool TrySetEmbeddedWorldPaused(bool paused, out bool effectivePaused)
+        internal bool TrySetEmbeddedWorldPaused(bool? paused, out bool effectivePaused)
         {
             effectivePaused = _paused;
             if (!CanPumpEmbeddedWorld || PreparingStop || RequiresStorageRecovery || Wal.HasOpenFrame)
                 return false;
             Action publishEvent;
+            bool next;
             lock (WalTx.SyncRoot)
             {
                 if (!CanPumpEmbeddedWorld || PreparingStop || RequiresStorageRecovery || Wal.HasOpenFrame)
@@ -327,12 +328,13 @@ namespace SailwindCoop.WorldServer
                     effectivePaused = _paused;
                     return false;
                 }
-                publishEvent = ApplyWorldPausedChangeLocked(paused);
+                next = paused ?? !_paused;
+                publishEvent = ApplyWorldPausedChangeLocked(next);
                 effectivePaused = _paused;
             }
             publishEvent?.Invoke();
             effectivePaused = _paused;
-            return CanPumpEmbeddedWorld && !PreparingStop && !RequiresStorageRecovery && effectivePaused == paused;
+            return CanPumpEmbeddedWorld && !PreparingStop && !RequiresStorageRecovery && effectivePaused == next;
         }
 
         private Action ApplyWorldPausedChangeLocked(bool nextPaused)
@@ -580,19 +582,8 @@ namespace SailwindCoop.WorldServer
 
                 case "pause":
                 {
-                    bool nextPaused;
-                    if (string.IsNullOrEmpty(arg))
-                        nextPaused = !_paused;
-                    else if (string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase))
-                        nextPaused = true;
-                    else if (string.Equals(arg, "off", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(arg, "false", StringComparison.OrdinalIgnoreCase))
-                        nextPaused = false;
-                    else
-                        return "Usage: pause [on|off]";
-
-                    postReplyAction = ApplyWorldPausedChangeLocked(nextPaused);
+                    if (!WorldPauseCommand.TryGetIntent(arg, out bool? paused)) return WorldPauseCommand.Usage;
+                    postReplyAction = ApplyWorldPausedChangeLocked(paused ?? !_paused);
                     return "Paused=" + _paused;
                 }
 
