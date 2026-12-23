@@ -142,13 +142,14 @@ namespace SailwindCoop.WorldServer
 
                 // A world with match storage takes no stakes it could not link to a result.
                 bool linked = UsesDiceMatches;
-                if (linked && (matchId == Guid.Empty || !DiceMatchStore.HasRoom(_db) || !PrepareDiceMatchWrite(takesStakes: true))) return false;
+                if (linked && matchId == Guid.Empty) return false;
                 var next = new Dictionary<Guid, DiceEscrow>(current)
                 {
                     [id] = new DiceEscrow { Currency = currency, Claims = claims, MatchId = linked ? matchId : Guid.Empty, Mode = linked ? mode : (byte)0 }
                 };
                 var receipt = linked ? CommitDiceMatch(DiceMatchAction.Fund, next, currency, changes.Values.ToArray(), null, utcMs)
                     : CommitDiceEscrow(next, currency, changes.Values.ToArray(), utcMs);
+                if (receipt == null) return false;
                 foreach (Guid pid in players)
                     NotifyCommittedEconomyOp(receipt, WalOpKind.DiceSettle, pid, -1, -stake, currency, 0, 0, utcMs);
                 return true;
@@ -196,8 +197,8 @@ namespace SailwindCoop.WorldServer
             OperationReceiptMsg receipt;
             if (DiceMatchStore.IsEnabled(_db))
             {
-                if (!PrepareDiceMatchWrite()) return false;
                 receipt = CommitDiceMatch(DiceMatchAction.Release, next, escrow.Currency, changes, null, utcMs);
+                if (receipt == null) return false;
             }
             else receipt = CommitDiceEscrow(next, escrow.Currency, changes, utcMs);
             NotifyDiceCredits(receipt, credited, escrow.Currency, utcMs);
@@ -214,20 +215,7 @@ namespace SailwindCoop.WorldServer
         private void StageDiceClose(Guid id, DiceEscrow escrow, Guid[] winners, Dictionary<Guid, DiceEscrow> next,
             out DiceBalance[] balances, out List<DiceClaim> credited)
         {
-            DiceClaim[] targets = escrow.Claims;
-            if (!escrow.Closing && winners != null && winners.Length > 0 &&
-                winners.Distinct().Count() == winners.Length &&
-                winners.All(pid => escrow.Claims.Any(c => c.Player == pid)))
-            {
-                int pot = escrow.Claims.Sum(c => c.Amount);
-                int share = pot / winners.Length;
-                targets = new DiceClaim[winners.Length];
-                for (int i = 0; i < winners.Length; i++)
-                {
-                    DiceClaim seat = escrow.Claims.First(c => c.Player == winners[i]);
-                    targets[i] = new DiceClaim { Player = seat.Player, Crew = seat.Crew, Amount = share + (i == 0 ? pot % winners.Length : 0) };
-                }
-            }
+            DiceClaim[] targets = DicePayoutClaims(escrow, winners);
 
             var changes = new Dictionary<int[], DiceBalance>();
             var pending = new List<DiceClaim>();

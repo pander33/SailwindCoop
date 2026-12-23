@@ -487,6 +487,7 @@ namespace SailwindCoop.WorldServer
                     NativeSocketEndpointInFlight = BlocksPendingNativeLampEndpoint,
                     NativeSocketVesselInFlight = BlocksPendingNativeLampVessel,
                 };
+                Economy.ValidateDiceStorage(); // A newer WAL record must not hide missing checkpoint history.
                 Dice = new ServerDiceEngine(Economy, deferRollAdvance: true);
                 PluginHost = new ServerPluginHost(EmitLog);
                 Economy.PluginHooks = PluginHost;

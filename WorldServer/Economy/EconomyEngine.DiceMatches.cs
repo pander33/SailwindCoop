@@ -34,10 +34,13 @@ namespace SailwindCoop.WorldServer
         internal Action<string> DiceLog;
         private readonly HashSet<Guid> _diceHistoryNotices = new HashSet<Guid>();
 
-        private bool CanElectDiceMatches => DiceMatchWriterEnabled && FenceDiceMatches != null && _db.IsDurableCommandWorld &&
-            (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0 && _wal?.CanWriteDurableCommands == true;
+        private bool CanChooseDiceFormat => DiceMatchWriterEnabled && FenceDiceMatches != null && _db.IsDurableCommandWorld &&
+            (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0;
+        private bool CanElectDiceMatches => CanChooseDiceFormat && _wal?.CanWriteDurableCommands == true && _wal.CanSettleDurableCommands;
 
         private bool UsesDiceMatches => DiceMatchStore.IsEnabled(_db) || CanElectDiceMatches;
+        // A temporary closure of the WAL gate does not turn a recordable match into a released-format match.
+        private bool KeepsDiceHistory => DiceMatchStore.IsEnabled(_db) || CanChooseDiceFormat;
 
         // Last step before an append, after every refusal that needs no write.
         private bool PrepareDiceMatchWrite(bool takesStakes = false)
@@ -53,8 +56,8 @@ namespace SailwindCoop.WorldServer
                 }
             }
             // A stopping host still pays what it holds, but takes no new stakes.
-            return (takesStakes ? _wal?.CanWriteDurableFeature(DurableWorldFeatures.DiceMatchesV1)
-                : _wal?.CanSettleDurableFeature(DurableWorldFeatures.DiceMatchesV1)) == true;
+            return _wal?.CanSettleDurableFeature(DurableWorldFeatures.DiceMatchesV1) == true &&
+                (!takesStakes || _wal.CanWriteDurableFeature(DurableWorldFeatures.DiceMatchesV1));
         }
 
         internal bool TryFundDiceMatch(Guid matchId, Guid escrowId, byte mode, byte currency, int stake, Guid[] players, long utcMs)
@@ -76,11 +79,12 @@ namespace SailwindCoop.WorldServer
                 {
                     // Stakes taken in the released format carry no match: settle them, record nothing.
                     CloseDiceEscrowLocked(result.EscrowId, escrow, result.Winners(), utcMs);
-                    if (GetDiceEscrows().TryGetValue(result.EscrowId, out DiceEscrow left) && !left.Closing) throw DiceSettlementRefused();
+                    if (GetDiceEscrows().TryGetValue(result.EscrowId, out DiceEscrow left) && !left.Closing)
+                        return new DiceMatchReceipt(DiceMatchStatus.Refused);
                     return default;
                 }
                 // A released world has nothing else to store, so the rules of the new records cannot hold it up.
-                if (!UsesDiceMatches && escrow == null) return default;
+                if (!KeepsDiceHistory && result.EscrowId == Guid.Empty) return default;
 
                 WalTx?.EnsureCommittedCutLocked();
                 DiceMatchStore.Check(result);
@@ -90,15 +94,10 @@ namespace SailwindCoop.WorldServer
 
                 if (result.EscrowId == Guid.Empty)
                 {
-                    if (current.Values.Any(e => e.MatchId == result.MatchId)) return default;
+                    if (current.Values.Any(e => e.MatchId == result.MatchId)) return new DiceMatchReceipt(DiceMatchStatus.Refused);
                 }
-                else if (escrow == null || escrow.Closing || !Covers(escrow, result)) return default;
-                if (!UsesDiceMatches || !DiceMatchStore.HasRoom(_db) || !PrepareDiceMatchWrite())
-                {
-                    // Held stakes must not be forgotten by the caller: the table keeps the match open and asks again.
-                    if (escrow != null) throw DiceSettlementRefused();
-                    return default;
-                }
+                else if (escrow == null || escrow.Closing || !Covers(escrow, result))
+                    return new DiceMatchReceipt(DiceMatchStatus.Refused);
 
                 var next = new Dictionary<Guid, DiceEscrow>(current);
                 var changes = Array.Empty<DiceBalance>();
@@ -106,13 +105,11 @@ namespace SailwindCoop.WorldServer
                 if (escrow != null)
                     StageDiceClose(result.EscrowId, escrow, result.Winners(), next, out changes, out credited);
                 var receipt = CommitDiceMatch(DiceMatchAction.Finish, next, result.Currency, changes, result, utcMs);
+                if (receipt == null) return new DiceMatchReceipt(DiceMatchStatus.Refused);
                 NotifyDiceCredits(receipt, credited, result.Currency, utcMs);
                 return new DiceMatchReceipt(DiceMatchStatus.Recorded, result.Outcome, receipt.OperationId);
             }
         }
-
-        private static InvalidOperationException DiceSettlementRefused() =>
-            new InvalidOperationException("World storage cannot commit this dice settlement.");
 
         private static bool Covers(DiceEscrow escrow, DiceMatchResult m) =>
             escrow.MatchId == m.MatchId && escrow.Mode == m.Mode && escrow.Currency == m.Currency &&
@@ -133,10 +130,9 @@ namespace SailwindCoop.WorldServer
         private OperationReceiptMsg CommitDiceMatch(DiceMatchAction action, Dictionary<Guid, DiceEscrow> next, byte currency,
             DiceBalance[] changes, DiceMatchResult result, long utcMs)
         {
-            CheckDiceTransition(action, GetDiceEscrows(), next, result);
-            long moved = changes.Sum(b => (long)b.After - b.Wallet[currency]);
-            if (moved != Obligation(GetDiceEscrows(), currency) - Obligation(next, currency))
-                throw new InvalidOperationException("A dice settlement must conserve money.");
+            CheckDiceTransition(action, GetDiceEscrows(), next, result, currency, changes);
+            if (!DiceMatchStore.HasRoom(_db, next.Count != 0) || !PrepareDiceMatchWrite(takesStakes: action == DiceMatchAction.Fund))
+                return null;
             byte[] updated = EncodeDiceEscrows(next, linked: true);
             byte[] facts = EncodeFacts(w =>
             {
@@ -191,7 +187,11 @@ namespace SailwindCoop.WorldServer
                         var changes = ReadDiceBalances(r, DiceWalletKind.Reserve);
                         var result = action == DiceMatchAction.Finish ? DiceMatchStore.Read(r) : null;
                         if (stream.Position != stream.Length) throw new InvalidDataException("Extra dice match facts.");
-                        CheckDiceTransition(action, GetDiceEscrows(), next, result);
+                        CheckDiceTransition(action, GetDiceEscrows(), next, result, currency, changes);
+                        // The first record may initialize a fenced marker-only world. Test its final slot use
+                        // before creating any sidecars (including the in-memory feature marker).
+                        if (!DiceMatchStore.HasRoom(_db, next.Count != 0))
+                            throw new InvalidDataException("No checkpoint sidecar room for dice match replay.");
                         _db.Sidecars[DurableWorldLayout.FeatureSidecar] =
                             DurableWorldLayout.Encode(_db.RequiredDurableFeatures | DurableWorldFeatures.DiceMatchesV1);
                         ApplyDiceMatch(next, bytes, currency, changes, result, record.OperationId);
@@ -203,13 +203,17 @@ namespace SailwindCoop.WorldServer
 
         // An operation may touch exactly the obligation it names. Balances are absolute, like in every other dice record.
         private void CheckDiceTransition(DiceMatchAction action, Dictionary<Guid, DiceEscrow> before, Dictionary<Guid, DiceEscrow> after,
-            DiceMatchResult result)
+            DiceMatchResult result, byte currency, DiceBalance[] changes)
         {
+            if (currency >= 4 || (action == DiceMatchAction.Finish) != (result != null) ||
+                result != null && (result.Currency != currency || DiceMatchStore.TryFind(_db, result.MatchId, out _, out _)))
+                throw new InvalidDataException("Invalid dice match decision or currency.");
             Guid[] changed = before.Keys.Union(after.Keys).Where(id => !before.TryGetValue(id, out var a) ||
                 !after.TryGetValue(id, out var b) || !Same(a, b)).ToArray();
             bool ok = false;
             if (changed.Length == 0)
-                ok = action == DiceMatchAction.Finish && result.EscrowId == Guid.Empty && before.Values.All(e => e.MatchId != result.MatchId);
+                ok = action == DiceMatchAction.Finish && result.EscrowId == Guid.Empty && changes.Length == 0 &&
+                    before.Values.All(e => e.MatchId != result.MatchId);
             else if (changed.Length == 1)
             {
                 before.TryGetValue(changed[0], out DiceEscrow old);
@@ -217,13 +221,17 @@ namespace SailwindCoop.WorldServer
                 bool shrinks = old != null && (now == null || now.Closing && now.MatchId == old.MatchId && now.Mode == old.Mode &&
                     now.Currency == old.Currency && now.Claims.Sum(c => (long)c.Amount) <= old.Claims.Sum(c => (long)c.Amount));
                 if (action == DiceMatchAction.Fund)
-                    ok = old == null && !now.Closing && now.MatchId != Guid.Empty && !DiceMatchStore.TryFind(_db, now.MatchId, out _, out _);
+                    ok = old == null && now != null && now.Currency == currency && !now.Closing && now.MatchId != Guid.Empty &&
+                        before.Values.All(e => e.MatchId != now.MatchId) && !DiceMatchStore.TryFind(_db, now.MatchId, out _, out _) &&
+                        CheckDiceFunding(now, currency, changes);
                 else if (action == DiceMatchAction.Finish)
-                    ok = shrinks && !old.Closing && result.EscrowId == changed[0] && Covers(old, result);
+                    ok = shrinks && !old.Closing && old.Currency == currency && result.EscrowId == changed[0] && Covers(old, result) &&
+                        CheckDicePayout(DicePayoutClaims(old, result.Winners()), now, currency, changes);
                 else if (action == DiceMatchAction.Release)
-                    ok = shrinks && (old.Closing || old.MatchId == Guid.Empty);
+                    ok = shrinks && old.Currency == currency && (old.Closing || old.MatchId == Guid.Empty) &&
+                        CheckDiceRelease(old, now, currency, changes);
             }
-            if (!ok || result != null && DiceMatchStore.TryFind(_db, result.MatchId, out _, out _))
+            if (!ok || changes.Sum(b => (long)b.After - b.Wallet[currency]) != Obligation(before, currency) - Obligation(after, currency))
                 throw new InvalidDataException("Invalid dice match transition.");
         }
 
@@ -266,11 +274,14 @@ namespace SailwindCoop.WorldServer
             lock (_txLock)
             {
                 _db.Sidecars.TryGetValue(DiceEscrowKey, out byte[] escrows);
-                bool linked = escrows?.Length >= 4 && BitConverter.ToUInt32(escrows, 0) != DiceEscrowV1;
-                bool enabled = DiceMatchStore.IsEnabled(_db);
-                if (linked && !enabled) throw new InvalidDataException("Linked dice stakes exist without their required world feature.");
-                DiceMatchStore.Validate(_db, enabled
-                    ? GetDiceEscrows().Values.Where(e => !e.Closing && e.MatchId != Guid.Empty).Select(e => e.MatchId) : Array.Empty<Guid>());
+                var entries = DecodeDiceEscrows(escrows, out bool linked);
+                if (linked && !DiceMatchStore.IsEnabled(_db))
+                    throw new InvalidDataException("Linked dice stakes exist without their required world feature.");
+                var links = entries.Values.Where(e => e.MatchId != Guid.Empty).ToDictionary(e => e.MatchId, e => e.Closing);
+                foreach (var result in DiceMatchStore.Validate(_db, links))
+                    if (links.TryGetValue(result.MatchId, out bool closing) && closing &&
+                        (!entries.TryGetValue(result.EscrowId, out DiceEscrow owed) || !CoversRemainingPayout(owed, result)))
+                        throw new InvalidDataException("A pending dice payout contradicts its recorded result.");
             }
         }
 
@@ -279,7 +290,7 @@ namespace SailwindCoop.WorldServer
         {
             lock (_txLock)
             {
-                if (!UsesDiceMatches) return null;
+                if (!KeepsDiceHistory) return null;
                 var journal = new DiceJournal();
                 foreach (var m in GetDiceHistory().Where(m => m.Seats.Any(s => s.Player == viewer)))
                     journal.Matches.Add(new DiceMatchRecord

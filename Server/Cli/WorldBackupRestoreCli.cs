@@ -173,6 +173,9 @@ namespace SailwindCoop.Server
                 VerifyCatalog(stage, db, WorldContentCatalog.PinKey, WorldContentCatalog.FileName, binary: true);
                 VerifyCatalog(stage, db, CargoTradeCatalog.PinKey, CargoTradeCatalog.FileName);
                 VerifyCatalog(stage, db, CargoCarrierFeeCatalog.PinKey, CargoCarrierFeeCatalog.FileName);
+                // This is a point-in-time checkpoint, not a World Pack: open stakes are valid here.
+                // Check the whole Dice cut before either publication path, without opening a WAL or refunding it.
+                new EconomyEngine(db, new ReceiptCache(), isSingleCrewMode: false, readOnlyMode: true).ValidateDiceStorage();
                 if ((db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) != 0)
                 {
                     // A point-in-time backup is not a continuous one-writer transfer. Publish only a

@@ -344,7 +344,9 @@ on the part of the table you are looking at.
   party instead of pausing it. The server handles any stake refund.
 - **After the party:** the cup offers a rematch. The owner can fold the table using the score board,
   including during a pause. Tables belong to the running session and are not saved with the world.
-  A completed result stays on the score board while its table remains open. Completed results are recorded for participants in the shared world; a table itself does not survive a restart.
+  A completed result stays on the score board while its table remains open. If the world supports
+  saved dice history, participants can also look up recent completed games after reconnecting.
+  On worlds without that feature, the history is unavailable; stakes are still paid or refunded.
 - **Stakes:** seated players can change the stake with the mouse wheel on the score board before
   starting. A change asks everyone to confirm again. WorldServer handles the in-game coins,
   including payouts and refunds.

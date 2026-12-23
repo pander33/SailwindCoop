@@ -16,10 +16,12 @@ internal static partial class Program
         Test("Free dice matches use the same result record and move no money", () => TestDiceFreeMatches(root));
         Test("Every way to abandon a dice match refunds once and adds no history", () => TestDiceCancellation(root));
         Test("Dice settlement survives a crash at each side of the append", () => TestDiceCrashBoundaries(root));
+        Test("Dice read-only replay validates each payer, recipient, currency and obligation before changing the cut", TestDiceMoneyFacts);
         Test("A lost write during live play publishes nothing and recovers the result with its payout", () => TestDiceLiveWriteFault(root));
         Test("Random dice settlements conserve money across crashes, limits and shared wallets", () => TestDiceRandomSettlement(root));
         Test("Partial dice payouts keep the outcome and conserve money until the remainder is paid", () => TestDicePartialPayout(root));
         Test("Dice repeats stay harmless after leaving the visible history and the receipt window", () => TestDiceDedupWindow(root));
+        Test("Dice history and funded stakes reserve only the sidecars they actually need", () => TestDiceHistoryCapacity(root));
         Test("Offline player reset keeps the stakes of an interrupted match and its next refund", () => TestDiceOfflineReset(root));
         Test("A refused dice settlement keeps the table open and pays its winner later", () => TestDiceSettlementRetry(root));
         Test("A stopping server settles or refunds open dice stakes into its final checkpoint", () => TestDiceDrain(root));
@@ -80,7 +82,8 @@ internal static partial class Program
         return table;
     }
 
-    private static DiceStateMsg PlayDice(ServerDiceEngine dice, uint table, Guid[] players)
+    private static DiceStateMsg PlayDice(ServerDiceEngine dice, uint table, Guid[] players, Action beforeAction = null,
+        bool stopOnRefusal = false, Func<Guid, DiceRequestMsg, bool> sendAction = null)
     {
         for (int guard = 0; guard < 2000; guard++)
         {
@@ -97,7 +100,10 @@ internal static partial class Program
                     break;
                 default: return s;
             }
-            Assert(dice.HandleRequest(actor, 0, "", 1, q, DiceUtc, out _), "dice step " + q.Action + " in " + (DicePhase)s.Phase);
+            beforeAction?.Invoke();
+            bool accepted = sendAction != null ? sendAction(actor, q) : dice.HandleRequest(actor, 0, "", 1, q, DiceUtc, out _);
+            if (!accepted && stopOnRefusal) return null;
+            Assert(accepted, "dice step " + q.Action + " in " + (DicePhase)s.Phase);
         }
         throw new Exception("dice match did not finish");
     }
@@ -109,6 +115,143 @@ internal static partial class Program
         Seats = players.Select((p, i) => new DiceMatchSeat { Player = p, Name = "Dicer " + (char)('A' + i),
             Scores = new[] { outcome == DiceMatchOutcome.Completed && i == winner ? 1 : 0, 0, 0 } }).ToArray(),
     };
+
+    // Hand-built V1 facts exercise the registered reader's money contract without constructing a WAL writer,
+    // promoting a directory or relying on the live writer to produce the expected values.
+    private static void TestDiceMoneyFacts()
+    {
+        Guid[] players = Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).ToArray();
+        Guid match = Guid.NewGuid(), escrow = Guid.NewGuid(), treasury = Guid.NewGuid();
+        WorldDatabase Fresh()
+        {
+            var db = new WorldDatabase();
+            db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+            foreach (Guid p in players) db.GetOrCreatePlayer(p, "Dicer", "").Currencies[1] = 100;
+            return db;
+        }
+        EconomyEngine Reader(WorldDatabase db, bool single = false) => new EconomyEngine(db, new ReceiptCache(), single, readOnlyMode: true);
+        byte[] Escrow(bool closing, Guid[] seats, int[] shares, Guid[] crews = null) => WalFactsCodec.EncodeFacts(w =>
+        {
+            w.Write(0x44455332u);
+            w.Write(seats.Length == 0 ? 0 : 1);
+            if (seats.Length == 0) return;
+            w.Write(escrow.ToByteArray()); w.Write((byte)1); w.Write(closing);
+            w.Write(match.ToByteArray()); w.Write((byte)0); w.Write((byte)seats.Length);
+            for (int i = 0; i < seats.Length; i++)
+            {
+                w.Write(seats[i].ToByteArray()); w.Write((crews?[i] ?? Guid.Empty).ToByteArray()); w.Write(shares[i]);
+            }
+        });
+        var empty = Escrow(false, Array.Empty<Guid>(), Array.Empty<int>());
+        WalRecord Record(byte action, ulong op, byte[] next, (Guid id, byte kind, int after)[] wallets, byte currency = 1,
+            DiceMatchResult decision = null) => new WalRecord
+        {
+            OpKind = (ushort)WalOpKind.DiceMatchV1, OperationId = op, Facts = WalFactsCodec.EncodeFacts(w =>
+            {
+                w.Write((byte)1); w.Write(action); w.Write(next.Length); w.Write(next); w.Write(currency);
+                w.Write((byte)wallets.Length);
+                foreach (var b in wallets) { w.Write(b.id.ToByteArray()); w.Write(b.kind); w.Write(b.after); }
+                if (decision != null) DiceMatchStore.Write(w, decision);
+            })
+        };
+        (Guid, byte, int) P(int i, int amount) => (players[i], 0, amount);
+        (Guid, byte, int) T(int amount) => (treasury, 1, amount);
+        string Cut(WorldDatabase db) => DiceCut(db) + "|" + db.RequiredDurableFeatures + "|" + db.LastOperationId + "|" + db.DomainRevision;
+        void Reject(WorldDatabase db, WalRecord record)
+        {
+            var reader = Reader(db);
+            string before = Cut(db);
+            bool refused = false;
+            try { reader.ReplayDiceMatch(record); }
+            catch (InvalidDataException) { refused = true; }
+            Assert(refused && Cut(db) == before && reader.TakeDiceWalletNotices().Length == 0 &&
+                reader.TakeDiceHistoryNotices().Length == 0, "invalid money facts must leave the entire cut alone");
+        }
+
+        var db = Fresh();
+        var held = Escrow(false, players, new[] { 5, 5, 5 });
+        var fund = Record(1, 1, held, new[] { P(0, 95), P(1, 95), P(2, 95) });
+        var noSlots = Fresh();
+        int fillers = 0;
+        while (CheckpointWriter.HasSidecarRoom(noSlots, 1)) noSlots.Sidecars.Add("full-fixture-" + fillers++, Array.Empty<byte>());
+        Reject(noSlots, fund); // replay must not build a cut that would be refused by checkpoint publication
+        var fenced = Fresh();
+        fenced.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(DicePlayable);
+        while (CheckpointWriter.HasSidecarRoom(fenced, 3)) fenced.Sidecars.Add("full-fixture-" + fillers++, Array.Empty<byte>());
+        var fencedReader = Reader(fenced);
+        fencedReader.ValidateDiceStorage();
+        var firstFree = DiceResult(Guid.NewGuid(), Guid.Empty, players);
+        firstFree.Currency = 1;
+        fencedReader.ReplayDiceMatch(Record(2, 1, empty, Array.Empty<(Guid, byte, int)>(), decision: firstFree));
+        Assert(fenced.LastOperationId == 1 && fencedReader.GetDiceHistory().Single().MatchId == firstFree.MatchId &&
+            !fenced.Sidecars.ContainsKey(EconomyEngine.DiceEscrowKey) && CheckpointWriter.HasSidecarRoom(fenced, 0),
+            "a legitimate marker-only cut can initialize exactly two sections at its replay limit");
+        Reject(db, Record(1, 1, held, new[] { P(0, 90), P(1, 100), P(2, 95) })); // right total, wrong debits
+        Reject(db, Record(1, 1, held, new[] { P(0, 95), P(1, 95), P(2, 95) }, currency: 0));
+        Reader(db).ReplayDiceMatch(fund);
+        byte[] emptyHistory = db.Sidecars[DiceMatchStore.HistoryKey];
+        var tie = DiceResult(match, escrow, players, stake: 5, mode: 0);
+        tie.Currency = 1;
+        tie.Seats[1].Scores[0] = 1; // 15 coins: 8 to the first winning seat, 7 to the second
+        Reject(db, Record(2, 2, empty, new[] { P(0, 102), P(1, 103) }, decision: tie));
+        Reject(db, Record(2, 2, empty, new[] { P(0, 103), P(2, 102) }, decision: tie));
+        Reject(db, Record(2, 2, empty, new[] { P(0, 104), P(1, 102) }, decision: tie));
+        Reject(db, Record(2, 2, Escrow(true, new[] { players[0] }, new[] { 8 }), new[] { P(1, 102) }, decision: tie));
+        db.Players[players[0]].Currencies[1] = int.MaxValue;
+        var pending = Escrow(true, new[] { players[0] }, new[] { 8 });
+        Reader(db).ReplayDiceMatch(Record(2, 2, pending, new[] { P(1, 102) }, decision: tie));
+        var readerAfterCut = Reader(db);
+        Assert(readerAfterCut.DiceObligation(1) == 8 && readerAfterCut.GetDiceHistory().Count == 1, "one full wallet keeps exactly its own share");
+        readerAfterCut.ValidateDiceStorage();
+        var aged = db.CloneSnapshot();
+        DiceMatchStore.FillLedgerForTest(aged);
+        Reader(aged).ValidateDiceStorage(); // a receipt eviction alone does not erase the still-visible decision
+        // The original terms are still in the short history window. Matching MatchId alone does not establish
+        // that a closing checkpoint liability belongs to a winner, or that its recorded share has the right size.
+        foreach (var inconsistent in new[] { Escrow(true, new[] { players[2] }, new[] { 8 }),
+            Escrow(true, new[] { players[0] }, new[] { 9 }) })
+        {
+            var snapshot = db.CloneSnapshot();
+            snapshot.Sidecars[EconomyEngine.DiceEscrowKey] = inconsistent;
+            string before = Cut(snapshot);
+            AssertLayoutRefused(() => Reader(snapshot).ValidateDiceStorage());
+            Assert(Cut(snapshot) == before, "validating the remaining payoff must not correct or pay a damaged snapshot");
+        }
+        aged.Sidecars[DiceMatchStore.HistoryKey] = emptyHistory;
+        Reader(aged).ValidateDiceStorage(); // all detailed evidence may age out while a legitimate wallet stays full
+        db.Players[players[0]].Currencies[1] = -20; // a signed native balance can accept the remainder
+        Reject(db, Record(3, 3, empty, new[] { P(1, 110) }));
+        readerAfterCut.ReplayDiceMatch(Record(3, 3, empty, new[] { P(0, -12) }));
+        Assert(readerAfterCut.DiceObligation(1) == 0 && db.Players[players[0]].Currencies[1] == -12 &&
+            readerAfterCut.GetDiceHistory().Count == 1, "release does not record again");
+        var free = DiceResult(Guid.NewGuid(), Guid.Empty, players);
+        free.Currency = 1;
+        Reject(db, Record(2, 4, empty, new[] { P(0, -11), P(1, 101) }, decision: free));
+
+        var cancelled = Fresh();
+        var cancellationReader = Reader(cancelled);
+        cancellationReader.ReplayDiceMatch(fund);
+        cancelled.Players[players[0]].Currencies[1] = int.MaxValue;
+        var refund = DiceResult(match, escrow, players, stake: 5, outcome: DiceMatchOutcome.Cancelled, mode: 0);
+        refund.Currency = 1;
+        cancellationReader.ReplayDiceMatch(Record(2, 2, Escrow(true, new[] { players[0] }, new[] { 5 }),
+            new[] { P(1, 100), P(2, 100) }, decision: refund));
+        cancellationReader.ValidateDiceStorage();
+        Assert(cancellationReader.DiceObligation(1) == 5 && cancellationReader.GetDiceHistory().Count == 0,
+            "a partial refund has only a cancellation receipt, and must remain recoverable");
+
+        // The global single-crew preference may differ on the replay host. Once recorded, the physical route wins.
+        db = Fresh();
+        var global = new CrewRecord { CrewId = treasury, IsGlobalSingleCrew = true, UseSharedTreasury = false };
+        db.Crews[treasury] = global;
+        global.Treasury[1] = 100;
+        foreach (var id in players) { db.Players[id].CrewId = treasury; global.MemberPlayerIds.Add(id); }
+        Reader(db, single: false).ReplayDiceMatch(Record(1, 1, Escrow(false, players, new[] { 5, 5, 5 },
+            new[] { treasury, treasury, treasury }), new[] { T(85) }));
+        Reader(db, single: false).ReplayDiceMatch(Record(2, 2, empty, new[] { T(100) }, decision: tie));
+        Assert(global.Treasury[1] == 100 && players.All(id => db.Players[id].Currencies[1] == 100),
+            "two winning shares in one original treasury are applied exactly once");
+    }
 
     private static void TestDiceWriterGate(string root)
     {
@@ -411,10 +554,22 @@ internal static partial class Program
 
         // Beyond the receipt window no open escrow carries this match, so there is nothing a repeat could pay from.
         DiceMatchStore.FillLedgerForTest(host.Database);
+        var historical = host.Economy.GetDiceHistory().First();
+        string visibleCut = DiceCut(host.Database);
+        ulong visibleOp = host.Database.LastOperationId;
+        var repeated = host.Economy.FinishDiceMatch(historical, DiceUtc);
+        Assert(repeated.Status == DiceMatchStatus.AlreadyRecorded && repeated.OperationId == 0 &&
+            host.Economy.GetDiceHistory().Count(x => x.MatchId == historical.MatchId) == 1, "history-only evidence does not invent an operation ID or add a row");
+        historical.Seats[0].Scores[0] = 0;
+        historical.Seats[1].Scores[0] = 1;
+        Assert(host.Economy.FinishDiceMatch(historical, DiceUtc).Status == DiceMatchStatus.Conflict &&
+            !host.Economy.TryFundDiceMatch(historical.MatchId, Guid.NewGuid(), 1, 0, 5, players, DiceUtc) &&
+            host.Database.LastOperationId == visibleOp && DiceCut(host.Database) == visibleCut,
+            "an evicted receipt cannot be used to replace a result or fund its match again while it remains on the slate");
         Assert(!host.Economy.TryGetDiceMatch(match, out _), "the receipt itself has aged out");
         cut = DiceCut(host.Database);
         ulong op = host.Database.LastOperationId;
-        Assert(host.Economy.FinishDiceMatch(paid, DiceUtc).Status == DiceMatchStatus.NotRecorded &&
+        Assert(host.Economy.FinishDiceMatch(paid, DiceUtc).Status == DiceMatchStatus.Refused &&
             DiceCut(host.Database) == cut && host.Database.LastOperationId == op, "an ancient repeat pays nothing and writes nothing");
         Guid next = Guid.NewGuid();
         Assert(host.Economy.FinishDiceMatch(DiceResult(next, Guid.Empty, players), DiceUtc).Status == DiceMatchStatus.Recorded &&
@@ -425,6 +580,62 @@ internal static partial class Program
         using var reopened = OpenDiceWorld(world, writer: false);
         Assert(DiceCut(reopened.Database) == cut, "a full window survives a checkpoint");
         reopened.SimulateCrashDispose();
+    }
+
+    private static void TestDiceHistoryCapacity(string root)
+    {
+        string world = NewPlayableWorld(root, "dice-capacity");
+        using var host = OpenDiceWorld(world);
+        var players = SeedDicePlayers(host);
+        int fillers = 0;
+        void Fill()
+        {
+            while (CheckpointWriter.HasSidecarRoom(host.Database, 1))
+                host.Database.Sidecars.Add("capacity-fixture-" + fillers++, Array.Empty<byte>());
+        }
+        void MakeRoom(int count)
+        {
+            for (int i = 0; i < count; i++) Assert(host.Database.Sidecars.Remove("capacity-fixture-" + --fillers), "remove only a fixture row");
+        }
+        // A live gate can temporarily refuse the first recording even before the world's irreversible marker exists.
+        host.Wal.BindDurableCommandGate(() => false, () => host.Database.RequiredDurableFeatures);
+        ulong ordinary = host.Database.LastOperationId;
+        Assert(host.Economy.FinishDiceMatch(DiceResult(Guid.NewGuid(), Guid.Empty, players), DiceUtc).Status == DiceMatchStatus.Refused &&
+            !DiceMatchStore.IsEnabled(host.Database) && host.Database.LastOperationId == ordinary,
+            "paused election is a refusal, not a successful unrecorded game");
+        host.Wal.BindDurableCommandGate(() => true, () => host.Database.RequiredDurableFeatures, settlementGate: () => false);
+        Assert(host.Economy.FinishDiceMatch(DiceResult(Guid.NewGuid(), Guid.Empty, players), DiceUtc).Status == DiceMatchStatus.Refused &&
+            DiskMarker(world) == DedicatedWorldProfile.RequiredFeatures && host.Database.LastOperationId == ordinary,
+            "an unavailable settlement gate is detected before publishing the irreversible marker");
+        host.Wal.BindDurableCommandGate(() => true, () => host.Database.RequiredDurableFeatures);
+        Fill();
+        uint table = StartDice(host.Dice, players, 1, 0);
+        ulong cut = host.Database.LastOperationId;
+        bool refused = PlayDice(host.Dice, table, players, stopOnRefusal: true) == null;
+        Assert(refused && !DiceMatchStore.IsEnabled(host.Database) && host.Database.LastOperationId == cut &&
+            host.Dice.BuildStateForViewer(table, players[0]).Phase != (byte)DicePhase.Completed,
+            "a refused free result stays pending and does not elect an irreversible format");
+        foreach (var request in new[] { DiceReq(table, DiceAction.Remove), DiceReq(table, DiceAction.Rematch), DiceReq(0, DiceAction.Place) })
+            Assert(!host.Dice.HandleRequest(players[0], 100, "", 1, request, DiceUtc, out _), "cannot replace or remove a pending result");
+        Assert(!host.Dice.AdminCloseTable(table, DiceUtc, out _, out var refunded) && refunded.Count == 0 &&
+            host.Dice.GetBubbleTableIds(1).Contains(table), "admin close cannot bypass the retry or drop the table");
+        MakeRoom(2); // the durable feature marker is an existing entry; no escrow is required for a free game
+        Assert(host.Dice.AdvanceTables(0, DiceUtc + 1000)?.Count == 1 && host.Economy.GetDiceHistory().Count == 1 &&
+            !host.Database.Sidecars.ContainsKey(EconomyEngine.DiceEscrowKey), "retry creates the two history entries, not escrow");
+        Fill();
+        Assert(host.Economy.FinishDiceMatch(DiceResult(Guid.NewGuid(), Guid.Empty, players), DiceUtc).Status == DiceMatchStatus.Recorded,
+            "a free match at capacity replaces existing history and requires no new sidecar");
+        Guid match = Guid.NewGuid(), escrow = Guid.NewGuid();
+        cut = host.Database.LastOperationId;
+        Assert(!host.Economy.TryFundDiceMatch(match, escrow, 1, 0, 5, players, DiceUtc) && host.Database.LastOperationId == cut &&
+            players.All(p => DiceCoins(host, p) == 100), "new stakes must have space for escrow before a debit");
+        MakeRoom(1);
+        Assert(host.Economy.TryFundDiceMatch(match, escrow, 1, 0, 5, players, DiceUtc), "reserve the last slot for held money");
+        Fill();
+        Assert(host.Economy.FinishDiceMatch(DiceResult(match, escrow, players, 5), DiceUtc).Status == DiceMatchStatus.Recorded &&
+            !host.Economy.HasUnsettledDiceEscrow() && players.Sum(p => DiceCoins(host, p)) == 200,
+            "pay an accepted stake even when no new sidecar fits");
+        host.SimulateCrashDispose();
     }
 
     private static void TestDiceLegacyEscrow(string root)
@@ -521,6 +732,7 @@ internal static partial class Program
         Checkpoint("stakes claim count", db => Edit(db, E, b => { b[8 + 35] = 5; return b.Concat(Guid.NewGuid().ToByteArray()).ToArray(); }));
         Checkpoint("missing history", db => db.Sidecars.Remove(H));
         Checkpoint("missing ledger", db => db.Sidecars.Remove(L));
+        Checkpoint("open linked stakes with neither section", db => { db.Sidecars.Remove(L); db.Sidecars.Remove(H); });
         Checkpoint("empty ledger under a history", db => Edit(db, L, b => { Array.Clear(b, 4, 4); return b.Take(8).ToArray(); }));
         Checkpoint("ledger digest conflict", db => Edit(db, L, b => { b[8 + 20] ^= 1; return b; }));
         Checkpoint("history name length", db => Edit(db, H, b => { b[75] = b[76] = b[77] = b[78] = 0xff; b[79] = 0x0f; return b; }));
@@ -565,7 +777,7 @@ internal static partial class Program
         CopyLayoutDirectory(played, silent);
         CopyLayoutDirectory(played, foreign);
         CheckpointWriter.TryLoadLatestValidReadOnly(played, out var swapDb, out _, out var swapManifest);
-        byte[] Payout(byte action, DiceMatchResult result) => WalFactsCodec.EncodeFacts(w =>
+        byte[] Payout(byte action, DiceMatchResult result, Guid? recipient = null) => WalFactsCodec.EncodeFacts(w =>
         {
             w.Write((byte)1);
             w.Write(action);
@@ -574,7 +786,7 @@ internal static partial class Program
             w.Write(0);
             w.Write((byte)0);
             w.Write((byte)1);
-            w.Write(pair[1].ToByteArray());
+            w.Write((recipient ?? pair[1]).ToByteArray());
             w.Write((byte)0);
             w.Write(110);
             if (result != null) DiceMatchStore.Write(w, result);
@@ -589,6 +801,32 @@ internal static partial class Program
             }
             Refused("stakes paid without their own result", copy);
         }
+
+        // A newer, honest settlement is not evidence that the underlying checkpoint retained every older result.
+        string missingBase = NewPlayableWorld(root, "dice-missing-base");
+        Guid[] basePlayers;
+        Guid pendingMatch = Guid.NewGuid(), pendingEscrow = Guid.NewGuid();
+        using (var host = OpenDiceWorld(missingBase))
+        {
+            basePlayers = SeedDicePlayers(host);
+            Assert(host.Economy.FinishDiceMatch(DiceResult(Guid.NewGuid(), Guid.Empty, basePlayers), DiceUtc).Status == DiceMatchStatus.Recorded &&
+                host.Economy.TryFundDiceMatch(pendingMatch, pendingEscrow, 1, 0, 10, basePlayers, DiceUtc), "a previous result and an open stake");
+            host.Database.Sidecars.Remove(L);
+            host.Database.Sidecars.Remove(H);
+            host.ExecuteAdminCommand("save");
+            host.SimulateCrashDispose();
+        }
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(missingBase, out var damagedBase, out _, out var damagedManifest),
+            "fixture has a structurally valid but semantically incomplete checkpoint");
+        using (var raw = new WalJournal(missingBase))
+        {
+            raw.OpenAndScan(damagedManifest.LastOperationId, out _);
+            raw.BindDurableCommandGate(() => true, () => DicePlayable);
+            raw.Append(new WalRecord { OpKind = finish.OpKind, ClientRequestGuid = Guid.NewGuid(), UtcMs = DiceUtc,
+                Facts = Payout(2, DiceResult(pendingMatch, pendingEscrow, basePlayers, 10, winner: 1), basePlayers[1]) });
+        }
+        Refused("a valid later Finish must not mask missing checkpoint history on startup", missingBase);
+        AssertLayoutRefused(() => PortableWorldTransfer.ReadSnapshot(missingBase, new ServerConfig { WorldId = damagedBase.WorldId }));
 
         // A torn last frame is an ordinary interrupted append: the decision before it stands.
         string torn = NewPlayableWorld(root, "dice-torn");
@@ -651,6 +889,47 @@ internal static partial class Program
             Assert(Text(watcher) == null, "a bystander is not sent other players' results");
             Send(watcher, DiceReq(0, DiceAction.RequestBaseline));
             Assert(Text(watcher) == (enabled ? "No recorded matches yet." : null), "a bystander's own history is empty");
+            if (enabled)
+            {
+                // RequestBaseline is also used to resync after reconnect. Exercise the host transport, not just
+                // the table projection: a pending second result must not replace the first game's durable journal.
+                Send(a, DiceReq(table, DiceAction.Rematch));
+                Send(a, DiceReq(table, DiceAction.Ready));
+                Send(b, DiceReq(table, DiceAction.Ready));
+                uint[] sessions = { a, b, watcher };
+                byte[] Bytes(DiceStateMsg view)
+                {
+                    var writer = new LiteNetLib.Utils.NetDataWriter(); view.Serialize(writer); return writer.CopyData();
+                }
+                byte[][] expected = null;
+                bool SendAction(Guid actor, DiceRequestMsg q)
+                {
+                    uint sid = actor == ids[0] ? a : b;
+                    Send(sid, q);
+                    return !wire.Sent.Any(p => p.SessionId == sid && p.Msg is DiceResultMsg r && r.RequestId == q.RequestId &&
+                        r.Result == DiceResultKind.ResyncNeeded);
+                }
+                host.Wal.BindDurableCommandGate(() => false, () => host.Database.RequiredDurableFeatures);
+                bool refused = PlayDice(host.Dice, table, ids, () => expected = sessions.Select(sid =>
+                    Bytes(host.Dice.BuildStateForViewer(table, host.Sessions.ById[sid].PlayerId))).ToArray(),
+                    stopOnRefusal: true, sendAction: SendAction) == null;
+                Assert(refused && expected != null, "second free match is awaiting its commit");
+                wire.Sent.Clear();
+                for (int i = 0; i < sessions.Length; i++)
+                {
+                    uint sid = sessions[i];
+                    Send(sid, DiceReq(0, DiceAction.RequestBaseline));
+                    var sent = wire.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).ToArray();
+                    Assert(sent.OfType<DiceBaselineMsg>().Single().Tables.Contains(table) &&
+                        Bytes(sent.OfType<DiceStateMsg>().Single(s => s.TableId == table)).SequenceEqual(expected[i]) &&
+                        (sid == watcher ? Text(sid) == "No recorded matches yet." : Text(sid)?.StartsWith("Completed matches: 1") == true),
+                        "every wire baseline names its table but never exposes an unsettled result or another player's private hand");
+                }
+                host.Wal.BindDurableCommandGate(() => true, () => host.Database.RequiredDurableFeatures);
+                Assert(host.Dice.AdvanceTables(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 1000)?.Count == 1 &&
+                    host.Economy.GetDiceHistory().Count == 2,
+                    "the result becomes visible following one accepted retry");
+            }
             host.SimulateCrashDispose();
         }
     }
@@ -974,13 +1253,24 @@ internal static partial class Program
             Assert(host.Economy.FinishDiceMatch(DiceResult(Guid.NewGuid(), Guid.Empty, players), DiceUtc).Status == DiceMatchStatus.Recorded, "promote");
 
             host.Wal.BindDurableCommandGate(() => false, () => host.Database.RequiredDurableFeatures);
-            bool refused = false;
-            try { PlayDice(host.Dice, table, players); }
-            catch (InvalidOperationException) { refused = true; }
+            Guid watcher = Guid.NewGuid();
+            var viewers = players.Append(watcher).ToArray();
+            byte[][] PreviousViews(uint id) => viewers.Select(viewer =>
+            {
+                var w = new LiteNetLib.Utils.NetDataWriter();
+                host.Dice.BuildStateForViewer(id, viewer).Serialize(w);
+                return w.CopyData();
+            }).ToArray();
+            byte[][] confirmed = null;
+            bool refused = PlayDice(host.Dice, table, players, () => confirmed = PreviousViews(table), stopOnRefusal: true) == null;
             Assert(refused && !host.RequiresStorageRecovery && host.Economy.DiceObligation(0) == 20, "the refusal is reported and the stakes stay held");
-            Assert(host.Dice.AdvanceTables(0, DiceUtc) == null && host.Economy.DiceObligation(0) == 20, "a repeated refusal does not stop the server loop");
+            Assert(confirmed != null && host.Dice.GetBubbleTableIds(1).Contains(table) &&
+                PreviousViews(table).Zip(confirmed, (a, b) => a.SequenceEqual(b)).All(same => same),
+                "reconnect baseline for both players and an unseated viewer returns their own exact previous projection");
+            Assert(host.Dice.AdvanceTables(0, DiceUtc) == null && host.Economy.DiceObligation(0) == 20, "a pending retry does not stop the server loop");
             host.Wal.BindDurableCommandGate(() => true, () => host.Database.RequiredDurableFeatures);
-            var advanced = host.Dice.AdvanceTables(0, DiceUtc);
+            Assert(host.Dice.AdvanceTables(0, DiceUtc + 999) == null, "storage is not retried on each tick");
+            var advanced = host.Dice.AdvanceTables(0, DiceUtc + 1000);
             Assert(advanced?.Count == 1 && advanced[0].Completed && !host.Economy.HasUnsettledDiceEscrow() &&
                 players.Select(p => DiceCoins(host, p)).OrderBy(c => c).SequenceEqual(new[] { 90, 110 }), "the winner is paid without any player action");
             Assert(host.Dice.AdvanceTables(0, DiceUtc) == null && host.Economy.GetDiceHistory().Count == (linked ? 2 : 1), "settled once");
@@ -989,11 +1279,14 @@ internal static partial class Program
             Assert(host.Dice.HandleRequest(players[0], 100, "", 1, DiceReq(table, DiceAction.Remove), DiceUtc), "remove");
             uint second = StartDice(host.Dice, players, 1, 10);
             uint shown = host.Dice.MaxRevision;
+            confirmed = PreviousViews(second);
             host.Wal.BindDurableCommandGate(() => false, () => host.Database.RequiredDurableFeatures);
             Assert(host.Dice.HandlePlayerDisconnected(players[1], DiceUtc, out var refunded).Count == 0 && refunded.Count == 0 &&
                 host.Dice.MaxRevision == shown && host.Economy.DiceObligation(0) == 20, "nothing is announced before the refund is stored");
+            Assert(PreviousViews(second).Zip(confirmed, (a, b) => a.SequenceEqual(b)).All(same => same),
+                "disconnect cannot publish a premature cancellation or reveal private hands");
             host.Wal.BindDurableCommandGate(() => true, () => host.Database.RequiredDurableFeatures);
-            advanced = host.Dice.AdvanceTables(0, DiceUtc);
+            advanced = host.Dice.AdvanceTables(0, DiceUtc + 1000);
             Assert(advanced?.Count == 1 && advanced[0].TableId == second && !host.Economy.HasUnsettledDiceEscrow() &&
                 players.Sum(p => DiceCoins(host, p)) == 200 && host.Economy.GetDiceHistory().Count == (linked ? 2 : 1),
                 "the interrupted match is refunded later and adds no history");
