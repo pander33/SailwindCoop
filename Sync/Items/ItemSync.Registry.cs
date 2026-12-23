@@ -1264,7 +1264,6 @@ namespace SailwindCoop.Sync
                                          SpawnObjectMsg projectionSpawn = null, bool confirmedGrant = false)
         {
             if (instanceId <= 0 || prefabIndex <= 0 || _tombstones.Contains(instanceId)) return null;
-            if (allowSpawn && !CanReceiveSharedPrefab(prefabIndex)) return null;
             bool shared = _hostIds.Contains(instanceId);
             if (shared && _byInstanceId.TryGetValue(instanceId, out var known))
             {

@@ -691,7 +691,7 @@ namespace SailwindCoop.Sync
                 IsBeltProjectionPending(id)) return;
             _pendingBeltProjections.Remove(id);
             if (IsServerBeltIdentity(id) ||
-                (SessionGateway.IsDedicatedPlaying && slot >= 0 && id > 0 && item.sold && !IsGuestOnlyPrefab(PrefabIndexOf(item))))
+                (SessionGateway.IsDedicatedPlaying && slot >= 0 && id > 0 && item.sold))
             {
                 if (slot >= 0) ClaimItemToBelt(item, slot);
                 else SyncServerBeltTransition(item, -1);
@@ -718,7 +718,6 @@ namespace SailwindCoop.Sync
 
             // belt → hand: the item is player-local (host doesn't know it). Re-author it on the host so it
             // rejoins the shared world; mark it for a Pickup once the host id is remapped onto our copy.
-            if (IsGuestOnlyPrefab(PrefabIndexOf(item))) return;
             RefreshItems(force: true);
             PrepareLocalWithdrawPickup(item);
             _pendingHeldItem = item;
@@ -775,8 +774,7 @@ namespace SailwindCoop.Sync
         private bool SyncServerBeltTransition(ShipItem item, int slot)
         {
             int id = InstanceIdOf(item);
-            bool adoptDedicatedBelt = SessionGateway.IsDedicatedPlaying && slot >= 0 && id > 0 && item.sold &&
-                !IsGuestOnlyPrefab(PrefabIndexOf(item));
+            bool adoptDedicatedBelt = SessionGateway.IsDedicatedPlaying && slot >= 0 && id > 0 && item.sold;
             if (!SessionGateway.IsDedicatedPlaying || (!IsServerBeltIdentity(id) && !adoptDedicatedBelt))
                 return false;
             if (slot < -1 || slot >= 5)
@@ -960,7 +958,6 @@ namespace SailwindCoop.Sync
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
             bool isMember = SessionGateway.IsBubbleMember();
-            if (isMember && IsGuestOnlyPrefab(e.PrefabIndex)) return;
             if (SessionGateway.IsBubbleLeader())
             {
                 var state = BuildState(e, _clock.ServerTick);
@@ -1212,7 +1209,6 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (!IsClientSession) return;
-            if (!CanAuthorSharedPrefab(PrefabIndexOf(item))) return;
             if (_pendingClientItems.Contains(item)) return;
             int currentId = InstanceIdOf(item);
             if (_hostIds.Contains(currentId) && !_tombstones.Contains(currentId) && !_localClaimed.Contains(currentId)) return;
@@ -1251,41 +1247,8 @@ namespace SailwindCoop.Sync
             };
         }
 
-        private JoinWorldManifest _hostPrefabCatalog;
-        private readonly Dictionary<int, GameObject> _verifiedPrefabs = new Dictionary<int, GameObject>();
-        internal string SharedPrefabSessionProblem { get; private set; }
-
-        internal void SetHostPrefabCatalog(JoinWorldManifest manifest, GameObject[] entries)
-        {
-            _hostPrefabCatalog = manifest;
-            _verifiedPrefabs.Clear();
-            foreach (int index in manifest.Prefabs.Keys)
-                if (index < entries.Length && entries[index] != null && !BetterFishingPrefabAliases.IsKnownSlot(index))
-                    _verifiedPrefabs.Add(index, entries[index]);
-        }
-
-        private bool IsGuestOnlyPrefab(int index) => _hostPrefabCatalog != null && !_hostPrefabCatalog.Prefabs.ContainsKey(index);
-
-        internal bool CanAuthorSharedPrefab(int index) => !IsGuestOnlyPrefab(index) && CanReceiveSharedPrefab(index);
-
-        private bool CanReceiveSharedPrefab(int index)
-        {
-            if (_hostPrefabCatalog == null) return true;
-            var entries = PrefabsDirectory.instance?.directory;
-            var local = entries != null && index >= 0 && index < entries.Length ? entries[index] : null;
-            // Alias-eligible templates can be renamed in place. Recheck these eight on introduction
-            // rather than treating an old validation of the same Unity object as permanent proof.
-            bool recheck = BetterFishingPrefabAliases.IsKnownSlot(index);
-            if (!recheck && local != null && _verifiedPrefabs.TryGetValue(index, out var verified) && verified == local) return true;
-            string problem = SharedPrefabRegistry.LiveItemProblem(_hostPrefabCatalog, index, local);
-            if (problem == null)
-            {
-                if (!recheck) _verifiedPrefabs[index] = local;
-                return true;
-            }
-            SharedPrefabSessionProblem ??= "A new shared item could not be loaded: " + problem + ".";
-            return false;
-        }
+        // Kept until the session owner removes the dormant Classic diagnostic consumer.
+        internal string SharedPrefabSessionProblem => null;
 
         // Client: items another mod put straight into a cart (Economy Overhaul's purchase into a hired
         // cart). Their cart membership can be sent only once the host has authored them and its id

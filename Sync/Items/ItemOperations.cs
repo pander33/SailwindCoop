@@ -266,14 +266,6 @@ namespace SailwindCoop.Sync
                     if (item != null && !originalObjects.Contains(item.GetInstanceID()) && HasStableIdentity(item))
                     {
                         var state = CaptureOperationItem(item);
-                        if (SessionGateway.IsBubbleMember() && !CanAuthorSharedPrefab(state.PrefabIndex))
-                        {
-                            if (before.Count == 0 && consumed.Count == 0 && damage.Count == 0 && worldEffects == 0)
-                                continue; // An operation on local items stays local.
-                            SharedPrefabSessionProblem ??= "A shared operation produced an item the host cannot load (slot " +
-                                state.PrefabIndex + ").";
-                            return;
-                        }
                         // ChopItem instantiates unparented wood. Until embark detection runs,
                         // it still needs to travel in the source item's moving deck frame.
                         if (state.Frame == CoordFrame.World && sourceBoat != null)
@@ -910,8 +902,6 @@ namespace SailwindCoop.Sync
             }
             if (!SessionGateway.IsBubbleMember() || BlocksNativeLampLegacyResult(msg)) return;
             if (msg.Status == ItemOperationBody.WaitingTarget) return;
-            foreach (var creation in msg.Created)
-                if (!_tombstones.Contains(creation.State.InstanceId) && !CanReceiveSharedPrefab(creation.State.PrefabIndex)) return;
             ulong key = ((ulong)msg.Actor << 32) | msg.OperationId;
             if (_completedOperationResults.Contains(key)) return;
             if (!_receivedOperations.TryGetValue(key, out var pending))

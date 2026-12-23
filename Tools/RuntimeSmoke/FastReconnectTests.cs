@@ -511,9 +511,10 @@ internal static class FastReconnectTests
                 Calls(Method(items, "get_IsSessionActive"), "get_IsConnectedSession") &&
                 Calls(Method(originCatchUp, "IsClient"), "get_PlayingCoop"),
                 "ItemSync Harmony hooks and OriginCatchUp must gate client execution on IsClientSession / PlayingCoop");
-            Assert(Calls(Method(shattered, "LiveWorldBoatProblem"), "LocalWorldUsesBoat") &&
-                Method(shattered, "LocalWorldUsesBoat").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "extraSetting"),
-                "ShatteredSeasCompat.LiveWorldBoatProblem must still allow unused local-only dock boats");
+            Assert(Calls(Method(shattered, "Apply"), "Patch") &&
+                Calls(Method(shattered, "LoadBundle"), "TryGetValue") &&
+                Calls(Method(shattered, "LoadBundle"), "LoadFromFile"),
+                "Shattered Seas still installs bundle reuse and falls back to native load for an uncached path");
             Assert(Calls(Method(items, "ForwardUnseal"), "get_HasWorldServerItemContext") &&
                 Calls(Method(items, "ForwardUnseal"), "get_IsClientSession"),
                 "ForwardUnseal must allow vanilla only outside a server world and hold unseals while awaiting world sync");
@@ -588,14 +589,19 @@ internal static class FastReconnectTests
             var furst = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.FurstMateCompat");
             var modSyncType = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ModSync");
             var savePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SavePatches");
-            var prefabRegistry = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SharedPrefabRegistry");
-            var shopPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShopPatches");
             var shipSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
             var paintings = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CustomPaintingsCompat");
             var coopStatusInSession = Method(coopStatus, "get_InSession");
-            Assert(Calls(coopStatusInSession, "get_ClientAwaitingWorldSync") &&
-                !Calls(coopStatusInSession, "get_PendingJoinLeavesHostCopy"),
-                "CoopStatus.InSession must gate on !ClientAwaitingWorldSync without PendingJoinLeavesHostCopy bypass");
+            var coopStatusIsCaptain = Method(coopStatus, "get_IsCaptain");
+            Assert(coopStatus.IsPublic && coopStatusInSession.IsPublic && coopStatusInSession.IsStatic &&
+                coopStatusIsCaptain.IsPublic && coopStatusIsCaptain.IsStatic &&
+                coopStatusInSession.ReturnType.MetadataType == MetadataType.Boolean &&
+                coopStatusIsCaptain.ReturnType.MetadataType == MetadataType.Boolean &&
+                Calls(coopStatusInSession, "get_IsActive") && Calls(coopStatusInSession, "get_State") &&
+                !Calls(coopStatusInSession, "get_Net") && !Calls(coopStatusIsCaptain, "get_Net") &&
+                Calls(coopStatusIsCaptain, "get_IsDedicatedPlaying") &&
+                Calls(coopStatusIsCaptain, "IsHostOrBubbleLeader"),
+                "CoopStatus keeps its public boolean reflection contract on the live WorldServer session");
             Assert(Calls(Method(furst, "get_Guest"), "get_PlayingCoop") &&
                 Calls(Method(furst, "GuestSkipPrefix"), "get_GuestWorld") &&
                 Calls(Method(furst, "get_GuestWorld"), "get_IsDedicatedCatchingUp") &&
@@ -611,12 +617,6 @@ internal static class FastReconnectTests
             Assert(guestConnIdx >= 0 && playingIdx > guestConnIdx && saveProfileIdx < 0 &&
                 Calls(Method(savePatches, "GuestConnected"), "get_CurrentMainMenuExitMode"),
                 "a native save in a retained or unpromoted guest copy never writes the local profile");
-            Assert(Calls(Method(prefabRegistry, "LiveWorldItemProblem"), "CatalogProblem"),
-                "retiring the save receiver does not remove validation from the shared item catalog");
-            Assert(Calls(Method(shopPatches, "FinishBuy"), "CanAuthorSharedPrefab") &&
-                Calls(Method(missions, "RequestAccept"), "CanAuthorSharedPrefab"),
-                "ShopPatches.FinishBuy and MissionSync.RequestAccept must guard against unauthorable guest-only prefabs");
-
             var updateInst = Method(coop, "Update").Body.Instructions.ToList();
             int awaitingIdx = updateInst.FindIndex(i => i.Operand is MethodReference m && m.Name == "get_ClientAwaitingWorldSync");
             int timeScaleIdx = awaitingIdx >= 0

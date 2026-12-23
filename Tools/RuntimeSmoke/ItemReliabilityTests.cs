@@ -363,7 +363,7 @@ internal static class ItemReliabilityTests
         test("superseded crate request can acknowledge a newer host state to its original guest", VerifyCancelledCrateRequest);
         test("save recovery hooks the iterator and guards both join paths", VerifySaveRecovery);
         test("guest world promotion follows load verification and sealed crate setup rolls back on failure", VerifyStagedCommits);
-        test("guest-only items bypass co-op hand physics and the host belt is excluded from prefab requirements", VerifyLocalPrefabPaths);
+        test("live item routes require tracked entries, session and installed prefab slots", VerifyLocalPrefabPaths);
         test("production consumed cleanup retries past tombstone instead of falsely completing", VerifyConsumedCleanup);
         test("trade sale journal bounds stored authors and receipts while reading legacy entries", VerifyTradeSaleJournalBounds);
         test("production item sync uses the injected session clock and registry", VerifyItemSessionDependencies);
@@ -651,16 +651,22 @@ internal static class ItemReliabilityTests
         {
             var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
             foreach (string method in new[] { "NotifyPickup", "StreamLocalPose", "NotifyItemStateChanged" })
-                Assert(CalledBefore(Method(items, method), "IsGuestOnlyPrefab", "SetPuppet"),
-                    method + " puppets a guest-only item");
-            Assert(CalledBefore(Method(items, "OnLocalInventory"), "IsGuestOnlyPrefab", "PrepareLocalWithdrawPickup"),
-                "belt withdrawal changes the physics of a guest-only item");
-            Assert(CalledBefore(Method(items, "NotifyDrop"), "IsGuestOnlyPrefab", "ClaimItemToBelt"),
-                "drop changes ownership of a guest-only item");
+                Assert(CalledBefore(Method(items, method), "TryGetValue", "SetPuppet"),
+                    method + " puppets an item without a tracked entry");
+            Assert(CalledBefore(Method(items, "OnLocalInventory"), "get_IsConnectedSession", "PrepareLocalWithdrawPickup"),
+                "belt withdrawal must remain gated on the active session");
+            Assert(CalledBefore(Method(items, "NotifyDrop"), "get_IsConnectedSession", "ClaimItemToBelt"),
+                "belt claim on drop must remain gated on the active session");
 
-            var registry = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.SharedPrefabRegistry");
-            Assert(CalledBefore(Method(registry, "WorldItemProblem"), "IsPersonalBelt", "ContainsKey"),
-                "prefab requirements are checked before excluding the host belt");
+            var spawn = Method(items, "SpawnClientItem");
+            var ops = spawn.Body.Instructions.ToList();
+            int slots = ops.FindIndex(i => i.Operand is FieldReference f && f.Name == "directory" &&
+                f.DeclaringType.Name == "PrefabsDirectory");
+            int instantiate = ops.FindIndex(i => i.Operand is MethodReference m && m.Name == "Instantiate");
+            Assert(slots >= 0 && instantiate > slots &&
+                ops.Take(instantiate).Skip(slots).Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldlen) &&
+                CalledBefore(spawn, "Instantiate", "Destroy") && CalledBefore(spawn, "Destroy", "OnSharedItemSpawned"),
+                "a shared prefab must have an installed slot and required components before registration");
         }
     }
 

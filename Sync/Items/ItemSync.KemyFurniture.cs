@@ -11,7 +11,7 @@ namespace SailwindCoop.Sync
                 CrateIdOf(item) != 0 || CargoPortOf(item) >= 0 || InStove(entry))
                 return false;
 
-            return IsHostSession || (_baselineReady && _hostIds.Contains(entry.InstanceId) && !IsGuestOnlyPrefab(entry.PrefabIndex));
+            return IsHostSession || (_baselineReady && _hostIds.Contains(entry.InstanceId));
         }
     }
 }
