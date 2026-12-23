@@ -5,7 +5,14 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class EmbeddedHostController
     {
-        internal enum StandardOwnerAudience { OwnerOnly, LocalGuests, LanGuests, SteamRelayOnly }
+        internal enum StandardOwnerAudience
+        {
+            OwnerOnly, LocalGuests, LanGuests, SteamRelayOnly,
+#if EMBEDDED_HOST_PREVIEW
+            // No menu or public Host entry until mixed-route acceptance.
+            DirectAndSteamFriends
+#endif
+        }
 
         internal abstract partial class OwnerLink
         {

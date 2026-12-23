@@ -11,13 +11,13 @@ namespace SailwindCoop.Runtime
         private RelayHostListener _departingRelayListener;
         private bool _nativeRelayRequested;
 
-        // Called once per start, after the UDP bind and only for the Steam audience. The listener exists
+        // Called once per explicit Steam-only or mixed start, after the UDP bind. The listener exists
         // from here, but it refuses every caller until the owner is published.
         internal bool TryOpenPrivateRelayListener(EmbeddedStartCandidates.Ticket ticket)
         {
             var attempt = _relayAttempt;
             if (IsolatedUnityQa.FixtureBuild || ticket == null || attempt == null || _nativeRelayRequested ||
-                !ReferenceEquals(ticket, _relayTicket) || !_relayOnly) return false;
+                !ReferenceEquals(ticket, _relayTicket) || (!_relayOnly && !_startCandidates.IsBoundEmbeddedLan(ticket))) return false;
             _nativeRelayRequested = true;
             bool Owns() => !_disposed && !RecoveryRequired && ReferenceEquals(ticket, _relayTicket) &&
                 ReferenceEquals(attempt, _relayAttempt);
@@ -54,7 +54,7 @@ namespace SailwindCoop.Runtime
             {
                 AttachBoundRelayInvitePreview(link, current.Invite);
                 SteamRelayNote = current.Current ? ""
-                    : "Steam is offline. New guests cannot join until it is back. Connected players can keep playing.";
+                    : "Steam is offline. New Steam guests cannot join until it is back. Connected players can keep playing.";
                 return;
             }
             // The carrier is optional. Its loss never stops the world.

@@ -33,6 +33,8 @@ namespace SailwindCoop.Runtime
                 admission == null || _relayAttempt != null || _relayTicket != null)
                 return false;
             if (!_startCandidates.TryObserveBoundSocket(ticket, boundPort, out var socketOpen)) return false;
+            // Direct guests may be open in a mixed world, but its Relay guests must have an explicit policy.
+            if (!relayOnly && _startCandidates.IsBoundEmbeddedLan(ticket) && guestPolicy == null) return false;
 
             // The carrier outlives the running world: after the final save it still delivers the farewell.
             bool WorldAlive() => ReferenceEquals(_relayTicket, ticket) && socketOpen();
@@ -59,37 +61,11 @@ namespace SailwindCoop.Runtime
                     return false;
                 _relayAttempt = attempt;
 
-                Func<EmbeddedRelayAdapter.Binding, bool> effectivePolicy = ResolveRelayGuestPolicy(relayOnly, guestPolicy);
-                bool ClassifyGuest(IPAddress address, int port, out EmbeddedGuestAdmission.GuestTransportLease lease)
-                {
-                    lease = default;
-                    if (address == null || port <= 0 || port > ushort.MaxValue || !ReferenceEquals(_relayAttempt, attempt))
-                        return false;
-
-                    var normalized = address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
-                    if (IPAddress.IsLoopback(normalized))
-                    {
-                        var origin = _relayLifetime.ClassifySource(attempt, new IPEndPoint(normalized, port), out var binding);
-                        if (origin != EmbeddedRelayOrigin.Current || binding == null)
-                            return false;
-                        var capturedBinding = binding;
-                        bool StillAllowed() => ReferenceEquals(_relayAttempt, attempt) &&
-                            _relayLifetime.IsGuestCurrent(attempt, capturedBinding) &&
-                            SafePolicyCheck(effectivePolicy, capturedBinding);
-                        if (!StillAllowed()) return false;
-                        lease = new EmbeddedGuestAdmission.GuestTransportLease(isRelay: true, StillAllowed);
-                        return true;
-                    }
-
-                    // Direct non-loopback LAN/WAN is closed when Friends-only / SteamRelayOnly is active.
-                    if (relayOnly) return false;
-                    bool LanStillAllowed() => ReferenceEquals(_relayAttempt, attempt) && !_relayOnly && !_steamFriendsOnly;
-                    if (!LanStillAllowed()) return false;
-                    lease = new EmbeddedGuestAdmission.GuestTransportLease(isRelay: false, LanStillAllowed);
-                    return true;
-                }
-
-                if (!admission.TryInstallGuestSourceClassifier(ticket, ClassifyGuest))
+                var sources = new EmbeddedRelayGuestSources(_relayLifetime, attempt,
+                    () => ReferenceEquals(_relayAttempt, attempt),
+                    () => !relayOnly && !_relayOnly && !_steamFriendsOnly,
+                    ResolveRelayGuestPolicy(relayOnly, guestPolicy));
+                if (!admission.TryInstallGuestSourceClassifier(ticket, sources.Classify))
                     return false;
 
                 committed = true;
@@ -112,13 +88,6 @@ namespace SailwindCoop.Runtime
         // Friends only without a friend check must not silently admit everyone.
         internal static Func<EmbeddedRelayAdapter.Binding, bool> ResolveRelayGuestPolicy(bool relayOnly,
             Func<EmbeddedRelayAdapter.Binding, bool> guestPolicy) => guestPolicy ?? (_ => !relayOnly);
-
-        private static bool SafePolicyCheck(Func<EmbeddedRelayAdapter.Binding, bool> policy,
-            EmbeddedRelayAdapter.Binding binding)
-        {
-            try { return policy == null || policy(binding); }
-            catch (Exception) { return false; }
-        }
 
         internal bool TryConfirmPublishedOwnerRelay(OwnerLink link, Func<bool> publishedRouteCurrent)
         {

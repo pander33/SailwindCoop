@@ -375,6 +375,12 @@ internal static class M4OwnerControlsTests
             Assert(Check("OwnerOnly", 0, false), "OwnerOnly with empty LAN config must be valid");
             Assert(!Check("OwnerOnly", 7777, false) && !Check("LocalGuests", 0, true) && !Check("SteamRelayOnly", 7777, true),
                 "Non-LAN audiences must reject non-empty EmbeddedLanBindConfig");
+            bool privateRelay = ehcRt.GetMethod("TryOpenPrivateRelayListener",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) != null;
+            Assert(Enum.IsDefined(audEnum, "DirectAndSteamFriends") == privateRelay &&
+                (!privateRelay || (Check("DirectAndSteamFriends", 0, false) && Check("DirectAndSteamFriends", 7777, true) &&
+                    !Check("DirectAndSteamFriends", -1, false) && !Check("DirectAndSteamFriends", 65536, false))),
+                "only HostPreview accepts explicit mixed transport, with the same direct bind constraints");
             Assert(Check("LanGuests", 0, false) && Check("LanGuests", 7777, true) && Check("LanGuests", 65535, false),
                 "LanGuests with port 0..65535 must be valid");
             Assert(!Check("LanGuests", -1, false) && !Check("LanGuests", 65536, true),

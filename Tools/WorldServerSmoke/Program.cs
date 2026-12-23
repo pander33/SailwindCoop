@@ -380,6 +380,19 @@ internal static partial class Program
             }
             finally { Directory.Delete(root, true); }
         }
+        if (args.Length == 1 && args[0] == "--m6-mixed-routes-only")
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sailwind-m6-mixed-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                Test("M6 direct local/remote and fake Steam share a WorldServer and one economy",
+                    () => M6RelayGuestsLoopback(root, menuStop: true, mixed: true));
+                Console.WriteLine("M6 mixed routes: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            finally { Directory.Delete(root, true); }
+        }
         if (args.Length == 1 && args[0] == "--embedded-owned-world-only")
         {
             string root = Path.Combine(Path.GetTempPath(), "sailwind-m4-ownership-" + Guid.NewGuid().ToString("N"));

@@ -15,13 +15,14 @@ using UnityEngine;
 internal static partial class Program
 {
     // Real signed clients, the real Relay listener and carriers, a real WorldServer. Only Steam is a fake.
-    private static void M6RelayGuestsLoopback(string root, bool menuStop)
+    private static void M6RelayGuestsLoopback(string root, bool menuStop, bool mixed = false)
     {
         const string modId = "com.test.sailwindcoop.relay-catalog", passcode = "synthetic-relay";
         const ulong host = 76561198000040000UL;
         string ownerKey = M4LocalOwner(root, out Guid ownerId);
         var owner = IdentityCrypto.ReadExistingKeyFile(ownerKey);
-        var players = new[] { owner, IdentityCrypto.GenerateIdentity(), IdentityCrypto.GenerateIdentity(), IdentityCrypto.GenerateIdentity() };
+        var players = new[] { owner, IdentityCrypto.GenerateIdentity(), IdentityCrypto.GenerateIdentity(), IdentityCrypto.GenerateIdentity(),
+            IdentityCrypto.GenerateIdentity() };
         string worlds = Path.Combine(root, "relay-worlds"), ownerPublic = IdentityCrypto.ToHex(owner.PublicKey);
         Guid world = Guid.NewGuid();
         string worldId = world.ToString("N"), directory = Path.Combine(worlds, worldId);
@@ -37,6 +38,7 @@ internal static partial class Program
             profile.SupportBoatIndex = boat.BoatIndex;
             profile.SupportPos = Vector3.zero;
             profile.HasCompletedInitialSpawn = true;
+            if (mixed) profile.Currencies[0] = 100;
         }
         using (var writer = new CheckpointWriter(directory))
         {
@@ -47,7 +49,7 @@ internal static partial class Program
         }
         File.WriteAllText(Path.Combine(directory, "server.config.json"), new ServerConfig
         {
-            WorldId = worldId, WorldDirectory = ".", Port = 0, MaxClients = 3,
+            WorldId = worldId, WorldDirectory = ".", Port = 0, MaxClients = mixed ? 4 : 3,
             RequireScopedAuthorityV1 = true, Passcode = passcode, ShareMods = false
         }.ToJson());
         string plugins = Path.Combine(root, "relay-plugins"), inert = Path.Combine(plugins, "Fixture.dll");
@@ -69,22 +71,24 @@ internal static partial class Program
         Assert(candidate.TryObserveBoundSocket(ticket, port, out var socketOpen), "observe the socket");
         Assert(lifetime.TryStage(ticket, socketOpen, () => candidate.CanAcceptEmbeddedRelayGuests(ticket),
             () => EmbeddedRelayAdapter.ForLoopbackWorld(new IPEndPoint(IPAddress.Loopback, port), 0), out var attempt), "stage");
-        // The same source rule as the Embedded host: only a current Relay route of a friend.
+        var directSources = new Dictionary<int, IPAddress>();
+        bool allowDirect = mixed;
+        var sources = new SailwindCoop.Runtime.EmbeddedRelayGuestSources(lifetime, attempt, socketOpen,
+            () => allowDirect, route => steam.Friends.Contains(route.Account));
         Assert(admission.TryInstallGuestSourceClassifier(ticket, (IPAddress address, int source, out EmbeddedGuestAdmission.GuestTransportLease lease) =>
         {
-            lease = default;
-            if (lifetime.ClassifySource(attempt, new IPEndPoint(address, source), out var route) != EmbeddedRelayOrigin.Current) return false;
-            bool Allowed() => lifetime.IsGuestCurrent(attempt, route) && steam.Friends.Contains(route.Account);
-            lease = new EmbeddedGuestAdmission.GuestTransportLease(isRelay: true, Allowed);
-            return Allowed();
-        }), "friends only");
+            // Keep every real socket on loopback. Substitute only the *source address* for the two
+            // direct clients of this fixture. The real classifier, WorldServer and packets are unchanged.
+            if (IPAddress.IsLoopback(address) && directSources.TryGetValue(source, out var simulated)) address = simulated;
+            return sources.Classify(address, source, out lease);
+        }), "ordinary guest classification");
         using var listener = RelayHostListener.Open(steam, lifetime, attempt, () => permit);
         Assert(listener != null, "listen");
 
         var guests = new List<FakeRelayGuest>();
         TestUdpClient Client(ClientIdentity identity) => new TestUdpClient(identity)
         {
-            SupportsInteractiveSpawn = true, PendingGameBuild = "1.0.5",
+            SupportsInteractiveSpawn = true, PendingGameBuild = "1.0.6",
             PendingNativeDomains = NativeDomainContract.All, PendingDeckCharts = true, PendingCompleteNativeConsumption = true,
             PendingPasscode = passcode, AuthRequestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck),
             PendingCoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
@@ -139,9 +143,16 @@ internal static partial class Program
             return guest;
         }
 
+        void Direct(TestUdpClient client, string address)
+        {
+            Start(client);
+            directSources.Add(client.Net.LocalPort, IPAddress.Parse(address));
+            client.Peer = client.Net.Connect(new IPEndPoint(IPAddress.Loopback, port), LiteNetLibWorldTransport.ConnectionKey);
+        }
+
         using var a = Client(owner);
         var firstLink = new object();
-        PublishOwner(a, firstLink, 1);
+        var firstScope = PublishOwner(a, firstLink, 1);
 
         // Access ends while the guest compares mods. WorldServer never accepts that guest.
         using (var revoked = Client(players[3]))
@@ -159,14 +170,62 @@ internal static partial class Program
             steam.Friends.Add(host + 3);
         }
 
+        if (mixed)
+        {
+            // Changing direct admission while a guest compares mods must not publish that guest.
+            using var paused = Client(players[3]);
+            Direct(paused, "192.0.2.31");
+            Wait(paused, () => paused.Peer.ConnectionState == ConnectionState.Connected, "direct at mod comparison");
+            paused.SendHello(worldId, "Pending direct", "", autoCacheBypass: false);
+            Wait(paused, () => paused.ReceivedAll.OfType<ModManifestMsg>().Any(), "direct signed manifest");
+            allowDirect = false;
+            paused.Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed });
+            Wait(paused, () => paused.WasDisconnected, "withdrawn direct admission");
+            Assert(paused.AssignedNetId == 0 && paused.LastRejectReason == RejectReason.SessionLocked,
+                "changed direct policy was applied before publication");
+            directSources.Remove(paused.Net.LocalPort);
+            allowDirect = true;
+        }
+
         using var b = Client(players[1]);
-        Dial(b, host + 1);
-        var bScope = Join(b, "Relay guest B");
+        if (mixed)
+        {
+            steam.SignedOut = true;
+            var unavailable = steam.Dial(host + 1);
+            Tick();
+            Assert(!listener.Current && unavailable.Link == RelayLink.Ended, "offline Steam cannot accept a new Relay guest");
+            Direct(b, "10.0.0.21");
+        }
+        else Dial(b, host + 1);
+        // Temporary loss of Steam neither opens another route nor blocks an explicitly allowed direct guest.
+        var bScope = Join(b, mixed ? "Direct guest B" : "Relay guest B");
+        steam.SignedOut = false;
+        using var distant = mixed ? Client(players[4]) : null;
+        ScopedJoinKey distantScope = default;
+        if (mixed)
+        {
+            Direct(distant, "192.0.2.22");
+            distantScope = Join(distant, "Direct guest from another network");
+        }
         using var c = Client(players[2]);
         var cGuest = Dial(c, host + 2);
         var cScope = Join(c, "Relay guest C");
         Assert(b.AssignedNetId != c.AssignedNetId && bScope.Session != cScope.Session && !b.WasDisconnected && !a.WasDisconnected,
-            "two Relay guests play beside the owner");
+            "distinct guests play beside the owner");
+        if (mixed)
+        {
+            var server = (WorldServerHost)typeof(EmbeddedStartCandidates).GetField("_host", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(candidate);
+            var all = new[] { a, b, distant, c };
+            var scopes = new[] { firstScope, bScope, distantScope, cScope };
+            Assert(server.PlayingCount == 4 && server.Database.WorldId == worldId &&
+                scopes.Select(x => x.Session).Distinct().Count() == 4 &&
+                scopes.All(x => x.WorldEpoch == firstScope.WorldEpoch) &&
+                all.All(x => server.Sessions.ByNetId[x.AssignedNetId].PlayerId == x.Identity.PlayerId &&
+                    server.Sessions.ByNetId[x.AssignedNetId].Routing.IsPlaying),
+                "two direct paths and a Relay path share the same world, playing roster and distinct actors");
+            M6MixedHandTransfer(b, c, distant, server, Wait);
+        }
 
         void RefuseFull(string when)
         {
@@ -194,7 +253,9 @@ internal static partial class Program
         var second = PublishOwner(again, new object(), 2);
         Wait(again, () => { a.Net.PollEvents(); return a.WasDisconnected; }, "the old owner connection ends");
         for (int i = 0; i < 20; ++i) { Tick(); b.Net.PollEvents(); c.Net.PollEvents(); again.Net.PollEvents(); }
-        Assert(!again.WasDisconnected && !b.WasDisconnected && !c.WasDisconnected && second.Session != bScope.Session,
+        distant?.Net.PollEvents();
+        Assert(!again.WasDisconnected && !b.WasDisconnected && !c.WasDisconnected && distant?.WasDisconnected != true &&
+            second.Session != bScope.Session,
             "the owner has one connection again and both guests kept theirs");
         RefuseFull("the owner's return does not free a guest seat");
 
@@ -207,7 +268,8 @@ internal static partial class Program
         var cNew = Join(cAgain, "Relay guest C again");
         steam.Hint(cGuest.HostHandle);
         for (int i = 0; i < 20; ++i) { Tick(); cAgain.Net.PollEvents(); again.Net.PollEvents(); }
-        Assert(cNew.Session != cScope.Session && !cAgain.WasDisconnected && !again.WasDisconnected,
+        distant?.Net.PollEvents();
+        Assert(cNew.Session != cScope.Session && !cAgain.WasDisconnected && !again.WasDisconnected && distant?.WasDisconnected != true,
             "a late end of the old route does not touch the new session");
 
         // The world stops. "Save and stop" drains it first; every other stop drains inside the release.
@@ -240,15 +302,18 @@ internal static partial class Program
         var late = steam.Dial(host + 1);
         Assert(listener.PollDeparture() && late.Link == RelayLink.Ended && steam.ListenCloses == 0, "nobody new while it departs");
         var goodbye = Stopwatch.StartNew();
-        while (!(cAgain.ReceivedFinalServerDrain && again.ReceivedFinalServerDrain) && goodbye.ElapsedMilliseconds < 5000)
+        while (!(cAgain.ReceivedFinalServerDrain && again.ReceivedFinalServerDrain && (distant?.ReceivedFinalServerDrain ?? true)) &&
+            goodbye.ElapsedMilliseconds < 5000)
         {
             foreach (var guest in guests) guest.Tick();
             cAgain.Net.PollEvents();
             again.Net.PollEvents();
+            distant?.Net.PollEvents();
             System.Threading.Thread.Sleep(3);
         }
         Assert(again.ReceivedFinalServerDrain, "the owner hears why the world ends");
-        Assert(cAgain.ReceivedFinalServerDrain, "the Relay guest hears the same");
+        Assert(cAgain.ReceivedFinalServerDrain && (distant?.ReceivedFinalServerDrain ?? true),
+            "Relay and direct guests hear the same final drain");
         listener.DepartureMs = 0;
         Assert(!listener.PollDeparture(), "the wait is over");
         listener.Dispose();
@@ -272,7 +337,8 @@ internal static partial class Program
         internal readonly HashSet<ulong> Friends = new HashSet<ulong>();
         internal readonly List<string> Faults = new List<string>();
         internal int ListenCloses, Disposed;
-        internal bool LoseUnreliable;
+        internal bool LoseUnreliable, SignedOut;
+        private readonly ulong _account;
         private readonly List<Pipe> _lingering = new List<Pipe>();
         private readonly Dictionary<uint, Pipe> _pipes = new Dictionary<uint, Pipe>();
         private Action<uint> _hint;
@@ -280,7 +346,7 @@ internal static partial class Program
 
         internal FakeRelaySteam(ulong host)
         {
-            Account = host;
+            _account = host;
             for (ulong i = 1; i <= 3; ++i) Friends.Add(host + i);
         }
 
@@ -295,7 +361,7 @@ internal static partial class Program
         }
 
         public bool Alive => Disposed == 0;
-        public ulong Account { get; }
+        public ulong Account => SignedOut ? 0UL : _account;
         public bool IsFriend(ulong account) => Friends.Contains(account);
         public uint Listen(int virtualPort, Action<uint> hint) { _hint = hint; return 5; }
         public uint Dial(ulong account, int virtualPort) => 0;

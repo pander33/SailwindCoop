@@ -67,27 +67,32 @@ namespace SailwindCoop.Runtime
                     return false;
                 if (_audience == StandardOwnerAudience.OwnerOnly)
                     return host._startCandidates.TryBindOwnerLoopback(Candidate, Profile.PlayerId, Profile.PublicKey, out port);
-                if (_audience == StandardOwnerAudience.LanGuests)
+                bool direct = UsesDirectListener(_audience);
+                if (direct)
                 {
-                    if (!_lanConfig.IsValid) return false;
-                    return host._startCandidates.TryBindOwnerLanWithGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
-                        _lanConfig.ListenPort, _lanConfig.AdvertiseLan, Plugin.Version, out port, out _guestAdmission);
-                }
-                if (_audience != StandardOwnerAudience.LocalGuests &&
-                    _audience != StandardOwnerAudience.SteamRelayOnly)
-                    return false;
-                if (!host._startCandidates.TryBindOwnerLoopbackWithLocalGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
-                    out port, out _guestAdmission))
-                    return false;
-                if (_audience == StandardOwnerAudience.SteamRelayOnly)
-                {
-                    if (!host.TryStageSteamRelay(Candidate, port, _guestAdmission, relayOnly: true,
-                            guestPolicy: guest => guest != null && SteamLink.IsCurrentFriend(guest.Account)))
+                    if (!_lanConfig.IsValid ||
+                        !host._startCandidates.TryBindOwnerLanWithGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
+                            _lanConfig.ListenPort, _lanConfig.AdvertiseLan, Plugin.Version, out port, out _guestAdmission))
                         return false;
-#if EMBEDDED_HOST_PREVIEW
-                    if (!host.TryOpenPrivateRelayListener(Candidate)) return false;
-#endif
+                    if (_audience == StandardOwnerAudience.LanGuests) return true; // Does not open Steam.
                 }
+                else
+                {
+                    if (_audience != StandardOwnerAudience.LocalGuests && _audience != StandardOwnerAudience.SteamRelayOnly)
+                        return false;
+                    if (!host._startCandidates.TryBindOwnerLoopbackWithLocalGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
+                        out port, out _guestAdmission))
+                        return false;
+                    if (_audience == StandardOwnerAudience.LocalGuests) return true;
+                }
+                // Mixed and Steam-only both require a verified Steam friendship for Relay. Direct
+                // guests, when explicitly requested, use the same world's ordinary admission rules.
+                if (!host.TryStageSteamRelay(Candidate, port, _guestAdmission, relayOnly: !direct,
+                        guestPolicy: guest => guest != null && SteamLink.IsCurrentFriend(guest.Account)))
+                    return false;
+#if EMBEDDED_HOST_PREVIEW
+                if (!host.TryOpenPrivateRelayListener(Candidate)) return false;
+#endif
                 return true;
             }
 
@@ -146,15 +151,21 @@ namespace SailwindCoop.Runtime
             shareMods && audience != StandardOwnerAudience.OwnerOnly;
 #endif
 
+        private static bool UsesDirectListener(StandardOwnerAudience audience) =>
+            audience == StandardOwnerAudience.LanGuests
+#if EMBEDDED_HOST_PREVIEW
+            || audience == StandardOwnerAudience.DirectAndSteamFriends
+#endif
+            ;
+
         internal static bool IsValidStandardOwnerStartOptions(StandardOwnerAudience audience,
             EmbeddedLanBindConfig lanConfig)
         {
             bool validAudience = audience == StandardOwnerAudience.OwnerOnly ||
                 audience == StandardOwnerAudience.LocalGuests ||
-                audience == StandardOwnerAudience.LanGuests ||
-                audience == StandardOwnerAudience.SteamRelayOnly;
+                UsesDirectListener(audience) || audience == StandardOwnerAudience.SteamRelayOnly;
             if (!validAudience) return false;
-            return audience == StandardOwnerAudience.LanGuests ? lanConfig.IsValid : lanConfig.IsEmpty;
+            return UsesDirectListener(audience) ? lanConfig.IsValid : lanConfig.IsEmpty;
         }
 
         internal bool TryPrepareStandardEmbeddedOwner(DedicatedClientSession client, PlayableWorldSelection selection,

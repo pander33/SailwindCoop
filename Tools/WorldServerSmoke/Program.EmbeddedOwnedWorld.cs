@@ -21,6 +21,8 @@ internal static partial class Program
         foreach (bool menuStop in new[] { true, false })
             Test("M6 signed guests join through the Relay listener; a full world keeps the owner's seat, mod-stage revocation holds and " +
                 (menuStop ? "Save and stop" : "a stop without the owner") + " says goodbye", () => M6RelayGuestsLoopback(root, menuStop));
+        Test("M6 direct local/remote routes and one Steam friend share an owner, roster, wallet transaction and final drain (loopback / fake Steam)",
+            () => M6RelayGuestsLoopback(root, menuStop: true, mixed: true));
         Test("M3 prepared owner access and catalog cannot mutate a denied or obsolete world",
             () => M3PreparedOwnerAccessRules(root));
         Test("M4 owned Embedded New and a fresh disk-selected Continue use one writer and no permanent grant",
