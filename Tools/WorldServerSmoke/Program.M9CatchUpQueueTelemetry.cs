@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
@@ -82,14 +83,19 @@ internal static partial class Program
         {
             WorldServerHost.AppendCatchUpQueueStatus(metrics, sessions, 6 * second);
             Assert((long)metrics["catchUpQueuedMessages"] == count &&
+                (int)metrics["catchUpMaxPeerDepth"] == sessions.Max(s => s.CatchUpQueue.Count) &&
+                (long)metrics["catchUpScopedQueuedBytes"] ==
+                    sessions.Where(s => s.CatchUpQueue.Count != 0).Sum(s => (long)s.ScopedQueueBytes) &&
                 Math.Abs((double)metrics["catchUpOldestBacklogAgeMs"] - age) < .001,
                 "unexpected catch-up message count or oldest backlog age");
         }
 
+        empty.ScopedQueueBytes = 50; // Empty queues must not report stale bytes.
         Check(0, 0);
         a.CatchUpQueue.Enqueue(message);
         a.CatchUpQueue.Enqueue(message);
         b.CatchUpQueue.Enqueue(message);
+        b.ScopedQueueBytes = 182;
         future.CatchUpQueue.Enqueue(message);
         Check(4, 5000);
         Check(4, 5000); // Status does not consume, expire, or retag messages.
@@ -99,6 +105,7 @@ internal static partial class Program
         Check(1, 0); // Invalid clock sample cannot produce a negative age.
         b.CatchUpBacklogStartedTimestamp = 5 * second;
         b.CatchUpQueue.Enqueue(message);
+        b.ScopedQueueBytes = 182;
         Check(2, 1000); // A later refill starts a fresh backlog interval.
     }
 }

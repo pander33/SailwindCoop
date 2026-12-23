@@ -86,6 +86,7 @@ namespace SailwindCoop.WorldServer
                 BuildLoadedServerPluginsStatus());
 #if HEADLESS_SERVER
             var performance = Storage.Performance.ToStatus();
+            Storage.Wal.AppendPerformanceStatus(performance);
             AppendNpcCacheStatus(performance, CurrentLogicMs());
             AppendCatchUpQueueStatus(performance, onlineSorted, Stopwatch.GetTimestamp());
             if (_transport is LiteNetLibWorldTransport live)
@@ -117,17 +118,22 @@ namespace SailwindCoop.WorldServer
         internal static void AppendCatchUpQueueStatus(Dictionary<string, object> metrics,
             IReadOnlyList<WorldClientSession> sessions, long nowTimestamp)
         {
-            long count = 0, oldestAgeTicks = 0;
+            long count = 0, oldestAgeTicks = 0, scopedBytes = 0;
+            int maxPeerDepth = 0;
             for (int i = 0; i < sessions.Count; i++)
             {
                 var session = sessions[i];
                 int pending = session.CatchUpQueue.Count;
                 if (pending == 0) continue;
                 count += pending;
+                maxPeerDepth = Math.Max(maxPeerDepth, pending);
+                scopedBytes += session.ScopedQueueBytes;
                 if (session.CatchUpBacklogStartedTimestamp is long head && head >= 0 && head <= nowTimestamp)
                     oldestAgeTicks = Math.Max(oldestAgeTicks, nowTimestamp - head);
             }
             metrics["catchUpQueuedMessages"] = count;
+            metrics["catchUpMaxPeerDepth"] = maxPeerDepth;
+            metrics["catchUpScopedQueuedBytes"] = scopedBytes;
             metrics["catchUpOldestBacklogAgeMs"] = oldestAgeTicks * (1000.0 / Stopwatch.Frequency);
         }
 

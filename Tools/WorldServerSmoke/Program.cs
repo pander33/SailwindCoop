@@ -454,6 +454,8 @@ internal static partial class Program
         if (args.Contains("--tick-cadence")) return RunTickCadence(args.Contains("--wall"));
         if (args.Length == 1 && args[0] == "--catchup-queue-monitor-only") return RunCatchUpQueueMonitorOnly();
         if (args.Contains("--server-perf")) return RunServerPerf();
+        if (args.Length == 1 && args[0] == "--m9-scoped-load") return RunM9ScopedLoad();
+        if (args.Length == 1 && args[0] == "--m9-scoped-smoke") return RunM9ScopedLoad(quick: true);
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
         if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));
         bool authorExampleOnly = args.Contains("--m7-author-example-only");
