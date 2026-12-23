@@ -796,6 +796,8 @@ namespace SailwindCoop.Runtime
 
         private void ResetPerConnectSessionFields()
         {
+            // A new connection has no negotiated grant, even if the previous cleanup was interrupted.
+            EffectiveModFeatures = ModFeatures.None;
             WorldId = "";
             WorldEpoch = 0UL;
             SessionId = 0UL;

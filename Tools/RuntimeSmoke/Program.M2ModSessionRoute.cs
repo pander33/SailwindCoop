@@ -7,6 +7,7 @@ internal static partial class Program
 {
     private static void VerifyM2ModSessionRoute()
     {
+        VerifyNegotiatedWorldServerFeatureLifetime();
         string path = ItemReliabilityTests.PluginPath();
         using var plugin = AssemblyDefinition.ReadAssembly(path);
         var coop = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
@@ -21,8 +22,20 @@ internal static partial class Program
         int modReset = teardownCalls.FindIndex(m => m.Name == "Reset" && m.DeclaringType.Name == "ModSync");
         int mirrorClear = teardownCalls.FindIndex(m => m.Name == "set_HostModFeatures");
         int stop = teardownCalls.FindIndex(m => m.Name == "Stop" && m.DeclaringType.Name == "DedicatedClientSession");
-        Assert(modReset >= 0 && mirrorClear > modReset && stop > mirrorClear,
-            "clear the compatibility feature mirror at session teardown, before Dedicated.Stop");
+        var session = plugin.MainModule.Types.Single(t => t.Name == "DedicatedClientSession");
+        var hello = session.Methods.Single(m => m.Name == "HandleHelloExtAck");
+        var grant = session.Methods.Single(m => m.Name == "ApplyWorldServerModGrant");
+        var helloCalls = hello.Body.Instructions.Select(i => (i.Operand as MethodReference)?.Name).ToList();
+        int n = helloCalls.IndexOf("ApplyWorldServerModGrant");
+        Assert(modReset >= 0 && stop > modReset && mirrorClear < 0 && !Calls(hello, "set_HostModFeatures") &&
+            n > helloCalls.LastIndexOf("HasRequiredDedicatedProfileFlags") && helloCalls.LastIndexOf("HasRequiredDedicatedProfileFlags") >= 0 &&
+            n < helloCalls.IndexOf("OnHelloExtAck") && Calls(grant, "set_EffectiveModFeatures"),
+            "only the accepted WorldServer hello grants features before bootstrap");
+        var connectReset = session.Methods.Single(m => m.Name == "ResetPerConnectSessionFields");
+        Assert(Calls(connectReset, "set_EffectiveModFeatures") &&
+            Calls(session.Methods.Single(m => m.Name == "ConnectCore"), "ResetPerConnectSessionFields") &&
+            Calls(session.Methods.Single(m => m.Name == "PrepareEmbeddedRelayLocalSocket"), "ResetPerConnectSessionFields"),
+            "UDP and Relay socket establishment retire the same session grant");
 
         var mod = plugin.MainModule.Types.Single(t => t.Name == "ModSync");
         Assert(!mod.Fields.Any(f => f.FieldType.Name == "CoopNet") && !mod.Methods.Any(m =>
@@ -111,5 +124,83 @@ internal static partial class Program
         tick.Invoke(sync, null);
         Assert(reads == 2 && phase.GetValue(sync).ToString() == "Idle" &&
             connection.GetValue(sync) == null, "reset must not keep or invoke the old route on the next session");
+    }
+
+    private static void VerifyNegotiatedWorldServerFeatureLifetime()
+    {
+        WithRuntimeAssembly(assembly =>
+        {
+            const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            Type Get(string name) => assembly.GetType("SailwindCoop." + name, true);
+            var root = Get("Runtime.CoopBehaviour");
+            var active = root.GetProperty("Instance");
+            var before = active.GetValue(null);
+            var coop = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(root);
+            var clientType = Get("Runtime.DedicatedClientSession");
+            var session = Activator.CreateInstance(clientType, Activator.CreateInstance(Get("Sync.CoopSessionContext")), null, null, null);
+            var state = clientType.GetProperty("State");
+            var features = clientType.GetProperty("EffectiveModFeatures");
+            var applyGrant = clientType.GetMethod("ApplyWorldServerModGrant", Instance);
+            var reset = clientType.GetMethod("ResetPerConnectSessionFields", Instance);
+            var rosterType = Get("Net.CrewRosterStateMsg");
+            var receiveRoster = clientType.GetMethod("HandleCrewRosterState", Instance);
+            var available = Get("Sync.SessionGateway").GetMethod("HasRemoteModFeature", Static);
+            var ackType = Get("Net.HelloExtAckMsg");
+            object Feature(string name) => Enum.Parse(features.PropertyType, name);
+            ulong Mask(string name) => Convert.ToUInt64(Feature(name));
+            bool Has(string name) => (bool)available.Invoke(null, new[] { Feature(name) });
+            var loading = Assembly.Load("Assembly-CSharp").GetType("GameState", true).GetField("currentlyLoading", Static);
+            object oldLoading = loading.GetValue(null);
+            void Reset() => reset.Invoke(session, null);
+            void Grant(string name, bool continuation)
+            {
+                object ack = Activator.CreateInstance(ackType);
+                ackType.GetField("EffectiveModFeatures").SetValue(ack, Mask(name) | Mask("EoMarketContinuation124"));
+                uint market = Convert.ToUInt32(Enum.Parse(Get("Net.HelloExtServerFlags"), "EoMarketSettings"));
+                ackType.GetField("ServerFlags").SetValue(ack, continuation ? market : 0u);
+                applyGrant.Invoke(session, new[] { ack });
+            }
+            try
+            {
+                loading.SetValue(null, true); // no native save-slot access in this lifecycle fixture
+                active.SetValue(null, coop);
+                root.GetProperty("Dedicated").SetValue(coop, session);
+                Assert(root.GetProperty("Net").GetValue(coop) == null, "no Classic host was constructed");
+                state.SetValue(session, Enum.Parse(state.PropertyType, "Handshaking"));
+                Assert(!Has("SharedMarkets"), "a fresh connection has no feature grant");
+                Grant("SharedMarkets", true);
+                Assert(Has("SharedMarkets") && Has("EoMarketContinuation124") && !Has("ShipyardExpansion"),
+                    "the active WorldServer grant reaches the existing gameplay reader");
+                var roster = Activator.CreateInstance(rosterType);
+                var online = Get("Net.OnlinePlayerEntryDto");
+                var player = Activator.CreateInstance(online);
+                online.GetField("NetId").SetValue(player, 23u);
+                online.GetField("Name").SetValue(player, "Old crew");
+                var entries = Array.CreateInstance(online, 1);
+                entries.SetValue(player, 0);
+                rosterType.GetField("OnlinePlayers").SetValue(roster, entries);
+                // Same-crew roster refresh: exercise the wire handler and reader, not Unity scene reprojection.
+                clientType.GetProperty("LatestCrewRoster").SetValue(session, Activator.CreateInstance(rosterType));
+                active.SetValue(null, null); // no native toast UI
+                receiveRoster.Invoke(session, new[] { roster });
+                active.SetValue(null, coop);
+                string Name() => (string)Get("Sync.SessionGateway").GetMethod("GetPlayerName", Static).Invoke(null, new object[] { 23u });
+                Assert(ReferenceEquals(roster, clientType.GetProperty("LatestCrewRoster").GetValue(session)) && Name() == "Old crew",
+                    "the WorldServer roster reaches the gameplay name reader without a Classic peer table");
+                Reset(); // the common reconnect boundary must be sufficient even after an incomplete previous cleanup
+                state.SetValue(session, Enum.Parse(state.PropertyType, "Handshaking"));
+                Assert(!Has("SharedMarkets") && !Has("EoMarketContinuation124") &&
+                    Convert.ToUInt64(features.GetValue(session)) == 0 && clientType.GetProperty("LatestCrewRoster").GetValue(session) == null && Name() == "Player #23",
+                    "before the next grant neither a previous session's capabilities nor its crew roster may survive");
+                Grant("ShipyardExpansion", false);
+                Assert(!Has("SharedMarkets") && !Has("EoMarketContinuation124") && Has("ShipyardExpansion"),
+                    "only the second grant applies; market continuation still requires the current server flag");
+                clientType.GetMethod("Stop", Instance).Invoke(session, new object[] { "smoke", false, true });
+                Assert(state.GetValue(session).ToString() == "Idle" && Convert.ToUInt64(features.GetValue(session)) == 0 &&
+                    !Has("ShipyardExpansion"), "normal Dedicated shutdown retires the grant");
+            }
+            finally { active.SetValue(null, before); loading.SetValue(null, oldLoading); }
+        });
     }
 }

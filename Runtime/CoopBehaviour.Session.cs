@@ -1905,8 +1905,6 @@ namespace SailwindCoop.Runtime
             _linkHealth.Reset();
             _linkPeerLabel = "";
             Mods?.Reset();
-            // HelloExtAck still mirrors effective features for older gameplay consumers.
-            if (Net != null) Net.HostModFeatures = ModFeatures.None;
             Pause?.Clear();
             _sessionGen++;
             bool keepFailedState = preserveDedicatedFailure && Dedicated != null && Dedicated.State == DedicatedClientState.Failed;
@@ -2014,7 +2012,6 @@ namespace SailwindCoop.Runtime
             if (!preserveDedicatedLoadedWorld && !(_discardDedicatedWorldOnLoadEnd && GameState.currentlyLoading))
                 DynamicBoatCloneManager.ClearAllClones();
             BoatAuthority.Instance?.Clear();
-            _rosterTimer = 0f;
             _clientProfileRevision++;
             if (!destroying && !_leavingWorld) GameMenuPause.ReturnToSolo();
         }

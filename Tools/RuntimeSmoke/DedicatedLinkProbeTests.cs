@@ -195,8 +195,10 @@ internal static class DedicatedLinkProbeTests
                 "the current session fence or independent RTT handler was lost");
             assert(CallIndex(update, "AdvanceDedicated", "LinkHealthMonitor") >= 0 &&
                 CallIndex(update, "SampleTrafficStats", "DedicatedClientSession") < 0 &&
-                CallIndex(update, "SampleTrafficStats", "CoopNet") >= 0,
-                "the HUD still mixes transport ACK counts with Dedicated connection probes");
+                CallIndex(update, "SampleTrafficStats", "CoopNet") < 0 &&
+                CallIndex(update, "BroadcastRosterIfChanged", "CoopNet") < 0 &&
+                CallIndex(update, "Advance", "LinkHealthMonitor") < 0,
+                "link health and roster updates must not use the retired Classic session");
         });
     }
 

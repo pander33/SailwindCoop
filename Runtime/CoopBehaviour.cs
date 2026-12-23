@@ -733,7 +733,6 @@ namespace SailwindCoop.Runtime
             HostPause.Tick(leader && Pause.Active);
         }
 
-        private float _rosterTimer;
         private CoopNotifications _notifications;
         private int _avatarEscapeFrame = -1;
         private CoopLog.Repeat _menuFailures;
@@ -1058,16 +1057,6 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            if (!HasDedicatedSceneOrTransition && CoopNet.IsP2PHost(Net))
-            {
-                _rosterTimer += Time.unscaledDeltaTime;
-                if (_rosterTimer >= 2f)
-                {
-                    _rosterTimer = 0f;
-                    Net.BroadcastRosterIfChanged(Players.LocalBoatIndex);
-                }
-            }
-
             bool dedicatedLinkActive = SessionGateway.IsDedicatedPlaying && Dedicated != null && Dedicated.IsConnected;
             bool loadingOrPaused = LinkWarningsSuspended;
             if (dedicatedLinkActive)
@@ -1076,16 +1065,6 @@ namespace SailwindCoop.Runtime
                 double rttMs = SessionClock.HasSample ? SessionClock.RttMs : -1.0;
                 _linkHealth.AdvanceDedicated(Time.realtimeSinceStartup, true, rttMs, Dedicated.SilenceMs,
                     loadingOrPaused, _linkPeerLabel, Dedicated.LinkProbeStatus);
-            }
-            else if (!HasDedicatedSceneOrTransition && Net is CoopNet classic && classic.Role != Role.None)
-            {
-                bool linkActive = classic.State == LinkState.Connected &&
-                    (classic.Role == Role.Client ? ClientJoined : classic.ReadyPeerCount > 0);
-                double rttMs = classic.WorstRttMs;
-                float silenceMs = classic.WorstSilenceMs(out _linkPeerLabel);
-                classic.SampleTrafficStats(out long sentPkts, out long lostPkts, out int peerSetKey);
-                _linkHealth.Advance(Time.realtimeSinceStartup, linkActive, rttMs, silenceMs,
-                    sentPkts, lostPkts, loadingOrPaused, _linkPeerLabel, peerSetKey);
             }
             else
             {

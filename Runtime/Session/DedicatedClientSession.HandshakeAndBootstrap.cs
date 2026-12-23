@@ -857,20 +857,9 @@ namespace SailwindCoop.Runtime
                      ((ModFeatures)ack.EffectiveModFeatures & ModFeatures.EconomyNativeCredit124) != 0)) &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0;
             AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
-            EffectiveModFeatures = (ModFeatures)ack.EffectiveModFeatures;
-            if ((ack.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) == 0)
-                EffectiveModFeatures &= ~ModFeatures.EoMarketContinuation124;
+            ApplyWorldServerModGrant(ack);
             ServerPublicEndpoint = ack.PublicEndpoint ?? "";
             _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
-
-            try
-            {
-                CoopBehaviour coopInst = CoopBehaviour.Instance;
-                CoopNet hostNet = coopInst != null ? coopInst.Net : null;
-                if (hostNet != null)
-                    hostNet.HostModFeatures = EffectiveModFeatures;
-            }
-            catch { }
 
             Bootstrap.OnHelloExtAck(ack, Send);
             if (StopOnTransferError()) return;
@@ -886,6 +875,13 @@ namespace SailwindCoop.Runtime
             }, DeliveryMethod.Unreliable);
 
             ArmSteamInvite();
+        }
+
+        private void ApplyWorldServerModGrant(HelloExtAckMsg grant)
+        {
+            EffectiveModFeatures = (ModFeatures)grant.EffectiveModFeatures;
+            if ((grant.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) == 0)
+                EffectiveModFeatures &= ~ModFeatures.EoMarketContinuation124;
         }
 
         private void HandleJoinBootstrapEnd(JoinBootstrapEndMsg jbEnd)
