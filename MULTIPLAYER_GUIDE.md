@@ -1,11 +1,25 @@
-# Sailwind Co-op Multiplayer Guide
+# Sailwind Co-op Player Guide
 
-This guide explains how co-op gameplay works for actions that behave differently from single-player Sailwind.
+This guide is for the 0.20.0 Dedicated development build. It explains what changes when you sail with other players.
 
-The Dedicated server owns world state and character progress. Use Sailwind **1.0.6** and matching
-SailwindCoop client and server builds (protocol **143**). Previous multiplayer world profiles are
-not migrated. Keep their files separately and start in a new directory, or restore a compatible
-Dedicated backup.
+## Start here
+
+1. Ask your server operator for its **SailwindCoop 0.20.0 development build**, address and passcode, if required. Use **Sailwind 1.0.6** and BepInEx 5 on Windows. The client and server need matching builds, protocol **143** and a matching world profile. A Classic 0.14.x package cannot join a 0.20.0 Dedicated world.
+2. Follow the [installation instructions](https://github.com/pander33/SailwindCoop/blob/develop/README.md#installation). Don't assume a package advertised as “latest” is the one your server runs.
+3. On the title screen, open **Co-op**. Choose a discovered Dedicated server, a bookmark, or **Join by address**. Enter the address and any passcode from the server operator. **F8** also opens Co-op.
+4. Choose a starting location if asked. Sail together or take separate ships. When done, use **Co-op → Disconnect**. Rejoin using the same client identity to keep your character progress.
+
+**Before joining another team:** finish any solo deliveries you want to keep. Joining another team cancels your solo missions and removes their mission cargo.
+
+## What you can play now
+
+| Mode | What to expect |
+|---|---|
+| **Dedicated (available in develop)** | A separate server keeps the world running and saves shared state and character progress. You join it from the game. Your server operator supplies a reachable address and the matching build. |
+| **Host from the game (planned)** | The finished Host flow is intended to run the same world inside the owner's game: start or continue a world, invite friends, and save and stop from the menu. Public Host and its Steam Relay are not available yet. |
+| **Classic P2P (separate older release)** | One player hosts the older world directly. Classic clients cannot join the current Dedicated world. Keep old Classic saves separate; this guide does not provide a migration path for them. |
+
+Use a server your group already has access to. This guide is not an announcement that the project's public server is open.
 
 <!--full-->
 ## Editions
@@ -26,7 +40,7 @@ for example `Sailwind Co-op 0.20.0 (Thunderstore)`. Sections below that apply to
   or **Join by address**. The game prompts for a passcode if the server needs one.
 - Joining from a loaded personal world asks for confirmation and saves that world first. The
   received template loads into the hidden Co-op slot, `slot6.save`. Ordinary save slots stay untouched.
-- Opening the pause menu does not pause a running server. **Co-op Settings** contains player,
+- Opening the pause menu does not pause a running server. Only a server operator can pause or resume the shared world. **Co-op Settings** contains player,
   audio and input preferences.
 - **Auto-reconnect** can recover an unexpected drop. A matching loaded scene may rejoin in place
   within five minutes; a changed world or incompatible scene requires a fresh join. Kicks and
@@ -198,17 +212,15 @@ Sleep and time advance are shared-world actions.
 
 Clients should not expect independent time skipping.
 
-Any player can pause or resume the shared world from Escape or F8. During a pause, players can
-open the menu to resume. A brief automatic pause can also occur while a new player receives the
-host's world.
+Only a server operator can pause or resume the shared world. Opening Escape or F8, joining, or sleeping alone is not a way for a player to pause the server.
 
 Hot springs (onsen) entrances share their open state. The first opening uses the native client payment; the experimental server-authoritative payment is disabled in the current Dedicated profile. An entrance already known to be open displays **Open** and does not ask that client to pay again.
 
 ## Sea, Waves, And Weather
 
-The sea is host-authoritative and identical on every machine.
+The shared world controls sea conditions; weather and waves are synchronized across clients.
 
-- Wave shape, size and direction, wind, time of day and the weather cycle all run on the host's clock.
+- Wave shape, size and direction, wind, time of day and the weather cycle follow the shared world's clock.
 - The water is drawn at the same instant as the boat, so hull and wave stay in step even on a slow link.
 - The sea stops while the world is paused, and resumes with it.
 
@@ -218,7 +230,7 @@ be diffed.
 
 ## Shipyard And Boat Purchases
 
-Shipyard browsing is local UI, but world-changing results must converge through the host/save model.
+Browsing the shipyard is local. Purchases and changes to a vessel are part of the shared world.
 
 - Boat purchases are mirrored so both peers know the boat was bought.
 - More complex shipyard customization should be applied carefully.
@@ -280,7 +292,7 @@ Player position is synchronized in either boat-local or world-real coordinates.
 
 ## Proximity Voice Chat
 
-Spatial 3D voice chat works over LAN, VPN and Steam in every build without external servers.
+Spatial 3D voice chat travels with your Co-op session. It is not a separate Steam Voice call; a Steam invite to a Dedicated world still joins that server directly.
 
 - **Talk modes:** **Push-to-Talk** (default, hold `V` / `Voice.PushToTalkKey`) or **Open Mic**
   with voice activity detection (`Voice.VoiceOpenMic`). Switch modes, pick a microphone, toggle
@@ -332,8 +344,7 @@ on the part of the table you are looking at.
   party instead of pausing it. The server handles any stake refund.
 - **After the party:** the cup offers a rematch. The owner can fold the table using the score board,
   including during a pause. Tables belong to the running session and are not saved with the world.
-  A completed result stays on the score board while its table remains open. **Completed match history
-  is not available in WorldServer sessions yet.**
+  A completed result stays on the score board while its table remains open. Completed results are recorded for participants in the shared world; a table itself does not survive a restart.
 - **Stakes:** seated players can change the stake with the mouse wheel on the score board before
   starting. A change asks everyone to confirm again. WorldServer handles the in-game coins,
   including payouts and refunds.
@@ -349,10 +360,10 @@ on the part of the table you are looking at.
 
 ## Saving And Guest Progress
 
-- The host world save is the source of truth for the shared world.
+- The WorldServer saves the shared world and player progress. Your own single-player save does not become the server world.
 - The client loads a streamed copy into a dedicated co-op slot.
 - Character progress belongs to the Dedicated server and survives reconnecting with the same identity.
-- Disconnect from the F8 menu when possible so the guest profile is saved cleanly.
+- Use **Disconnect** from Co-op or F8 when you leave. Rejoin with the same client identity to keep that character.
 
 While disconnected, use F8 to select another client. **New Client** selects an empty slot; it never replaces an existing character.
 
@@ -374,7 +385,7 @@ Before a long session, make a normal backup of important Sailwind saves.
 On a Dedicated server configured with `AllowSteamFriendJoin = true` and a reachable public
 endpoint, players can share that server through Steam. Click **Join Game** for a friend on that
 server or accept an invitation. Steam is a way to find the same Dedicated server, not a way to
-host a different type of world. The game still connects directly to the advertised UDP endpoint.
+host a different type of world. The game still connects directly to the advertised UDP endpoint. Steam Relay for the planned in-game Host is a different feature and is not public yet.
 
 ## Dedicated WorldServer
 
@@ -393,31 +404,11 @@ In `solo_teams` mode (the default on new Dedicated servers), open **Teams** in t
 
 With the default `CoopProtected` ownership policy, you can carry another player's goods and help unload them, but only the owner can sell a personal purchase (even within a team). Purchases paid from the shared treasury belong to the team. Hold an item and open **Teams** to give it to another online player, share it with your team, or make it public. Public goods can be sold by anyone. The last member leaving inherits the remaining team goods.
 
-### Server Admin Commands
-
-Server operators can manage a live `SailwindCoop.Server` instance from the server console, remotely via `WorldAdminEnvelope`, or in-game using the **F8 -> SERVER ADMIN** card (available to authorized operators):
-
-| Command | Effect |
-|---|---|
-| `players` / `list` | Lists online player count and each connected peer's `NetId`, name, stage, `Bubble` (`*` on leader), `Boat`, ping, and `PlayerId`. |
-| `status` | Shows `WorldId`, tick, game day, connected peers, active playing count, bubble count, WAL `OpId`, checkpoint generation, and pause state (`status --json` / `panel-snapshot` for JSON). |
-| `save` | Writes an immediate checkpoint generation to disk. |
-| `pause [on\|off]` | Toggles or sets global world pause and broadcasts `PauseState` to connected players. |
-| `kick <netId\|playerName>` | Disconnects the online peer matching the given `NetId` or unique player name. |
-| `ban <netId\|playerId\|pubKeyHex>` | Resolves an online `NetId` (or explicit `PlayerId` GUID / 64-char public key hex), adds it to `BlacklistIds`, saves `server.config.json`, and disconnects any matching active session. |
-| `unban <playerId\|pubKeyHex>` | Removes an identifier from `BlacklistIds` (alias `pardon`) and saves `server.config.json`; use `bans` (`banlist`) to inspect banned entries. |
-| `op` / `deop` / `ops` (`admins`) | Grants or revokes operator status (`op <netId\|playerId\|pubKeyHex>`, `deop <netId\|playerId\|pubKeyHex>`) in `AdminIds`, or lists current admins. |
-| `whitelist` | Manages allowlist access (`whitelist [list\|add <netId\|playerId\|pubKeyHex>\|remove <netId\|playerId\|pubKeyHex>]`) and disconnects non-whitelisted peers. |
-| `modapi` | Prints `ModApi` state/rate counters (`modapi [status]`) or prunes stored state (`modapi prune <modGuid\|0xModId>`). |
-| `plugins` | Lists loaded `.NET 10` server plugins, active/suspended status, and fault counts. |
-| `drain [on\|off]` | Blocks new joins (`on`, default) or cancels drain (`off`); on standalone `SailwindCoop.Server`, auto-saves a final checkpoint and exits cleanly once 0 peers remain. |
-| `stop` / `quit` / `exit` | Console-only: drains sessions, writes a final checkpoint, and exits cleanly (`stop` remotely enables drain mode). |
-
-Remote admin requests are accepted from operators whose `PlayerId` GUID or public key hex appears in `AdminIds`, or from requests carrying `AdminToken` (configured in `server.config.json`; **F8 -> SERVER ADMIN** uses the **Token** field, or blank token on an embedded host). Privilege-escalating `op`, `deop`, and owner promotion require an operator keypair in `AdminIds` or the local server console, never `AdminToken` alone.
+For server setup, backups, permissions and console commands, use the [Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/develop/Server/README-SERVER.md).
 
 ## Other Mods
 
-See [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for the full list of mods with dedicated co-op integration and mods reviewed as compatible out of the box.
+See [MOD_COMPATIBILITY.md](https://github.com/pander33/SailwindCoop/blob/develop/MOD_COMPATIBILITY.md) for the full list of mods with dedicated co-op integration and mods reviewed as compatible out of the box.
 
 Right after connecting, and before the world is sent, the host tells the joining player which other
 BepInEx mods it runs. Nothing happens when both sides have the same ones.
@@ -480,7 +471,7 @@ have the same value. The joining player sees the ones that differ in the F8 **Mo
 Additional shared-world settings (such as **Vittles**, **Better Stoves**, **Dizzy.Clothesline**,
 **Climate**, **SimpleTides**, **Tent and Plank**, **Boat Colors**, **Player Home**, **Ship Shuffle**,
 **Scrambled Seas**, and **Terra Incognita**) are also checked automatically at join; see
-[MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for the complete list. Purely local settings may
+[MOD_COMPATIBILITY.md](https://github.com/pander33/SailwindCoop/blob/develop/MOD_COMPATIBILITY.md) for the complete list. Purely local settings may
 differ between players.
 
 Known behaviour with other mods:
@@ -498,7 +489,7 @@ Known behaviour with other mods:
   cutter launch/hoist and cutter rowing sync across the crew and on late join.
 - **Vittles, Better Stoves, Dizzy.Clothesline, BetterPorts, Crystal Isles Sail Pack, MooringLineFix,
   NANDCommand, Sailwind Radio, Custom Paintings, New Beginnings, and Voyage Recorder**: have dedicated
-  co-op integration; see [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for exact scope and required
+  co-op integration; see [MOD_COMPATIBILITY.md](https://github.com/pander33/SailwindCoop/blob/develop/MOD_COMPATIBILITY.md) for exact scope and required
   install folders.
 - A mod that fails while the game starts is not listed by the loader, so it is missing from the mod
   comparison. **Export report** (F8, Settings) lists such DLLs as `plugin.notLoaded`.
@@ -534,7 +525,7 @@ Economy Overhaul (1.1.5–1.2.2) keeps one economy, one set of loans, and one se
 
 - The F8 **Crew** list shows whether each player is waiting, comparing mods, receiving/loading the world, ready, or failed.
 - Ping and the last known boat are shown beside each player.
-- The host may close the session to new joins without removing anyone already connected.
+- An authorized server operator can close the session to new joins without removing anyone already connected.
 - Removing a guest uses a two-step confirmation and sends that guest a readable reason.
 - **Fast in-place reconnect** resumes the same Dedicated world within five minutes if the server still recognizes the character and loaded world. Otherwise the game starts a full join.
 - **Export report** (under **Settings**) creates a single diagnostic text file that can be attached to a bug report.
@@ -544,15 +535,19 @@ Economy Overhaul (1.1.5–1.2.2) keeps one economy, one set of loans, and one se
   name ends with the role (`-host`, `-client`). It can contain player names, LAN addresses and
   Steam IDs.
 
-## Reporting A Problem
+## Reconnecting and getting help
 
-Routine logging is off by default; serious errors still use a limited log budget. Press F8 → **Logging** to switch full diagnostics on,
-reproduce the problem, then attach `BepInEx/LogOutput.log` and say which mod version each machine was
-running. Turning logging on afterwards does not help — the log will not contain the moment it broke.
+After an unexpected drop, allow Auto-reconnect to try the same server. If the scene no longer matches, the game needs a fresh join. If you deliberately left, were kicked, or the server stopped, check with its operator before retrying.
+
+If you cannot connect, check the exact game build, mod build, server address and passcode first. Then confirm the server is running and ask the operator about any required mods or access rules.
+
+## Reporting a problem
+
+In **F8 → Settings**, export a report shortly after the problem. Include your game and mod versions, what you were doing and any visible error. If you can reproduce the problem, turn **Logging** on before trying again. Review reports and logs before sharing: they may include player names, local addresses and Steam IDs. Report issues on [GitHub](https://github.com/pander33/SailwindCoop/issues).
 
 ## Known Limitations
 
 - This is an early mod; expect occasional edge cases.
-- The host world is authoritative; independent guest world changes are not merged back.
+- The server world is authoritative. Changes to a single-player save do not merge back into Dedicated worlds, and progress on one server does not carry to a different world.
 - Unusual item subclasses may need specific sync support.
 - High latency can cause temporary visual delay even when the authoritative result eventually converges.

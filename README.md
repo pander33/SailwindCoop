@@ -1,6 +1,6 @@
 # ⚓ SailwindCoop — Multiplayer & Co-op Mod
 
-[![Version](https://img.shields.io/github/v/release/pander33/SailwindCoop?label=version&color=blue)](https://github.com/pander33/SailwindCoop/releases/latest)
+[![Development build](https://img.shields.io/badge/develop-0.20.0-blue)](https://github.com/pander33/SailwindCoop/tree/develop)
 [![Game](https://img.shields.io/badge/game-Sailwind%201.0.6-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/pander33/SailwindCoop/blob/main/LICENSE)
@@ -15,6 +15,16 @@ separate ships across different archipelagos in a persistent Dedicated world.
   worlds are not migrated or replaced. New worlds use the full gameplay profile without feature switches.
 
 Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op core.
+
+## Start here
+
+1. Ask your server operator for its **0.20.0 Dedicated client build**, address, and passcode if required. Use Sailwind **1.0.6**, BepInEx **5.x**, and matching client and server builds (protocol **143**, including the matching world profile).
+2. Follow [Installation](#installation). Start Sailwind and choose **Co-op → Join by address**, or select a discovered Dedicated server or bookmark.
+3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
+
+**Available now in develop:** join a separate Dedicated server. **Planned:** start or continue your own co-op world from an in-game Host menu, using the same world-server model. The public Host and its Steam Relay are not open. A Steam invitation to an existing Dedicated server is a shortcut to its regular server address.
+
+**Older Classic releases are separate.** A Classic 0.14.x client or a Classic world is not compatible with this Dedicated build. Keep those saves separate. Do not assume that the latest public package on a distribution site is the build your server runs.
 
 ## Features
 
@@ -71,10 +81,10 @@ The Dedicated server saves character progress, including needs, belt and money.
 
 ## Documentation
 
-- [Multiplayer Guide](https://github.com/pander33/SailwindCoop/blob/main/MULTIPLAYER_GUIDE.md) — gameplay, Steam invitations, teams, voice chat and deck dice.
+- [Player Guide](MULTIPLAYER_GUIDE.md) — quick start, joining a world, saves, crews, gameplay, Steam invitations and troubleshooting.
 - [Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/develop/Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
-- [Mod Compatibility](https://github.com/pander33/SailwindCoop/blob/main/MOD_COMPATIBILITY.md) — supported third-party mods, out-of-the-box compatibility and shared settings.
-- [Mod Network API Guide](https://github.com/pander33/SailwindCoop/blob/main/docs/MOD_API_GUIDE.md) — building co-op native mods with `SailwindCoop.ModApi` and `.NET 10` server plugins.
+- [Mod Compatibility](https://github.com/pander33/SailwindCoop/blob/develop/MOD_COMPATIBILITY.md) — supported third-party mods, out-of-the-box compatibility and shared settings.
+- [Mod Network API Guide](https://github.com/pander33/SailwindCoop/blob/develop/docs/MOD_API_GUIDE.md) — building co-op native mods with `SailwindCoop.ModApi` and `.NET 10` server plugins.
 
 ## Installation
 
@@ -88,7 +98,7 @@ status overlay (F8 -> Settings -> Show Status) shows the edition, for example
 Manual install of the full edition:
 
 1. Close the game. Download `SailwindCoop-<version>.zip` from
-   [GitHub Releases](https://github.com/pander33/SailwindCoop/releases) (the ZIP asset, not
+   your server operator or the [matching release](https://github.com/pander33/SailwindCoop/releases) (the ZIP asset, not
    **Source code**). It includes BepInEx 5.4.23.5 for Windows x64.
 2. In Steam, right-click **Sailwind** -> **Manage** -> **Browse local files** to open the folder
    with `Sailwind.exe`.
@@ -104,7 +114,7 @@ BepInEx you already have, copy only the `BepInEx/plugins/SailwindCoop` folder fr
 Do not mix a manual install with a mod manager profile.
 <!--/full-->
 <!--thunderstore:
-1. Install **SailwindCoop** and its dependencies through your Thunderstore mod manager.
+1. Install the **SailwindCoop** build specified by your server operator and its dependencies through your Thunderstore mod manager.
 2. Start Sailwind from the modded profile and press **F8** for the co-op menu.
 3. For a manual install, first install BepInEx 5 for Windows x64 into the folder with
    `Sailwind.exe`, then extract this package into `BepInEx/plugins/SailwindCoop/`.
@@ -124,8 +134,7 @@ Joining from a loaded world asks first and saves it before leaving.
 
 **Leave:** **Escape** -> **Co-op** -> **Disconnect**, or **F8** -> **Disconnect**.
 
-The **Crew** section of the menu shows each player's state, ping and boat; the host can lock
-the session or remove a guest. **Teleport to boat** puts you back on deck if you fell overboard.
+The **Crew** section of the menu shows each player's state, ping and boat; authorized server operators manage access. **Teleport to boat** puts you back on deck if you fell overboard.
 
 LAN servers are discovered automatically. For a remote server, use its public address, a bookmark,
 or a Steam link shared by a player on that server. Steam provides the address; game traffic goes
@@ -151,7 +160,7 @@ in the file. The ones most often changed:
 
 ## Troubleshooting
 
-- **Friends can't connect:** all machines need the same protocol (the version line above). Allow
+- **Friends can't connect:** check the exact Sailwind and mod builds, protocol and world profile. Allow
   the game through the firewall on the host; over the internet without a VPN, forward UDP 7777.
 - **The mod does not start:** check that BepInEx is installed (a `BepInEx/LogOutput.log` appears
   after a start) and that `SailwindCoop.dll` is in `BepInEx/plugins/SailwindCoop/`. If a notice

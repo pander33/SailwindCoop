@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Sailwind **1.0.4** and matching SailwindCoop Dedicated server and client builds (protocol **143**). The current world profile is mandatory; the protocol number alone is not sufficient.
+- Sailwind **1.0.6** and matching SailwindCoop Dedicated server and client builds (protocol **143**). The current world profile is mandatory; the protocol number alone is not sufficient.
 
 ## Teams and ownership
 
@@ -32,7 +32,7 @@ Normal item interactions require the item to be available, not in somebody else'
 
 ### Shared chart marks
 
-Shared marks on public paper charts placed directly on deck are part of the Dedicated world format. All clients must support this format on Sailwind 1.0.4. Use a generated or explicit UUID as `WorldId`; use `WorldName` for the display name.
+Shared marks on public paper charts placed directly on deck are part of the Dedicated world format. All clients must support this format on Sailwind 1.0.6. Use a generated or explicit UUID as `WorldId`; use `WorldName` for the display name.
 
 Hold a native chart, choose **Make held item public** in Teams, and place it directly on your boat's deck. Once the crew can see the chart, draw or erase as usual. The server confirms edits before sharing them. Confirmed public marks follow that chart after rescue or transfer to another public deck. Removing the last mark saves an empty chart. A private, held, nested, shore or modded chart is **not** shared by this feature. Private edits do not replace an existing server document. Cursor previews on eligible charts are transient and aren't saved.
 

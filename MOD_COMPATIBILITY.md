@@ -1,5 +1,11 @@
 # Mod Compatibility — SailwindCoop
 
+## For players on develop
+
+Start with Sailwind **1.0.6**, matching **SailwindCoop 0.20.0** client and Dedicated server builds and protocol **143**. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
+
+For connection problems, check the mod comparison in **F8 → Mods**. Restart the game after changing plugins. If you are reporting a gameplay issue, say whether it also happens with only SailwindCoop installed. The tables below distinguish integrations and limitations; old Classic/P2P notes are not a promise of Dedicated support.
+
 ## Development scope
 
 Current work focuses on the multiplayer core and vanilla Sailwind. Existing integrations stay in place. New adapters and changes specific to individual mods are on hold. The next phase will extend the shared [Mod API](docs/MOD_API_GUIDE.md) so authors can implement multiplayer behavior in their own mods.
