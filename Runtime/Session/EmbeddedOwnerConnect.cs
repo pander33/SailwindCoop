@@ -236,8 +236,7 @@ namespace SailwindCoop.Runtime
             _ownerJoin == null && _activeJoinTarget == null && _sessionJoinTarget == null &&
             _retryJoinTarget == null && _pendingWorldJoin == null && !_leavingWorld && !_waitingForOwnSave &&
             !_inHostWorldCopy && !_sessionIsDedicated && !_clientCoopWorldLoaded && !_fastReconnectFallbackPending &&
-            !_discardDedicatedWorldOnLoadEnd && !GameState.playing && !GameState.currentlyLoading && !GameState.recovering &&
-            ClassicTransportIdle;
+            !_discardDedicatedWorldOnLoadEnd && !GameState.playing && !GameState.currentlyLoading && !GameState.recovering;
 
         private bool CanStartOwner() =>
             IsOwnerAtIdleTitle() && !SessionBlocked() && !RestartPending();

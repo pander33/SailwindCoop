@@ -246,7 +246,6 @@ namespace SailwindCoop.Sync
             try
             {
                 if (__instance == null) return;
-                var net = Runtime.CoopBehaviour.Instance?.Net;
                 if (!Sync.SessionGateway.IsConnected()) return;
                 var body = __instance.GetComponent<Rigidbody>();
                 if (body != null && !body.isKinematic && ControlsSync.HoldsBody(body)) body.isKinematic = true;

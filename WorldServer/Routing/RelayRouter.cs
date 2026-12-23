@@ -647,18 +647,6 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (incomingKey != null &&
-                (incomingKey.StartsWith(Protocol.P2PConnectionKeyPrefix, StringComparison.Ordinal) ||
-                 incomingKey.StartsWith("sailwind_coop_", StringComparison.Ordinal)))
-            {
-                request.Reject(Protocol.Write(new RejectMsg
-                {
-                    Reason = RejectReason.None,
-                    Detail = Protocol.DedicatedRedirectMarker,
-                }));
-                return;
-            }
-
             request.Reject();
         }
 

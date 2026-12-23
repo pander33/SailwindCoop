@@ -45,7 +45,6 @@ namespace SailwindCoop.Sync
         // host's rope and cleat once the boat is registered; the upstream cache must not retie it.
         private static bool AllowWorldMutation()
         {
-            var net = CoopBehaviour.Instance?.Net;
             if (!_ready) return true;
             if (SessionGateway.IsBubbleMember()) return false;
             if (SessionGateway.IsHostOrBubbleLeader()) return true;

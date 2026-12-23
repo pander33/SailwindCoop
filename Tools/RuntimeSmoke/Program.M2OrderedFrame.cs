@@ -35,7 +35,6 @@ internal static partial class Program
             var loading = game.GetField("currentlyLoading", staticFields);
             var wasPlaying = playing.GetValue(null);
             var wasLoading = loading.GetValue(null);
-            var transfer = Activator.CreateInstance(Sync("SaveTransferSync"), nonPublic: true);
             var mods = Activator.CreateInstance(Sync("ModSync"), nonPublic: true);
             var dedicatedType = Runtime("DedicatedClientSession");
             var dedicated = FormatterServices.GetUninitializedObject(dedicatedType);
@@ -50,7 +49,6 @@ internal static partial class Program
             try
             {
                 active.SetValue(null, coop);
-                Set("SaveTransfer", transfer);
                 Set("Mods", mods);
                 Set("Dedicated", dedicated);
 
@@ -106,9 +104,8 @@ internal static partial class Program
                 void RunSafeSteps(bool solo, string context)
                 {
                     Assert(Get("CanTickSoloScene") == solo && Get("CanUseSoloWorldFiles") == solo &&
-                        coopType.GetProperty("CanSaveDetachedClassicProfile", privateInstance) == null && !Get("BlocksDedicatedSteamJoinWhileHosting") &&
-                        coopType.GetProperty("Net").GetValue(coop) == null,
-                        context + ": real Solo/Steam gates and detached profile ownership with no Classic transport");
+                        coopType.GetProperty("CanSaveDetachedClassicProfile", privateInstance) == null && !Get("BlocksDedicatedSteamJoinWhileHosting"),
+                        context + ": real Solo/Steam gates and detached profile ownership");
                     runs["Mods.Tick"]();
                     runs["CrestWater.TickHost"](); // no assigned local authority means no Unity sampling
                 }

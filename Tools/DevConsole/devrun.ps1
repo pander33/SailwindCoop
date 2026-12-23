@@ -6,7 +6,7 @@
     One expression (without ';') returns its value. Otherwise the code is compiled as a method body
     (use 'return x;' to return a value). Port defaults to 7778 (first game copy; second copy is 7779).
 .EXAMPLE
-    pwsh Tools/DevConsole/devrun.ps1 'CoopBehaviour.Instance.Net.Role'
+    pwsh Tools/DevConsole/devrun.ps1 'CoopBehaviour.Instance.Dedicated.State'
     pwsh Tools/DevConsole/devrun.ps1 -Port 7779 'Dev.All<ShipItem>().Length'
     pwsh Tools/DevConsole/devrun.ps1 -Port 7778 -File snippet.cs
 #>

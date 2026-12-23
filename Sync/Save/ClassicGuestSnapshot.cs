@@ -8,7 +8,7 @@ namespace SailwindCoop.Sync
     {
         internal static void RemovePrivateEntries(Dictionary<string, string> data)
         {
-            data?.Remove(SaveTransferSync.LiveHostSessionModKey);
+            data?.Remove(LocalSaveState.LiveHostSessionModKey);
             ClassicEconomyReputation.StripFromGuestSnapshot(data);
             ClassicCarrierJournal.StripFromGuestSnapshot(data);
             ClassicCarrierEscrow.StripFromGuestSnapshot(data);

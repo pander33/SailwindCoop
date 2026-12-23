@@ -31,7 +31,6 @@ partial class Program
         {
             playing.SetValue(null, true);
             loading.SetValue(null, false);
-            Assert(coopType.GetProperty("Net").GetValue(coop) == null, "must have no Classic transport");
             Assert(SoloTicks() && Progress().Length == 0, "native Solo is not a failed/connecting network session");
 
             SetDedicated(dedicated);

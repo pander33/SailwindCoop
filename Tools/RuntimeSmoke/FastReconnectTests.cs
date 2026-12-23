@@ -89,24 +89,16 @@ internal static class FastReconnectTests
             Get("IsDedicatedActive") == clock && Get("ClientAwaitingWorldSync") == awaiting, stage);
         Expect(false, false, "Solo uses its native clock and does not wait on a network world");
 
-        // This disconnected historical object is never composed by production. Its old Client role
-        // alone used to hold a Solo frame indefinitely even without a WorldServer connection.
-        var classicProperty = root.GetProperty("Net");
-        var classic = FormatterServices.GetUninitializedObject(classicProperty.PropertyType);
-        var role = classicProperty.PropertyType.GetProperty("Role");
-        role.SetValue(classic, Enum.Parse(role.PropertyType, "Client"));
         var playing = Type.GetType("GameState, Assembly-CSharp", true).GetField("playing",
             BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
         var previousPlaying = playing.GetValue(null);
         try
         {
-            classicProperty.SetValue(runtime, classic);
             playing.SetValue(null, true);
-            Expect(false, false, "an orphan Classic adapter does not freeze a Solo frame");
+            Expect(false, false, "a playing Solo frame is not held by any session");
         }
         finally
         {
-            classicProperty.SetValue(runtime, null);
             playing.SetValue(null, previousPlaying);
         }
 
@@ -283,9 +275,6 @@ internal static class FastReconnectTests
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
             var coop = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
-            var transfer = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SaveTransferSync");
-            var coopNet = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.CoopNet");
-            var peerSession = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.PeerSession");
             var shipyard = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
             var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
             var dicePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.DiceSavePatches");
@@ -317,14 +306,8 @@ internal static class FastReconnectTests
             var removed = new[] { "HandleHostProceed", "TryFastResumePeer", "StreamSaveToClient",
                 "StreamSaveToClientInner", "EnsureHostLiveSessionGuid", "SendFastResumeTo", "SendFastResumeRejectTo",
                 "ReadHostSaveBytes", "StampLiveSessionToken", "TickSend", "SendSaveTo" };
-            Assert(!coop.Methods.Concat(transfer.Methods).Any(m => removed.Contains(m.Name)),
+            Assert(!plugin.MainModule.Types.SelectMany(AllMethods).Any(m => removed.Contains(m.Name)),
                 "no full-slot host-save stream, token producer, pause queue or outbound sender remains");
-            var inert = new[] { "OnBegin", "OnChunk", "OnEnd" };
-            Assert(inert.All(n => Method(transfer, n).Body.Instructions.All(i => i.OpCode == OpCodes.Ret || i.OpCode == OpCodes.Nop)) &&
-                !plugin.MainModule.Types.SelectMany(AllMethods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
-                    .Any(i => i.Operand is MethodReference called && called.DeclaringType.FullName == transfer.FullName &&
-                        (inert.Contains(called.Name) || called.Name == ".ctor" && called.Parameters.Count != 0)),
-                "the public Classic save ABI must be inert, and the shipped plugin must not register or call any of its packet handlers");
             Assert(Calls(Method(coop, "ReloadGameScenes"), "NotifyWorldChanging") &&
                 Calls(Method(coop, "TeardownSession"), "NotifyWorldChanging") &&
                 AllMethods(dicePatches).Any(m => m.HasBody && Calls(m, "NotifyWorldChanging")),
@@ -344,23 +327,6 @@ internal static class FastReconnectTests
             Assert(Calls(Method(coop, "RequestWorldJoin"), "CanFastReconnectTo") &&
                 Calls(Method(coop, "StartReconnectAttempt"), "CanFastReconnectTo"),
                 "Both manual RequestWorldJoin and StartReconnectAttempt must gate on CanFastReconnectTo");
-
-            // The retained transport's validator still reads its provider and stores its result.
-            // Production does not install a Classic token provider when resuming a WorldServer.
-            Assert(peerSession.Fields.Any(f => f.Name == "ClientWorldId"),
-                "PeerSession missing ClientWorldId field");
-            var validateHello = Method(coopNet, "ValidateHello");
-            var handleHello = Method(coopNet, "HandleHello");
-            Assert(Calls(validateHello, "Invoke") &&
-                validateHello.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "WorldIdProvider"),
-                "CoopNet.ValidateHello lost WorldIdProvider check");
-            Assert(handleHello.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "ClientWorldId"),
-                "CoopNet.HandleHello must store PeerSession.ClientWorldId");
-            var tokenWriters = plugin.MainModule.Types.SelectMany(AllMethods).Where(m => m.HasBody &&
-                m.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f &&
-                    f.DeclaringType.FullName == coopNet.FullName && f.Name == "WorldIdProvider")).ToArray();
-            Assert(tokenWriters.Length != 0 && tokenWriters.All(m => m.DeclaringType == coopNet && m.IsConstructor),
-                "only the retained transport's own initializer can install the Classic WorldIdProvider, not any gameplay or resume route");
 
             // State, interaction & world-baseline reconciliation wiring.
             Assert(Calls(Method(coop, "HandleDedicatedInPlaceReconnectCompleted"), "get_WorldEpoch") &&
@@ -386,7 +352,7 @@ internal static class FastReconnectTests
                 Calls(Method(sessionGateway, "RelayBubble"), "get_CurrentEnvelopeSenderNetId"),
                 "Gameplay sends need Playing, assigned authority and relay handover protection");
 
-            Assert(Calls(Method(coop, "get_PlayingCoop"), "get_ClientAwaitingWorldSync") &&
+            Assert(Calls(Method(coop, "get_PlayingCoop"), "get_IsDedicatedPlaying") &&
                 Calls(Method(coop, "Update"), "get_ClientAwaitingWorldSync") &&
                 Calls(Method(coop, "FixedUpdate"), "get_ClientAwaitingWorldSync") &&
                 Calls(Method(coop, "OnGameMessage"), "get_ClientAwaitingWorldSync") &&
@@ -440,12 +406,7 @@ internal static class FastReconnectTests
             // Pre-resume host/client gameplay isolation & Shattered Seas local-only boat tolerance.
             Assert(Calls(onGameMessage, "IsCurrentDedicatedDispatch") && !Calls(onGameMessage, "CanPeerExchangeItems") &&
                 !Calls(onGameMessage, "get_Net"),
-                "only the current WorldServer peer, never a retained Classic roster, may authorize a game callback");
-            Assert(coopNet.Fields.Any(f => f.Name == "SuppressClientGameplaySend") &&
-                Calls(Method(coopNet, "Broadcast"), "ClientGameplaySendSuppressed") &&
-                Calls(Method(coopNet, "SendMod"), "ClientGameplaySendSuppressed") &&
-                Calls(Method(coopNet, "SendUnreliableFiltered"), "ClientGameplaySendSuppressed"),
-                "the explicit legacy compatibility carrier retains its optional suppression hook");
+                "only the current WorldServer peer, may authorize a game callback");
             var liveClient = plugin.MainModule.GetType("SailwindCoop.Runtime.DedicatedClientSession");
             var outboundGate = Method(liveClient, "CanSendScopedMessage");
             Assert(new[] { "Send", "SendWalletTransfer", "SendMarketEnvelope" }.All(name =>

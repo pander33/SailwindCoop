@@ -18,8 +18,9 @@ namespace ProtocolSmoke
             INetMessage Decode(byte[] packet)
                 => Protocol.ReadBody((MsgType)packet[0], new NetDataReader(packet, 1, packet.Length));
 
-            Assert(Protocol.VersionForHost(false) == 142 && Protocol.VersionForHost(true) == 143,
-                "Classic and Dedicated must use their own wire version");
+            Assert(Protocol.CanJoinAdvertised(143, worldServer: true) && !Protocol.CanJoinAdvertised(142, worldServer: true) &&
+                !Protocol.CanJoinAdvertised(143, worldServer: false) && !Protocol.CanJoinAdvertised(142, worldServer: false),
+                "only a WorldServer of this version can be joined");
             var probe = new HelloExtMsg
             {
                 ProtocolVersion = 142,

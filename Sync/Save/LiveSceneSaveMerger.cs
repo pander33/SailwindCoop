@@ -359,7 +359,7 @@ namespace SailwindCoop.Sync
                     continue;
                 if (kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal))
                     continue;
-                if (string.Equals(kv.Key, SaveTransferSync.LiveHostSessionModKey, StringComparison.Ordinal))
+                if (string.Equals(kv.Key, LocalSaveState.LiveHostSessionModKey, StringComparison.Ordinal))
                     continue;
                 container.modData[kv.Key] = kv.Value;
             }

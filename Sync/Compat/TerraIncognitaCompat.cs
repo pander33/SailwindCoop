@@ -59,7 +59,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_loading != null && CoopBehaviour.Instance?.SaveTransfer?.LoadingHostCopyFor(__0) == true)
+                if (_loading != null)
                     __result = _loading.Seed;
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[Terra Incognita] Could not set the host's world seed: " + e.Message); }

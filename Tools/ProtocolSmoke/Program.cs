@@ -405,8 +405,7 @@ namespace ProtocolSmoke
             NativeWaterProjectionTests.Run(failures);
             DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
-            if (Protocol.Version != 143 || Protocol.VersionForHost(true) != 143 || Protocol.VersionForHost(false) != 142)
-                failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
+            if (Protocol.Version != 143) failures.Add("the WorldServer protocol is 143");
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
             Dedicated143WireGoldens.Run(failures);
@@ -558,7 +557,7 @@ namespace ProtocolSmoke
             CheckPopulatedMessage(new PauseRequestMsg { Paused = true }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new PauseStateMsg { Revision = 19, Reasons = WorldPauseReason.Manual | WorldPauseReason.Loading, HostTimeScale = 4f }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new EnvStateMsg { Tick = 12000, PauseRevision = 19, HostTimeScale = 4f, HasSun = true, InitialTimescale = 1.5f }, failures, ref populated, ref truncated);
-            CheckPopulatedMessage(new HelloMsg { ProtocolVersion = Protocol.ClassicP2PVersion, GameBuild = "0.41", PlayerGuid = Guid.NewGuid().ToString("N"), PlayerName = "Dice guest", SelectedAvatar = "npc:auto" }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new HelloMsg { ProtocolVersion = 142, GameBuild = "0.41", PlayerGuid = Guid.NewGuid().ToString("N"), PlayerName = "Dice guest", SelectedAvatar = "npc:auto" }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceRequestMsg { Action = DiceAction.Place, TableId = 38, Epoch = 14, RequestId = 77, Revision = 90, TurnId = 2, BoatIndex = 511, Stake = 15, MatchId = Guid.NewGuid().ToString("N"), Mask = 5, Flag = true, X = 2.5f, Y = 1.3f, Z = -4, Yaw = 120 }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceStateMsg { TableId = 38, Epoch = 14, Revision = 99, TurnId = 3, RollId = 4, ClockRevision = 7, OwnerNetId = 3, Stake = 25, StakeCurrency = 2, StakesAllowed = true, BoatIndex = 511, MatchId = Guid.NewGuid().ToString("N"), ClockEpoch = "clock", Phase = 4, ResumePhase = 3, Faces = new byte[] { 4, 4, 2 }, HeldMask = 3, RollHeldMask = 3, Running = true, AnchorTick = 1000, ElapsedMs = 700, PresentationAtMs = 500, Players = Enumerable.Range(0, 5).Select(i => new DicePlayerData { Identity = Guid.NewGuid().ToString("N"), Name = "Player " + i, NetId = (uint) i + 1, Connected = true, Ready = true, Scores = new[] { 14, 21, 30 }, Scored = new[] { true, true, true } }).ToArray() }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceResultMsg { RequestId = 7, Revision = 90, Result = DiceResultKind.ResyncNeeded, Detail = "changed" }, failures, ref populated, ref truncated);
@@ -2268,10 +2267,6 @@ namespace ProtocolSmoke
 
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
-            int classicVersion = Protocol.ClassicP2PVersion;
-            if (classicVersion != 142)
-                failures.Add("Classic P2P fast-resume protocol changed from 142");
-
             var fastResume = new SaveSnapshotBeginMsg
             {
                 TotalBytes = 0,

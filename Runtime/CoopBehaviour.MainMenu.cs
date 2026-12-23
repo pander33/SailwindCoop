@@ -42,7 +42,7 @@ namespace SailwindCoop.Runtime
             HasPendingWorldJoin || ClientAwaitingWorldSync || _discardDedicatedWorldOnLoadEnd ||
             _loadingDedicatedStagedWorld || !GameState.playing || GameState.currentlyLoading ||
             GameState.changingStartRegion || GameState.recovering || GameState.inBed != null || GameState.sleeping ||
-            GameState.currentShipyard != null || GameState.waitingForShift || SaveTransferSync.HostSaveBusy();
+            GameState.currentShipyard != null || GameState.waitingForShift || LocalSaveState.HostSaveBusy();
 
         internal MainMenuExitApproval CaptureMainMenuExitApproval() =>
             CaptureMainMenuExitScope(CurrentMainMenuExitMode);
@@ -314,7 +314,6 @@ namespace SailwindCoop.Runtime
         private void ForgetSteamJoinRequests()
         {
             _steamDedicatedTarget = default(JoinLinkTarget);
-            SteamLink.TakeJoinRequest();
             SteamLink.TakeDedicatedJoinRequest(out _);
         }
 

@@ -45,22 +45,7 @@ internal static partial class Program
             return revision;
         }
 
-        // A retained legacy carrier is data, not an admission. Even its previously Ready
-        // host roster must not authorize a queued callback once the WorldServer link is gone.
-        var classic = Activator.CreateInstance(T("Net.CoopNet"), new object[] { null });
-        Phase(classic, "Role", "Host");
-        Phase(classic, "State", "Connected");
-        var ready = V5New(T("Net.PeerSession"), "Peer", previousPeer, "HandshakeDone", true,
-            "JoinState", Enum.Parse(T("Net.MemberJoinState"), "Ready"));
-        ((IDictionary)classic.GetType().GetField("_sessions", V5Instance).GetValue(classic)).Add(previousPeer.Id, ready);
-        Set(coop, "Net", classic);
         Set(coop, "Dedicated", client);
-        Deliver(previousPeer, 90u, queued: true);
-        Assert(Read() == 0u, "old host's Ready peer projected mod state without a current WorldServer");
-        Phase(classic, "Role", "Client");
-        Deliver(previousPeer, 91u, queued: true);
-        Assert(Read() == 0u, "retired Classic client authorized a queued callback");
-        Set(coop, "Net", null);
         Deliver(previousPeer, 92u, queued: true);
         Assert(Read() == 0u, "Solo admitted a network projection");
 

@@ -73,7 +73,7 @@ namespace SailwindCoop.Runtime
 
 		internal static string ActiveProtocolVersion(CoopBehaviour coop) =>
 			coop?.IsDedicatedActive == true || coop?.IsBubbleHosting == true
-				? Protocol.VersionForHost(dedicated: true).ToString(CultureInfo.InvariantCulture)
+				? Protocol.Version.ToString(CultureInfo.InvariantCulture)
 				: "none";
 
 		internal static void AppendWorldServerLink(StringBuilder sb, CoopBehaviour coop, string roleKey)

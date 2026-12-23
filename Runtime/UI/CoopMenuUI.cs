@@ -1077,8 +1077,7 @@ namespace SailwindCoop.Runtime
             for (int i = 0; i < _viewLanHosts.Length; i++)
             {
                 LanHost host = _viewLanHosts[i];
-                int localProtocol = Protocol.VersionForHost(host.IsDedicated);
-                bool sameProtocol = host.ProtocolVersion == localProtocol;
+                bool sameProtocol = Protocol.CanJoinAdvertised(host.ProtocolVersion, host.IsDedicated);
                 bool full = host.Players >= host.MaxPlayers;
                 GUILayout.BeginHorizontal(_lanRow);
                 string displayName = string.IsNullOrEmpty(host.HostName) ? "Host" : host.HostName;
@@ -1095,7 +1094,7 @@ namespace SailwindCoop.Runtime
                 GUILayout.EndHorizontal();
                 if (!sameProtocol)
                     GUILayout.Label("Cannot join " + (string.IsNullOrEmpty(host.HostName) ? "this host" : host.HostName) + ": " +
-                                    ModVersions.ProtocolMismatch(host.ProtocolVersion, localProtocol, host.ModVersion) + ".", _notice);
+                                    ModVersions.ProtocolMismatch(host.ProtocolVersion, Protocol.Version, host.ModVersion) + ".", _notice);
             }
             GUILayout.Space(4f);
         }

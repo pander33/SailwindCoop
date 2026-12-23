@@ -181,6 +181,8 @@ internal static partial class Program
         Test("Forage preserves local authoring and accepts only the current WorldServer cooldown", VerifyM2ForageRoute);
         Test("M2 ordered frame and Solo gates use real steps without a Classic object", VerifyM2OrderedFrameWithoutClassic);
         Test("Name settings and money hand UI work without a Classic transport", VerifyM2MenuNamesWithoutClassic);
+        Test("M8 ships no Classic transport, version or redirect", VerifyM8ClassicTransportRemoved);
+        Test("M8 the bubble leader resends change-only boat state after moving a boat", VerifyMovedBoatResend);
         RunAuthoritativeCargoTests(dir);
         Test("Dedicated cargo journals isolate world epochs and Classic profile", () => VerifyDedicatedTradeProfile(dir));
         Test("Managed carrier client journals only the exact approved item and quote", () => VerifyManagedCarrierIntent(dir));
@@ -255,6 +257,8 @@ internal static partial class Program
         }
         if (args.Contains("--m8-bookmark-route-only"))
         {
+            Test("M8 ships no Classic transport, version or redirect", VerifyM8ClassicTransportRemoved);
+            Test("M8 the bubble leader resends change-only boat state after moving a boat", VerifyMovedBoatResend);
             Test("M8 saved servers reach only the WorldServer UDP dial boundary", VerifyM8BookmarkUdpBoundary);
             Test("M8 saved-row clicks preserve the endpoint and refuse retired routes", VerifyM8BookmarkClicksWithoutTransport);
             Test("M8 distinguishes dead legacy metadata, a reachable fallback and the exact UDP key", VerifyM8BookmarkGuardNegativeControls);
@@ -1038,24 +1042,10 @@ internal static partial class Program
                 Assert(newer.StartsWith("the host's mod is older than yours (protocol 92, host 89)") && newer.EndsWith("The host has to update the mod"), "host is behind");
                 Assert(ModVersions.Clean("  0.4.3 ") == "0.4.3" && ModVersions.Clean(new string('9', ModVersions.MaxLength + 1)) == "" && ModVersions.Clean(null) == "", "clean");
             });
-            Test("handshake accepts hotfix patches within one Major.Minor game release line and rejects other lines", () => {
-                Assert(ModVersions.SameGameFamily("1.0", "1.0.1") && ModVersions.SameGameFamily("1.0.1", "1.0"), "1.0 <-> 1.0.1");
-                Assert(ModVersions.SameGameFamily("1.0-beta", "1.0.1") && ModVersions.SameGameFamily("1.0.1-beta", "1.0"), "beta suffix <-> patch");
-                Assert(ModVersions.SameGameFamily("v1.0", "1.0.2") && ModVersions.SameGameFamily("1.0b", "1.0.1") &&
-                    ModVersions.SameGameFamily("1.0b2", "1.0.1") && ModVersions.SameGameFamily("1.0-rc.1", "1.0.1") &&
-                    ModVersions.SameGameFamily("1.0.beta", "1.0.1.4"), "v-prefix, letter suffix, dotted beta, 4-part");
-                Assert(ModVersions.SameGameFamily("0.41", "0.41.1") && ModVersions.SameGameFamily("0.40.1", "0.40"), "0.x release lines");
-                Assert(!ModVersions.SameGameFamily("1.0.1", "0.41.1") && !ModVersions.SameGameFamily("0.41.1", "1.0"), "0.41 vs 1.0");
-                Assert(!ModVersions.SameGameFamily("1.0.1", "1.1") && !ModVersions.SameGameFamily("0.40.1", "0.41"), "minor mismatch");
-                Assert(!ModVersions.SameGameFamily("2.0", "1.0"), "major mismatch");
-                Assert(!ModVersions.SameGameFamily("1.0.1", "") && !ModVersions.SameGameFamily("1.0.1", null) &&
-                    !ModVersions.SameGameFamily("1.0.1", "   ") && !ModVersions.SameGameFamily("1.0.1", "unknown"), "missing or unknown guest build");
-                Assert(ModVersions.SameGameFamily("", "1.0.1") && ModVersions.SameGameFamily(null, "") &&
-                    ModVersions.SameGameFamily("  ", "1.0"), "unset host build");
-                Assert(ModVersions.SameGameFamily("custom-dev", "custom-dev") &&
-                    !ModVersions.SameGameFamily("custom-dev", "custom-other"), "non-numeric exact match fallback");
-                Assert(ModVersions.SameGameFamily("1.0", "1.0.202612081125") &&
-                    ModVersions.SameGameFamily("1.0+build.42", "1.0.1"), "timestamp 3rd segment and +build tag");
+            Test("game versions parse to one Major.Minor release line and malformed text is refused", () => {
+                foreach (string same in new[] { "1.0", "1.0.1", "1.0-beta", "v1.0", "1.0b2", "1.0-rc.1", "1.0.beta", "1.0.1.4", "1.0+build.42", "1.0.202612081125" })
+                    Assert(ModVersions.TryParseGameFamily(same, out int major, out int minor) && major == 1 && minor == 0, "1.0 release line: " + same);
+                Assert(ModVersions.TryParseGameFamily("0.41.1", out int oldMajor, out int oldMinor) && oldMajor == 0 && oldMinor == 41, "0.x release line");
                 Assert(ModVersions.Clean("  0.41.1\n") == "" && ModVersions.Clean("1.0\u202E") == "" &&
                     ModVersions.Clean("0.13\u20280") == "" && ModVersions.Clean("0.13\u20290") == "" &&
                     ModVersions.SanitizeWireToken("1.0-\nfake\r\t\x1b[31m\u202E", 64) == "1.0- fake [31m" &&
@@ -1070,7 +1060,6 @@ internal static partial class Program
                 })
                 {
                     Assert(!ModVersions.TryParseGameFamily(bad, out _, out _), "accepted malformed family: " + bad);
-                    Assert(!ModVersions.SameGameFamily("1.0", bad), "matched 1.0 against malformed build: " + bad);
                 }
             });
             Test("a mission reward is divided equally and nothing is created or lost", () => {
@@ -2298,7 +2287,6 @@ internal static partial class Program
                 Assert(Math.Abs(zeroClock.OffsetMs - 1000.0) < 0.01 && Math.Abs(zeroClock.RttMs) < 0.01,
                     "zero-RTT sample mismatch: offset=" + zeroClock.OffsetMs + ", rtt=" + zeroClock.RttMs);
             });
-            Test("CoopNet has zero references to UnityEngine.Time", VerifyCoopNetUnityFreeClock);
             Test("Net layer stays isolated from Unity scene objects and Assembly-CSharp", VerifyNetLayerIsolation);
             Test("Hot-path pooling and cached reflection invariants stay wired", VerifyHotPathOptimizationInvariants);
             Test("Pooled receive types cannot be deferred without cloning", VerifyPooledDeferSafety);
@@ -2968,8 +2956,6 @@ internal static partial class Program
             });
             Test("BoatDamageSync drives kinematic client bilge water visuals while ControlsSync keeps all HingeJoint nodes",
                 VerifyBilgeWaterVisualSyncWiring);
-            Test("CoopNet.ValidateHello checks Major.Minor game family via ModVersions.SameGameFamily",
-                VerifyGameFamilyHandshakeWiring);
             Test("LocalInstanceSlot allocates unique persistent slots across concurrent local copies", () => {
                 string slotDir = Path.Combine(dir, "instance-slots");
                 using (var lease0 = LocalInstanceSlot.AcquireInDirectory(slotDir))
@@ -3434,24 +3420,6 @@ internal static partial class Program
             cur = cur.Parent;
         }
         return null;
-    }
-
-    private static void VerifyCoopNetUnityFreeClock()
-    {
-        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
-        {
-            var coopNet = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.CoopNet");
-            foreach (var method in AllMethods(coopNet))
-            {
-                if (!method.HasBody) continue;
-                foreach (var instr in method.Body.Instructions)
-                {
-                    if (instr.Operand is MemberReference mr && mr.DeclaringType != null &&
-                        mr.DeclaringType.FullName == "UnityEngine.Time")
-                        Assert(false, "CoopNet." + method.Name + " references UnityEngine.Time." + mr.Name);
-                }
-            }
-        }
     }
 
     private static void VerifyNetLayerIsolation()
@@ -5218,57 +5186,6 @@ internal static partial class Program
                 (i.Operand is MemberReference mr && (mr.DeclaringType?.FullName == "BoatDamageWater" ||
                     (mr is GenericInstanceMethod gim && gim.GenericArguments.Any(a => a.FullName == "BoatDamageWater")))));
             Assert(!mentionsWater, "ControlsSync.RefreshNodes must leave BoatDamageWater HingeJoints in _nodes");
-        }
-    }
-
-    private static void VerifyGameFamilyHandshakeWiring()
-    {
-        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
-        {
-            var rejectReason = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.RejectReason");
-            int mismatchValue = Convert.ToInt32(rejectReason.Fields.Single(f => f.Name == "GameBuildMismatch").Constant);
-            var coopNet = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.CoopNet");
-            var validate = coopNet.Methods.Single(m => m.Name == "ValidateHello");
-            var instructions = validate.Body.Instructions.ToList();
-            int familyCall = instructions.FindIndex(i => i.Operand is MethodReference mr &&
-                mr.DeclaringType.FullName == "SailwindCoop.Net.ModVersions" && mr.Name == "SameGameFamily");
-            Assert(familyCall >= 0 && familyCall + 1 < instructions.Count, "CoopNet.ValidateHello must call ModVersions.SameGameFamily");
-            Assert(instructions.Any(i => i.Operand is MethodReference mr &&
-                mr.DeclaringType.FullName == "SailwindCoop.Net.ModVersions" && mr.Name == "SanitizeWireToken"),
-                "CoopNet.ValidateHello must sanitize wire tokens via ModVersions.SanitizeWireToken");
-            int branchIdx = -1;
-            int limit = Math.Min(instructions.Count, familyCall + 8);
-            for (int i = familyCall + 1; i < limit; i++)
-            {
-                var branchOp = instructions[i].OpCode.Code;
-                if (branchOp == Mono.Cecil.Cil.Code.Brtrue || branchOp == Mono.Cecil.Cil.Code.Brtrue_S ||
-                    branchOp == Mono.Cecil.Cil.Code.Brfalse || branchOp == Mono.Cecil.Cil.Code.Brfalse_S)
-                {
-                    branchIdx = i;
-                    break;
-                }
-                if (branchOp == Mono.Cecil.Cil.Code.Nop ||
-                    branchOp == Mono.Cecil.Cil.Code.Ldc_I4_0 ||
-                    branchOp == Mono.Cecil.Cil.Code.Ceq ||
-                    branchOp.ToString().StartsWith("Stloc", StringComparison.Ordinal) ||
-                    branchOp.ToString().StartsWith("Ldloc", StringComparison.Ordinal))
-                    continue;
-                break;
-            }
-            Assert(branchIdx > familyCall, "SameGameFamily result must drive an immediate conditional branch");
-            bool returnsMismatch = false;
-            for (int i = branchIdx + 1; i + 1 < instructions.Count; i++)
-            {
-                if (!TryGetIntConstant(instructions[i], out int val) || val != mismatchValue) continue;
-                var nextOp = instructions[i + 1].OpCode.Code;
-                if (nextOp == Mono.Cecil.Cil.Code.Newarr) continue;
-                if (nextOp == Mono.Cecil.Cil.Code.Ret || nextOp.ToString().StartsWith("Stloc", StringComparison.Ordinal))
-                {
-                    returnsMismatch = true;
-                    break;
-                }
-            }
-            Assert(returnsMismatch, "GameBuildMismatch must be returned from the SameGameFamily mismatch branch");
         }
     }
 

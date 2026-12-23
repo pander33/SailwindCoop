@@ -44,7 +44,6 @@ namespace SailwindCoop.Sync
 
         private static bool BeforeActivate(Component __instance)
         {
-            var net = CoopBehaviour.Instance?.Net;
             if (_type == null || !ModApi.ModSyncOwnership.AdapterMayRun(BetterStovesCompat.Guid) || !SessionGateway.IsBubbleMember() || InteractionContext.Suppressed)
                 return true;
             try
@@ -64,7 +63,6 @@ namespace SailwindCoop.Sync
         internal static void OnRequest(OvenDoorRequestMsg msg, NetPeer peer)
         {
             var world = CoopBehaviour.Instance;
-            var net = world?.Net;
             var feature = BetterStovesCompat.Feature;
             if (_type == null || world?.PlayingCoop != true || !SessionGateway.IsHostOrBubbleLeader() ||
                 feature == ModFeatures.None || !SessionGateway.HasPeerModFeature(feature)) return;

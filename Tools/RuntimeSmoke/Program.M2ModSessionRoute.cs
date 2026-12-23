@@ -166,7 +166,6 @@ internal static partial class Program
                 loading.SetValue(null, true); // no native save-slot access in this lifecycle fixture
                 active.SetValue(null, coop);
                 root.GetProperty("Dedicated").SetValue(coop, session);
-                Assert(root.GetProperty("Net").GetValue(coop) == null, "no Classic host was constructed");
                 state.SetValue(session, Enum.Parse(state.PropertyType, "Handshaking"));
                 Assert(!Has("SharedMarkets"), "a fresh connection has no feature grant");
                 Grant("SharedMarkets", true);

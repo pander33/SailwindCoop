@@ -4,7 +4,7 @@
 
 ## Roles and the two ways to run the `WorldServer` core
 
-In the retired Classic implementation, `Role.Host` (see [CoopNet.cs](../../Net/CoopNet.cs)) combines three roles that cannot scale together across the entire map: maintaining the persistent save and economy, routing network traffic, and simulating physics for every boat. The new architecture defines a separate contract for each role while keeping **a single client mod**:
+In the removed Classic implementation, the host combined three roles that cannot scale together across the entire map: maintaining the persistent save and economy, routing network traffic, and simulating physics for every boat. The new architecture defines a separate contract for each role while keeping **a single client mod**:
 
 | Context | Responsibilities | Where it runs |
 |---|---|---|
@@ -112,7 +112,7 @@ If the delta queue overflows at step 5 because a client's disk is extremely slow
 | Scenario | Expected behavior |
 |---|---|
 | `SailwindCoop.Server` without Unity or a GPU | Builds for `.NET 10` (`net10.0`), runs on Windows/Linux/Docker, holds `world.lock` with `FileShare.Read`, calls `PollNetwork()` with a `1–2 ms` delay and monotonic `_logicOffsetMs` values, and runs for days with no connections. |
-| `Host multi-ship world` via Steam (one click) | `EmbeddedHostController` loads the active `slot0..5.save` without reloading the scene. The shared 3D join screen redirects friends automatically via `SW_REDIRECT_DEDICATED` and `SteamJoinLink`. |
+| `Host multi-ship world` via Steam (one click) | `EmbeddedHostController` loads the active `slot0..5.save` without reloading the scene. Friends join through `SteamJoinLink`. |
 | Joining a world in motion (`Dedicated`) | A third client joins using a cached `template.save` while two crews sail in different seas. Both crews experience `0 ms` of pause time and no RTT spike. |
 | Spoofed `SenderNetId` or stale `BubbleEpoch` | The server and clients discard packets from earlier epochs. `RelayStampedEnvelope` prevents players from issuing commands as someone else. |
 | Fast reconnect with the same `PlayerId` | The old session closes, held items and controls are released, and the client returns to its own profile and support surface. |

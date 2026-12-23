@@ -24,6 +24,20 @@ if ($ExerciseAll) {
     $ExerciseEconomy = $true
 }
 
+# Every probe reads the WorldServer session through these locals. "Host" and "Client" below mean
+# the bubble leader and a follower: the first copy leads, the second one follows.
+$SessionLocals = @'
+var session = c.Dedicated;
+bool live = (bool)Dev.Get(c, "IsDedicatedPlaying");
+var authority = Dev.Get(c, "Authority");
+bool leading = live && authority != null && (bool)Dev.Get(authority, "HasBubbleAssignment") && (bool)Dev.Get(authority, "IsBubbleLeader");
+bool following = live && !leading;
+uint myNetId = session != null ? session.AssignedNetId : 0u;
+var online = session != null && session.LatestCrewRoster != null
+    ? session.LatestCrewRoster.OnlinePlayers.Where(p => p.NetId != 0u).Select(p => p.NetId).OrderBy(id => id).ToList()
+    : new List<uint>();
+'@
+
 $Snippets = [ordered]@{
     SessionProbe = @'
 var c = CoopBehaviour.Instance;
@@ -31,19 +45,13 @@ if (c == null) throw new Exception("CoopBehaviour missing");
 if (!string.IsNullOrEmpty(PatchHealth.Blocker)) throw new Exception("PatchHealth blocker: " + PatchHealth.Blocker);
 if (!string.IsNullOrEmpty(PatchHealth.FaultedSets)) throw new Exception("PatchHealth faulted sets: " + PatchHealth.FaultedSets);
 
-if (c.Net.Role == Role.Client && c.Net.State == LinkState.Connected)
+var clock = (NetClock)Dev.Get(c, "SessionClock");
+if (live)
 {
-    if (!c.Net.Clock.HasSample) throw new Exception("Client NetClock.HasSample is false");
-    double rtt = c.Net.RttMs;
-    if (double.IsNaN(rtt) || double.IsInfinity(rtt) || rtt < 0.0 || rtt > 15000.0)
-        throw new Exception("Unreasonable client RTT: " + rtt);
-    double offset = c.Net.Clock.OffsetMs;
-    if (double.IsNaN(offset) || double.IsInfinity(offset))
-        throw new Exception("Invalid client NetClock.OffsetMs: " + offset);
-}
+    if (!clock.HasSample) throw new Exception("NetClock.HasSample is false in a live session");
+    if (double.IsNaN(clock.OffsetMs) || double.IsInfinity(clock.OffsetMs))
+        throw new Exception("Invalid NetClock.OffsetMs: " + clock.OffsetMs);
 
-if (c.Net.State == LinkState.Connected && c.Net.ReadyPeerCount > 0)
-{
     if (NetTrafficStats.TotalSentPackets <= 0 || NetTrafficStats.TotalRecvPackets <= 0)
         throw new Exception("Expected non-zero NetTrafficStats in connected session (tx=" +
             NetTrafficStats.TotalSentPackets + ", rx=" + NetTrafficStats.TotalRecvPackets + ")");
@@ -59,21 +67,15 @@ int boatCount = c.Boats != null ? c.Boats.BoatCount : -1;
 int foundBoatCount = BoatLocator.FindBoats().Count;
 bool worldPaused = (bool)Dev.Get(c, "WorldGameplayPaused");
 bool anySuspended = (bool)Dev.Call(typeof(ShipyardSync), "AnySuspended");
-bool clientIsSlaving = c.Net.Role == Role.Client && c.Boats != null && c.Boats.IsSlaving;
+bool clientIsSlaving = following && c.Boats != null && c.Boats.IsSlaving;
 
-var roster = c.Net.RosterSnapshot ?? new SessionMemberInfo[0];
-Array.Sort(roster, (a, b) => a.NetId.CompareTo(b.NetId));
-var rosterParts = new List<string>(roster.Length);
-for (int i = 0; i < roster.Length; i++)
-{
-    var m = roster[i];
-    rosterParts.Add(m.NetId + ":" + m.State + ":" + (m.IsHost ? "H" : "C"));
-}
-string rosterSig = string.Join(",", rosterParts.ToArray());
+string rosterSig = string.Join(",", online.Select(id => id.ToString(CultureInfo.InvariantCulture)).ToArray());
+int otherPlayers = online.Count(id => id != myNetId);
+string state = live ? "Connected" : session != null ? session.State.ToString() : "None";
+string role = leading ? "Leader" : following ? "Follower" : "None";
 
-Dev.Print("role=" + c.Net.Role + " state=" + c.Net.State + " peers=" + c.Net.PeerCount +
-          " readyPeers=" + c.Net.ReadyPeerCount + " rtt=" + c.Net.RttMs.ToString("0.0", CultureInfo.InvariantCulture) +
-          " offsetMs=" + c.Net.Clock.OffsetMs.ToString("0.0", CultureInfo.InvariantCulture) +
+Dev.Print("role=" + role + " state=" + state + " others=" + otherPlayers +
+          " offsetMs=" + clock.OffsetMs.ToString("0.0", CultureInfo.InvariantCulture) +
           " playing=" + GameState.playing + " paused=" + worldPaused + " items=" + itemCount +
           " boats=" + boatCount + "/" + foundBoatCount +
           " txPkts=" + NetTrafficStats.TotalSentPackets + " rxPkts=" + NetTrafficStats.TotalRecvPackets);
@@ -82,10 +84,9 @@ if (!string.IsNullOrEmpty(PatchHealth.ProblemDetails)) Dev.Print("patchProblems=
 
 return new Dictionary<string, object>
 {
-    { "state", c.Net.State.ToString() },
-    { "role", c.Net.Role.ToString() },
-    { "peerCount", c.Net.PeerCount },
-    { "readyPeerCount", c.Net.ReadyPeerCount },
+    { "state", state },
+    { "role", role },
+    { "peerCount", otherPlayers },
     { "itemCount", itemCount },
     { "boatCount", boatCount },
     { "foundBoatCount", foundBoatCount },
@@ -95,9 +96,8 @@ return new Dictionary<string, object>
     { "playing", GameState.playing },
     { "rosterSig", rosterSig },
     { "patchSummary", PatchHealth.Summary },
-    { "hasSample", c.Net.Clock.HasSample },
-    { "rttMs", c.Net.RttMs },
-    { "offsetMs", c.Net.Clock.OffsetMs }
+    { "hasSample", clock.HasSample },
+    { "offsetMs", clock.OffsetMs }
 };
 '@
 
@@ -107,7 +107,7 @@ if (c == null) throw new Exception("CoopBehaviour missing");
 bool canPause = (bool)Dev.Get(c, "CanUseWorldPause");
 bool wasManual = (bool)Dev.Get(c.Pause, "Manual");
 bool pauseChecked = false;
-if (canPause && c.Net.Role == Role.Host)
+if (canPause && leading)
 {
     try
     {
@@ -244,7 +244,7 @@ if (c.Boats == null) throw new Exception("BoatSync missing");
 bool worldPaused = (bool)Dev.Get(c, "WorldGameplayPaused");
 bool anySuspended = (bool)Dev.Call(typeof(ShipyardSync), "AnySuspended");
 
-if (c.Net.Role == Role.Client)
+if (following)
 {
     if (!worldPaused && !anySuspended && c.Boats.BoatCount > 0 && !c.Boats.IsSlaving)
         throw new Exception("Client has " + c.Boats.BoatCount + " boat(s) while live but BoatSync.IsSlaving is false");
@@ -274,7 +274,7 @@ if (c.Net.Role == Role.Client)
 }
 
 var owned = BoatLocator.FindBoats();
-if (!worldPaused && !anySuspended && c.Net.Role == Role.Host && c.Boats.BoatCount != owned.Count)
+if (!worldPaused && !anySuspended && leading && c.Boats.BoatCount != owned.Count)
     throw new Exception("Host BoatSync.BoatCount (" + c.Boats.BoatCount + ") != BoatLocator.FindBoats().Count (" + owned.Count + ")");
 if (c.Boats.BoatCount > owned.Count)
     throw new Exception("BoatSync.BoatCount (" + c.Boats.BoatCount + ") > BoatLocator.FindBoats().Count (" + owned.Count + ")");
@@ -300,7 +300,7 @@ for (int i = 0; i < sorted.Count; i++)
     var nodes = ctrlCtx != null ? Dev.Get(ctrlCtx, "_nodes") as Array : null;
     int nodeCount = nodes != null ? nodes.Length : 0;
     var wheels = ctrlCtx != null ? Dev.Get<GPButtonSteeringWheel[]>(ctrlCtx, "_wheels") : null;
-    if (c.Net.Role == Role.Client && ctrlCtx != null)
+    if (following && ctrlCtx != null)
     {
         var savedList = Dev.Get(ctrlCtx, "_kinematicSaved") as IList;
         if (savedList != null)
@@ -438,7 +438,7 @@ foreach (DictionaryEntry de in byId)
     int entryId = Dev.Get<int>(entry, "InstanceId");
     if (entryId != id) throw new Exception("ItemEntry.InstanceId mismatch: key=" + id + " entry=" + entryId);
 
-    if (c.Net.Role == Role.Client)
+    if (following)
     {
         bool isPuppet = (bool)Dev.Call(c.Items, "IsRemotePuppetItem", item);
         bool puppetApplied = Dev.Get<bool>(entry, "PuppetApplied");
@@ -463,7 +463,7 @@ foreach (DictionaryEntry de in byId)
     if (localClaimed == null || !localClaimed.Contains(id))
     {
         sharedIds.Add(id);
-        if (c.Net.Role == Role.Client && (hostIdsSet == null || !hostIdsSet.Contains(id)))
+        if (following && (hostIdsSet == null || !hostIdsSet.Contains(id)))
         {
             bool itemInFlight =
                 (pendingSpawns != null && pendingSpawns.Contains(id)) ||
@@ -482,22 +482,14 @@ sharedIds.Sort();
 inFlightClientIds.Sort();
 
 var views = Dev.Get<IDictionary>(c.Belts, "_views");
-var roster = c.Net.RosterSnapshot ?? new SessionMemberInfo[0];
-var rosterIds = new HashSet<uint>();
-var readyPeers = new List<uint>();
-for (int i = 0; i < roster.Length; i++)
-{
-    rosterIds.Add(roster[i].NetId);
-    if (roster[i].NetId != c.Net.MyNetId && roster[i].State == MemberJoinState.Ready)
-        readyPeers.Add(roster[i].NetId);
-}
-readyPeers.Sort();
+var rosterIds = new HashSet<uint>(online);
+var readyPeers = online.Where(id => id != myNetId).ToList();
 
 var viewIds = new List<uint>();
 foreach (DictionaryEntry de in views)
 {
     uint netId = (uint)de.Key;
-    if (netId == 0 || netId == c.Net.MyNetId)
+    if (netId == 0 || netId == myNetId)
         throw new Exception("PlayerBelt._views contains invalid NetId=" + netId);
     if (rosterIds.Count > 0 && !rosterIds.Contains(netId))
         throw new Exception("PlayerBelt._views contains non-roster NetId=" + netId);
@@ -539,7 +531,7 @@ return new Dictionary<string, object>
     { "readyPeers", string.Join(",", readyPeers.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray()) },
     { "hasLocalBeltItems", hasLocalBeltItems },
     { "sentOnce", sentOnce },
-    { "myNetId", c.Net.MyNetId },
+    { "myNetId", myNetId },
     { "timeScaleZero", Time.timeScale == 0f }
 };
 '@
@@ -549,23 +541,12 @@ var c = CoopBehaviour.Instance;
 if (c == null) throw new Exception("CoopBehaviour missing");
 if (c.Players == null) throw new Exception("PlayerSync missing");
 
-var roster = c.Net.RosterSnapshot ?? new SessionMemberInfo[0];
-bool allReady = true;
-int expectedReadyRemotes = 0;
-int maxPossibleRemotes = 0;
-for (int i = 0; i < roster.Length; i++)
-{
-    if (roster[i].NetId == c.Net.MyNetId) continue;
-    maxPossibleRemotes++;
-    if (roster[i].State == MemberJoinState.Ready) expectedReadyRemotes++;
-    else allReady = false;
-}
+// Players online elsewhere on the map have no avatar here, so this is only an upper limit.
+int maxPossibleRemotes = online.Count(id => id != myNetId);
 if (c.Players.RemoteCount > maxPossibleRemotes)
     throw new Exception("RemoteCount (" + c.Players.RemoteCount + ") exceeds remote roster members (" + maxPossibleRemotes + ")");
 var npcRetry = Dev.Get(c.Players, "_npcRetryAt") as ICollection;
 bool rebuildPending = npcRetry != null && npcRetry.Count > 0;
-if (allReady && !rebuildPending && c.Players.RemoteCount != expectedReadyRemotes)
-    throw new Exception("RemoteCount (" + c.Players.RemoteCount + ") != expectedReadyRemotes (" + expectedReadyRemotes + ")");
 
 var cam = Dev.Call(c.Players, "PickRenderCamera") as Camera;
 var remotes = Dev.Get<IDictionary>(c.Players, "_remotes");
@@ -633,9 +614,8 @@ Dev.Print("remotes=" + c.Players.RemoteCount + " avatarsChecked=" + avatarsCheck
 return new Dictionary<string, object>
 {
     { "remoteCount", c.Players.RemoteCount },
-    { "expectedReadyRemotes", expectedReadyRemotes },
+    { "maxPossibleRemotes", maxPossibleRemotes },
     { "rebuildPending", rebuildPending },
-    { "readyPeerCount", c.Net.ReadyPeerCount },
     { "avatarsChecked", avatarsChecked },
     { "occChecked", occChecked },
     { "voicePatch", voiceState.ToString() },
@@ -717,6 +697,8 @@ return new Dictionary<string, object>
 };
 '@
 }
+$missing = 'if (c == null) throw new Exception("CoopBehaviour missing");'
+foreach ($name in @($Snippets.Keys)) { $Snippets[$name] = $Snippets[$name].Replace($missing, "$missing`n$SessionLocals") }
 
 $script:CachedCscPath = $null
 $script:CachedCompilerRefs = $null
@@ -983,8 +965,8 @@ if ($CheckClient) {
         if ([int]$hostSession.peerCount -lt 1) {
             throw "Connected host session reported < 1 peers (host=$($hostSession.peerCount))"
         }
-        if ([int]$hostSession.readyPeerCount -lt 1 -or [int]$clientSession.readyPeerCount -lt 1) {
-            throw "Connected session reported < 1 ready peers (host=$($hostSession.readyPeerCount), client=$($clientSession.readyPeerCount))"
+        if ([int]$clientSession.peerCount -lt 1) {
+            throw "Connected client session reported < 1 peers (client=$($clientSession.peerCount))"
         }
         if ($hostSession.rosterSig -ne $clientSession.rosterSig) {
             throw "Roster readiness mismatch (host='$($hostSession.rosterSig)', client='$($clientSession.rosterSig)')"

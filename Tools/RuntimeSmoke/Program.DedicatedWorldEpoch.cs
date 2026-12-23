@@ -19,11 +19,11 @@ internal static partial class Program
 
         string connect = SteamJoinLink.FormatServer("127.0.0.1", 5599);
         bool Presence(string token, string link, bool expectedDedicated) =>
-            SteamJoinLink.IsCompatiblePresence(token, link, 142, 143, out bool hosting, out bool dedicated, out _) &&
+            SteamJoinLink.IsCompatiblePresence(token, link, 143, out bool hosting, out bool dedicated, out _) &&
             hosting && dedicated == expectedDedicated;
-        Assert(Presence("142", SteamJoinLink.Format(76561198000000000UL), false) &&
+        Assert(!Presence("142", SteamJoinLink.Format(76561198000000000UL), false) &&
             !Presence("143", SteamJoinLink.Format(76561198000000000UL), false),
-            "Classic friend availability must remain pinned to 142");
+            "a friend who advertises no WorldServer cannot be joined on any version");
         Assert(Presence("143|srv:" + connect, "", true) && Presence("143", connect, true) &&
             !Presence("142|srv:" + connect, "", true) && !Presence("143|srv:unparseable", "", true),
             "Dedicated Steam discovery must use its own version and require a valid endpoint");

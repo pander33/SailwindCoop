@@ -9,7 +9,7 @@ namespace SailwindCoop.Runtime
     /// Single M4 Host action gateway shared by the preview F8 (<see cref="CoopMenuUI"/>)
     /// and 3D title/pause menu (<see cref="GameMenuUI"/>) surfaces.
     /// Public Host remains gated OFF until live Unity acceptance (§9.1-§9.2) completes.
-    /// Never invokes Classic CoopNet, never mints keys during listing/Continue, and routes
+    /// Never mints keys during listing/Continue, and routes
     /// every start, lock, pause, checkpoint, and stop command through the single canonical
     /// <see cref="EmbeddedHostController"/>.
     /// </summary>

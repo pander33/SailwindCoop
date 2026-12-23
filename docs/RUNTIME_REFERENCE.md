@@ -497,9 +497,8 @@ Domain notes:
 - **Steam transport:** a second way to carry the same LiteNetLib datagrams.
   `Net/Transport/DatagramTunnel.cs` forwards UDP between loopback sockets and an `IDatagramRelay` on its own
   thread (a world load blocks `Update` longer than the disconnect timeout); `SteamRelay` is Steam
-  P2P, unreliable, channel 4703. `CoopNet.StartSteamHost` is the normal LAN host plus the tunnel,
-  so a Steam host can also accept LAN clients (only with `FriendsOnly` off); `StartSteamClient(steamId)` connects LiteNetLib to the
-  loopback tunnel. Nothing in `Sync/`, `Protocol` or the handshake knows which transport is in use.
+  P2P, unreliable, channel 4703. `EmbeddedRelayAdapter` carries it to an Embedded `WorldServer` in
+  HostPreview builds only; players cannot open such a host yet. Nothing in `Sync/`, `Protocol` or the handshake knows which transport is in use.
   **All Steamworks types stay inside `SteamNative`/`SteamRelay` in `Net/Transport/SteamLink.cs`**; the
   `SteamLink` facade has none and guards every call, so a missing library or a stopped Steam client
   never affects LAN. Steam is started when the F8 menu is switched to Steam, or 3 s after launch
@@ -681,19 +680,16 @@ Domain notes:
   suppressed. Places on the page were measured in game 0.39–0.41.1; a menu built differently leaves
   only the F8 window.
 - **Version mismatch:** builds with different protocol numbers cannot play together, and the join
-  failure says which side must update. `CoopNet.OnConnectionRequest` reads the connection key
-  itself; for another protocol it refuses with `RejectMsg` `ProtocolMismatch`
-  (`ModVersions.ProtocolMismatch`), which clients since 0.4.3 read from the refusal. A host up to
-  0.4.3 refuses in silence, and the client then says that the versions most likely differ. Same
-  protocol, different mod version: no message, only a muted line in the F8 crew card
-  (`SessionRosterMsg` carries the versions after the members, read only when bytes remain). No
-  internet request and no install, the same in both editions.
+  failure says which side must update. `WorldServer` compares the protocol in the client's first
+  `HelloExt` and refuses with `RejectMsg` `ProtocolMismatch`. The connection keys of the removed
+  Classic P2P mode (`SailwindCoop:<n>`, `sailwind_coop_<n>`) get the ordinary refusal without a
+  reason: no session and no redirect. In the host list only a `WorldServer` of the same protocol
+  can be joined (`Protocol.CanJoinAdvertised`). The same in both editions.
 - **LAN & remote server beacon search:** `Net/Transport/LanDiscovery.cs`. Two datagrams
   outside a connection (LiteNetLib unconnected packets, `LanBeacon`), not `MsgType` messages:
   builds with different protocols see each other, and the reply carries the host's protocol,
   mod version, and optional trailing `IsDedicated` flag (`LanBeacon.StableSessionId` hashes `WorldId`
-  via 64-bit FNV-1a). P2P hosts answer from `CoopNet.OnLanQuery`; dedicated/embedded `WorldServer`
-  instances answer from `LiteNetLibWorldTransport` (`BroadcastReceiveEnabled = true`, up to 64 replies/s)
+  via 64-bit FNV-1a). Dedicated and embedded `WorldServer` instances answer from `LiteNetLibWorldTransport` (`BroadcastReceiveEnabled = true`, up to 64 replies/s)
   via `LanHostProvider` (`Server/Program.cs` and `EmbeddedHostController.BuildLanHostInfo`).
   `LanSearch` runs whenever the 3D `GameMenuUI` or F8 join screen is open (`CoopMenuUI.WantsLanSearch`,
   regardless of `SteamMode`), probing 4 candidate LAN ports (`SearchPort`, `Cfg.Port`, `7777`, `LastJoinPort`)
@@ -710,8 +706,8 @@ Domain notes:
   past the logging switch. `StartupNotice` must not name a game class;
   `Runtime/UI/StartupText.cs` uses Sailwind `1.0.3` as its startup diagnostic target (`SupportedGame`).
   This diagnostic is not the build admission policy for native game features.
-- **Proximity voice chat:** Protocol 128 adds spatial proximity voice chat over `CoopNet`
-  (`LAN`, VPN, and `Steam` P2P) and `WorldServer` (`RelayRouter.RelayVoice`) using native win-x64 `/MT`
+- **Proximity voice chat:** Protocol 128 adds spatial proximity voice chat over
+  `WorldServer` (`RelayRouter.RelayVoice`) using native win-x64 `/MT`
   `libs/native/sailwind_opus.dll` (`libopus v1.5.2`) and `libs/native/sailwind_rnnoise.dll` (`rnnoise v0.2`, SSE2 dispatch), built
   from upstream sources via `Tools/build-voice-natives.ps1` and staged under `native\` beside
   the plugin with BSD-3-Clause notices (`Opus-LICENSE.txt`, `RNNoise-LICENSE.txt`).

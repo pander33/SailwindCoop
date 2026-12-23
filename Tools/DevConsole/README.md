@@ -22,7 +22,7 @@ dotnet build Tools/DevConsole/DevConsole.csproj -c Release -p:OutputPath=bin\Dev
 
 ```powershell
 # PowerShell (recommended on Windows — avoids Bash quote escaping)
-pwsh Tools/DevConsole/devrun.ps1 'CoopBehaviour.Instance.Net.Role'
+pwsh Tools/DevConsole/devrun.ps1 'CoopBehaviour.Instance.Dedicated.State'
 pwsh Tools/DevConsole/devrun.ps1 -Port 7779 'Dev.All<ShipItem>().Length'
 pwsh Tools/DevConsole/devrun.ps1 -File snippet.cs
 curl.exe http://127.0.0.1:7778/status
@@ -31,7 +31,7 @@ curl.exe -H "X-DevConsole: 1" -X POST http://127.0.0.1:7778/reset
 
 ```bash
 # Git Bash alternative
-Tools/DevConsole/devrun.sh 'CoopBehaviour.Instance.Net.Role'
+Tools/DevConsole/devrun.sh 'CoopBehaviour.Instance.Dedicated.State'
 Tools/DevConsole/devrun.sh -p 7779 'Dev.All<ShipItem>().Length'
 Tools/DevConsole/devrun.sh -f snippet.cs
 ```
@@ -83,7 +83,7 @@ DLL as its body. This needs the .NET SDK on the machine (`curl` is only required
 Examples:
 
 ```csharp
-CoopBehaviour.Instance.Net.Role
+CoopBehaviour.Instance.Dedicated.State
 Dev.Items().Where(r => (int)r["parentObject"] > 0).ToList()
 Dev.Get(Dev.One<BoatLocalItems>(), "cachedItems")
 ```

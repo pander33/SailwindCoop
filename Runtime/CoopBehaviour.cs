@@ -15,7 +15,6 @@ namespace SailwindCoop.Runtime
         public static CoopBehaviour Instance { get; private set; }
         // Legacy adapter identity remains available to explicitly composed compatibility paths until M7.
         // A normal client always composes its WorldServer session without this carrier.
-        public CoopNet Net { get; private set; }
         internal NetClock SessionClock { get; } = new NetClock();
         internal NetRegistry SessionRegistry { get; } = new NetRegistry();
         internal string LocalPlayerName { get; set; }
@@ -60,7 +59,6 @@ namespace SailwindCoop.Runtime
         internal AutoReconnectController Reconnect { get; private set; }
         internal string BookmarksPath => System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop.hosts.txt");
         public ShipyardSync Shipyard { get; private set; }
-        public SaveTransferSync SaveTransfer { get; private set; }
         public ModSync Mods { get; private set; }
         public JoinPause Pause { get; private set; }
 
@@ -105,7 +103,6 @@ namespace SailwindCoop.Runtime
         private readonly LinkHealthMonitor _linkHealth = new LinkHealthMonitor();
         private string _linkPeerLabel = "";
         internal bool LinkWarningsSuspended => GameState.currentlyLoading ||
-            SaveTransfer?.Receiving == true ||
             HostPause?.Frozen == true || Pause?.Active == true;
         private DebugPanel _debugPanel;
         private AvatarSelectUI _avatarUI;
@@ -187,7 +184,7 @@ namespace SailwindCoop.Runtime
         // Mod permissions also cover uncommitted and retained copies, not just Playing.
         internal bool HasModMultiplayerWorldContext => HasDedicatedSceneOrTransition ||
             PendingJoinLeavesHostCopy || ClientAwaitingWorldSync || IsBubbleHosting || HasPendingWorldJoin ||
-            Reconnect?.Active == true || !ClassicTransportIdle;
+            Reconnect?.Active == true;
 
         private bool CanTickSoloScene =>
             GameState.playing && !GameState.currentlyLoading && !HasDedicatedSceneOrTransition &&
@@ -197,16 +194,13 @@ namespace SailwindCoop.Runtime
 
         internal int ClientProfileRevision => _clientProfileRevision;
 
-        internal bool CanUseSoloWorldFiles => CanTickSoloScene && ClassicTransportIdle && !BorrowedTitleHoldsSaves &&
+        internal bool CanUseSoloWorldFiles => CanTickSoloScene && !BorrowedTitleHoldsSaves &&
             CurrentMainMenuExitMode == MainMenuExitMode.Solo;
 
         internal string PacketDiagnosticRole =>
             IsBubbleHosting ? "EmbeddedHost" :
-            (IsDedicatedActive || _sessionIsDedicated) ? "WorldServerClient" :
-            (Net?.Role ?? Role.None).ToString();
+            (IsDedicatedActive || _sessionIsDedicated) ? "WorldServerClient" : "None";
 
-        private bool ClassicTransportIdle =>
-            Net == null || (Net.State == LinkState.Idle && Net.Role == Role.None);
         public bool HasPendingWorldJoin => _pendingWorldJoin != null;
         public string JoinProgress
         {
@@ -249,7 +243,7 @@ namespace SailwindCoop.Runtime
                     return IsDedicatedPlaying && Dedicated.IsConnected &&
                            ((IsBubbleHosting && Dedicated.IsLocalEmbeddedOwner) ||
                             Dedicated.LatestCrewRoster?.ViewerIsAdmin == true);
-                return !HasDedicatedSceneOrTransition && !_inHostWorldCopy && ClassicTransportIdle;
+                return !HasDedicatedSceneOrTransition && !_inHostWorldCopy;
             }
         }
         internal bool InternalMenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText
@@ -266,13 +260,13 @@ namespace SailwindCoop.Runtime
         internal int BubbleHostPort => EmbeddedHost != null ? EmbeddedHost.BoundPort : 0;
         internal string BubbleHostSummary => EmbeddedHost != null ? EmbeddedHost.SummaryText : "";
         internal string LastDedicatedAdminReply => Dedicated != null ? (Dedicated.LastAdminCommandResult ?? "") : "";
-        internal bool IsMultiplayerConnected => (Net != null && Net.State == LinkState.Connected) || IsDedicatedPlaying;
+        internal bool IsMultiplayerConnected => IsDedicatedPlaying;
         internal bool ClientAwaitingWorldSync =>
             (IsDedicatedActive && !IsDedicatedPlaying) ||
             _fastReconnectInFlight ||
             _fastReconnectFallbackPending;
         internal bool PlayingCoop =>
-            ((Net?.State == LinkState.Connected && !ClientAwaitingWorldSync) || IsDedicatedPlaying) &&
+            IsDedicatedPlaying &&
             GameState.playing &&
             !GameState.currentlyLoading;
         internal bool WorldGameplayPaused => PlayingCoop && (Pause?.Active == true || HostPause?.Frozen == true);
@@ -420,7 +414,6 @@ namespace SailwindCoop.Runtime
             Shipyard = new ShipyardSync();
             Shipyard.Dispatch = OnGameMessage;
             Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); WorldAudioOcclusion.Clear(); };
-            SaveTransfer = new SaveTransferSync() { CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot };
             Mods = new ModSync()
             {
                 ClientLeave = reason => DisconnectSession(reason),
@@ -841,7 +834,7 @@ namespace SailwindCoop.Runtime
 
         private void Update()
         {
-            // Both of these can fail every single frame (a null _menuUI or Net after a failed Awake), so
+            // Both of these can fail every single frame (a null _menuUI after a failed Awake), so
             // they are throttled like every other repeating site — an unthrottled per-frame stack trace
             // is the sustained disk I/O this containment exists to avoid.
             try
@@ -1005,7 +998,7 @@ namespace SailwindCoop.Runtime
             }
 
             bool dedicatedActive = Dedicated != null && Dedicated.IsActive;
-            if (!dedicatedActive && ClassicTransportIdle && Reconnect?.Active != true && !_clientCoopWorldLoaded)
+            if (!dedicatedActive && Reconnect?.Active != true && !_clientCoopWorldLoaded)
             {
                 if (_linkHealth.Issue != LinkIssueKind.None) _linkHealth.Reset();
                 if (HostPause != null && HostPause.HasPendingRestore)
@@ -1099,14 +1092,7 @@ namespace SailwindCoop.Runtime
         private CoopLog.Repeat _emoteFailures;
         private readonly EmoteWheelUI _emoteWheel = new EmoteWheelUI();
         private CoopLog.Repeat _moneyHandFailures;
-        internal static string ResolveMoneyHandPlayerName(uint netId)
-        {
-            var coop = Instance;
-            var classic = coop?.Net;
-            if (classic != null && !coop.HasDedicatedSceneOrTransition && classic.Role != Role.None)
-                return classic.GetPlayerName(netId);
-            return SessionGateway.GetPlayerName(netId);
-        }
+        internal static string ResolveMoneyHandPlayerName(uint netId) => SessionGateway.GetPlayerName(netId);
 
         private readonly MoneyHandUI _moneyHand = new MoneyHandUI();
 

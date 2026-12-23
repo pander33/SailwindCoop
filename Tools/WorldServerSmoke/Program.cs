@@ -823,7 +823,7 @@ internal static partial class Program
             Test("Blocks 1-4 compat sidecars, pinning/required mods, WorldAdmin token auth, and LAN beacon reply", () => TestBlocks1To4ModSidecarsLanAndAdmin(tempRoot));
             Test("Cycle 1 hardening: ModCapabilityMap clamping, PublicEndpoint, SharedWallet default, ThrowHook/Postal/SailDmg/GameplayNotice unicast, EconomyAuthority failover, and FullWorldExport", () => TestCycle1HardeningAndCompatSecurity(tempRoot));
             Test("Live acceptance regressions: staggered split timers & stale LastCheckpointTick reset on restart", () => TestRestartResetsStaleLastCheckpointTick(tempRoot));
-            Test("Valheim-style world lifecycle (starter world regions, broadcast LAN discovery, and P2P->Dedicated redirect)", () => TestStarterWorldAndDedicatedRedirect(tempRoot));
+            Test("Valheim-style world lifecycle (starter world regions, broadcast LAN discovery, and refusal of the retired P2P keys)", () => TestStarterWorldAndDedicatedRedirect(tempRoot));
             Test("Adjacent server.config.json 1-click world creation, JSON tolerances, WorldId generation, and ban persistence", () => TestAdjacentConfigAndOneClickWorldCreation(tempRoot));
             Test("Cycle 2 audit hardening: ImportOwner privilege gate, ephemeral CLI config isolation, orphan WAL guard, UDP Drain DisconnectMsg, and house/cargo bootstrap", () => TestCycle2AuditHardening(tempRoot));
             Test("Panel readiness (.NET 10): checkpoint/WAL pruning, panel-snapshot telemetry, --inspect-save-json, and server.status.json", () => TestPanelTelemetryAndPruning(tempRoot));
@@ -5224,7 +5224,7 @@ internal static partial class Program
                 Assert(p.Currencies[1] == 500 && p.CurrentCurrency == 1 && Math.Abs(p.SupportPos.x - 43997.3f) < 1f,
                     "Expected Emerald Crab Beach dock spawn and regional currency");
 
-                // 2. Verify P2P connection key triggers structured DedicatedRedirectMarker reject instead of empty refusal
+                // 2. The retired P2P keys get the ordinary refusal: no payload, no session, no redirect
                 string rejectMarker = null;
                 bool disconnected = false;
                 var p2pListener = new EventBasedNetListener();
@@ -5246,7 +5246,7 @@ internal static partial class Program
                 Assert(p2pClient.Start(), "p2pClient start failed");
                 try
                 {
-                    p2pClient.Connect("127.0.0.1", port, Protocol.P2PConnectionKeyPrefix + Protocol.Version);
+                    p2pClient.Connect("127.0.0.1", port, "SailwindCoop:142");
                     var sw = Stopwatch.StartNew();
                     while (!disconnected && sw.ElapsedMilliseconds < 3000)
                     {
@@ -5254,15 +5254,15 @@ internal static partial class Program
                         p2pClient.PollEvents();
                         Thread.Sleep(10);
                     }
-                    Assert(disconnected && rejectMarker == Protocol.DedicatedRedirectMarker,
-                        "Expected SW_REDIRECT_DEDICATED reject marker for SailwindCoop:133 key, got '" + (rejectMarker ?? "<null>") + "'");
+                    Assert(disconnected && rejectMarker == null && host.Sessions.ById.Count == 0,
+                        "The retired P2P key must be refused without a payload or a session, got '" + (rejectMarker ?? "<null>") + "'");
                 }
                 finally
                 {
                     p2pClient.Stop();
                 }
 
-                // Also verify legacy lowercase sailwind_coop_ prefix still redirects
+                // The older lowercase prefix is refused the same way
                 rejectMarker = null;
                 disconnected = false;
                 var legacyClient = new NetManager(p2pListener) { AutoRecycle = true, IPv6Enabled = false };
@@ -5277,8 +5277,8 @@ internal static partial class Program
                         legacyClient.PollEvents();
                         Thread.Sleep(10);
                     }
-                    Assert(disconnected && rejectMarker == Protocol.DedicatedRedirectMarker,
-                        "Expected SW_REDIRECT_DEDICATED for legacy P2P key, got '" + (rejectMarker ?? "<null>") + "'");
+                    Assert(disconnected && rejectMarker == null && host.Sessions.ById.Count == 0,
+                        "The older P2P key must be refused without a payload or a session, got '" + (rejectMarker ?? "<null>") + "'");
                 }
                 finally
                 {

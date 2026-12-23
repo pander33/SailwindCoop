@@ -424,7 +424,6 @@ namespace SailwindCoop.Sync
                 // committed. Only the exact native save requested by the exit can run.
                 if (coop?.BorrowedTitleHoldsSaves == true) return false;
                 if (coop != null && coop.ReturningToMainMenu && _nextMenuWorldSave == null) return false;
-                if (coop != null && coop.SaveTransfer != null && coop.SaveTransfer.ProtectLocalSlot) return false;
                 if (coop != null && coop.IsInOwnHostedBubbleWorld)
                     return PrepareEmbeddedBubbleWorldForVanillaSave(coop);
                 if (GuestConnected())

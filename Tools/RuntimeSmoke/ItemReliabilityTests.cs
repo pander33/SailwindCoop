@@ -617,7 +617,7 @@ internal static class ItemReliabilityTests
             var promote = Method(runtime, "CompleteDedicatedJoin");
             Assert(Calls(Method(save, "OpenWorldReadFile"), "GetDedicatedStagedLoadPath") &&
                 !Calls(Method(save, "OpenWorldReadFile"), "GetStagedLoadPath") &&
-                Calls(Method(save, "PreSaveGame"), "get_ProtectLocalSlot") &&
+                Calls(Method(save, "PreSaveGame"), "get_BorrowedTitleHoldsSaves") &&
                 CalledBefore(promote, "get_IsDedicatedPlaying", "CommitStagedLoadFile") &&
                 CalledBefore(promote, "get_SkipDiskStageForLocalHost", "CommitStagedLoadFile") &&
                 Calls(promote, "ClearStagedLoadFile") && Calls(Method(bootstrap, "CommitStagedLoadFile"), "CommitVanillaSlot"),

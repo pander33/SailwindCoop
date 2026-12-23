@@ -105,29 +105,6 @@ namespace SailwindCoop.Net
                    theirs + " (you have " + mine + "). You can still play together.";
         }
 
-        /// <summary>
-        /// True when <paramref name="hostBuild"/> and <paramref name="guestBuild"/> belong to the same
-        /// Sailwind <c>Major.Minor</c> release line (for example <c>1.0</c>, <c>1.0.1</c>, <c>1.0-beta</c>),
-        /// or when <paramref name="hostBuild"/> is unset. Hotfix patches share one release line while
-        /// save format (<c>SaveLoadManager.gameVersion</c>) and mod lists verify actual world
-        /// compatibility before loading.
-        /// </summary>
-        public static bool SameGameFamily(string hostBuild, string guestBuild)
-        {
-            if (ContainsControlOrFormat(hostBuild) || ContainsControlOrFormat(guestBuild)) return false;
-            if (string.IsNullOrWhiteSpace(hostBuild)) return true;
-            if (string.IsNullOrWhiteSpace(guestBuild)) return false;
-
-            string hostTrimmed = hostBuild.Trim();
-            string guestTrimmed = guestBuild.Trim();
-            if (string.Equals(hostTrimmed, guestTrimmed, StringComparison.Ordinal)) return true;
-
-            return TryParseGameFamily(hostTrimmed, out int hostMajor, out int hostMinor) &&
-                   TryParseGameFamily(guestTrimmed, out int guestMajor, out int guestMinor) &&
-                   hostMajor == guestMajor &&
-                   hostMinor == guestMinor;
-        }
-
         public static bool TryParseGameFamily(string text, out int major, out int minor)
         {
             major = 0;

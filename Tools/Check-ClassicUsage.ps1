@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Fails when product code gains new references to the Classic P2P symbols that are being removed.
+  Fails when product code refers to the removed Classic P2P symbols again.
 
 .DESCRIPTION
   Counts source lines that mention each symbol in the shipped C# directories, tracked and new files
@@ -30,6 +30,10 @@ if (-not $BaselinePath) { $BaselinePath = Join-Path $PSScriptRoot 'classic-usage
 $paths = 'Avatar', 'ModApi', 'Net', 'Runtime', 'Server', 'ServerContracts', 'ServerPlugins', 'Sync', 'Voice', 'WorldServer', 'Plugin.cs'
 $symbols = [ordered]@{
     'CoopNet'                 = '\bCoopNet\b'
+    'PeerSession'             = '\bPeerSession\b'
+    'LinkState'               = '\bLinkState\b'
+    'SaveTransferSync'        = '\bSaveTransferSync\b'
+    'VersionForHost'          = '\bVersionForHost\b'
     'Role.Host/Client'        = '\bRole\.(Host|Client)\b'
     'IsP2PHost'               = '\bIsP2PHost\b'
     'IsP2PClientOrDedicated'  = '\bIsP2PClientOrDedicated\b'

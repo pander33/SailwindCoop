@@ -36,15 +36,9 @@ namespace SailwindCoop.Runtime
                 _autoOpenedSpawnMenu = false;
             }
 
-            if (_activeJoinTarget == null && !HasDedicatedSceneOrTransition && SaveTransfer?.DiscardLoadedWorld == true && !GameState.currentlyLoading)
-            {
-                _discardDedicatedWorldOnLoadEnd = true;
-                SaveTransfer.DiscardLoadedWorld = false;
-                InvalidateLoadedHostWorld();
-            }
             if (_discardDedicatedWorldOnLoadEnd && _activeJoinTarget == null && !IsDedicatedActive && !GameState.currentlyLoading)
             {
-                if (_expectedBorrowedTitle != null || _mainMenuExitCommitted || SaveTransferSync.HostSaveBusy()) return;
+                if (_expectedBorrowedTitle != null || _mainMenuExitCommitted || LocalSaveState.HostSaveBusy()) return;
                 var prior = UnityEngine.Object.FindObjectOfType<StartMenu>();
                 bool atTitle = !_inHostWorldCopy && !_loadedDedicatedWorldCopy && GameMenuUI.IsNativeTitleReady(prior);
                 object expected = BeginBorrowedTitleReturn();
@@ -65,11 +59,10 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            if (Reconnect?.Active == true && !IsDedicatedActive && ClassicTransportIdle && !_leavingWorld && !_waitingForOwnSave &&
+            if (Reconnect?.Active == true && !IsDedicatedActive && !_leavingWorld && !_waitingForOwnSave &&
                 !_fastReconnectFallbackPending && !_discardDedicatedWorldOnLoadEnd &&
                 _pendingWorldJoin == null && !GameState.currentlyLoading &&
-                !GameState.recovering && GameState.currentShipyard == null &&
-                SaveTransfer?.ProtectLocalSlot != true && SaveTransfer?.LoadingHostWorld != true)
+                !GameState.recovering && GameState.currentShipyard == null)
             {
                 if (GameState.playing && !_inHostWorldCopy)
                     Reconnect.Cancel();
@@ -133,10 +126,6 @@ namespace SailwindCoop.Runtime
 
         private string ResolveHostDisplayName(JoinTarget target)
         {
-            var classic = target?.IsDedicated == true || HasDedicatedSceneOrTransition ? null : Net;
-            if (classic != null)
-                foreach (var member in classic.RosterRaw)
-                    if (member.IsHost && !string.IsNullOrWhiteSpace(member.Name)) return member.Name.Trim();
             if (target != null && target.Transport == JoinTransport.Lan && LanSearch != null &&
                 LanSearch.TryGetLiveHost(target.Address, target.Port, out LanHost liveHost) &&
                 !string.IsNullOrWhiteSpace(liveHost.HostName))
@@ -223,7 +212,7 @@ namespace SailwindCoop.Runtime
 
         internal void NotifyWorldChanging()
         {
-            GameState.modData?.Remove(SaveTransferSync.LiveHostSessionModKey);
+            GameState.modData?.Remove(LocalSaveState.LiveHostSessionModKey);
         }
 
         private void MarkHostWorldDisconnected()
@@ -250,7 +239,6 @@ namespace SailwindCoop.Runtime
         internal string CoopConfigSubDir => System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop");
 
         public bool CanManageClientProfile =>
-            ClassicTransportIdle &&
             !IsDedicatedActive && !IsBubbleHosting && !LocalInstanceSlot.ActiveResetRequiresRecovery &&
             !_leavingWorld && !_waitingForOwnSave &&
             !GameState.currentlyLoading && !HasPendingWorldJoin &&
@@ -662,7 +650,7 @@ namespace SailwindCoop.Runtime
             ensureReady();
         }
 
-        private bool BlocksDedicatedSteamJoinWhileHosting => _ownerJoin != null || IsBubbleHosting || Net?.Role == Role.Host;
+        private bool BlocksDedicatedSteamJoinWhileHosting => _ownerJoin != null || IsBubbleHosting;
 
         private void TickSteamJoin()
         {
@@ -1467,10 +1455,10 @@ namespace SailwindCoop.Runtime
             StartMenu previousMenu = UnityEngine.Object.FindObjectOfType<StartMenu>();
             // Never destroy a native save iterator. A stopped Embedded world
             // may only wait for the old scene to leave, not resume it as Solo.
-            for (float t = 0f; t < 10f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime)
+            for (float t = 0f; t < 10f && LocalSaveState.HostSaveBusy(); t += Time.unscaledDeltaTime)
                 yield return null;
             if (approved != null && !CanContinueApprovedMainMenuExit(approved, stoppedEmbedded)) yield break;
-            if (SaveTransferSync.HostSaveBusy())
+            if (LocalSaveState.HostSaveBusy())
             {
                 DepartureFailed("A save is still running. Your world has not been closed.");
                 yield break;
@@ -1528,7 +1516,7 @@ namespace SailwindCoop.Runtime
             int prevEmbeddedSaveSeq = SavePatches.EmbeddedFallbackSaveSeq;
             try
             {
-                if (SaveTransferSync.HostSaveBusy())
+                if (LocalSaveState.HostSaveBusy())
                 {
                     CancelWorldJoin();
                     Notice("A save is already in progress. Wait for it to finish, then try joining again.");
@@ -1571,13 +1559,13 @@ namespace SailwindCoop.Runtime
                     bool started = false;
                     for (float t = 0f; t < 10f; t += Time.unscaledDeltaTime)
                     {
-                        if (SaveTransferSync.HostSaveBusy()) { started = true; break; }
+                        if (LocalSaveState.HostSaveBusy()) { started = true; break; }
                         yield return null;
                     }
                     if (started)
                     {
-                        for (float t = 0f; t < 30f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime) yield return null;
-                        if (SaveTransferSync.HostSaveBusy()) started = false;
+                        for (float t = 0f; t < 30f && LocalSaveState.HostSaveBusy(); t += Time.unscaledDeltaTime) yield return null;
+                        if (LocalSaveState.HostSaveBusy()) started = false;
                     }
                     if (started && !SavePatches.CurrentSlotSaveFailed)
                     {
@@ -1780,17 +1768,18 @@ namespace SailwindCoop.Runtime
         }
 
         /// <summary>
-        /// Host: send the current value of every change-only stream again, reliably, on the next
+        /// Bubble leader: send the current value of every change-only stream again, reliably, on the next
         /// tick — the controls, anchor, mooring and damage of each boat, the storms and the
         /// instruments. What a client asks for with <c>ResyncRequest</c>, for all of them at once.
         /// </summary>
         internal void ResendBoatState()
         {
-            if (Net == null || Net.Role != Role.Host) return;
+            if (!SessionGateway.IsHostOrBubbleLeader()) return;
             foreach (var boat in BoatLocator.FindBoats())
             {
                 if (boat == null) continue;
                 ushort index = BoatLocator.IndexOf(boat);
+                if (index == BoatLocator.NoBoat || !SessionGateway.SimulatesBoat(index)) continue;
                 Controls.Resync(index);
                 Anchor.Resync(index);
                 Mooring.Resync(index);
@@ -1825,7 +1814,6 @@ namespace SailwindCoop.Runtime
 
         private void ResetClientSession()
         {
-            Net?.StopTransport();
             BoatGenerationBook.Session.Clear();
             SessionRegistry.Clear();
             SessionClock.Reset();
@@ -1858,7 +1846,7 @@ namespace SailwindCoop.Runtime
             if (!destroying && !preserveDedicatedLoadedWorld &&
                 (unfinishedDedicatedScene || (dedicatedNativeLoad && !GameState.playing)))
                 _discardDedicatedWorldOnLoadEnd = true;
-            SaveTransfer?.Reset();
+            if (!GameState.currentlyLoading) TerraIncognitaCompat.EndGuestLoad();
             Voice?.StopSession();
             _linkHealth.Reset();
             _linkPeerLabel = "";

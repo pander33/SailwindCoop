@@ -60,37 +60,37 @@ internal static class EmbeddedRelayIntegrationTests
         // Presence-only Dedicated srv: format ("143|srv:+sailwind_coop_join srv:...") remains intact with empty connect.
         string udpConnect = SteamJoinLink.FormatServer("127.0.0.1", 5599);
         Assert(SteamJoinLink.IsCompatiblePresence("143|srv:" + udpConnect, "",
-            142, 143, out bool hosting, out bool dedicated, out var srvOnly) &&
+            143, out bool hosting, out bool dedicated, out var srvOnly) &&
             hosting && dedicated && srvOnly.Kind == JoinLinkTargetKind.DedicatedServer &&
             srvOnly.Host == "127.0.0.1" && srvOnly.Port == 5599,
             "production presence-only srv:+sailwind_coop_join format parses cleanly");
 
         // Presence-only relay formats (both compact and full connect suffix) work with empty connect.
         Assert(SteamJoinLink.IsCompatiblePresence("143|relay:76561198000012345", "",
-            142, 143, out hosting, out dedicated, out var target) &&
+            143, out hosting, out dedicated, out var target) &&
             hosting && dedicated && target.Kind == JoinLinkTargetKind.EmbeddedRelay &&
             target.HostSteamId == HostSteamId && target.Port == 0,
             "presence-only compact relay tag parses with protocol 143");
         Assert(SteamJoinLink.IsCompatiblePresence("143|relay:" + customPortLink, "",
-            142, 143, out hosting, out dedicated, out var fullRelayTag) &&
+            143, out hosting, out dedicated, out var fullRelayTag) &&
             hosting && dedicated && fullRelayTag.Kind == JoinLinkTargetKind.EmbeddedRelay &&
             fullRelayTag.HostSteamId == HostSteamId && fullRelayTag.Port == 27,
             "presence-only full relay connect tag parses with protocol 143");
         Assert(!SteamJoinLink.IsCompatiblePresence("142|relay:76561198000012345", defaultPortLink,
-            142, 143, out hosting, out dedicated, out _) && hosting && dedicated,
+            143, out hosting, out dedicated, out _) && hosting && dedicated,
             "relay presence rejects Classic protocol version 142");
         Assert(SteamJoinLink.IsCompatiblePresence("143", customPortLink,
-            142, 143, out hosting, out dedicated, out var fallbackTarget) &&
+            143, out hosting, out dedicated, out var fallbackTarget) &&
             hosting && dedicated && fallbackTarget.Kind == JoinLinkTargetKind.EmbeddedRelay &&
             fallbackTarget.Port == 27,
             "connect-only relay link still identifies WorldServer protocol 143");
 
         // Cross-mode presence tag mismatch must never fall back to the opposite target kind.
         Assert(!SteamJoinLink.IsCompatiblePresence("143|relay:bad", udpConnect,
-            142, 143, out _, out dedicated, out var badRelayFallback) && dedicated && !badRelayFallback.IsValid,
+            143, out _, out dedicated, out var badRelayFallback) && dedicated && !badRelayFallback.IsValid,
             "malformed relay presence tag must not fall back to DedicatedServer connect");
         Assert(!SteamJoinLink.IsCompatiblePresence("143|srv:bad", defaultPortLink,
-            142, 143, out _, out dedicated, out var badSrvFallback) && dedicated && !badSrvFallback.IsValid,
+            143, out _, out dedicated, out var badSrvFallback) && dedicated && !badSrvFallback.IsValid,
             "malformed srv presence tag must not fall back to EmbeddedRelay connect");
 
         // Friend resolution enforces exact 17-digit friend SteamID match and clears stray Host.

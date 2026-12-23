@@ -1171,7 +1171,7 @@ namespace SailwindCoop.Sync
                 {
                     if (string.Equals(kv.Key, DiceJournal.SaveKey, StringComparison.Ordinal) ||
                         string.Equals(kv.Key, TradeWorldIdentity.SaveKey, StringComparison.Ordinal) ||
-                        string.Equals(kv.Key, SaveTransferSync.LiveHostSessionModKey, StringComparison.Ordinal) ||
+                        string.Equals(kv.Key, LocalSaveState.LiveHostSessionModKey, StringComparison.Ordinal) ||
                         kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal))
                         continue;
                     if (!container.modData.ContainsKey(kv.Key)) container.modData[kv.Key] = kv.Value;
@@ -1207,7 +1207,7 @@ namespace SailwindCoop.Sync
             }
             // Old standalone checkpoints can still carry the original save as a
             // template. Never reactivate its previous live-host identity on export.
-            container.modData?.Remove(SaveTransferSync.LiveHostSessionModKey);
+            container.modData?.Remove(LocalSaveState.LiveHostSessionModKey);
             EnsureLoadSafeFields(container);
             StripDynamicClonesFromSaveContainer(container);
             TryRestoreVanillaBoatAttachments(container, filtered);

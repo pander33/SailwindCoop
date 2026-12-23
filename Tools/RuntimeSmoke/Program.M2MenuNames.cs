@@ -34,7 +34,6 @@ internal static partial class Program
         Assert(drawOffer.Parameters.All(parameter => parameter.ParameterType.Name != "CoopNet") &&
                Count(drawOffer, "CoopBehaviour", "ResolveMoneyHandPlayerName") == 3 &&
                Count(resolve, "SessionGateway", "GetPlayerName") == 1 &&
-               Count(resolve, "CoopBehaviour", "get_HasDedicatedSceneOrTransition") == 1 &&
                Count(drawOffer, "WalletSync", "TakeDisplayedOffer") == 1 &&
                Count(drawOffer, "MoneyOfferTerms", "Same") == 1,
             "all three displays resolve names without requiring Classic; accepting still checks rendered exact terms");

@@ -36,7 +36,7 @@ namespace SailwindCoop.Net
         public const string RelayPrefix = "relay:";
 
         internal static bool IsCompatiblePresence(string presence, string connect,
-            int classicVersion, int dedicatedVersion, out bool hosting, out bool dedicated, out JoinLinkTarget server)
+            int version, out bool hosting, out bool dedicated, out JoinLinkTarget server)
         {
             string token = presence ?? "";
             server = default;
@@ -63,7 +63,7 @@ namespace SailwindCoop.Net
             if (!server.IsValid)
             {
                 // Both the Dedicated/Relay presence tag and the connect target identify the mode.
-                // A broken server or relay address is still a WorldServer advertisement, not a P2P invite,
+                // A broken server or relay address is still a WorldServer advertisement,
                 // and an explicit presence tag never cross-falls back to the opposite target kind.
                 bool parsed = TryParseTarget(connect, out JoinLinkTarget fallback, out bool advertisesDedicated);
                 dedicated |= advertisesDedicated;
@@ -74,9 +74,8 @@ namespace SailwindCoop.Net
                     server = fallback;
             }
             hosting = token.Length != 0;
-            int expected = dedicated ? dedicatedVersion : classicVersion;
-            return (!dedicated || server.IsValid) &&
-                string.Equals(token, expected.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            return dedicated && server.IsValid &&
+                string.Equals(token, version.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
         }
 
         internal static bool TryResolveFriend(bool hosting, bool compatible, bool dedicated,

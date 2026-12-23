@@ -65,13 +65,9 @@ namespace SailwindCoop.Net
         // 141: crew mission edits carry the pre-edit journal for per-slot conflict checks.
         // 142: require clients with operator-gated debug tools and updated crew/vessel handling.
         public const int Version = 143; // Dedicated / EmbeddedHost.
-        public const int ClassicP2PVersion = 142;
         internal const int DedicatedFieldsVersion = 143;
-        public static int VersionForHost(bool dedicated) => dedicated ? Version : ClassicP2PVersion;
-        /// <summary>Connection key prefix sent by standard P2P CoopNet clients (<c>SailwindCoop:&lt;Protocol.ClassicP2PVersion&gt;</c>).</summary>
-        public const string P2PConnectionKeyPrefix = "SailwindCoop:";
-        /// <summary>Reject detail returned by a Dedicated / Bubble WorldServer when a client connects with a P2P key, triggering instant client redirect.</summary>
-        public const string DedicatedRedirectMarker = "SW_REDIRECT_DEDICATED";
+        /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
+        internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;

@@ -13,7 +13,7 @@ This is a technical overview of the shared Dedicated and Embedded architecture. 
 | [05. Mod compatibility](05-COMPATIBILITY.md) | 64-bit `ulong ModFeatures` (`Capabilities`) + `ClientModApis` (`SMC3`) and the [public Mod Network API](../mod-api/README.md), three mod execution layers, `Full` vs. `Thunderstore` rules, review of all **54** `Sync/Compat/*.cs` files |
 | [07. Independent crews and clustering](07-PROXIMITY-REPLICATION.md) | Spatial hash index and Union-Find clustering at 4 Hz, hard dependency edges (including `ModBubbleLinkLease`), leader scoring formula (`+50` hysteresis), `O(N)` bandwidth calculation, 12 edge cases and their resolutions, and acceptance matrix |
 
-See the [architecture overview](#one-client-mod-and-a-portable-worldserver-core) below. Integration points in the existing mod: [CoopBehaviour.cs](../../Runtime/CoopBehaviour.cs), [CoopBehaviour.Session.cs](../../Runtime/CoopBehaviour.Session.cs), [CoopBehaviour.Dispatch.cs](../../Runtime/CoopBehaviour.Dispatch.cs), [CoopNet.cs](../../Net/CoopNet.cs), [MessageDirection.cs](../../Net/MessageDirection.cs), [RUNTIME_REFERENCE.md](../RUNTIME_REFERENCE.md).
+See the [architecture overview](#one-client-mod-and-a-portable-worldserver-core) below. Integration points in the existing mod: [CoopBehaviour.cs](../../Runtime/CoopBehaviour.cs), [CoopBehaviour.Session.cs](../../Runtime/CoopBehaviour.Session.cs), [CoopBehaviour.Dispatch.cs](../../Runtime/CoopBehaviour.Dispatch.cs), [MessageDirection.cs](../../Net/MessageDirection.cs), [RUNTIME_REFERENCE.md](../RUNTIME_REFERENCE.md).
 
 ## One client mod and a portable `WorldServer` core
 

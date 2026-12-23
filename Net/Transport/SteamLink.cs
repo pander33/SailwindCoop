@@ -109,14 +109,6 @@ namespace SailwindCoop.Net
             return Ready ? Guarded(() => NameOfCore(steamId), "") : "";
         }
 
-        // Retired public transport surface. Steam now supplies invitations only.
-        public static IDatagramRelay OpenHost(bool friendsOnly, bool publishPresence = true) => null;
-        public static IDatagramRelay OpenClient(ulong hostId) => null;
-        public static void CloseRelay() { }
-        public static void SetFriendsOnly(bool friendsOnly) { }
-        public static void Advertise(bool open) { }
-        public static void Block(ulong steamId) { }
-
         /// <summary>Opens the Steam friends overlay so the user can invite friends.</summary>
         public static bool OpenFriendsOverlay() => Ready && Guarded(OpenFriendsOverlayCore, false);
 
@@ -224,10 +216,6 @@ namespace SailwindCoop.Net
             try { return Ready && Guarded(() => SendDedicatedInviteCore(null, selectedFriend, offer), false); }
             finally { RelayInviteOffers.Close(offer); } // Never retry an ambiguous native result on the old click.
         }
-
-        public static bool FailureIsFinal => false;
-        public static ulong TakeJoinRequest() => 0UL;
-        public static string TakeFailure() => null;
 
         public static void Shutdown()
         {
@@ -426,7 +414,7 @@ namespace SailwindCoop.Net
                 string presence = friend.GetRichPresence(PresenceKey) ?? "";
                 string connect = friend.GetRichPresence(ConnectKey) ?? "";
                 bool compatible = SteamJoinLink.IsCompatiblePresence(presence, connect,
-                    Protocol.ClassicP2PVersion, Protocol.Version, out bool hosting, out bool dedicated,
+                    Protocol.Version, out bool hosting, out bool dedicated,
                     out JoinLinkTarget server);
 
                 bool isUdpServer = dedicated && server.Kind == JoinLinkTargetKind.DedicatedServer;

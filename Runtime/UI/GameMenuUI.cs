@@ -2434,7 +2434,7 @@ namespace SailwindCoop.Runtime
             for (int i = 0; i < hosts.Length; i++)
             {
                 LanHost host = hosts[i];
-                bool sameProtocol = host.ProtocolVersion == Protocol.VersionForHost(host.IsDedicated);
+                bool sameProtocol = Protocol.CanJoinAdvertised(host.ProtocolVersion, host.IsDedicated);
                 bool full = host.Players >= host.MaxPlayers;
                 list.Add(new Entry(FormatLanHostRow(host),
                                    () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full));
@@ -2507,7 +2507,7 @@ namespace SailwindCoop.Runtime
 
         private static string FormatLanHostRow(LanHost host)
         {
-            bool sameProtocol = host.ProtocolVersion == Protocol.VersionForHost(host.IsDedicated);
+            bool sameProtocol = Protocol.CanJoinAdvertised(host.ProtocolVersion, host.IsDedicated);
             bool full = host.Players >= host.MaxPlayers;
             string suffix = !sameProtocol ? " (ver)"
                           : !host.Accepting ? " (lock)"

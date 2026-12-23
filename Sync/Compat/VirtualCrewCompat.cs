@@ -106,7 +106,6 @@ namespace SailwindCoop.Sync
                     __result = false;
                     return false;
                 }
-                var net = CoopBehaviour.Instance?.Net;
                 if (SessionGateway.IsHostOrBubbleLeader())
                 {
                     if (!EconomyOverhaulCompat.MarketsOn)

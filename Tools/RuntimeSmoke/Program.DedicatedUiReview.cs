@@ -91,10 +91,10 @@ internal static partial class Program
             !SteamJoinLink.TryResolveFriend(true, true, true, FriendId, "bad host", 7777, out var invalid) && !invalid.IsValid,
             "Dedicated friend without a verified endpoint must stay disabled");
         Assert(!SteamJoinLink.IsCompatiblePresence("142", SteamJoinLink.Token + " srv:game.example",
-            142, 143, out bool hosting, out bool dedicated, out _) && hosting && dedicated,
+            143, out bool hosting, out bool dedicated, out _) && hosting && dedicated,
             "an unavailable Dedicated connect endpoint must not look like a Classic friend");
         Assert(!SteamJoinLink.IsCompatiblePresence("142|SRV:unavailable", SteamJoinLink.Format(FriendId),
-            142, 143, out _, out dedicated, out _) && dedicated,
+            143, out _, out dedicated, out _) && dedicated,
             "a Dedicated tag must not fall through to Classic when its endpoint is malformed");
 
         const string warmInvite = SteamJoinLink.Token + " srv:game.example:7779";
@@ -314,10 +314,6 @@ internal static partial class Program
             // Replace only these two assertions when the public WorldServer host is ready.
             ExpectNoticeOnly("StartStandaloneBubbleWorldSession", "new world hosting is not public yet");
             ExpectNoticeOnly("StartEmbeddedBubbleHostSession", "save hosting is not public yet");
-            var coopNet = plugin.MainModule.Types.Single(t => t.Name == "CoopNet");
-            foreach (string start in new[] { "StartHost", "StartClient", "StartSteamHost", "StartSteamClient", "NewManager" })
-                Assert(coopNet.Methods.All(m => m.Name != start),
-                    "retired peer transport must have no session starter: " + start);
             Assert(Calls(Find("CoopMenuUI", "JoinUniversal"), "CoopBehaviour", "StartDedicatedClientSession") &&
                 Calls(Find("CoopBehaviour", "ConnectReconnectDirect"), "CoopBehaviour", "StartDedicatedClientSessionCore") &&
                 Calls(Find("CoopBehaviour", "RetryJoin"), "CoopBehaviour", "StartDedicatedClientSession") &&
@@ -365,7 +361,8 @@ internal static partial class Program
                 "F8 and native pause menus must use live request state from the ordered reply");
             Assert(Calls(Find("CoopReport", "Build"), "CoopReport", "ActiveProtocolVersion") &&
                 Calls(Find("WaterDump", "Write"), "CoopReport", "ActiveProtocolVersion") &&
-                Calls(Find("CoopReport", "ActiveProtocolVersion"), "Protocol", "VersionForHost"),
+                Find("CoopReport", "ActiveProtocolVersion").Body.Instructions.Any(i =>
+                    i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4 && (int)i.Operand == 143),
                 "both reports must use the active mode rather than always reporting Dedicated");
         }
     }
