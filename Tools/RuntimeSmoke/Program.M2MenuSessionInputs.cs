@@ -50,10 +50,12 @@ internal static partial class Program
                 Calls(transfer, "PortableTransferAuthoring", "Publish") &&
                 Calls(Method("CoopMenuUI", "ExistingTransferIdentity"), "DedicatedClientSession", "TryGetCurrentSlotPlayerId"),
                 "transfer shares the live selection guard while retaining exact owner checks");
-            var portable = Method("PortableTransferAuthoring", "Publish").Body.Instructions.ToList();
+            var portable = Method("PortableTransferAuthoring", "PublishVerifiedCopy").Body.Instructions.ToList();
             int publishGuard = portable.FindIndex(i => i.Operand is MethodReference call && call.Name == "Invoke" &&
                 call.DeclaringType.FullName.Contains("System.Boolean"));
-            Assert(publishGuard > portable.FindIndex(i => i.Operand is MethodReference call && call.Name == "VerifyNativeCopy") &&
+            Assert(Calls(Method("PortableTransferAuthoring", "Publish"), "PortableTransferAuthoring", "PublishVerifiedCopy") &&
+                !Calls(Method("PortableTransferAuthoring", "Publish"), "PortableTransferAuthoring", "PublishNewFile") &&
+                publishGuard > portable.FindIndex(i => i.Operand is MethodReference call && call.Name == "VerifyNativeCopy") &&
                 publishGuard < portable.FindIndex(i => i.Operand is MethodReference call && call.Name == "PublishNewFile"),
                 "portable transfer rechecks the selection after reading and verifying, before staging");
             var nativePromotion = Method("PortableTransferAuthoring", "PublishNewFile").Body.Instructions.ToList();
