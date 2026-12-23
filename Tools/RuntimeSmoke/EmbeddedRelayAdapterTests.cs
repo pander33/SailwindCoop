@@ -92,6 +92,24 @@ internal static class EmbeddedRelayAdapterTests
         test("M6 packet, byte, MTU and per-guest fairness bounds", QueueBounds);
         test("M6 loss/backpressure does not retry or grow, expired queues and idle routes", LossAndExpiry);
         test("M6 capacity, exact close, terminal stop and late callbacks", CapacityAndStop);
+        test("M6 the last flush keeps the newest packets of a long backlog and carries nothing in", Departure);
+    }
+
+    private static void Departure()
+    {
+        var host = new Host();
+        Steam busy = new Steam(1, 11), quiet = new Steam(2, 12);
+        var key = host.Bind(busy, 1);
+        host.Bind(quiet, 2);
+        Check(host.Adapter.FromSteam(key, busy, Packet(9), 1), "a guest's packet still waits");
+        for (int i = 0; i < 600; i++) host.Ports[0].Replies.Enqueue(Packet((byte)(i < 300 ? 1 : 2), 1000));
+        host.Ports[0].Replies.Enqueue(Packet(3, 1000));
+        host.Ports[1].Replies.Enqueue(Packet(4));
+        host.Adapter.FlushDeparture();
+        Check(host.Ports[0].Replies.Count == 0 && host.Ports[0].Attempts.Count == 0, "all read, nothing carried in");
+        Check(busy.Attempts.Last()[0] == 3 && busy.Attempts.All(a => a[0] != 1), "the oldest packets give way to the farewell");
+        Check(busy.Attempts.Count == EmbeddedRelayQueue.MaxDepartureBytes / 1000, "bounded: " + busy.Attempts.Count);
+        Check(Bytes(quiet.Attempts, 4), "every guest is served");
     }
 
     private static void DefaultAndOwner()
