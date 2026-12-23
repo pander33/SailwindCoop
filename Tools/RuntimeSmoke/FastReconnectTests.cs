@@ -104,6 +104,8 @@ internal static class FastReconnectTests
             () => withRuntime(VerifyClassicGuestSnapshot));
         test("Dedicated and Embedded only accept WorldServer template chunks during bootstrap",
             () => withRuntime(VerifyWorldServerTemplateIngress));
+        test("Dedicated and Embedded ignore retired whole-slot frames at scoped network ingress",
+            () => withRuntime(VerifyScopedSnapshotIngress));
         test("fast reconnect, fallback, handshake and reconciliation without a Classic host sender", VerifyFastReconnectWiring);
         test("WorldPortCatalog resolves 32 ports, ships/houses, 50% sell refund, and compass LocationHint",
             () => VerifyWorldPortCatalog(findRepoRoot(), resolveGameRootDir(findRepoRoot())));
@@ -190,6 +192,67 @@ internal static class FastReconnectTests
             Assert((bool)chunks.GetType().GetMethod("Finish", Hidden).Invoke(chunks, answer) &&
                 ((byte[])answer[0]).SequenceEqual(expected) && forwarded == 1,
                 "same live WorldServer ingress still assembles the requested bytes, owner=" + owner);
+        }
+    }
+
+    private static void VerifyScopedSnapshotIngress(Assembly plugin)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var session = plugin.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+        var context = plugin.GetType("SailwindCoop.Sync.CoopSessionContext", true);
+        var write = plugin.GetType("SailwindCoop.Net.Protocol", true).GetMethod("Write");
+        foreach (bool owner in new[] { false, true })
+        {
+            object client = Activator.CreateInstance(session, Activator.CreateInstance(context), null, null, null);
+            object Field(string name) => session.GetField(name, hidden).GetValue(client);
+            session.GetProperty("IsLocalEmbeddedOwner", hidden).SetValue(client, owner);
+            session.GetProperty("SupportsScopedAuthorityV1", hidden).SetValue(client, true);
+            session.GetProperty("RequiresAtomicNativeWater", hidden).SetValue(client, true);
+            var state = session.GetProperty("State");
+            state.SetValue(client, Enum.Parse(state.PropertyType, "WaitingCatchUp"));
+            var peer = (LiteNetLib.NetPeer)FormatterServices.GetUninitializedObject(typeof(LiteNetLib.NetPeer));
+            session.GetField("_serverPeer", hidden).SetValue(client, peer);
+            var attempt = Field("_joinAttempt");
+            var at = attempt.GetType();
+            at.GetField("_now", hidden).SetValue(attempt, new Func<double>(() => 0d));
+            var ticket = at.GetMethod("Begin", hidden).Invoke(attempt, null);
+            Assert((bool)at.GetMethod("TryRequestScene", hidden).Invoke(attempt, null) &&
+                (bool)at.GetMethod("SceneLoaded", hidden).Invoke(attempt, new[] { ticket }),
+                "control: real pending scoped catch-up");
+            var listener = (LiteNetLib.INetEventListener)client;
+            // Directly call the actual transport listener without starting a socket or Unity.
+            var manager = new LiteNetLib.NetManager(listener) { AutoRecycle = true };
+            var before = (System.Collections.IList)Field("_scopedBefore");
+            var after = (System.Collections.IList)Field("_scopedAfter");
+            LiteNetLib.NetPacketReader Receive(object msg)
+            {
+                var encoded = (LiteNetLib.Utils.NetDataWriter)write.Invoke(null, new[] { msg });
+                var reader = (LiteNetLib.NetPacketReader)Activator.CreateInstance(typeof(LiteNetLib.NetPacketReader),
+                    hidden, null, new object[] { manager, null }, null);
+                reader.SetSource(encoded);
+                listener.OnNetworkReceive(peer, reader, 0, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                return reader;
+            }
+
+            // A real authoritative baseline control that reaches the reliable-cut mailbox without Unity.
+            object Value(string name, params object[] args) =>
+                Activator.CreateInstance(plugin.GetType("SailwindCoop.Net." + name, true), hidden, null, args, null);
+            object sample = Value("NativeWaterCommitWire+Detached", Value("NativeWaterProjection+Scope", 1UL, 2u, 3u, 4u),
+                4u, 5u, Value("NativeWaterProjection+Endpoint", 6u, 10, 7u, 1f), false, null);
+            var pack = sample.GetType().DeclaringType.GetMethod("Pack", BindingFlags.Static | BindingFlags.NonPublic,
+                null, new[] { sample.GetType() }, null);
+            var realFrame = Receive(pack.Invoke(null, new[] { sample }));
+            int bytes = (int)Field("_scopedBufferedBytes");
+            Assert(realFrame.EndOfData && before.Count == 1 && after.Count == 0 && bytes == realFrame.Position,
+                "control: expected the current gameplay frame in the reliable cut; read=" + realFrame.Position + ", remaining=" + realFrame.AvailableBytes + ", queues=" + before.Count + "/" + after.Count + ", bytes=" + bytes);
+            foreach (string name in new[] { "SaveSnapshotBegin", "SaveSnapshotChunk", "SaveSnapshotEnd", "ClientWorldLoaded" })
+            {
+                var old = Receive(Activator.CreateInstance(plugin.GetType("SailwindCoop.Net." + name + "Msg", true)));
+                Assert(before.Count == 1 && after.Count == 0 && (int)Field("_scopedBufferedBytes") == bytes &&
+                    old.Position == 1 && old.AvailableBytes > 0 && (bool)at.GetMethod("IsCurrent", hidden)
+                        .Invoke(attempt, new[] { ticket }) && state.GetValue(client).ToString() == "WaitingCatchUp",
+                    name + " must stop after the header, without modifying scoped catch-up or its mailbox; owner=" + owner);
+            }
         }
     }
 

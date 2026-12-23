@@ -958,6 +958,11 @@ namespace SailwindCoop.Runtime
             return null;
         }
 
+        // Whole-slot transfers belong to the retired host path, never to a WorldServer join.
+        private static bool IsRetiredSlotTransfer(MsgType type) =>
+            type == MsgType.SaveSnapshotBegin || type == MsgType.SaveSnapshotChunk ||
+            type == MsgType.SaveSnapshotEnd || type == MsgType.ClientWorldLoaded;
+
         private static bool IsModWorldOperationReceiptLane(byte channel, DeliveryMethod method) =>
             channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered;
 
@@ -969,6 +974,7 @@ namespace SailwindCoop.Runtime
             {
                 if (_stopping || !IsActive || !IsServerPeer(peer) || reader.AvailableBytes < 1) return;
                 MsgType type = Protocol.PeekType(reader);
+                if (IsRetiredSlotTransfer(type)) return; // Do not decode or buffer this on any lane.
                 if (SupportsScopedItemStreams && ScopedItemStreams.IsStream(type)) return;
                 if (SupportsScopedAuthorityV1 && type == MsgType.VesselHandoverFreeze &&
                     (channelNumber != PeerExt.InteractiveChannel || deliveryMethod != DeliveryMethod.ReliableOrdered)) return;
