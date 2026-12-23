@@ -273,7 +273,7 @@ namespace SailwindCoop.Net
             {
                 long now = _now();
                 var last = new EmbeddedRelayQueue();
-                last.AddAll(state.Port, _scratch, now);
+                last.AddAll(state.Port, _scratch, now, EmbeddedRelayQueue.MaxDeparturePackets, EmbeddedRelayQueue.MaxDepartureBytes);
                 byte[] packet;
                 while (ReferenceEquals(_current, state) && Observes(state.NativeStillConnected) &&
                     (packet = last.Take(now)) != null)

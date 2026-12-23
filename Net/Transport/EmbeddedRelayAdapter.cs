@@ -16,6 +16,9 @@ namespace SailwindCoop.Net
         internal const int MaxRoutes = 64;
         internal const int BatchPerRoute = 8;
         internal const int IdleMs = 60000; // Beyond the ordinary Embedded 45 s disconnect timeout.
+        // While the main thread saves the world, nobody reads a route's socket. A full buffer would
+        // drop the newest packet, and at a stop that is the farewell.
+        private const int WorldReceiveBuffer = 1 << 20;
         private const int PortAttempts = 8;
 
         // A transport lifetime, not a credential. The controller must capture this object at bind
@@ -52,7 +55,7 @@ namespace SailwindCoop.Net
         // later guest/generation of this server run; a fixed 8 KiB replaces unbounded tombstones.
         private readonly BitArray _usedPorts = new BitArray(65536);
         private readonly byte[] _scratch = new byte[DatagramTunnel.MaxDatagram + 1];
-        private long _lastGeneration;
+        private long _lastGeneration, _lastWorldPump;
         private bool _started, _stopped, _opening, _pumping;
         private bool Owner => Thread.CurrentThread.ManagedThreadId == _owner;
         internal bool RunningOnOwner => Owner && _started && !_stopped;
@@ -76,7 +79,7 @@ namespace SailwindCoop.Net
             if (worldMtuOverride < 0 || worldMtuOverride > DatagramTunnel.MaxDatagram)
                 throw new ArgumentOutOfRangeException(nameof(worldMtuOverride));
             var clock = Stopwatch.StartNew();
-            return new EmbeddedRelayAdapter(() => new EmbeddedRelayWorldPort(boundWorldPort), () => clock.ElapsedMilliseconds);
+            return new EmbeddedRelayAdapter(() => new EmbeddedRelayWorldPort(boundWorldPort, WorldReceiveBuffer), () => clock.ElapsedMilliseconds);
         }
 
         internal bool TryStart()
@@ -236,7 +239,15 @@ namespace SailwindCoop.Net
 
         // Nonblocking, fair and bounded per tick even if a single guest/WorldServer never runs dry.
         // UDP losses (including a failed send) are not retried by this carrier.
-        internal void PumpWorld() => Pump(false);
+        // After a pause of the main thread (a save, a loading scene) the guests skip the old backlog.
+        internal void PumpWorld()
+        {
+            if (!RunningOnOwner || _pumping) return;
+            long now = _now();
+            bool paused = now - _lastWorldPump >= EmbeddedRelayQueue.PauseMs;
+            _lastWorldPump = now;
+            Pump(false, paused);
+        }
         internal void FlushSteam() => Pump(true);
 
         // The world has stopped. Its last packets are already in the route sockets: carry them out
@@ -255,7 +266,7 @@ namespace SailwindCoop.Net
                     long now = _now();
                     try
                     {
-                        r.ToSteam.AddAll(r.World, _scratch, now);
+                        r.ToSteam.AddAll(r.World, _scratch, now, EmbeddedRelayQueue.MaxDeparturePackets, EmbeddedRelayQueue.MaxDepartureBytes);
                         byte[] packet;
                         while (Current(r.Key) != null && (packet = r.ToSteam.Take(now)) != null) r.Steam.TrySendUnreliable(packet);
                     }
@@ -266,7 +277,7 @@ namespace SailwindCoop.Net
             finally { _pumping = false; }
         }
 
-        private void Pump(bool flushSteam)
+        private void Pump(bool flushSteam, bool paused = false)
         {
             if (!RunningOnOwner || _pumping) return;
             _pumping = true;
@@ -289,6 +300,11 @@ namespace SailwindCoop.Net
                             else r.World.TrySend(packet);
                         }
                         if (flushSteam) continue;
+                        if (paused && Current(r.Key) != null)
+                        {
+                            r.ToSteam.AddAll(r.World, _scratch, now, EmbeddedRelayQueue.MaxPackets, EmbeddedRelayQueue.MaxBytes);
+                            continue;
+                        }
                         for (int j = 0; j < BatchPerRoute && Current(r.Key) != null; j++)
                         {
                             if (!r.World.TryRead(_scratch, out int length)) break;

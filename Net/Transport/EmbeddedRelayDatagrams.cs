@@ -30,10 +30,13 @@ namespace SailwindCoop.Net
         internal const int MaxPackets = 64;
         internal const int MaxBytes = 32 * 1024;
         internal const int MaxAgeMs = 2000;
-        // For the last flush before a close. It goes out reliably, so it must fit into Steam's own
-        // send buffer (512 KiB by default), or Steam refuses the end of it.
-        internal const int MaxDepartureBytes = 256 * 1024;
-        private const int MaxDepartureReads = 1 << 16; // Only a port that never runs dry reaches it.
+        // For the last flush before a close. It goes out reliably: a slow link has little time for it,
+        // and the other side reads a limited number of packets after the end of the connection.
+        internal const int MaxDepartureBytes = 64 * 1024;
+        internal const int MaxDeparturePackets = 128;
+        // Longer than this between two pumps, and the port holds a backlog of old repeats.
+        internal const int PauseMs = 250;
+        private const int MaxReads = 1 << 16; // Only a port that never runs dry reaches it.
         private readonly Queue<Entry> _queue = new Queue<Entry>();
         private int _bytes;
 
@@ -57,14 +60,14 @@ namespace SailwindCoop.Net
             return true;
         }
 
-        // Takes over everything that still waits in the port. The farewell comes last, so a long
-        // backlog loses its oldest packets instead of the newest.
-        internal void AddAll(IEmbeddedWorldDatagrams port, byte[] scratch, long now)
+        // Takes over everything that still waits in the port. A long backlog loses its oldest packets:
+        // the farewell and the current state come last.
+        internal void AddAll(IEmbeddedWorldDatagrams port, byte[] scratch, long now, int maxPackets, int maxBytes)
         {
-            for (int i = 0; i < MaxDepartureReads && port.TryRead(scratch, out int length); i++)
+            for (int i = 0; i < MaxReads && port.TryRead(scratch, out int length); i++)
             {
                 if (length <= 0 || length > DatagramTunnel.MaxDatagram) continue;
-                while (_queue.Count != 0 && length > MaxDepartureBytes - _bytes) Pop();
+                while (_queue.Count != 0 && (_queue.Count >= maxPackets || length > maxBytes - _bytes)) Pop();
                 var payload = new byte[length];
                 Buffer.BlockCopy(scratch, 0, payload, 0, length);
                 _queue.Enqueue(new Entry { At = now, Payload = payload });

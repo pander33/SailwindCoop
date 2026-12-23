@@ -11,16 +11,14 @@ namespace SailwindCoop.Net
         private readonly Socket _socket;
         public IPEndPoint LocalEndpoint { get; }
 
-        internal EmbeddedRelayWorldPort(int boundPeerPort)
+        internal EmbeddedRelayWorldPort(int boundPeerPort, int receiveBuffer = 0)
         {
             if (boundPeerPort < 1 || boundPeerPort > 65535) throw new ArgumentOutOfRangeException(nameof(boundPeerPort));
             _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             try
             {
                 _socket.ExclusiveAddressUse = true;
-                // While the main thread saves the world, nobody reads this socket. A full buffer
-                // would drop the newest packet, and at a stop that is the farewell.
-                _socket.ReceiveBufferSize = 1 << 20;
+                if (receiveBuffer > 0) _socket.ReceiveBufferSize = receiveBuffer;
                 _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
                 _socket.Connect(new IPEndPoint(IPAddress.Loopback, boundPeerPort));
                 _socket.Blocking = false;

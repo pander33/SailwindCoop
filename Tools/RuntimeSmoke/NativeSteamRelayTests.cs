@@ -398,6 +398,11 @@ internal static class NativeSteamRelayTests
             Check(client.Start(), "dial");
             rig.Wait(() => { client.Pump(); return client.Bound && rig.Server.ConnectedPeersCount == 1; }, "join");
             client.EnterWorld();
+            // The guest's game does not run a frame meanwhile, for example because it loads a scene.
+            foreach (var peer in rig.Server.ConnectedPeerList.ToArray())
+                for (int i = 0; i < 280; i++) peer.Send(new byte[900], DeliveryMethod.Unreliable);
+            Thread.Sleep(150);
+            for (int i = 0; i < 20; i++) rig.Tick(); // Ordinary traffic that the guest has not read yet.
             rig.DrainWorld();
             rig.Stop();
             var clock = Stopwatch.StartNew();
@@ -815,7 +820,8 @@ internal static class NativeSteamRelayTests
             var portType = asm.GetType("SailwindCoop.Net.EmbeddedRelayWorldPort", true);
             var portFace = asm.GetType("SailwindCoop.Net.IEmbeddedWorldDatagrams", true);
             int opened = 0;
-            Func<object> openPort = () => ++opened > portLimit ? null : Activator.CreateInstance(portType, All, null, new object[] { Server.LocalPort }, null);
+            object buffer = adapterType.GetField("WorldReceiveBuffer", All).GetValue(null);
+            Func<object> openPort = () => ++opened > portLimit ? null : Activator.CreateInstance(portType, All, null, new object[] { Server.LocalPort, buffer }, null);
             var clock = Stopwatch.StartNew();
             Func<object> create = () => Activator.CreateInstance(adapterType, All, null, new object[] {
                 Expression.Lambda(typeof(Func<>).MakeGenericType(portFace), Expression.Convert(Expression.Invoke(Expression.Constant(openPort)), portFace)).Compile(),

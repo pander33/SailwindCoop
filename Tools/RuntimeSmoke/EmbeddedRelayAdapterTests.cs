@@ -93,6 +93,24 @@ internal static class EmbeddedRelayAdapterTests
         test("M6 loss/backpressure does not retry or grow, expired queues and idle routes", LossAndExpiry);
         test("M6 capacity, exact close, terminal stop and late callbacks", CapacityAndStop);
         test("M6 the last flush keeps the newest packets of a long backlog and carries nothing in", Departure);
+        test("M6 after a pause of the main thread a guest gets fresh packets instead of the old backlog", Pause);
+    }
+
+    private static void Pause()
+    {
+        var h = new Host();
+        var p = new Steam(1, 11);
+        h.Bind(p, 1);
+        h.Adapter.PumpWorld();
+        for (int i = 0; i < 400; i++) h.Ports[0].Replies.Enqueue(Packet(1, 900));
+        h.Ports[0].Replies.Enqueue(Packet(2, 900));
+        h.Now += 1000;
+        for (int frame = 0; frame < 6; frame++, h.Now += 16) { h.Adapter.PumpWorld(); h.Adapter.FlushSteam(); }
+        Check(p.Attempts.Count <= EmbeddedRelayQueue.MaxPackets && p.Attempts.Last()[0] == 2, "fresh after " + p.Attempts.Count);
+        for (int i = 0; i < 20; i++) h.Ports[0].Replies.Enqueue(Packet((byte)(10 + i)));
+        p.Attempts.Clear();
+        for (int frame = 0; frame < 3; frame++, h.Now += 16) { h.Adapter.PumpWorld(); h.Adapter.FlushSteam(); }
+        Check(Bytes(p.Attempts, Enumerable.Range(10, 20).Select(i => (byte)i).ToArray()), "an ordinary frame keeps the order and drops nothing");
     }
 
     private static void Departure()
@@ -109,6 +127,12 @@ internal static class EmbeddedRelayAdapterTests
         Check(host.Ports[0].Replies.Count == 0 && host.Ports[0].Attempts.Count == 0, "all read, nothing carried in");
         Check(busy.Attempts.Last()[0] == 3 && busy.Attempts.All(a => a[0] != 1), "the oldest packets give way to the farewell");
         Check(busy.Attempts.Count == EmbeddedRelayQueue.MaxDepartureBytes / 1000, "bounded: " + busy.Attempts.Count);
+        // The other side reads at most this many packets after the end of a connection.
+        busy.Attempts.Clear();
+        for (int i = 0; i < 600; i++) host.Ports[0].Replies.Enqueue(Packet(5));
+        host.Ports[0].Replies.Enqueue(Packet(6));
+        host.Adapter.FlushDeparture();
+        Check(busy.Attempts.Count == EmbeddedRelayQueue.MaxDeparturePackets && busy.Attempts.Last()[0] == 6, "bounded in packets");
         Check(Bytes(quiet.Attempts, 4), "every guest is served");
     }
 
