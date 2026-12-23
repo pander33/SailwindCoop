@@ -16,8 +16,17 @@ namespace SailwindCoop.Sync
             Prefix + host.ToString(CultureInfo.InvariantCulture) + "." +
             actor.ToString(CultureInfo.InvariantCulture) + "." + world.ToString("N");
 
-        private static string LanKey(ClassicCarrierAccount pair, Guid world) =>
-            pair.Lan ? Prefix + pair.Scope + "." + world.ToString("N") : null;
+        private static string LanKey(string host, string actor, Guid world) =>
+            host != actor && PublicKey(host) && PublicKey(actor)
+                ? Prefix + "lan." + host + "." + actor + "." + world.ToString("N") : null;
+
+        private static bool PublicKey(string key)
+        {
+            if (key.Length != 64) return false;
+            foreach (char c in key)
+                if ((c < '0' || c > '9') && (c < 'a' || c > 'f')) return false;
+            return true;
+        }
 
         internal static bool StripFromGuestSnapshot(Dictionary<string, string> data)
         {
@@ -46,7 +55,7 @@ namespace SailwindCoop.Sync
                 if (!Guid.TryParseExact(scope[scope.Length - 1], "N", out var world))
                     throw new FormatException("Invalid Classic personal carrier world.");
                 if (scope.Length == 4 && scope[0] == "lan")
-                    key = LanKey(ClassicCarrierAccount.Pair(scope[1], scope[2]), world);
+                    key = LanKey(scope[1], scope[2], world);
                 else if (scope.Length == 3 && ulong.TryParse(scope[0], NumberStyles.None, CultureInfo.InvariantCulture, out ulong host) &&
                     ulong.TryParse(scope[1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong actor) &&
                     host != 0 && actor != 0 && host != actor)

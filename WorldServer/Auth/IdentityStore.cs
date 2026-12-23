@@ -67,8 +67,8 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        // Paid LAN sessions must not silently mint a different identity when
-        // a key file is lost or corrupt. The caller also checks its local pin.
+        // An owner must not silently get a different identity when the key file
+        // is lost or corrupt. The caller also checks its local pin.
         internal static ClientIdentity ReadExistingKeyFile(string path)
         {
             if (string.IsNullOrWhiteSpace(path))
@@ -76,7 +76,7 @@ namespace SailwindCoop.WorldServer
             return AtomicSaveFile.Read(path, stream =>
             {
                 var key = ReadKeyFileStream(stream);
-                if (stream.Position != stream.Length) throw new InvalidDataException("Unexpected LAN key file data.");
+                if (stream.Position != stream.Length) throw new InvalidDataException("Unexpected identity key file data.");
                 return key;
             }, out _);
         }

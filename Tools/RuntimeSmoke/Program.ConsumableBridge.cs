@@ -123,11 +123,15 @@ internal static partial class Program
                     "native grant/consume path is disconnected");
                 Assert(Calls(route, "HandleConsumablePacket", route, "IsServerReceipt"), "receipts must pass the sender check");
                 // Players may still have a payment without a known outcome in their profile.
-                bool Reaches(string name) => asm.MainModule.Types.Where(t => t.Name == "CoopProfile")
-                    .SelectMany(t => t.NestedTypes.Concat(new[] { t })).SelectMany(t => t.Methods).Where(m => m.HasBody)
-                    .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference r &&
-                        r.Name == name && r.DeclaringType.Name == "ConsumableEscrow");
-                Assert(Reaches("LoadProfile") && Reaches("SaveProfile"), "the profile must keep unresolved consumable payments");
+                var profile = asm.MainModule.Types.Single(t => t.Name == "CoopProfile");
+                int Uses(IEnumerable<MethodDefinition> methods, string journal, string name) => methods.Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions).Count(i => i.Operand is MethodReference r &&
+                        r.Name == name && r.DeclaringType.Name == journal);
+                foreach (string journal in new[] { "ConsumableEscrow", "ClassicCarrierEscrow", "DogPurchaseJournal", "TradeSaleJournal", "CargoTradeJournal" })
+                    // Merging clears the previous character's rows first, then reads this profile's.
+                    Assert(Uses(profile.Methods.Where(m => m.Name == "MergeInto"), journal, "LoadProfile") == 2 &&
+                        Uses(profile.NestedTypes.SelectMany(t => t.Methods).Concat(profile.Methods), journal, "SaveProfile") == 1,
+                        "the profile must read and write unresolved payments: " + journal);
                 // Classic P2P is gone from the whole Mod API: nothing there may reach its transport again.
                 Assert(!asm.MainModule.Types.Where(t => t.Namespace == "SailwindCoop.ModApi").SelectMany(t => t.NestedTypes.Concat(new[] { t }))
                     .SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)

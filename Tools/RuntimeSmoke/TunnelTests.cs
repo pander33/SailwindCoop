@@ -169,9 +169,6 @@ internal static class TunnelTests
                 Pump(() => host.Peers.Count == 3 && steamA.Peers.Count == 1 && steamB.Peers.Count == 1 && lan.Peers.Count == 1,
                      20000, "three clients connect", host, steamA, steamB, lan);
                 Assert(host.Tunnel.LinkCount == 2, "host links " + host.Tunnel.LinkCount);
-                Assert(steamA.Tunnel.ClientHostAccount == 1 && steamB.Tunnel.ClientHostAccount == 1 &&
-                    host.Tunnel.ClientHostAccount == 0 && lan.Tunnel == null,
-                    "private receipts must use the authenticated relay host, not a local LAN endpoint");
                 var endpoints = new HashSet<string>();
                 foreach (NetPeer peer in host.Peers) endpoints.Add(peer.Address + ":" + peer.Port);
                 Assert(endpoints.Count == 3, "the host must see three distinct endpoints");

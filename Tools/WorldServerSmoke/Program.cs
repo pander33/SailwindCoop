@@ -951,6 +951,22 @@ internal static partial class Program
         ClientIdentity id2 = IdentityCrypto.LoadOrCreateKeyFile(keyPath);
         Assert(id1.PlayerId == id2.PlayerId && id1.PublicKey.SequenceEqual(id2.PublicKey), "reloaded identity mismatch");
 
+        void MustNotRead(string path, string why)
+        {
+            try { IdentityCrypto.ReadExistingKeyFile(path); }
+            catch (AggregateException) { return; }
+            throw new Exception(why);
+        }
+        MustNotRead(missingKeyPath, "a missing key was replaced by a new identity");
+        Assert(!File.Exists(missingKeyPath) && !File.Exists(missingKeyPath + ".bak"), "the key reader wrote to a missing path");
+        string brokenKeyPath = Path.Combine(tempRoot, "auth", "broken_identity.key");
+        File.Copy(keyPath, brokenKeyPath + ".bak");
+        File.WriteAllBytes(brokenKeyPath, new byte[] { 1, 2, 3 });
+        Assert(IdentityCrypto.ReadExistingKeyFile(brokenKeyPath).PublicKey.SequenceEqual(id1.PublicKey) &&
+            File.ReadAllBytes(brokenKeyPath).Length == 3, "the backup gave another key or the reader rewrote the primary file");
+        File.Delete(brokenKeyPath + ".bak");
+        MustNotRead(brokenKeyPath, "a corrupt key was replaced by a new identity");
+
         byte[] challenge = new byte[32];
         for (int i = 0; i < challenge.Length; i++) challenge[i] = (byte)(i + 1);
         byte[] payloadHash = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, "w1", id1.PublicKey, challenge);

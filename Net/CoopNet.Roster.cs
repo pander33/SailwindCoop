@@ -297,7 +297,6 @@ namespace SailwindCoop.Net
             return false;
         }
 
-
         internal ulong AuthenticatedClassicSteamId(uint netId)
         {
             if (Role != Role.Host || !OverSteam || netId == 0) return 0;

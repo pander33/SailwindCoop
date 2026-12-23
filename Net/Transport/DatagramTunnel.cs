@@ -89,7 +89,6 @@ namespace SailwindCoop.Net
         public long SentToRelay => Interlocked.Read(ref _toRelay);
         public long ReceivedFromRelay => Interlocked.Read(ref _fromRelay);
         public int LinkCount => _linkCount;
-        internal ulong ClientHostAccount => _running && !_hostMode ? _hostPeer : 0UL;
 
         /// <summary>
         /// Host: the relay id behind an endpoint the LiteNetLib host sees. False for an endpoint that is

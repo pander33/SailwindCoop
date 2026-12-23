@@ -2043,12 +2043,12 @@ namespace SailwindCoop.Net
         DebugForceStorm = 10,
         CommandResult = 100,
         EconomyOfficePayWages = 150,
-        ClassicCarrierTransactions = 151,
+        ClassicCarrierTransactions = 151, // no longer sent; still the tag of fee rows kept in profiles
         EconomyOfficeWagesOrder = 152,
         EconomyOfficeWagesProposal = 153,
         EconomyOfficeWagesResult = 154,
         ClassicNativeRental = 157,
-        ClassicLanCarrier = 161,
+        ClassicLanCarrier = 161, // retired, do not reuse
         VanillaExchange = 162,
         VanillaExchangeResult = 163,
         CanonicalMissionAcceptV1 = 164,

@@ -1670,21 +1670,21 @@ namespace ProtocolSmoke
         private static void TestClassicCarrierStorage(List<string> failures)
         {
             var world = new Guid("0f0e0d0c-0b0a-0908-0706-050403020100");
-            byte[] Row(byte step, bool personal) => new[] { step }.Concat(world.ToByteArray())
+            byte[] Row(byte step, bool personal, bool withdraw = true) => new[] { step }.Concat(world.ToByteArray())
                 .Concat(Guid.Parse("11111111-2222-3333-4444-555555555555").ToByteArray())
                 .Concat(Guid.Parse("66666666-7777-8888-9999-aaaaaaaaaaaa").ToByteArray())
-                .Concat(new[] { 417, 5, 39, 50, 2 }.SelectMany(BitConverter.GetBytes)).Concat(new byte[] { 1 })
+                .Concat(new[] { 417, 5, 39, 50, 2 }.SelectMany(BitConverter.GetBytes)).Concat(new byte[] { (byte)(withdraw ? 1 : 0) })
                 .Concat(personal ? new byte[] { 1 } : new byte[0]).ToArray();
             const string prefix = "SailwindCoop.ClassicCarrierEscrow.v1.";
             string steamKey = prefix + "76561197934567890.76561197934567891." + world.ToString("N");
             string lanKey = prefix + "lan." + new string('a', 64) + "." + new string('b', 64) + "." + world.ToString("N");
-            string held = Convert.ToBase64String(Row(3, true));
-            var profile = new Dictionary<string, string> { [steamKey] = held, [lanKey] = held, ["unrelated"] = "untouched" };
+            string held = Convert.ToBase64String(Row(3, true)), deposit = Convert.ToBase64String(Row(3, true, withdraw: false));
+            var profile = new Dictionary<string, string> { [steamKey] = held, [lanKey] = deposit, ["unrelated"] = "untouched" };
             var escrow = new SailwindCoop.Sync.ClassicCarrierEscrow();
             escrow.LoadProfile(profile);
             var saved = new Dictionary<string, string>();
             escrow.SaveProfile(saved);
-            if (saved.Count != 2 || saved[steamKey] != held || saved[lanKey] != held)
+            if (saved.Count != 2 || saved[steamKey] != held || saved[lanKey] != deposit)
                 failures.Add("Classic cart: a fee set aside by an older version was lost or changed");
             escrow.LoadProfile(null);
             saved.Clear();
@@ -1697,6 +1697,9 @@ namespace ProtocolSmoke
                 new KeyValuePair<string, string>(steamKey, Convert.ToBase64String(Row(3, false))),
                 new KeyValuePair<string, string>(prefix + "1.1." + world.ToString("N"), held),
                 new KeyValuePair<string, string>(prefix + "1.2." + Guid.Empty.ToString("N"), held),
+                new KeyValuePair<string, string>(prefix + "01.2." + world.ToString("N"), held),
+                new KeyValuePair<string, string>(prefix + "lan." + new string('a', 64) + "." + new string('a', 64) + "." + world.ToString("N"), held),
+                new KeyValuePair<string, string>(prefix + "lan." + new string('A', 64) + "." + new string('b', 64) + "." + world.ToString("N"), held),
             })
                 try
                 {
