@@ -78,7 +78,7 @@ internal static partial class Program
                 // Pin gameplay ordering and behavior, not incidental positions of optional mods.
                 // A step with its old display name but a no-op/wrong target must fail too.
                 string[] requiredOrder = {
-                    "SaveTransfer.TickSend", "Mods.Tick", "Pause.Tick", "HostPause.Tick", "Shipyard.Tick",
+                    "Mods.Tick", "Pause.Tick", "HostPause.Tick", "Shipyard.Tick",
                     "Boats.Tick", "Boats.ApplyRemote", "NpcBoats.TickHost", "NpcBoats.ApplyRemote",
                     "Env.Tick", "CrestWater.TickHost", "Storms.Tick", "Sleep.Tick", "Missions.Tick",
                     "Controls.Tick", "Controls.ApplyClient", "Players.ApplyRemotes", "Anchor.Tick",
@@ -89,7 +89,7 @@ internal static partial class Program
                 var requiredNames = new HashSet<string>(requiredOrder, StringComparer.Ordinal);
                 Assert(names.Where(requiredNames.Contains).SequenceEqual(requiredOrder),
                     "the actual registry must settle pause/boat/world before player and item poses");
-                Assert(Calls("SaveTransfer.TickSend", "SaveTransferSync", "TickSend") &&
+                Assert(!names.Contains("SaveTransfer.TickSend") &&
                     Calls("Mods.Tick", "ModSync", "Tick") &&
                     Calls("HostPause.Tick", "HostPauseSync", "Tick") &&
                     Calls("Boats.ApplyRemote", "BoatSync", "ApplyRemote") &&
@@ -105,7 +105,6 @@ internal static partial class Program
                         !Get("CanSaveDetachedClassicProfile") && !Get("BlocksDedicatedSteamJoinWhileHosting") &&
                         coopType.GetProperty("Net").GetValue(coop) == null,
                         context + ": real Solo/Steam gates and detached profile ownership with no Classic transport");
-                    runs["SaveTransfer.TickSend"]();
                     runs["Mods.Tick"]();
                     runs["CrestWater.TickHost"](); // no assigned local authority means no Unity sampling
                 }

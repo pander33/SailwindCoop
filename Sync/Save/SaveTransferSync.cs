@@ -12,23 +12,11 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Streams the host's world save to a joining client and loads it there with the client's own
-    /// character profile overlaid (see <see cref="CoopProfile"/>). This is how the guest ends up in
-    /// the HOST's world — the same islands, economy and (far-away) boat position — instead of needing
-    /// a copy of the host's save on disk.
-    ///
-    /// <para><b>Host:</b> <see cref="SendSaveTo"/> serializes the host's current save file into
-    /// reliable, ordered chunks (Begin → Chunk* → End).</para>
-    /// <para><b>Client:</b> reassembles the bytes, deserializes the host <see cref="SaveContainer"/>,
-    /// merges its profile, writes the merged save to the coop slot and triggers the game's normal
-    /// load flow through <c>StartMenu</c>.</para>
+    /// Retained guest-side slot and staging lifecycle. WorldServer joins use ClientBootstrapSynthesizer.
     /// </summary>
     public sealed class SaveTransferSync
     {
         private const int ChunkSize = 16 * 1024;
-        private const int MaxOutboundQueue = 96;
-        private const int MaxChunksPerFrame = 16;
-
         private static readonly FieldInfo StartMenuAnimsPlaying =
             typeof(StartMenu).GetField("animsPlaying", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly MethodInfo StartMenuLoadGame =
@@ -40,27 +28,11 @@ namespace SailwindCoop.Sync
         private const int MaxSaveBytes = 256 * 1024 * 1024;
         private const int MaxChunkCount = MaxSaveBytes / ChunkSize + 16;
         private const float RegistryWaitSeconds = 5f;
-        private const long OutboundStallTimeoutMs = 60000;
         public const int FastResumeRawSentinel = -1;
         public const int FastResumeRejectRawSentinel = -2;
         public const string LiveHostSessionModKey = "SailwindCoop.LiveHostSession";
 
-        private sealed class OutboundSnapshot
-        {
-            public NetPeer Peer;
-            public uint NetId;
-            public byte[] Bytes;
-            public int Count;
-            public int NextIndex;
-            public long LastProgressTick;
-            public string Suffix;
-        }
-
         private readonly CoopNet _classicNet;
-        private readonly List<OutboundSnapshot> _outboundStreams = new List<OutboundSnapshot>();
-        private readonly byte[] _chunkSlice = new byte[ChunkSize];
-        private readonly SaveSnapshotChunkMsg _outboundChunkMsg = new SaveSnapshotChunkMsg();
-
         /// <summary>Which save slot (0..6) the client writes the merged host world into and loads.
         /// 6 (default) is a dedicated hidden co-op slot (slot6.save) that does not touch vanilla slots 0..5.</summary>
         public int CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
@@ -109,11 +81,8 @@ namespace SailwindCoop.Sync
         public bool Failed { get; private set; }
 
         public bool Receiving => _receiving;
-        public bool Sending => _outboundStreams.Count > 0;
         public bool CheckingWorldCompatibility { get; private set; }
         public float Progress => _expectedChunks > 0 ? (float)_receivedChunks / _expectedChunks : 0f;
-        public event Action<uint> OnSendCompleted;
-        public event Action<uint> OnSendFailed;
         public Action OnFastResumeCompleted;
         public Action OnFastReconnectFallbackRequired;
         public Func<bool> CanCompleteFastResume;
@@ -132,220 +101,8 @@ namespace SailwindCoop.Sync
         internal SaveTransferSync() { }
         public SaveTransferSync(CoopNet net) { _classicNet = net; }
 
-        // Host: serialize + stream the current save file.
-
-        internal bool TryPrepareWorldCompatibility(out byte[] data, out string problem)
-        {
-            data = null;
-            try
-            {
-                if (!SharedPrefabRegistry.TryGetDirectory(out var entries))
-                    throw new InvalidDataException("the host's item registry is not ready");
-                var manifest = new JoinWorldManifest();
-                SharedPrefabRegistry.Capture(entries, manifest);
-                ShatteredSeasCompat.CaptureWorldBoats(manifest);
-                manifest.TerraWorld = TerraIncognitaCompat.CaptureHostWorld();
-                data = manifest.Encode();
-                problem = null;
-                return true;
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogWarning("[SaveTransfer] Could not verify the host's world: " + e);
-                problem = "Join failed: " + e.Message + ".";
-                return false;
-            }
-        }
-
-        /// <summary>Streams the given serialized SaveContainer bytes to one client.</summary>
-        public void SendSaveTo(NetPeer peer, byte[] bytes, byte[] worldCompatibility)
-        {
-            if (_classicNet == null) return;
-            SendSaveTo(peer, 0, bytes, SaveCompression.Pack(bytes), worldCompatibility);
-        }
-
-        internal void SendSaveTo(NetPeer peer, uint netId, byte[] bytes, byte[] packed, byte[] worldCompatibility)
-        {
-            if (_classicNet == null) return;
-            if (peer == null || bytes == null || bytes.Length == 0)
-            {
-                Plugin.Logger.LogWarning("[SaveTransfer] Nothing to send to client (empty save)");
-                return;
-            }
-
-            // The host stays frozen until the client has the whole snapshot, and a reliable channel
-            // moves a fixed amount per round trip: fewer bytes is a shorter freeze on a slow link.
-            int rawLength = bytes.Length;
-            if (packed != null && packed.Length > 0 && packed.Length < rawLength) bytes = packed;
-            else
-            {
-                packed = null;
-                Plugin.Logger.LogWarning("[SaveTransfer] World snapshot not compressed, sending " + rawLength + " bytes as is");
-            }
-
-            int count = (bytes.Length + ChunkSize - 1) / ChunkSize;
-            peer.Send(new SaveSnapshotBeginMsg
-            {
-                TotalBytes = bytes.Length,
-                ChunkCount = count,
-                GameVersion = HostGameVersion(),
-                RawBytes = packed != null ? rawLength : 0,
-                WorldCompatibility = worldCompatibility,
-            }, DeliveryMethod.ReliableOrdered);
-
-            for (int i = _outboundStreams.Count - 1; i >= 0; i--)
-                if (ReferenceEquals(_outboundStreams[i].Peer, peer) || (netId != 0 && _outboundStreams[i].NetId == netId))
-                    _outboundStreams.RemoveAt(i);
-
-            _outboundStreams.Add(new OutboundSnapshot
-            {
-                Peer = peer,
-                NetId = netId,
-                Bytes = bytes,
-                Count = count,
-                NextIndex = 0,
-                LastProgressTick = _classicNet.Clock.LocalTick,
-                Suffix = packed != null ? " (gzip of " + rawLength + ")" : "",
-            });
-            TickSend();
-        }
-
-        public void SendFastResumeTo(NetPeer peer, uint netId, byte[] worldCompatibility)
-        {
-            if (_classicNet?.Role != Role.Host || peer == null) return;
-            peer.Send(new SaveSnapshotBeginMsg
-            {
-                TotalBytes = 0,
-                ChunkCount = 0,
-                GameVersion = HostGameVersion(),
-                RawBytes = FastResumeRawSentinel,
-                WorldCompatibility = worldCompatibility ?? Array.Empty<byte>(),
-            }, DeliveryMethod.ReliableOrdered);
-            Plugin.Logger.LogInfo("[SaveTransfer] Sent fast in-place world resume to NetId=" + netId);
-            if (netId != 0)
-            {
-                try { OnSendCompleted?.Invoke(netId); }
-                catch (Exception e) { Plugin.Logger.LogWarning("[SaveTransfer] OnSendCompleted: " + e.Message); }
-            }
-        }
-
-        public void SendFastResumeRejectTo(NetPeer peer, uint netId)
-        {
-            if (_classicNet?.Role != Role.Host || peer == null) return;
-            peer.Send(new SaveSnapshotBeginMsg
-            {
-                TotalBytes = 0,
-                ChunkCount = 0,
-                GameVersion = HostGameVersion(),
-                RawBytes = FastResumeRejectRawSentinel,
-                WorldCompatibility = Array.Empty<byte>(),
-            }, DeliveryMethod.ReliableOrdered);
-            Plugin.Logger.LogInfo("[SaveTransfer] Rejected stale fast-reconnect request from NetId=" + netId + " without host pause or save");
-        }
-
-        public void ClearRemoteActor(uint netId)
-        {
-            if (netId == 0) return;
-            for (int i = _outboundStreams.Count - 1; i >= 0; i--)
-                if (_outboundStreams[i].NetId == netId) _outboundStreams.RemoveAt(i);
-        }
-
-        public void TickSend()
-        {
-            if (_classicNet?.Role != Role.Host || _classicNet.State != LinkState.Connected || _outboundStreams.Count == 0) return;
-            for (int s = _outboundStreams.Count - 1; s >= 0; s--)
-            {
-                var stream = _outboundStreams[s];
-                var peer = stream.Peer;
-                if (peer == null || peer.ConnectionState != ConnectionState.Connected)
-                {
-                    _outboundStreams.RemoveAt(s);
-                    continue;
-                }
-                int sentThisTick = 0;
-                while (stream.NextIndex < stream.Count &&
-                       sentThisTick < MaxChunksPerFrame &&
-                       peer.GetPacketsCountInReliableQueue(PeerExt.FileTransferChannel, true) < MaxOutboundQueue)
-                {
-                    int idx = stream.NextIndex++;
-                    int offset = idx * ChunkSize;
-                    int len = Math.Min(ChunkSize, stream.Bytes.Length - offset);
-                    byte[] data;
-                    if (len == ChunkSize)
-                    {
-                        Buffer.BlockCopy(stream.Bytes, offset, _chunkSlice, 0, len);
-                        data = _chunkSlice;
-                    }
-                    else
-                    {
-                        data = new byte[len];
-                        Buffer.BlockCopy(stream.Bytes, offset, data, 0, len);
-                    }
-                    _outboundChunkMsg.Index = idx;
-                    _outboundChunkMsg.Data = data;
-                    peer.Send(_outboundChunkMsg, DeliveryMethod.ReliableOrdered);
-                    _outboundChunkMsg.Data = Array.Empty<byte>();
-                    sentThisTick++;
-                }
-                if (sentThisTick > 0)
-                    stream.LastProgressTick = _classicNet.Clock.LocalTick;
-                else if (stream.NextIndex < stream.Count &&
-                         _classicNet.Clock.LocalTick - stream.LastProgressTick > OutboundStallTimeoutMs)
-                {
-                    Plugin.Logger.LogWarning("[SaveTransfer] Aborting stalled save transfer for NetId=" + stream.NetId);
-                    _outboundStreams.RemoveAt(s);
-                    try { peer.Send(new SaveSnapshotEndMsg { Ok = false }, DeliveryMethod.ReliableOrdered); } catch { }
-                    try { peer.Disconnect(); } catch { }
-                    if (stream.NetId != 0)
-                    {
-                        try { OnSendFailed?.Invoke(stream.NetId); }
-                        catch (Exception e) { Plugin.Logger.LogWarning("[SaveTransfer] OnSendFailed: " + e.Message); }
-                    }
-                    continue;
-                }
-                if (stream.NextIndex >= stream.Count)
-                {
-                    peer.Send(new SaveSnapshotEndMsg { Ok = true }, DeliveryMethod.ReliableOrdered);
-                    Plugin.Logger.LogInfo("[SaveTransfer] Sent host save to client: " + stream.Bytes.Length +
-                                          " bytes in " + stream.Count + " chunks" + stream.Suffix);
-                    _outboundStreams.RemoveAt(s);
-                    if (stream.NetId != 0)
-                    {
-                        try { OnSendCompleted?.Invoke(stream.NetId); }
-                        catch (Exception e) { Plugin.Logger.LogWarning("[SaveTransfer] OnSendCompleted: " + e.Message); }
-                    }
-                }
-            }
-        }
-
-        /// <summary>Reads the host's current save file bytes (the world the client will join).</summary>
-        public static byte[] ReadHostSaveBytes()
-        {
-            try
-            {
-                using (var source = SavePatches.OpenCurrentWorldRead())
-                using (var reader = new BinaryReader(source))
-                {
-                    int length = checked((int)source.Length);
-                    byte[] snapshot = reader.ReadBytes(length);
-                    if (snapshot.Length != length) throw new EndOfStreamException("Host save ended before its reported length.");
-                    return snapshot;
-                }
-            }
-            catch (FileNotFoundException e)
-            {
-                Plugin.Logger.LogWarning("[SaveTransfer] Host save file not found: " + e.FileName);
-                return null;
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger.LogError("[SaveTransfer] Failed to read host save: " + e);
-                return null;
-            }
-        }
-
         /// <summary>True while <c>SaveLoadManager.DoSaveGame</c> is mid-write (its private <c>busy</c> flag).
-        /// Used to wait for a forced host save to finish before reading the file off disk.</summary>
+        /// Used by native transitions that must not interrupt a local save.</summary>
         public static bool HostSaveBusy()
         {
             try
@@ -628,9 +385,6 @@ namespace SailwindCoop.Sync
                 : "";
         }
 
-        internal static byte[] StampLiveSessionToken(byte[] saveBytes, Guid liveSessionGuid) =>
-            ClassicGuestSnapshot.Sanitize(saveBytes, LiveHostSessionModKey, liveSessionGuid);
-
         private void VerifyAndApplyHostSave(byte[] bytes)
         {
             if (_loadPending) throw new InvalidOperationException("A host world is already loading");
@@ -729,11 +483,7 @@ namespace SailwindCoop.Sync
 
             ItemSync.Instance?.SetSaveBaseline(host.savedPrefabs);
             _pendingLoadedWorldToken = ExtractWorldToken(host);
-            host.modData?.Remove(LiveHostSessionModKey);
-            ClassicEconomyReputation.StripFromGuestSnapshot(host.modData);
-            ClassicCarrierJournal.StripFromGuestSnapshot(host.modData);
-            ClassicCarrierEscrow.StripFromGuestSnapshot(host.modData);
-            ClassicRentalJournal.StripFromGuestSnapshot(host.modData);
+            ClassicGuestSnapshot.RemovePrivateEntries(host.modData);
             CoopProfile.MergeInto(host);
             string itemProblem = SharedPrefabRegistry.PersonalItemProblem(entries, host);
             if (itemProblem != null)
@@ -975,8 +725,6 @@ namespace SailwindCoop.Sync
             _worldManifest = null;
             _assembled = null;
             _receivedMask = null;
-            _outboundStreams.Clear();
-            _outboundChunkMsg.Data = Array.Empty<byte>();
             _receiving = false;
             _receivedChunks = 0;
             _expectedChunks = 0;

@@ -130,7 +130,7 @@ namespace SailwindCoop.Runtime
         private readonly LinkHealthMonitor _linkHealth = new LinkHealthMonitor();
         private string _linkPeerLabel = "";
         internal bool LinkWarningsSuspended => GameState.currentlyLoading ||
-            SaveTransfer?.Receiving == true || SaveTransfer?.Sending == true ||
+            SaveTransfer?.Receiving == true ||
             HostPause?.Frozen == true || Pause?.Active == true;
         private DebugPanel _debugPanel;
         private AvatarSelectUI _avatarUI;
@@ -171,7 +171,7 @@ namespace SailwindCoop.Runtime
         private float _transferFailedAt = -1f;
         private CoopLog.Repeat _joinFlowFailures;
         private string _loadedHostWorldToken = "";
-        private System.Guid _hostLiveSessionGuid;
+        private int _sessionGen;
         private JoinTarget _loadedHostTarget;
         private JoinTarget _loadedDedicatedTarget;
         private string _loadedDedicatedWorldId = "";
@@ -480,12 +480,6 @@ namespace SailwindCoop.Runtime
             Shipyard.Dispatch = OnGameMessage;
             Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); WorldAudioOcclusion.Clear(); };
             SaveTransfer = new SaveTransferSync() { CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot };
-            SaveTransfer.OnSendCompleted += doneNetId => Net?.SetMemberState(doneNetId, MemberJoinState.LoadingWorld);
-            SaveTransfer.OnSendFailed += failedNetId =>
-            {
-                Pause.Release(failedNetId);
-                Net?.SetMemberState(failedNetId, MemberJoinState.Failed);
-            };
             // Two facts, not one: the loaded world is a host's copy whenever the load finished, and
             // the guest is in that host's session only if the session outlived the load.
             SaveTransfer.OnSaveLoaded += current =>
@@ -834,7 +828,6 @@ namespace SailwindCoop.Runtime
             var steps = new System.Collections.Generic.List<SyncStep>(42)
             {
                 // Touches no game object: file chunks for a joining client and the download watchdog.
-                new SyncStep("SaveTransfer.TickSend", () => SaveTransfer?.TickSend()),
                 new SyncStep("Mods.Tick", () => Mods.Tick()),
                 new SyncStep("Pause.Tick", () => Pause.Tick()),
                 // PollEvents has already applied the latest pause and environment packets.
@@ -1198,7 +1191,6 @@ namespace SailwindCoop.Runtime
 
             if (ClientAwaitingWorldSync)
             {
-                SaveTransfer?.TickSend();
                 Mods?.Tick();
                 Pause?.Tick();
                 try { Voice?.TickIdlePreview(AllowVoiceKeybinds()); }

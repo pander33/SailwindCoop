@@ -98,7 +98,6 @@ internal static partial class Program
                 }
                 object begin = Packet("OnBegin", "TotalBytes", 1);
                 begin.GetType().GetField("ChunkCount").SetValue(begin, 1);
-                Invoke("TickSend");
                 Invoke("OnBegin", begin);
                 Invoke("OnChunk", Packet("OnChunk", "Data", new byte[] { 1 }));
                 Invoke("OnEnd", Packet("OnEnd", "Ok", true));

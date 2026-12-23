@@ -366,19 +366,8 @@ namespace SailwindCoop.Runtime
                 Notice("Partial sync in this session (incomplete patches): " + PatchHealth.DegradedSets + ". See BepInEx/LogOutput.log.");
         }
 
-        private System.Guid EnsureHostLiveSessionGuid()
-        {
-            if (GameState.modData == null) GameState.modData = new System.Collections.Generic.Dictionary<string, string>();
-            DiceJournal.Associate(GameState.modData);
-            if (_hostLiveSessionGuid == System.Guid.Empty)
-                _hostLiveSessionGuid = System.Guid.NewGuid();
-            GameState.modData[SaveTransferSync.LiveHostSessionModKey] = _hostLiveSessionGuid.ToString("N");
-            return _hostLiveSessionGuid;
-        }
-
         internal void NotifyWorldChanging()
         {
-            _hostLiveSessionGuid = System.Guid.Empty;
             GameState.modData?.Remove(SaveTransferSync.LiveHostSessionModKey);
         }
 
@@ -592,41 +581,6 @@ namespace SailwindCoop.Runtime
                 elapsedOfflineSec,
                 GameState.recovering,
                 GameState.currentShipyard != null);
-        }
-
-        private void HandleHostProceed(LiteNetLib.NetPeer peer, uint netId)
-        {
-            if (TryFastResumePeer(peer, netId)) return;
-            if (Net != null && Net.TryGetPeerWorldId(netId, out string clientToken) && !string.IsNullOrEmpty(clientToken))
-            {
-                SaveTransfer?.SendFastResumeRejectTo(peer, netId);
-                return;
-            }
-            StartCoroutine(StreamSaveToClient(peer, netId));
-        }
-
-        private bool TryFastResumePeer(LiteNetLib.NetPeer peer, uint netId)
-        {
-            if (Net == null || Net.Role != Role.Host || peer == null ||
-                peer.ConnectionState != LiteNetLib.ConnectionState.Connected || netId == 0)
-                return false;
-            if (!GameState.playing || GameState.currentlyLoading || SavePatches.CurrentSlotSaveFailed)
-                return false;
-            if (!Net.TryGetPeerWorldId(netId, out string clientToken) ||
-                !FastReconnectPolicy.TryParseWorldToken(clientToken, out _, out _))
-                return false;
-
-            string hostToken = FastReconnectPolicy.BuildWorldToken(EnsureHostLiveSessionGuid(), SaveTransferSync.HostGameVersion());
-            if (!FastReconnectPolicy.TokensMatch(clientToken, hostToken))
-                return false;
-
-            if (SaveTransfer == null || !SaveTransfer.TryPrepareWorldCompatibility(out byte[] worldCompatibility, out _))
-                return false;
-
-            Plugin.Logger.LogInfo("[Coop] Fast-resuming client NetId=" + netId + " in-place without world pause or save streaming");
-            Net.SetMemberState(netId, MemberJoinState.ReceivingWorld);
-            SaveTransfer.SendFastResumeTo(peer, netId, worldCompatibility);
-            return true;
         }
 
         private void HandleFastResumeCompleted()
@@ -2127,10 +2081,7 @@ namespace SailwindCoop.Runtime
             // HelloExtAck still mirrors effective features for older gameplay consumers.
             if (Net != null) Net.HostModFeatures = ModFeatures.None;
             Pause?.Clear();
-            // An in-flight StreamSaveToClient is now pointless (its peer is going away) and must not
-            // leave the queue slot held for the next session.
             _sessionGen++;
-            ResetJoinStreaming();
             bool keepFailedState = preserveDedicatedFailure && Dedicated != null && Dedicated.State == DedicatedClientState.Failed;
 #if EMBEDDED_HOST_PREVIEW
             // Only the teardown between a lost connection and its next attempt keeps the lost Relay route.

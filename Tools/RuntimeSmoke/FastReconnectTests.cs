@@ -100,71 +100,96 @@ internal static class FastReconnectTests
                 true, false, false, false, true, false, false, false, 5.0, recovering: true), "recovering allowed");
         });
 
-        test("Classic guest snapshots redact private reputation from disk bytes before transfer",
+        test("Retained guest copy drops old host-private rows without changing the saved source",
             () => withRuntime(VerifyClassicGuestSnapshot));
-        test("fast in-place reconnect host, fallback, handshake, and reconciliation paths are wired", VerifyFastReconnectWiring);
+        test("Dedicated and Embedded only accept WorldServer template chunks during bootstrap",
+            () => withRuntime(VerifyWorldServerTemplateIngress));
+        test("fast reconnect, fallback, handshake and reconciliation without a Classic host sender", VerifyFastReconnectWiring);
         test("WorldPortCatalog resolves 32 ports, ships/houses, 50% sell refund, and compass LocationHint",
             () => VerifyWorldPortCatalog(findRepoRoot(), resolveGameRootDir(findRepoRoot())));
     }
 
     private static void VerifyClassicGuestSnapshot(Assembly plugin)
     {
-        const string key = "SailwindCoop.LiveHostSession";
-        const string privateKey = "SailwindCoop.EO.FeeReputation.Steam.76561234567890123";
-        const string cartReceipt = "SailwindCoop.ClassicCarrier.v1.11223344556677889900aabbccddeeff.76561234567890123.latest";
-        const string rentalReceipt = "SailwindCoop.EoRental1.0110000100001234.11223344556677889900aabbccddeeff";
-        var token = Guid.NewGuid();
-        var type = plugin.GetType("SailwindCoop.Sync.SaveTransferSync", true);
-        var stamp = type.GetMethod("StampLiveSessionToken", BindingFlags.Static | BindingFlags.NonPublic);
+        const string marker = "SailwindCoop.LiveHostSession";
+        var saved = new Dictionary<string, string>
+        {
+            [marker] = Guid.NewGuid().ToString("N"),
+            ["SailwindCoop.EO.FeeReputation.Steam.76561234567890123"] = "30,40,50,100",
+            ["SailwindCoop.ClassicCarrier.v1.11223344556677889900aabbccddeeff.76561234567890123.latest"] = "receipt",
+            ["SailwindCoop.ClassicCarrierEscrow.v1.11.22.11223344556677889900aabbccddeeff"] = "pending",
+            ["SailwindCoop.EoRental1.0110000100001234.11223344556677889900aabbccddeeff"] = "rental",
+            ["third.party.key"] = "untouched",
+        };
         var native = Assembly.Load(plugin.GetReferencedAssemblies().Single(refId => refId.Name == "Assembly-CSharp"));
         var save = native.GetType("SaveContainer", true);
-        var modData = save.GetField("modData");
-        byte[] Sanitize(byte[] data, Guid active) => (byte[])stamp.Invoke(null, new object[] { data, active });
-        byte[] Serialize(object value)
-        {
-            using (var stream = new MemoryStream())
-            {
-                new BinaryFormatter().Serialize(stream, value);
-                return stream.ToArray();
-            }
-        }
-        Dictionary<string, string> Read(byte[] data)
-        {
-            using (var stream = new MemoryStream(data))
-                return (Dictionary<string, string>)modData.GetValue(new BinaryFormatter().Deserialize(stream));
-        }
+        var field = save.GetField("modData");
         var disk = FormatterServices.GetUninitializedObject(save);
-        modData.SetValue(disk, new Dictionary<string, string>
+        field.SetValue(disk, saved);
+        using var source = new MemoryStream();
+        var formatter = new BinaryFormatter();
+        formatter.Serialize(source, disk);
+        var helper = plugin.GetType("SailwindCoop.Sync.ClassicGuestSnapshot", true)
+            .GetMethod("RemovePrivateEntries", BindingFlags.Static | BindingFlags.NonPublic);
+        source.Position = 0;
+        var copy = (Dictionary<string, string>)field.GetValue(formatter.Deserialize(source));
+        helper.Invoke(null, new object[] { copy });
+        Assert(copy.Count == 1 && copy["third.party.key"] == "untouched", "retain unrelated guest metadata");
+        helper.Invoke(null, new object[] { null });
+        source.Position = 0;
+        var reread = (Dictionary<string, string>)field.GetValue(formatter.Deserialize(source));
+        Assert(reread.Count == saved.Count && saved.All(row => reread[row.Key] == row.Value),
+            "old pending records on the source disk image must remain unchanged");
+    }
+
+    private static void VerifyWorldServerTemplateIngress(Assembly plugin)
+    {
+        const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var sessionType = plugin.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+        var context = plugin.GetType("SailwindCoop.Sync.CoopSessionContext", true);
+        var netType = plugin.GetType("SailwindCoop.Net.MsgType", true);
+        foreach (bool owner in new[] { false, true })
         {
-            [privateKey] = "30,40,50,100",
-            [cartReceipt] = "1def0000000000000000000000000000",
-            [rentalReceipt] = "private-rental-checkpoint-row",
-            [key] = token.ToString("N"),
-            ["test.ordinary"] = "untouched",
-        });
-        byte[] original = Serialize(disk);
-        foreach (var active in new[] { Guid.Empty, token })
-        {
-            var clean = Read(Sanitize(original, active));
-            Assert(!clean.ContainsKey(privateKey) && !clean.ContainsKey(cartReceipt) && !clean.ContainsKey(rentalReceipt) &&
-                clean["test.ordinary"] == "untouched",
-                "actual disk ledger must be stripped even with no token or a matching token");
-            Assert(clean.ContainsKey(key) == (active != Guid.Empty), "resume token presence mismatch");
-        }
-        Assert(Read(original).ContainsKey(privateKey), "source disk bytes were modified");
-        modData.SetValue(disk, null);
-        byte[] legacy = Serialize(disk);
-        Assert(ReferenceEquals(legacy, Sanitize(legacy, Guid.Empty)),
-            "valid clean legacy snapshot can be forwarded unchanged only after successful parsing");
-        Assert(Read(Sanitize(legacy, token))[key] == token.ToString("N"),
-            "legacy snapshot did not get live-session token");
-        foreach (byte[] invalid in new[] { Array.Empty<byte>(), new byte[] { 1, 2, 3 }, Serialize("not a SaveContainer") })
-        {
-            bool refused = false;
-            try { Sanitize(invalid, Guid.Empty); }
-            catch (TargetInvocationException error) when (error.InnerException is SerializationException ||
-                    error.InnerException is InvalidDataException) { refused = true; }
-            Assert(refused, "invalid or unparseable disk contents could fall back to raw bytes");
+            object client = Activator.CreateInstance(sessionType, Activator.CreateInstance(context), null, null, null);
+            sessionType.GetProperty("IsLocalEmbeddedOwner", Hidden).SetValue(client, owner);
+            var state = sessionType.GetProperty("State");
+            state.SetValue(client, Enum.Parse(state.PropertyType, "FetchingTemplate"));
+            object synth = sessionType.GetProperty("Bootstrap").GetValue(client);
+            object chunks = synth.GetType().GetField("_templateChunks", Hidden).GetValue(synth);
+            byte[] expected = { 8, 13, 21, 34 };
+            chunks.GetType().GetMethod("Begin", Hidden).Invoke(chunks, new object[] { expected.Length, 1 });
+
+            var dispatch = sessionType.GetMethod("HandleMessage", Hidden);
+            object Message(string name) => Activator.CreateInstance(plugin.GetType("SailwindCoop.Net." + name + "Msg", true));
+            void Receive(string name, object packet) =>
+                dispatch.Invoke(client, new[] { Enum.Parse(netType, name), packet, null });
+            int forwarded = 0;
+            var callback = sessionType.GetField("OnGameMessage");
+            var parameters = callback.FieldType.GetMethod("Invoke").GetParameters().Select(p =>
+                System.Linq.Expressions.Expression.Parameter(p.ParameterType, p.Name)).ToArray();
+            var observer = System.Linq.Expressions.Expression.Invoke(
+                System.Linq.Expressions.Expression.Constant(new Action(() => forwarded++)));
+            callback.SetValue(client, System.Linq.Expressions.Expression.Lambda(callback.FieldType, observer, parameters).Compile());
+
+            Receive("AvatarChange", Message("AvatarChange"));
+            Assert(forwarded == 1, "control: real gameplay fallback reaches the observer");
+            foreach (string phase in new[] { "FetchingTemplate", "WaitingCatchUp", "Playing" })
+            {
+                state.SetValue(client, Enum.Parse(state.PropertyType, phase));
+                foreach (string name in new[] { "SaveSnapshotBegin", "SaveSnapshotChunk", "SaveSnapshotEnd", "ClientWorldLoaded" })
+                    Receive(name, Message(name));
+                Assert(forwarded == 1 && state.GetValue(client).ToString() == phase,
+                    "no stale whole-slot event, load or session change in " + phase + ", owner=" + owner);
+            }
+            state.SetValue(client, Enum.Parse(state.PropertyType, "FetchingTemplate"));
+            object frame = Message("TemplateChunk");
+            frame.GetType().GetField("ChunkIndex").SetValue(frame, 0);
+            frame.GetType().GetField("Data").SetValue(frame, expected);
+            Receive("TemplateChunk", frame);
+            object[] answer = { null };
+            Assert((bool)chunks.GetType().GetMethod("Finish", Hidden).Invoke(chunks, answer) &&
+                ((byte[])answer[0]).SequenceEqual(expected) && forwarded == 1,
+                "same live WorldServer ingress still assembles the requested bytes, owner=" + owner);
         }
     }
 
@@ -204,41 +229,17 @@ internal static class FastReconnectTests
             var diceInput = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DiceTableInput");
             var itemCatch = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemCatchSync");
 
-            // Host fast-resume: HandleHostProceed tries TryFastResumePeer first, sends FastResumeRejectRawSentinel
-            // immediately if the peer supplied a mismatched token, and only falls through to StreamSaveToClient otherwise.
-            var hostProceed = Method(coop, "HandleHostProceed");
-            var tryFast = Method(coop, "TryFastResumePeer");
-            var sendFast = Method(transfer, "SendFastResumeTo");
-            var sendReject = Method(transfer, "SendFastResumeRejectTo");
-            Assert(CalledBefore(hostProceed, "TryFastResumePeer", "StreamSaveToClient") &&
-                Calls(hostProceed, "TryGetPeerWorldId") && Calls(hostProceed, "SendFastResumeRejectTo"),
-                "HandleHostProceed must try TryFastResumePeer, reject stale client tokens via SendFastResumeRejectTo, else stream save");
-            Assert(Calls(tryFast, "TryGetPeerWorldId") && Calls(tryFast, "EnsureHostLiveSessionGuid") &&
-                Calls(tryFast, "TryPrepareWorldCompatibility") && Calls(tryFast, "SendFastResumeTo"),
-                "TryFastResumePeer missing world token verification or SendFastResumeTo");
-            Assert(!Calls(tryFast, "Hold") && !Calls(tryFast, "SaveGame") && !Calls(tryFast, "StreamSaveToClient"),
-                "TryFastResumePeer must not pause world, run SaveGame, or start StreamSaveToClient");
-            Assert(!Calls(sendFast, "Hold") && !Calls(sendFast, "SaveGame") &&
-                !Calls(sendReject, "Hold") && !Calls(sendReject, "SaveGame"),
-                "SendFastResumeTo and SendFastResumeRejectTo must not pause world or call SaveGame");
-            Assert(sendFast.Body.Instructions.Any(i => i.Operand is MethodReference m &&
-                m.DeclaringType.Name == "SaveSnapshotBeginMsg" && m.Name == ".ctor") &&
-                sendReject.Body.Instructions.Any(i => i.Operand is MethodReference m &&
-                m.DeclaringType.Name == "SaveSnapshotBeginMsg" && m.Name == ".ctor"),
-                "SendFastResumeTo and SendFastResumeRejectTo must send SaveSnapshotBeginMsg");
-
-            // Host stamps ephemeral SailwindCoop.LiveHostSession GUID on start, initial save stream (even unforced),
-            // and rotates/clears it on world change and teardown.
-            Assert(!Calls(Method(coop, "StartHostSession"), "EnsureHostLiveSessionGuid"),
-                "retired host entry must not create a peer session");
-            Assert(AllMethods(coop).Any(m => m.HasBody && Calls(m, "ReadHostSaveBytes") && Calls(m, "EnsureHostLiveSessionGuid")),
-                "StreamSaveToClientInner must capture live host session GUID before reading save bytes");
-            Assert(AllMethods(coop).Any(m => m.HasBody && Calls(m, "StampLiveSessionToken") && Calls(m, "Pack")),
-                "StreamSaveToClientInner background task must call StampLiveSessionToken before Pack");
+            var removed = new[] { "HandleHostProceed", "TryFastResumePeer", "StreamSaveToClient",
+                "StreamSaveToClientInner", "EnsureHostLiveSessionGuid", "SendFastResumeTo", "SendFastResumeRejectTo",
+                "ReadHostSaveBytes", "StampLiveSessionToken", "TickSend", "SendSaveTo" };
+            Assert(!coop.Methods.Concat(transfer.Methods).Any(m => removed.Contains(m.Name)),
+                "no full-slot host-save stream, token producer, pause queue or outbound sender remains");
+            Assert(CalledBefore(Method(transfer, "ApplyHostSave"), "RemovePrivateEntries", "MergeInto"),
+                "retained guest file handling drops host-private fields before applying the local profile");
             Assert(Calls(Method(coop, "ReloadGameScenes"), "NotifyWorldChanging") &&
                 Calls(Method(coop, "TeardownSession"), "NotifyWorldChanging") &&
                 AllMethods(dicePatches).Any(m => m.HasBody && Calls(m, "NotifyWorldChanging")),
-                "World load, new game, ReloadGameScenes, and TeardownSession must invalidate ephemeral live host session GUID");
+                "World load, new game, ReloadGameScenes, and TeardownSession must discard any previously persisted host marker");
 
             // Client fallback: TriggerFastReconnectFallback notifies host before Raise -> ExecuteFastReconnectFallback -> BeginWorldJoin.
             var onBegin = Method(transfer, "OnBegin");
@@ -348,7 +349,11 @@ internal static class FastReconnectTests
             Assert(Calls(Method(items, "ReleaseUnsharedCollision"), "CollectPersonalBeltIds"),
                 "ItemSync.ReleaseUnsharedCollision must exclude personal belt IDs");
             var onGameMessage = Method(coop, "OnGameMessage");
-            Assert(Calls(onGameMessage, "ResendBoatState"), "ClientWorldLoaded must resend boat state");
+            var client = plugin.MainModule.Types.Single(t => t.Name == "DedicatedClientSession");
+            Assert(!Calls(onGameMessage, "ResendBoatState") &&
+                Calls(client.Methods.Single(m => m.Name == "NotifyWorldSceneLoaded" && m.Parameters.Count == 1), "TryCompleteCatchUp") &&
+                Calls(Method(client, "TryCompleteCatchUp"), "TryApplyScopedJoin"),
+                "only WorldServer's scene/catch-up barrier may make the guest ready, not a Classic load ACK");
             Assert(Calls(Method(items, "SetSaveBaseline"), "Add") &&
                 Method(items, "SetSaveBaseline").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_lastLoadedSaveIdentity"),
                 "ItemSync.SetSaveBaseline must persist _lastLoadedSaveIdentity across disconnects");

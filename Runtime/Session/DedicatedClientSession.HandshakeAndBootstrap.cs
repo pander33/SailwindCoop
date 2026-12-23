@@ -234,6 +234,11 @@ namespace SailwindCoop.Runtime
 
         private void HandleMessage(MsgType type, INetMessage msg, NetPeer peer)
         {
+            // Whole-slot saves are not a WorldServer bootstrap. Never stage or dispatch them,
+            // including while an Embedded owner resumes or a guest awaits the current template.
+            if (type == MsgType.SaveSnapshotBegin || type == MsgType.SaveSnapshotChunk ||
+                type == MsgType.SaveSnapshotEnd || type == MsgType.ClientWorldLoaded)
+                return;
             if (HoldNativeRescueWalletState(msg)) return;
             if (Modules.TryDispatchPacket(type, msg, peer))
                 return;

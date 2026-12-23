@@ -48,14 +48,9 @@ internal static partial class Program
             IndexOf("GetStagedLoadPath") < IndexOf("OpenVanillaSlotRead") && CountCalls(router, "Open") == 3,
             "numbered backups and both private staging paths must still use the original File.Open");
 
-        var transfer = plugin.GetType("SailwindCoop.Sync.SaveTransferSync", true)
-            .GetMethod("ReadHostSaveBytes", BindingFlags.Static | BindingFlags.Public);
-        var hostRead = PatchProcessor.GetOriginalInstructions(transfer);
-        var current = PatchProcessor.GetOriginalInstructions(hooks.GetMethod("OpenCurrentWorldRead", hidden));
-        Assert(CountCalls(hostRead, "OpenCurrentWorldRead") == 1 && CountCalls(hostRead, "ReadBytes") == 1 &&
-            CountCalls(hostRead, "ReadAllBytes") == 0 && CountCalls(current, "OpenVanillaSlotRead") == 1 &&
-            CountCalls(current, "ResolveSlotSavePath") == 1,
-            "Classic streaming must read the same leased handle, not resolve a path and open it again");
+        var pinned = PatchProcessor.GetOriginalInstructions(hooks.GetMethod("OpenPinnedWorldRead", hidden));
+        Assert(CountCalls(pinned, "OpenVanillaSlotRead") == 1 && CountCalls(pinned, "ResolveSlotSavePath") == 1,
+            "an explicit native export must read the selected slot through its leased handle");
 
         var slots = save.Assembly.GetType("SaveSlots", true);
         var currentSlot = slots.GetField("currentSlot", BindingFlags.Public | BindingFlags.Static);

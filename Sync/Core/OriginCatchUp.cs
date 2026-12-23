@@ -258,7 +258,6 @@ namespace SailwindCoop.Sync
                 coop.Dedicated.Bubbles.SendNoticeToOtherMembers(GameplayNoticeKind.OriginOffset, steps);
                 Plugin.Logger.LogInfo("[OriginCatchUp] host offset sent: " + steps + " steps");
             }
-            if (coop.SavingForJoin) return;
             // The hold switches Physics.autoSyncTransforms off, and every collider has just moved.
             Physics.SyncTransforms();
             coop.Pause?.HoldToSettle(SettleSec);

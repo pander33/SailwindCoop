@@ -602,8 +602,6 @@ internal static class ItemReliabilityTests
                 Calls(Method(save, "FinishSave"), "SetValue"), "save recovery did not hook the coroutine or reset busy");
             Assert(Calls(Method(save, "WriteWorld"), "WriteWorld"), "vanilla serialization bypasses staged save writing");
             var runtime = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Runtime.CoopBehaviour");
-            Assert(Methods(runtime).Any(method => method.HasBody && Calls(method, "ReadHostSaveBytes") &&
-                Calls(method, "get_CurrentSlotSaveFailed")), "host can stream a failed save");
             Assert(Methods(runtime).Any(method => method.HasBody && method.DeclaringType.Name.Contains("CompleteOwnSave") &&
                 Calls(method, "get_CurrentSlotSaveFailed")), "save-and-join accepts a failed save");
         }
