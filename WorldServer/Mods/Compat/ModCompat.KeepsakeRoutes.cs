@@ -10,15 +10,13 @@ namespace SailwindCoop.WorldServer
         private const int MaxMjolnirSpotsPerLeader = 64, MaxMjolnirRequestsPerSpot = 8;
         internal Action<string> OptionalRouteLog { get; set; }
 
-        // The existing mod sends position-only replies, not a requester, request ID or epoch.
-        // A leader socket has its own bounded spots; never evict a live ambiguity to admit another.
+        // Raw replies identify coordinates, not a requester, request ID or epoch.
         private sealed class MjolnirSpot
         {
             internal readonly uint Bubble, Epoch, Leader, Session;
             internal readonly Queue<PendingRequester> Waiting = new Queue<PendingRequester>();
-            internal PendingRequester ExcludeNextEffect;
             internal bool Retired, Reported;
-            internal int OldReplies, OldEffects;
+            internal int OldReplies;
 
             internal MjolnirSpot(ModCompatSenderContext leader)
             { Bubble = leader.BubbleId; Epoch = leader.BubbleEpoch; Leader = leader.NetId; Session = leader.SessionId; }
@@ -33,15 +31,25 @@ namespace SailwindCoop.WorldServer
                 if (Retired) return;
                 Retired = true;
                 OldReplies = Waiting.Count;
-                if (ExcludeNextEffect != null) OldEffects++;
-                Waiting.Clear(); ExcludeNextEffect = null; // no player is entitled after revocation
+                Waiting.Clear(); // keep only anonymous reply debt, never an old recipient
             }
-
-            internal bool Empty => OldReplies == 0 && OldEffects == 0 && Waiting.Count == 0 && ExcludeNextEffect == null;
         }
 
-        private readonly Dictionary<uint, Dictionary<string, MjolnirSpot>> _mjolnirTargets =
-            new Dictionary<uint, Dictionary<string, MjolnirSpot>>();
+        // SailorsKeepsakesCompat.OnRemote synchronously sends the decision, then optionally FX,
+        // before handling another request; both use the same reliable ordered Keepsake lane.
+        // Thus one physical sender can owe at most one cosmetic tail. It is not a decision slot.
+        private sealed class MjolnirLane
+        {
+            internal readonly Dictionary<string, MjolnirSpot> Decisions = new Dictionary<string, MjolnirSpot>(StringComparer.Ordinal);
+            internal string EffectKey;
+            internal MjolnirSpot EffectScope;
+            internal PendingRequester EffectExcept;
+            internal bool Empty => Decisions.Count == 0 && EffectScope == null;
+            internal void SetEffect(string key = null, MjolnirSpot scope = null, PendingRequester except = null)
+            { EffectKey = key; EffectScope = scope; EffectExcept = except; }
+        }
+
+        private readonly Dictionary<uint, MjolnirLane> _mjolnirTargets = new Dictionary<uint, MjolnirLane>();
 
         private static ModCompatSenderContext CurrentMjolnirRequester(IReadOnlyList<ModCompatSenderContext> peers,
             MjolnirSpot spot, PendingRequester target)
@@ -51,19 +59,12 @@ namespace SailwindCoop.WorldServer
             return current != null && current.SessionId == target.SessionId && current.BubbleEpoch == spot.Epoch ? current : null;
         }
 
-        private MjolnirSpot FindMjolnirSpot(uint session, string key, IReadOnlyList<ModCompatSenderContext> peers)
+        private static void RefreshMjolnirScope(MjolnirLane lane, MjolnirSpot spot,
+            IReadOnlyList<ModCompatSenderContext> peers, ICollection<uint> activeBubbles = null)
         {
-            if (!_mjolnirTargets.TryGetValue(session, out var map) || !map.TryGetValue(key, out var spot)) return null;
-            if (!spot.Matches(FindBubbleLeader(peers, spot.Bubble))) spot.Retire();
-            return spot;
-        }
-
-        private void ReleaseMjolnirSpot(MjolnirSpot spot, string key)
-        {
-            if (!spot.Empty) return;
-            var map = _mjolnirTargets[spot.Session];
-            map.Remove(key);
-            if (map.Count == 0) _mjolnirTargets.Remove(spot.Session);
+            if (activeBubbles != null && !activeBubbles.Contains(spot.Bubble) ||
+                peers != null && !spot.Matches(FindBubbleLeader(peers, spot.Bubble))) spot.Retire();
+            if (spot.Retired && ReferenceEquals(lane.EffectScope, spot)) lane.EffectExcept = null;
         }
 
         private bool HandleMjolnir(KeepsakeStateMsg msg, ModCompatSenderContext sender,
@@ -72,23 +73,17 @@ namespace SailwindCoop.WorldServer
             if (transport == null) return false;
             string key = MjolnirKey(msg.X, msg.Y, msg.Z);
             var leader = CurrentOptionalModLeader(peers, sender, ModFeatures.SailorsKeepsakes);
-            bool request = msg.HolderInstanceId == 0 && !msg.Flag;
-            if (request)
+            if (msg.HolderInstanceId == 0 && !msg.Flag)
             {
                 if (leader == null || sender.IsBubbleLeader) return false;
-                var spot = FindMjolnirSpot(leader.SessionId, key, peers);
-                if (spot == null)
+                if (!_mjolnirTargets.TryGetValue(leader.SessionId, out var route))
+                    _mjolnirTargets.Add(leader.SessionId, route = new MjolnirLane());
+                if (!route.Decisions.TryGetValue(key, out var spot))
                 {
-                    if (!_mjolnirTargets.TryGetValue(leader.SessionId, out var map))
-                        _mjolnirTargets.Add(leader.SessionId, map = new Dictionary<string, MjolnirSpot>(StringComparer.Ordinal));
-                    if (map.Count >= MaxMjolnirSpotsPerLeader) return false;
-                    map.Add(key, spot = new MjolnirSpot(leader));
+                    if (route.Decisions.Count >= MaxMjolnirSpotsPerLeader) return false; // never evict a live ambiguity
+                    route.Decisions.Add(key, spot = new MjolnirSpot(leader));
                 }
-                // The decisive receipt may arrive without its optional FX. Allow re-use as soon
-                // as the old receipts drain; keep only the cosmetic debt until the next ordered
-                // current receipt proves that any earlier FX has already passed.
-                if (spot.Retired && spot.OldReplies == 0)
-                    _mjolnirTargets[leader.SessionId][key] = spot = new MjolnirSpot(leader) { OldEffects = spot.OldEffects };
+                else RefreshMjolnirScope(route, spot, peers);
                 if (spot.Retired)
                 {
                     if (!spot.Reported)
@@ -104,39 +99,49 @@ namespace SailwindCoop.WorldServer
                 return true;
             }
 
-            bool receipt = msg.HolderInstanceId == 1;
-            if (!receipt && !(msg.HolderInstanceId == 0 && msg.Flag)) return false;
-            var source = FindMjolnirSpot(sender.SessionId, key, peers);
-            if (source != null && source.Retired)
+            _mjolnirTargets.TryGetValue(sender.SessionId, out var lane);
+            if (msg.HolderInstanceId == 1)
             {
-                // Both response shapes use the same ReliableOrdered lane. Only this socket can
-                // drain its obsolete frames; never award a cooldown or project an old effect.
-                if (sender.NetId != source.Leader) return false;
-                if (receipt && source.OldReplies > 0) { source.OldReplies--; if (msg.Flag) source.OldEffects++; }
-                if (!receipt && source.OldEffects > 0) source.OldEffects--;
-                ReleaseMjolnirSpot(source, key);
+                if (lane == null || !lane.Decisions.TryGetValue(key, out var spot)) return leader != null && sender.IsBubbleLeader;
+                RefreshMjolnirScope(lane, spot, peers);
+                PendingRequester target = null;
+                if (spot.Retired)
+                {
+                    if (sender.NetId != spot.Leader || spot.OldReplies == 0) return false;
+                    spot.OldReplies--;
+                }
+                else
+                {
+                    if (leader == null || !sender.IsBubbleLeader || spot.Waiting.Count == 0) return false;
+                    target = spot.Waiting.Dequeue();
+                }
+
+                // Only an ACK for an actual decision on THIS connection closes the preceding
+                // optional FX at ANY position. An unmatched ACK never clears it or other decisions.
+                if (msg.Flag) lane.SetEffect(key, spot, target);
+                else lane.SetEffect();
+                if (spot.Waiting.Count == 0 && spot.OldReplies == 0) lane.Decisions.Remove(key);
+                if (lane.Empty) _mjolnirTargets.Remove(sender.SessionId);
+                var current = CurrentMjolnirRequester(peers, spot, target);
+                if (current != null)
+                    transport.SendToPeer(current.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
                 return true;
             }
 
+            if (msg.HolderInstanceId != 0 || !msg.Flag) return false;
+            uint except = 0;
+            if (lane?.EffectKey == key)
+            {
+                var scope = lane.EffectScope;
+                if (sender.NetId != scope.Leader) return false;
+                RefreshMjolnirScope(lane, scope, peers);
+                except = CurrentMjolnirRequester(peers, scope, lane.EffectExcept)?.NetId ?? 0;
+                lane.SetEffect();
+                if (lane.Empty) _mjolnirTargets.Remove(sender.SessionId);
+                if (scope.Retired) return true; // a revoked FX must never enter the new simulation
+            }
             if (leader == null || !sender.IsBubbleLeader) return false;
-            if (receipt)
-            {
-                if (source == null || source.Waiting.Count == 0) return true;
-                source.OldEffects = 0;
-                var target = source.Waiting.Dequeue();
-                var current = CurrentMjolnirRequester(peers, source, target);
-                if (msg.Flag) source.ExcludeNextEffect = target; // also track an expected effect for a departed requester
-                if (current != null)
-                    transport.SendToPeer(current.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
-            }
-            else
-            {
-                if (source != null && source.OldEffects > 0) { source.OldEffects--; ReleaseMjolnirSpot(source, key); return true; }
-                uint except = source == null ? 0 : CurrentMjolnirRequester(peers, source, source.ExcludeNextEffect)?.NetId ?? 0;
-                if (source != null) source.ExcludeNextEffect = null;
-                BroadcastInBubbleExcluding(transport, peers, sender, except, ModFeatures.SailorsKeepsakes, msg, onlyEpoch: sender.BubbleEpoch);
-            }
-            if (source != null) ReleaseMjolnirSpot(source, key);
+            BroadcastInBubbleExcluding(transport, peers, sender, except, ModFeatures.SailorsKeepsakes, msg, onlyEpoch: sender.BubbleEpoch);
             return true;
         }
 
@@ -148,34 +153,43 @@ namespace SailwindCoop.WorldServer
         internal void OnMjolnirSessionClosed(uint sessionId)
         {
             _mjolnirTargets.Remove(sessionId);
-            foreach (var map in _mjolnirTargets.Values)
-                foreach (var spot in map.Values)
-                {
+            foreach (var lane in _mjolnirTargets.Values)
+            {
+                if (lane.EffectExcept?.SessionId == sessionId) lane.EffectExcept = null;
+                foreach (var spot in lane.Decisions.Values)
                     foreach (var target in spot.Waiting)
                         if (target.SessionId == sessionId) DetachMjolnirRequester(target);
-                    if (spot.ExcludeNextEffect?.SessionId == sessionId) DetachMjolnirRequester(spot.ExcludeNextEffect);
-                }
+            }
         }
 
         private void PruneMjolnirRoutes(ICollection<uint> activeBubbles, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            foreach (var map in _mjolnirTargets.Values)
-                foreach (var spot in map.Values)
+            foreach (var lane in _mjolnirTargets.Values)
+            {
+                if (lane.EffectScope != null)
                 {
-                    if (activeBubbles != null && !activeBubbles.Contains(spot.Bubble) ||
-                        peers != null && !spot.Matches(FindBubbleLeader(peers, spot.Bubble))) spot.Retire();
+                    RefreshMjolnirScope(lane, lane.EffectScope, peers, activeBubbles);
+                    if (peers != null && CurrentMjolnirRequester(peers, lane.EffectScope, lane.EffectExcept) == null)
+                        lane.EffectExcept = null;
+                }
+                foreach (var spot in lane.Decisions.Values)
+                {
+                    RefreshMjolnirScope(lane, spot, peers, activeBubbles);
                     if (peers == null || spot.Retired) continue;
                     foreach (var target in spot.Waiting)
                         if (CurrentMjolnirRequester(peers, spot, target) == null) DetachMjolnirRequester(target);
-                    if (CurrentMjolnirRequester(peers, spot, spot.ExcludeNextEffect) == null)
-                        DetachMjolnirRequester(spot.ExcludeNextEffect);
                 }
+            }
         }
 
         private void RetireMjolnirRoutes()
         {
-            foreach (var map in _mjolnirTargets.Values)
-                foreach (var spot in map.Values) spot.Retire();
+            foreach (var lane in _mjolnirTargets.Values)
+            {
+                lane.EffectScope?.Retire();
+                lane.EffectExcept = null;
+                foreach (var spot in lane.Decisions.Values) spot.Retire();
+            }
         }
     }
 }

@@ -11,7 +11,7 @@ internal static partial class Program
     {
         const ModFeatures both = ModFeatures.SailorsKeepsakes | ModFeatures.Leopard;
         var compat = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
-        var tx = new CapturingTransport();
+        var tx = new CapturingTransport { CaptureEnvelopePayload = true };
         var logs = new List<string>();
         compat.OptionalRouteLog = logs.Add;
         ModCompatSenderContext Peer(uint session, uint id, bool leads, ModFeatures features) => new ModCompatSenderContext
@@ -41,8 +41,9 @@ internal static partial class Program
             Assert(Apply(msg, sender), "a supported route must handle " + msg.Type);
             var wire = tx.Sent.Single();
             var env = wire.Msg as RelayStampedEnvelopeMsg;
-            Assert(wire.SessionId == target.SessionId && wire.Method == DeliveryMethod.ReliableOrdered &&
-                env != null && env.InnerMsgType == msg.Type && env.TrueSenderNetId == sender.NetId &&
+            var encoded = new NetDataWriter(); msg.Serialize(encoded);
+            Assert(wire.SessionId == target.SessionId && wire.Channel == PeerExt.ChannelFor(msg.Type) && wire.Method == DeliveryMethod.ReliableOrdered &&
+                env != null && env.InnerMsgType == msg.Type && env.InnerPayload.SequenceEqual(encoded.CopyData()) && env.TrueSenderNetId == sender.NetId &&
                 env.BubbleId == sender.BubbleId && env.BubbleEpoch == sender.BubbleEpoch, "wrong target or envelope");
             tx.Sent.Clear();
         }
@@ -184,5 +185,53 @@ internal static partial class Program
         tx.Sent.Clear(); Assert(Apply(absentAck, newLeader) && tx.Sent.Count == 0, "old socket paid a successor's requester");
         tx.Sent.Clear(); Assert(Apply(absentAck, second) && tx.Sent.Count == 1 && tx.Sent[0].SessionId == again.SessionId,
             "new simulator was blocked by the old socket's full quota");
+
+        KeepsakeStateMsg At(float x, int holder = 0, bool flag = false) =>
+            new KeepsakeStateMsg { Kind = request.Kind, X = x, HolderInstanceId = holder, Flag = flag };
+        void Decide(float x, bool success, ModCompatSenderContext simulator, ModCompatSenderContext target)
+        {
+            tx.Sent.Clear();
+            Assert(Apply(At(x, 1, success), simulator) && tx.Sent.Count == 1 && tx.Sent[0].SessionId == target.SessionId,
+                "position " + x + ": wrong decision");
+        }
+        void Viewers(float x, ModCompatSenderContext simulator, params uint[] viewers)
+        {
+            tx.Sent.Clear();
+            Assert(Apply(At(x, 0, true), simulator) && tx.Sent.Select(s => s.SessionId).OrderBy(n => n).SequenceEqual(viewers.OrderBy(n => n)),
+                "position " + x + ": wrong FX recipients");
+        }
+
+        // A simulator can omit optional FX for every genuine success. This must not spend any
+        // of the 64 unresolved positions, even if it happens more than 64 times without reconnect.
+        for (int i = 0; i < 80; i++)
+        {
+            Forward(At(1000 + i), again, second);
+            Decide(1000 + i, true, second, again);
+        }
+        // A matched negative on another spot also separates earlier FX from a new local effect;
+        // even at the exact same spot, a negative never inherits the preceding summoner exclusion.
+        Forward(At(1080), newLeader, second); Decide(1080, false, second, newLeader);
+        Viewers(1079, second, again.SessionId, newLeader.SessionId);
+        Forward(At(1080), again, second); Decide(1080, true, second, again);
+        Forward(At(1080), newLeader, second); Decide(1080, false, second, newLeader);
+        Viewers(1080, second, again.SessionId, newLeader.SessionId);
+
+        // A different connection's genuine receipt or an unmatched ACK on this one is not
+        // a separator. This success still excludes the original summoner exactly once.
+        Forward(At(1081), again, second); Decide(1081, true, second, again);
+        tx.Sent.Clear(); Assert(Apply(At(101, 1), newLeader) && Apply(At(9191, 1), second) && tx.Sent.Count == 0,
+            "a stale or unmatched receipt was routed");
+        Viewers(1081, second, newLeader.SessionId);
+
+        // Separating cosmetic traffic never retires a real decision at some other position.
+        Forward(At(1082), again, second);
+        foreach (var member in peers) member.BubbleEpoch++;
+        compat.OnActiveBubblesChanged(new[] { 3u }, new Dictionary<uint, uint> { [3] = second.NetId }, tx, peers);
+        Forward(At(1083), again, second); Decide(1083, false, second, again);
+        NoForward(At(1082), again);
+        tx.Sent.Clear(); Assert(Apply(At(1082, 1, true), second) && tx.Sent.Count == 0, "a revoked decision was delivered");
+        Forward(At(1082), newLeader, second);
+        Viewers(1082, second); // its optional old FX was sent before a newer decision existed
+        Decide(1082, false, second, newLeader);
     }
 }
