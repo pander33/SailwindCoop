@@ -14,7 +14,6 @@ namespace SailwindCoop.Sync
     public sealed class EnvironmentSync
     {
         private readonly NetClock _clock;
-        private readonly CoopNet _legacyTransport;
         private float _sendStamp = float.NegativeInfinity;
         private float _receivedStamp = float.NegativeInfinity;
         private uint _pauseRevision;
@@ -53,7 +52,6 @@ namespace SailwindCoop.Sync
         }
         private bool _hasDedicatedWorldClock;
         internal bool HasDedicatedWorldClock => _hasDedicatedWorldClock;
-        private ClassicCalendarPolicy _classicCalendar;
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
         // The slowest supported snapshot interval is two seconds. Allow one missed sample.
         internal bool HasRecentHostState => SecondsSinceHostState < 5f;
@@ -61,11 +59,7 @@ namespace SailwindCoop.Sync
         /// <summary>Environment snapshot rate (Hz). Slow — env changes gradually.</summary>
         public float EnvHz = 4f;
 
-        public EnvironmentSync(NetClock clock, CoopNet legacyTransport = null)
-        {
-            _clock = clock ?? throw new ArgumentNullException(nameof(clock));
-            _legacyTransport = legacyTransport;
-        }
+        public EnvironmentSync(NetClock clock) => _clock = clock ?? throw new ArgumentNullException(nameof(clock));
 
         internal static void PatchSun(Harmony harmony)
         {
@@ -119,27 +113,21 @@ namespace SailwindCoop.Sync
         public void Tick(float dt, uint pauseRevision)
         {
             if (ReceivesEnvironment()) { SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
-            bool dedicatedLeader = IsDedicatedLeader();
-            var classic = dedicatedLeader ? null : ClassicTransport;
-            if (!dedicatedLeader && (classic?.Role != Role.Host || classic.State != LinkState.Connected)) return;
+            if (!IsDedicatedLeader()) return;
 
-            if (dedicatedLeader)
+            if (_windDisabled)
             {
-                if (_windDisabled)
-                {
-                    var wind = global::Wind.instance;
-                    if (wind != null) wind.enabled = true;
-                    _windDisabled = false;
-                }
-                if (_wavesDisabled)
-                {
-                    if (_waves != null) _waves.enabled = true;
-                    _wavesDisabled = false;
-                }
-                if (!_hasDedicatedWorldClock) RestoreLocalSun();
-                Crest?.Remove();
+                var wind = global::Wind.instance;
+                if (wind != null) wind.enabled = true;
+                _windDisabled = false;
             }
-
+            if (_wavesDisabled)
+            {
+                if (_waves != null) _waves.enabled = true;
+                _wavesDisabled = false;
+            }
+            if (!_hasDedicatedWorldClock) RestoreLocalSun();
+            Crest?.Remove();
 
             // ВАЖНО: интервал по НЕмасштабируемому времени, а не по dt.
             // CoopBehaviour передаёт сюда Time.deltaTime, а он на паузе хоста равен нулю — таймер
@@ -215,19 +203,14 @@ namespace SailwindCoop.Sync
             // WorldServer owns sleep warp. This pose sample reports only the local engine scale.
             var coopInst = Runtime.CoopBehaviour.Instance;
             bool hostPaused = coopInst != null && coopInst.HostPause != null && coopInst.HostPause.Frozen;
-            msg.HostTimeScale = dedicatedLeader && hostPaused ? 0f : Time.timeScale;
+            msg.HostTimeScale = hostPaused ? 0f : Time.timeScale;
 
             if (Crest != null) Crest.Capture(msg);
             else msg.ResetCrestSample();
 
             var ded = coopInst != null ? coopInst.Dedicated : null;
-            if (dedicatedLeader)
-            {
-                if (IsDedicatedLeader() && ded != null && ded.IsConnected)
-                    ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
-            }
-            else if (ReferenceEquals(classic, ClassicTransport))
-                classic.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            if (IsDedicatedLeader() && ded != null && ded.IsConnected)
+                ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         private float _lastNormalGlobalTime, _lastNormalLocalTime, _lastNormalStamp, _sunRate;
@@ -243,11 +226,7 @@ namespace SailwindCoop.Sync
         // Client: apply
 
         private static bool InWorldServerScene => Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true;
-        private CoopNet ClassicTransport => InWorldServerScene ? null : _legacyTransport;
-
-        // A loading or retained WorldServer copy must not inherit a Classic transport role.
-        private bool ReceivesEnvironment() => InWorldServerScene
-            ? IsDedicatedSlave() : ClassicTransport?.Role == Role.Client;
+        private bool ReceivesEnvironment() => InWorldServerScene && IsDedicatedSlave();
 
         public void OnEnvState(EnvStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
@@ -275,17 +254,11 @@ namespace SailwindCoop.Sync
             _haveWindTarget = true;
             if (snap) SmoothWind(0f);
 
-            // Time / sun: re-anchor; on Dedicated the global server WorldClockState owns sun time and day.
-            bool dedicated = SessionGateway.IsDedicatedActive;
-            if (!(dedicated && _hasDedicatedWorldClock))
+            // Time / sun: re-anchor until the first WorldClockState; after it the server owns sun time and day.
+            if (!_hasDedicatedWorldClock)
             {
                 var sun = Sun.sun;
-                bool hasSun = msg.HasSun && sun != null;
-                bool photoMode = FreeCamCompat.IsPhotoModeOpen;
-                bool newClassicDay = false;
-                bool applyCalendar = dedicated || _classicCalendar.TryApply(GameState.day, msg.Day,
-                    hasSun && !photoMode && GameState.playing && !GameState.currentlyLoading, out newClassicDay);
-                if (hasSun)
+                if (msg.HasSun && sun != null)
                 {
                     if (_drivenSun != sun)
                     {
@@ -301,22 +274,14 @@ namespace SailwindCoop.Sync
                     // Sun.Update derives timescale from initialTimescale on every frame, including sleep.
                     if (!float.IsNaN(msg.InitialTimescale) && !float.IsInfinity(msg.InitialTimescale) && msg.InitialTimescale >= 0f)
                         _appliedInitialTimescale = sun.initialTimescale = msg.InitialTimescale;
-                    if (applyCalendar && !photoMode)
+                    if (!FreeCamCompat.IsPhotoModeOpen)
                     {
                         sun.globalTime = msg.GlobalTime;
                         sun.localTime = msg.LocalTime;
                     }
                     sun.timescale = msg.Timescale;
                 }
-                if (applyCalendar)
-                {
-                    GameState.day = msg.Day;
-                    if (newClassicDay)
-                    {
-                        try { if (DayLogs.instance != null) DayLogs.instance.NewDaySheets(); } catch { }
-                        InvokeSunNewDayHandlers();
-                    }
-                }
+                GameState.day = msg.Day;
                 VirtualCrewCompat.ObserveHostDay(GameState.day);
             }
 
@@ -506,7 +471,6 @@ namespace SailwindCoop.Sync
             HasHostState = false;
             HostTimeScale = 1f;
             _hasDedicatedWorldClock = false;
-            _classicCalendar.Clear();
             _lastWorldClockLogicMs = -1L;
             DedicatedAuthoritativeDay = 0;
             _sharedCalendar.Clear();

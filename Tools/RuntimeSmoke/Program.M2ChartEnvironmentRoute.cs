@@ -17,11 +17,8 @@ internal static partial class Program
             var site = awake.Body.Instructions.Single(i => i.OpCode.Code == Code.Newobj &&
                 i.Operand is MethodReference m && m.DeclaringType.Name == name);
             var ctor = (MethodReference)site.Operand;
-            var clock = name == "ChartSync" ? site.Previous : site.Previous.Previous;
-            Assert(clock.Operand is MethodReference load && load.Name == "get_SessionClock" &&
-                ctor.Parameters[0].ParameterType.Name == "NetClock" &&
-                (name == "ChartSync" ? ctor.Parameters.Count == 1 :
-                    ctor.Parameters.Count == 2 && site.Previous.OpCode.Code == Code.Ldnull),
+            Assert(site.Previous.Operand is MethodReference load && load.Name == "get_SessionClock" &&
+                ctor.Parameters.Count == 1 && ctor.Parameters[0].ParameterType.Name == "NetClock",
                 name + " must compose the real clock without supplying a Classic carrier");
         }
 
@@ -58,11 +55,7 @@ internal static partial class Program
             peerField.SetValue(client, current);
             var envType = Sync("EnvironmentSync");
             var environment = FormatterServices.GetUninitializedObject(envType);
-            var classicType = Wire("CoopNet");
-            var explicitClassic = FormatterServices.GetUninitializedObject(classicType);
-            var role = classicType.GetProperty("Role");
-            role.SetValue(explicitClassic, Enum.Parse(role.PropertyType, "Client"));
-            envType.GetField("_legacyTransport", hidden).SetValue(environment, explicitClassic);
+
             var receive = envType.GetMethod("ReceivesEnvironment", hidden);
             bool FollowsWeather() => (bool)receive.Invoke(environment, null);
 
@@ -88,8 +81,7 @@ internal static partial class Program
             {
                 active.SetValue(null, coop);
                 Phase("Idle");
-                Assert(FollowsWeather() && !AcceptsCursor(current),
-                    "explicit Classic weather compatibility remains available only outside WorldServer");
+                Assert(!FollowsWeather() && !AcceptsCursor(current), "outside a WorldServer session nobody drives the weather or a cursor");
                 Phase("CheckingMods");
                 Assert(!FollowsWeather() && !AcceptsCursor(current), "checking mods cannot use the old weather or cursor route");
                 Phase("Playing");

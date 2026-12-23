@@ -23,14 +23,18 @@ internal static partial class Program
         Assert(Find("CoopBehaviour", "Awake").Body.Instructions.Any(i => i.Operand is MethodReference ctor &&
             ctor.Name == ".ctor" && ctor.DeclaringType.Name == "ShopSync" && ctor.Parameters.Count == 0),
             "production shelf synchronization must not take a mandatory Classic transport");
-        Precedes(Find("ShopSync", "SendBaseline"), "get_CanRestoreClassicShelves", "ShopSync",
-            "ReplayClassicStock", "ShopSync");
-        Precedes(Find("ShopSync", "OnShopTaken"), "get_IsDedicatedActive", "SessionGateway",
-            "get_CanRestoreClassicShelves", "ShopSync");
+        foreach (string name in new[] { "ShopSync", "FinancedCargoSync", "EnvironmentSync" })
+        {
+            var type = plugin.MainModule.Types.Single(t => t.Name == name);
+            Assert(!type.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
+                !type.Methods.Any(m => m.Name == "SendBaseline" || m.Parameters.Any(p => p.ParameterType.Name == "CoopNet") ||
+                    m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.DeclaringType.Name == "CoopNet")),
+                name + " must use only the WorldServer session");
+        }
+        // A notice left over from a session that has ended must not reach the shelves of the next world.
+        Precedes(Find("ShopSync", "OnShopTaken"), "get_IsDedicatedActive", "SessionGateway", "Record", "ShelfPurchaseReplay");
         Precedes(Find("ShopSync", "BeforeShelfUpdate"), "NativeShelfIsCooling", "DedicatedClientSession",
-            "get_CanRestoreClassicShelves", "ShopSync");
-        Precedes(Find("ShopSync", "get_CanRestoreClassicShelves"), "get_HasDedicatedSceneOrTransition", "CoopBehaviour",
-            "IsP2PHost", "CoopNet");
+            "get_HasShelfReplay", "ShopSync");
         Precedes(Find("WalletSync", "OnMoneyTransfer"), "Receive", "WalletSync", "HostRoute", "WalletSync");
         Precedes(Find("WalletSync", "OnWalletState"), "get_IsDedicatedCatchingUp", "SessionGateway",
             "get_ClassicClient", "WalletSync");

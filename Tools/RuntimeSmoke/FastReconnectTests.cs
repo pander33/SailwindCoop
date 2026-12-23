@@ -180,7 +180,7 @@ internal static class FastReconnectTests
             var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
             var dicePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.DiceSavePatches");
             var houseDoors = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.HouseDoorSync");
-            var shop = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShopSync");
+
             var avatarSender = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.AvatarSnapshotSender");
             var shattered = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShatteredSeasCompat");
             var originCatchUp = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.OriginCatchUp");
@@ -371,10 +371,7 @@ internal static class FastReconnectTests
             Assert(Calls(Method(items, "ReleaseUnsharedCollision"), "CollectPersonalBeltIds"),
                 "ItemSync.ReleaseUnsharedCollision must exclude personal belt IDs");
             var onGameMessage = Method(coop, "OnGameMessage");
-            Assert(Calls(onGameMessage, "ResendBoatState") &&
-                onGameMessage.Body.Instructions.Any(i => i.Operand is MethodReference m && m.DeclaringType.Name == "ShopSync" && m.Name == "SendBaseline"),
-                "ClientWorldLoaded must send the ShopSync baseline and resend boat state");
-            Assert(Calls(Method(shop, "SendBaseline"), "Send"), "ShopSync baseline missing required implementation");
+            Assert(Calls(onGameMessage, "ResendBoatState"), "ClientWorldLoaded must resend boat state");
             var shipBaseline = Method(shipyard, "SendBaseline");
             Assert(Calls(shipBaseline, "GetCurrentObjects"),
                 "ShipyardSync.SendBaseline must scan SaveLoadManager.GetCurrentObjects() for all PurchasableBoat ownership");

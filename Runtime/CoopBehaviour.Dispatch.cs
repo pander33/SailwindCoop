@@ -527,13 +527,11 @@ namespace SailwindCoop.Runtime
                         if (ok && netId != 0)
                         {
                             Shipyard.SendBaseline(fromPeer);
-                            FinancedCargo.SendBaseline(fromPeer);
                             EconomyOverhaulCompat.SendTraderVisualBaseline(legacyTransport, fromPeer);
                             EconomyOverhaulCompat.SendTraderFleetBaseline(legacyTransport, fromPeer);
                             Items.SendTradeSaleBaseline(fromPeer);
                             CustomPaintingsCompat.ResyncTo(fromPeer);
                             Missions.SendBaseline(fromPeer);
-                            Shop.SendBaseline(fromPeer);
                             SailwindCoop.ModApi.ModApiRuntime.OnP2PClientReady(netId, fromPeer);
                             ResendBoatState();
                             legacyTransport.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);

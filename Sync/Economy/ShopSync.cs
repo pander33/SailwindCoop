@@ -25,18 +25,11 @@ namespace SailwindCoop.Sync
     {
         public static ShopSync Instance { get; private set; }
 
-        private readonly CoopNet _classicNet;
         private string _last = "—";
 
         public string ShopText => _last;
 
-        internal ShopSync() : this(null) { }
-
-        public ShopSync(CoopNet net)
-        {
-            _classicNet = net;
-            Instance = this;
-        }
+        internal ShopSync() { Instance = this; }
 
         /// <summary>A good was just bought locally (own wallet); make it a shared host-authored item.</summary>
         public void OnBought(ShipItem item)
@@ -105,44 +98,16 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // Vanilla ShopItemSpawner counts down with Time.deltaTime: pause and sleep
-        // must affect ordinary Classic shelves, but not server or managed stock.
-        private readonly ShelfPurchaseReplay _classicShelves = new ShelfPurchaseReplay(keepEarliest: true);
-        // Keep a native fallback for each loaded shelf. If one stops updating while
-        // in cooldown, clear its stale mirrored timer when it wakes after expiry.
-        private static readonly object ClassicTimer = new object();
-        private ConditionalWeakTable<ShopItemSpawner, object> _classicTimers = new ConditionalWeakTable<ShopItemSpawner, object>();
         private readonly ShelfPurchaseReplay _dedicatedVanillaShelves = new ShelfPurchaseReplay(keepEarliest: true);
         private readonly ShelfPurchaseReplay _shelfReplay = new ShelfPurchaseReplay();
-        private bool HasShelfReplay => _classicShelves.HasEntries || _dedicatedVanillaShelves.HasEntries || _shelfReplay.HasEntries;
-        private bool _restoredClassicStock;
-        private static readonly int[] ConsumablePorts = { 0, 9, 15 };
-
-        // Managed consumables have their own persistent real-time stock.
-        // On host load restore local spawners; on late join send only time left.
-        private void ReplayClassicStock(LiteNetLib.NetPeer peer)
-        {
-            if (GameState.modData == null) return;
-            foreach (int port in ConsumablePorts)
-            for (int prefab = ModConsumable.FirstBox; prefab < ModConsumable.FirstUnit; prefab++)
-            {
-                if (!ModApi.ModApiRuntime.TryGetClassicShelf(port, prefab, out long ms, out Vector3 pos) ||
-                    ms <= 0 || !ItemSync.HasConsumableTemplate(prefab)) continue;
-                var msg = new ShopTakenMsg { PrefabIndex = prefab, Pos = pos,
-                    RemainingMs = (int)Math.Min(ms, ModConsumable.RestockMs) };
-                if (peer == null) _shelfReplay.Record(msg, Time.realtimeSinceStartup);
-                else peer.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            }
-        }
+        private bool HasShelfReplay => _dedicatedVanillaShelves.HasEntries || _shelfReplay.HasEntries;
 
         /// <summary>The local player bought the item of this shelf place: the others take theirs off sale.</summary>
         public void OnShelfBought(int prefabIndex, Vector3 realPlace)
         {
             if (!SessionGateway.IsGameplayConnected()) return;
             var msg = new ShopTakenMsg { PrefabIndex = prefabIndex, Pos = realPlace };
-            // Classic does not relay back to the buyer. Dedicated sends its own
-            // authoritative cooldown notice; never start a second local deadline here.
-            if (!SessionGateway.IsDedicatedActive) _classicShelves.Record(msg, Time.time);
+            // The server sends its own authoritative cooldown notice; never start a second local deadline here.
             SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
@@ -150,31 +115,18 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (msg.RemainingMs <= 0 || float.IsNaN(msg.Pos.sqrMagnitude) || float.IsInfinity(msg.Pos.sqrMagnitude)) return;
-                bool dedicated = SessionGateway.IsDedicatedActive;
+                if (!SessionGateway.IsDedicatedActive || msg.RemainingMs <= 0 || float.IsNaN(msg.Pos.sqrMagnitude) || float.IsInfinity(msg.Pos.sqrMagnitude)) return;
                 bool managed = (msg.PrefabIndex >= ModConsumable.FirstBox && msg.PrefabIndex < ModConsumable.FirstUnit ||
-                    dedicated && ModApi.ModApiRuntime.WorldContentBoxCapacity(msg.PrefabIndex) > 0) &&
+                    ModApi.ModApiRuntime.WorldContentBoxCapacity(msg.PrefabIndex) > 0) &&
                     ItemSync.HasConsumableTemplate(msg.PrefabIndex);
-                bool host = !dedicated && CanRestoreClassicShelves;
-                float nativeRemaining = 0f;
-                if (managed && fromPeer != null && host) return;
                 if (managed) _shelfReplay.Record(msg, Time.realtimeSinceStartup);
-                else if (dedicated)
+                else
                 {
                     // Relative replays can arrive late. In the ordinary path, never let one
                     // push an active shelf deadline later; managed stock uses its own rules.
                     var replay = EconomyOverhaulCompat.Present || BetterTradeBookCompat.Ready ? _shelfReplay : _dedicatedVanillaShelves;
                     replay.Record(msg, Time.realtimeSinceStartup);
                 }
-                else
-                {
-                    // Guests report a new purchase; only the host sends partial durations.
-                    if (host && fromPeer != null) msg.RemainingMs = ShopTakenMsg.RespawnMs;
-                    int remainingMs = _classicShelves.Record(msg, Time.time);
-                    nativeRemaining = remainingMs / 1000f;
-                    if (host) msg.RemainingMs = remainingMs;
-                }
-                if (host) _classicNet.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 if (!CoordSpace.Ready) return; // the spawner prefix retries when the port is ready
                 ShipItem match = null;
                 ShopArea matchArea = null;
@@ -199,13 +151,10 @@ namespace SailwindCoop.Sync
                     }
                 }
                 if (match != null)
-                    TakeOffShelf(match, matchArea, null, nativeRemaining);
+                    TakeOffShelf(match, matchArea, null);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopSync] OnShopTaken: " + e.Message); }
         }
-
-        private bool CanRestoreClassicShelves =>
-            Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition != true && CoopNet.IsP2PHost(_classicNet);
 
         internal bool BeforeShelfUpdate(ShopItemSpawner spawner)
         {
@@ -216,53 +165,35 @@ namespace SailwindCoop.Sync
             {
                 var shelf = _fSpawnerItem?.GetValue(spawner) as ShipItem;
                 if (shelf != null && !shelf.sold)
-                    TakeOffShelf(shelf, _fShopArea?.GetValue(shelf) as ShopArea, spawner, nativeRemaining: 0f);
+                    TakeOffShelf(shelf, _fShopArea?.GetValue(shelf) as ShopArea, spawner);
                 else
-                    ClearSpawner(spawner, nativeRemaining: 0f);
+                    ClearSpawner(spawner);
                 return false;
             }
-            bool restoreClassic = !_restoredClassicStock && CanRestoreClassicShelves;
-            if (!HasShelfReplay && !restoreClassic &&
-                !_classicTimers.TryGetValue(spawner, out _)) return true;
+            if (!HasShelfReplay) return true;
             if (!GameState.playing || GameState.currentlyLoading || spawner.itemPrefab == null || !CoordSpace.Ready) return true;
-            if (restoreClassic)
-            {
-                ReplayClassicStock(null);
-                _restoredClassicStock = true;
-            }
-            if (!HasShelfReplay)
-            {
-                ReleaseExpiredClassicTimer(spawner);
-                return true;
-            }
             var prefab = spawner.itemPrefab.GetComponent<SaveablePrefab>();
             if (prefab == null) return true;
             var place = CoordSpace.LocalToReal(spawner.transform.position);
-            float nativeRemaining = _classicShelves.HasEntries ? _classicShelves.RemainingSeconds(prefab.prefabIndex, place, Time.time) : 0f;
             float realNow = Time.realtimeSinceStartup;
-            if (nativeRemaining <= 0f && (!_shelfReplay.HasEntries || _shelfReplay.RemainingSeconds(prefab.prefabIndex, place, realNow) <= 0f) &&
+            if ((!_shelfReplay.HasEntries || _shelfReplay.RemainingSeconds(prefab.prefabIndex, place, realNow) <= 0f) &&
                 (!_dedicatedVanillaShelves.HasEntries || _dedicatedVanillaShelves.RemainingSeconds(prefab.prefabIndex, place, realNow) <= 0f))
-            {
-                ReleaseExpiredClassicTimer(spawner);
                 return true;
-            }
             var current = _fSpawnerItem?.GetValue(spawner) as ShipItem;
             // A shelf may be empty because it was only just loaded. Hold the spawner itself
             // until the original deadline instead of starting another local cooldown.
             if (current != null)
             {
-                if (current.sold) ClearSpawner(spawner, nativeRemaining);
-                else TakeOffShelf(current, _fShopArea?.GetValue(current) as ShopArea, spawner, nativeRemaining);
+                if (current.sold) ClearSpawner(spawner);
+                else TakeOffShelf(current, _fShopArea?.GetValue(current) as ShopArea, spawner);
             }
-            // A Classic session can turn back into Solo without reloading the scene.
-            // Refresh the native remaining timer even after the display was cleared.
-            else if (nativeRemaining > 0f || (_fSpawnerAvailable?.GetValue(spawner) is bool available && available) ||
+            else if ((_fSpawnerAvailable?.GetValue(spawner) is bool available && available) ||
                      (_fSpawnerRespawn?.GetValue(spawner) is float timer && timer > 0f))
-                ClearSpawner(spawner, nativeRemaining);
+                ClearSpawner(spawner);
             return false;
         }
 
-        private void TakeOffShelf(ShipItem item, ShopArea area, ShopItemSpawner spawner, float nativeRemaining)
+        private void TakeOffShelf(ShipItem item, ShopArea area, ShopItemSpawner spawner)
         {
             if (spawner == null && item.transform.parent != null)
                 spawner = item.transform.parent.GetComponent<ShopItemSpawner>();
@@ -282,45 +213,24 @@ namespace SailwindCoop.Sync
             item.sold = true;
             if (spawner != null)
             {
-                try { ClearSpawner(spawner, nativeRemaining); }
+                try { ClearSpawner(spawner); }
                 catch (Exception e) { Plugin.Logger.LogWarning("[ShopSync] clear shelf spawner: " + e.Message); }
             }
             Remember("shelf item taken off sale '" + item.name + "'");
             UnityEngine.Object.Destroy(item.gameObject);
         }
 
-        private void ClearSpawner(ShopItemSpawner spawner, float nativeRemaining)
+        private void ClearSpawner(ShopItemSpawner spawner)
         {
             _fSpawnerAvailable?.SetValue(spawner, false);
             _fSpawnerItem?.SetValue(spawner, null);
-            _fSpawnerRespawn?.SetValue(spawner, nativeRemaining);
-            if (nativeRemaining > 0f && !_classicTimers.TryGetValue(spawner, out _))
-                _classicTimers.Add(spawner, ClassicTimer);
-            else if (nativeRemaining <= 0f)
-                _classicTimers.Remove(spawner);
-        }
-
-        private void ReleaseExpiredClassicTimer(ShopItemSpawner spawner)
-        {
-            if (_classicTimers.Remove(spawner)) _fSpawnerRespawn?.SetValue(spawner, 0f);
-        }
-
-        public void SendBaseline(LiteNetLib.NetPeer peer)
-        {
-            if (!CanRestoreClassicShelves || peer == null) return;
-            ReplayClassicStock(peer);
-            foreach (var msg in _classicShelves.Pending(Time.time))
-                peer.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            _fSpawnerRespawn?.SetValue(spawner, 0f);
         }
 
         public void Clear()
         {
-            _classicShelves.Clear();
             _shelfReplay.Clear();
             _dedicatedVanillaShelves.Clear();
-            // The native timer now owns the remaining cooldown in this scene.
-            _classicTimers = new ConditionalWeakTable<ShopItemSpawner, object>();
-            _restoredClassicStock = false;
             _last = "—";
         }
 

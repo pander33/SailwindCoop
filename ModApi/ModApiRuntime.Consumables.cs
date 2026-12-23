@@ -348,21 +348,6 @@ namespace SailwindCoop.ModApi
         private static string ShelfKey(int port, int prefab) =>
             StockKey + port.ToString(CultureInfo.InvariantCulture) + "." + prefab.ToString(CultureInfo.InvariantCulture);
 
-        internal static bool TryGetClassicShelf(int port, int prefab, out long remainingMs, out Vector3 realPos)
-        {
-            remainingMs = 0;
-            realPos = default;
-            if (CurrentTopology != SessionTopology.LegacyP2P || GameState.modData == null) return false;
-            var key = ShelfKey(port, prefab);
-            if (!GameState.modData.TryGetValue(key, out string stamp) ||
-                !long.TryParse(stamp, NumberStyles.None, CultureInfo.InvariantCulture, out long due) ||
-                !GameState.modData.TryGetValue(key + ".Position", out var offer)) return false;
-            var order = new ModConsumable.Request { OfferKey = offer, Op = 1 };
-            if (!ModConsumable.TryGetShelfPosition(order, out realPos)) return false;
-            remainingMs = Math.Min(ModConsumable.RestockMs, Math.Max(0L, due - NowMs()));
-            return remainingMs > 0;
-        }
-
         private static ModConsumable.Reply ExecuteClassicSupply(uint sender, ModConsumable.Request order, ushort charge)
         {
             var denial = new ModConsumable.Reply { Id = order.Id, Reason = "Item unavailable." };
