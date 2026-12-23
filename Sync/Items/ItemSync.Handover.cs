@@ -325,7 +325,7 @@ namespace SailwindCoop.Sync
                 entry.HasHostSentPose = false;
             }
             ApplyHandoverDeckItems(boat, poses, restoreVelocity: true);
-            QueueDeferredManifest(null);
+            QueueDeferredManifest();
             InvalidateLooseCache();
         }
 

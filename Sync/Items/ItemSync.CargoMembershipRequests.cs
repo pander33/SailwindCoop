@@ -96,15 +96,11 @@ namespace SailwindCoop.Sync
 
         private bool CargoRequestActorCurrent(PendingCargoRequest pending)
         {
-            if (SessionGateway.IsDedicatedPlaying)
-            {
-                var coop = Runtime.CoopBehaviour.Instance;
-                var auth = coop?.Authority;
-                return auth != null && pending.Bubble != 0 && auth.ActiveBubbleId == pending.Bubble &&
-                    auth.ActiveBubbleEpoch == pending.Epoch && coop.Dedicated.Bubbles.HasMember(pending.Actor);
-            }
-            return pending.Bubble == 0 && pending.Peer?.ConnectionState == ConnectionState.Connected &&
-                LegacyPeerCanExchange(pending.Peer) && LegacyTransport?.PlayerNetIdForPeer(pending.Peer) == pending.Actor;
+            if (!SessionGateway.IsDedicatedPlaying) return false;
+            var coop = Runtime.CoopBehaviour.Instance;
+            var auth = coop?.Authority;
+            return auth != null && pending.Bubble != 0 && auth.ActiveBubbleId == pending.Bubble &&
+                auth.ActiveBubbleEpoch == pending.Epoch && coop.Dedicated.Bubbles.HasMember(pending.Actor);
         }
 
         private void RetryCargoRequests()

@@ -315,8 +315,7 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsBubbleLeader()) return;
 
             uint actor = SessionGateway.SenderNetId();
-            if (actor == 0 || (SessionGateway.IsDedicatedPlaying && actor == SessionGateway.LocalNetId()) ||
-                (!SessionGateway.IsDedicatedPlaying && !LegacyPeerCanExchange(fromPeer))) return;
+            if (actor == 0 || actor == SessionGateway.LocalNetId()) return;
             ApplyAcceptedItemRequest(msg, fromPeer, actor);
         }
 
@@ -333,7 +332,7 @@ namespace SailwindCoop.Sync
                 // settling its own baseline; otherwise the member's PruneUnsharedItems wipes its world.
                 if (!IsLeaderManifestReady())
                 {
-                    QueueDeferredManifest(fromPeer);
+                    QueueDeferredManifest();
                     return;
                 }
                 SendManifest(fromPeer);

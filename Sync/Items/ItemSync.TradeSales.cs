@@ -21,35 +21,20 @@ namespace SailwindCoop.Sync
 
         private bool CanSendTradeSales => !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo &&
             IsClientSession && TradeProfileReady() &&
-            _tradeWorld != Guid.Empty && (BetterTradeBookCompat.Ready || (EconomyOverhaulCompat.TradeSalesOn &&
-            (SessionGateway.IsDedicatedPlaying || (LegacyHostFeatures & ModFeatures.EconomyTradeSales) != 0)));
-
-        private bool PeerTrades(NetPeer peer) => SessionGateway.IsDedicatedPlaying ||
-            (LegacyPeerFeatures(peer) & ModFeatures.VirtualCrewTrade) != 0 ||
-            (EconomyOverhaulCompat.TradeSalesOn && (LegacyPeerFeatures(peer) & ModFeatures.EconomyTradeSales) != 0);
+            _tradeWorld != Guid.Empty && (BetterTradeBookCompat.Ready || EconomyOverhaulCompat.TradeSalesOn);
 
         private static Guid HostTradeWorld()
         {
-            if (SessionGateway.IsDedicatedActive)
-            {
-                var dedicated = CoopBehaviour.Instance?.Dedicated;
-                if (!SessionGateway.IsDedicatedPlaying || dedicated == null || dedicated.PlayerId == Guid.Empty)
-                    return Guid.Empty;
-                if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
-                return TradeWorldIdentity.DeriveDedicated(dedicated.WorldId, dedicated.WorldEpoch);
-            }
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            if (!SessionGateway.IsDedicatedPlaying || dedicated == null || dedicated.PlayerId == Guid.Empty)
+                return Guid.Empty;
             if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
-            return DiceJournal.Associate(GameState.modData);
+            return TradeWorldIdentity.DeriveDedicated(dedicated.WorldId, dedicated.WorldEpoch);
         }
 
-        internal void PrepareTradeSaleWorld(NetPeer peer)
+        internal void SendTradeSaleBaseline()
         {
-            if (PeerTrades(peer)) HostTradeWorld();
-        }
-
-        internal void SendTradeSaleBaseline(NetPeer peer)
-        {
-            if (!SessionGateway.IsBubbleLeader() || !PeerTrades(peer)) return;
+            if (!SessionGateway.IsBubbleLeader()) return;
             Guid world = HostTradeWorld();
             if (world != Guid.Empty)
                 SessionGateway.Send(new TradeSaleReceiptMsg { World = world }, DeliveryMethod.ReliableOrdered);
@@ -224,17 +209,13 @@ namespace SailwindCoop.Sync
                     World = sale.World, Sale = entry.Key, Author = sale.Author,
                     Instance = sale.Instance, Prefab = sale.Prefab,
                 };
-                if (SessionGateway.IsDedicatedPlaying)
-                    SessionGateway.Send(saleMsg, DeliveryMethod.ReliableOrdered);
-                else
-                    LegacyTransport?.SendMod(saleMsg, (LegacyHostFeatures & ModFeatures.EconomyTradeSales) != 0 && EconomyOverhaulCompat.TradeSalesOn
-                        ? ModFeatures.EconomyTradeSales : ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
+                SessionGateway.Send(saleMsg, DeliveryMethod.ReliableOrdered);
             }
         }
 
         internal void OnTradeSale(TradeSaleMsg msg, NetPeer peer)
         {
-            if (!SessionGateway.IsBubbleLeader() || (!SessionGateway.IsDedicatedPlaying && !PeerTrades(peer)) || msg.Sale == Guid.Empty) return;
+            if (!SessionGateway.IsBubbleLeader() || msg.Sale == Guid.Empty) return;
             Guid world = HostTradeWorld();
             if (world == Guid.Empty || msg.World != world) return;
             var data = GameState.modData;
@@ -272,10 +253,7 @@ namespace SailwindCoop.Sync
 
         internal void OnTradeSaleReceipt(TradeSaleReceiptMsg msg, NetPeer fromPeer)
         {
-            bool allowEconomyOverhaul = EconomyOverhaulCompat.TradeSalesOn &&
-                (SessionGateway.IsDedicatedPlaying || (LegacyHostFeatures & ModFeatures.EconomyTradeSales) != 0);
-            if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsFromServer(fromPeer) ||
-                msg.World == Guid.Empty || (!SessionGateway.IsDedicatedPlaying && !allowEconomyOverhaul)) return;
+            if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsFromServer(fromPeer) || msg.World == Guid.Empty) return;
             if (!TradeProfileReady() || (SessionGateway.IsDedicatedActive && msg.World != _tradeWorld)) return;
             if (msg.Sale == Guid.Empty)
             {

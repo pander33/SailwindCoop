@@ -7,21 +7,6 @@ using SailwindCoop.Sync;
 internal static class HandoffProductionTests
 {
     private static bool Calls(MethodDefinition m, string name) => m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
-    private static Instruction FindCall(MethodDefinition method, string target, string declaringType = null)
-        => method.Body.Instructions.FirstOrDefault(i => i.Operand is MethodReference call && call.Name == target &&
-            (declaringType == null || call.DeclaringType.Name == declaringType));
-
-    internal static bool HasWorldServerLegacyItemFence(TypeDefinition items)
-    {
-        var legacy = items.Methods.Single(m => m.Name == "get_LegacyTransport");
-        var world = items.Methods.Single(m => m.Name == "get_HasWorldServerItemContext");
-        var check = FindCall(legacy, world.Name, "ItemSync")?.Next;
-        var role = FindCall(legacy, "get_Role", "CoopNet");
-        return Calls(world, "get_HasDedicatedSceneOrTransition") &&
-            check != null && (check.OpCode.Code == Code.Brtrue || check.OpCode.Code == Code.Brtrue_S) &&
-            check.Operand is Instruction denied && denied.OpCode == OpCodes.Ldnull &&
-            denied.Next?.OpCode == OpCodes.Ret && role != null && check.Offset < role.Offset;
-    }
 
     internal static void Run(Action<string, Action> test, Action<bool, string> assert, string gamePath)
     {

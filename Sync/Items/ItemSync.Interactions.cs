@@ -148,18 +148,12 @@ namespace SailwindCoop.Sync
 
         private bool CrateActorCurrent(PendingCrateRequest pending)
         {
-            if (!SessionGateway.IsBubbleLeader() || !SessionGateway.IsConnected()) return false;
-            if (SessionGateway.IsDedicatedPlaying)
-            {
-                var coop = Runtime.CoopBehaviour.Instance;
-                return pending.Session != 0 && coop?.Dedicated?.SessionId == pending.Session &&
-                    pending.Bubble != 0 && coop.Authority?.ActiveBubbleId == pending.Bubble &&
-                    coop.Authority.ActiveBubbleEpoch == pending.Epoch &&
-                    coop.Dedicated.Bubbles.HasMember(pending.Actor);
-            }
-            return pending.Session == 0 && pending.Bubble == 0 &&
-                pending.Peer?.ConnectionState == LiteNetLib.ConnectionState.Connected &&
-                LegacyPeerCanExchange(pending.Peer) && LegacyTransport?.PlayerNetIdForPeer(pending.Peer) == pending.Actor;
+            if (!SessionGateway.IsBubbleLeader()) return false;
+            var coop = Runtime.CoopBehaviour.Instance;
+            return pending.Session != 0 && coop?.Dedicated?.SessionId == pending.Session &&
+                pending.Bubble != 0 && coop.Authority?.ActiveBubbleId == pending.Bubble &&
+                coop.Authority.ActiveBubbleEpoch == pending.Epoch &&
+                coop.Dedicated.Bubbles.HasMember(pending.Actor);
         }
 
         private bool CrateSubjectCurrent(PendingCrateRequest pending)
@@ -577,8 +571,7 @@ namespace SailwindCoop.Sync
             if (InteractionContext.Suppressed || crate == null) return false;
             if (!SessionGateway.IsBubbleMember())
             {
-                if ((HasWorldServerItemContext && (!SessionGateway.IsGameplayConnected() || !SessionGateway.IsBubbleLeader())) ||
-                    LegacyTransport?.Role == Role.Client)
+                if (HasWorldServerItemContext && (!SessionGateway.IsGameplayConnected() || !SessionGateway.IsBubbleLeader()))
                 {
                     Remember("hold unseal crate (awaiting world sync)");
                     return true;
@@ -1504,9 +1497,7 @@ namespace SailwindCoop.Sync
                     rot = msg.Rot;
                 }
 
-                Guid tradeAuthor = Guid.Empty;
-                if (PeerTrades(fromPeer))
-                    Guid.TryParseExact(msg.TradeAuthor, "N", out tradeAuthor);
+                Guid.TryParseExact(msg.TradeAuthor, "N", out Guid tradeAuthor);
                 Guid tradeWorld = tradeAuthor != Guid.Empty ? HostTradeWorld() : Guid.Empty;
                 if (tradeAuthor != Guid.Empty && TradeSaleJournal.FindAuthor(GameState.modData, tradeWorld, tradeAuthor) < 0)
                     return; // The matching sale arrived on a reconnected peer before this author request.

@@ -49,8 +49,7 @@ namespace SailwindCoop.Sync
             => distanceSq >= 0f && distanceSq <= 0.035f * 0.035f &&
                normalDot >= 0.985f && normalDot <= 1.001f;
 
-        internal static bool CanControlUnassigned(bool dedicated, bool legacyControl)
-            => !dedicated && legacyControl;
+        internal static bool CanControlUnassigned(bool dedicated) => !dedicated;
 
         // A ready follower cannot author native contents from a private, provisional,
         // evicted or replacement crate. Forward only the exact known shared instance.

@@ -327,13 +327,7 @@ namespace SailwindCoop.Sync
         // Client: mission goods whose mission slot is not in our journal yet (item id -> slot).
         private readonly Dictionary<int, int> _pendingMissionGoods = new Dictionary<int, int>();
         private bool _hasLegacyMissionHints;
-        private readonly CoopNet _legacyTransport;
         private static bool HasWorldServerItemContext => Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true;
-        private CoopNet LegacyTransport => !HasWorldServerItemContext &&
-            _legacyTransport != null && _legacyTransport.Role != Role.None ? _legacyTransport : null;
-        private ModFeatures LegacyHostFeatures => LegacyTransport?.HostModFeatures ?? ModFeatures.None;
-        private ModFeatures LegacyPeerFeatures(LiteNetLib.NetPeer peer) => LegacyTransport?.FeaturesOf(peer) ?? ModFeatures.None;
-        private bool LegacyPeerCanExchange(LiteNetLib.NetPeer peer) => LegacyTransport?.CanPeerExchangeItems(peer) == true;
         private readonly NetClock _clock;
         private readonly NetRegistry _registry;
         private readonly List<ItemEntry> _items = new List<ItemEntry>();
@@ -341,7 +335,7 @@ namespace SailwindCoop.Sync
         private readonly List<ItemEntry> _instrumentEntries = new List<ItemEntry>(8);
         private readonly List<ShipItem> _looseFrameCache = new List<ShipItem>(16);
         private int _looseCacheFrame = -1;
-        private Role _looseCacheRole = Role.None;
+        private bool _looseCacheLeader, _looseCacheMember;
         private readonly Dictionary<ShipItem, ItemEntry> _byItem = new Dictionary<ShipItem, ItemEntry>();
         private readonly Dictionary<int, ItemEntry> _byInstanceId = new Dictionary<int, ItemEntry>();
 
@@ -497,7 +491,6 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                _pendingManifestPeers.Clear();
                 _pendingDedicatedManifest = false;
                 _blockedDeckSpawns.Clear();
                 _authorSpawnRetries.Clear();
@@ -521,7 +514,6 @@ namespace SailwindCoop.Sync
         private readonly List<ShipItem> _poseScratch = new List<ShipItem>();
         private readonly List<PendingDynamicRelease> _pendingDynamic = new List<PendingDynamicRelease>();
         private readonly HashSet<ShipItem> _suppressNextDrop = new HashSet<ShipItem>();
-        private readonly HashSet<LiteNetLib.NetPeer> _pendingManifestPeers = new HashSet<LiteNetLib.NetPeer>();
         private bool _pendingDedicatedManifest;
 
         // Client: host item ids we've "claimed" into our own belt. When the host's despawn (from our claim
@@ -638,11 +630,8 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal ItemSync(NetClock clock, NetRegistry registry) : this(clock, registry, null) { }
-
-        internal ItemSync(NetClock clock, NetRegistry registry, CoopNet legacyTransport)
+        internal ItemSync(NetClock clock, NetRegistry registry)
         {
-            _legacyTransport = legacyTransport;
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
             _registry = registry ?? throw new ArgumentNullException(nameof(registry));
             Instance = this;
@@ -658,10 +647,9 @@ namespace SailwindCoop.Sync
         {
             into.Clear();
             int frame = Time.frameCount;
-            Role role = SessionGateway.IsBubbleLeader()
-                ? Role.Host
-                : (SessionGateway.IsBubbleMember() ? Role.Client : Role.None);
-            if (_looseCacheFrame == frame && _looseCacheRole == role)
+            bool isHost = SessionGateway.IsBubbleLeader();
+            bool isClient = !isHost && SessionGateway.IsBubbleMember();
+            if (_looseCacheFrame == frame && _looseCacheLeader == isHost && _looseCacheMember == isClient)
             {
                 for (int i = 0; i < _looseFrameCache.Count; i++)
                 {
@@ -674,9 +662,8 @@ namespace SailwindCoop.Sync
 
             _looseFrameCache.Clear();
             _looseCacheFrame = frame;
-            _looseCacheRole = role;
-            bool isClient = role == Role.Client;
-            bool isHost = role == Role.Host;
+            _looseCacheLeader = isHost;
+            _looseCacheMember = isClient;
             float now = isHost ? Time.time : 0f;
             for (int i = 0; i < _items.Count; i++)
             {
@@ -1047,7 +1034,7 @@ namespace SailwindCoop.Sync
 
         public void PrepareInPlaceRejoin()
         {
-            if (!SessionGateway.IsDedicatedActive && LegacyTransport?.Role != Role.Client) return;
+            if (!SessionGateway.IsDedicatedActive) return;
             ReleaseClientHandsAndControlsForRejoin();
 
             PreserveHostIdsForOfflineRejoin();
@@ -1060,7 +1047,6 @@ namespace SailwindCoop.Sync
             _hostIds.Clear();
             _pendingSpawns.Clear();
             _pendingSpawnScratch.Clear();
-            _pendingManifestPeers.Clear();
             _pendingDedicatedManifest = false;
             _blockedDeckSpawns.Clear();
             _authorSpawnRetries.Clear();
@@ -1183,7 +1169,7 @@ namespace SailwindCoop.Sync
             IList<SailwindCoop.WorldServer.VesselRecord> bootstrapVessels = null,
             Guid localPlayerId = default, ushort restoredBoat = 0, bool incremental = false, bool retryDeferred = false)
         {
-            if (!SessionGateway.IsDedicatedActive && LegacyTransport?.Role != Role.Client) return;
+            if (!SessionGateway.IsDedicatedActive) return;
             if (!incremental)
             {
                 PrepareInPlaceRejoin();
@@ -3076,7 +3062,7 @@ namespace SailwindCoop.Sync
             _instrumentEntries.Clear();
             _looseFrameCache.Clear();
             _looseCacheFrame = -1;
-            _looseCacheRole = Role.None;
+            _looseCacheLeader = _looseCacheMember = false;
             _byItem.Clear();
             _byInstanceId.Clear();
             _localHeld.Clear();
@@ -3088,7 +3074,6 @@ namespace SailwindCoop.Sync
             ClearItemProjectionLosses();
             ClearLegacyMissionContinuations();
             _hostIds.Clear();
-            _pendingManifestPeers.Clear();
             _pendingDedicatedManifest = false;
             _blockedDeckSpawns.Clear();
             ClearDeferredBootstrapSpawns();

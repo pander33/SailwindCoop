@@ -431,7 +431,7 @@ namespace SailwindCoop.Runtime
                                 Items.ResyncInstruments();
                                 Missions.Resync();
                                 Interactions.SendInitialHatches();
-                                Items.SendTradeSaleBaseline(fromPeer);
+                                Items.SendTradeSaleBaseline();
                                 break;
                         }
                     }
@@ -488,7 +488,7 @@ namespace SailwindCoop.Runtime
                         if (ok && netId != 0)
                         {
                             Shipyard.SendBaseline(fromPeer);
-                            Items.SendTradeSaleBaseline(fromPeer);
+                            Items.SendTradeSaleBaseline();
                             Missions.SendBaseline(fromPeer);
                             ResendBoatState();
                             legacyTransport.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);
@@ -620,7 +620,6 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
 
-            Items.PrepareTradeSaleWorld(peer);
             System.Guid liveSessionGuid = EnsureHostLiveSessionGuid();
             while (SaveLoadManager.instance != null)
             {

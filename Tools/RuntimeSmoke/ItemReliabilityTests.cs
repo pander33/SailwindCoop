@@ -367,7 +367,7 @@ internal static class ItemReliabilityTests
         test("production consumed cleanup retries past tombstone instead of falsely completing", VerifyConsumedCleanup);
         test("trade sale journal bounds stored authors and receipts while reading legacy entries", VerifyTradeSaleJournalBounds);
         test("production item sync uses the injected session clock and registry", VerifyItemSessionDependencies);
-        test("ItemSync only reads Classic transport outside a WorldServer world", VerifyOptionalItemTransport);
+        test("Items reach other players only through the server session", VerifyItemTransport);
         test("detached WorldServer item replica never becomes Solo after its world ID is cleared", Program.VerifyDetachedWorldServerItemContext);
         test("without Classic transport item receipts replay once and only end the addressed actor's state", Program.VerifyItemRoutesWithoutTransport);
         test("unseal needs a ready baseline and exact canonical crate", VerifyUnsealIdentity);
@@ -387,19 +387,14 @@ internal static class ItemReliabilityTests
     {
         using var plugin = AssemblyDefinition.ReadAssembly(PluginPath());
         var type = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
-        var constructor = type.Methods.Single(method => method.IsConstructor && !method.IsStatic &&
-            method.Parameters.Count == 3 && method.Parameters[2].ParameterType.Name == "CoopNet");
-        var production = type.Methods.Single(method => method.IsConstructor && !method.IsStatic && method.Parameters.Count == 2);
-        Assert(production.Parameters[0].ParameterType.Name == "NetClock" &&
-            production.Parameters[1].ParameterType.Name == "NetRegistry" &&
-            production.Body.Instructions.Any(i => i.Operand is MethodReference delegation &&
-                delegation.FullName == constructor.FullName && i.Previous?.OpCode == Mono.Cecil.Cil.OpCodes.Ldnull),
-            "Production ItemSync must accept the client-owned clock and registry with no Classic transport");
+        var constructor = type.Methods.Single(m => m.IsConstructor && !m.IsStatic);
+        Assert(constructor.Parameters.Select(p => p.ParameterType.Name).SequenceEqual(new[] { "NetClock", "NetRegistry" }),
+            "ItemSync must take only the session clock and registry");
         var composition = plugin.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
         var calls = Methods(composition).Where(method => method.HasBody).SelectMany(method => method.Body.Instructions)
             .Select(op => op.Operand as MethodReference).Where(target => target?.DeclaringType.FullName == type.FullName &&
                 target.Name == ".ctor").ToArray();
-        Assert(calls.Length == 1 && calls[0].FullName == production.FullName,
+        Assert(calls.Length == 1 && calls[0].FullName == constructor.FullName,
             "The live composition must use the explicit ItemSync constructor");
         var fields = Methods(type).Where(method => method.HasBody)
             .SelectMany(method => method.Body.Instructions.Where(op => op.Operand is FieldReference)
@@ -416,18 +411,19 @@ internal static class ItemReliabilityTests
         }
     }
 
-    private static void VerifyOptionalItemTransport()
+    private static void VerifyItemTransport()
     {
         using var plugin = AssemblyDefinition.ReadAssembly(PluginPath());
         var type = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
-        var gate = Method(type, "get_LegacyTransport");
-        var access = Methods(type).Where(method => method.HasBody)
-            .SelectMany(method => method.Body.Instructions.Where(op => op.Operand is FieldReference field &&
-                field.DeclaringType.FullName == type.FullName && field.Name == "_legacyTransport").Select(op => method))
-            .Distinct().ToArray();
-        Assert(access.Length == 2 && access.Contains(gate) && access.Count(method => method.IsConstructor) == 1 &&
-            Calls(gate, "get_HasWorldServerItemContext") && Calls(gate, "get_Role"),
-            "Classic item routing must use the single WorldServer-context and explicit legacy-role boundary");
+        foreach (var owner in type.NestedTypes.Concat(new[] { type }))
+        {
+            Assert(owner.Fields.All(f => f.FieldType.Name != "CoopNet"), "items keep a Classic transport: " + owner.Name);
+            foreach (var method in owner.Methods)
+                Assert(method.Parameters.All(p => p.ParameterType.Name != "CoopNet") && (!method.HasBody ||
+                    !method.Body.Instructions.Any(i => i.Operand is MethodReference called &&
+                        (called.DeclaringType.Name == "CoopNet" || called.ReturnType.Name == "CoopNet"))),
+                    "an item path reaches the Classic transport: " + method.Name);
+        }
         var bridge = plugin.MainModule.GetType("SailwindCoop.Sync.ItemDedicatedBridge");
         Assert(Method(bridge, "IsDedicatedServerRestorePush").Parameters.All(p => p.ParameterType.Name != "CoopNet") &&
             Method(type, "IsNearUnsyncedBoatHull").Parameters.All(p => p.ParameterType.Name != "CoopNet"),

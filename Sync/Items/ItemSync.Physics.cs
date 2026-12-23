@@ -1841,8 +1841,7 @@ namespace SailwindCoop.Sync
             Runtime.CoopBehaviour coop = Runtime.CoopBehaviour.Instance;
             IAuthorityContext auth = coop != null ? coop.Authority : null;
             if (auth == null || !auth.HasBubbleAssignment)
-                return DedicatedItemPolicy.CanControlUnassigned(HasWorldServerItemContext,
-                    LegacyTransport?.Role != Role.Client);
+                return DedicatedItemPolicy.CanControlUnassigned(HasWorldServerItemContext);
 
             ushort boatIdx = GetTrackedItemSupportBoat(itemId);
             if (boatIdx != BoatLocator.NoBoat)

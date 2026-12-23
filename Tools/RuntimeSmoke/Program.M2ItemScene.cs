@@ -73,8 +73,6 @@ partial class Program
         {
             var sync = constructor.Invoke(new[] { Activator.CreateInstance(requiredTypes[0]),
                 Activator.CreateInstance(requiredTypes[1]) });
-            Assert(itemType.GetField("_legacyTransport", Hidden).GetValue(sync) == null,
-                "the production constructor must create ItemSync without a Classic transport");
             coopInstance.SetValue(null, world);
             var tradeReceipt = Activator.CreateInstance(receiptType);
             receiptType.GetField("World").SetValue(tradeReceipt, Guid.NewGuid());

@@ -110,7 +110,7 @@ internal static class DedicatedItemTests
         {
             var auth = new CoopSessionContext();
             bool Controls(bool dedicated) => auth.HasBubbleAssignment ? auth.SimulatesBoat(12) :
-                DedicatedItemPolicy.CanControlUnassigned(dedicated, !dedicated);
+                DedicatedItemPolicy.CanControlUnassigned(dedicated);
             Check(!Controls(true) && Controls(false), "unassigned network items must not use solo control");
             auth.ApplyBubbleAssign(1, 1, 42, 42, new ushort[] { 12 }, Array.Empty<ushort>(), true);
             Check(Controls(true), "assigned leader lost boat item control");

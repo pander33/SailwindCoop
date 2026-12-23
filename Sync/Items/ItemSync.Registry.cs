@@ -93,13 +93,13 @@ namespace SailwindCoop.Sync
                     if (!KnownServerItem(e.InstanceId))
                         _blockedDeckSpawns[e.InstanceId] = new BlockedDeckSpawn
                             { Item = e.Item, Boat = boat, Vessel = SpawnVessel(boat) };
-                    QueueDeferredManifest(null);
+                    QueueDeferredManifest();
                     return;
                 }
             }
             if (DeckAuthorityHeld(e))
             {
-                QueueDeferredManifest(peer);
+                QueueDeferredManifest();
                 return;
             }
             var state = BuildState(e, _clock.ServerTick);
@@ -1519,43 +1519,22 @@ namespace SailwindCoop.Sync
                Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true &&
                (!SessionGateway.IsDedicatedActive || SessionGateway.IsDedicatedPlaying);
 
-        private void QueueDeferredManifest(LiteNetLib.NetPeer peer)
+        private void QueueDeferredManifest()
         {
-            if (SessionGateway.IsDedicatedActive)
-            {
-                _pendingDedicatedManifest = true;
-                return;
-            }
-            if (peer != null)
-                _pendingManifestPeers.Add(peer);
+            if (SessionGateway.IsDedicatedActive) _pendingDedicatedManifest = true;
         }
 
         private void FlushDeferredManifests()
         {
-            if (!_pendingDedicatedManifest && _pendingManifestPeers.Count == 0) return;
+            if (!_pendingDedicatedManifest) return;
             if (!SessionGateway.IsBubbleLeader() || !IsLeaderManifestReady()) return;
 
             RefreshItems(force: true);
             if (!IsLeaderManifestReady()) return;
 
-            if (_pendingDedicatedManifest)
-            {
-                _pendingDedicatedManifest = false;
-                if (SessionGateway.IsDedicatedPlaying)
-                    SendManifest(null, allowDedicatedBroadcast: true);
-            }
-            if (_pendingManifestPeers.Count > 0)
-            {
-                var peers = new List<LiteNetLib.NetPeer>(_pendingManifestPeers);
-                _pendingManifestPeers.Clear();
-                for (int i = 0; i < peers.Count; i++)
-                {
-                    var peer = peers[i];
-                    if (peer == null || peer.ConnectionState != LiteNetLib.ConnectionState.Connected) continue;
-                    if (!LegacyPeerCanExchange(peer)) continue;
-                    SendManifest(peer);
-                }
-            }
+            _pendingDedicatedManifest = false;
+            if (SessionGateway.IsDedicatedPlaying)
+                SendManifest(null, allowDedicatedBroadcast: true);
         }
 
         /// <summary>Host: send a SpawnObject for every replicated item so a freshly-ready client can match/spawn.</summary>
@@ -1564,7 +1543,7 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsBubbleLeader()) return;
             if (HandoverManifestHeld())
             {
-                QueueDeferredManifest(peer);
+                QueueDeferredManifest();
                 return;
             }
             if (peer == null)
