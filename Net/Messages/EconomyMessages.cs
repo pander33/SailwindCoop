@@ -876,7 +876,7 @@ namespace SailwindCoop.Net
         }
     }
 
-    /// <summary>Retired Classic cargo rows. Still decoded so the packet layout is unchanged; every receiver ignores them.</summary>
+    /// <summary>Retired Classic cargo rows. Still decoded so the packet layout is unchanged; every receiver refuses a state that carries them.</summary>
     public struct ClassicCargoEntry
     {
         public const int PageSize = 128;

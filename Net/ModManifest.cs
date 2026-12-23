@@ -231,7 +231,7 @@ namespace SailwindCoop.Net
         ClassicCarrierPersonalCheckout = 1UL << 50, // retired, do not reuse
         ClassicLanCarrierRecovery = 1UL << 52, // retired, do not reuse
         ClassicLanCarrierCheckout = 1UL << 53, // retired, do not reuse
-        ClassicExactMoneyOffers = 1UL << 54,
+        ClassicExactMoneyOffers = 1UL << 54, // retired, do not reuse
         ClassicNativeRental124 = 1UL << 48,
         ClassicEconomyOverhaul124 = 1UL << 33, // Classic-only ModManifest/ModSyncResult negotiation
         DedicatedFinancedCargo124 = 1UL << 34,
