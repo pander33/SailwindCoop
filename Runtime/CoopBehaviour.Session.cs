@@ -109,7 +109,8 @@ namespace SailwindCoop.Runtime
         private bool CheckServerKey(byte[] key)
         {
             var known = KnownServerResult.NotTracked;
-            Guarded("Reading the known server keys", () => known = KnownServers.Check(KnownServerStore.TargetFor(_activeJoinTarget), key));
+            // An unreadable list cannot tell a known server from an impostor: stop before the passcode is sent.
+            if (!Guarded("Reading the known server keys", () => known = KnownServers.Check(KnownServerStore.TargetFor(_activeJoinTarget), key))) return false;
             if (known != KnownServerResult.Changed) return true;
             _changedServerKey = key;
             return false;
@@ -127,7 +128,12 @@ namespace SailwindCoop.Runtime
             byte[] key = _changedServerKey;
             if (key == null) return;
             ClearJoinPrompts();
-            Guarded("Recording the server key", () => KnownServers.Trust(KnownServerStore.TargetFor(_retryJoinTarget), key));
+            // Without the saved key a retry would only ask the same question again.
+            if (!Guarded("Recording the server key", () => KnownServers.Trust(KnownServerStore.TargetFor(_retryJoinTarget), key)))
+            {
+                JoinFailure = "Could not save the new server key to known_servers.txt. Check that the file can be written.";
+                return;
+            }
             JoinFailure = "";
             ClearNotice();
             RetryJoin();

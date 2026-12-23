@@ -30,10 +30,11 @@ namespace SailwindCoop.WorldServer
         {
             if (!File.Exists(keyPath) && !File.Exists(keyPath + ".bak"))
             {
-                IdentityCrypto.LoadOrCreateKeyFile(keyPath);
 #if HEADLESS_SERVER
-                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                if (!OperatingSystem.IsWindows()) CreatePrivateFile(keyPath);
+                else
 #endif
+                IdentityCrypto.LoadOrCreateKeyFile(keyPath);
             }
             try { return new ServerIdentity(IdentityCrypto.ReadExistingKeyFile(keyPath)); }
             catch (Exception failure)
@@ -42,6 +43,25 @@ namespace SailwindCoop.WorldServer
                     " Restore this file from a copy. If there is none, delete it: every player will then be asked to trust the new key.", failure);
             }
         }
+
+#if HEADLESS_SERVER
+        // Made in a folder only the owner can enter, so the key never appears readable by others.
+        [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+        private static void CreatePrivateFile(string keyPath)
+        {
+            const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            string folder = keyPath + "." + Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(folder, ownerOnly | UnixFileMode.UserExecute);
+            try
+            {
+                string created = Path.Combine(folder, FileName);
+                IdentityCrypto.LoadOrCreateKeyFile(created);
+                File.SetUnixFileMode(created, ownerOnly);
+                File.Move(created, keyPath);
+            }
+            finally { Directory.Delete(folder, true); }
+        }
+#endif
 
         // The signature is reused for ten minutes, so a connection costs the server no signing.
         internal SecureOfferMsg CreateOffer(string worldId, byte[] challenge, long nowMs, out byte[] ephemeralPrivate)

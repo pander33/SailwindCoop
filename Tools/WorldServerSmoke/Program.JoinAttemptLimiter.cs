@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Text;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
@@ -29,6 +30,14 @@ internal static partial class Program
         for (int i = 0; i < 5; i++) l.RecordFailure("[2001:db8:1:2::" + (i + 1) + "]:5", 0);
         Assert(l.IsBlocked("[2001:db8:1:2:ffff::1]:5", 1), "IPv6 counts by /64");
         Assert(!l.IsBlocked("[2001:db8:1:3::1]:5", 1), "another /64");
+
+        // The text a real connection produces: every reconnect has a new port.
+        string Remote(string address, int port) => LiteNetLibWorldTransport.FormatEndpoint(new IPEndPoint(IPAddress.Parse(address), port));
+        for (int i = 0; i < 5; i++) l.RecordFailure(Remote("2001:db8:1:4::7", 50001 + i), 0);
+        Assert(l.IsBlocked(Remote("2001:db8:1:4::7", 50099), 1), "the port of an IPv6 connection must not matter");
+        for (int i = 0; i < 5; i++) l.RecordFailure(Remote("::1", 50001 + i), 0);
+        Assert(!l.IsBlocked(Remote("::1", 50001), 1), "IPv6 loopback is exempt");
+        Assert(Remote("203.0.113.7", 1000) == "203.0.113.7:1000", "IPv4 text changed");
 
         for (int i = 0; i < 9; i++) l.RecordFailure("127.0.0.1:" + i, 0);
         Assert(!l.IsBlocked("127.0.0.1:1", 1), "loopback is exempt");

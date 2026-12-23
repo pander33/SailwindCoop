@@ -245,7 +245,26 @@ internal static partial class Program
         Assert(RunSecureSmokeBoot(directory).Code == 0 && File.ReadAllBytes(key).SequenceEqual(created), "changing worlds changed the server key");
         Assert(ServerIdentity.LoadOrCreate(key).PublicKey.SequenceEqual(ServerIdentity.LoadOrCreate(key).PublicKey), "reload changed the key");
         if (!OperatingSystem.IsWindows())
-            Assert(File.GetUnixFileMode(key) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "the key is readable by others");
+        {
+            const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            Assert(File.GetUnixFileMode(key) == ownerOnly, "the key is readable by others");
+            // Another local user may open the file the moment it appears.
+            for (int i = 0; i < 300; i++)
+            {
+                string fresh = Path.Combine(directory, "fresh-" + i + ".key");
+                using var watching = new System.Threading.ManualResetEventSlim();
+                var firstSeen = System.Threading.Tasks.Task.Run(() =>
+                {
+                    watching.Set();
+                    while (!File.Exists(fresh)) { }
+                    return OperatingSystem.IsWindows() ? default : File.GetUnixFileMode(fresh);
+                });
+                watching.Wait();
+                ServerIdentity.LoadOrCreate(fresh);
+                Assert(firstSeen.GetAwaiter().GetResult() == ownerOnly, "a new key was readable by others for a moment");
+            }
+            Assert(Directory.GetDirectories(directory, "fresh-*").Length == 0, "creating a key left a folder behind");
+        }
 
         byte[] damaged = (byte[])created.Clone();
         damaged[damaged.Length / 2] ^= 1;

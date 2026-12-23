@@ -931,7 +931,7 @@ namespace SailwindCoop.Runtime
             }
             SecureLoginFailed = true;
             EndLink(failure, failure == SecureClientLogin.ServerKeyRefused
-                ? "The key of this server has changed." : "Could not establish a secure connection to this server.");
+                ? "The key of this server could not be verified against known_servers.txt." : "Could not establish a secure connection to this server.");
             return false;
         }
 

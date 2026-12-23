@@ -69,6 +69,13 @@ internal static partial class Program
 
         Assert(CallsIn("CoopBehaviour", "CheckServerKey", "Check") && CallsIn("CoopBehaviour", "CompleteDedicatedJoin", "RememberServerKey"),
             "a key is checked before the login and remembered only after it");
+        // A failed read or save of the list must change what happens next, not only reach the log.
+        foreach (string method in new[] { "CheckServerKey", "TrustServerKeyAndRetry" })
+        {
+            var body = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour").Methods.Single(m => m.Name == method).Body;
+            var guarded = body.Instructions.Where(i => (i.Operand as MethodReference)?.Name == "Guarded").ToArray();
+            Assert(guarded.Length == 1 && guarded[0].Next.OpCode.Code != Mono.Cecil.Cil.Code.Pop, method + " ignores a failed key list");
+        }
         Assert(CallsIn("CoopBehaviour", "HandleDedicatedDisconnected", "get_SecureLoginFailed"),
             "a refused key or an open server must stop the automatic reconnect");
         Assert(CallsIn("CoopMenuUI", "DrawServerKeyPrompt", "TrustServerKeyAndRetry") && CallsIn("CoopMenuUI", "DrawServerKeyPrompt", "DismissJoinFailure") &&

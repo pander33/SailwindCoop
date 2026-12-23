@@ -677,6 +677,11 @@ namespace SailwindCoop.WorldServer
             request.Reject();
         }
 
+        // IPv6 needs the brackets: without them the port reads as part of the address.
+        internal static string FormatEndpoint(IPEndPoint remote) =>
+            (remote.Address.AddressFamily == AddressFamily.InterNetworkV6 ? "[" + remote.Address + "]" : remote.Address.ToString()) +
+            ":" + remote.Port;
+
         void INetEventListener.OnPeerConnected(NetPeer peer)
         {
             bool observesAcceptance = _embeddedAdmission != null;
@@ -713,7 +718,7 @@ namespace SailwindCoop.WorldServer
             _peersById[id] = peer;
             _peerIdsByLiteId[peer.Id] = id;
 #if EMBEDDED_OWNER_UNITY_QA
-            try { PeerConnected?.Invoke(id, peer.Address + ":" + peer.Port); }
+            try { PeerConnected?.Invoke(id, FormatEndpoint(peer)); }
             catch
             {
                 ForgetUnityQaGuestUnmappedPeer(peer);
@@ -721,7 +726,7 @@ namespace SailwindCoop.WorldServer
             }
             CompleteUnityQaGuestStockMapping(peer, id, hadAcceptance, acceptanceStamp);
 #else
-            PeerConnected?.Invoke(id, peer.Address + ":" + peer.Port);
+            PeerConnected?.Invoke(id, FormatEndpoint(peer));
 #endif
         }
 
