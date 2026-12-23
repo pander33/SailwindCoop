@@ -133,6 +133,7 @@ internal static partial class Program
         Test("Dedicated UDP chart edit during join, recovery and same-frame pour to belt for guest and leader", () => TestDeckChartUdp(tempRoot));
         RunM4OrdinaryBPlayingTests(tempRoot);
         RunM4EmbeddedGuestAdmissionTests(tempRoot);
+        RunEmbeddedFailureCutTests(tempRoot);
         RunScopedAuthorityTests(tempRoot);
         RunDedicatedCaulkSmoke(tempRoot);
         Test("Atomic vanilla exchange with competing crew expense, legacy observer and crash", () => TestVanillaExchange(tempRoot));
