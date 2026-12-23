@@ -109,8 +109,8 @@ namespace SailwindCoop.Net
         /// True when <paramref name="hostBuild"/> and <paramref name="guestBuild"/> belong to the same
         /// Sailwind <c>Major.Minor</c> release line (for example <c>1.0</c>, <c>1.0.1</c>, <c>1.0-beta</c>),
         /// or when <paramref name="hostBuild"/> is unset. Hotfix patches share one release line while
-        /// save format (<c>SaveLoadManager.gameVersion</c>), mod lists and <c>JoinWorldManifest</c>
-        /// verify actual world and item compatibility before loading.
+        /// save format (<c>SaveLoadManager.gameVersion</c>) and mod lists verify actual world
+        /// compatibility before loading.
         /// </summary>
         public static bool SameGameFamily(string hostBuild, string guestBuild)
         {

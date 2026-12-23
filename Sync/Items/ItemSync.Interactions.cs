@@ -1247,9 +1247,6 @@ namespace SailwindCoop.Sync
             };
         }
 
-        // Kept until the session owner removes the dormant Classic diagnostic consumer.
-        internal string SharedPrefabSessionProblem => null;
-
         // Client: items another mod put straight into a cart (Economy Overhaul's purchase into a hired
         // cart). Their cart membership can be sent only once the host has authored them and its id
         // has landed here; until then OnLocalCargo has nothing to name. Dropped after 30 s.

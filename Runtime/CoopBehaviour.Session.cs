@@ -229,7 +229,7 @@ namespace SailwindCoop.Runtime
         private void MarkHostWorldDisconnected()
         {
             if (_inHostWorldCopy && !_hasSessionLostRealtime &&
-                (!string.IsNullOrEmpty(_loadedHostWorldToken) || !string.IsNullOrEmpty(_loadedDedicatedWorldId)))
+                !string.IsNullOrEmpty(_loadedDedicatedWorldId))
             {
                 _sessionLostRealtime = Time.realtimeSinceStartup;
                 _hasSessionLostRealtime = true;
@@ -239,8 +239,6 @@ namespace SailwindCoop.Runtime
         internal void InvalidateLoadedHostWorld()
         {
             // A rejected resume invalidates network identity, not ownership of the live character.
-            _loadedHostWorldToken = "";
-            _loadedHostTarget = null;
             _loadedDedicatedTarget = null;
             _loadedDedicatedWorldId = "";
             _loadedDedicatedWorldEpoch = 0UL;
@@ -413,27 +411,9 @@ namespace SailwindCoop.Runtime
                     GameState.currentShipyard != null ||
                     _leavingWorld || _waitingForOwnSave || !_inHostWorldCopy || RestartPending())
                     return false;
-                if (Items != null && Items.SharedPrefabSessionProblem != null)
-                    return false;
                 return FastReconnectPolicy.IsOfflineWindowOpen(elapsedOfflineSec);
             }
-            if (!string.IsNullOrEmpty(_loadedDedicatedWorldId))
-                return false;
-            return FastReconnectPolicy.CanAttemptFastReconnect(
-                target,
-                _loadedHostTarget,
-                _loadedHostWorldToken,
-                GameState.playing,
-                GameState.currentlyLoading,
-                _leavingWorld,
-                _waitingForOwnSave,
-                _inHostWorldCopy,
-                SaveTransfer != null && SaveTransfer.DiscardLoadedWorld,
-                Items != null && Items.SharedPrefabSessionProblem != null,
-                RestartPending(),
-                elapsedOfflineSec,
-                GameState.recovering,
-                GameState.currentShipyard != null);
+            return false;
         }
 
         private void HandleDedicatedInPlaceReconnectCompleted(DedicatedClientSession ded)

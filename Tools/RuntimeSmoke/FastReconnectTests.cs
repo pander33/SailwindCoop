@@ -15,89 +15,18 @@ internal static class FastReconnectTests
     internal static void Run(Action<string, Action> test, Func<string> findRepoRoot,
         Func<string, string> resolveGameRootDir, Action<Action<Assembly>> withRuntime)
     {
-        test("fast reconnect policy validates resume tokens, versions, hosts, and 300 s window", () => {
-            var worldA = new Guid("11223344556677889900aabbccddeeff");
-            var worldB = new Guid("ffeeddccbbaa00998877665544332211");
-            string tokenA = FastReconnectPolicy.BuildWorldToken(worldA, 41);
-            Assert(tokenA == "resume:v1:11223344556677889900aabbccddeeff:41", "unexpected token format: " + tokenA);
-            Assert(FastReconnectPolicy.BuildWorldToken(Guid.Empty, 41) == "", "empty guid produced token");
-            Assert(FastReconnectPolicy.BuildWorldToken(worldA, -1) == "", "negative version produced token");
-
-            Assert(FastReconnectPolicy.TryParseWorldToken(tokenA, out Guid parsedGuid, out int parsedVersion) &&
-                parsedGuid == worldA && parsedVersion == 41, "failed to parse built token");
-            foreach (string bad in new[]
-            {
-                null,
-                "",
-                "resume:v2:" + worldA.ToString("N") + ":41",
-                "resume:v1:" + Guid.Empty.ToString("N") + ":41",
-                "resume:v1:" + worldA.ToString("D") + ":41",
-                "resume:v1:" + worldA.ToString("N"),
-                "resume:v1:" + worldA.ToString("N") + ":041",
-                "resume:v1:" + worldA.ToString("N") + ":-1",
-                "resume:v1:" + worldA.ToString("N") + ":41:extra",
-                "resume:v1:not-a-guid:41",
-            })
-                Assert(!FastReconnectPolicy.TryParseWorldToken(bad, out _, out _), "accepted invalid token: " + bad);
-
-            Assert(FastReconnectPolicy.TokensMatch(tokenA, FastReconnectPolicy.BuildWorldToken(worldA, 41)),
-                "matching world tokens rejected");
-            Assert(!FastReconnectPolicy.TokensMatch(tokenA, FastReconnectPolicy.BuildWorldToken(worldB, 41)),
-                "different world guids matched");
-            Assert(!FastReconnectPolicy.TokensMatch(tokenA, FastReconnectPolicy.BuildWorldToken(worldA, 42)),
-                "different game versions matched");
-            Assert(!FastReconnectPolicy.TokensMatch(tokenA, ""), "empty host token matched");
-
-            var hostLan = new JoinTarget(JoinTransport.Lan, "Host.Example", 7777, "Guest");
-            var sameLan = new JoinTarget(JoinTransport.Lan, "host.example", 7777, "OtherName");
-            var diffPort = new JoinTarget(JoinTransport.Lan, "host.example", 7778, "Guest");
-            var hostSteam = new JoinTarget(JoinTransport.Steam, "76561198000000042", 0, "Guest", "Skipper");
-            var sameSteam = new JoinTarget(JoinTransport.Steam, "76561198000000042", 0, "Guest");
-
+        test("fast reconnect policy validates the world template and the 300 s window", () => {
             Assert(FastReconnectPolicy.MaxOfflineSeconds == 300.0, "unexpected MaxOfflineSeconds");
             Assert(FastReconnectPolicy.DedicatedTemplateMatches("AB1234", "ab1234") &&
                 !FastReconnectPolicy.DedicatedTemplateMatches("ab1234", "abcd") &&
                 !FastReconnectPolicy.DedicatedTemplateMatches("", ""),
                 "dedicated reconnect must require the same non-empty template hash");
-            Assert(FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                playing: true, currentlyLoading: false, leavingWorld: false, waitingForOwnSave: false,
-                inHostWorldCopy: true, discardLoadedWorld: false, hasSharedPrefabProblem: false,
-                restartPending: false, elapsedOfflineSec: 0.0), "valid 0 s LAN fast reconnect rejected");
-            Assert(FastReconnectPolicy.CanAttemptFastReconnect(sameSteam, hostSteam, tokenA,
-                playing: true, currentlyLoading: false, leavingWorld: false, waitingForOwnSave: false,
-                inHostWorldCopy: true, discardLoadedWorld: false, hasSharedPrefabProblem: false,
-                restartPending: false, elapsedOfflineSec: 300.0), "valid 300 s Steam boundary fast reconnect rejected");
-
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, false, true, false, false, false, 300.001), "expired >300 s window allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, false, true, false, false, false, -0.1), "negative offline window allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, false, true, false, false, false, double.NaN), "NaN offline window allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, false, true, false, false, false, double.PositiveInfinity), "+Infinity offline window allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(diffPort, hostLan, tokenA,
-                true, false, false, false, true, false, false, false, 5.0), "mismatched host allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, "",
-                true, false, false, false, true, false, false, false, 5.0), "empty token allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                false, false, false, false, true, false, false, false, 5.0), "not playing allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, true, false, false, true, false, false, false, 5.0), "currentlyLoading allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, true, false, true, false, false, false, 5.0), "leavingWorld allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, true, true, false, false, false, 5.0), "waitingForOwnSave allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, false, false, false, false, false, 5.0), "solo world (!inHostWorldCopy) allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, false, true, true, false, false, 5.0), "discardLoadedWorld allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, false, true, false, true, false, 5.0), "hasSharedPrefabProblem allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, false, true, false, false, true, 5.0), "restartPending allowed");
-            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
-                true, false, false, false, true, false, false, false, 5.0, recovering: true), "recovering allowed");
+            Assert(FastReconnectPolicy.DedicatedEpochMatches(7, 7) && !FastReconnectPolicy.DedicatedEpochMatches(7, 8) &&
+                !FastReconnectPolicy.DedicatedEpochMatches(0, 0), "reconnect must require the same known world epoch");
+            Assert(FastReconnectPolicy.IsOfflineWindowOpen(0.0) && FastReconnectPolicy.IsOfflineWindowOpen(300.0),
+                "the offline window includes both boundaries");
+            foreach (double closed in new[] { 300.001, -0.1, double.NaN, double.PositiveInfinity })
+                Assert(!FastReconnectPolicy.IsOfflineWindowOpen(closed), "offline window allowed " + closed);
         });
 
         test("Retained guest copy drops old host-private rows without changing the saved source",
@@ -403,7 +332,7 @@ internal static class FastReconnectTests
 
             var execFallback = Method(coop, "ExecuteFastReconnectFallback");
             Assert(Calls(Method(coop, "HandleDedicatedJoinFinished"), "HandleFastReconnectFallbackRequired") &&
-                Calls(Method(coop, "CanFastReconnectTo"), "CanAttemptFastReconnect") &&
+                Calls(Method(coop, "CanFastReconnectTo"), "IsOfflineWindowOpen") &&
                 Method(coop, "CanFastReconnectTo").Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_R8 && i.Operand is double d && double.IsPositiveInfinity(d)),
                 "WorldServer reload-required must actuate the regular reconnect fallback and refuse an unset offline clock");
             Assert(Calls(execFallback, "TeardownSession") && Calls(execFallback, "BeginWorldJoin") &&

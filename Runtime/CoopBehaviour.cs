@@ -140,9 +140,7 @@ namespace SailwindCoop.Runtime
         private JoinTarget _sessionJoinTarget;
         private JoinTarget _retryJoinTarget;
         private CoopLog.Repeat _joinFlowFailures;
-        private string _loadedHostWorldToken = "";
         private int _sessionGen;
-        private JoinTarget _loadedHostTarget;
         private JoinTarget _loadedDedicatedTarget;
         private string _loadedDedicatedWorldId = "";
         private ulong _loadedDedicatedWorldEpoch;

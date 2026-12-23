@@ -19,6 +19,7 @@ namespace SailwindCoop.Sync
         internal const string Guid = "com.terraincognita";
         private const byte DescriptorVersion = 2;
         private const int HashSize = 32;
+        private const int MaxDescriptorBytes = 16384;
         private const int MaxIslands = 128;
         private const int MaxIslandNameBytes = 64;
         private const float PositionTolerance = 1f;
@@ -89,7 +90,7 @@ namespace SailwindCoop.Sync
                     writer.Write(island.Z);
                     writer.Write(island.Yaw);
                 }
-                if (stream.Length > JoinWorldManifest.MaxTerraBytes)
+                if (stream.Length > MaxDescriptorBytes)
                     throw new InvalidOperationException("the host's Terra Incognita island layout is too large to send");
                 return stream.ToArray();
             }
@@ -135,7 +136,7 @@ namespace SailwindCoop.Sync
         private static World Read(byte[] data)
         {
             const int headerSize = sizeof(byte) + sizeof(int) + 16 + HashSize + sizeof(ushort);
-            if (data == null || data.Length < headerSize || data.Length > JoinWorldManifest.MaxTerraBytes)
+            if (data == null || data.Length < headerSize || data.Length > MaxDescriptorBytes)
                 throw new InvalidDataException("Invalid Terra Incognita world descriptor");
             using (var stream = new MemoryStream(data, writable: false))
             using (var reader = new BinaryReader(stream, StrictUtf8))
