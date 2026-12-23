@@ -25,6 +25,8 @@ $required = @(
     'VERSIONS.md',
     'CoopModBridge.cs',
     'New-WorldContentManifest.ps1',
+    'Test-WorldPorts.ps1',
+    'Samples/MapPorts/port-berths.override.json',
     'Test-Sdk.ps1',
     'ClientStarter/SailwindModStarter.cs',
     'ClientStarter/SailwindModStarter.csproj',

@@ -22,6 +22,9 @@ namespace SailwindCoop.Server
             if (args.Length != 0 && string.Equals(args[0], "--world-pack", StringComparison.OrdinalIgnoreCase))
                 return StoppedWorldPackCli.Run(args, Console.Out, Console.Error);
 
+            if (args.Length != 0 && string.Equals(args[0], "--check-port-override", StringComparison.OrdinalIgnoreCase))
+                return PortOverrideCheckCli.Run(args, Console.Out, Console.Error);
+
             if (!ServerCliOptions.TryParse(args, out ServerCliOptions options, out int parseExit))
                 return parseExit;
 

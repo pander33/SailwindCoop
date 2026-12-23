@@ -155,6 +155,37 @@ assume the SDK will bind again if it loads later.
 `-GameDir` additionally checks your local compile references. The checker does **not** make
 any claim about an installed server's supported capabilities or live world state.
 
+## Check a port override without opening a world
+
+From an extracted SDK, supply your **trusted matching server distribution** and an isolated copy of
+your override (the example uses a fictional port). The server itself interprets the file in memory.
+No world is created or opened, no file is installed or modified, and the server never listens.
+
+```
+pwsh -File ./Test-WorldPorts.ps1 -ServerPath ./server/SailwindCoop.Server.dll -Path ./Samples/MapPorts/port-berths.override.json -Json
+```
+
+For self-contained server packages, pass the server executable instead of its DLL. Without PowerShell:
+```
+dotnet ./server/SailwindCoop.Server.dll --check-port-override ./Samples/MapPorts/port-berths.override.json --json
+```
+
+The result lists the resolved port center, region, authored and retained surveyed berths, first
+candidate on an empty sea, and whether the anchorage is authored, surveyed, or absent. Errors name
+the affected property. Exit 0 means the **port catalog** was accepted (read the warnings); 1 means
+a bad input/authoring error, 2 means invalid command syntax. Noncanonical or ambiguous fields which
+a live server might silently skip are rejected here. The reported digest is of the exact input file.
+
+**Moving a port center does not replace its surveyed berths.** WorldServer checks the vanilla berths
+before added ones; the old coast can still be selected. To reject any touched port with a retained
+vanilla berth, pass `-RequireNoRetainedBerths` (PowerShell) or `--require-no-retained-berths` (CLI).
+The checker cannot verify that a named bollard, berth or safe water exists in the Unity scene.
+
+This is not a map registration API or an admission override. Terra Incognita still needs matching
+generation seed/settings and the actual island layout. Scrambled Seas still needs common region
+definitions and the relocated map. Ship Shuffle still needs an authoritative sale-berth roster
+separate from purchased vessel ownership. Do not mark a mod self-synchronizing based on this check.
+
 ## Publish your own mod
 
 - Match requirement policy to behavior: client-optional display, session-symmetric shared

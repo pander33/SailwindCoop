@@ -212,62 +212,68 @@ namespace SailwindCoop.WorldServer
                     _log?.Invoke("[PortCatalog] Ignored symlink port-berths.override.json");
                     return;
                 }
-                byte[] rawBytes = File.ReadAllBytes(overridePath);
-                string json = Encoding.UTF8.GetString(rawBytes);
-                Dictionary<string, object> parsed = SimpleJson.ParseObject(json);
-                OverrideDigestHex = CatalogOverrideGuard.ComputeSha256Hex(rawBytes);
-                if (!parsed.TryGetValue("ports", out object portsObj) || !(portsObj is List<object> ports))
-                    return;
-
-                int count = 0;
-                for (int i = 0; i < ports.Count; i++)
-                {
-                    if (!(ports[i] is Dictionary<string, object> pMap)) continue;
-                    int portIndex = SimpleJson.GetInt(pMap, "portIndex", -1);
-                    if (portIndex < 0) continue;
-                    bool vanilla = WorldPortCatalog.TryGetPort(portIndex, out var original);
-                    string name = SimpleJson.GetString(pMap, "name", vanilla ? original.Name : "Custom Port " + portIndex);
-                    int region = SimpleJson.GetInt(pMap, "region", vanilla ? original.Region : 0);
-                    bool isShipyard = SimpleJson.GetBool(pMap, "isShipyardHub", vanilla && original.IsShipyardHub);
-                    Vector3 pos;
-                    if (pMap.ContainsKey("portPos"))
-                        pos = ReadPortPos(pMap, "portPos");
-                    else if (pMap.ContainsKey("pos"))
-                        pos = ReadPortPos(pMap, "pos");
-                    else
-                        pos = vanilla ? new Vector3(original.X, 0f, original.Z) : Vector3.zero;
-                    var reg = new CustomPortRegistration
-                    {
-                        PortIndex = portIndex,
-                        Name = name,
-                        IsShipyardHub = isShipyard,
-                        Region = region,
-                        Position = pos,
-                    };
-                    if (pMap.TryGetValue("berths", out object berthsObj) && berthsObj is List<object> bList)
-                    {
-                        var parsedBerths = new List<VesselSpawnService.PierBerthSpec>();
-                        for (int b = 0; b < bList.Count; b++)
-                        {
-                            if (!(bList[b] is Dictionary<string, object> bm)) continue;
-                            parsedBerths.Add(VesselSpawnService.ParseBerthSpecFromJson(bm));
-                        }
-                        reg.Berths = parsedBerths.ToArray();
-                    }
-                    if (pMap.TryGetValue("anchorage", out object ancObj) && ancObj is Dictionary<string, object> am)
-                    {
-                        reg.Anchorage = VesselSpawnService.ParseAnchorageSpecFromJson(am);
-                    }
-                    RegisterCustomPort(reg);
-                    count++;
-                }
-                if (count > 0)
-                    _log?.Invoke("[PortCatalog] Loaded " + count + " custom/override port(s) from port-berths.override.json");
+                ApplyWorldOverrideImage(File.ReadAllBytes(overridePath));
             }
             catch (Exception ex)
             {
                 _log?.Invoke("[PortCatalog] Failed to load port-berths.override.json: " + ex.Message);
             }
+        }
+
+        // The offline author checker applies the same immutable bytes into an empty catalog.
+        // No world path or host is required; normal runtime loading keeps its existing policy.
+        internal void ApplyWorldOverrideImage(byte[] rawBytes)
+        {
+            string json = Encoding.UTF8.GetString(rawBytes);
+            Dictionary<string, object> parsed = SimpleJson.ParseObject(json);
+            OverrideDigestHex = CatalogOverrideGuard.ComputeSha256Hex(rawBytes);
+            if (!parsed.TryGetValue("ports", out object portsObj) || !(portsObj is List<object> ports))
+                return;
+
+            int count = 0;
+            for (int i = 0; i < ports.Count; i++)
+            {
+                if (!(ports[i] is Dictionary<string, object> pMap)) continue;
+                int portIndex = SimpleJson.GetInt(pMap, "portIndex", -1);
+                if (portIndex < 0) continue;
+                bool vanilla = WorldPortCatalog.TryGetPort(portIndex, out var original);
+                string name = SimpleJson.GetString(pMap, "name", vanilla ? original.Name : "Custom Port " + portIndex);
+                int region = SimpleJson.GetInt(pMap, "region", vanilla ? original.Region : 0);
+                bool isShipyard = SimpleJson.GetBool(pMap, "isShipyardHub", vanilla && original.IsShipyardHub);
+                Vector3 pos;
+                if (pMap.ContainsKey("portPos"))
+                    pos = ReadPortPos(pMap, "portPos");
+                else if (pMap.ContainsKey("pos"))
+                    pos = ReadPortPos(pMap, "pos");
+                else
+                    pos = vanilla ? new Vector3(original.X, 0f, original.Z) : Vector3.zero;
+                var reg = new CustomPortRegistration
+                {
+                    PortIndex = portIndex,
+                    Name = name,
+                    IsShipyardHub = isShipyard,
+                    Region = region,
+                    Position = pos,
+                };
+                if (pMap.TryGetValue("berths", out object berthsObj) && berthsObj is List<object> bList)
+                {
+                    var parsedBerths = new List<VesselSpawnService.PierBerthSpec>();
+                    for (int b = 0; b < bList.Count; b++)
+                    {
+                        if (!(bList[b] is Dictionary<string, object> bm)) continue;
+                        parsedBerths.Add(VesselSpawnService.ParseBerthSpecFromJson(bm));
+                    }
+                    reg.Berths = parsedBerths.ToArray();
+                }
+                if (pMap.TryGetValue("anchorage", out object ancObj) && ancObj is Dictionary<string, object> am)
+                {
+                    reg.Anchorage = VesselSpawnService.ParseAnchorageSpecFromJson(am);
+                }
+                RegisterCustomPort(reg);
+                count++;
+            }
+            if (count > 0)
+                _log?.Invoke("[PortCatalog] Loaded " + count + " custom/override port(s) from port-berths.override.json");
         }
 
         private static Vector3 ReadPortPos(Dictionary<string, object> map, string key)
