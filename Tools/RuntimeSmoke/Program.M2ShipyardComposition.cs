@@ -1,5 +1,6 @@
 using System.Linq;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 internal static partial class Program
 {
@@ -28,11 +29,25 @@ internal static partial class Program
         var request = Find(yard, "OnRefitRequest");
         Assert(Calls(ready, "ShipyardSync", "get_Connected") &&
                Calls(Find(yard, "get_Connected"), "SessionGateway", "IsConnected") &&
-               Calls(Find(yard, "CommitLocal"), "SessionGateway", "Send") &&
                Calls(request, "SessionGateway", "IsBubbleLeader") && Calls(request, "SessionGateway", "SenderNetId") &&
-               Calls(request, "SessionGateway", "Send") &&
                all.SelectMany(t => t.Methods).Any(m => m.HasBody && Calls(m, "CoopBehaviour", "IsCurrentDedicatedDispatch")) &&
                Calls(Find(yard, "RequestDedicatedPurchase"), "DedicatedClientSession", "Send"),
-            "admission, refit results and purchases must use the server route");
+            "admission and purchases must use the server route");
+
+        // From the given instruction to the end of its straight run of code.
+        bool SendsNext(MethodDefinition method, System.Func<Instruction, bool> start) => method.Body.Instructions
+            .SkipWhile(i => !start(i)).TakeWhile(i => i.OpCode.FlowControl != FlowControl.Branch && i.OpCode.FlowControl != FlowControl.Return)
+            .Any(i => i.Operand is MethodReference call && call.DeclaringType.Name == "SessionGateway" && call.Name == "Send");
+        bool NewGeneration(Instruction i) => i.Operand is MethodReference call &&
+            call.DeclaringType.Name == "BoatGenerationBook" && call.Name == "Next";
+        bool NewRequest(Instruction i) => i.OpCode == OpCodes.Newobj && ((MethodReference)i.Operand).DeclaringType.Name == "RefitRequestMsg";
+        var commit = Find(yard, "CommitLocal");
+        Assert(SendsNext(commit, NewGeneration), "the leader must send its own refit to the crew");
+        Assert(commit.Body.Instructions.SkipWhile(i => !NewRequest(i)).Any(i => i.Operand is MethodReference call &&
+                   call.DeclaringType.Name == "SessionGateway" && call.Name == "Send"),
+            "a follower must send its refit to the leader");
+        Assert(SendsNext(request, NewGeneration), "the leader must send the result of a requested refit");
+        Assert(Find(yard, "Copy").Body.Instructions.Count(i => i.Operand is MemberReference member && member.Name.EndsWith("ModRig")) == 2,
+            "a refit must carry the mod rig");
     }
 }
