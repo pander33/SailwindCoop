@@ -170,7 +170,8 @@ namespace SailwindCoop.WorldServer
             {
                 var link = new MooringLinkDto { IsActive = true };
                 First("MooringIndex"); link.MooringIndex = (byte)Int(0, 255);
-                Next("TargetDockId"); link.TargetDockId = Int(-1, int.MaxValue);
+                // The authority writes a signed stable hash (including negative Int32 values), never a native array slot.
+                Next("TargetDockId"); link.TargetDockId = Int(int.MinValue, int.MaxValue);
                 Next("SpringLength"); link.SpringLength = Real(0, 120);
                 Next("target"); link.TargetRealPos = Point();
                 Require(seen.Add(link.MooringIndex), "Duplicate dock rope.");

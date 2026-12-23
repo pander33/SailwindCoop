@@ -17,7 +17,14 @@ internal static partial class Program
         string world = Path.Combine(tempRoot, "transfer-world");
         string output = Path.Combine(tempRoot, "portable-world.json");
         var db = WorldDatabase.CreateDefault("transfer-world");
-        db.AddStarterVessel(10, new Vector3(12, 0, 7));
+        var nativeHull = db.AddStarterVessel(10, new Vector3(12, 0, 7));
+        const int west = -1993032000, east = 174026777; // real CaptureBoatMoorings hash algorithm; also asserted in RuntimeSmoke
+        nativeHull.Moorings.Add(new MooringLinkDto { IsActive = true, MooringIndex = 0, TargetDockId = west,
+            TargetRealPos = new Vector3(14, 0, 7), SpringLength = 6.25f });
+        nativeHull.Moorings.Add(new MooringLinkDto { IsActive = true, MooringIndex = 1, TargetDockId = east,
+            TargetRealPos = new Vector3(17, 0, 7), SpringLength = 8.5f });
+        nativeHull.Moorings.Add(new MooringLinkDto { IsActive = true, MooringIndex = 2, TargetDockId = -1,
+            TargetRealPos = new Vector3(17, 0, 8), SpringLength = 3.5f });
         var cfg = new ServerConfig { WorldId = db.WorldId };
         Guid ownerId = Guid.NewGuid(), secondId = Guid.NewGuid();
         var owner = db.GetOrCreatePlayer(ownerId, "private-profile", "private-avatar");
@@ -86,6 +93,11 @@ internal static partial class Program
         Assert(transfer.ThroughOperationId == 1 && transfer.Bootstrap.Items.Single().ItemId == 11 &&
             transfer.Bootstrap.Vessels.Single().PrefabIndex == 10 && transfer.Rates.Length == 4 &&
             transfer.Bootstrap.Player.Currencies.All(c => c == 0), "Unity typed handoff must not inherit profiles.");
+        var docks = transfer.Bootstrap.Vessels.Single().Moorings;
+        Assert(docks.Select(d => d.TargetDockId).SequenceEqual(new[] { west, east, -1 }) &&
+            docks.Select(d => d.SpringLength).SequenceEqual(new[] { 6.25f, 8.5f, 3.5f }) &&
+            docks[0].TargetRealPos.Equals(new Vector3(14, 0, 7)) && docks[1].TargetRealPos.Equals(new Vector3(17, 0, 7)),
+            "A real CLI handoff must preserve signed opaque dock identities, not coerce them into native indices.");
         byte[] Corrupt(string changed)
         {
             int begin = changed.IndexOf("\"payload\":", StringComparison.Ordinal) + 10;
@@ -100,6 +112,8 @@ internal static partial class Program
         Assert(PortableTransferReader.Parse(Corrupt(text.Replace("transfer-world", "\\u041C\\u0438\\u0440"))).Bootstrap.WorldId == "Мир",
             "Escaped world identity.");
         Refused(() => PortableTransferReader.Parse(Corrupt(text.Replace("\"ItemId\":11", "\"ItemId\":2147483648"))), "Native ID overflow");
+        Refused(() => PortableTransferReader.Parse(Corrupt(text.Replace("\"TargetDockId\":-1993032000", "\"TargetDockId\":-2147483649"))),
+            "Signed dock identity is an Int32, not an arbitrary number");
         Assert(Same(before, Hashes()), "Transfer must leave every source file byte-identical.");
         Refused(() => PortableWorldTransferCli.WriteWorldOnly(world, output, cfg), "Existing destination");
         Refused(() => PortableWorldTransferCli.WriteWorldOnly(world, Path.Combine(world, "transfer.json"), cfg), "Destination under source");

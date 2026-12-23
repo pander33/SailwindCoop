@@ -176,9 +176,8 @@ namespace SailwindCoop.Sync
                         gear.ropes[link.MooringIndex] != null, "Missing native rope on hull #" + scene);
                     var rope = gear.ropes[link.MooringIndex].GetComponent<SaveableObject>();
                     Require(rope != null && rope.sceneIndex > scene && rope.sceneIndex < registry.Length &&
-                        registry[rope.sceneIndex] == rope && ClientBootstrapSynthesizer.TryAddVanillaBoatAttachment(
-                            save, ship, scene, rope.sceneIndex, link.TargetRealPos, Quaternion.identity, false),
-                        "Cannot place dock rope on hull #" + scene);
+                        registry[rope.sceneIndex] == rope && ProjectSceneDockRope(save, ship, scene, rope.sceneIndex, link),
+                        "Cannot verify the native dock or rope length for hull #" + scene + ". No save was written.");
                 }
             }
 

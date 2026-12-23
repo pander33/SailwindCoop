@@ -100,6 +100,7 @@ internal static partial class Program
             (float)Get(parsed, "FoodDebt") == 8 && ((IList)Get(parsed, "SavedMissions")).Count == 1 &&
             ((IDictionary)Get(import[2], "Items")).Count == 2 && ((IDictionary)Get(import[2], "OwnedHouses")).Count == 1,
             "Native owner copy lost wallet, needs, mission, house or items.");
+        VerifyDetachedDockRopes(plugin, native, pilot, rotation);
         var ships = (IDictionary)Get(import[2], "Vessels");
         Assert(ships.Count == 1 && ((IList)Get(ships.Values.Cast<object>().Single(), "Moorings")).Count == 1,
             "An attached rope incorrectly became a second factory hull.");

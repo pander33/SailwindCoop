@@ -160,6 +160,10 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // A saved native line must re-import into the SAME canonical rope of the SAME hull.
+        internal static bool IsStockMooringScene(int hull, int rope, int scene) =>
+            StockAttachmentSlot(scene, out int parent, out int slot) && parent == hull && slot != 9 && slot - 1 == rope;
+
         private static bool TryStockAttachment(FleetScene row, Dictionary<int, FleetScene> hulls, out Attachment link)
         {
             link = default;
