@@ -400,13 +400,13 @@ internal static class NativeSteamRelayTests
             client.EnterWorld();
             // The guest's game does not run a frame meanwhile, for example because it loads a scene.
             foreach (var peer in rig.Server.ConnectedPeerList.ToArray())
-                for (int i = 0; i < 280; i++) peer.Send(new byte[900], DeliveryMethod.Unreliable);
+                for (int i = 0; i < 1000; i++) peer.Send(new byte[600], DeliveryMethod.Unreliable);
             Thread.Sleep(150);
-            for (int i = 0; i < 20; i++) rig.Tick(); // Ordinary traffic that the guest has not read yet.
+            for (int i = 0; i < 100; i++) rig.Tick(); // Ordinary traffic that the guest has not read yet.
             rig.DrainWorld();
             rig.Stop();
             var clock = Stopwatch.StartNew();
-            while (client.State == "Playing" && clock.ElapsedMilliseconds < 3000) { rig.Frame(); client.Pump(); client.PollNet(); Thread.Sleep(2); }
+            while (client.State == "Playing" && clock.ElapsedMilliseconds < 8000) { rig.Frame(); client.Pump(); client.PollNet(); Thread.Sleep(2); }
             Check(client.Reason == Farewell, "reason: " + client.Reason + " / " + client.Error);
             Check(client.Relay == null && !client.KeepLoss() && client.End.Closes == 1, "no route is kept for a reconnect");
             Check(!(bool)asm.GetType("SailwindCoop.Runtime.AutoReconnectController", true).GetMethod("ShouldAutoReconnect", All)

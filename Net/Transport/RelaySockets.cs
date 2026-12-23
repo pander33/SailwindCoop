@@ -46,8 +46,9 @@ namespace SailwindCoop.Net
     {
         internal const int VirtualPort = 0;
         // A closed peer leaves its last flush (up to 16 batches) behind everything that this side has not
-        // read yet, for example while it loaded a scene. The bound keeps a noisy peer from staying.
-        internal const int MaxFinalBatches = 64;
+        // read yet, for example while it loaded a scene. Nothing new arrives after the end, so this is
+        // only a safety limit.
+        internal const int MaxFinalBatches = 256;
 
         private static long _stamp;
         // Never reused in this process, so a recycled native number cannot match an older owner.
