@@ -435,9 +435,6 @@ internal static class ItemReliabilityTests
         Assert(Calls(Method(type, "ForwardUnseal"), "get_HasWorldServerItemContext") &&
             Calls(Method(type, "ForwardUnseal"), "IsGameplayConnected"),
             "Connecting or detached WorldServer scenes must not run native unseal as Solo");
-        Assert(Calls(Method(type, "BeginLanCart"), "get_LegacyTransport") &&
-            Calls(Method(type, "TickClassicCarrier"), "get_LegacyTransport"),
-            "A WorldServer receipt or ordinary item tick must not awaken old cart traffic");
     }
 
     private static void VerifyUnsealIdentity()

@@ -367,7 +367,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            if (DeckAuthorityHeld(e) || DeckAuthorityHeld(msg.BoatIndex) || ClassicCarrierSaveProtects(e.Item)) return;
+            if (DeckAuthorityHeld(e) || DeckAuthorityHeld(msg.BoatIndex)) return;
 
             // Decline competing cart requests explicitly even if the first
             // actor still holds the item. This path can only report current
@@ -379,8 +379,6 @@ namespace SailwindCoop.Sync
                     BeginCargoRequest(e, msg, actor, fromPeer);
                 return;
             }
-
-            if (!AllowsLegacyClassicCarrier(fromPeer, msg, e)) return;
 
             // Access ownership and physical possession are independent. Never move or consume
             // another player's currently held copy (including the local leader's pointer).
@@ -1248,7 +1246,6 @@ namespace SailwindCoop.Sync
             BetterStovesCompat.ForgetActor(actorNetId);
             DiscardCargoPreparationsForActor(actorNetId);
             ForgetCargoActor(actorNetId);
-            ForgetClassicCarrierActor(actorNetId);
             _crateRequestScratch.Clear();
             foreach (var pair in _pendingCrateRequests)
                 if (pair.Value.Actor == actorNetId) _crateRequestScratch.Add(pair.Key);

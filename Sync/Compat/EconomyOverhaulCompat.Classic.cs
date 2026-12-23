@@ -167,7 +167,6 @@ namespace SailwindCoop.Sync
             try
             {
                 var items = ItemSync.Instance;
-                if (items?.BlocksClassicNativeCartBulk == true && !AllowClassicNonCartBulk(__args)) return false;
                 if (items?.ClassicBatchHost != true || !items.IsClientSession || __args?.Length != 3 ||
                     Convert.ToInt32(__args[1]) == TradeLoan) return TradeBegin(__args);
                 if (!items.CanQueueCargoTrade || MarketSync.Instance?.Mirrors != true ||

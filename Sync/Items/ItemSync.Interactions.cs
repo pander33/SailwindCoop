@@ -173,7 +173,7 @@ namespace SailwindCoop.Sync
             return e.Revision == pending.Revision && e.HolderNetId == pending.Holder &&
                 e.InventorySlot == pending.Slot && CrateIdOf(e.Item) == pending.Crate &&
                 CargoPortOf(e.Item) == pending.Carrier && !LocalHand(e.Item) &&
-                ReferenceEquals(e.Item.held, pending.NativeHolder) && !ClassicCarrierSaveProtects(e.Item) &&
+                ReferenceEquals(e.Item.held, pending.NativeHolder) &&
                 !DeckAuthorityHeld(e) && !DeckAuthorityHeld(pending.Message.BoatIndex);
         }
 

@@ -1887,7 +1887,7 @@ namespace SailwindCoop.Sync
             {
                 var e = _items[i];
                 if (e.Item == null || IsBeltProjectionPending(e.InstanceId) ||
-                    DeckAuthorityHeld(e) || ClassicCarrierSaveProtects(e.Item) ||
+                    DeckAuthorityHeld(e) ||
                     _pendingLegacyLampHooks.ContainsKey(e.Item)) continue;
                 ResolveComponents(e);
                 if (!HasStableIdentity(e.Item, e.Saveable) || e.InventorySlot >= 0 || InPersonalInventory(e.Item)) continue;

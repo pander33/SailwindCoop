@@ -5,8 +5,8 @@ using SailwindCoop.Net;
 
 namespace SailwindCoop.Sync
 {
-    // One profile-bound reservation per authenticated (host, actor, world).
-    // Refunds are authorized only by durable terminal receipts for the exact offer.
+    // Fees that older versions set aside for a cart order the Classic host never confirmed. No host
+    // can confirm or refund them now, so the profile keeps every row exactly as it was written.
     internal sealed class ClassicCarrierEscrow
     {
         private const string Prefix = "SailwindCoop.ClassicCarrierEscrow.v1.";
@@ -16,61 +16,8 @@ namespace SailwindCoop.Sync
             Prefix + host.ToString(CultureInfo.InvariantCulture) + "." +
             actor.ToString(CultureInfo.InvariantCulture) + "." + world.ToString("N");
 
-        internal ClassicCarrierMessage Find(ulong host, ulong actor, Guid world) =>
-            host != 0 && actor != 0 && _pending.TryGetValue(Key(host, actor, world), out var terms) ? terms : null;
-
         private static string LanKey(ClassicCarrierAccount pair, Guid world) =>
             pair.Lan ? Prefix + pair.Scope + "." + world.ToString("N") : null;
-
-        internal ClassicCarrierMessage Find(ClassicCarrierAccount pair, Guid world) =>
-            pair.Lan && _pending.TryGetValue(LanKey(pair, world), out var terms) ? terms : null;
-
-        internal bool Reserve(ClassicCarrierAccount pair, ClassicCarrierMessage offer, int[] wallet, Func<bool> save) =>
-            pair.Lan && offer != null && Reserve(LanKey(pair, offer.World), offer, wallet, save);
-
-        internal bool Reserve(ulong host, ulong actor, ClassicCarrierMessage offer, int[] wallet, Func<bool> save) =>
-            host != 0 && actor != 0 && host != actor && offer != null && Reserve(Key(host, actor, offer.World), offer, wallet, save);
-
-        private bool Reserve(string key, ClassicCarrierMessage offer, int[] wallet, Func<bool> save)
-        {
-            if (offer?.Personal != true || !offer.Valid ||
-                offer.Step != ClassicCarrierStep.Offer || !ClassicCarrierAccess.CanPay(offer.Coin, offer.Fee, wallet)) return false;
-            if (_pending.ContainsKey(key)) return false;
-            _pending.Add(key, offer.Copy(ClassicCarrierStep.Confirm));
-            wallet[offer.Coin] -= offer.Fee;
-            if (Persist(save)) return true;
-            wallet[offer.Coin] += offer.Fee;
-            _pending.Remove(key);
-            return false;
-        }
-
-        internal bool Finish(ClassicCarrierAccount pair, ClassicCarrierMessage terminal, int[] wallet, Func<bool> save) =>
-            pair.Lan && terminal != null && Finish(LanKey(pair, terminal.World), terminal, wallet, save);
-
-        internal bool Finish(ulong host, ulong actor, ClassicCarrierMessage terminal, int[] wallet, Func<bool> save) =>
-            host != 0 && actor != 0 && terminal != null && Finish(Key(host, actor, terminal.World), terminal, wallet, save);
-
-        private bool Finish(string key, ClassicCarrierMessage terminal, int[] wallet, Func<bool> save)
-        {
-            if (terminal?.Personal != true || !terminal.Valid ||
-                (terminal.Step != ClassicCarrierStep.Committed && terminal.Step != ClassicCarrierStep.Refunded)) return false;
-            if (!_pending.TryGetValue(key, out var held)) return false;
-            if (held == null || !held.SamePayment(terminal) || wallet == null || held.Coin >= wallet.Length) return false;
-            bool refund = terminal.Step == ClassicCarrierStep.Refunded;
-            if (refund && wallet[held.Coin] > int.MaxValue - held.Fee) return false;
-            _pending.Remove(key);
-            if (refund) wallet[held.Coin] += held.Fee;
-            if (Persist(save)) return true;
-            if (refund) wallet[held.Coin] -= held.Fee;
-            _pending.Add(key, held);
-            return false;
-        }
-
-        private static bool Persist(Func<bool> save)
-        {
-            try { return save?.Invoke() == true; }
-            catch { return false; }
-        }
 
         internal static bool StripFromGuestSnapshot(Dictionary<string, string> data)
         {

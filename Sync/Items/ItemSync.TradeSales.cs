@@ -25,7 +25,7 @@ namespace SailwindCoop.Sync
             (SessionGateway.IsDedicatedPlaying || (LegacyHostFeatures & ModFeatures.EconomyTradeSales) != 0)));
 
         private bool PeerTrades(NetPeer peer) => SessionGateway.IsDedicatedPlaying ||
-            (LegacyPeerFeatures(peer) & (ModFeatures.VirtualCrewTrade | ClassicCarrierMessage.AnyCheckout | ClassicCarrierMessage.AnyRecovery)) != 0 ||
+            (LegacyPeerFeatures(peer) & ModFeatures.VirtualCrewTrade) != 0 ||
             (EconomyOverhaulCompat.TradeSalesOn && (LegacyPeerFeatures(peer) & ModFeatures.EconomyTradeSales) != 0);
 
         private static Guid HostTradeWorld()
@@ -52,10 +52,7 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsBubbleLeader() || !PeerTrades(peer)) return;
             Guid world = HostTradeWorld();
             if (world != Guid.Empty)
-            {
                 SessionGateway.Send(new TradeSaleReceiptMsg { World = world }, DeliveryMethod.ReliableOrdered);
-                SendLatestClassicCarrier(peer, world);
-            }
         }
 
         private bool TradeProfileReady() => !SessionGateway.IsDedicatedActive || EnsureDedicatedTradeWorld();
@@ -165,7 +162,6 @@ namespace SailwindCoop.Sync
             _deferredCargoSpawns.Clear();
             _nextCargoTradeRetry = 0f;
             _nextCargoSave = 0f;
-            ClearClassicCarrier();
             _cargoTradeDirty = false;
             _notifiedClassicOrdersPaused = false;
         }
@@ -283,13 +279,11 @@ namespace SailwindCoop.Sync
             bool allowEconomyOverhaul = EconomyOverhaulCompat.TradeSalesOn &&
                 (SessionGateway.IsDedicatedPlaying || (LegacyHostFeatures & ModFeatures.EconomyTradeSales) != 0);
             if (!SessionGateway.IsBubbleMember() || !SessionGateway.IsFromServer(fromPeer) ||
-                msg.World == Guid.Empty || (!HostCargoTrade && !allowEconomyOverhaul &&
-                (LegacyHostFeatures & (ClassicCarrierMessage.AnyCheckout | ClassicCarrierMessage.AnyRecovery)) == 0)) return;
+                msg.World == Guid.Empty || (!HostCargoTrade && !allowEconomyOverhaul)) return;
             if (!TradeProfileReady() || (SessionGateway.IsDedicatedActive && msg.World != _tradeWorld)) return;
             if (msg.Sale == Guid.Empty)
             {
                 _tradeWorld = msg.World;
-                BeginLanCart(fromPeer);
                 _nextTradeRetry = 0f;
                 _nextCargoTradeRetry = 0f;
                 return;

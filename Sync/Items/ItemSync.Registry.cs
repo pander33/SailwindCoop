@@ -1516,7 +1516,6 @@ namespace SailwindCoop.Sync
 
         private bool IsLeaderManifestReady()
             => _baselineReady && GameState.playing && !GameState.currentlyLoading && !HandoverManifestHeld() &&
-               (SessionGateway.IsDedicatedActive || !HasClassicCarrierSavePending) &&
                Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true &&
                (!SessionGateway.IsDedicatedActive || SessionGateway.IsDedicatedPlaying);
 
@@ -1563,7 +1562,7 @@ namespace SailwindCoop.Sync
         private void SendManifest(LiteNetLib.NetPeer peer, bool allowDedicatedBroadcast = false)
         {
             if (!SessionGateway.IsBubbleLeader()) return;
-            if (HandoverManifestHeld() || (!SessionGateway.IsDedicatedActive && HasClassicCarrierSavePending))
+            if (HandoverManifestHeld())
             {
                 QueueDeferredManifest(peer);
                 return;

@@ -48,7 +48,6 @@ partial class Program
         var authType = asm.GetType("SailwindCoop.Sync.CoopSessionContext", true);
         var operationType = asm.GetType("SailwindCoop.Net.ItemOperationResultMsg", true);
         var receiptType = asm.GetType("SailwindCoop.Net.TradeSaleReceiptMsg", true);
-        var envelopeType = asm.GetType("SailwindCoop.Net.WorldAdminEnvelopeMsg", true);
         var requiredTypes = new[] { asm.GetType("SailwindCoop.Net.NetClock", true),
             asm.GetType("SailwindCoop.Net.NetRegistry", true) };
         var constructor = itemType.GetConstructor(Hidden, null, requiredTypes, null);
@@ -77,18 +76,14 @@ partial class Program
             Assert(itemType.GetField("_legacyTransport", Hidden).GetValue(sync) == null,
                 "the production constructor must create ItemSync without a Classic transport");
             coopInstance.SetValue(null, world);
-            var classicEnvelope = Activator.CreateInstance(envelopeType);
             var tradeReceipt = Activator.CreateInstance(receiptType);
             receiptType.GetField("World").SetValue(tradeReceipt, Guid.NewGuid());
-            void OldRoutes(object peer)
+            void StaleReceipt()
             {
-                Method("OnClassicCarrier").Invoke(sync, new[] { classicEnvelope, peer });
-                Method("OnClassicLanCart").Invoke(sync, new[] { classicEnvelope, peer });
                 // A stale receipt from no current server peer is rejected before profile I/O.
                 Method("OnTradeSaleReceipt").Invoke(sync, new[] { tradeReceipt, null });
-                Assert(itemType.GetField("_lanPendingHost", Hidden).GetValue(sync) == null &&
-                    (Guid)itemType.GetField("_tradeWorld", Hidden).GetValue(sync) == Guid.Empty,
-                    "an unqualified old receipt must not activate cart recovery or adopt a trade world");
+                Assert((Guid)itemType.GetField("_tradeWorld", Hidden).GetValue(sync) == Guid.Empty,
+                    "an unqualified old receipt must not adopt a trade world");
             }
 
             // Model only the already-resolved EO capability. The headless fixture
@@ -97,7 +92,7 @@ partial class Program
             eoTrade.SetValue(null, true);
             // Do not open a real trade profile or Unity scene in this managed fixture.
             playing.SetValue(null, false);
-            OldRoutes(null);
+            StaleReceipt();
             SetProp(coopType, world, "Dedicated", session);
             SetProp(coopType, world, "Authority", authority);
             var stateType = sessionType.GetProperty("State").PropertyType;
@@ -108,7 +103,7 @@ partial class Program
             var serverPeerField = sessionType.GetField("_serverPeer", Hidden);
             var serverPeer = FormatterServices.GetUninitializedObject(serverPeerField.FieldType);
             serverPeerField.SetValue(session, serverPeer);
-            OldRoutes(serverPeer);
+            StaleReceipt();
 
             var pending = (IDictionary)itemType.GetField("_localOperations", Hidden).GetValue(sync);
             var localType = itemType.GetNestedType("LocalOperation", BindingFlags.NonPublic);

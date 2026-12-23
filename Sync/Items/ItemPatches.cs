@@ -10,7 +10,6 @@ namespace SailwindCoop.Sync
 {
     public static partial class ItemPatches
     {
-        internal static bool ClassicCarrierFenceReady { get; private set; }
         internal static bool CargoAgeDayPatchInstalled { get; private set; }
         private static bool _authoritativeCarrierBaseReady;
         private static bool _warehouseDestroyObserverReady, _nativeWarehouseSaleBound;
@@ -74,11 +73,10 @@ namespace SailwindCoop.Sync
             // Crates: mirror inventory membership (Insert/Withdraw) and relay unseal (item creation) to host.
             TryPatch(harmony, hooks, typeof(CrateInventory), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateInsert));
             TryPatch(harmony, hooks, typeof(CrateInventory), "WithdrawItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateWithdraw));
-            bool unsealFence = TryPatch(harmony, hooks, typeof(ShipItemCrate), "UnsealCrate", Type.EmptyTypes, prefixName: nameof(PreUnseal));
+            TryPatch(harmony, hooks, typeof(ShipItemCrate), "UnsealCrate", Type.EmptyTypes, prefixName: nameof(PreUnseal));
             bool destroyFence = TryPatch(harmony, hooks, typeof(ShipItem), "DestroyItem", Type.EmptyTypes,
                 prefixName: nameof(PreDestroy), postfixName: nameof(PostWarehouseDestroy));
             _warehouseDestroyObserverReady = destroyFence;
-            ClassicCarrierFenceReady = pickupFence && nailFence && unsealFence && destroyFence;
             TryPatch(harmony, hooks, typeof(CrateInventoryUI), "ShowInventory", new[] { typeof(CrateInventory) }, prefixName: nameof(PreShowInventory));
             TryPatch(harmony, hooks, typeof(CrateInventoryUI), "RefreshButtons", Type.EmptyTypes,
                 prefixName: nameof(PreRefreshCrateButtons), postfixName: nameof(PostRefreshCrateButtons));
@@ -215,7 +213,7 @@ namespace SailwindCoop.Sync
                 var items = ItemSync.Instance;
                 if (item is ShipItem shipItem &&
                     (items?.TakeNativeLampLocalPickup(__instance, shipItem) == true ||
-                     items?.HeldByRemotePlayer(shipItem) == true || items?.ClassicCarrierSaveProtects(shipItem) == true ||
+                     items?.HeldByRemotePlayer(shipItem) == true ||
                      items?.DeckAuthorityHeld(shipItem) == true ||
                      items?.IsPendingChopOutput(shipItem) == true ||
                      items?.IsPendingConversionTarget(shipItem) == true))
@@ -481,8 +479,7 @@ namespace SailwindCoop.Sync
             __state = null;
             try
             {
-                if (ItemSync.Instance?.ProtectNativeFitting(__0) == true ||
-                    ItemSync.Instance?.ClassicCarrierSaveProtects(__0) == true) return false;
+                if (ItemSync.Instance?.ProtectNativeFitting(__0) == true) return false;
             }
             catch (Exception e)
             {
@@ -516,7 +513,6 @@ namespace SailwindCoop.Sync
             try
             {
                 var sync = ItemSync.Instance;
-                if (sync?.ClassicCarrierSaveProtects(__instance) == true) return false;
                 if (__instance is ShipItemStove stove && !ReferenceEquals(__instance, _nativeRangeEvictionItem) &&
                     (_nativeItemRangeEvictionBound || InteractionContext.HasInput || _warehouseSale != null))
                     __state = sync?.CaptureStoveFuelDestruction(stove);
@@ -952,7 +948,6 @@ namespace SailwindCoop.Sync
 
                 var sync = ItemSync.Instance;
                 if (sync == null) return true;
-                if (sync.ClassicCarrierSaveProtects(__instance)) return false;
                 return !sync.ForwardUnseal(__instance);   // forwarded → skip vanilla; else run it
             }
             catch (Exception e) { WarnPatch("[ItemPatches] PreUnseal: " + e.Message); return true; }

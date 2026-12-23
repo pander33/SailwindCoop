@@ -78,7 +78,6 @@
     <Compile Include="..\..\Sync\Save\ClassicRentalProjectionFence.cs" Link="ClassicRentalProjectionFence.cs" />
     <Compile Include="..\..\Sync\Economy\ClassicCarrierJournal.cs" Link="ClassicCarrierJournal.cs" />
     <Compile Include="..\..\Sync\Economy\ClassicCarrierEscrow.cs" Link="ClassicCarrierEscrow.cs" />
-    <Compile Include="..\..\Sync\Items\ClassicCarrierAccess.cs" Link="ClassicCarrierAccess.cs" />
     <Compile Include="..\..\Net\Messages\SocialMessages.cs" Link="Net\Messages\SocialMessages.cs" />
     <Compile Include="..\..\Net\Messages\RadioMessages.cs" Link="Net\Messages\RadioMessages.cs" />
     <Compile Include="..\..\Net\Messages\CustomPaintingsMessages.cs" Link="Net\Messages\CustomPaintingsMessages.cs" />

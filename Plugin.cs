@@ -74,9 +74,6 @@ namespace SailwindCoop
         /// Same method names as <see cref="ManualLogSource"/>, so call sites are unchanged.</summary>
         internal new static Runtime.CoopLog Logger { get; private set; }
 
-        // Dedicated has no peer wallet identity or peer checkout protocol.
-        internal static Net.ClassicLanCarrierPair LanCartPair => null;
-        internal static bool LanCartPinsConfigured => false;
         internal static CoopConfig Cfg { get; private set; }
 
         private void Awake()

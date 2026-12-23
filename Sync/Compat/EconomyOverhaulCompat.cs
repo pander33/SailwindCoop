@@ -161,7 +161,6 @@ namespace SailwindCoop.Sync
             bool tradeHookReady = Patch(harmony, "BulkTrade", "Execute", prefix: nameof(BatchBegin), finalizer: nameof(BatchEnd));
             if (tradeHookReady)
             {
-                BindClassicCarrierGuard(harmony);
                 InstallClassicBatch(harmony);
             }
             total++; if (tradeHookReady) ok++;

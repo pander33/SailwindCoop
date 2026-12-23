@@ -10,46 +10,6 @@ namespace SailwindCoop.Sync
 {
     internal static partial class EconomyOverhaulCompat
     {
-        private static Type _classicBulkUi;
-        private static MethodInfo _classicBulkCartSelected;
-        private static bool _classicCarrierSaleFence;
-        internal static bool ClassicCarrierGuardReady => !Present || (_classicBulkCartSelected != null && _classicCarrierSaleFence);
-
-        private static void BindClassicCarrierGuard(Harmony harmony)
-        {
-            _classicBulkUi = T("BulkTradeUI");
-            var getter = _classicBulkUi == null ? null : AccessTools.PropertyGetter(_classicBulkUi, "CartSelected");
-            if (getter != null && typeof(Component).IsAssignableFrom(_classicBulkUi) && !getter.IsStatic &&
-                getter.ReturnType == typeof(bool) && getter.GetParameters().Length == 0) _classicBulkCartSelected = getter;
-            _classicCarrierSaleFence = Patch(harmony, "BulkTrade", "Sellable", prefix: nameof(ExcludeClassicCarrierPendingGoods));
-        }
-
-        private static void ExcludeClassicCarrierPendingGoods(ref IEnumerable<Good> __0)
-        {
-            try
-            {
-                var sync = ItemSync.Instance;
-                if (__0 != null && sync?.HasClassicCarrierSavePending == true)
-                    __0 = __0.Where(good => good != null && !sync.ClassicCarrierSaveProtects(good.GetComponent<ShipItem>()));
-            }
-            catch (Exception e) { Fault("exclude Classic carrier pending goods", e); }
-        }
-
-        private static bool AllowClassicNonCartBulk(object[] args)
-        {
-            try
-            {
-                if (_classicBulkCartSelected != null && args?.Length == 3 && args[0] is EconomyUI ui && ui != null)
-                {
-                    var book = ui.GetComponent(_classicBulkUi);
-                    if (book == null || (bool)_classicBulkCartSelected.Invoke(book, null) == false) return true;
-                }
-            }
-            catch (Exception e) { Fault("read Classic cart selection", e); }
-            Notify("Trade-book cart checkout is unavailable in shared cart mode. Deselect the cart to trade at the warehouse.");
-            return false;
-        }
-
         private static CargoCarrier ResolveClassicCart(IslandMarket market, int index, uint actor)
         {
             if (index == -1) return null;

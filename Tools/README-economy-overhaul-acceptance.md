@@ -25,8 +25,7 @@ The script never launches the game or writes the game install or native saves.
 
 - Use two disposable Windows OS profiles or VMs, with independent game copies,
   native save folders, Windows-user settings and disposable test identities.
-  For Steam Classic, use two distinct authorized test Steam identities that
-  can already run the game. Do not reuse the production save or Steam Cloud.
+  Do not reuse the production save or Steam Cloud.
 - A different executable copy, working directory, log path, or `-coop-slot`
   is **not** profile isolation. The installed game's native `SaveSlots`
   resolves both saves and backups through Unity's
@@ -52,8 +51,6 @@ any optional WAL operation that requires a different world configuration.
 
 | Path | What to exercise after the offline pass | Current scope to record separately |
 |---|---|---|
-| Classic native trade/FX | Buy and sell from two users at a warehouse; compare stock and wallet after both actions, midnight, rejoin and host reload. Check the original's cargo-condition feedback. | EO economics are hosted by the game. The authoritative Classic carrier option is separate and deliberately disables EO bulk cart checkout in that mode. |
-| Classic shared-wallet carrier | Open the native load mode with empty hands; select a sealed non-mission crate and confirm. Withdraw after storage age changes; observe the same dry dock placement from the other client. Interrupt before and after checkpoint and verify receipt and wallet exactly once. | Steam and shared host wallet only; no personal-wallet or LAN crash-safe carrier claim. |
 | Dedicated delegated EO | Buy/sell via native EO, observe condition, trader identity, stock, FX and demand from two clients. Change the elected economy leader and reconnect; verify necessary state before the next action. | Accepted leader state can persist; this is not a headless EO simulation or a per-trade WAL. |
 | Dedicated verified pricing | Collect real matching reference quotes first. Test stock contention, insufficient funds, a stale quote, valid buy/sell, crash after commit before reply, and reconnect. Verify exact wallet, item ID, stock and receipt. | Profile-bound warehouse goods, currencies, grade and stock ranges. Frozen reference prices are not live world-price simulation. |
 | Dedicated managed carrier | Capture a supported carrier and confirm a paid deposit and age-changing withdrawal. Use a payer, nearby observer and late join. Check release on disconnect, replay on restart, exact wallet and visible cargo. | Unlisted carriers fail closed in this pilot; captured FX and admitted item shapes are fixed. |

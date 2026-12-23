@@ -309,9 +309,6 @@ namespace SailwindCoop.Sync
 
         internal static bool Allowed(Component item, bool delivery = false)
         {
-            var sync = ItemSync.Instance;
-            if (item != null && sync?.HasClassicCarrierSavePending == true &&
-                sync.ClassicCarrierSaveProtects(item as ShipItem ?? item.GetComponent<ShipItem>())) return false;
             if (!AllowedSingle(item, delivery)) return false;
             if (!SessionGateway.IsDedicatedActive || delivery || item == null) return true;
             var inventory = item.GetComponent<CrateInventory>();
@@ -350,7 +347,6 @@ namespace SailwindCoop.Sync
         // Author GUIDs are resolved only by the bubble leader, after server routing.
         internal static bool CanSellFor(uint actor, int id)
         {
-            if (ItemSync.Instance?.ClassicCarrierSaveProtects(id) == true) return false;
             if (!SessionGateway.IsDedicatedPlaying) return true;
             if (!CanSellSingleFor(actor, id)) return false;
             var live = ItemSync.Instance?.FindByInstanceId(id);

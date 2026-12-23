@@ -542,7 +542,6 @@ namespace SailwindCoop.Runtime
                 _avatarUI.Close();
             Dedicated?.InvalidateIdentity();
             CoopProfile.ResetInMemoryState();
-            Items?.InvalidateLanCartProfile();
             LocalProfileGuid = CoopIdentity.Load(CoopConfigSubDir).ToString("N");
             LocalPlayerName = ResolveCurrentSlotPlayerName();
             AvatarCatalog.ReloadForCurrentSlot();

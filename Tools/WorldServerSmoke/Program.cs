@@ -676,12 +676,6 @@ internal static partial class Program
                 Test("Server dispatcher and v4 plugin coverage", () => TestServiceArchitectureAndPluginApiV4(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
-            if (args.Contains("--classic-lan-only"))
-            {
-                Test("Classic LAN signed checkout and recovery", () => TestClassicLanCarrierAuth(tempRoot));
-                Test("Classic LAN payment and escrow after restart", () => TestClassicLanCartPayments(tempRoot));
-                return _failed == 0 ? 0 : 1;
-            }
             if (networkPerf)
             {
                 RunNetworkPerf(tempRoot);
@@ -785,8 +779,6 @@ internal static partial class Program
             if (args.Contains("--vessel-admin-only")) return _failed == 0 ? 0 : 1;
             Test("Zero-Unity dependency audit and Crc32 / SteamJoinLink sanity", TestZeroUnityAndPrimitives);
             Test("IdentityStore secp256k1 Schnorr auth, tamper rejection, reload, and banlist", () => TestIdentity(tempRoot));
-            Test("Classic LAN mutual key pinning, safe key recovery and signed carrier frames", () => TestClassicLanCarrierAuth(tempRoot));
-            Test("Classic LAN payment and escrow after restart", () => TestClassicLanCartPayments(tempRoot));
             Test("WalJournal crash tail recovery and idempotent ReceiptCache", () => TestWalRecovery(tempRoot));
             Test("CheckpointWriter corrupt current generation falls back to previous.manifest + WAL replay", () => TestCheckpointFallback(tempRoot));
             Test("BubbleClusterer 900/1350 hysteresis, 10s split hold, hard edges, chain merge, rings, Parked", TestClusterer);

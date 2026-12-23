@@ -57,7 +57,6 @@
     <Compile Include="..\..\Sync\Items\ItemAuthoring.cs" Link="ItemAuthoring.cs" />
     <Compile Include="..\..\Sync\Items\ItemResultProgress.cs" Link="ItemResultProgress.cs" />
     <Compile Include="..\..\Sync\Items\ItemCargoMembershipPolicy.cs" Link="ItemCargoMembershipPolicy.cs" />
-    <Compile Include="..\..\Sync\Items\ClassicCarrierAccess.cs" Link="ClassicCarrierAccess.cs" />
     <Compile Include="..\..\Sync\Items\ItemStateGate.cs" Link="ItemStateGate.cs" />
     <Compile Include="..\..\Sync\Items\DedicatedItemPolicy.cs" Link="DedicatedItemPolicy.cs" />
     <Compile Include="..\..\Sync\Items\LegacyBoatCargoCache.cs" Link="LegacyBoatCargoCache.cs" />

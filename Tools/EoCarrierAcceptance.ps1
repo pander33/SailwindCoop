@@ -46,15 +46,12 @@ try {
         '-c', 'Release', "-p:GameDir=$game")
     if (!$FullRuntime) { $runtimeArgs += @('--', '--dedicated-parity-only') }
     Invoke-Dotnet 'Compiled client carrier, retry, and handover checks' $runtimeArgs
-    Invoke-Dotnet 'Classic and Dedicated protocol checks' @(
+    Invoke-Dotnet 'Protocol checks' @(
         'run', '--project', 'Tools/ProtocolSmoke/ProtocolSmoke.csproj', '-c', 'Release', "-p:GameDir=$game")
     Invoke-Dotnet 'Dedicated carrier fanout, storage age, and persistence fixtures' @(
         'run', '--project', 'Tools/WorldServerSmoke/WorldServerSmoke.csproj', '-c', 'Release',
         '--', '--dedicated-parity-only')
     if ($EoAdapters) {
-        Invoke-Dotnet 'Classic LAN signed checkout and private escrow recovery' @(
-            'run', '--no-build', '--project', 'Tools/WorldServerSmoke/WorldServerSmoke.csproj', '-c', 'Release',
-            '--', '--classic-lan-only')
         $inputs = @('-GameDir', $game, '-EconomyOverhaulDll', $eo)
         Invoke-SmokeScript 'Test-CargoCarrierFeeContracts.ps1' $inputs
         Invoke-SmokeScript 'Test-ManagedCarrierClientContracts.ps1' $inputs

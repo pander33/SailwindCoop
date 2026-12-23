@@ -78,8 +78,7 @@ namespace SailwindCoop.Sync
             EconomyOverhaulCompat.TryNativeRental(out var terms) && ClassicRentalJournal.Tracked(GameState.modData, terms);
 
         private bool CanCheckpointRental => RentalAuthority && GameState.playing && !GameState.currentlyLoading &&
-            !GameState.inBed && !GameState.currentShipyard && SaveLoadManager.instance != null && SaveLoadManager.readyToSave &&
-            CoopBehaviour.Instance?.Items?.HasClassicCarrierSavePending != true;
+            !GameState.inBed && !GameState.currentShipyard && SaveLoadManager.instance != null && SaveLoadManager.readyToSave;
 
         private static Guid NativeRentalWorld()
         {

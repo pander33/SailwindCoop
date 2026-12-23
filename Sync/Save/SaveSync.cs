@@ -333,7 +333,6 @@ namespace SailwindCoop.Sync
                 ClientBootstrapSynthesizer.StripDynamicClonesFromSaveContainer(liveContainer, excludedIds, forceRemapPlayer: aboardClone);
             }
 
-            ItemSync.Instance?.ValidateClassicCarrierSave(data as SaveContainer);
             ShipyardSync.Instance?.ValidateClassicRentalSave(data as SaveContainer);
             var formatter = new BinaryFormatter();
             string primary = ResolveSlotSavePath(slot);

@@ -373,15 +373,7 @@ namespace SailwindCoop.Runtime
                     break;
                 case MsgType.WorldAdminEnvelope:
                     var admin = (WorldAdminEnvelopeMsg)msg;
-                    if (admin.SubType == (ushort)WorldAdminSubType.ClassicCarrierTransactions)
-                    {
-                        if (!dedicated) Items?.OnClassicCarrier(admin, fromPeer);
-                    }
-                    else if (admin.SubType == (ushort)WorldAdminSubType.ClassicLanCarrier)
-                    {
-                        if (!dedicated) Items?.OnClassicLanCart(admin, fromPeer);
-                    }
-                    else if (admin.SubType == (ushort)WorldAdminSubType.ClassicNativeRental)
+                    if (admin.SubType == (ushort)WorldAdminSubType.ClassicNativeRental)
                     {
                         if (!dedicated) Shipyard?.OnClassicRental(admin, fromPeer);
                     }

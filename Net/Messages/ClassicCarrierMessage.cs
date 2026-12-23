@@ -11,12 +11,6 @@ namespace SailwindCoop.Net
         internal Guid World, Order, Token;
         internal int Item, Prefab, Carrier, Fee, Coin;
         internal bool Withdraw, Personal;
-        internal const ModFeatures PersonalRecovery = ModFeatures.ClassicCarrierPersonalRecovery;
-        internal const ModFeatures PersonalCheckout = ModFeatures.ClassicCarrierPersonalCheckout;
-        internal const ModFeatures SteamCheckout = ModFeatures.ClassicCarrierTransactions | PersonalCheckout;
-        internal const ModFeatures AnyCheckout = SteamCheckout | ModFeatures.ClassicLanCarrierCheckout;
-        internal const ModFeatures AnyRecovery = PersonalRecovery | ModFeatures.ClassicLanCarrierRecovery;
-        internal const ModFeatures Feature = ModFeatures.ClassicCarrierTransactions;
         private const int Bytes = 70;
         internal bool Valid => Step >= ClassicCarrierStep.Quote &&
             Step <= (Personal ? ClassicCarrierStep.Cancel : ClassicCarrierStep.Declined) &&
@@ -49,23 +43,6 @@ namespace SailwindCoop.Net
                 Fee = reader.GetInt(), Coin = reader.GetInt(), Withdraw = reader.GetBool(), Personal = length == Bytes + 1
             };
             return result.Valid ? result : null;
-        }
-
-        internal bool SameOrder(ClassicCarrierMessage other) => other != null && World == other.World && Order == other.Order &&
-            Item == other.Item && Prefab == other.Prefab && Carrier == other.Carrier &&
-            Withdraw == other.Withdraw && Personal == other.Personal;
-
-        internal bool SamePayment(ClassicCarrierMessage other) => SameOrder(other) &&
-            Token == other.Token && Fee == other.Fee && Coin == other.Coin;
-
-        internal static bool AllowsLegacyMovement(bool negotiated, ItemAction action, int current, int requested) =>
-            !negotiated || (action != ItemAction.Cargo && current < 0 && requested < 0);
-
-        internal ClassicCarrierMessage Copy(ClassicCarrierStep step)
-        {
-            var next = (ClassicCarrierMessage)MemberwiseClone();
-            next.Step = step;
-            return next;
         }
     }
 }

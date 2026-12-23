@@ -149,7 +149,6 @@ namespace SailwindCoop.Sync
 
         private void TickCargoTrades()
         {
-            TickClassicCarrier();
             if (IsClientSession && _tradeWorld != Guid.Empty && !ClassicBatchHost && !_notifiedClassicOrdersPaused &&
                 PendingCargoTradeBatches.Any(trade => trade.World == _tradeWorld && trade.ClassicCurrency >= 0))
             {
@@ -176,7 +175,6 @@ namespace SailwindCoop.Sync
 
         internal void AfterCargoWorldWrite(SaveContainer saved)
         {
-            AfterClassicCarrierSave(saved);
             if (!SessionGateway.IsBubbleLeader() || _unsavedCargoTrades.Count == 0) return;
             foreach (var pair in _unsavedCargoTrades.ToArray())
                 if (TradeSaleJournal.IsCargoCommitted(saved.modData, pair.Value, pair.Key))
@@ -204,8 +202,6 @@ namespace SailwindCoop.Sync
             if (!SavePatches.CargoSaveReady || !SavePatches.StagedLoadReady ||
                 (trade.Purchases.Length == 0 && trade.Sales.Length == 0) ||
                 (trade.BetterTradeBook && !BetterTradeBookCompat.Ready) ||
-                (trade.ClassicCart >= 0 && BlocksClassicNativeCartBulk &&
-                 (LegacyPeerFeatures(peer) & ClassicCarrierMessage.AnyCheckout) != 0) ||
                 (trade.Overhaul != null && !EconomyOverhaulCompat.MarketsOn))
             {
                 RejectCargoTrade(trade);
