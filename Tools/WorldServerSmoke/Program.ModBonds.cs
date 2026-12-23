@@ -16,7 +16,7 @@ internal static partial class Program
         Test("Bubble adapters: mixed profiles and producer handoff", () => TestProducerRouting(tempRoot));
         Test("HHM: two actors converge, legacy sidecar normalization and late join", TestHookConvergence);
         Test("HHM: delayed replica, vessel rebuild, detach and Classic host acceptance", TestHookClientReplay);
-        Test("ModAPI: Classic host versus Dedicated endpoint after session transitions", TestClassicModPeer);
+        Test("ModAPI: the server endpoint follows session transitions", TestModServerPeer);
         Test("Encounters: scoped replacement, repeated crossing and fresh restart", TestTransientEncounters);
     }
 
@@ -284,20 +284,18 @@ internal static partial class Program
 
     }
 
-    private static void TestClassicModPeer()
+    private static void TestModServerPeer()
     {
         var registry = new ModEndpointRegistry();
         const uint mod = 37;
-        registry.RegisterP2PPeer(1, Guid.NewGuid(), new[] { new ModRegistrationRecord { ModId = mod, SchemaVersion = 2 } });
-        Assert(registry.HasActiveRemotePeer(mod, 2, 3) && registry.IsPeerCompatible(mod, 2, 1) &&
-            !registry.IsPeerCompatible(mod, 1, 1) && !registry.HasServerEndpoint(mod), "Classic host is peer 1");
         registry.ResetForDedicatedHandshake(null, 2, Guid.NewGuid());
-        Assert(!registry.IsPeerCompatible(mod, 2, 1) && !registry.HasActiveRemotePeer(mod, 2, 2), "no stale Classic host");
+        Assert(!registry.IsPeerCompatible(mod, 3, 1) && !registry.HasServerEndpoint(mod) &&
+            !registry.HasActiveRemotePeer(mod, 3, 2), "a server without the mod is no peer for it");
         registry.ResetForDedicatedHandshake(new[] { new NegotiatedModApiEntry
             { ModId = mod, SchemaVersion = 3, NegotiatedFlags = 1 } }, 2, Guid.NewGuid());
-        Assert(registry.IsPeerCompatible(mod, 3, 1) && !registry.IsPeerCompatible(mod, 2, 1), "Dedicated endpoint");
+        Assert(registry.IsPeerCompatible(mod, 3, 1) && registry.HasServerEndpoint(mod) &&
+            !registry.IsPeerCompatible(mod, 2, 1), "the server endpoint is peer 1");
         registry.Clear();
-        registry.RegisterP2PPeer(1, Guid.NewGuid(), new[] { new ModRegistrationRecord { ModId = mod, SchemaVersion = 2 } });
-        Assert(registry.IsPeerCompatible(mod, 2, 1) && !registry.IsPeerCompatible(mod, 3, 1), "Classic rejoin");
+        Assert(!registry.IsPeerCompatible(mod, 3, 1) && !registry.HasServerEndpoint(mod), "nothing is left after the session");
     }
 }
