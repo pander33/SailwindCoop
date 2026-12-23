@@ -125,8 +125,6 @@ namespace SailwindCoop.Runtime
         // True while the loaded scene is a dedicated server's world (not this player's own world),
         // even after the server identity was cleared by a kick or rejection.
         private bool _loadedDedicatedWorldCopy;
-        // Ownership of the loaded Classic guest character survives transport/token invalidation.
-        // Clear it only on an explicit slot change/reset or when actually replacing the scene.
         private int _clientProfileRevision;
         private int _cachedProfileRev = -1;
         private int _cachedProfileSlot = -1;

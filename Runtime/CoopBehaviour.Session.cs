@@ -238,6 +238,7 @@ namespace SailwindCoop.Runtime
 
         internal void InvalidateLoadedHostWorld()
         {
+            // A rejected resume invalidates network identity, not ownership of the live character.
             _loadedHostWorldToken = "";
             _loadedHostTarget = null;
             _loadedDedicatedTarget = null;
@@ -246,7 +247,6 @@ namespace SailwindCoop.Runtime
             _loadedDedicatedTemplateSha256 = "";
             _loadedDedicatedPlayerId = System.Guid.Empty;
             _hasSessionLostRealtime = false;
-            // A rejected resume invalidates network identity, not ownership of the live character.
         }
 
         internal string CoopConfigSubDir => System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop");
