@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Diagnostics;
+using System.Threading;
 using System.IO;
 using SailwindCoop.Net;
 
@@ -369,6 +371,18 @@ namespace SailwindCoop.WorldServer
             lock (WriterSyncRoot) return AppendLocked(record);
         }
 
+        private long _completedAppendCount, _lastAppendTicks, _totalAppendTicks;
+
+        // Record only completed frame writes, including segment rotation and fsync.
+        // Writers already share WriterSyncRoot; metrics readers never acquire it.
+        internal void AppendPerformanceStatus(Dictionary<string, object> status)
+        {
+            double scale = 1000.0 / Stopwatch.Frequency;
+            status["walAppendCount"] = Interlocked.Read(ref _completedAppendCount);
+            status["walLastAppendMs"] = Interlocked.Read(ref _lastAppendTicks) * scale;
+            status["walTotalAppendMs"] = Interlocked.Read(ref _totalAppendTicks) * scale;
+        }
+
         private ulong AppendLocked(WalRecord record)
         {
             EnsureCheckpointable();
@@ -396,7 +410,16 @@ namespace SailwindCoop.WorldServer
             byte[] frame = PrepareFrame(record);
             ulong operationId = record.OperationId;
             _appendingOperation = true;
-            try { return WritePreparedFrame(operationId, frame); }
+            try
+            {
+                long start = Stopwatch.GetTimestamp();
+                ulong written = WritePreparedFrame(operationId, frame);
+                long elapsed = Stopwatch.GetTimestamp() - start;
+                Interlocked.Exchange(ref _lastAppendTicks, elapsed);
+                Interlocked.Add(ref _totalAppendTicks, elapsed);
+                Interlocked.Increment(ref _completedAppendCount);
+                return written;
+            }
             catch (Exception ex)
             {
                 // Opening/rotating a segment, flushing, or publishing its cursor may have
