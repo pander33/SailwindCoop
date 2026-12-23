@@ -38,8 +38,7 @@ namespace SailwindCoop.WorldServer
             (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0;
         private bool CanElectDiceMatches => CanChooseDiceFormat && _wal?.CanWriteDurableCommands == true && _wal.CanSettleDurableCommands;
 
-        private bool UsesDiceMatches => DiceMatchStore.IsEnabled(_db) || CanElectDiceMatches;
-        // A temporary closure of the WAL gate does not turn a recordable match into a released-format match.
+        // Storage policy stays fixed when a WAL gate temporarily closes, both for funding and for finishing.
         private bool KeepsDiceHistory => DiceMatchStore.IsEnabled(_db) || CanChooseDiceFormat;
 
         // Last step before an append, after every refusal that needs no write.

@@ -140,8 +140,9 @@ namespace SailwindCoop.WorldServer
                     claims[i] = new DiceClaim { Player = pid, Crew = crew?.CrewId ?? Guid.Empty, Amount = stake };
                 }
 
-                // A world with match storage takes no stakes it could not link to a result.
-                bool linked = UsesDiceMatches;
+                // Choose by storage policy, not write availability. If either WAL gate is closed,
+                // CommitDiceMatch refuses without ever falling back to a released-format debit.
+                bool linked = KeepsDiceHistory;
                 if (linked && matchId == Guid.Empty) return false;
                 var next = new Dictionary<Guid, DiceEscrow>(current)
                 {

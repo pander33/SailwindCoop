@@ -12,6 +12,8 @@ internal static partial class Program
     private static void RunDiceMatchTests(string root)
     {
         Test("Dice writer stays off by default and leaves the released escrow format untouched", () => TestDiceWriterGate(root));
+        Test("The first planned Dice stake must not bypass a closed command gate", () => TestFirstDiceFundingGate(root, commandClosed: true));
+        Test("The first planned Dice stake must not bypass a closed settlement gate", () => TestFirstDiceFundingGate(root, commandClosed: false));
         Test("Completed dice matches of both games settle and record in one operation", () => TestDiceCompletion(root));
         Test("Free dice matches use the same result record and move no money", () => TestDiceFreeMatches(root));
         Test("Every way to abandon a dice match refunds once and adds no history", () => TestDiceCancellation(root));
@@ -281,6 +283,76 @@ internal static partial class Program
         Assert(host.Economy.BuildDiceHistoryText(players[0]) == null, "history is unavailable, not empty");
         host.SimulateCrashDispose();
         Assert(WalJournal.ScanReadOnly(world, 0, out _).All(r => r.OpKind != (ushort)WalOpKind.DiceMatchV1), "no new WAL kind");
+    }
+
+    private static void TestFirstDiceFundingGate(string root, bool commandClosed)
+    {
+        string gate = commandClosed ? "command" : "settlement";
+        foreach (bool planned in new[] { true, false })
+        {
+            string world = NewPlayableWorld(root, "first-dice-stake-" + gate + "-" + planned);
+            using var host = OpenDiceWorld(world, writer: planned);
+            var db = host.Database;
+            var players = SeedDicePlayers(host);
+            byte[] marker = CheckpointWriter.ReadVerifiedDurableCommandMarker(world);
+            byte[] featureSidecar = (byte[])db.Sidecars[DurableWorldLayout.FeatureSidecar].Clone();
+            ulong through = db.LastOperationId;
+            Assert(db.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures && host.Wal.LastOperationId == through &&
+                !host.Economy.HasUnsettledDiceEscrow(), "the fixture starts before the first Dice marker and stakes");
+            string before = DiceCut(db);
+
+            void BlockOneGate() => host.Wal.BindDurableCommandGate(() => !commandClosed, () => db.RequiredDurableFeatures,
+                settlementGate: () => commandClosed);
+            void OpenBothGates() => host.Wal.BindDurableCommandGate(() => true, () => db.RequiredDurableFeatures,
+                settlementGate: () => true);
+            void RefuseWithoutChanges(Guid match, Guid escrow)
+            {
+                string cut = DiceCut(db);
+                byte[] disk = CheckpointWriter.ReadVerifiedDurableCommandMarker(world);
+                byte[] layout = (byte[])db.Sidecars[DurableWorldLayout.FeatureSidecar].Clone();
+                ulong op = db.LastOperationId;
+                Assert(!host.Economy.TryFundDiceMatch(match, escrow, 1, 0, 10, players, DiceUtc), gate + " gate refuses funding");
+                Assert(DiceCut(db) == cut && db.LastOperationId == op && host.Wal.LastOperationId == op &&
+                    !host.RequiresStorageRecovery && db.Sidecars[DurableWorldLayout.FeatureSidecar].SequenceEqual(layout) &&
+                    CheckpointWriter.ReadVerifiedDurableCommandMarker(world).SequenceEqual(disk),
+                    "refusal leaves wallets, every Dice section, both operation cuts and both feature stamps unchanged");
+            }
+
+            Guid match = Guid.NewGuid(), escrow = Guid.NewGuid();
+            BlockOneGate();
+            if (planned)
+            {
+                RefuseWithoutChanges(match, escrow);
+                Assert(DiceCut(db) == before && !db.Sidecars.ContainsKey(EconomyEngine.DiceEscrowKey) &&
+                    !host.Economy.HasUnsettledDiceEscrow() && players.All(p => DiceCoins(host, p) == 100),
+                    "refusing the first linked stake creates no released obligation or debit");
+                OpenBothGates();
+                Assert(host.Economy.TryFundDiceMatch(match, escrow, 1, 0, 10, players, DiceUtc) &&
+                    db.LastOperationId == through + 1 && host.Wal.LastOperationId == through + 1 &&
+                    host.Economy.DiceObligation(0) == 20 && players.All(p => DiceCoins(host, p) == 90) &&
+                    BitConverter.ToUInt32(db.Sidecars[EconomyEngine.DiceEscrowKey], 0) == 0x44455332u &&
+                    db.RequiredDurableFeatures == DicePlayable && DiskMarker(world) == DicePlayable,
+                    "retrying the same IDs writes exactly one linked debit after both gates reopen");
+                host.Economy.DiceMatchWriterEnabled = false; // An already-promoted fixture still must not downgrade.
+                BlockOneGate();
+                RefuseWithoutChanges(Guid.NewGuid(), Guid.NewGuid());
+            }
+            else
+            {
+                Assert(host.Economy.TryFundDiceMatch(match, escrow, 1, 0, 10, players, DiceUtc) &&
+                    db.LastOperationId == through + 1 && host.Wal.LastOperationId == through + 1 &&
+                    host.Economy.DiceObligation(0) == 20 && players.All(p => DiceCoins(host, p) == 90) &&
+                    BitConverter.ToUInt32(db.Sidecars[EconomyEngine.DiceEscrowKey], 0) == 0x44455331u &&
+                    db.Sidecars[DurableWorldLayout.FeatureSidecar].SequenceEqual(featureSidecar) &&
+                    CheckpointWriter.ReadVerifiedDurableCommandMarker(world).SequenceEqual(marker),
+                    "a never-promoted fixture with its writer off keeps legitimate released stakes");
+            }
+            host.SimulateCrashDispose();
+            WalJournal.ScanReadOnly(world, through, out var tail);
+            var added = tail.Single();
+            Assert(added.OperationId == through + 1 && added.OpKind == (ushort)(planned ? WalOpKind.DiceMatchV1 : WalOpKind.DiceEscrow),
+                "the disk journal contains exactly the requested format's accepted debit, never a fallback record");
+        }
     }
 
     private static void TestDiceCompletion(string root)
@@ -1242,14 +1314,13 @@ internal static partial class Program
         foreach (bool linked in new[] { true, false })
         {
             string world = NewPlayableWorld(root, "dice-retry-" + linked);
-            using var host = OpenDiceWorld(world);
+            using var host = OpenDiceWorld(world, writer: linked);
             var players = SeedDicePlayers(host);
-            // An unpromoted world that drains takes its stakes in the released format even with the writer on.
-            if (!linked) host.ExecuteAdminCommand("drain on");
+            // Take genuine released-format stakes with the optional writer off, not through a closed gate.
             uint table = StartDice(host.Dice, players, 1, 10);
-            host.ExecuteAdminCommand("drain off");
             Assert(BitConverter.ToUInt32(host.Database.Sidecars["dice_escrow"], 0) == (linked ? 0x44455332u : 0x44455331u), "stakes format");
             // Another match promotes the world meanwhile.
+            if (!linked) host.Economy.DiceMatchWriterEnabled = true;
             Assert(host.Economy.FinishDiceMatch(DiceResult(Guid.NewGuid(), Guid.Empty, players), DiceUtc).Status == DiceMatchStatus.Recorded, "promote");
 
             host.Wal.BindDurableCommandGate(() => false, () => host.Database.RequiredDurableFeatures);
