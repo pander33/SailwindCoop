@@ -14,6 +14,7 @@ internal static partial class Program
 
     private static void RunModApiV5Tests(string tempRoot)
     {
+        Test("Optional mod requests go only to a compatible current leader and replies stay on the original connection", TestOptionalModLeaderDelivery);
         Test("Mod API v5: only world operation requests have the fixed ordered interactive ingress", TestModWorldOperationIngressLane);
         Test("Mod API v5: mixed legacy routing reserves operation IDs only for negotiated peers", TestLegacyOperationMessages);
         Test("Mod API v5: durable world operations", () => TestModApiV5WorldOperation(tempRoot));

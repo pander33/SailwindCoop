@@ -347,8 +347,6 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<uint, HookLease> _throwingHookLeases = new Dictionary<uint, HookLease>();
         private readonly Queue<SailRepairTarget> _sailRepairTargets = new Queue<SailRepairTarget>();
         private readonly Dictionary<uint, uint> _lastSailRepairAckNetByBubble = new Dictionary<uint, uint>();
-        private readonly Dictionary<string, Queue<PendingRequester>> _mjolnirTargets = new Dictionary<string, Queue<PendingRequester>>(StringComparer.Ordinal);
-        private readonly Dictionary<string, uint> _mjolnirLastSummoner = new Dictionary<string, uint>(StringComparer.Ordinal);
         private readonly Dictionary<long, Queue<PendingRequester>> _postalTargets = new Dictionary<long, Queue<PendingRequester>>();
         private readonly Dictionary<string, PendingRequester> _petPurchaseTargets = new Dictionary<string, PendingRequester>(StringComparer.Ordinal);
 
@@ -545,6 +543,10 @@ namespace SailwindCoop.WorldServer
             ModCompatSenderContext sender,
             IWorldServerTransport transport,
             IReadOnlyList<ModCompatSenderContext> activePeers)
+            => HandleDeliveredModMessage(type, rawPayload, sender, transport, activePeers, PeerExt.ChannelFor(type), DeliveryMethod.ReliableOrdered);
+
+        internal bool HandleDeliveredModMessage(MsgType type, ArraySegment<byte> rawPayload, ModCompatSenderContext sender,
+            IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> activePeers, byte channel, DeliveryMethod delivery)
         {
             if (!(IsHandledMsgType(type) || HandlesCustomMsgType(type)) || rawPayload.Array == null || sender == null || !sender.IsPlaying)
                 return false;
@@ -559,7 +561,8 @@ namespace SailwindCoop.WorldServer
             {
                 return false;
             }
-            if (msg == null) return false;
+            if (msg == null || msg is KeepsakeStateMsg keepsake && keepsake.Kind == KeepsakeKind.MjolnirStorm &&
+                (delivery != DeliveryMethod.ReliableOrdered || channel != PeerExt.ChannelFor(type))) return false;
 
             return HandleModMessage(msg, sender, transport, activePeers);
         }
@@ -752,6 +755,7 @@ namespace SailwindCoop.WorldServer
             IReadOnlyDictionary<uint, uint> prevBubbleByNetId = null)
         {
             SweepPendingPaintings(transport);
+            PruneMjolnirRoutes(activeBubbleIds, activePeers);
             PruneBubbleScopedMap(_clotheslineByBubble, _latestClotheslineBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_tarpPayloadByBubble, _latestTarpBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_leopardByBubble, _latestLeopardBubbleId, activeBubbleIds);
@@ -1020,7 +1024,8 @@ namespace SailwindCoop.WorldServer
             uint extraExceptNetId,
             ModFeatures feature,
             INetMessage msg,
-            DeliveryMethod delivery = DeliveryMethod.ReliableOrdered)
+            DeliveryMethod delivery = DeliveryMethod.ReliableOrdered,
+            uint onlyEpoch = 0)
         {
             if (transport == null || peers == null || sender == null || msg == null || sender.BubbleId == 0u) return;
             byte channel = PeerExt.ChannelFor(msg.Type);
@@ -1030,7 +1035,7 @@ namespace SailwindCoop.WorldServer
                 if (p == null || !p.IsPlaying || p.SessionId == 0u ||
                     p.NetId == sender.NetId || (extraExceptNetId != 0u && p.NetId == extraExceptNetId))
                     continue;
-                if (p.BubbleId != sender.BubbleId) continue;
+                if (p.BubbleId != sender.BubbleId || onlyEpoch != 0 && p.BubbleEpoch != onlyEpoch) continue;
                 if ((p.ModFeatures & feature) == 0) continue;
                 transport.SendToPeer(p.SessionId, channel, delivery, msg);
             }
@@ -1065,6 +1070,21 @@ namespace SailwindCoop.WorldServer
             return null;
         }
 
+        // These optional guest actions are consumed by the actual simulator. Another member
+        // advertising the mod cannot stand in for that elected, current-epoch connection.
+        private static ModCompatSenderContext CurrentOptionalModLeader(IReadOnlyList<ModCompatSenderContext> peers,
+            ModCompatSenderContext sender, ModFeatures feature)
+        {
+            if (sender == null || sender.SessionId == 0 || sender.BubbleId == 0 || sender.BubbleEpoch == 0) return null;
+            var origin = FindPeerInBubble(peers, sender.BubbleId, sender.NetId, feature);
+            if (origin == null || origin.SessionId != sender.SessionId || origin.BubbleEpoch != sender.BubbleEpoch ||
+                origin.IsBubbleLeader != sender.IsBubbleLeader) return null;
+            var leader = FindBubbleLeader(peers, sender.BubbleId);
+            return leader != null && leader.NetId != 0 && leader.BubbleEpoch == sender.BubbleEpoch &&
+                (leader.ModFeatures & feature) == feature && (!sender.IsBubbleLeader ||
+                    leader.NetId == sender.NetId && leader.SessionId == sender.SessionId) ? leader : null;
+        }
+
         private static void ForwardToBubbleLeaderEnvelope(
             IWorldServerTransport transport,
             IReadOnlyList<ModCompatSenderContext> peers,
@@ -1074,8 +1094,12 @@ namespace SailwindCoop.WorldServer
             if (transport == null || peers == null || sender == null || sender.BubbleId == 0u || sender.BubbleEpoch == 0u)
                 return;
             ModCompatSenderContext leader = FindBubbleLeader(peers, sender.BubbleId);
-            if (leader == null) return;
+            if (leader != null) SendToResolvedLeader(transport, leader, sender, msg);
+        }
 
+        private static void SendToResolvedLeader(IWorldServerTransport transport, ModCompatSenderContext leader,
+            ModCompatSenderContext sender, INetMessage msg)
+        {
             var writer = new NetDataWriter();
             msg.Serialize(writer);
             var payload = new ArraySegment<byte>(writer.Data, 0, writer.Length);
@@ -1124,17 +1148,8 @@ namespace SailwindCoop.WorldServer
             return matched;
         }
 
-        private static string MjolnirKey(uint bubbleId, float x, float y, float z) =>
-            $"{bubbleId}:{BitConverter.ToInt32(BitConverter.GetBytes(x), 0)}:{BitConverter.ToInt32(BitConverter.GetBytes(y), 0)}:{BitConverter.ToInt32(BitConverter.GetBytes(z), 0)}";
-
-        private PendingRequester DequeueMjolnirTarget(string key, uint bubbleId)
-        {
-            if (!_mjolnirTargets.TryGetValue(key, out Queue<PendingRequester> q) || q.Count == 0)
-                return null;
-            PendingRequester target = q.Dequeue();
-            if (q.Count == 0) _mjolnirTargets.Remove(key);
-            return target.BubbleId == bubbleId ? target : null;
-        }
+        private static string MjolnirKey(float x, float y, float z) =>
+            $"{BitConverter.ToInt32(BitConverter.GetBytes(x), 0)}:{BitConverter.ToInt32(BitConverter.GetBytes(y), 0)}:{BitConverter.ToInt32(BitConverter.GetBytes(z), 0)}";
 
         private LeopardBubbleState GetOrCreateLeopardState(uint bubbleId)
         {
@@ -1292,8 +1307,7 @@ namespace SailwindCoop.WorldServer
             _throwingHookLeases.Clear();
             _sailRepairTargets.Clear();
             _lastSailRepairAckNetByBubble.Clear();
-            _mjolnirTargets.Clear();
-            _mjolnirLastSummoner.Clear();
+            RetireMjolnirRoutes();
             _postalTargets.Clear();
             _petPurchaseTargets.Clear();
             _primaryEconomyNetId = 0u;

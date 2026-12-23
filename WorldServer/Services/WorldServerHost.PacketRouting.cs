@@ -519,7 +519,8 @@ namespace SailwindCoop.WorldServer
                     (type != MsgType.EoTraderFleet || method == DeliveryMethod.ReliableOrdered && channel == PeerExt.MarketChannel))
                 {
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble compatBubble);
-                    ModCompat?.HandleModMessage(type, payload, BuildModCompatSender(session, compatBubble), _transport, BuildActiveModCompatPeers());
+                    ModCompat?.HandleDeliveredModMessage(type, payload, BuildModCompatSender(session, compatBubble),
+                        _transport, BuildActiveModCompatPeers(), channel, method);
                 }
                 return;
             }

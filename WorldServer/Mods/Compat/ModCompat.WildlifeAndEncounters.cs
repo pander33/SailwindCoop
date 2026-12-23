@@ -233,7 +233,9 @@ namespace SailwindCoop.WorldServer
                 case LeopardEventKind.CutterHoistReq:
                 case LeopardEventKind.OarInput:
                     if (sender.IsBubbleLeader) return true;
-                    ForwardToBubbleLeaderEnvelope(transport, peers, sender, msg);
+                    var leader = CurrentOptionalModLeader(peers, sender, ModFeatures.Leopard);
+                    if (transport == null || leader == null) return false;
+                    SendToResolvedLeader(transport, leader, sender, msg);
                     return true;
 
                 case LeopardEventKind.GunportState:

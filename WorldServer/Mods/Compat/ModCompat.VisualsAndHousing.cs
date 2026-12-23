@@ -52,52 +52,7 @@ namespace SailwindCoop.WorldServer
             switch (msg.Kind)
             {
                 case KeepsakeKind.MjolnirStorm:
-                {
-                    string key = MjolnirKey(sender.BubbleId, msg.X, msg.Y, msg.Z);
-                    if (!sender.IsBubbleLeader)
-                    {
-                        if (msg.Flag || msg.HolderInstanceId != 0)
-                            return false;
-                        if (!_mjolnirTargets.TryGetValue(key, out Queue<PendingRequester> q))
-                        {
-                            if (_mjolnirTargets.Count >= 64) _mjolnirTargets.Clear();
-                            q = new Queue<PendingRequester>();
-                            _mjolnirTargets[key] = q;
-                        }
-                        if (q.Count < 8)
-                            q.Enqueue(new PendingRequester { BubbleId = sender.BubbleId, SessionId = sender.SessionId, NetId = sender.NetId });
-                        ForwardToBubbleLeaderEnvelope(transport, peers, sender, msg);
-                        return true;
-                    }
-
-                    if (msg.HolderInstanceId == 1)
-                    {
-                        PendingRequester target = DequeueMjolnirTarget(key, sender.BubbleId);
-                        if (target != null)
-                        {
-                            ModCompatSenderContext targetPeer = FindPeerInBubble(peers, sender.BubbleId, target.NetId, ModFeatures.SailorsKeepsakes);
-                            if (targetPeer != null)
-                            {
-                                if (msg.Flag) _mjolnirLastSummoner[key] = targetPeer.NetId;
-                                transport?.SendToPeer(targetPeer.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
-                            }
-                        }
-                        return true;
-                    }
-
-                    if (msg.HolderInstanceId == 0 && msg.Flag)
-                    {
-                        uint excludeSummoner = 0u;
-                        if (_mjolnirLastSummoner.TryGetValue(key, out uint lastId))
-                        {
-                            excludeSummoner = lastId;
-                            _mjolnirLastSummoner.Remove(key);
-                        }
-                        BroadcastInBubbleExcluding(transport, peers, sender, excludeSummoner, ModFeatures.SailorsKeepsakes, msg);
-                        return true;
-                    }
-                    return false;
-                }
+                    return HandleMjolnir(msg, sender, transport, peers);
 
                 case KeepsakeKind.RackAttach:
                 {
