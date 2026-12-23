@@ -5,9 +5,12 @@ param(
     [Parameter(Mandatory, ParameterSetName='Live')] [ValidateSet('A','B')] [string] $Client,
     [Parameter(ParameterSetName='Live')] [ValidateRange(1,65535)] [int] $Port,
     [Parameter(ParameterSetName='Live')]
-    [ValidateSet('Verify','Snapshot','Discover','Belt','Retrieve','Drop','PourThenBelt','BeltThenPour','CancelJoin','CancelRecovery')]
+    [ValidateSet('Verify','Snapshot','Discover','Belt','Retrieve','Drop','PourThenBelt','BeltThenPour','CancelJoin','CancelRecovery',
+        'DropOwnerLink','FailSaves','AllowSaves')]
     [string] $Action = 'Verify',
     [Parameter(ParameterSetName='Live')] [uint32[]] $ItemId = @(),
+    # DropOwnerLink only: keep breaking every reconnect attempt for this long.
+    [Parameter(ParameterSetName='Live')] [ValidateRange(0,300)] [int] $Seconds = 0,
     [Parameter(Mandatory, ParameterSetName='Compile')] [switch] $CompileOnly,
     [Parameter(Mandatory, ParameterSetName='Compile')] [string] $GameDir,
     [Parameter(Mandatory, ParameterSetName='Compile')] [string] $PluginDll,
@@ -93,7 +96,8 @@ if ($CompileOnly) {
     if ($count -gt 32 -or 0 -in $ItemId -or @($ItemId | Select-Object -Unique).Count -ne $count) {
         throw 'Item IDs must be positive, distinct and at most 32.'
     }
-    if ($Action -in 'Verify','Discover','CancelJoin','CancelRecovery' -and $count -ne 0) { throw 'This command takes no item ID.' }
+    if ($Action -in 'Verify','Discover','CancelJoin','CancelRecovery','DropOwnerLink','FailSaves','AllowSaves' -and $count -ne 0) { throw 'This command takes no item ID.' }
+    if ($Seconds -ne 0 -and $Action -ne 'DropOwnerLink') { throw '-Seconds belongs to DropOwnerLink.' }
     if ($Action -in 'Belt','Retrieve','Drop' -and $count -ne 1) { throw 'This command takes one item ID.' }
     if ($Action -in 'PourThenBelt','BeltThenPour' -and $count -ne 2) { throw 'Use -ItemId bottleId,kettleId.' }
 }
@@ -114,6 +118,7 @@ $source = $template.Replace('__ACCEPTANCE_PATH__', (Literal $row.PersistentDataP
     Replace('__ACCEPTANCE_LABEL__', (Literal $Client)).
     Replace('__ACCEPTANCE_SLOT__', [string]$row.Slot).
     Replace('__ACCEPTANCE_ITEMS__', (($ItemId | ForEach-Object { '{0}u' -f $_ }) -join ', ')).
+    Replace('__ACCEPTANCE_SECONDS__', [string]$Seconds).
     Replace('__ACCEPTANCE_ACTION__', (Literal $Action))
 $temp = [IO.Directory]::CreateTempSubdirectory('sailwind-acceptance-').FullName
 $src, $rsp, $dll = 'Snippet.cs', 'refs.rsp', ((Split-Path -Leaf $temp) + '.dll') |

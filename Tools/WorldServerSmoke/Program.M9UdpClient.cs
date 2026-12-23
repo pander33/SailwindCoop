@@ -61,7 +61,7 @@ internal static partial class Program
         private readonly long _sceneLoad;
         private readonly NetManager _net;
         private readonly SecureTestHandshake _secure = new SecureTestHandshake();
-        private readonly LagRelay _lag;         // The link simulation of the F8 Debug panel.
+        private readonly LagRelay _lag;         // The simulated bad link of Tools/BadLink.
         private readonly DatagramTunnel _tunnel;
         private NetPeer _peer;
         private uint _session, _netId, _sequence, _pose;

@@ -1068,7 +1068,6 @@ namespace SailwindCoop.Runtime
         {
             GUILayout.Label("- WorldServer connection -", _label);
             GUILayout.Label(_viewLinkState, _label);
-            GUILayout.Label("Classic LAN simulation does not apply to WorldServer UDP.", _label);
         }
         // Boat bodies — slaved (client/member) & simulated (bubble leader)
 

@@ -7,19 +7,29 @@ using System.Threading;
 namespace SailwindCoop.Net
 {
     /// <summary>
-    /// Settings and counters of the development link simulation (Debug panel). The values are read by
-    /// the tunnel thread on every datagram, so they can be changed while a session runs.
+    /// Settings and counters of the simulated bad link. The values are read on every datagram, so they
+    /// can be changed while a session runs.
     /// </summary>
     public static class LinkSimulation
     {
-        /// <summary>The next LAN join goes through <see cref="LagRelay"/>.</summary>
-        public static volatile bool Enabled;
         /// <summary>Delay added to every datagram in each direction, ms (round trip grows by twice this).</summary>
         public static volatile int DelayMs;
         /// <summary>Random extra delay 0..JitterMs per datagram; this is what reorders packets.</summary>
         public static volatile int JitterMs;
         /// <summary>Chance to lose a datagram, percent, each direction.</summary>
         public static volatile int LossPercent;
+
+        private static readonly System.Diagnostics.Stopwatch Clock = System.Diagnostics.Stopwatch.StartNew();
+        private static long _toHostLostUntil, _toClientLostUntil;
+
+        /// <summary>Loses every datagram of a direction for the given time; 0 restores it.</summary>
+        public static void Cut(long toHostMs, long toClientMs)
+        {
+            Interlocked.Exchange(ref _toHostLostUntil, Clock.ElapsedMilliseconds + toHostMs);
+            Interlocked.Exchange(ref _toClientLostUntil, Clock.ElapsedMilliseconds + toClientMs);
+        }
+        internal static bool IsCut(bool toHost) => Clock.ElapsedMilliseconds <
+            (toHost ? Interlocked.Read(ref _toHostLostUntil) : Interlocked.Read(ref _toClientLostUntil));
 
         private static long _forwarded, _dropped;
         public static long Forwarded => Interlocked.Read(ref _forwarded);
@@ -164,7 +174,7 @@ namespace SailwindCoop.Net
         {
             if (length <= 0) return;
             int loss = LinkSimulation.LossPercent;
-            if ((loss > 0 && _random.Next(100) < loss) || queue.Count >= MaxQueued)
+            if (LinkSimulation.IsCut(queue == _toHost) || (loss > 0 && _random.Next(100) < loss) || queue.Count >= MaxQueued)
             {
                 LinkSimulation.CountDropped();
                 return;

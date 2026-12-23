@@ -21,6 +21,7 @@ public static class Snippet
     private const int ExpectedSlot = __ACCEPTANCE_SLOT__;
     private static readonly uint[] Ids = { __ACCEPTANCE_ITEMS__ };
     private static readonly string Action = __ACCEPTANCE_ACTION__;
+    private static readonly int Seconds = __ACCEPTANCE_SECONDS__;
 
     private static string Canonical(string path) => Path.GetFullPath(path).TrimEnd('\\', '/');
     private static bool SamePath(string actual, string expected) =>
@@ -50,6 +51,36 @@ public static class Snippet
             if (field != null) return field.GetValue(target);
         }
         throw new MissingMemberException(target.GetType().FullName, member);
+    }
+
+    private static void Write(object target, string member, object value)
+    {
+        var property = target.GetType().GetProperty(member,
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (property == null) throw new MissingMemberException(target.GetType().FullName, member);
+        property.SetValue(target, value, null);
+    }
+
+    private static bool OwnerLinkStage(CoopBehaviour coop)
+    {
+        string stage = Read(Call0(coop, "ReadEmbeddedHostStatus"), "Stage").ToString();
+        return stage == "Running" || stage == "RecoveringOwner";
+    }
+
+    // The client forgets its peer without a goodbye, so both sides see a lost route, not a departure.
+    private static IEnumerator DropOwnerLink(CoopBehaviour coop, int seconds)
+    {
+        float until = Time.realtimeSinceStartup + seconds;
+        do
+        {
+            var ded = coop.Dedicated;
+            var net = ded == null ? null : Read(ded, "_net");
+            var peer = ded == null ? null : Read(ded, "_serverPeer");
+            if (net != null && peer != null)
+                net.GetType().GetMethod("DisconnectPeerForce", new[] { peer.GetType() }).Invoke(net, new[] { peer });
+            yield return null;
+        }
+        while (Time.realtimeSinceStartup < until && OwnerLinkStage(coop));
     }
 
     private static object Call0(object target, string method)
@@ -147,6 +178,27 @@ public static class Snippet
             var accepted = (bool)Call0(Read(coop, "HostActions"), "TryCancelOwnerReconnectForStop");
             if (!accepted) throw new InvalidOperationException("The current recovery refused cancellation.");
             return "Recovery cancellation requested; observe checkpoint, title and guest exit separately.";
+        }
+
+        if (Action == "DropOwnerLink")
+        {
+            if (Label != "A" || !OwnerLinkStage(coop))
+                throw new InvalidOperationException("DropOwnerLink needs copy A hosting a published world.");
+            coop.StartCoroutine(DropOwnerLink(coop, Seconds));
+            return "Owner link dropped" + (Seconds > 0 ? " again on every attempt for " + Seconds + " s" : " once") +
+                "; the server gets no goodbye. Observe recovery with Snapshot.";
+        }
+
+        if (Action == "FailSaves" || Action == "AllowSaves")
+        {
+            var world = Label == "A" ? Read(coop.EmbeddedHost, "Host") : null;
+            var writer = world == null ? null : Read(world, "Checkpoints");
+            if (writer == null) throw new InvalidOperationException(Action + " needs copy A hosting an open world.");
+            System.Action refuse = () => { throw new IOException("Acceptance stand: this save is refused."); };
+            Write(writer, "BeforeCurrentManifestPublishForTest", Action == "FailSaves" ? refuse : null);
+            return Action == "FailSaves"
+                ? "Every save of this open world now fails before it is published. AllowSaves restores it."
+                : "Saves work again.";
         }
 
         if (Action == "CancelJoin")

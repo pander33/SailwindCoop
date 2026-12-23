@@ -59,6 +59,7 @@ internal static partial class Program
             () => TestScopedOverlappingFinalFence(tempRoot, expire: true));
         Test("Scoped join waits for the whole scene load the client allows itself, and no longer",
             () => TestScopedSlowSceneLoad(tempRoot));
+        Test("Bad link stand: loses requests or replies on command and routes a reconnect anew", TestBadLinkProxy);
         Test("Scoped join survives refused mod operations of another player", () => TestScopedJoinDuringModRefusals(tempRoot));
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
         Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
