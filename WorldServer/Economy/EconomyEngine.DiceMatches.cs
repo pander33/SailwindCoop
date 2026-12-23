@@ -26,10 +26,10 @@ namespace SailwindCoop.WorldServer
 
         /// <summary>
         /// Lets this host elect the new storage on a world that does not have it. The first staked or recorded match
-        /// then publishes a marker older binaries refuse, so this stays off until that format is approved for release.
-        /// A world that already has the feature keeps using it whatever this says.
+        /// then publishes a marker older binaries refuse. On since 0.20.0 by the owner's decision; tests turn it off to
+        /// get a world in the released format. A world that already has the feature keeps using it whatever this says.
         /// </summary>
-        internal bool DiceMatchWriterEnabled { get; set; }
+        internal bool DiceMatchWriterEnabled { get; set; } = true;
         internal Action<WorldDatabase> FenceDiceMatches;
         internal Action<string> DiceLog;
         private readonly HashSet<Guid> _diceHistoryNotices = new HashSet<Guid>();

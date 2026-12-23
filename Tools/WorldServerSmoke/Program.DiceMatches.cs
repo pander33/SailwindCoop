@@ -11,7 +11,7 @@ internal static partial class Program
 {
     private static void RunDiceMatchTests(string root)
     {
-        Test("Dice writer stays off by default and leaves the released escrow format untouched", () => TestDiceWriterGate(root));
+        Test("Dice matches are recorded by default, and without the switch the released escrow format stays untouched", () => TestDiceWriterGate(root));
         Test("The first planned Dice stake must not bypass a closed command gate", () => TestFirstDiceFundingGate(root, commandClosed: true));
         Test("The first planned Dice stake must not bypass a closed settlement gate", () => TestFirstDiceFundingGate(root, commandClosed: false));
         Test("Completed dice matches of both games settle and record in one operation", () => TestDiceCompletion(root));
@@ -259,7 +259,9 @@ internal static partial class Program
     {
         string world = NewPlayableWorld(root, "dice-gate");
         using var host = M5OrdinaryStartup(world).Open(new NullTransport());
-        Assert(!host.Economy.DiceMatchWriterEnabled, "the irreversible writer must not be on by default");
+        Assert(host.Economy.DiceMatchWriterEnabled, "every host records dice matches by default");
+        Assert(DiskMarker(world) == DedicatedWorldProfile.RequiredFeatures, "opening a world does not change its format before the first match");
+        host.Economy.DiceMatchWriterEnabled = false;
         var players = SeedDicePlayers(host);
         var dice = new ServerDiceEngine(host.Economy, seed: 3);
         uint table = StartDice(dice, players, 1, 10);

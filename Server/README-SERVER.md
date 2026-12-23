@@ -174,6 +174,10 @@ global traders, each accepted paired fleet and market observation is flushed to
 the WAL before the server publishes it. Keep the matching executable for crash
 recovery; older releases cannot replay this operation.
 
+The first finished or staked Deck Dice game marks the world as one with match
+history. Server builds before 0.20.0 refuse to open such a world, and the mark
+cannot be removed. Only a backup taken before that game works with them.
+
 ### Offline copy for Sailwind 1.0.3 (experimental)
 
 The offline `--export-transfer` action requires the normal world lock file and the effective server

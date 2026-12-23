@@ -401,8 +401,8 @@ names what the pick-up button and the use button do on the part of the table you
   party instead of pausing it, and the server refunds any stake.
 - **After the party:** the cup offers a rematch. The owner can fold the table using the score
   board, including during a pause. Tables belong to the running session and are not saved with the
-  world. The result stays on the score board while its table remains open. If the world supports
-  saved dice history, participants can look up recent completed games after reconnecting. Otherwise
+  world. The result stays on the score board while its table remains open. The server keeps the last
+  200 completed games, and participants can look up their own after reconnecting. On an older server
   the board shows **Match history unavailable on this server**; stakes are still paid or refunded.
 - **Stakes:** seated players can change the stake with the mouse wheel on the score board before
   starting. A change asks everyone to confirm again. The server handles the in-game coins,
