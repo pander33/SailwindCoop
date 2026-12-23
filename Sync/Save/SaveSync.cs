@@ -7,7 +7,6 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization.Formatters.Binary;
-using System.Security.Cryptography;
 using HarmonyLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
@@ -23,10 +22,6 @@ namespace SailwindCoop.Sync
     {
         private static FieldInfo _saveOwner, _saveBusy;
         private static readonly NativeSaveBusyOwners SaveBusyOwners = new NativeSaveBusyOwners();
-        private static bool _requestCargoCheckpoint;
-        private static object _cargoCheckpointIterator;
-        private static int _cargoCheckpointSlot;
-        private static bool _writingCargoCheckpoint;
         private sealed class EmbeddedNativeSave
         {
             public readonly WorldServerHost Host;
@@ -89,7 +84,6 @@ namespace SailwindCoop.Sync
 
         private struct SaveStepState
         {
-            public bool CargoCheckpoint;
             public EmbeddedNativeSave Embedded;
             public MenuWorldSave MenuSave;
             public bool SkipRetiredStep;
@@ -183,22 +177,6 @@ namespace SailwindCoop.Sync
             => AtomicSaveFile.OpenVanillaSlotRead(primary, mode,
                 error => Plugin.Logger?.LogWarning("[SavePatches] Co-op checkpoint lookup: " + error.Message));
 
-        private static string CargoCheckpointPath(string primary)
-        {
-            using (var stream = File.OpenRead(primary))
-            using (var hash = SHA256.Create())
-                return AtomicSaveFile.VanillaCargoCheckpointPath(primary, hash.ComputeHash(stream));
-        }
-
-        internal static void SaveCargoCheckpoint()
-        {
-            if (!CargoSaveReady || !StagedLoadReady || WorldSaveBusy || SaveLoadManager.instance == null ||
-                !SaveLoadManager.readyToSave || GameState.inBed || GameState.currentShipyard) return;
-            _requestCargoCheckpoint = true;
-            try { SaveLoadManager.instance.SaveGame(compressed: true); }
-            finally { _requestCargoCheckpoint = false; }
-        }
-
         internal static void ApplyRecovery(Harmony harmony)
         {
             var method = AccessTools.DeclaredMethod(typeof(SaveLoadManager), "DoSaveGame", new[] { typeof(bool) });
@@ -235,9 +213,6 @@ namespace SailwindCoop.Sync
                     MenuWorldSaves.Add(__result, menuSave);
                     menuSave.Bound = true;
                 }
-                if (!_requestCargoCheckpoint) return;
-                _cargoCheckpointIterator = __result;
-                _cargoCheckpointSlot = SaveSlots.currentSlot;
             }
             catch { }
         }
@@ -246,11 +221,9 @@ namespace SailwindCoop.Sync
         {
             __state = new SaveStepState
             {
-                CargoCheckpoint = _writingCargoCheckpoint,
                 Embedded = _activeEmbeddedNativeSave,
                 MenuSave = _activeMenuWorldSave,
             };
-            _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
             EmbeddedNativeSaves.TryGetValue(__instance, out _activeEmbeddedNativeSave);
             MenuWorldSaves.TryGetValue(__instance, out _activeMenuWorldSave);
 
@@ -335,24 +308,10 @@ namespace SailwindCoop.Sync
 
             var formatter = new BinaryFormatter();
             string primary = ResolveSlotSavePath(slot);
-            if (_writingCargoCheckpoint)
-            {
-                if (slot != _cargoCheckpointSlot) throw new InvalidOperationException("Co-op checkpoint slot changed");
-                // A new slot needs a base save, which also participates in the
-                // per-slot writer protocol. Choose the target while holding the lease.
-                using (AtomicSaveFile.AcquireVanillaSlotWriter(primary))
-                {
-                    string target = File.Exists(primary) ? CargoCheckpointPath(primary) : primary;
-                    AtomicSaveFile.Write(target, stream => formatter.Serialize(stream, data), preserveBackup: true);
-                }
-            }
-            else
-            {
-                AtomicSaveFile.WriteWorld(primary, index => ResolveSlotBackupPath(slot, index),
-                    stream => formatter.Serialize(stream, data),
-                    () => AtomicSaveFile.PruneVanillaCargoCheckpoints(primary));
-                if (menuSave != null) menuSave.Written = true;
-            }
+            AtomicSaveFile.WriteWorld(primary, index => ResolveSlotBackupPath(slot, index),
+                stream => formatter.Serialize(stream, data),
+                () => AtomicSaveFile.PruneVanillaCargoCheckpoints(primary));
+            if (menuSave != null) menuSave.Written = true;
         }
 
         private static bool IsNativeDiceRevisionCurrent(WorldServerHost server, long expectedRevision)
@@ -365,14 +324,11 @@ namespace SailwindCoop.Sync
 
         private static Exception FinishSave(object __instance, ref bool __result, Exception __exception, SaveStepState __state)
         {
-            bool checkpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
-            _writingCargoCheckpoint = __state.CargoCheckpoint;
             var menuSave = _activeMenuWorldSave;
             _activeEmbeddedNativeSave = __state.Embedded;
             _activeMenuWorldSave = __state.MenuSave;
             if (__state.SkipRetiredStep)
             {
-                if (checkpoint) _cargoCheckpointIterator = null;
                 __result = false;
                 return null;
             }
@@ -388,7 +344,6 @@ namespace SailwindCoop.Sync
                     // Keep the weak terminal record, but not its live approval callback.
                 }
             }
-            if (checkpoint && (__exception != null || !__result)) _cargoCheckpointIterator = null;
             var busyOwner = __exception != null || !__result ? SaveBusyOwners.Retire(__instance) as SaveLoadManager : null;
             try
             {
@@ -401,7 +356,7 @@ namespace SailwindCoop.Sync
                 if (__exception != null)
                 {
                     int slot = SaveSlots.currentSlot;
-                    if (!checkpoint && (menuSave == null || menuSave.OwnsSlotRecovery(slot))) FailedSlots.Add(slot);
+                    if (menuSave == null || menuSave.OwnsSlotRecovery(slot)) FailedSlots.Add(slot);
                     // A reused manager may already belong to a newer save iterator.
                     if (busyOwner != null) _saveBusy.SetValue(busyOwner, false);
                     if (__exception is EmbeddedHostedOnlySaveException)
@@ -414,7 +369,7 @@ namespace SailwindCoop.Sync
                     Plugin.Logger.LogError("[SavePatches] Save failed in slot " + slot +
                         "; another save can be attempted. " + __exception);
                 }
-                else if (!__result && !checkpoint)
+                else if (!__result)
                 {
                     int slot = SaveSlots.currentSlot;
                     if (menuSave == null || menuSave.OwnsSlotRecovery(slot)) FailedSlots.Remove(slot);

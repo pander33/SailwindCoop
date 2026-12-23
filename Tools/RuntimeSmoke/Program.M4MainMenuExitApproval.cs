@@ -327,13 +327,11 @@ internal static partial class Program
         var finish = save.GetMethod("FinishSave", statics);
         var next = save.GetField("_nextMenuWorldSave", statics);
         var recovery = (System.Collections.Generic.HashSet<int>)save.GetField("FailedSlots", statics).GetValue(null);
-        var cargoCheckpointIterator = save.GetField("_cargoCheckpointIterator", statics);
         var saveSlots = Type.GetType("SaveSlots, Assembly-CSharp", true);
         int slot = (int)saveSlots.GetField("currentSlot", BindingFlags.Public | BindingFlags.Static).GetValue(null);
         var nativeManager = Type.GetType("SaveLoadManager, Assembly-CSharp", true);
         var manager = FormatterServices.GetUninitializedObject(nativeManager);
         var originalPending = next.GetValue(null);
-        var originalCargo = cargoCheckpointIterator.GetValue(null);
         bool originalFailed = recovery.Contains(slot);
         var failureField = menuTicket.GetField("Failure", members);
         var finishedField = menuTicket.GetField("Finished", members);
@@ -376,37 +374,24 @@ internal static partial class Program
             Drive(cancelBeforeFirst: false);
 
             // Bind two ordinary native iterators on the actual same manager.
-            // A delayed cargo iterator must clear only its own strong marker.
-            var oldCargo = new[] { "old cargo" }.GetEnumerator();
-            var newCargo = new[] { "replacement cargo" }.GetEnumerator();
-            bind.Invoke(null, new object[] { manager, oldCargo });
-            bind.Invoke(null, new object[] { manager, newCargo });
-            var accepted = new object[] { newCargo, true, null };
-            Assert((bool)begin.Invoke(null, accepted), "replacement cargo iterator owns the reused manager");
-            void RetryOldCargo()
-            {
-                var oldStep = new object[] { oldCargo, true, null };
-                Assert(!(bool)begin.Invoke(null, oldStep) && !(bool)oldStep[1],
-                    "superseded ordinary cargo cannot enter native MoveNext");
-                var oldEnd = new object[] { oldCargo, false, new InvalidOperationException("stale cargo callback"), oldStep[2] };
-                Assert(finish.Invoke(null, oldEnd) == null && recovery.Contains(slot),
-                    "stale cargo finalization cannot touch replacement slot recovery");
-            }
-            cargoCheckpointIterator.SetValue(null, oldCargo);
-            RetryOldCargo();
-            Assert(cargoCheckpointIterator.GetValue(null) == null,
-                "a retired exact cargo checkpoint releases its own strong reference");
-            cargoCheckpointIterator.SetValue(null, newCargo);
-            RetryOldCargo();
-            Assert(ReferenceEquals(cargoCheckpointIterator.GetValue(null), newCargo),
-                "a retired cargo callback cannot clear the replacement checkpoint reference");
-            Assert(finish.Invoke(null, new object[] { newCargo, false, null, accepted[2] }) == null,
-                "the ordinary replacement still completes its own save");
+            var oldSave = new[] { "old save" }.GetEnumerator();
+            var newSave = new[] { "replacement save" }.GetEnumerator();
+            bind.Invoke(null, new object[] { manager, oldSave });
+            bind.Invoke(null, new object[] { manager, newSave });
+            var accepted = new object[] { newSave, true, null };
+            Assert((bool)begin.Invoke(null, accepted), "the replacement save owns the reused manager");
+            var oldStep = new object[] { oldSave, true, null };
+            Assert(!(bool)begin.Invoke(null, oldStep) && !(bool)oldStep[1],
+                "a superseded ordinary save cannot enter native MoveNext");
+            var oldEnd = new object[] { oldSave, false, new InvalidOperationException("stale save callback"), oldStep[2] };
+            Assert(finish.Invoke(null, oldEnd) == null && recovery.Contains(slot),
+                "stale save finalization cannot touch replacement slot recovery");
+            Assert(finish.Invoke(null, new object[] { newSave, false, null, accepted[2] }) == null && !recovery.Contains(slot),
+                "the ordinary replacement completes its own save and clears the failed slot");
         }
         finally
         {
             next.SetValue(null, originalPending);
-            cargoCheckpointIterator.SetValue(null, originalCargo);
             if (originalFailed) recovery.Add(slot);
             else recovery.Remove(slot);
         }

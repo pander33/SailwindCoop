@@ -515,7 +515,7 @@ internal static class DedicatedItemTests
             Check(Calls("CanLocalControlItem", "CanControlUnassigned") &&
                   Calls("CanLocalControlItem", "get_HasWorldServerItemContext"), "missing control gate for active or detached WorldServer scenes");
             Check(Calls("ReceiveCargoTradeReceipt", "StageForReconciliation") &&
-                  !Calls("OnTradePurchase", "SaveCargoCheckpoint") && !Calls("TickCargoTrades", "SaveCargoCheckpoint"),
+                  !Calls("OnTradePurchase", "SaveGame") && !Calls("TickCargoTrades", "SaveGame"),
                 "a bubble leader must not save its native world to confirm a trade");
             bool ReadsClassicMarker(string method) => items.Methods.Single(m => m.Name == method)
                 .Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "ClassicCurrency");
