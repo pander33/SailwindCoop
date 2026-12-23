@@ -134,6 +134,7 @@ internal static partial class Program
         RunDedicatedJoinAttemptTests();
         Test("Dedicated dispatch and refit replay accept only the current WorldServer peer", TestDedicatedWorldDispatchGuards);
         RunAtomicCheckoutTests(dir);
+        Test("WorldServer ingress keeps the reviewed byte/direction/leader matrix without Classic dispatch", VerifyWorldServerDirections);
         DedicatedLinkProbeTests.Run(Test, Assert);
         Test("Dedicated mod check survives and ends on the actual session route without Classic transport", VerifyM2ModSessionRoute);
         RunNativeWallWitnessTests(ResolveGameRootDir(FindRepoRoot()));

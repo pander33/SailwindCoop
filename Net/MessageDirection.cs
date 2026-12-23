@@ -332,26 +332,42 @@ namespace SailwindCoop.Net
             }
         }
 
-        /// <param name="receiverIsHost">Role of the machine that received the packet (true = Host / WorldServer).</param>
-        /// <param name="senderHandshaked">Host: the peer finished Hello/HelloExt. Client: the packet came
-        /// from the host/server peer and HelloAck/HelloExtAck has already been applied.</param>
-        public static bool Accept(MsgType type, bool receiverIsHost, bool senderHandshaked)
+        // A direction of ToHost names the original wire direction (client -> authority),
+        // not an assumption that the receiver runs a Classic Host or owns a player.
+        private static bool TryAcceptSessionControl(MsgType type, MsgFlow inbound, bool senderHandshaked, out bool accept)
         {
-            MsgFlow flow = Of(type);
             switch (type)
             {
-                // A second Hello would allocate a second NetId for the same peer.
                 case MsgType.Hello:
                 case MsgType.HelloExt:
-                    return receiverIsHost && !senderHandshaked;
+                    accept = inbound == MsgFlow.ToHost && !senderHandshaked;
+                    return true;
                 case MsgType.HelloAck:
                 case MsgType.HelloExtAck:
                 case MsgType.Reject:
-                    return !receiverIsHost;
-                case MsgType.Disconnect: return true;
+                    accept = inbound == MsgFlow.ToClient;
+                    return true;
+                case MsgType.Disconnect:
+                    accept = true;
+                    return true;
+                default:
+                    accept = false;
+                    return false;
             }
-            if (!senderHandshaked || flow == MsgFlow.None) return false;
-            return flow == MsgFlow.Both || flow == (receiverIsHost ? MsgFlow.ToHost : MsgFlow.ToClient);
+        }
+
+        private static bool MatchesInboundDirection(MsgType type, MsgFlow inbound)
+        {
+            MsgFlow flow = Of(type);
+            return flow == MsgFlow.Both || flow == inbound;
+        }
+
+        /// <summary>Original receiver-role API retained for the Classic transport.</summary>
+        public static bool Accept(MsgType type, bool receiverIsHost, bool senderHandshaked)
+        {
+            MsgFlow inbound = receiverIsHost ? MsgFlow.ToHost : MsgFlow.ToClient;
+            return TryAcceptSessionControl(type, inbound, senderHandshaked, out bool accept)
+                ? accept : senderHandshaked && MatchesInboundDirection(type, inbound);
         }
 
         private static bool IsWorldServerModCompatRelay(MsgType type)
@@ -370,22 +386,27 @@ namespace SailwindCoop.Net
         }
 
         /// <summary>
-        /// Server-side receive gate that admits BubbleLeader-originated state streams
-        /// (<see cref="IsBubbleBroadcastState"/>) while keeping legacy <see cref="Accept"/> intact.
+        /// WorldServer inbound contract. Session control is independent of gameplay leadership.
+        /// Admission stage, negotiated features, and per-vessel authority are checked by the dispatcher.
         /// </summary>
         public static bool AcceptOnWorldServer(MsgType type, bool senderHandshaked, bool senderIsBubbleLeader)
         {
-            if (type == MsgType.ClientWorldLoaded || type == MsgType.PauseRequest)
-                return false;
-            if (type == MsgType.MissionReward)
-                return senderHandshaked;
-            if (type == MsgType.GameplayNotice)
-                return senderHandshaked && senderIsBubbleLeader;
-            if (senderHandshaked && IsWorldServerModCompatRelay(type))
-                return true;
-            if (senderHandshaked && senderIsBubbleLeader && IsBubbleBroadcastState(type))
-                return true;
-            return Accept(type, receiverIsHost: true, senderHandshaked: senderHandshaked);
+            if (TryAcceptSessionControl(type, MsgFlow.ToHost, senderHandshaked, out bool accept)) return accept;
+            if (!senderHandshaked) return false;
+
+            switch (type)
+            {
+                case MsgType.ClientWorldLoaded:
+                case MsgType.PauseRequest:
+                    return false;
+                case MsgType.MissionReward:
+                    return true;
+                case MsgType.GameplayNotice:
+                    return senderIsBubbleLeader;
+            }
+
+            return MatchesInboundDirection(type, MsgFlow.ToHost) || IsWorldServerModCompatRelay(type) ||
+                   (senderIsBubbleLeader && IsBubbleBroadcastState(type));
         }
     }
 }

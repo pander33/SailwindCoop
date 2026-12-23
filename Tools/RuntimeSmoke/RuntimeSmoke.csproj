@@ -7,6 +7,7 @@
     <GameDir>D:\SteamLibrary\steamapps\common\Sailwind</GameDir>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="..\ProtocolSmoke\RoutingMatrix.csv" LogicalName="DedicatedDirectionMatrix.csv" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <Compile Include="..\..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
