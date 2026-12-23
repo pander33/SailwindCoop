@@ -116,8 +116,6 @@ namespace SailwindCoop.ModApi
             public uint ModId;
             public uint StreamId;
             public uint SenderNetId;
-            public uint TargetNetId;
-            public uint ReceivedBytes;
             public ModMediaKind MediaKind;
             public uint TotalBytes;
             public ushort ExpectedNextChunk;
@@ -136,18 +134,6 @@ namespace SailwindCoop.ModApi
             public int Offset;
             public ushort NextChunkIndex;
             public bool Aborted;
-        }
-
-        private sealed class P2PRemotePeerInfo
-        {
-            public uint NetId;
-            public Guid PlayerId;
-            public ModRegistrationRecord[] Mods = Array.Empty<ModRegistrationRecord>();
-            public readonly ModApiRouter.TokenBucket Reliable = new ModApiRouter.TokenBucket();
-            public readonly ModApiRouter.TokenBucket Unreliable = new ModApiRouter.TokenBucket();
-            public readonly ModApiRouter.TokenBucket StateWrites = new ModApiRouter.TokenBucket();
-            public readonly ModApiRouter.TokenBucket StateWriteRejections = new ModApiRouter.TokenBucket();
-            public readonly ModApiRouter.TokenBucket StreamFrames = new ModApiRouter.TokenBucket();
         }
 
         internal sealed class ModHandle : ICoopModHandle
@@ -678,10 +664,6 @@ namespace SailwindCoop.ModApi
         private static readonly Dictionary<uint, OutboundStreamRecord> OutboundStreams = new Dictionary<uint, OutboundStreamRecord>();
         private static readonly Queue<QueuedCallback> QueuedCallbacks = new Queue<QueuedCallback>();
 
-        // P2P host state backing when running in LegacyP2P mode
-        private static readonly Dictionary<uint, P2PRemotePeerInfo> P2PRemotePeers = new Dictionary<uint, P2PRemotePeerInfo>();
-        private static WorldDatabase _p2pHostDb;
-        private static ModStateStore _p2pHostStore;
         private static double _pendingJoinElapsedHours;
         private static double _pendingJoinElapsedRealSec;
         private static readonly HashSet<ushort> ActiveSimulatedBoats = new HashSet<ushort>();
@@ -694,8 +676,6 @@ namespace SailwindCoop.ModApi
         private static bool _sessionStartedEmitted;
         private static bool _teardownInProgress;
         private static string _activeDedicatedWorldId = "";
-        private static bool _p2pClientAwaitingInitialBaseline;
-        private static float _p2pClientJoinBaselineDeadline;
         private static uint _nextStreamId = 1u;
         private static ModPayloadWriter _pooledWriter;
 
@@ -726,15 +706,9 @@ namespace SailwindCoop.ModApi
             get
             {
                 CoopBehaviour coop = CoopBehaviour.Instance;
-                if (coop == null) return SessionTopology.Offline;
-                if (coop.IsDedicatedActive)
-                    return WorldServerTopology(coop.Dedicated.State, coop.IsBubbleHosting);
-                if (_sessionActiveFlag &&
-                    coop.Net != null &&
-                    coop.Net.State == LinkState.Connected &&
-                    (coop.Net.Role == Role.Host || (coop.ClientJoined && !coop.ClientAwaitingWorldSync)))
-                    return SessionTopology.LegacyP2P;
-                return SessionTopology.Offline;
+                return coop != null && coop.IsDedicatedActive
+                    ? WorldServerTopology(coop.Dedicated.State, coop.IsBubbleHosting)
+                    : SessionTopology.Offline;
             }
         }
 
@@ -870,9 +844,9 @@ namespace SailwindCoop.ModApi
                         PrefabFingerprint = h.Spec.PrefabFingerprint,
                         // Never let an unapproved content package look like an ordinary
                         // WorldCritical registration to a new world's first-pin policy.
-                        Flags = (h.Spec.Flags & ~(ClassicItemFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) |
+                        Flags = (h.Spec.Flags & ~(RetiredFixtureRegistration | ModScopeWire.SelfSyncedRegistration)) |
                             ModScopeWire.ScopeAwareRegistration | ModWorldOperationWire.RegistrationFlag |
-                            ClassicFixtureFlags(h) | (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
+                            (h.Spec.SynchronizesItself ? ModScopeWire.SelfSyncedRegistration : 0u) |
                             (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
                     };
                 }

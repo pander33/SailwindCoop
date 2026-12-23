@@ -8,36 +8,6 @@ internal static partial class Program
 {
     private static void RunConsumableBridgeTests()
     {
-        Test("Classic deck fixture: two participants, single-use revision tickets, disconnect and reload", () =>
-        {
-            var tickets = new SailwindCoop.ModApi.ClassicFixtureTickets<object>();
-            var deckItem = new object();
-            bool opened = tickets.TryIssue(100, 2, deckItem, 40, 4, 17, 1, 0, out Guid read);
-            Assert(tickets.TryIssue(100, 3, deckItem, 40, 4, 17, 1, 0, out Guid observer) && opened,
-                "two peers may observe one shared item");
-            Assert(!tickets.TryTake(100, 3, read, 1, out _) &&
-                !tickets.TryTake(101, 2, read, 1, out _),
-                "a ticket belongs to the ready sender and declaring mod");
-            Assert(tickets.TryTake(100, 2, read, 1, out var first) && first.Matches(deckItem, 4, 17, 1) &&
-                !tickets.TryTake(100, 2, read, 1, out _),
-                "first write wins and its ticket cannot be retried");
-            Assert(tickets.TryTake(100, 3, observer, 1, out var second) &&
-                !second.Matches(deckItem, 5, 17, 1) &&
-                !second.Matches(new object(), 4, 17, 1) &&
-                !second.Matches(deckItem, 4, 18, 1) &&
-                !second.Matches(deckItem, 4, 17, 2),
-                "stale revision, recycled object, new boat or new layout reject");
-            Assert(tickets.TryIssue(100, 2, deckItem, 40, 5, 17, 1, 3, out read) &&
-                !tickets.TryTake(100, 2, read, 13, out _), "expired read cannot mutate");
-            Assert(tickets.TryIssue(100, 2, deckItem, 40, 5, 17, 1, 14, out read),
-                "query again to receive authoritative revision");
-            tickets.ForgetActor(2);
-            Assert(!tickets.TryTake(100, 2, read, 15, out _), "disconnect revokes ticket");
-            Assert(tickets.TryIssue(100, 3, deckItem, 40, 5, 17, 1, 16, out read),
-                "new read after another player's disconnect");
-            tickets.Reset();
-            Assert(!tickets.TryTake(100, 3, read, 17, out _), "world reload clears all tickets");
-        });
         Test("Classic supply: guest payment survives disconnect and reconciles exactly once", () =>
         {
             var journal = new ConsumableEscrow();
@@ -92,7 +62,7 @@ internal static partial class Program
             }
         });
 
-        Test("Consumable bridge: receipts, classic host and direct native projection wired", () =>
+        Test("Consumable bridge: receipts and direct native projection wired", () =>
         {
             using (var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
             {
@@ -112,7 +82,6 @@ internal static partial class Program
                     "catalog fingerprint and stable prefab registration required");
                 Assert(Calls(route, "OnReliablePacket", route, "HandleConsumablePacket") &&
                        Calls(route, "OnUnreliablePacket", route, "ReservedConsumableMessage") &&
-                       Calls(route, "OnP2PClientReady", route, "SendClassicConsumableWorld") &&
                        Calls(route, "OnSessionTeardown", route, "ClearConsumableSession"),
                     "the feature must not leak receipts across transports or across sessions");
                 Assert(Calls("CoopModApiBridgeEntry", "DeclareWorldContent", route, "DeclareWorldContent") &&
@@ -124,20 +93,17 @@ internal static partial class Program
                        Calls(route, "HandleConsumablePacket", "ModConsumable", "TryReadWorldContent") &&
                        Calls("ItemSync", "IsConsumableItem", route, "IsWorldContentItem"),
                     "world content needs an authorized layout, per-mod negotiation and a real item projection");
-                Assert(Calls("ModSync", "ValidateP2PModApis", route, "ClassicFixtureRowsMatch") &&
-                       Calls(route, "TryOpenClassicItemFixture", route, "TryClassicFixtureHost") &&
-                       Calls(route, "TryApplyClassicItemFixture", route, "TryClassicFixtureHost") &&
-                       Calls("ItemSync", "TryApplyClassicFixture", "SessionGateway", "Send"),
-                    "Classic fixture must use negotiated host readiness and native item replication");
-                Assert(Calls(route, "TryRequestConsumable", "ConsumableEscrow", "Reserve") &&
-                       Calls(route, "ExecuteClassicSupply", "ItemSync", "TryApplyHostedConsumable") &&
+                Assert(Calls(route, "TryRequestConsumable", "DedicatedClientSession", "Send") &&
                        Calls(route, "FinishConsumable", "ItemSync", "ApplyConsumableReceipt") &&
                        Calls(route, "TryBindConsumable", "ItemSync", "TryBindConsumable"),
-                    "missing host, client or escrow integration");
-                Assert(Calls("ItemSync", "TryApplyHostedConsumable", "ItemSync", "NearConsumableShop") &&
-                       Calls("ItemSync", "TryApplyHostedConsumable", "ItemSync", "RemoveConsumedProjection") &&
+                    "missing server request or client receipt integration");
+                Assert(Calls("ItemSync", "ApplyConsumableReceipt", "ItemSync", "RemoveConsumedProjection") &&
                        Calls("ItemSync", "TryBindConsumable", "ItemSync", "TrackConsumable"),
                     "native grant/consume path is disconnected");
+                // Classic P2P is gone from the whole Mod API: nothing there may reach its transport again.
+                Assert(!asm.MainModule.Types.Where(t => t.Namespace == "SailwindCoop.ModApi").SelectMany(t => t.NestedTypes.Concat(new[] { t }))
+                    .SelectMany(t => t.Methods).Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                    .Any(i => i.Operand is MethodReference r && r.DeclaringType.Name == "CoopNet"), "the Mod API calls the Classic transport");
             }
         });
     }

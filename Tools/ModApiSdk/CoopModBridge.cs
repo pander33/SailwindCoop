@@ -28,7 +28,7 @@ namespace SailwindCoop.ModBridge
         public const int RequiredBridgeApiVersion = 1;
 
         public const byte TopologyOffline = 0;
-        public const byte TopologyLegacyP2P = 1;
+        // 1 was Classic P2P and stays unused.
         public const byte TopologyEmbeddedBubble = 2;
         public const byte TopologyDedicated = 3;
 
@@ -215,13 +215,6 @@ namespace SailwindCoop.ModBridge
         private delegate bool VesselItemIntentScopeDel(string modGuid, ushort boatIndex, out Guid vesselId,
             out ulong worldEpoch, out uint bubbleId, out uint bubbleEpoch, out uint vesselGeneration);
         private static VesselItemIntentScopeDel _vesselItemIntentScope;
-        private static Func<string, uint, int[], bool> _declareClassicItemFixtures;
-        private delegate bool OpenClassicFixtureDel(string modGuid, uint senderNetId, uint itemId,
-            out Guid ticket, out uint revision, out bool nailed);
-        private delegate bool ApplyClassicFixtureDel(string modGuid, uint senderNetId, Guid ticket,
-            bool nailed, out uint revision);
-        private static OpenClassicFixtureDel _openClassicFixture;
-        private static ApplyClassicFixtureDel _applyClassicFixture;
         private static bool _bound;
         private static int _bridgeVersion;
         private static bool _hasBridgeV2;
@@ -540,35 +533,6 @@ namespace SailwindCoop.ModBridge
             worldEpoch = bubbleId = bubbleEpoch = vesselGeneration = 0;
             return EnsureBound() && _vesselItemIntentScope != null &&
                 _vesselItemIntentScope(ModGuid, boatIndex, out vesselId, out worldEpoch, out bubbleId, out bubbleEpoch, out vesselGeneration);
-        }
-
-        /// <summary>Declare supported prefab slots before starting or joining Classic.</summary>
-        [Obsolete("Classic P2P is retired in Dedicated builds; use TryGetVesselItemIntentScope with a server plugin instead.")]
-        public bool DeclareClassicItemFixtures(uint prefabFingerprint, int[] prefabIndices)
-        {
-            return EnsureBound() && _declareClassicItemFixtures != null && _openClassicFixture != null &&
-                _applyClassicFixture != null && _declareClassicItemFixtures(ModGuid, prefabFingerprint, prefabIndices);
-        }
-
-        /// <summary>Classic host only. Use sender from the authenticated packet callback, not the payload.</summary>
-        [Obsolete("Classic P2P is retired in Dedicated builds; use TryGetVesselItemIntentScope with a server plugin instead.")]
-        public bool TryOpenClassicItemFixture(uint senderNetId, uint itemId, out Guid ticket,
-            out uint revision, out bool nailed)
-        {
-            ticket = Guid.Empty;
-            revision = 0;
-            nailed = false;
-            return EnsureBound() && _openClassicFixture != null &&
-                _openClassicFixture(ModGuid, senderNetId, itemId, out ticket, out revision, out nailed);
-        }
-
-        /// <summary>Classic host only. Revalidates one unexpired read ticket before a native write.</summary>
-        [Obsolete("Classic P2P is retired in Dedicated builds; use TryGetVesselItemIntentScope with a server plugin instead.")]
-        public bool TryApplyClassicItemFixture(uint senderNetId, Guid ticket, bool nailed, out uint revision)
-        {
-            revision = 0;
-            return EnsureBound() && _applyClassicFixture != null &&
-                _applyClassicFixture(ModGuid, senderNetId, ticket, nailed, out revision);
         }
 
         public bool DeclareWorldContent(uint prefabFingerprint, string[] productKeys, int[] boxPrefabs,
@@ -2100,9 +2064,6 @@ namespace SailwindCoop.ModBridge
                     _tryGetNetworkTimeMs = TryBindOptional<TryGetNetworkTimeMsDel>(entryType, "TryGetNetworkTimeMs");
                     _tryGetSharedGameHours = TryBindOptional<TryGetSharedGameHoursDel>(entryType, "TryGetSharedGameHours");
                     _vesselItemIntentScope = TryBindOptional<VesselItemIntentScopeDel>(entryType, "TryGetVesselItemIntentScope");
-                    _declareClassicItemFixtures = TryBindOptional<Func<string, uint, int[], bool>>(entryType, "DeclareClassicItemFixtures");
-                    _openClassicFixture = TryBindOptional<OpenClassicFixtureDel>(entryType, "TryOpenClassicItemFixture");
-                    _applyClassicFixture = TryBindOptional<ApplyClassicFixtureDel>(entryType, "TryApplyClassicItemFixture");
                     _declareWorldContent = TryBindOptional<Func<string, uint, string[], int[], int[], int[], bool>>(entryType, "DeclareWorldContent");
                     _isInSession = Bind<Func<bool>>(entryType, "IsInSession");
                     _getTopology = Bind<Func<byte>>(entryType, "GetTopology");

@@ -525,15 +525,6 @@ public static class BridgeSmokeProgram
                 out fixtureBubble, out fixtureEpoch, out fixtureGeneration) || fixtureVessel != Guid.Empty ||
                 fixtureWorld != 0 || fixtureBubble != 0 || fixtureEpoch != 0 || fixtureGeneration != 0)
             throw new Exception(""Solo must not supply a Dedicated vessel fixture scope"");
-        Guid classicTicket;
-        uint classicRevision;
-        bool classicNailed;
-#pragma warning disable 618
-        if (bridge.DeclareClassicItemFixtures(0x4445434bu, new[] { 811 }) ||
-            bridge.TryOpenClassicItemFixture(1, 12, out classicTicket, out classicRevision, out classicNailed) ||
-            classicTicket != Guid.Empty || classicRevision != 0 || classicNailed)
-            throw new Exception(""Solo must not enable Classic fixture mechanics"");
-#pragma warning restore 618
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Solo SimulatesBoat(1) must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Solo CanControlItem(55) must return true"");
 
@@ -822,41 +813,13 @@ public static class BridgeSmokeProgram
         uint fixtureBubble, fixtureEpoch, fixtureGeneration;
         if (lanterns.TryGetVesselItemIntentScope(1, out fixtureVessel, out fixtureWorld, out fixtureBubble, out fixtureEpoch, out fixtureGeneration))
             throw new Exception(""WorldCritical declaration without a live baseline and endpoint cannot send fixture intents"");
-        var classicFixture = new CoopModBridge(""examples.sailwind.classicfixture"", ""Classic Fixture"", ""1.0.0"",
-            1, CoopModBridge.PolicyWorldCritical, 0x474f4c44u);
-        Guid classicTicket;
-        uint classicRevision;
-        bool classicNailed;
-#pragma warning disable 618
-        if (bridge.DeclareClassicItemFixtures(0x4445434bu, new[] { 811 }) ||
-            classicFixture.DeclareClassicItemFixtures(0x4445434bu, new[] { 24560 }) ||
-            !classicFixture.DeclareClassicItemFixtures(0x4445434bu, new[] { 811 }))
-            throw new Exception(""Only an explicit WorldCritical provider declares Classic fixtures"");
-#pragma warning restore 618
-        Type fixtureRuntime = pluginAsm.GetType(""SailwindCoop.ModApi.ModApiRuntime"");
-        var fixtureRecords = (Array)fixtureRuntime.GetMethod(""BuildHandshakeRecords"", BindingFlags.Public | BindingFlags.Static)
-            .Invoke(null, null);
-        object declaredFixture = null;
-        foreach (object row in fixtureRecords)
-        {
-            uint id = (uint)row.GetType().GetField(""ModId"").GetValue(row);
-            if (id == classicFixture.ModId) declaredFixture = row;
-        }
-        if (declaredFixture == null) throw new Exception(""Classic declaration missing from handshake"");
-        var fixtureFlags = declaredFixture.GetType().GetField(""Flags"");
-        if (((uint)fixtureFlags.GetValue(declaredFixture) & 0x100u) == 0)
-            throw new Exception(""Classic registration capability marker missing"");
-        MethodInfo matchFixtures = fixtureRuntime.GetMethod(""ClassicFixtureRowsMatch"", BindingFlags.NonPublic | BindingFlags.Static);
-        object oldFixture = declaredFixture.GetType().GetMethod(""Clone"").Invoke(declaredFixture, null);
-        fixtureFlags.SetValue(oldFixture, 0u);
-        if (!(bool)matchFixtures.Invoke(null, new object[] { declaredFixture, declaredFixture }) ||
-            (bool)matchFixtures.Invoke(null, new object[] { declaredFixture, oldFixture }))
-            throw new Exception(""Classic handshake must agree on fixture support"");
-#pragma warning disable 618
-        if (classicFixture.TryOpenClassicItemFixture(1, 12, out classicTicket, out classicRevision, out classicNailed) ||
-            classicFixture.TryApplyClassicItemFixture(1, Guid.NewGuid(), true, out classicRevision))
-            throw new Exception(""Classic fixture API must not operate before host baseline"");
-#pragma warning restore 618
+        // Value 1 belonged to Classic P2P. It stays free, and mods built with the old SDK find no fixture entry points.
+        Type topologyEnum = pluginAsm.GetType(""SailwindCoop.ModApi.SessionTopology"");
+        if (string.Join("","", Enum.GetNames(topologyEnum)) != ""Offline,EmbeddedBubble,Dedicated"" ||
+            Enum.IsDefined(topologyEnum, (byte)1) || CoopModBridge.TopologyEmbeddedBubble != 2 || CoopModBridge.TopologyDedicated != 3)
+            throw new Exception(""Session topology values changed"");
+        foreach (MethodInfo entry in pluginAsm.GetType(""SailwindCoop.ModApi.CoopModApiBridgeEntry"").GetMethods())
+            if (entry.Name.Contains(""Classic"")) throw new Exception(""Retired bridge entry: "" + entry.Name);
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Idle SimulatesBoat must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Idle CanControlItem must return true"");
         if (!bridge.IsWorldAuthority()) throw new Exception(""Idle IsWorldAuthority must return true"");
@@ -1081,7 +1044,6 @@ public static class BridgeSmokeProgram
         MethodInfo assignMi = rtType.GetMethod(""OnDedicatedBubbleAssign"", BindingFlags.NonPublic | BindingFlags.Static);
         MethodInfo catchUpMi = rtType.GetMethod(""OnDedicatedCatchUpComplete"", BindingFlags.NonPublic | BindingFlags.Static);
         MethodInfo baseMi = rtType.GetMethod(""OnModStateBaseline"", BindingFlags.NonPublic | BindingFlags.Static);
-        MethodInfo p2pJoinMi = rtType.GetMethod(""OnP2PClientJoined"", BindingFlags.NonPublic | BindingFlags.Static);
         MethodInfo teardownMi = rtType.GetMethod(""OnSessionTeardown"", BindingFlags.NonPublic | BindingFlags.Static);
 
         Type assignType = pluginAsm.GetType(""SailwindCoop.Net.BubbleAssignMsg"");
@@ -1288,77 +1250,30 @@ public static class BridgeSmokeProgram
             throw new Exception(""OnDedicatedCatchUpComplete must preserve Reason=2 and WorldJoin ElapsedGameHours=12.5: "" + string.Join("","", evLog.ToArray()));
         teardownMi.Invoke(null, new object[] { ""smoke-merge"" });
 
-        // Verify P2P client OnP2PClientJoined defers SessionStarted until WorldJoin baseline populates StateCache (Cycle 2A #7)
+        // The state of the world is in the cache before a mod hears SessionStarted.
         evLog.Clear();
         cacheReadyAtStart = false;
-        p2pJoinMi.Invoke(null, null);
-        tickMi.Invoke(null, new object[] { 0.016f });
-        if (evLog.Count != 0)
-            throw new Exception(""OnP2PClientJoined must defer SessionStarted until WorldJoin baseline arrives"");
-
-        object entryP2p = Activator.CreateInstance(entryType);
-        entryType.GetField(""ModId"").SetValue(entryP2p, lcBridge.ModId);
-        entryType.GetField(""Scope"").SetValue(entryP2p, Enum.ToObject(scopeEnum, (byte)0));
-        entryType.GetField(""KeyId"").SetValue(entryP2p, (ushort)88);
-        entryType.GetField(""Revision"").SetValue(entryP2p, 2u);
-        entryType.GetField(""Value"").SetValue(entryP2p, new byte[] { 0x5A });
-        Array p2pEntries = Array.CreateInstance(entryType, 1);
-        p2pEntries.SetValue(entryP2p, 0);
-
-        object baseP2p = Activator.CreateInstance(baseType);
-        baseType.GetField(""BaselineId"").SetValue(baseP2p, 3u);
-        baseType.GetField(""BatchIndex"").SetValue(baseP2p, 0u);
-        baseType.GetField(""BatchCount"").SetValue(baseP2p, 1u);
-        baseType.GetField(""Reason"").SetValue(baseP2p, Enum.ToObject(reasonEnum, (byte)0));
-        baseType.GetField(""Entries"").SetValue(baseP2p, p2pEntries);
-        baseMi.Invoke(null, new object[] { baseP2p });
+        ackMi.Invoke(null, new object[] { null, 5u, smokePid });
+        object startEntry = Activator.CreateInstance(entryType);
+        entryType.GetField(""ModId"").SetValue(startEntry, lcBridge.ModId);
+        entryType.GetField(""Scope"").SetValue(startEntry, Enum.ToObject(scopeEnum, (byte)0));
+        entryType.GetField(""KeyId"").SetValue(startEntry, (ushort)88);
+        entryType.GetField(""Revision"").SetValue(startEntry, 2u);
+        entryType.GetField(""Value"").SetValue(startEntry, new byte[] { 0x5A });
+        Array startEntries = Array.CreateInstance(entryType, 1);
+        startEntries.SetValue(startEntry, 0);
+        object startBaseline = Activator.CreateInstance(baseType);
+        baseType.GetField(""BaselineId"").SetValue(startBaseline, 3u);
+        baseType.GetField(""BatchIndex"").SetValue(startBaseline, 0u);
+        baseType.GetField(""BatchCount"").SetValue(startBaseline, 1u);
+        baseType.GetField(""Reason"").SetValue(startBaseline, Enum.ToObject(reasonEnum, (byte)0));
+        baseType.GetField(""Entries"").SetValue(startBaseline, startEntries);
+        baseMi.Invoke(null, new object[] { startBaseline });
+        catchUpMi.Invoke(null, new object[] { ""w1"", 5u, smokePid, null });
         tickMi.Invoke(null, new object[] { 0.016f });
         if (!cacheReadyAtStart || evLog.Count != 2 || evLog[0] != ""SessionStarted"" || evLog[1] != ""State:88"")
-            throw new Exception(""P2P WorldJoin baseline must populate StateCache before SessionStarted (ready="" + cacheReadyAtStart + "", ev="" + string.Join("","", evLog.ToArray()) + "")"");
-        teardownMi.Invoke(null, new object[] { ""smoke-p2p"" });
-
-        // Verify P2P OwnerOnly delta filter isolates Player keys per recipient PlayerId (Cycle 3 #2)
-        MethodInfo filterMi = rtType.GetMethod(""FilterP2PVisibleDeltas"", BindingFlags.NonPublic | BindingFlags.Static);
-        if (filterMi == null) throw new Exception(""Missing ModApiRuntime.FilterP2PVisibleDeltas"");
-        Type visEnum = pluginAsm.GetType(""SailwindCoop.Net.ModVisibility"");
-        Type listType = typeof(List<>).MakeGenericType(entryType);
-        object deltaList = Activator.CreateInstance(listType);
-        Guid alicePid = Guid.NewGuid();
-        Guid bobPid = Guid.NewGuid();
-
-        object alicePriv = Activator.CreateInstance(entryType);
-        entryType.GetField(""ModId"").SetValue(alicePriv, lcBridge.ModId);
-        entryType.GetField(""Scope"").SetValue(alicePriv, Enum.ToObject(scopeEnum, (byte)3)); // Player
-        entryType.GetField(""Visibility"").SetValue(alicePriv, Enum.ToObject(visEnum, (byte)1)); // OwnerOnly
-        entryType.GetField(""KeyId"").SetValue(alicePriv, (ushort)1);
-        entryType.GetField(""EntityGuid"").SetValue(alicePriv, alicePid);
-
-        object bobPriv = Activator.CreateInstance(entryType);
-        entryType.GetField(""ModId"").SetValue(bobPriv, lcBridge.ModId);
-        entryType.GetField(""Scope"").SetValue(bobPriv, Enum.ToObject(scopeEnum, (byte)3));
-        entryType.GetField(""Visibility"").SetValue(bobPriv, Enum.ToObject(visEnum, (byte)1));
-        entryType.GetField(""KeyId"").SetValue(bobPriv, (ushort)2);
-        entryType.GetField(""EntityGuid"").SetValue(bobPriv, bobPid);
-
-        object pubGlob = Activator.CreateInstance(entryType);
-        entryType.GetField(""ModId"").SetValue(pubGlob, lcBridge.ModId);
-        entryType.GetField(""Scope"").SetValue(pubGlob, Enum.ToObject(scopeEnum, (byte)0)); // Global
-        entryType.GetField(""Visibility"").SetValue(pubGlob, Enum.ToObject(visEnum, (byte)0)); // Public
-        entryType.GetField(""KeyId"").SetValue(pubGlob, (ushort)3);
-
-        MethodInfo addMi = listType.GetMethod(""Add"");
-        addMi.Invoke(deltaList, new object[] { alicePriv });
-        addMi.Invoke(deltaList, new object[] { bobPriv });
-        addMi.Invoke(deltaList, new object[] { pubGlob });
-
-        var filteredForBob = (IList)filterMi.Invoke(null, new object[] { deltaList, bobPid });
-        if (filteredForBob.Count != 2)
-            throw new Exception(""Expected FilterP2PVisibleDeltas for Bob to keep 2 entries, got "" + filteredForBob.Count);
-        foreach (object item in filteredForBob)
-        {
-            ushort k = (ushort)entryType.GetField(""KeyId"").GetValue(item);
-            if (k == 1) throw new Exception(""OwnerOnly entry for Alice leaked into Bob delta batch"");
-        }
+            throw new Exception(""WorldJoin baseline must populate StateCache before SessionStarted (ready="" + cacheReadyAtStart + "", ev="" + string.Join("","", evLog.ToArray()) + "")"");
+        teardownMi.Invoke(null, new object[] { ""smoke-join"" });
 
         // Verify client-side ModApi decoding of SystemServerEndpointsModId (0x53574550u, keyId=1) into HasServerEndpoint / ServerEndpointSchemaVersion
         Type apiType = pluginAsm.GetType(""SailwindCoop.ModApi.CoopModApi"");

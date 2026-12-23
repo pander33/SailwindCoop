@@ -644,7 +644,6 @@ namespace SailwindCoop.Runtime
             WindTotem?.Clear();
             Charts?.Clear();
             ClearNotice();
-            SailwindCoop.ModApi.ModApiRuntime.OnP2PClientJoined();
             Plugin.Logger.LogInfo("[Coop] Fast in-place reconnect ready");
         }
 

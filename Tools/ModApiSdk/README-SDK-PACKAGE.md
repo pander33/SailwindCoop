@@ -45,6 +45,15 @@ world. Use `SessionCapabilities.CanRunSolo` only to decide whether true Solo
 behavior is eligible; do not treat an incompatible or still-connecting
 multiplayer session as Solo.
 
+Classic P2P no longer exists, and its symbols left the source bridge:
+
+| Removed symbol | Replacement |
+| --- | --- |
+| `TopologyLegacyP2P` (value `1`) | None: no session reports it. The value is never reused. Test for `TopologyDedicated` or `TopologyEmbeddedBubble`. |
+| `DeclareClassicItemFixtures`, `TryOpenClassicItemFixture`, `TryApplyClassicItemFixture` | `TryGetVesselItemIntentScope` with a server plugin, see the [vessel item fixture guide](../../docs/mod-api/VESSEL-ITEM-FIXTURES.md). |
+
+A mod already built with an older copy of the bridge still loads: these calls return `false`.
+
 #### Minimum Dedicated test matrix
 
 | Run on a disposable world | Check |

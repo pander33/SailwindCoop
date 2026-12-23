@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
-using System.Text;
-using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using SailwindCoop.Sync;
@@ -370,169 +368,6 @@ namespace SailwindCoop.ModApi
             }
         }
 
-        internal static void OnP2PHostStarted()
-        {
-            lock (Sync)
-            {
-                _sessionActiveFlag = true;
-                _p2pHostDb = new WorldDatabase();
-                _p2pHostStore = new ModStateStore(_p2pHostDb);
-                ResetClassicItemFixtures();
-                P2PRemotePeers.Clear();
-                Guid hostPid = CurrentLocalPlayerId();
-                if (hostPid != Guid.Empty)
-                    _p2pHostDb.Players[hostPid] = new PlayerRecord { PlayerId = hostPid, CurrentNetId = 1u };
-                if (!_sessionStartedEmitted)
-                {
-                    _p2pClientAwaitingInitialBaseline = false;
-                    _sessionStartedEmitted = true;
-                    ModHandle[] snapshot = OrderedHandles.ToArray();
-                    uint netId = CurrentLocalNetId();
-                    Guid pid = CurrentLocalPlayerId();
-                    var startCtx = new ModSessionStartedContext(SessionTopology.LegacyP2P, netId, pid, isBubbleLeader: true, isWorldAuthority: true);
-                    EnqueueCallbackForAll(snapshot, "SessionStarted", h => h.EmitSessionStarted(startCtx));
-                }
-            }
-        }
-
-        internal static void OnP2PClientJoined()
-        {
-            lock (Sync)
-            {
-                _sessionActiveFlag = true;
-                if (!_sessionStartedEmitted)
-                {
-                    _p2pClientAwaitingInitialBaseline = true;
-                    _p2pClientJoinBaselineDeadline = SafeRealtime() + 0.5f;
-                }
-            }
-        }
-
-        private static void EmitP2PClientSessionStartedLocked()
-        {
-            if (_sessionStartedEmitted) return;
-            _p2pClientAwaitingInitialBaseline = false;
-            _sessionStartedEmitted = true;
-            ModHandle[] snapshot = OrderedHandles.ToArray();
-            QueuedCallback[] preStartCallbacks = QueuedCallbacks.Count > 0 ? QueuedCallbacks.ToArray() : Array.Empty<QueuedCallback>();
-            QueuedCallbacks.Clear();
-            uint netId = CurrentLocalNetId();
-            Guid pid = CurrentLocalPlayerId();
-            var startCtx = new ModSessionStartedContext(SessionTopology.LegacyP2P, netId, pid, isBubbleLeader: false, isWorldAuthority: false);
-            EnqueueCallbackForAll(snapshot, "SessionStarted", h => h.EmitSessionStarted(startCtx));
-            for (int i = 0; i < preStartCallbacks.Length; i++)
-                QueuedCallbacks.Enqueue(preStartCallbacks[i]);
-        }
-
-        internal static void OnP2PPeerValidated(uint netId, Guid playerId, ModRegistrationRecord[] mods)
-        {
-            if (netId == 0u) return;
-            lock (Sync)
-            {
-                P2PRemotePeers[netId] = new P2PRemotePeerInfo
-                {
-                    NetId = netId,
-                    PlayerId = playerId,
-                    Mods = mods ?? Array.Empty<ModRegistrationRecord>(),
-                };
-                if (playerId != Guid.Empty && _p2pHostDb != null)
-                    _p2pHostDb.Players[playerId] = new PlayerRecord { PlayerId = playerId, CurrentNetId = netId };
-                Endpoints.RegisterP2PPeer(netId, playerId, mods);
-            }
-        }
-
-        internal static void OnP2PClientReady(uint netId, NetPeer peer)
-        {
-            if (netId == 0u || peer == null) return;
-            ModStateStore store;
-            ModRegistrationRecord[] clientMods = Array.Empty<ModRegistrationRecord>();
-            Guid playerId = Guid.Empty;
-            var dirEntries = new List<ModStateDeltaEntry>();
-            ActiveBubble p2pBubble = null;
-
-            lock (Sync)
-            {
-                store = _p2pHostStore;
-                if (P2PRemotePeers.TryGetValue(netId, out P2PRemotePeerInfo p))
-                {
-                    clientMods = p.Mods;
-                    playerId = p.PlayerId;
-                }
-                EnsureP2PHostVesselsLocked();
-                p2pBubble = new ActiveBubble();
-                p2pBubble.MemberNetIds.Add(1u);
-                p2pBubble.MemberNetIds.Add(netId);
-                foreach (P2PRemotePeerInfo rp in P2PRemotePeers.Values)
-                {
-                    if (rp.NetId != netId)
-                    {
-                        p2pBubble.MemberNetIds.Add(rp.NetId);
-                        dirEntries.Add(BuildLocalPeerDirectoryEntry(rp.NetId, rp.PlayerId, rp.Mods, deleted: false));
-                    }
-                }
-                if (_p2pHostDb != null)
-                {
-                    foreach (VesselRecord vr in _p2pHostDb.Vessels.Values)
-                        p2pBubble.SimulatedBoatIndices.Add(vr.BoatIndex);
-                }
-                dirEntries.Add(BuildLocalPeerDirectoryEntry(1u, CurrentLocalPlayerId(), BuildHandshakeRecords(), deleted: false));
-            }
-
-            SendClassicConsumableWorld(peer, clientMods);
-            if (store != null)
-            {
-                List<ModStateBaselineMsg> baselines = store.BuildWorldJoinBaselines(playerId, clientMods, p2pBubble, dirEntries);
-                for (int i = 0; i < baselines.Count; i++)
-                    peer.Send(baselines[i], DeliveryMethod.ReliableOrdered);
-            }
-
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            if (coop != null && coop.Net != null && coop.Net.Role == Role.Host)
-            {
-                var delta = new ModStateDeltaMsg
-                {
-                    ModId = ModStateStore.SystemPeerDirectoryModId,
-                    SourceNetId = 1u,
-                    Entries = new[] { BuildLocalPeerDirectoryEntry(netId, playerId, clientMods, deleted: false) },
-                };
-                coop.Net.Broadcast(delta, DeliveryMethod.ReliableOrdered);
-            }
-        }
-
-        internal static void OnP2PPeerLeft(uint netId)
-        {
-            if (netId == 0u) return;
-            bool isHost = false;
-            Guid pid = Guid.Empty;
-            lock (Sync)
-            {
-                if (P2PRemotePeers.TryGetValue(netId, out P2PRemotePeerInfo info))
-                    pid = info.PlayerId;
-                P2PRemotePeers.Remove(netId);
-                PruneStreamsLocked(InboundStreams, 0f, netId);
-                PruneStreamsLocked(RelayStreams, 0f, netId);
-                Endpoints.RemovePeer(netId);
-                if (pid != Guid.Empty && _p2pHostDb != null)
-                    _p2pHostDb.Players.Remove(pid);
-
-                CoopBehaviour coop = CoopBehaviour.Instance;
-                isHost = coop != null && coop.Net != null && coop.Net.Role == Role.Host && coop.Net.State == LinkState.Connected;
-                if (isHost) coop.Items?.ForgetClassicFixtureActor(netId);
-            }
-            if (isHost)
-            {
-                var delDelta = new ModStateDeltaMsg
-                {
-                    ModId = ModStateStore.SystemPeerDirectoryModId,
-                    SourceNetId = 1u,
-                    Entries = new[] { BuildLocalPeerDirectoryEntry(netId, pid, Array.Empty<ModRegistrationRecord>(), deleted: true) },
-                };
-                CoopBehaviour coopNow = CoopBehaviour.Instance;
-                if (coopNow != null && coopNow.Net != null)
-                    coopNow.Net.Broadcast(delDelta, DeliveryMethod.ReliableOrdered);
-            }
-        }
-
         internal static void OnBeforeHandoverFreeze(ushort[] boatIndices)
         {
             if (boatIndices == null || boatIndices.Length == 0) return;
@@ -563,7 +398,6 @@ namespace SailwindCoop.ModApi
                 _teardownInProgress = true;
                 _sessionActiveFlag = false;
                 _sessionStartedEmitted = false;
-                _p2pClientAwaitingInitialBaseline = false;
 
                 EntityBridge.Clear();
                 Endpoints.Clear();
@@ -598,14 +432,10 @@ namespace SailwindCoop.ModApi
                 PendingHandoverDeadline.Clear();
                 BufferedHandoverElapsed.Clear();
                 AcquiredNotifiedBoats.Clear();
-                P2PRemotePeers.Clear();
-                RelayStreams.Clear();
                 QueuedCallbacks.Clear();
                 DataCallbackBudget.Reset();
                 _pendingJoinElapsedHours = 0.0;
                 _pendingJoinElapsedRealSec = 0.0;
-                _p2pHostDb = null;
-                _p2pHostStore = null;
 
                 foreach (InboundStreamBuffer b in InboundStreams.Values)
                 {
@@ -637,7 +467,6 @@ namespace SailwindCoop.ModApi
 
                 ModSyncOwnership.Reset();
                 ForEachScope(scope => scope.Reset());
-                ResetClassicItemFixtures();
                 ClearConsumableSession();
                 CoopModApiBridgeEntry.ClearBridgeLeases();
                 CoopModApiBridgeEntry.ClearBridgeInterpolators();
@@ -676,9 +505,6 @@ namespace SailwindCoop.ModApi
 
             lock (Sync)
             {
-                if (_p2pClientAwaitingInitialBaseline && !_sessionStartedEmitted && nowRt >= _p2pClientJoinBaselineDeadline)
-                    EmitP2PClientSessionStartedLocked();
-
                 foreach (var tx in PendingTransactions.TakeDue(nowRt))
                     QueuedCallbacks.Enqueue(MakeMissingReceiptCompletion(tx, "No transaction receipt before the deadline; outcome unknown."));
 
@@ -707,12 +533,11 @@ namespace SailwindCoop.ModApi
                     }
                 }
 
-                bool deferBootstrapCallbacks = deferDedicatedBootstrapCallbacks || (_p2pClientAwaitingInitialBaseline && !_sessionStartedEmitted);
                 snapshot = OrderedHandles.ToArray();
                 var worldOperationCallbacks = new List<Action>();
                 foreach (ModHandle handle in snapshot)
                     CollectWorldOperations(handle, ending: false, QueuedCallbacks.Enqueue, worldOperationCallbacks);
-                if (deferBootstrapCallbacks)
+                if (deferDedicatedBootstrapCallbacks)
                 {
                     callbacks = Array.Empty<QueuedCallback>();
                 }
@@ -723,8 +548,7 @@ namespace SailwindCoop.ModApi
                     DataCallbackBudget.Reset();
                 }
 
-                PruneStreamsLocked(InboundStreams, nowRt);
-                PruneStreamsLocked(RelayStreams, nowRt);
+                PruneStreamsLocked(nowRt);
             }
 
             for (int i = 0; i < callbacks.Length; i++)

@@ -304,8 +304,6 @@ namespace SailwindCoop.Sync
                 _classicNet.DisconnectPlayer(netId, modApiProblem, kicked: false);
                 return;
             }
-            Guid guestPlayerId = Guid.TryParse(_classicNet.GetPlayerGuid(netId), out Guid parsedGuestGuid) ? parsedGuestGuid : Guid.Empty;
-            ModApiRuntime.OnP2PPeerValidated(netId, guestPlayerId, msg.ClientModApis);
             _classicNet.SetPeerFeatures(peer, msg.Features);
             if (msg.Missing > 0 || msg.Different > 0)
             {
@@ -404,8 +402,6 @@ namespace SailwindCoop.Sync
                 }
                 if (_clientSimulationProblem == null)
                     _clientSimulationProblem = ValidateP2PModApis(msg.HostModApis, ModApiRuntime.BuildHandshakeRecords(), remoteIsHost: true);
-                if (_clientSimulationProblem == null)
-                    ModApiRuntime.OnP2PPeerValidated(NetRegistry.HostPlayerNetId, Guid.Empty, msg.HostModApis);
                 _localOnly = ModCatalog.LocalOnly(mods, local, Excluded());
                 _settingDiffs = ModCatalog.CompareSettings(msg.Settings, localSettings);
                 _simulationChecked = true;
@@ -1342,9 +1338,6 @@ namespace SailwindCoop.Sync
                     }
                     continue;
                 }
-
-                if (!ModApiRuntime.ClassicFixtureRowsMatch(l, r))
-                    return "Classic fixture capability or release version differs for " + ModApiLabel(r) + ".";
 
                 bool lRequired = l.Requirement == ModRequirementPolicy.WorldCritical ||
                                  l.Requirement == ModRequirementPolicy.SessionSymmetric;

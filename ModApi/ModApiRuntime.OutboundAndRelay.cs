@@ -89,35 +89,6 @@ namespace SailwindCoop.ModApi
                     coopDed.Dedicated.Send(msg, DeliveryMethod.ReliableOrdered);
                 return;
             }
-
-            // LegacyP2P
-            CoopBehaviour coopP2p = CoopBehaviour.Instance;
-            CoopNet net = coopP2p != null ? coopP2p.Net : null;
-            if (net == null || target == ModRoutingTarget.ToWorldServer) return;
-            uint myNet = CurrentLocalNetId();
-            if (net.Role == Role.Host)
-            {
-                msg.PeerNetId = myNet;
-                if (target == ModRoutingTarget.ToBubbleLeader)
-                {
-                    DeliverLoopbackReliable(owner, msg);
-                    return;
-                }
-                RelayP2PReliableFromPeer(msg, myNet, targetNetId);
-                if (includeSelf)
-                    DeliverLoopbackReliable(owner, msg);
-            }
-            else
-            {
-                if (target == ModRoutingTarget.ToBubbleMembers) return;
-                msg.PeerNetId = target == ModRoutingTarget.ToSpecificPlayer ? targetNetId : myNet;
-                net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
-                if (includeSelf && target != ModRoutingTarget.ToBubbleLeader)
-                {
-                    msg.PeerNetId = myNet;
-                    DeliverLoopbackReliable(owner, msg);
-                }
-            }
         }
 
         private static void SendUnreliableInternal(
@@ -174,34 +145,6 @@ namespace SailwindCoop.ModApi
                 if (coopDed != null && coopDed.Dedicated != null)
                     coopDed.Dedicated.Send(msg, DeliveryMethod.Unreliable);
                 return;
-            }
-
-            CoopBehaviour coopP2p = CoopBehaviour.Instance;
-            CoopNet net = coopP2p != null ? coopP2p.Net : null;
-            if (net == null || target == ModRoutingTarget.ToWorldServer) return;
-            uint myNet = CurrentLocalNetId();
-            if (net.Role == Role.Host)
-            {
-                msg.PeerNetId = myNet;
-                if (target == ModRoutingTarget.ToBubbleLeader)
-                {
-                    DeliverLoopbackUnreliable(owner, msg);
-                    return;
-                }
-                RelayP2PUnreliableFromPeer(msg, myNet, targetNetId);
-                if (includeSelf)
-                    DeliverLoopbackUnreliable(owner, msg);
-            }
-            else
-            {
-                if (target == ModRoutingTarget.ToBubbleMembers) return;
-                msg.PeerNetId = target == ModRoutingTarget.ToSpecificPlayer ? targetNetId : myNet;
-                net.Broadcast(msg, DeliveryMethod.Unreliable);
-                if (includeSelf && target != ModRoutingTarget.ToBubbleLeader)
-                {
-                    msg.PeerNetId = myNet;
-                    DeliverLoopbackUnreliable(owner, msg);
-                }
             }
         }
 
@@ -793,65 +736,6 @@ namespace SailwindCoop.ModApi
                 coopDed.Dedicated.Send(msg, DeliveryMethod.ReliableOrdered);
                 return;
             }
-
-            if (msg.WriteMode == ModStateWriteMode.DurableWalTransaction && msg.ClientRequestGuid != Guid.Empty && (onReceipt != null || isSavedKey))
-            {
-                lock (Sync)
-                {
-                    if (isSavedKey && (PendingTransactions.Contains(owner.ModId, msg.ClientRequestGuid) || owner.UncertainSavedKeys.ContainsKey(msg.ClientRequestGuid)))
-                    {
-                        var blocked = PendingTransactions.Contains(owner.ModId, msg.ClientRequestGuid)
-                            ? new ModTransactionResult(msg.ClientRequestGuid, 0UL, OperationReceiptStatus.Pending, Array.Empty<uint>(), "Transaction is already in flight.")
-                            : new ModTransactionResult(msg.ClientRequestGuid, 0UL, OperationReceiptStatus.UnknownOrArchived, Array.Empty<uint>(), "Transaction outcome is uncertain.");
-                        if (onReceipt != null)
-                            QueuedCallbacks.Enqueue(MakeTransactionCompletion(new PendingTxEntry { Mod = owner, Callback = onReceipt, IsSavedKey = true }, blocked));
-                        return;
-                    }
-                    PendingTransactions.Register(owner.ModId, msg.ClientRequestGuid, new PendingTxEntry
-                    {
-                        Mod = owner,
-                        Callback = onReceipt ?? (_ => { }),
-                        IsSavedKey = isSavedKey,
-                    }, SafeRealtime() + 30f);
-                }
-            }
-
-            // LegacyP2P
-            CoopBehaviour coopP2p = CoopBehaviour.Instance;
-            CoopNet net = coopP2p != null ? coopP2p.Net : null;
-            if (net == null) return;
-            if (net.Role == Role.Host)
-            {
-                ModStateStore store;
-                lock (Sync)
-                {
-                    store = _p2pHostStore;
-                    EnsureP2PHostVesselsLocked();
-                }
-                if (store != null)
-                {
-                    bool ok = store.ApplyClientWrite(
-                        CurrentLocalPlayerId(),
-                        CurrentLocalNetId(),
-                        null,
-                        senderIsBubbleLeader: true,
-                        senderBubbleEpoch: 0u,
-                        null,
-                        BuildHandshakeRecords(),
-                        msg,
-                        NowMs(),
-                        out OperationReceiptMsg receipt,
-                        out List<ModStateDeltaEntry> deltas);
-                    if (ok && deltas != null && deltas.Count > 0)
-                        BroadcastP2PHostDeltas(1u, deltas);
-                    if (receipt != null)
-                        OnOperationReceipt(receipt);
-                }
-            }
-            else
-            {
-                net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
-            }
         }
 
         private static uint SendMediaStreamInternal(ModHandle owner, uint targetNetId, ModMediaKind mediaKind, byte[] data)
@@ -1069,21 +953,6 @@ namespace SailwindCoop.ModApi
                     coopDed.Dedicated.Send(msg, DeliveryMethod.ReliableOrdered);
                 return;
             }
-            if (topo == SessionTopology.LegacyP2P)
-            {
-                CoopBehaviour coopP2p = CoopBehaviour.Instance;
-                CoopNet net = coopP2p != null ? coopP2p.Net : null;
-                if (net == null) return;
-                if (net.Role == Role.Host)
-                {
-                    msg.PeerNetId = 1u;
-                    RelayP2PStreamChunk(msg, 1u, targetNetId);
-                }
-                else
-                {
-                    net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
-                }
-            }
         }
 
         private const byte RpcEnvelopeRequest = 0x01;
@@ -1164,16 +1033,6 @@ namespace SailwindCoop.ModApi
                 {
                     lock (Sync)
                         QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcOffline#" + messageId, Invoke = () => onResponse(null) });
-                }
-                return;
-            }
-
-            if (topo == SessionTopology.LegacyP2P && target == ModRoutingTarget.ToWorldServer)
-            {
-                if (onResponse != null)
-                {
-                    lock (Sync)
-                        QueuedCallbacks.Enqueue(new QueuedCallback { TargetMod = owner, Site = "RpcNoServer#" + messageId, Invoke = () => onResponse(null) });
                 }
                 return;
             }
@@ -1283,7 +1142,7 @@ namespace SailwindCoop.ModApi
                                 Payload = env,
                             }, ctx);
                         }
-                        else if (ctx.SenderNetId == 1u && CurrentTopology != SessionTopology.LegacyP2P)
+                        else if (ctx.SenderNetId == 1u)
                         {
                             SendReliableInternal(handle, ModRoutingTarget.ToWorldServer, msg.MessageId, 0u, 0, includeSelf: false,
                                 w => w.WriteRawBytes(env, 0, env.Length));
@@ -1299,7 +1158,7 @@ namespace SailwindCoop.ModApi
             return true;
         }
 
-        // ---- P2P Relay Helpers ---------------------------------------------
+        // ---- Local delivery (includeSelf and Solo) ---------------------------
 
         private static void DeliverLoopbackReliable(ModHandle owner, ModPacketReliableMsg msg)
         {
@@ -1341,244 +1200,6 @@ namespace SailwindCoop.ModApi
                     Invoke = () => handler(ctx, new ModPayloadReader(copy)),
                 });
             }
-        }
-
-        private static void RelayP2PReliableFromPeer(ModPacketReliableMsg msg, uint senderNet, uint explicitTargetNet = 0u)
-        {
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            CoopNet net = coop != null ? coop.Net : null;
-            if (net == null) return;
-            if (msg.RoutingTarget == ModRoutingTarget.ToWorldServer) return;
-            if (msg.RoutingTarget == ModRoutingTarget.ToBubbleMembers && senderNet != 1u) return;
-            bool requireMatch = (msg.Flags & ModPacketReliableMsg.FlagRequireSchemaMatch) != 0;
-            if (!AdmitPacket(senderNet, msg.ModId, true, msg.Payload?.Length ?? 0, out ushort senderSchema))
-                return;
-            if (senderNet != 1u && (msg.RoutingTarget == ModRoutingTarget.ToBubbleLeader ||
-                                    msg.RoutingTarget == ModRoutingTarget.ToBoatSimulators))
-            {
-                if (RecipientMatches(1u, msg.ModId, senderSchema, requireMatch))
-                    OnReliablePacket(msg, null);
-                return;
-            }
-            uint targetNet = explicitTargetNet != 0u ? explicitTargetNet : msg.PeerNetId;
-            msg.PeerNetId = senderNet;
-
-            uint[] readyPeers = net.ReadyClientIds(ModFeatures.None);
-            for (int i = 0; i < readyPeers.Length; i++)
-            {
-                uint peerNetId = readyPeers[i];
-                if (msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && peerNetId != targetNet) continue;
-                if (peerNetId == senderNet) continue;
-                if (!RecipientMatches(peerNetId, msg.ModId, senderSchema, requireMatch)) continue;
-                net.SendToPlayer(peerNetId, msg, DeliveryMethod.ReliableOrdered);
-            }
-            if (senderNet != 1u && RecipientMatches(1u, msg.ModId, senderSchema, requireMatch) &&
-                (msg.RoutingTarget == ModRoutingTarget.ToAllSessionPeers ||
-                 (msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && targetNet == 1u)))
-            {
-                OnReliablePacket(msg, null);
-            }
-        }
-
-        private static void RelayP2PUnreliableFromPeer(ModPacketUnreliableMsg msg, uint senderNet, uint explicitTargetNet = 0u)
-        {
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            CoopNet net = coop != null ? coop.Net : null;
-            if (net == null) return;
-            if (msg.RoutingTarget == ModRoutingTarget.ToWorldServer) return;
-            if (msg.RoutingTarget == ModRoutingTarget.ToBubbleMembers && senderNet != 1u) return;
-            bool requireMatch = (msg.Flags & ModPacketUnreliableMsg.FlagRequireSchemaMatch) != 0;
-            if (!AdmitPacket(senderNet, msg.ModId, false, msg.Payload?.Length ?? 0, out ushort senderSchema))
-                return;
-            if (senderNet != 1u && (msg.RoutingTarget == ModRoutingTarget.ToBubbleLeader ||
-                                    msg.RoutingTarget == ModRoutingTarget.ToBoatSimulators))
-            {
-                if (RecipientMatches(1u, msg.ModId, senderSchema, requireMatch))
-                    OnUnreliablePacket(msg, null);
-                return;
-            }
-            uint targetNet = explicitTargetNet != 0u ? explicitTargetNet : msg.PeerNetId;
-            msg.PeerNetId = senderNet;
-
-            uint[] readyPeers = net.ReadyClientIds(ModFeatures.None);
-            for (int i = 0; i < readyPeers.Length; i++)
-            {
-                uint peerNetId = readyPeers[i];
-                if (msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && peerNetId != targetNet) continue;
-                if (peerNetId == senderNet) continue;
-                if (!RecipientMatches(peerNetId, msg.ModId, senderSchema, requireMatch)) continue;
-                if (!WithinNearbyRange(coop, senderNet, peerNetId, msg)) continue;
-                net.SendToPlayer(peerNetId, msg, DeliveryMethod.Unreliable);
-            }
-            if (senderNet != 1u && RecipientMatches(1u, msg.ModId, senderSchema, requireMatch) &&
-                (msg.RoutingTarget == ModRoutingTarget.ToAllSessionPeers ||
-                 msg.RoutingTarget == ModRoutingTarget.ToNearbyPeers ||
-                 (msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && targetNet == 1u)))
-            {
-                if (WithinNearbyRange(coop, senderNet, 1u, msg))
-                    OnUnreliablePacket(msg, null);
-            }
-        }
-
-        private static void RelayP2PStreamChunk(ModStreamChunkMsg chunk, uint senderNet, uint explicitTargetNet = 0u)
-        {
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            CoopNet net = coop != null ? coop.Net : null;
-            if (net == null) return;
-            // A host-originated broadcast has target zero even though the wire sender is 1.
-            uint targetNet = senderNet == 1u ? explicitTargetNet : chunk.PeerNetId;
-            if (!AdmitRelayStream(chunk, senderNet, targetNet, out ushort senderSchema)) return;
-            chunk.PeerNetId = senderNet;
-            uint[] readyPeers = net.ReadyClientIds(ModFeatures.None);
-            for (int i = 0; i < readyPeers.Length; i++)
-            {
-                uint peerNetId = readyPeers[i];
-                if (targetNet != 0u && peerNetId != targetNet) continue;
-                if (peerNetId == senderNet) continue;
-                if (!RecipientMatches(peerNetId, chunk.ModId, senderSchema, true)) continue;
-                net.SendToPlayer(peerNetId, chunk, DeliveryMethod.ReliableOrdered);
-            }
-            if (senderNet != 1u && (targetNet == 0u || targetNet == 1u) &&
-                RecipientMatches(1u, chunk.ModId, senderSchema, true))
-                OnStreamChunk(chunk, null);
-        }
-
-        private static void BroadcastP2PHostDeltas(uint sourceNetId, List<ModStateDeltaEntry> deltas)
-        {
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            CoopNet net = coop != null ? coop.Net : null;
-            lock (Sync)
-            {
-                for (int i = 0; i < deltas.Count; i++)
-                    ApplyDeltaEntryLocked(deltas[i], isBaseline: false);
-            }
-            if (net == null) return;
-
-            uint[] readyPeers = net.ReadyClientIds(ModFeatures.None);
-            if (readyPeers == null || readyPeers.Length == 0) return;
-
-            var playerIdsByNet = new Dictionary<uint, Guid>(readyPeers.Length);
-            lock (Sync)
-            {
-                for (int i = 0; i < readyPeers.Length; i++)
-                {
-                    uint pNet = readyPeers[i];
-                    if (Endpoints.TryGetPeerPlayerId(pNet, out Guid pid))
-                        playerIdsByNet[pNet] = pid;
-                    else if (P2PRemotePeers.TryGetValue(pNet, out P2PRemotePeerInfo info))
-                        playerIdsByNet[pNet] = info.PlayerId;
-                    else
-                        playerIdsByNet[pNet] = Guid.Empty;
-                }
-            }
-
-            var byMod = new Dictionary<uint, List<ModStateDeltaEntry>>();
-            for (int i = 0; i < deltas.Count; i++)
-            {
-                ModStateDeltaEntry e = deltas[i];
-                if (!byMod.TryGetValue(e.ModId, out List<ModStateDeltaEntry> list))
-                    byMod[e.ModId] = list = new List<ModStateDeltaEntry>();
-                list.Add(e);
-            }
-            foreach (KeyValuePair<uint, List<ModStateDeltaEntry>> kv in byMod)
-            {
-                List<ModStateDeltaEntry> all = kv.Value;
-                for (int i = 0; i < readyPeers.Length; i++)
-                {
-                    uint peerNetId = readyPeers[i];
-                    if (!IsP2PPeerModCompatible(peerNetId, kv.Key)) continue;
-                    Guid targetPid = playerIdsByNet.TryGetValue(peerNetId, out Guid foundPid) ? foundPid : Guid.Empty;
-                    List<ModStateDeltaEntry> visible = FilterP2PVisibleDeltas(all, targetPid);
-                    if (visible.Count == 0) continue;
-                    var msg = new ModStateDeltaMsg
-                    {
-                        ModId = kv.Key,
-                        SourceNetId = sourceNetId,
-                        Entries = visible.ToArray(),
-                    };
-                    net.SendToPlayer(peerNetId, msg, DeliveryMethod.ReliableOrdered);
-                }
-            }
-        }
-
-        internal static List<ModStateDeltaEntry> FilterP2PVisibleDeltas(List<ModStateDeltaEntry> entries, Guid targetPlayerId)
-        {
-            var visible = new List<ModStateDeltaEntry>(entries != null ? entries.Count : 0);
-            if (entries == null) return visible;
-            for (int i = 0; i < entries.Count; i++)
-            {
-                ModStateDeltaEntry e = entries[i];
-                if (e == null) continue;
-                if (e.Visibility == ModVisibility.OwnerOnly &&
-                    (e.Scope != ModStateScope.Player || e.EntityGuid == Guid.Empty || e.EntityGuid != targetPlayerId))
-                {
-                    continue;
-                }
-                visible.Add(e);
-            }
-            return visible;
-        }
-
-        private static bool IsP2PPeerModCompatible(uint netId, uint modId)
-        {
-            lock (Sync)
-            {
-                if (!HandlesById.TryGetValue(modId, out ModHandle local)) return false;
-                return Endpoints.IsPeerSchemaMatch(netId, modId, local.SchemaVersion);
-            }
-        }
-
-        private static void EnsureP2PHostVesselsLocked()
-        {
-            if (_p2pHostDb == null) return;
-            List<Transform> boats = BoatLocator.FindAllBoats();
-            for (int i = 0; i < boats.Count; i++)
-            {
-                Transform b = boats[i];
-                if (b == null) continue;
-                ushort idx = BoatLocator.IndexOf(b);
-                if (idx == 0 || idx == BoatLocator.NoBoat) continue;
-                if (!_p2pHostDb.TryGetVesselByBoatIndex(idx, out _))
-                {
-                    Guid vid = new Guid(0x5341494Cu, idx, 0, 0, 0, 0, 0, 0, 0, 0, 1);
-                    _p2pHostDb.Vessels[vid] = new VesselRecord { VesselId = vid, BoatIndex = idx };
-                    _p2pHostDb.VesselByBoatIndex[idx] = vid;
-                    EntityBridge.RegisterVessel(idx, vid);
-                }
-            }
-        }
-
-        private static ModStateDeltaEntry BuildLocalPeerDirectoryEntry(uint netId, Guid playerId, ModRegistrationRecord[] mods, bool deleted)
-        {
-            byte[] payload = Array.Empty<byte>();
-            if (!deleted && mods != null)
-            {
-                using (var ms = new MemoryStream(2 + mods.Length * 6))
-                using (var bw = new BinaryWriter(ms))
-                {
-                    bw.Write((ushort)mods.Length);
-                    for (int i = 0; i < mods.Length; i++)
-                    {
-                        bw.Write(mods[i] != null ? mods[i].ModId : 0u);
-                        bw.Write(mods[i] != null ? mods[i].SchemaVersion : (ushort)0);
-                    }
-                    payload = ms.ToArray();
-                }
-            }
-            return new ModStateDeltaEntry
-            {
-                ModId = ModStateStore.SystemPeerDirectoryModId,
-                Scope = ModStateScope.Player,
-                DeltaFlags = deleted ? ModStateDeltaFlags.Deleted : ModStateDeltaFlags.FromServerPlugin,
-                Visibility = ModVisibility.Public,
-                WritePolicy = ModWritePolicy.ServerPluginOnly,
-                KeyId = 1,
-                EntityGuid = playerId,
-                EntityUInt = netId,
-                EntitySceneKey = "",
-                Revision = deleted ? 2u : 1u,
-                Value = payload,
-            };
         }
 
         private static void EnqueueCallbackForAll(ModHandle[] handles, string site, Action<ModHandle> perMod)
@@ -1789,21 +1410,6 @@ namespace SailwindCoop.ModApi
                 return false;
             }
 
-            if (coop.Net != null && coop.Net.State == LinkState.Connected)
-            {
-                var p2pRoster = coop.Net.RosterRaw;
-                if (p2pRoster != null)
-                {
-                    for (int i = 0; i < p2pRoster.Length; i++)
-                    {
-                        if (p2pRoster[i].NetId == netId && !string.IsNullOrWhiteSpace(p2pRoster[i].Name))
-                        {
-                            name = p2pRoster[i].Name;
-                            return true;
-                        }
-                    }
-                }
-            }
             return false;
         }
 
@@ -1826,18 +1432,6 @@ namespace SailwindCoop.ModApi
                     {
                         var entry = dRoster.OnlinePlayers[i];
                         if (entry != null && entry.NetId == netId)
-                            return true;
-                    }
-                }
-            }
-            if (coop.Net != null && coop.Net.State == LinkState.Connected)
-            {
-                var roster = coop.Net.RosterRaw;
-                if (roster != null)
-                {
-                    for (int i = 0; i < roster.Length; i++)
-                    {
-                        if (roster[i].NetId == netId && roster[i].State == MemberJoinState.Ready)
                             return true;
                     }
                 }
@@ -1865,19 +1459,6 @@ namespace SailwindCoop.ModApi
                             var entry = dRoster.OnlinePlayers[i];
                             if (entry != null && entry.NetId != 0u && entry.NetId != selfNet)
                                 set.Add(entry.NetId);
-                        }
-                    }
-                }
-                if (coop.Net != null && coop.Net.State == LinkState.Connected)
-                {
-                    var roster = coop.Net.RosterRaw;
-                    if (roster != null)
-                    {
-                        for (int i = 0; i < roster.Length; i++)
-                        {
-                            uint id = roster[i].NetId;
-                            if (id != 0u && id != selfNet && roster[i].State == MemberJoinState.Ready)
-                                set.Add(id);
                         }
                     }
                 }

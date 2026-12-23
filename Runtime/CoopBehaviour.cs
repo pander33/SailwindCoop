@@ -498,7 +498,6 @@ namespace SailwindCoop.Runtime
                 if (current)
                 {
                     _hasSessionLostRealtime = false;
-                    SailwindCoop.ModApi.ModApiRuntime.OnP2PClientJoined();
                 }
                 else
                 {

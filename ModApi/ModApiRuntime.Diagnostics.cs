@@ -12,8 +12,7 @@ namespace SailwindCoop.ModApi
         public string CoopVersion => Plugin.Version;
         public int BridgeVersion => CoopModApiBridgeEntry.BridgeApiVersion;
         public SessionTopology Topology { get; internal set; }
-        public int ProtocolVersion => Topology == SessionTopology.Offline ? 0 :
-            Protocol.VersionForHost(Topology != SessionTopology.LegacyP2P);
+        public int ProtocolVersion => Topology == SessionTopology.Offline ? 0 : Protocol.Version;
         public ushort SchemaVersion { get; internal set; }
         public string Status { get; internal set; }
         public string Reason { get; internal set; }
@@ -66,19 +65,15 @@ namespace SailwindCoop.ModApi
                 if (!_sessionStartedEmitted || !IsInSession || view.Topology == SessionTopology.Offline)
                     return view.Result("Pending", "AwaitSessionStart");
 
-                bool dedicated = view.Topology != SessionTopology.LegacyP2P;
-                if (dedicated)
-                {
-                    if (!Endpoints.TryGetNegotiated(h.ModId, out NegotiatedModApiEntry effective))
-                        return view.Result("MissingCapability", "NotNegotiated");
-                    if (Endpoints.IsInactive(h.ModId))
-                        return view.Result("Disabled", "InactiveInWorld");
-                    if (effective.SchemaVersion != h.SchemaVersion)
-                        return view.Result("Mismatch", "SessionSchema");
-                    if (effective.Requirement != h.Spec.Requirement)
-                        return view.Result("Mismatch", "SessionPolicy");
-                }
-                ushort endpoint = dedicated ? Endpoints.GetServerEndpointSchemaVersion(h.ModId) : (ushort)0;
+                if (!Endpoints.TryGetNegotiated(h.ModId, out NegotiatedModApiEntry effective))
+                    return view.Result("MissingCapability", "NotNegotiated");
+                if (Endpoints.IsInactive(h.ModId))
+                    return view.Result("Disabled", "InactiveInWorld");
+                if (effective.SchemaVersion != h.SchemaVersion)
+                    return view.Result("Mismatch", "SessionSchema");
+                if (effective.Requirement != h.Spec.Requirement)
+                    return view.Result("Mismatch", "SessionPolicy");
+                ushort endpoint = Endpoints.GetServerEndpointSchemaVersion(h.ModId);
                 Endpoints.CheckPeerSchemas(h.ModId, h.SchemaVersion, CurrentLocalNetId(), out bool compatible, out bool mismatch);
                 if (mismatch && h.Spec.Requirement != ModRequirementPolicy.ClientOptional)
                     return view.Result("Mismatch", "PeerSchema");
@@ -89,7 +84,7 @@ namespace SailwindCoop.ModApi
                 // A negotiated transport on its own must not turn a missing shop into a green light.
                 if (ContentMods.TryGetValue(h.ModId, out ContentPackage package))
                 {
-                    if (!dedicated || !package.Negotiated)
+                    if (!package.Negotiated)
                         return view.Result("MissingCapability", "WorldContentNotNegotiated");
                     if (!IsWorldContentReady(h.ModGuid))
                         return view.Result("Pending", "AwaitWorldContent");
@@ -97,7 +92,7 @@ namespace SailwindCoop.ModApi
                 }
                 else if (HasConsumableRegistration(h.ModGuid))
                 {
-                    if (dedicated && !_dedicatedSupply)
+                    if (!_dedicatedSupply)
                         return view.Result("MissingCapability", "ConsumablesNotNegotiated");
                     if (!IsConsumableSessionReady(h.ModGuid))
                         return view.Result("Pending", "AwaitConsumables");
@@ -172,8 +167,7 @@ namespace SailwindCoop.ModApi
                 if (session.ProtocolVersion != 0)
                     text.Append(session.Topology).Append(" ").Append(session.ProtocolVersion);
                 else
-                    text.Append("No session (P2P ").Append(Protocol.ClassicP2PVersion)
-                        .Append(", Dedicated ").Append(Protocol.Version).Append(')');
+                    text.Append("No session (protocol ").Append(Protocol.Version).Append(')');
                 if (OrderedHandles.Count == 0) text.Append("\nNo registered mods.");
                 foreach (ModHandle handle in OrderedHandles)
                 {

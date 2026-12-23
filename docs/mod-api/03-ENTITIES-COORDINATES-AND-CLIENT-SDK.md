@@ -17,7 +17,7 @@ namespace SailwindCoop.ModApi
     public enum SessionTopology : byte
     {
         Offline = 0,
-        LegacyP2P = 1,
+        // 1 was Classic P2P. It stays unused.
         EmbeddedBubble = 2,
         Dedicated = 3,
     }

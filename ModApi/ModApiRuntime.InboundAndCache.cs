@@ -24,11 +24,10 @@ namespace SailwindCoop.ModApi
                     OnReliablePacket(raw as ModPacketReliableMsg, fromPeer);
                     return true;
                 case MsgType.ModPacketUnreliable:
-                    OnUnreliablePacket(raw as ModPacketUnreliableMsg, fromPeer);
+                    OnUnreliablePacket(raw as ModPacketUnreliableMsg);
                     return true;
                 case MsgType.ModStateWrite:
-                    OnP2PModStateWrite(raw as ModStateWriteMsg, fromPeer);
-                    return true;
+                    return true; // Only the server takes writes.
                 case MsgType.ModStateDelta:
                     OnModStateDelta(raw as ModStateDeltaMsg);
                     return true;
@@ -36,7 +35,7 @@ namespace SailwindCoop.ModApi
                     OnModStateBaseline(raw as ModStateBaselineMsg);
                     return true;
                 case MsgType.ModStreamChunk:
-                    OnStreamChunk(raw as ModStreamChunkMsg, fromPeer);
+                    OnStreamChunk(raw as ModStreamChunkMsg);
                     return true;
                 default:
                     return false;
@@ -144,22 +143,8 @@ namespace SailwindCoop.ModApi
             }
             if (ReservedConsumableMessage(msg.ModId, msg.MessageId))
             {
-                HandleConsumablePacket(msg, fromPeer);
+                HandleConsumablePacket(msg);
                 return;
-            }
-
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            if (coop != null && coop.Net != null && coop.Net.Role == Role.Host && (coop.Dedicated == null || !coop.Dedicated.IsActive))
-            {
-                uint senderNet = fromPeer != null ? coop.Net.PlayerNetIdForPeer(fromPeer) : 1u;
-                if (fromPeer != null && (senderNet == 0u || senderNet == 1u)) return;
-                if (senderNet != 1u)
-                {
-                    uint explicitTarget = msg.PeerNetId;
-                    msg.PeerNetId = senderNet;
-                    RelayP2PReliableFromPeer(msg, senderNet, explicitTarget);
-                    return;
-                }
             }
 
             if (!TryGetHandleById(msg.ModId, out ModHandle handle)) return;
@@ -193,24 +178,10 @@ namespace SailwindCoop.ModApi
             }
         }
 
-        private static void OnUnreliablePacket(ModPacketUnreliableMsg msg, NetPeer fromPeer)
+        private static void OnUnreliablePacket(ModPacketUnreliableMsg msg)
         {
             if (msg == null || msg.ModId == 0u || IsWorldOperationMessage(msg.ModId, msg.MessageId) ||
                 ReservedConsumableMessage(msg.ModId, msg.MessageId)) return;
-
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            if (coop != null && coop.Net != null && coop.Net.Role == Role.Host && (coop.Dedicated == null || !coop.Dedicated.IsActive))
-            {
-                uint senderNet = fromPeer != null ? coop.Net.PlayerNetIdForPeer(fromPeer) : 1u;
-                if (fromPeer != null && (senderNet == 0u || senderNet == 1u)) return;
-                if (senderNet != 1u)
-                {
-                    uint explicitTarget = msg.PeerNetId;
-                    msg.PeerNetId = senderNet;
-                    RelayP2PUnreliableFromPeer(msg, senderNet, explicitTarget);
-                    return;
-                }
-            }
 
             if (!TryGetHandleById(msg.ModId, out ModHandle handle)) return;
             Action<ModPacketContext, ModPayloadReader> handler;
@@ -239,73 +210,6 @@ namespace SailwindCoop.ModApi
                     Invoke = () => handler(ctx, new ModPayloadReader(copy)),
                 });
             }
-        }
-
-        private static void OnP2PModStateWrite(ModStateWriteMsg msg, NetPeer fromPeer)
-        {
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            if (coop == null || coop.Net == null || coop.Net.Role != Role.Host || (coop.Dedicated != null && coop.Dedicated.IsActive))
-                return;
-
-            uint senderNet = coop.Net.PlayerNetIdForPeer(fromPeer);
-            if (senderNet == 0u || msg == null) return;
-
-            ModStateStore store;
-            Guid playerId;
-            ModRegistrationRecord[] senderMods;
-            bool admitted;
-            bool sendRejection;
-            lock (Sync)
-            {
-                store = _p2pHostStore;
-                if (store == null || !P2PRemotePeers.TryGetValue(senderNet, out P2PRemotePeerInfo info) ||
-                    P2PSchemaLocked(senderNet, msg.ModId) == 0)
-                    return;
-                long now = FallbackClock.ElapsedMilliseconds;
-                admitted = AdmitStateWriteLocked(info, msg, now);
-                // At most one extra receipt per second per peer. Immediate writes have no
-                // request callback; further rejections complete by the client's deadline.
-                sendRejection = !admitted && info.PlayerId != Guid.Empty &&
-                    msg.WriteMode == ModStateWriteMode.DurableWalTransaction &&
-                    msg.ClientRequestGuid != Guid.Empty &&
-                    info.StateWriteRejections.TryConsume(now, 1, 1, 1, 1);
-                playerId = info.PlayerId;
-                senderMods = info.Mods;
-                if (admitted) EnsureP2PHostVesselsLocked();
-            }
-
-            if (!admitted)
-            {
-                if (sendRejection && fromPeer != null)
-                {
-                    fromPeer.Send(new OperationReceiptMsg
-                    {
-                        ClientRequestGuid = msg.ClientRequestGuid,
-                        Status = (byte)OperationReceiptStatus.Rejected,
-                        ResultPayload = Encoding.UTF8.GetBytes("ModStateWrite rate limit exceeded."),
-                    }, DeliveryMethod.ReliableOrdered);
-                }
-                return;
-            }
-
-            bool ok = store.ApplyClientWrite(
-                playerId,
-                senderNet,
-                null,
-                senderIsBubbleLeader: false,
-                senderBubbleEpoch: 0u,
-                null,
-                senderMods,
-                msg,
-                NowMs(),
-                out OperationReceiptMsg receipt,
-                out List<ModStateDeltaEntry> deltas);
-
-            if (receipt != null && fromPeer != null)
-                fromPeer.Send(receipt, DeliveryMethod.ReliableOrdered);
-
-            if (ok && deltas != null && deltas.Count > 0)
-                BroadcastP2PHostDeltas(senderNet, deltas);
         }
 
         private static void OnModStateDelta(ModStateDeltaMsg msg)
@@ -373,9 +277,6 @@ namespace SailwindCoop.ModApi
                     ApplyDeltaEntryLocked(e, isBaseline: true);
                 }
 
-                if (asm.Reason == ModBaselineReason.WorldJoin && _p2pClientAwaitingInitialBaseline && !_sessionStartedEmitted)
-                    EmitP2PClientSessionStartedLocked();
-
                 ModHandle[] snapshot = OrderedHandles.ToArray();
                 if (asm.Reason == ModBaselineReason.BubblePrewarm)
                 {
@@ -423,21 +324,9 @@ namespace SailwindCoop.ModApi
             }
         }
 
-        private static void OnStreamChunk(ModStreamChunkMsg chunk, NetPeer fromPeer)
+        private static void OnStreamChunk(ModStreamChunkMsg chunk)
         {
             if (chunk == null || chunk.ModId == 0u) return;
-
-            CoopBehaviour coop = CoopBehaviour.Instance;
-            if (coop != null && coop.Net != null && coop.Net.Role == Role.Host && (coop.Dedicated == null || !coop.Dedicated.IsActive))
-            {
-                uint senderNet = fromPeer != null ? coop.Net.PlayerNetIdForPeer(fromPeer) : 1u;
-                if (fromPeer != null && (senderNet == 0u || senderNet == 1u)) return;
-                if (senderNet != 1u)
-                {
-                    RelayP2PStreamChunk(chunk, senderNet);
-                    return;
-                }
-            }
 
             if (chunk.Stage == ModStreamStage.CreditAck)
                 return;

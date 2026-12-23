@@ -22,7 +22,7 @@ namespace SailwindCoop.ModBridge
 
     internal sealed partial class CoopModBridge
     {
-        public const byte TopologyOffline = 0, TopologyLegacyP2P = 1, TopologyEmbeddedBubble = 2, TopologyDedicated = 3;
+        public const byte TopologyOffline = 0, TopologyEmbeddedBubble = 2, TopologyDedicated = 3;
         public const byte ScopeGlobal = 0, ScopeVessel = 1, ScopeItem = 2, ScopePlayer = 3, ScopeScene = 4;
         public const byte WorldOptional = 0, WorldRequired = 1, WorldInactive = 2;
 

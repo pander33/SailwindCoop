@@ -119,8 +119,8 @@ internal static partial class ScopeBridgeSmoke
         Check(B.HasConfirmedBindingView && B.OpenConfirmedBindingView(Id, B.ScopeVessel, Counters.BoatId) == null,
             "optional confirmed read capability opens no registration or session offline");
         Check(Counters.RunsIn(B.TopologyDedicated) && Counters.RunsIn(B.TopologyEmbeddedBubble) &&
-            !Counters.RunsIn(B.TopologyOffline) && !Counters.RunsIn(B.TopologyLegacyP2P),
-            "counters run on a standalone server and for the player who hosts the world, never in Solo or Classic");
+            !Counters.RunsIn(B.TopologyOffline),
+            "counters run on a standalone server and for the player who hosts the world, never in Solo");
         Guid hull = Guid.NewGuid(), secondHull = Guid.NewGuid();
         var a = new CounterPeer(plugin, "examples.tests.counter-a", 3, hull) { Hours = 48, BoatLead = true, WorldLead = true };
         var b = new CounterPeer(plugin, "examples.tests.counter-b", 9, secondHull) { Hours = 48, BoatLead = true };

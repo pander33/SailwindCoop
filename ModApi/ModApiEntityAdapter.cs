@@ -246,7 +246,6 @@ namespace SailwindCoop.ModApi
             if (netId == 0u) return false;
             CoopBehaviour coop = CoopBehaviour.Instance;
             PlayerSync players = coop != null ? coop.Players : null;
-            CoopNet net = coop != null ? coop.Net : null;
 
             uint localNet = SessionGateway.LocalNetId();
             bool isLocal = netId == localNet;
@@ -285,10 +284,6 @@ namespace SailwindCoop.ModApi
                     name = isLocal
                         ? (coop.Dedicated.LocalPlayerName ?? ("Player " + netId))
                         : ("Player " + netId);
-                }
-                else if (net != null)
-                {
-                    name = net.GetPlayerName(netId) ?? "";
                 }
             }
             info = new ModPlayerInfo

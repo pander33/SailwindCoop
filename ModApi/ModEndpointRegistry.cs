@@ -10,7 +10,7 @@ namespace SailwindCoop.ModApi
 {
     /// <summary>
     /// Tracks negotiated and dynamically advertised server plugin endpoints (system key 0x53574550),
-    /// custom server pier berths, and per-peer mod schemas / identities across Dedicated and LegacyP2P sessions.
+    /// custom server pier berths, and per-peer mod schemas / identities of a WorldServer session.
     /// Callers synchronize access under ModApiRuntime's lock.
     /// </summary>
     internal sealed class ModEndpointRegistry
@@ -81,7 +81,7 @@ namespace SailwindCoop.ModApi
         internal bool IsInactive(uint modId) => _dedicatedSession && TryGetNegotiated(modId, out NegotiatedModApiEntry e) &&
             ModWorldPolicy.StatusFromFlags(e.NegotiatedFlags) == ModWorldStatus.Inactive;
 
-        // A server endpoint and a remote player are distinct capabilities (P2P host = player 1).
+        // A server endpoint and a remote player are distinct capabilities.
         internal void CheckPeerSchemas(uint modId, ushort schemaVersion, uint selfNetId,
             out bool compatible, out bool mismatch)
         {
@@ -140,7 +140,7 @@ namespace SailwindCoop.ModApi
         public bool IsPeerCompatible(uint modId, ushort schemaVersion, uint peerNetId)
         {
             if (peerNetId == 0u || IsInactive(modId)) return false;
-            // Classic's host is an ordinary mod peer; Dedicated/Embedded reserve 1 for the server.
+            // 1 is the server, not a player.
             if (peerNetId == 1u && _dedicatedSession)
             {
                 if (_hasServerEndpointsAdvertisement)
@@ -164,25 +164,6 @@ namespace SailwindCoop.ModApi
         {
             if (netId != 0u && playerId != Guid.Empty)
                 _peerPlayerIdByNetId[netId] = playerId;
-        }
-
-        public void RegisterP2PPeer(uint netId, Guid playerId, ModRegistrationRecord[] mods)
-        {
-            if (netId == 0u) return;
-            if (playerId != Guid.Empty)
-                _peerPlayerIdByNetId[netId] = playerId;
-
-            var map = new Dictionary<uint, ushort>();
-            if (mods != null)
-            {
-                for (int i = 0; i < mods.Length; i++)
-                {
-                    ModRegistrationRecord r = mods[i];
-                    if (r != null && r.ModId != 0u)
-                        map[r.ModId] = r.SchemaVersion == 0 ? (ushort)1 : r.SchemaVersion;
-                }
-            }
-            _peerModSchemasByNetId[netId] = map;
         }
 
         public void RemovePeer(uint netId)
