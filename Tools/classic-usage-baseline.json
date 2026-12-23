@@ -1,7 +1,7 @@
 {
-  "CoopNet": 62,
-  "Role.Host/Client": 93,
-  "IsP2PHost": 14,
+  "CoopNet": 54,
+  "Role.Host/Client": 92,
+  "IsP2PHost": 11,
   "IsP2PClientOrDedicated": 0,
   "RelayBubbleOrP2P": 0,
   "_legacyIsHost": 0,

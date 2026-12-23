@@ -457,7 +457,7 @@ internal static partial class Program
         }
         if (args.Contains("--classic-mission-reward-only"))
         {
-            Test("Classic guests project legitimate zero-coin freight rewards", VerifyClassicZeroPayoutReward);
+            Test("a delivery reward goes to the server and comes back as a projection", VerifyMissionRewardRoute);
             Test("Money hand confirmation uses the repainted terms and matching generation", VerifyExactMoneyOfferUi);
             Console.WriteLine("Runtime Classic mission rewards and hand offers: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
@@ -641,7 +641,7 @@ internal static partial class Program
             }
             RunDedicatedParityTests(dir);
             Test("Native cart profiles are cached and abort failed payments", VerifyNativeSailwindBuildUsage);
-            Test("Classic guests project legitimate zero-coin freight rewards", VerifyClassicZeroPayoutReward);
+            Test("a delivery reward goes to the server and comes back as a projection", VerifyMissionRewardRoute);
             Test("Money hand confirmation uses the repainted terms and matching generation", VerifyExactMoneyOfferUi);
             Test("world pause keeps the clock held until the last reason clears", () => {
                 var clock = new WorldPauseClock();

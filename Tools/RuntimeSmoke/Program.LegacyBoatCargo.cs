@@ -119,7 +119,7 @@ internal static partial class Program
         var mission = plugin.GetType("SailwindCoop.Sync.MissionSync", true);
         var session = plugin.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
         var roster = plugin.GetType("SailwindCoop.Net.CrewRosterStateMsg", true);
-        var sync = Activator.CreateInstance(mission, new object[] { null });
+        var sync = Activator.CreateInstance(mission, nonPublic: true);
         var ded = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(session);
         var crew = Guid.NewGuid();
         var crewRoster = Activator.CreateInstance(roster);

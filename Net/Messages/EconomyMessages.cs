@@ -130,8 +130,8 @@ namespace SailwindCoop.Net
         }
     }
 
-    /// <summary>Host → client: the full shared mission journal (read-only mirror). Slots not listed are
-    /// empty on the client. Built from <c>PlayerMissions.missions[i].PrepareSaveData()</c>.</summary>
+    /// <summary>A list of missions, carried inside the Postal Expansion offer board. As a message of its own
+    /// (the Classic journal) it is retired: nothing sends or handles it.</summary>
     public sealed class MissionJournalMsg : INetMessage
     {
         public MissionEntry[] Missions = System.Array.Empty<MissionEntry>();
@@ -197,8 +197,7 @@ namespace SailwindCoop.Net
         public bool PostalLetter;
         public int PostalOriginRep, PostalDestinationRep;
         public bool LocalDelivery;
-        // Captured from the native Mission instance, not serialized. Older
-        // peers still receive the same reward record and Classic is unchanged.
+        // Captured from the native Mission instance, not serialized.
         internal int NativeMissionSlot = -1;
 
         // A prepared settlement includes only the display region in the
@@ -208,13 +207,6 @@ namespace SailwindCoop.Net
         internal bool IsPreparedActorLog => Region >= 0 && Region < 4 && Amount >= 0 &&
             GoodPrefabIndex > 0 && ExpectedReward >= Amount && !LocalDelivery && !PostalLetter &&
             OriginRegion == -1 && DestinationRegion == -1;
-
-        // Classic already sends a host-confirmed zero share when a tiny reward
-        // does not divide among all players. Require the existing ordinary freight
-        // metadata, rather than treating an empty notice as a completed delivery.
-        internal bool IsClassicZeroDelivery => Amount == 0 && !LocalDelivery && !PostalLetter &&
-            Region >= 0 && Region < 4 && DestinationRegion == Region && OriginRegion >= -1 && OriginRegion < 4 &&
-            GoodPrefabIndex > 0 && ExpectedReward >= 0 && !string.IsNullOrEmpty(DestinationName);
 
         public MsgType Type => MsgType.MissionReward;
 

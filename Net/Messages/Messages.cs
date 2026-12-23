@@ -55,7 +55,7 @@ namespace SailwindCoop.Net
         CargoResult = 67,      // host -> client : cargo load/unload outcome; withdraw tells the client to take the item
         StormState = 68,       // host -> client : wandering-storm positions + active flags (re-anchor drift)
         SleepState = 69,       // host -> client : host fell asleep / woke (shared blackout + time-skip)
-        MissionJournal = 70,   // host -> client : the shared mission journal (read-only mirror)
+        MissionJournal = 70,   // retired as a message, do not reuse; its body is part of the Postal offer board
         MissionReward = 71,    // host -> client : credit a mission delivery payout to the client's own wallet
         MissionAccept = 72,    // client -> host : "accept THIS mission" (full spec — offers differ per machine)
         MissionAbandon = 73,   // client -> host : "abandon the mission in slot N"

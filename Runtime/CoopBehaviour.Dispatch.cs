@@ -347,9 +347,6 @@ namespace SailwindCoop.Runtime
                 case MsgType.SleepState:
                     Sleep.OnSleepState((SleepStateMsg)msg, fromPeer);
                     break;
-                case MsgType.MissionJournal:
-                    Missions.OnMissionJournal((MissionJournalMsg)msg, fromPeer);
-                    break;
                 case MsgType.MissionReward:
                     Missions.OnMissionReward((MissionRewardMsg)msg, fromPeer);
                     break;
@@ -489,7 +486,6 @@ namespace SailwindCoop.Runtime
                         {
                             Shipyard.SendBaseline(fromPeer);
                             Items.SendTradeSaleBaseline();
-                            Missions.SendBaseline(fromPeer);
                             ResendBoatState();
                             legacyTransport.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);
                         }
