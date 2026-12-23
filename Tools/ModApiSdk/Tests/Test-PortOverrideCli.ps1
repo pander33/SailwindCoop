@@ -77,6 +77,13 @@ try {
     Assert-True ($limit.ports[0].authoredAnchorageColumns -eq 64) 'Explicit grid at the author budget did not resolve.'
     $null = Check-Json (Anchorage-Input ('"colOffsets":[' + $list65 + ']')) 1 'author.*64'
     $null = Check-Json (Anchorage-Input '"columns":64,"colSpacing":1e38') 1 'non-finite'
+    function Anchorage-At([string]$Fields) { return '{"ports":[{"portIndex":200,"portPos":[1,2],"anchorage":{' + $Fields + '}}]}' }
+    $overflow = Check-Json (Anchorage-At '"origin":[2e38,0,0],"waterward":[1,0,0],"baseDist":2e38,"columns":1') 1 'row 0, column 0.*non-finite' -NoRetained
+    Assert-True (($overflow.errors -join ' ') -match 'fallback.*non-finite') 'The last-resort anchorage also overflows.'
+    $null = Check-Json (Anchorage-At '"origin":[0,0,0],"waterward":[0,0,1],"rowStep":2e37,"columns":1') 1 'row [1-9][0-9]?, column 0.*non-finite'
+    $null = Check-Json (Anchorage-At '"origin":[2e38,0,0],"waterward":[0,0,1],"lateral":[1,0,0],"colOffsets":[0,2e38]') 1 'row 0, column 1.*non-finite'
+    $null = Check-Json (Anchorage-At '"origin":[1e38,0,0],"waterward":[1,0,0],"baseDist":1e38,"rowStep":1e35,"columns":2') 0
+    $null = Check-Json (Anchorage-At '"origin":[2e38,0,0],"waterward":[-1,0,0],"baseDist":2e38,"columns":1') 0
     $null = Check-Json '{' 1 'JSON|open|depth'
     [IO.File]::WriteAllText($file, $sample, $enc)
     $plain = & dotnet $server --check-port-override $file

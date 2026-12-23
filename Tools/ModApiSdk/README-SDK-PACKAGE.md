@@ -181,7 +181,9 @@ For a regular anchorage grid, supply a column count and spacing. For an explicit
 The report gives the effective authored column count. The checker accepts at most **64 columns
 per anchorage** in either form: 256 bytes of offsets and at most 1,600 grid candidates in the current
 25-row spawn search (the bundled surveyed anchorages use 4–5 columns). This is an **authoring-tool
-budget**, not a new game, persistence, or protocol limit; the runtime decoder has not changed.
+budget**, not a new game, persistence, or protocol limit. The checker evaluates the same X/Z
+positions as WorldServer, including the last-resort fallback. It rejects a grid if a position is
+not finite, even when each input number is finite. The runtime decoder and spawn order are unchanged.
 
 **Moving a port center does not replace its surveyed berths.** WorldServer checks the vanilla berths
 before added ones; the old coast can still be selected. To reject any touched port with a retained

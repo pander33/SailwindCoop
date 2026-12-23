@@ -139,12 +139,10 @@ namespace SailwindCoop.Server
                 int? authoredAnchorageColumns = null;
                 if (customAnchorage != null)
                 {
-                    // Input counts were bounded before the catalog was applied. Inspect the actual
-                    // resolver; finite scalar inputs can still overflow when spacing a regular grid.
-                    var offsets = customAnchorage.ResolveColOffsets();
-                    authoredAnchorageColumns = offsets.Length;
-                    if (offsets.Any(n => !float.IsFinite(n))) report.Issue(path + ".anchorage.colSpacing",
-                        "WorldServer resolves non-finite column offsets; reduce the spacing or use finite explicit colOffsets.");
+                    // Counts were bounded before decoding. Occupancy can select any cell or the fallback.
+                    var grid = VesselSpawnService.ResolveCustomAnchorageGrid(id, customAnchorage);
+                    authoredAnchorageColumns = grid.ColOffsets.Length;
+                    CheckGridPositions(grid, path + ".anchorage", report);
                 }
                 var first = actual.Count == 0 ? null : new { position = new[] { actual[0].Pos.x, actual[0].Pos.y, actual[0].Pos.z }, bollard = actual[0].BollardA };
                 report.Ports.Add(new { portIndex = id, name = port.Name, region = port.Region, positionXZ = new[] { port.X, port.Z },
@@ -171,6 +169,25 @@ namespace SailwindCoop.Server
                 if (moved && anchorage == "surveyed") report.Issue(path + ".anchorage",
                     "The unchanged surveyed anchorage can still be used. Provide the relocated anchorage if required.", false);
             }
+        }
+
+        private static void CheckGridPositions(VesselSpawnService.HarbourAnchorageSpec grid, string path, Report report)
+        {
+            if (grid.ColOffsets.Any(n => !float.IsFinite(n))) report.Issue(path + ".colSpacing",
+                "WorldServer resolves non-finite column offsets; reduce the spacing or use finite explicit colOffsets.");
+
+            var fallback = grid.FallbackPosition();
+            if (!float.IsFinite(fallback.x) || !float.IsFinite(fallback.z)) report.Issue(path,
+                "The WorldServer fallback has non-finite X/Z; reduce the origin, base distance, or row spacing.");
+
+            for (int row = 0; row < VesselSpawnService.HarbourAnchorageSpec.RowCount; row++)
+                for (int column = 0; column < grid.ColOffsets.Length; column++)
+                {
+                    var candidate = grid.CandidateAt(row, column);
+                    if (float.IsFinite(candidate.x) && float.IsFinite(candidate.z)) continue;
+                    report.Issue(path, FormattableString.Invariant($"WorldServer row {row}, column {column} (zero-based) has non-finite X/Z; reduce the origin, base distance, spacing, or offsets."));
+                    return; // identify the first bad cell without flooding the author
+                }
         }
 
         private static bool Fields(JsonElement row, string path, Report r, string names)

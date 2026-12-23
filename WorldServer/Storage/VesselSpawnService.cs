@@ -52,7 +52,7 @@ namespace SailwindCoop.WorldServer
         public const float PierBerthOccupancyRadius = 6.5f;
         public const float SurveyedPortMatchRadiusMeters = 650f;
 
-        private readonly struct HarbourAnchorageSpec
+        internal readonly struct HarbourAnchorageSpec
         {
             public readonly int PortIndex;
             public readonly int Region;
@@ -87,6 +87,22 @@ namespace SailwindCoop.WorldServer
                 RowStep = rowStep;
                 WaterlineY = waterlineY;
                 DefaultRot = defaultRot;
+            }
+
+            internal const int RowCount = 25;
+
+            internal Vector3 CandidateAt(int row, int column)
+            {
+                Vector3 position = Origin + Waterward * (BaseDist + RowStep * row) + Lateral * ColOffsets[column];
+                position.y = WaterlineY;
+                return position;
+            }
+
+            internal Vector3 FallbackPosition()
+            {
+                Vector3 position = Origin + Waterward * Math.Max(36f, BaseDist + RowStep);
+                position.y = WaterlineY;
+                return position;
             }
         }
 
@@ -574,17 +590,7 @@ namespace SailwindCoop.WorldServer
         {
             if (portCatalog != null && portCatalog.TryGetCustomAnchorageForPort(portIndex, out AnchorageSpec customSpec) && customSpec != null)
             {
-                var grid = new HarbourAnchorageSpec(
-                    portIndex,
-                    0,
-                    customSpec.Origin,
-                    NormalizeFlatOrDefault(customSpec.Waterward, new Vector3(0f, 0f, -1f)),
-                    NormalizeFlatOrDefault(customSpec.Lateral, new Vector3(1f, 0f, 0f)),
-                    customSpec.ResolveColOffsets(),
-                    customSpec.BaseDist,
-                    customSpec.RowSpacing,
-                    customSpec.WaterlineY,
-                    NormalizeOrIdentity(customSpec.Rot));
+                var grid = ResolveCustomAnchorageGrid(portIndex, customSpec);
                 pose = ScanAnchorageGrid(db, grid, clearanceMeters, avoidPos, excludeVesselId, vesselCatalog);
                 defaultRot = grid.DefaultRot;
                 return true;
@@ -602,6 +608,13 @@ namespace SailwindCoop.WorldServer
             defaultRot = Quaternion.identity;
             return false;
         }
+
+        internal static HarbourAnchorageSpec ResolveCustomAnchorageGrid(int portIndex, AnchorageSpec spec) =>
+            new HarbourAnchorageSpec(
+                portIndex, 0, spec.Origin,
+                NormalizeFlatOrDefault(spec.Waterward, new Vector3(0f, 0f, -1f)),
+                NormalizeFlatOrDefault(spec.Lateral, new Vector3(1f, 0f, 0f)),
+                spec.ResolveColOffsets(), spec.BaseDist, spec.RowSpacing, spec.WaterlineY, NormalizeOrIdentity(spec.Rot));
 
         private static Vector3 NormalizeFlatOrDefault(Vector3 v, Vector3 fallback)
         {
@@ -900,19 +913,16 @@ namespace SailwindCoop.WorldServer
             Guid excludeVesselId = default,
             VesselCatalogService vesselCatalog = null)
         {
-            for (int row = 0; row <= 24; row++)
+            for (int row = 0; row < HarbourAnchorageSpec.RowCount; row++)
             {
                 for (int c = 0; c < spec.ColOffsets.Length; c++)
                 {
-                    Vector3 candidate = spec.Origin + spec.Waterward * (spec.BaseDist + spec.RowStep * row) + spec.Lateral * spec.ColOffsets[c];
-                    candidate.y = spec.WaterlineY;
+                    Vector3 candidate = spec.CandidateAt(row, c);
                     if (IsAnchoragePoseClear(db, candidate, clearanceMeters, avoidPos, excludeVesselId, vesselCatalog))
                         return candidate;
                 }
             }
-            Vector3 fallback = spec.Origin + spec.Waterward * Math.Max(36f, spec.BaseDist + spec.RowStep);
-            fallback.y = spec.WaterlineY;
-            return fallback;
+            return spec.FallbackPosition();
         }
 
         private static bool IsAnchoragePoseClear(
