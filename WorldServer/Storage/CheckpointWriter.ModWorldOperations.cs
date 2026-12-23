@@ -17,6 +17,11 @@ namespace SailwindCoop.WorldServer
         // This is the point of no return for older binaries: after it they refuse the world.
         internal void FenceOptionalFeature(WorldDatabase db, DurableWorldFeatures feature)
         {
+            lock (_filesGate) FenceOptionalFeatureLocked(db, feature);
+        }
+
+        private void FenceOptionalFeatureLocked(WorldDatabase db, DurableWorldFeatures feature)
+        {
             if (feature == DurableWorldFeatures.None || (feature & ~DurableWorldLayout.Promotable) != 0)
                 throw new ArgumentOutOfRangeException(nameof(feature));
             if (_lockStream == null || db == null || !db.IsDurableCommandWorld ||

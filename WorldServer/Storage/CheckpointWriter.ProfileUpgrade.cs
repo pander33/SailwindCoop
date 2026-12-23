@@ -82,6 +82,11 @@ namespace SailwindCoop.WorldServer
 
         internal void FencePrivateProfileCheckpoint()
         {
+            lock (_filesGate) FencePrivateProfileCheckpointLocked();
+        }
+
+        private void FencePrivateProfileCheckpointLocked()
+        {
             if (Path.GetFileName(TemplatePath(_worldDir)) == Pro6TemplateName)
             {
                 if (!_profileFenceFlushed) { SyncStorageDirectory(_worldDir); _profileFenceFlushed = true; }

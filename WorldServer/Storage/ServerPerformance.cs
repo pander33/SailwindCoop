@@ -9,7 +9,7 @@ namespace SailwindCoop.WorldServer
     internal sealed class ServerPerformance
     {
         private long _tickCount, _overBudget, _deadlineResets, _checkpointCount;
-        private double _maxTickMs, _maxDelayMs, _maxPollGapMs, _maxCheckpointMs;
+        private double _maxTickMs, _maxDelayMs, _maxPollGapMs, _maxCheckpointMs, _lastCheckpointBlockedMs, _maxCheckpointBlockedMs;
         private double _snapshotMs, _writeMs, _verifyMs, _pruneMs, _lastCheckpointMs;
         private readonly long[] _joinRejects = new long[byte.MaxValue + 1];
         private long _joinDeadlineCount, _scopedResnapshotCount;
@@ -93,6 +93,13 @@ namespace SailwindCoop.WorldServer
             _adminBaseline = adminBaseline;
         }
 
+        // How long the world itself stood still. A periodic save is written while the world runs.
+        internal void RecordCheckpointBlocked(long ticks)
+        {
+            _lastCheckpointBlockedMs = Ms(ticks);
+            _maxCheckpointBlockedMs = Math.Max(_maxCheckpointBlockedMs, _lastCheckpointBlockedMs);
+        }
+
         internal Dictionary<string, object> ToStatus()
         {
             // Nearest rank over the last 1024 completed ticks. No sorting,
@@ -144,6 +151,8 @@ namespace SailwindCoop.WorldServer
             { "checkpointCount", _checkpointCount },
             { "maxCheckpointMs", _maxCheckpointMs },
             { "lastCheckpointMs", _lastCheckpointMs },
+            { "lastCheckpointBlockedMs", _lastCheckpointBlockedMs },
+            { "maxCheckpointBlockedMs", _maxCheckpointBlockedMs },
             { "lastCheckpointAdminBaseline", _adminBaseline },
             { "lastSnapshotMs", _snapshotMs },
             // Excludes checking the old generation, includes serialization and publication.

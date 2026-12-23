@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.IO;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
 using SailwindCoop.Sync;
 
 namespace SailwindCoop.WorldServer
@@ -70,6 +73,31 @@ namespace SailwindCoop.WorldServer
             return WriteAndPruneCheckpoint(config, modApi, beforeWriteCallback, adminBaseline, null);
         }
 
+        private enum CheckpointKind { Ordinary, AdminBaseline, EmbeddedStop }
+
+        // One consistent cut of the world. It shares nothing mutable with the live database.
+        private sealed class CapturedCheckpoint
+        {
+            internal WorldDatabase World;
+            internal List<OperationReceiptRecord> Receipts;
+            internal CheckpointKind Kind;
+            internal int KeepGenerations;
+            internal long Started, Captured;
+        }
+
+        private sealed class PublishedCheckpoint
+        {
+            internal CapturedCheckpoint Cut;
+            internal GenerationManifest Manifest;
+            internal Exception Failure, RetentionFailure;
+            internal ulong MinRetainedOperation;
+            internal long Written, Pruned, WriteVerificationTicks;
+        }
+
+        // Both change only under the writer lock. The running save never requests that lock.
+        private Task<PublishedCheckpoint> _periodic;
+        private long _periodicBlockedTicks;
+
         internal GenerationManifest WriteAndPruneCheckpoint(ServerConfig config, ModStateStore modApi,
             Action beforeWriteCallback, bool adminBaseline, Action<WorldDatabase> prepareSnapshot,
             bool verifyEmbeddedStop = false)
@@ -77,13 +105,80 @@ namespace SailwindCoop.WorldServer
             // Snapshot, receipt cut, publication and WAL retention must observe one writer order.
             // Avoid a second lock around publish: some validated callers already hold the writer lock.
             lock (_snapshotSync)
-                return CaptureAndPublish(config, modApi, beforeWriteCallback, adminBaseline, prepareSnapshot, verifyEmbeddedStop);
+            {
+                if (Database == null || Checkpoints == null || _disposed) return null;
+                long start = Stopwatch.GetTimestamp();
+                Wal?.EnsureCheckpointable();
+                CompletePeriodicCheckpoint();
+                var cut = Capture(config, modApi, beforeWriteCallback, prepareSnapshot,
+                    adminBaseline ? CheckpointKind.AdminBaseline :
+                    verifyEmbeddedStop ? CheckpointKind.EmbeddedStop : CheckpointKind.Ordinary);
+                var published = Publish(cut);
+                Settle(published);
+                Performance.RecordCheckpointBlocked(Stopwatch.GetTimestamp() - start);
+                return published.Manifest;
+            }
         }
 
-        private GenerationManifest CaptureAndPublish(ServerConfig config, ModStateStore modApi,
-            Action beforeWriteCallback, bool adminBaseline, Action<WorldDatabase> prepareSnapshot, bool verifyEmbeddedStop)
+        /// <summary>
+        /// Takes the cut now and leaves the file work to another thread, so the tick, which is the game's
+        /// frame for an Embedded host, does not wait for the disk. Until the new generation is published,
+        /// the previous one and the whole journal remain the recovery point.
+        /// </summary>
+        /// <returns>False while the previous periodic save is still being written.</returns>
+        internal bool TryBeginPeriodicCheckpoint(ServerConfig config, ModStateStore modApi, Action beforeWriteCallback)
         {
-            if (Database == null || Checkpoints == null || _disposed) return null;
+            lock (_snapshotSync)
+            {
+                if (_periodic != null) return false;
+                if (Database == null || Checkpoints == null || _disposed) return true;
+                long start = Stopwatch.GetTimestamp();
+                var cut = Capture(config, modApi, beforeWriteCallback, null, CheckpointKind.Ordinary);
+                _periodic = Task.Factory.StartNew(() => Publish(cut), CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                _periodicBlockedTicks = Stopwatch.GetTimestamp() - start;
+                return true;
+            }
+        }
+
+        /// <summary>Applies a finished periodic save, or returns null. Throws what the save failed with.</summary>
+        internal GenerationManifest TakeFinishedPeriodicCheckpoint()
+        {
+            lock (_snapshotSync)
+                return _periodic != null && _periodic.IsCompleted ? SettlePeriodic() : null;
+        }
+
+        private GenerationManifest SettlePeriodic()
+        {
+            long start = Stopwatch.GetTimestamp();
+            var published = _periodic.Result; // Waits for a running save. Publish itself never throws.
+            _periodic = null;
+            Settle(published);
+            Performance.RecordCheckpointBlocked(_periodicBlockedTicks + Stopwatch.GetTimestamp() - start);
+            return published.Manifest;
+        }
+
+        /// <summary>
+        /// Waits for a running periodic save, because the caller needs the newest cut on disk. An ordinary
+        /// failure is only logged: the caller's own save follows and reports its own result.
+        /// </summary>
+        internal GenerationManifest CompletePeriodicCheckpoint()
+        {
+            lock (_snapshotSync)
+            {
+                if (_periodic == null) return null;
+                try { return SettlePeriodic(); }
+                catch (Exception e) when (!(e is WalRecoveryRequiredException) && !(e is CheckpointPublicationUncertainException))
+                {
+                    Log("[Save] Periodic checkpoint failed: " + e.Message);
+                    return null;
+                }
+            }
+        }
+
+        private CapturedCheckpoint Capture(ServerConfig config, ModStateStore modApi, Action beforeWriteCallback,
+            Action<WorldDatabase> prepareSnapshot, CheckpointKind kind)
+        {
             Wal?.EnsureCheckpointable();
             long start = Stopwatch.GetTimestamp();
             beforeWriteCallback?.Invoke();
@@ -94,44 +189,67 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidOperationException("Cannot checkpoint an unapplied WAL operation.");
             var snapshot = Database.CloneSnapshot();
             prepareSnapshot?.Invoke(snapshot);
-            var receipts = Receipts.Snapshot();
-            long snapshotDone = Stopwatch.GetTimestamp();
-            long previousVerifyTicks = Checkpoints.VerificationTicks;
-            GenerationManifest manifest;
+            return new CapturedCheckpoint
+            {
+                World = snapshot, Receipts = Receipts.Snapshot(), Kind = kind,
+                KeepGenerations = config.CheckpointKeepGenerations,
+                Started = start, Captured = Stopwatch.GetTimestamp(),
+            };
+        }
+
+        // May run on another thread: it uses the cut and the checkpoint files, never the live world, the WAL or the log.
+        private PublishedCheckpoint Publish(CapturedCheckpoint cut)
+        {
+            var result = new PublishedCheckpoint { Cut = cut };
             try
             {
-                manifest = adminBaseline ? Checkpoints.WriteAdminBaseline(snapshot, receipts) :
-                    verifyEmbeddedStop ? Checkpoints.WriteEmbeddedMenuStopCheckpoint(snapshot, receipts) :
-                    Checkpoints.WriteCheckpoint(snapshot, receipts);
-            }
-            catch (CheckpointPublicationUncertainException error) when (Wal != null)
-            {
-                // Both pointers and the WAL must survive an uncertain rename.
-                // Reuse the normal writer recovery gate: no retention, retry,
-                // outputs, plugin reads or gameplay until a verified reopen.
-                throw Wal.RequireRecoveryForCheckpointPublication(error);
-            }
-            long written = Stopwatch.GetTimestamp();
-            // Retention also verifies generations. Its verification belongs in
-            // prune time, not in the write-phase subtraction.
-            long writeVerificationTicks = Checkpoints.VerificationTicks - previousVerifyTicks;
-            if (config.CheckpointKeepGenerations > 0)
-            {
-                try
+                long previousVerifyTicks = Checkpoints.VerificationTicks;
+                result.Manifest = cut.Kind == CheckpointKind.AdminBaseline ? Checkpoints.WriteAdminBaseline(cut.World, cut.Receipts) :
+                    cut.Kind == CheckpointKind.EmbeddedStop ? Checkpoints.WriteEmbeddedMenuStopCheckpoint(cut.World, cut.Receipts) :
+                    Checkpoints.WriteCheckpoint(cut.World, cut.Receipts);
+                result.Written = result.Pruned = Stopwatch.GetTimestamp();
+                // Retention also verifies generations. Its verification belongs in
+                // prune time, not in the write-phase subtraction.
+                result.WriteVerificationTicks = Checkpoints.VerificationTicks - previousVerifyTicks;
+                if (cut.KeepGenerations > 0)
                 {
-                    Checkpoints.PruneOldGenerations(config.CheckpointKeepGenerations, out ulong minRetainedOpId);
-                    if (minRetainedOpId > 0UL)
-                        Wal?.PruneCoveredSegments(minRetainedOpId);
-                }
-                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
-                {
-                    // Retention is housekeeping, not the durability of an already published checkpoint.
-                    try { _log?.Invoke("[Save] Checkpoint published; retention cleanup failed: " + e.Message); } catch { }
+                    try { Checkpoints.PruneOldGenerations(cut.KeepGenerations, out result.MinRetainedOperation); }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                    {
+                        // Retention is housekeeping, not the durability of an already published checkpoint.
+                        result.RetentionFailure = e;
+                        result.MinRetainedOperation = 0UL;
+                    }
+                    result.Pruned = Stopwatch.GetTimestamp();
                 }
             }
-            Performance.RecordCheckpoint(start, snapshotDone, written, Stopwatch.GetTimestamp(),
-                writeVerificationTicks, adminBaseline);
-            return manifest;
+            catch (Exception e) { result.Failure = e; }
+            return result;
+        }
+
+        private void Settle(PublishedCheckpoint published)
+        {
+            // Both pointers and the WAL must survive an uncertain rename.
+            // Reuse the normal writer recovery gate: no retention, retry,
+            // outputs, plugin reads or gameplay until a verified reopen.
+            if (published.Failure is CheckpointPublicationUncertainException uncertain && Wal != null)
+                throw Wal.RequireRecoveryForCheckpointPublication(uncertain);
+            if (published.Failure != null) ExceptionDispatchInfo.Capture(published.Failure).Throw();
+            var retentionFailure = published.RetentionFailure;
+            if (published.MinRetainedOperation > 0UL)
+            {
+                try { Wal?.PruneCoveredSegments(published.MinRetainedOperation); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { retentionFailure = e; }
+            }
+            if (retentionFailure != null)
+                Log("[Save] Checkpoint published; retention cleanup failed: " + retentionFailure.Message);
+            Performance.RecordCheckpoint(published.Cut.Started, published.Cut.Captured, published.Written, published.Pruned,
+                published.WriteVerificationTicks, published.Cut.Kind == CheckpointKind.AdminBaseline);
+        }
+
+        private void Log(string line)
+        {
+            try { _log?.Invoke(line); } catch { }
         }
 
         internal static void BackupBeforeUpgrade(string world, GenerationManifest expected)
@@ -206,6 +324,8 @@ namespace SailwindCoop.WorldServer
         {
             if (_disposed) return;
             _disposed = true;
+            // The folder stays locked until a running save has finished with it.
+            try { _periodic?.Wait(); } catch { }
             try { Wal?.Dispose(); } catch { }
             try { Checkpoints?.Dispose(); } catch { }
         }

@@ -123,6 +123,7 @@ internal static partial class Program
         RunEmbeddedWorldOriginTests();
         RunEmbeddedOwnedWorldTests(tempRoot);
         RunStorageRegressionTests(tempRoot);
+        RunBackgroundCheckpointTests(tempRoot);
         Test("Dedicated server loop waits 1 ms on Windows instead of a 15 ms timer step", TestWindowsTimerPeriod);
         RunM5OwnedPackStageTests(tempRoot);
         Test("Fresh Dedicated profile admits verified native domains without a hard patch-version gate", () => TestNativeDomainAdmission(tempRoot));
@@ -460,7 +461,6 @@ internal static partial class Program
         if (args.Length == 1 && args[0] == "--m9-scoped-load") return RunM9ScopedLoad();
         if (args.Length == 1 && args[0] == "--m9-scoped-smoke") return RunM9ScopedLoad(quick: true);
         if (args.Length == 1 && args[0] == "--m9-udp-load") return RunM9UdpLoad(quick: false);
-        if (args.Length == 1 && args[0] == "--m9-udp-load-1ms") return RunM9UdpLoadWithFineTimer();
         if (args.Length == 1 && args[0] == "--m9-udp-smoke") return RunM9UdpLoad(quick: true);
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
         if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));
@@ -617,6 +617,7 @@ internal static partial class Program
             if (args.Contains("--storage-regressions-only"))
             {
                 RunStorageRegressionTests(tempRoot);
+                RunBackgroundCheckpointTests(tempRoot);
                 Test("Dedicated server loop waits 1 ms on Windows instead of a 15 ms timer step", TestWindowsTimerPeriod);
                 Console.WriteLine("Storage regressions: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;

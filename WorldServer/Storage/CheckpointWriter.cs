@@ -88,6 +88,9 @@ namespace SailwindCoop.WorldServer
         private readonly string _currentManifestPath;
         private readonly string _previousManifestPath;
         private FileStream _lockStream;
+        // The periodic save runs on its own thread. Everything that changes or compares the published
+        // files takes this gate. Never request the world's writer lock while holding it.
+        private readonly object _filesGate = new object();
         private long _nextGeneration = 1;
         private bool _openedFromRecoveryPointer;
         private byte[] _primaryPointerAtRecoveryOpen;
@@ -107,7 +110,7 @@ namespace SailwindCoop.WorldServer
 
         public string TemplateSha256 => _templateSha256;
         public byte[] TemplateBytes => _templateBytes;
-        public long CurrentGeneration => _nextGeneration - 1;
+        public long CurrentGeneration => System.Threading.Volatile.Read(ref _nextGeneration) - 1;
         public bool LoadedFromPreviousFallback { get; private set; }
         internal long VerificationTicks { get; private set; }
 
@@ -392,14 +395,17 @@ namespace SailwindCoop.WorldServer
         {
             // Normal saves tolerate a failed rotation of previous.manifest. An admin WAL
             // entry must be replayable against either pointer, so require both here.
-            var previous = WriteCheckpoint(snapshot, receipts);
-            var current = WriteCheckpoint(snapshot, receipts);
-            if (!TryLoadFromManifestPointerCore(_worldDir, _previousManifestPath, out _, out _, out var fallback) ||
-                fallback.Generation != previous.Generation ||
-                !TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out _, out _, out var latest) ||
-                latest.Generation != current.Generation)
-                throw new IOException("Unable to verify both vessel administration checkpoints.");
-            return current;
+            lock (_filesGate)
+            {
+                var previous = WriteCheckpoint(snapshot, receipts);
+                var current = WriteCheckpoint(snapshot, receipts);
+                if (!TryLoadFromManifestPointerCore(_worldDir, _previousManifestPath, out _, out _, out var fallback) ||
+                    fallback.Generation != previous.Generation ||
+                    !TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out _, out _, out var latest) ||
+                    latest.Generation != current.Generation)
+                    throw new IOException("Unable to verify both vessel administration checkpoints.");
+                return current;
+            }
         }
 
         internal Action BeforeCurrentManifestPublishForTest { get; set; }
@@ -416,6 +422,12 @@ namespace SailwindCoop.WorldServer
             WriteCheckpointCore(snapshot, receipts, verifyEmbeddedStop: true);
 
         private GenerationManifest WriteCheckpointCore(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
+            bool verifyEmbeddedStop)
+        {
+            lock (_filesGate) return WriteCheckpointLocked(snapshot, receipts, verifyEmbeddedStop);
+        }
+
+        private GenerationManifest WriteCheckpointLocked(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
             bool verifyEmbeddedStop)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
@@ -709,6 +721,11 @@ namespace SailwindCoop.WorldServer
         }
 
         public int PruneOldGenerations(int keepCount, out ulong minRetainedLastOpId)
+        {
+            lock (_filesGate) return PruneOldGenerationsLocked(keepCount, out minRetainedLastOpId);
+        }
+
+        private int PruneOldGenerationsLocked(int keepCount, out ulong minRetainedLastOpId)
         {
             minRetainedLastOpId = 0UL;
             if (_catalogPublicationFailure != null) throw _catalogPublicationFailure;
@@ -1307,12 +1324,15 @@ namespace SailwindCoop.WorldServer
 
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
-            if (_lockStream != null)
+            lock (_filesGate)
             {
-                try { _lockStream.Dispose(); } catch { }
-                _lockStream = null;
+                if (_disposed) return;
+                _disposed = true;
+                if (_lockStream != null)
+                {
+                    try { _lockStream.Dispose(); } catch { }
+                    _lockStream = null;
+                }
             }
         }
     }

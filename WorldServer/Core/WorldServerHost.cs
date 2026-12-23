@@ -790,11 +790,9 @@ namespace SailwindCoop.WorldServer
 
             long cpIntervalMs = Math.Max(5, Config.CheckpointIntervalSeconds) * 1000L;
             if (_lastCheckpointMs == 0) _lastCheckpointMs = logicNowMs;
-            if (logicNowMs - _lastCheckpointMs >= cpIntervalMs)
-            {
+            NotifyCheckpointWritten(Storage.TakeFinishedPeriodicCheckpoint());
+            if (logicNowMs - _lastCheckpointMs >= cpIntervalMs && TryBeginPeriodicCheckpoint())
                 _lastCheckpointMs = logicNowMs;
-                WriteAndPruneCheckpoint();
-            }
 
             if (sleepStateChanged || _lastClockBroadcastMs < 0L || logicNowMs - _lastClockBroadcastMs >= 1000L)
             {
@@ -807,6 +805,7 @@ namespace SailwindCoop.WorldServer
         {
             if (_finalDrainPhase == FinalDrainPhase.Saved) return;
             Wal?.EnsureCheckpointable();
+            CompletePeriodicCheckpoint();
             if (_finalDrainPhase == FinalDrainPhase.CleanupFailed)
                 throw new InvalidOperationException("Final drain cleanup failed; restart from the checkpoint and journal.", _finalDrainCleanupError);
             if (_finalDrainPhase == FinalDrainPhase.Cleaning || _finalDrainPhase == FinalDrainPhase.Writing)
@@ -864,6 +863,9 @@ namespace SailwindCoop.WorldServer
             long initialGeneration = Checkpoints.CurrentGeneration;
             try
             {
+                // A periodic save that finishes now is not this stop's checkpoint.
+                try { CompletePeriodicCheckpoint(); }
+                finally { initialGeneration = Checkpoints.CurrentGeneration; }
                 if (stageVanilla != null)
                 {
                     if (Economy.HasUnsettledDiceEscrow())
@@ -1099,8 +1101,21 @@ namespace SailwindCoop.WorldServer
         private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false,
             Action<WorldDatabase> prepareSnapshot = null, bool verifyEmbeddedStop = false)
         {
+            CompletePeriodicCheckpoint();
             GenerationManifest manifest = Storage.WriteAndPruneCheckpoint(Config, ModApi, SaveEphemeralWorldSidecar,
                 adminBaseline, prepareSnapshot, verifyEmbeddedStop);
+            NotifyCheckpointWritten(manifest);
+            return manifest;
+        }
+
+        // The file work runs beside the world; a later Tick reports the result.
+        internal bool TryBeginPeriodicCheckpoint() =>
+            Storage.TryBeginPeriodicCheckpoint(Config, ModApi, SaveEphemeralWorldSidecar);
+
+        private void CompletePeriodicCheckpoint() => NotifyCheckpointWritten(Storage.CompletePeriodicCheckpoint());
+
+        private void NotifyCheckpointWritten(GenerationManifest manifest)
+        {
             if (manifest != null && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.CheckpointWrittenEvent>())
             {
                 Events.Publish(new SailwindCoop.Server.Contracts.CheckpointWrittenEvent
@@ -1109,7 +1124,6 @@ namespace SailwindCoop.WorldServer
                     LastOperationId = manifest.LastOperationId,
                 });
             }
-            return manifest;
         }
 
         /// <summary>Releases locks/streams without writing a clean shutdown checkpoint (for crash recovery tests).</summary>

@@ -63,6 +63,11 @@ namespace SailwindCoop.WorldServer
         // of the current selection even if ordinary startup could recover it.
         internal M7CompassReadiness InspectM7CompassContent(WorldDatabase live)
         {
+            lock (_filesGate) return InspectM7CompassContentLocked(live);
+        }
+
+        private M7CompassReadiness InspectM7CompassContentLocked(WorldDatabase live)
+        {
             if (_disposed || _lockStream?.CanWrite != true || _catalogPublicationFailure != null || CurrentGeneration <= 0 ||
                 LoadedFromPreviousFallback || live == null)
                 return M7CompassReadiness.Blocked(M7CompassFence.Unavailable);

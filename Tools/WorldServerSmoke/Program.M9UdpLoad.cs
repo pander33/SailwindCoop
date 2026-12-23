@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -184,26 +183,10 @@ internal static partial class Program
         public void Dispose() => _client?.Dispose();
     }
 
-    [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint ms);
-    [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint ms);
-    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
-    [DllImport("kernel32.dll")] private static extern bool SetProcessInformation(IntPtr process, int kind, uint[] value, int bytes);
-
-    // Windows wakes a sleeping thread only every ~15.6 ms unless the process asks for more. The server
-    // does not ask; this run shows what that costs. Elsewhere it equals the ordinary run.
-    private static int RunM9UdpLoadWithFineTimer()
-    {
-        bool windows = OperatingSystem.IsWindows();
-        // Windows 11 drops the request while the console window is hidden, unless the process opts out:
-        // ProcessPowerThrottling { Version 1, ControlMask IGNORE_TIMER_RESOLUTION, StateMask off }.
-        if (windows) Assert(SetProcessInformation(GetCurrentProcess(), 4, new uint[] { 1, 4, 0 }, 12) &&
-            timeBeginPeriod(1) == 0, "M9 UDP: 1 ms timer");
-        try { return RunM9UdpLoad(quick: false); }
-        finally { if (windows) timeEndPeriod(1); }
-    }
-
     private static int RunM9UdpLoad(bool quick)
     {
+        // The Dedicated server asks for it, and the game is assumed to run with it as well.
+        using var timer = SailwindCoop.Server.WindowsTimerPeriod.Request();
         var plan = M9UdpPlan();
         double seconds = quick ? 2.5 : 5;
         var work = new List<(string Shell, M9UdpSeries Series)>();
@@ -426,7 +409,7 @@ internal static partial class Program
         host.Storage.Wal.AppendPerformanceStatus(wal);
         long appends = (long)wal["walAppendCount"], lastPoll = 0, lastTick = 0;
         double appendMs = (double)wal["walTotalAppendMs"];
-        long nextCheckpoint = Stopwatch.GetTimestamp() + M9Ticks(1500);
+        long nextCheckpoint = Stopwatch.GetTimestamp() + M9Ticks(1500), checkpointFrom = 0, checkpointCount = 0;
         long nextFrame = Stopwatch.GetTimestamp();
         var shore = host.Database.Items.Values.Where(i => i.PrefabIndex == 42).OrderBy(i => i.ItemId).ToArray();
         int changed = 0;
@@ -493,17 +476,27 @@ internal static partial class Program
                 appendMs = total;
             }
             // Far more often than the 60 s of a real world, and outside the measured tick.
-            if (Stopwatch.GetTimestamp() >= nextCheckpoint && nextCheckpoint < Volatile.Read(ref result.CheckpointsUntil))
+            if (checkpointFrom == 0 && Stopwatch.GetTimestamp() >= nextCheckpoint &&
+                nextCheckpoint < Volatile.Read(ref result.CheckpointsUntil))
             {
-                long from = Stopwatch.GetTimestamp();
-                Assert(host.WriteEmbeddedCheckpoint() != null, "M9 UDP: checkpoint");
-                long to = Stopwatch.GetTimestamp();
-                result.Checkpoints.Add((from, to));
-                result.Add("checkpoint-ms", M9Ms(to - from));
+                checkpointCount = (long)performance.ToStatus()["checkpointCount"];
+                checkpointFrom = Stopwatch.GetTimestamp();
+                Assert(host.TryBeginPeriodicCheckpoint(), "M9 UDP: checkpoint");
+            }
+            else if (checkpointFrom != 0)
+            {
                 var phases = performance.ToStatus();
-                foreach (string phase in new[] { "lastSnapshotMs", "lastWriteMs", "lastVerifyPreviousMs", "lastPruneMs" })
-                    result.Add("checkpoint-" + phase, (double)phases[phase]);
-                nextCheckpoint = to + M9Ticks(1500);
+                if ((long)phases["checkpointCount"] != checkpointCount)
+                {
+                    long to = Stopwatch.GetTimestamp();
+                    result.Checkpoints.Add((checkpointFrom, to));
+                    result.Add("checkpoint-ms", (double)phases["lastCheckpointMs"]);
+                    foreach (string phase in new[] { "lastCheckpointBlockedMs", "lastSnapshotMs", "lastWriteMs",
+                        "lastVerifyPreviousMs", "lastPruneMs" })
+                        result.Add("checkpoint-" + phase, (double)phases[phase]);
+                    checkpointFrom = 0;
+                    nextCheckpoint = to + M9Ticks(1500);
+                }
             }
             if (embedded)
             {
