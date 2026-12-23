@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -10,36 +9,25 @@ using SailwindCoop.Net;
 using SailwindCoop.Net.Secure;
 using SailwindCoop.WorldServer;
 
-// The client half of the encrypted join, shared by every UDP test client.
+// The game client's own login code, shared by every UDP test client.
 internal sealed class SecureTestHandshake
 {
-    private static readonly Stopwatch Clock = Stopwatch.StartNew();
-    internal readonly SecurePacketLayer Layer = new SecurePacketLayer(false, () => Clock.ElapsedMilliseconds);
+    private readonly SecureClientLogin _login = new SecureClientLogin();
+    internal SecurePacketLayer Layer => _login.Layer;
     internal SecureOfferMsg Offer;
-    internal byte[] Transcript;
 
     // True when the message belongs to the key exchange. The challenge of a mode 0 answer is replaced with
     // the transcript, which is what a client signs, so existing test clients keep their signing code.
     internal bool TryHandle(NetPeer peer, INetMessage message)
     {
-        if (message is SecureOfferMsg offer)
-        {
-            if (!SecureHandshake.TryAcceptOffer(offer, out var start, out var session, out Transcript))
-                throw new Exception("the server sent an invalid SecureOffer");
-            Offer = offer;
-            Layer.Install(peer, session);
-            peer.Send(Protocol.Write(start), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
-            return true;
-        }
-        if (message is HelloExtAckMsg ack && ack.Mode == 0 && Transcript != null)
-        {
-            if (!ack.ChallengeOrAck.SequenceEqual(Offer.Challenge)) throw new Exception("the challenge changed after the offer");
-            ack.ChallengeOrAck = Transcript;
-        }
-        return false;
+        if (message is SecureOfferMsg offer) Offer = offer;
+        string failure = _login.Receive(peer, message, null, out var reply);
+        if (failure != null) throw new Exception(failure);
+        if (reply != null) peer.Send(Protocol.Write(reply), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
+        if (message is HelloExtAckMsg ack && ack.Mode == 0) ack.ChallengeOrAck = _login.Transcript;
+        return message is SecureOfferMsg;
     }
 }
-
 // One client's UDP path to the server, for reading, losing, reordering and injecting datagrams.
 internal sealed class SecureUdpPath : IDisposable
 {

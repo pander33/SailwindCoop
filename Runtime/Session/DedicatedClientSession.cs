@@ -42,6 +42,7 @@ namespace SailwindCoop.Runtime
         private readonly NetClock _clock;
 
         private NetManager _net;
+        private SecureClientLogin _secure;
         private NetPeer _serverPeer;
         private ClientIdentity _identity;
         private int _coopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
@@ -55,6 +56,9 @@ namespace SailwindCoop.Runtime
         private readonly DedicatedJoinAttempt _joinAttempt = new DedicatedJoinAttempt(() => Time.realtimeSinceStartup);
         private bool _joinCommitted;
         internal long JoinTicket => _joinAttempt.Ticket;
+        internal byte[] ServerPublicKey => _secure?.ServerPublicKey;
+        // Asked before anything about the player is sent. False stops the login.
+        internal Func<byte[], bool> ServerKeyGate;
         internal long NextJoinTicket => _joinAttempt.NextTicket;
         internal bool IsCurrentJoin(long ticket) => _joinAttempt.IsCurrent(ticket);
         internal void NotifyWorldSceneStarted(long ticket) => _joinAttempt.SceneStarted(ticket);
@@ -343,7 +347,8 @@ namespace SailwindCoop.Runtime
             _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
             ResetPerConnectSessionFields();
 
-            _net = new NetManager(this)
+            _secure = new SecureClientLogin();
+            _net = new NetManager(this, _secure.Layer)
             {
                 ChannelsCount = PeerExt.ChannelCount,
                 UpdateTime = 15,
@@ -910,18 +915,21 @@ namespace SailwindCoop.Runtime
             _helloSendLocalTick = _clock != null ? _clock.LocalTick : 0L;
             Modules.NotifyConnected();
 
-            Send(new HelloExtMsg
+            Send(SecureClientLogin.FirstHello(), DeliveryMethod.ReliableOrdered);
+        }
+
+        // False when the message is consumed or the login has ended.
+        private bool ReceiveSecureLogin(NetPeer peer, INetMessage msg)
+        {
+            string failure = _secure.Receive(peer, msg, ServerKeyGate, out var reply);
+            if (failure == null)
             {
-                ProtocolVersion = Protocol.Version,
-                RequestedMode = 0,
-                WorldId = "",
-                PlayerName = _playerName,
-                Avatar = _avatar,
-                IdentityPubKey = _identity.PublicKey,
-                Capabilities = GetLocalCapabilities(),
-                GameBuild = Application.version ?? "",
-                SupportsInteractiveSpawn = true,
-            }, DeliveryMethod.ReliableOrdered);
+                if (reply != null) Send(reply, DeliveryMethod.ReliableOrdered);
+                return !(msg is SecureOfferMsg);
+            }
+            EndLink(failure, failure == SecureClientLogin.ServerKeyRefused
+                ? "The key of this server has changed." : "Could not establish a secure connection to this server.");
+            return false;
         }
 
         void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
@@ -986,7 +994,7 @@ namespace SailwindCoop.Runtime
                 int packetBytes = reader.AvailableBytes + 1;
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
-                if (msg == null) return;
+                if (msg == null || !ReceiveSecureLogin(peer, msg)) return;
                 if (msg is DisconnectMsg drain && drain.Reason == DisconnectMsg.WorldServerDrainReason &&
                     reader.EndOfData && channelNumber == PeerExt.InteractiveChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
                 {

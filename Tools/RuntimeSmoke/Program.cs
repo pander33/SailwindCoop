@@ -170,6 +170,7 @@ internal static partial class Program
         Test("Embedded owner start and flush guardrails", () => VerifyEmbeddedStartAndFlush(dir));
         Test("Dedicated UI review: admin reply matching and Steam friend routing", TestDedicatedUiReview);
         Test("M2 vessel and player sync consume the client session clock and registry", VerifyM2VesselPlayerDependencies);
+        Test("Game client uses the encrypted login", VerifySecureClientLogin);
         Test("Client lifecycle keeps exclusively Dedicated stages separate from Solo without a Classic object", TestWorldServerClientLifecycleWithoutClassic);
         Test("WorldServer sleep acknowledgement and pause locks ignore provisional routes", TestWorldServerSleepAndPause);
         RunDedicatedSteamInviteTests();
@@ -5318,9 +5319,11 @@ internal static partial class Program
                 "CoopProfile must expose ResetInMemoryState");
 
             var embCtrl = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController");
-            var ownerId = embCtrl.Methods.Single(m => m.Name == "LoadOrCreateOwnerIdentity");
-            Assert(ownerId.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "FormatSlotFileName"),
-                "EmbeddedHostController.LoadOrCreateOwnerIdentity must isolate coop_identity.key via LocalInstanceSlot.FormatSlotFileName");
+            bool CallsByName(string method, string callee) => embCtrl.Methods.Single(m => m.Name == method)
+                .Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == callee);
+            Assert(CallsByName("LoadOrCreateOwnerIdentity", "ResolveKeyPath") && CallsByName("LoadServerIdentity", "ResolveKeyPath") &&
+                CallsByName("ResolveKeyPath", "FormatSlotFileName"),
+                "EmbeddedHostController must isolate the player and server keys via LocalInstanceSlot.FormatSlotFileName");
 
             var coopId = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CoopIdentity");
             var idLoad = coopId.Methods.Single(m => m.Name == "Load");

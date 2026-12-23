@@ -459,7 +459,8 @@ namespace SailwindCoop.Runtime
             _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
             ResetPerConnectSessionFields();
 
-            _net = new NetManager(this)
+            _secure = new SecureClientLogin();
+            _net = new NetManager(this, _secure.Layer)
             {
                 ChannelsCount = PeerExt.ChannelCount,
                 UpdateTime = 15,

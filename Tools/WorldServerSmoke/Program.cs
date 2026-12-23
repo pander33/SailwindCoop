@@ -200,6 +200,7 @@ internal static partial class Program
         RunJoinAttemptLimiterTests(tempRoot);
         RunSecureLayerTests();
         RunSecureJoinTests(tempRoot);
+        RunSecureClientLoginTests();
         Test("Secure crypto matches reference", TestSecureCryptoReference);
         Test("Dedicated pause and resume by token without AdminIds", () => TestDedicatedAdminTokenPause(tempRoot));
         Test("Access changes commit before permissions, roster and disconnects", () => TestAccessConfigTransaction(tempRoot));

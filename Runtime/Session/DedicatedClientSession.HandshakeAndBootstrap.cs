@@ -490,7 +490,7 @@ namespace SailwindCoop.Runtime
                     Protocol.Version,
                     ack.WorldId,
                     _identity.PublicKey,
-                    ack.ChallengeOrAck);
+                    _secure.Transcript);
                 byte[] sig = IdentityCrypto.Sign(_identity.PrivateKey, hash);
 
                 byte requestedMode = 1;
