@@ -92,13 +92,11 @@ namespace SailwindCoop.Sync
                 });
             }
             if (purchases.Count == 0 && sales.Count == 0 && market.Length == 0) return;
-            var sharedDelta = WalletSync.Instance?.CaptureCargoTradeDelta(walletBefore) ?? Array.Empty<int>();
             var trade = new TradePurchaseMsg
             {
                 World = _tradeWorld, Trade = Guid.NewGuid(), BetterTradeBook = betterTradeBook,
                 Purchases = purchases.ToArray(), Sales = sales.ToArray(), Market = market,
-                SharedWallet = sharedDelta,
-                PersonalWallet = sharedDelta.Length == 0 ? WalletSync.CargoTradeDifference(walletBefore) : Array.Empty<int>(),
+                PersonalWallet = WalletSync.CargoTradeDifference(walletBefore),
                 Overhaul = overhaul, ClassicCurrency = classicCurrency, ClassicCart = classicCart, ClassicOffice = classicOffice,
             };
             ActiveCargoTrades.Pending.Add(trade);

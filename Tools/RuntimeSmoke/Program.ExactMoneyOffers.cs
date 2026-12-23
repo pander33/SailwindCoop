@@ -29,11 +29,10 @@ internal static partial class Program
                 update.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "Recipient needs a SailwindCoop update") &&
                 update.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "No reply to the offer") &&
                 update.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("No money sent.")),
-                "Classic and dedicated giver see why the amount was never transferred");
+                "the giver sees why the amount was never transferred");
             Assert(receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("Transfer requested:")) &&
-                receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("Check with the recipient before retrying.")) &&
                 !receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("You gave ")),
-                "Classic distinguishes a routed request from a confirmed credit and warns against retrying blindly");
+                "a transfer that was only requested is not reported as received");
             var direct = Find("DedicatedClientSession", "SendWalletTransfer").Body.Instructions.ToList();
             int phase = direct.FindIndex(i => i.Operand is MethodReference m && m.Name == "get_HasPublishedWorldSession");
             int connected = direct.FindIndex(i => i.Operand is MethodReference m && m.Name == "get_IsConnected");

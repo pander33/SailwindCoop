@@ -19,7 +19,6 @@ internal static partial class Program
             m.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>()
                 .Any(call => call.DeclaringType.Name == owner && call.Name == name);
         Assert(actualCtor.Parameters.Count == 0 &&
-            Calls(Find("get_ClassicTransport"), "WalletSync", "get_InWorldServerScene") &&
             Calls(Find("SendOffer"), "DedicatedClientSession", "SendHandOffer") &&
             Calls(Find("OnWalletState"), "WalletSync", "ApplyDedicatedSnapshot") &&
             Calls(Find("CanConfirmHandTransfer"), "MoneyOfferTerms", "AllowsTake"),
@@ -31,7 +30,6 @@ internal static partial class Program
             var type = asm.GetType(wallet.FullName, true);
             var coopType = asm.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
             var dedType = asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
-            var carrierType = asm.GetType("SailwindCoop.Net.CoopNet", true);
             var msgType = asm.GetType("SailwindCoop.Net.WalletStateMsg", true);
             var gold = Type.GetType("PlayerGold, Assembly-CSharp", true).GetField("currency");
             var playing = Type.GetType("GameState, Assembly-CSharp", true).GetField("playing");
@@ -44,14 +42,10 @@ internal static partial class Program
             object coop = FormatterServices.GetUninitializedObject(coopType);
             var context = Activator.CreateInstance(asm.GetType("SailwindCoop.Sync.CoopSessionContext", true));
             object ded = Activator.CreateInstance(dedType, context, null, null, null);
-            object carrier = FormatterServices.GetUninitializedObject(carrierType);
             coopType.GetProperty("Dedicated").SetValue(coop, ded);
             var state = dedType.GetProperty("State");
             var caps = dedType.GetProperty("SupportsExactMoneyOffers", Hidden);
             var exact = type.GetMethod("UsesExactOffer", Hidden);
-            var legacy = type.GetProperty("ClassicTransport", Hidden);
-            var role = carrierType.GetProperty("Role");
-            var features = carrierType.GetProperty("HostModFeatures", Hidden);
             var balances = new[] { 70, 5, 6, 8 };
             void Phase(string value) => state.SetValue(ded, Enum.Parse(state.PropertyType, value));
             try
@@ -60,16 +54,12 @@ internal static partial class Program
                 playing.SetValue(null, true);
                 gold.SetValue(null, balances);
                 var sync = Activator.CreateInstance(type, nonPublic: true);
-                var overlay = Activator.CreateInstance(type, new[] { carrier });
-                role.SetValue(carrier, Enum.Parse(role.PropertyType, "Client"));
-                features.SetValue(carrier, Enum.Parse(features.PropertyType, "ClassicExactMoneyOffers"));
+                string Give() => (string)type.GetMethod("Give").Invoke(sync, new object[] { 41u, 0, 10 });
                 caps.SetValue(ded, true);
                 Phase("Playing");
-                Assert(!(bool)exact.Invoke(sync, null) && legacy.GetValue(overlay) == null,
-                    "provisional Playing may not use exact offers or fall back to Classic");
+                Assert(!(bool)exact.Invoke(sync, null), "provisional Playing may not use exact offers");
                 dedType.GetField("_joinCommitted", Hidden).SetValue(ded, true);
-                Assert((bool)exact.Invoke(sync, null) && legacy.GetValue(overlay) == null,
-                    "negotiated actual WorldServer offers are exact without any Classic carrier");
+                Assert((bool)exact.Invoke(sync, null), "negotiated actual WorldServer offers are exact");
 
                 object authoritative = Activator.CreateInstance(msgType);
                 msgType.GetField("Currency").SetValue(authoritative, new[] { 50, 7, 9, 10 });
@@ -79,19 +69,16 @@ internal static partial class Program
                     "the live wallet ingress projects the server's canonical personal balance and resets its baseline");
 
                 Phase("WaitingCatchUp");
-                Assert(!(bool)exact.Invoke(overlay, null) && legacy.GetValue(overlay) == null,
-                    "catch-up cannot inherit exact offers from the Classic carrier");
+                Assert(!(bool)exact.Invoke(sync, null) && Give() == "No active session" && balances[0] == 50,
+                    "catch-up neither offers nor debits money");
                 Phase("Failed");
                 coopType.GetField("_loadedDedicatedWorldCopy", Hidden).SetValue(coop, true);
-                Assert(!(bool)exact.Invoke(overlay, null) && legacy.GetValue(overlay) == null &&
-                    (string)type.GetMethod("Give").Invoke(overlay, new object[] { 41u, 0, 10 }) == "No active session" &&
-                    balances[0] == 50,
-                    "a retained world copy cannot fall back to a local debit or Classic offers");
+                Assert(!(bool)exact.Invoke(sync, null) && Give() == "No active session" && balances[0] == 50,
+                    "a retained world copy cannot fall back to a local debit");
                 coopType.GetField("_loadedDedicatedWorldCopy", Hidden).SetValue(coop, false);
                 Phase("Idle");
-                Assert((bool)exact.Invoke(overlay, null) && ReferenceEquals(carrier, legacy.GetValue(overlay)) &&
-                    !(bool)exact.Invoke(sync, null),
-                    "only an explicit Classic client outside the protected scene can opt into old exact offers");
+                Assert(!(bool)exact.Invoke(sync, null) && Give() == "No active session" && balances[0] == 50,
+                    "Solo has nobody to give money to");
             }
             finally
             {

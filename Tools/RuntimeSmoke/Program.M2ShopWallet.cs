@@ -23,7 +23,7 @@ internal static partial class Program
         Assert(Find("CoopBehaviour", "Awake").Body.Instructions.Any(i => i.Operand is MethodReference ctor &&
             ctor.Name == ".ctor" && ctor.DeclaringType.Name == "ShopSync" && ctor.Parameters.Count == 0),
             "production shelf synchronization must not take a mandatory Classic transport");
-        foreach (string name in new[] { "ShopSync", "FinancedCargoSync", "EnvironmentSync", "BoatSync", "CustomPaintingsCompat" })
+        foreach (string name in new[] { "ShopSync", "FinancedCargoSync", "EnvironmentSync", "BoatSync", "CustomPaintingsCompat", "WalletSync" })
         {
             var type = plugin.MainModule.Types.Single(t => t.Name == name);
             Assert(!type.Fields.Any(f => f.FieldType.Name == "CoopNet") &&
@@ -35,23 +35,19 @@ internal static partial class Program
         Precedes(Find("ShopSync", "OnShopTaken"), "get_IsDedicatedActive", "SessionGateway", "Record", "ShelfPurchaseReplay");
         Precedes(Find("ShopSync", "BeforeShelfUpdate"), "NativeShelfIsCooling", "DedicatedClientSession",
             "get_HasShelfReplay", "ShopSync");
-        Precedes(Find("WalletSync", "OnMoneyTransfer"), "Receive", "WalletSync", "HostRoute", "WalletSync");
+        Precedes(Find("WalletSync", "OnMoneyTransfer"), "get_IsDedicatedPlaying", "SessionGateway", "Receive", "WalletSync");
         Precedes(Find("WalletSync", "OnWalletState"), "get_IsDedicatedCatchingUp", "SessionGateway",
-            "get_ClassicClient", "WalletSync");
-        Precedes(Find("WalletSync", "OnWalletState"), "ApplyDedicatedSnapshot", "WalletSync", "get_ClassicClient", "WalletSync");
-        Precedes(Find("WalletSync", "get_ClassicHost"), "get_ClassicTransport", "WalletSync", "IsP2PHost", "CoopNet");
-        Precedes(Find("WalletSync", "get_ClassicClient"), "get_ClassicTransport", "WalletSync", "get_Role", "CoopNet");
+            "ApplyDedicatedSnapshot", "WalletSync");
 
         var offer = Find("WalletSync", "OnMoneyOffer");
-        Precedes(offer, "get_IsDedicatedPlaying", "SessionGateway", "get_ClassicHost", "WalletSync");
+        Precedes(offer, "get_IsDedicatedPlaying", "SessionGateway", "LocalNetId", "SessionGateway");
         Precedes(offer, "IsServerPushInDedicated", "SessionGateway", "LocalNetId", "SessionGateway");
         Precedes(offer, "LocalNetId", "SessionGateway", "AllowsTake", "MoneyOfferTerms");
 
         var role = Find("WalletSync", "get_WalletRoleLabel");
-        Precedes(role, "get_InWorldServerScene", "WalletSync", "get_Role", "CoopNet");
         Assert(role.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "WorldServerClient") &&
             Call(Find("WalletSync", "Remember"), "get_WalletRoleLabel", "WalletSync") >= 0 &&
             Call(Find("WalletSync", "TakeDisplayedOffer"), "get_WalletRoleLabel", "WalletSync") >= 0,
-            "both actual wallet diagnostics must identify the WorldServer session without its dormant Classic role");
+            "both actual wallet diagnostics must identify the WorldServer session");
     }
 }
