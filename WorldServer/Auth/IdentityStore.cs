@@ -798,6 +798,9 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        internal bool AcceptsPasscode(string supplied) =>
+            string.IsNullOrEmpty(_passcode) || FixedTimeEqualsUtf8(supplied ?? "", _passcode);
+
         public bool IsWhitelisted(Guid playerId, string pubKeyHex = "")
         {
             if (_whitelist.Count == 0) return true;
@@ -989,15 +992,11 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
-            if (!string.IsNullOrEmpty(_passcode))
+            if (!AcceptsPasscode(hello.Passcode))
             {
-                string supplied = hello.Passcode ?? "";
-                if (!FixedTimeEqualsUtf8(supplied, _passcode))
-                {
-                    rejectReason = RejectReason.SessionLocked;
-                    detail = "Invalid server passcode.";
-                    return false;
-                }
+                rejectReason = RejectReason.SessionLocked;
+                detail = "Invalid server passcode.";
+                return false;
             }
 
             if (hello.IdentityPubKey == null || hello.IdentityPubKey.Length != 32)

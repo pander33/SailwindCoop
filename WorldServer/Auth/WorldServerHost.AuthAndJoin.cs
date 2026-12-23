@@ -418,8 +418,21 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            bool authorized = Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.Challenge,
-                out Guid playerId, out RejectReason rejectReason, out string authDetail);
+            Guid playerId = Guid.Empty;
+            RejectReason rejectReason = RejectReason.SessionLocked;
+            string authDetail = JoinAttemptLimiter.BlockedText;
+            bool authorized = !_passcodeFailures.IsBlocked(session.Endpoint, logicNowMs);
+            if (authorized)
+            {
+                bool acceptedPasscode = Identity.AcceptsPasscode(hello.Passcode);
+                authorized = Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.Challenge,
+                    out playerId, out rejectReason, out authDetail);
+                // A client without a stored passcode sends an empty one first. That is not a guess.
+                if (!acceptedPasscode && !string.IsNullOrEmpty(hello.Passcode))
+                    _passcodeFailures.RecordFailure(session.Endpoint, logicNowMs);
+                else if (authorized)
+                    _passcodeFailures.RecordSuccess(session.Endpoint);
+            }
             // Do not retain credentials during mod verification or invoke plugin hooks with them.
             hello.Passcode = "";
             if (hello.SteamTicketOpt != null) Array.Clear(hello.SteamTicketOpt, 0, hello.SteamTicketOpt.Length);

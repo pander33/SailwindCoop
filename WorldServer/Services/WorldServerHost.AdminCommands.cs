@@ -125,13 +125,22 @@ namespace SailwindCoop.WorldServer
             bool isInProc = !string.IsNullOrEmpty(session.Endpoint) &&
                             session.Endpoint.StartsWith("inproc:", StringComparison.OrdinalIgnoreCase);
             bool isIdentityAdmin = isInProc || Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, "");
-            bool authorized = isIdentityAdmin || Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, token);
+            bool limited = !isIdentityAdmin && token.Length != 0 &&
+                _adminTokenFailures.IsBlocked(session.Endpoint, CurrentLogicMs());
+            bool authorized = isIdentityAdmin ||
+                !limited && Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, token);
+            if (!isIdentityAdmin && !limited && token.Length != 0)
+            {
+                if (authorized) _adminTokenFailures.RecordSuccess(session.Endpoint);
+                else _adminTokenFailures.RecordFailure(session.Endpoint, CurrentLogicMs());
+            }
             if (!authorized)
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
                 {
                     SubType = (ushort)WorldAdminSubType.CommandResult,
-                    Payload = Encoding.UTF8.GetBytes("Unauthorized: admin privileges required."),
+                    Payload = Encoding.UTF8.GetBytes(limited
+                        ? JoinAttemptLimiter.BlockedText : "Unauthorized: admin privileges required."),
                 });
                 return;
             }
