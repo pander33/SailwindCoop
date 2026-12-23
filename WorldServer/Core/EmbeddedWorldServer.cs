@@ -29,7 +29,7 @@ namespace SailwindCoop.WorldServer
     }
 
     /// <summary>
-    /// In-process transport bridge allowing PeerHost or smoke harnesses to drive WorldServerHost
+    /// In-process transport bridge allowing the hosting game or smoke harnesses to drive WorldServerHost
     /// directly on the same process without sockets, while preserving byte-exact LiteNetLib framing.
     /// </summary>
     public sealed class EmbeddedWorldServer : IWorldServerTransport, IDisposable

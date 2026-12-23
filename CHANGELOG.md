@@ -11,6 +11,7 @@ Target version **0.20.0**. Dedicated is the only supported multiplayer mode. Use
 - Deck Dice: place a table on any solid surface under the crosshair within 3 metres, including pier edges, slopes and cargo. Nearby boats keep their tables in their own moving frame.
 - Deck Dice: the server now keeps the last 200 completed games. The score board shows you the ones you played in, also after reconnecting. The first dice game in a world, with or without a stake, changes the world's storage format, and older server builds can no longer open it. Take a backup before updating if you may want to go back.
 - Joining: the server now waits as long for a slow scene load as the game itself does, instead of dropping the player after 30 seconds. If the world changes too much while it loads, the game joins again by itself, up to three times. A refused mod operation of another player no longer interrupts a join.
+- Source compatibility: the public development types `LagRelay` and `LinkSimulation`, `LinkIssueKind.PacketLoss` and `LinkHealthMonitor.Advance` are removed. They belonged to the retired peer-to-peer mode.
 - Dedicated server on Windows: the server answers player actions sooner. It now asks Windows for a 1 ms timer; before, it read the network only about every 15 ms.
 - The regular world save no longer pauses the server while files are written.
 - The player who simulates the boats changes less often: a short ping spike no longer moves the role. Items and mission crates created while the role changes are no longer lost.

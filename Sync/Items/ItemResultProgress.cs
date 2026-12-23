@@ -6,7 +6,7 @@ namespace SailwindCoop.Sync
     internal enum ItemResultSection { Identity, CreatedState, Changed, Hull, Rainbow, Weather, Consumed, RejectedCreation }
     internal enum ItemApplyStatus { Applied, Pending, Fault }
 
-    internal enum ItemDisappearance { Unknown, RangeEviction, NativeDestruction, ClassicPrivateBelt }
+    internal enum ItemDisappearance { Unknown, RangeEviction, NativeDestruction, PrivateBelt }
 
     internal static class ItemDisappearancePolicy
     {
@@ -15,7 +15,7 @@ namespace SailwindCoop.Sync
                 rangeHookBound || gameplayRemoval ? ItemDisappearance.NativeDestruction : ItemDisappearance.Unknown;
 
         internal static bool RetiresSharedIdentity(bool leader, ItemDisappearance cause)
-            => leader && (cause == ItemDisappearance.NativeDestruction || cause == ItemDisappearance.ClassicPrivateBelt);
+            => leader && (cause == ItemDisappearance.NativeDestruction || cause == ItemDisappearance.PrivateBelt);
 
         internal static bool SpawnNotOlder(uint revision, long tick, uint minimumRevision, long minimumTick)
             => revision > minimumRevision || (revision == minimumRevision && tick >= minimumTick);

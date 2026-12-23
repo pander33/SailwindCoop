@@ -79,6 +79,14 @@ try {
         dotnet build Server\SailwindCoop.Server.csproj -c Release --nologo
     }
 
+    Invoke-Step 'Classic in built DLLs' {
+        & $psExe -NoProfile -ExecutionPolicy Bypass -Command "& Tools\Check-ClassicUsage.ps1 -Assembly bin\Full\SailwindCoop.dll, bin\Thunderstore\SailwindCoop.dll, Server\bin\Release\net10.0\SailwindCoop.Server.dll; exit `$LASTEXITCODE"
+    }
+
+    Invoke-Step 'Build BadLink (Release)' {
+        dotnet build Tools\BadLink\BadLink.csproj -c Release --nologo
+    }
+
     Invoke-Step 'Build WorldMap ServerPlugin (Release)' {
         dotnet build ServerPlugins\WorldMap\SailwindWorldMap.ServerPlugin.csproj -c Release --nologo
     }

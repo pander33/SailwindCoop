@@ -10,7 +10,7 @@ using SailwindCoop.WorldServer;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// 1-click converter between Sailwind's vanilla SaveContainer (single-player / PeerHost)
+    /// 1-click converter between Sailwind's vanilla SaveContainer (single-player)
     /// and a standalone WorldServer directory (template.save + config + initial checkpoint).
     /// </summary>
     public static class WorldPackExporter

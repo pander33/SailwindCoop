@@ -41,7 +41,7 @@ namespace SailwindCoop.WorldServer
     /// <summary>
     /// Pure .NET coordinator for server-side mod capability validation, first-client mod pinning,
     /// persistent compat sidecars inside <see cref="WorldDatabase.Sidecars"/>, and baseline/live
-    /// message handling across P2P/Dedicated/Bubble boundaries.
+    /// message handling across bubble boundaries.
     /// </summary>
     public sealed partial class ServerModCompatCoordinator
     {

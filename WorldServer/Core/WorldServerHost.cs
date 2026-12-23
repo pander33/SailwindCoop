@@ -11,7 +11,7 @@ namespace SailwindCoop.WorldServer
 {
     /// <summary>
     /// Shared authoritative server kernel run both by Dedicated SailwindCoop.Server (.NET 10)
-    /// and EmbeddedWorldServer inside PeerHost (net46). Holds 0 Unity scene/GPU dependencies.
+    /// and EmbeddedWorldServer inside the hosting game (net46). Holds 0 Unity scene/GPU dependencies.
     /// Acts as the composition root, tick loop coordinator, and lifecycle owner.
     /// </summary>
     public sealed partial class WorldServerHost : IDisposable

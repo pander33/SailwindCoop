@@ -59,7 +59,7 @@ internal static class DedicatedItemTests
                   Calls("MayRecreateLostProjection", "CachedLocalItemIds") &&
                   Calls("RetryItemProjectionLosses", "ProjectionInReach"), "recovery must preserve source, cache and original manifest checks");
         });
-        test("Native replica eviction is never retirement; confirmed gameplay and Classic belt stay authorized", () =>
+        test("Native replica eviction is never retirement; confirmed gameplay and a private belt stay authorized", () =>
         {
             Check(ItemDisappearancePolicy.FromNativeDestroy(true, true, true) == ItemDisappearance.RangeEviction,
                 "range cause was overwritten by a generic native call");
@@ -71,9 +71,9 @@ internal static class DedicatedItemTests
                   ItemDisappearancePolicy.FromNativeDestroy(false, true, false) == ItemDisappearance.NativeDestruction,
                 "unrecognized game build must fail closed without blocking an explicit game action");
             Check(ItemDisappearancePolicy.RetiresSharedIdentity(true, ItemDisappearance.NativeDestruction) &&
-                  ItemDisappearancePolicy.RetiresSharedIdentity(true, ItemDisappearance.ClassicPrivateBelt) &&
+                  ItemDisappearancePolicy.RetiresSharedIdentity(true, ItemDisappearance.PrivateBelt) &&
                   !ItemDisappearancePolicy.RetiresSharedIdentity(false, ItemDisappearance.NativeDestruction),
-                "explicit retirement/Classic belt was lost or leaked through a guest");
+                "explicit retirement/private belt was lost or leaked through a guest");
             VerifyNativeRangeEvictionWiring();
         });
         test("Faulted stored replica baseline requests coalesce and survive cooldown or loading", () =>
@@ -130,7 +130,7 @@ internal static class DedicatedItemTests
             var pending = new List<Guid> { trade, Guid.NewGuid() };
             var review = new List<Guid>();
             Check(!DedicatedItemPolicy.StageForReconciliation(false, pending, review, trade) &&
-                  pending.Count == 2 && review.Count == 0, "P2P awaiting receipt must stay pending");
+                  pending.Count == 2 && review.Count == 0, "a removal awaiting its receipt must stay pending");
             Check(DedicatedItemPolicy.StageForReconciliation(true, pending, review, trade) &&
                   !DedicatedItemPolicy.StageForReconciliation(true, pending, review, trade) &&
                   pending.Count == 1 && !pending.Contains(trade) && review.SequenceEqual(new[] { trade }),

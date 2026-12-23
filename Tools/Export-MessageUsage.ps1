@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Index named wire references for the Classic removal audit. Output is CSV on stdout.
+    Index named wire references. Output is CSV on stdout.
     References include senders, tests of a value and comments. A reference is not proof
     of a live route. Use ProtocolSmoke/RoutingMatrix.csv for the direction gates.
 #>

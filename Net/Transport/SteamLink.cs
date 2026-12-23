@@ -28,7 +28,7 @@ namespace SailwindCoop.Net
         public bool Hosting;
         /// <summary>The session uses this build's protocol.</summary>
         public bool SameVersion;
-        /// <summary>True when the friend is on a dedicated WorldServer rather than hosting P2P.</summary>
+        /// <summary>True when the friend is on a dedicated WorldServer rather than hosting it in the game.</summary>
         public bool IsDedicated;
         public string DedicatedHost;
         public int DedicatedPort;

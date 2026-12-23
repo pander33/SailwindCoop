@@ -228,7 +228,8 @@ namespace SailwindCoop.RuntimeSmoke
                 File.AppendAllText(outfitsPath, "# external comment\r\nNavigator\tnpc:custom|gender=2;head=3\r\n", new UTF8Encoding(false));
                 store.Upsert("Bosun", "npc:custom|head=2\r\nFake\tnpc:auto", out _);
                 store.Upsert("Bosun", new NpcAppearance { [5] = 4 }.ToCustomKey(), out _);
-                assert(store.Save(outfitsPath), "merge save failed");
+                string refused = "";
+                assert(store.Save(outfitsPath, reason => refused = reason), "merge save failed: " + refused);
 
                 var reloaded = new AvatarOutfitStore();
                 reloaded.Load(outfitsPath);

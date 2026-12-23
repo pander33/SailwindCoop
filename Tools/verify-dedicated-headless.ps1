@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-    Verifies Dedicated, Embedded code paths and shared Classic contracts without running Sailwind.
+    Verifies Dedicated and Embedded code paths and shared contracts without running Sailwind.
 .DESCRIPTION
     Run from a disposable checkout or worktree. MSBuild uses the game and BepInEx
     assemblies as reference inputs only. Smoke runners create and clean their

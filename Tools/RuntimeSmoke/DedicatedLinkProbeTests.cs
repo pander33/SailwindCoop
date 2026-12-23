@@ -127,15 +127,11 @@ internal static class DedicatedLinkProbeTests
                 "stale evidence was retained without periodic sends");
         });
 
-        test("Dedicated HUD reports checks, keeps RTT and silence, and never inherits Classic loss", () =>
+        test("Dedicated HUD reports checks, and keeps RTT and silence", () =>
         {
             var mon = new LinkHealthMonitor();
-            mon.Advance(0.0, true, 50.0, 10f, 100, 0, false, "host", 1);
-            mon.Advance(4.1, true, 50.0, 10f, 112, 6, false, "host", 1);
-            assert(mon.Issue == LinkIssueKind.PacketLoss && mon.TryTakeToast(out _), "Classic warning changed");
-
             mon.AdvanceDedicated(4.5, true, 350.0, 10f, false, "server", default);
-            assert(mon.Issue == LinkIssueKind.None, "Classic ACK gaps remained active in Dedicated");
+            assert(mon.Issue == LinkIssueKind.None, "a single high round trip warned at once");
             mon.AdvanceDedicated(7.0, true, 350.0, 10f, false, "server", default);
             assert(mon.Issue == LinkIssueKind.HighPing && mon.TryTakeToast(out _), "Dedicated RTT no longer warns");
 

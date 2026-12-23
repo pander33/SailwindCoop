@@ -104,7 +104,7 @@ namespace SailwindCoop.Sync
                 cause = ItemDisappearance.RangeEviction; // An active typed link is not a native retirement receipt.
             if (cause == ItemDisappearance.Unknown && isLeader && !SessionGateway.IsDedicatedActive &&
                 entry.Item != null && InPersonalInventory(entry.Item))
-                cause = ItemDisappearance.ClassicPrivateBelt;
+                cause = ItemDisappearance.PrivateBelt;
             if (ItemDisappearancePolicy.RetiresSharedIdentity(isLeader, cause))
             {
                 BroadcastDespawn(entry);

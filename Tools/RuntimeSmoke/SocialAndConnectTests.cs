@@ -217,60 +217,47 @@ internal static class SocialAndConnectTests
             assert(SitGeometry.NormalizeDrunkFactor(95) == 1f, "max alcohol clamp failed");
         });
 
-        test("link health monitor applies hysteresis for ping, loss, silence, cooldown, and loading", () => {
+        test("link health monitor applies hysteresis for ping, silence, cooldown, and loading", () => {
             var mon = new LinkHealthMonitor();
             string toast;
 
             // Healthy link stays clear.
-            mon.Advance(0.0, true, 60.0, 20f, 100, 0, false, "Host", 1);
-            mon.Advance(4.2, true, 65.0, 30f, 120, 0, false, "Host", 1);
+            mon.AdvanceDedicated(0.0, true, 60.0, 20f, false, "Host", default);
+            mon.AdvanceDedicated(4.2, true, 65.0, 30f, false, "Host", default);
             assert(mon.Issue == LinkIssueKind.None && !mon.TryTakeToast(out _), "healthy link raised issue");
 
             // Brief ping spike clears before 2.5s hold.
-            mon.Advance(5.0, true, 320.0, 20f, 130, 0, false, "Host", 1);
+            mon.AdvanceDedicated(5.0, true, 320.0, 20f, false, "Host", default);
             assert(mon.Issue == LinkIssueKind.None, "single high-ping sample triggered too early");
-            mon.Advance(7.0, true, 120.0, 20f, 140, 0, false, "Host", 1);
-            mon.Advance(7.6, true, 310.0, 20f, 150, 0, false, "Host", 1);
+            mon.AdvanceDedicated(7.0, true, 120.0, 20f, false, "Host", default);
+            mon.AdvanceDedicated(7.6, true, 310.0, 20f, false, "Host", default);
             assert(mon.Issue == LinkIssueKind.None, "ping hold timer did not reset on recovery");
 
             // Sustained ping >= 2.5s raises HighPing until < 220ms.
-            mon.Advance(10.2, true, 310.0, 20f, 165, 0, false, "Host", 1);
+            mon.AdvanceDedicated(10.2, true, 310.0, 20f, false, "Host", default);
             assert(mon.Issue == LinkIssueKind.HighPing && mon.Metric == 310, "sustained high ping missed");
             assert(mon.TryTakeToast(out toast) && toast.Contains("310"), "high ping toast missing");
-            mon.Advance(11.0, true, 240.0, 20f, 175, 0, false, "Host", 1);
+            mon.AdvanceDedicated(11.0, true, 240.0, 20f, false, "Host", default);
             assert(mon.Issue == LinkIssueKind.HighPing, "high ping cleared above hysteresis threshold");
-            mon.Advance(11.5, true, 180.0, 20f, 185, 0, false, "Host", 1);
+            mon.AdvanceDedicated(11.5, true, 180.0, 20f, false, "Host", default);
             assert(mon.Issue == LinkIssueKind.None, "high ping did not clear below 220ms");
 
             // Toast cooldown suppresses rapid repeat for same issue within 25s.
-            mon.Advance(12.0, true, 300.0, 20f, 195, 0, false, "Host", 1);
-            mon.Advance(14.6, true, 300.0, 20f, 205, 0, false, "Host", 1);
+            mon.AdvanceDedicated(12.0, true, 300.0, 20f, false, "Host", default);
+            mon.AdvanceDedicated(14.6, true, 300.0, 20f, false, "Host", default);
             assert(mon.Issue == LinkIssueKind.HighPing && !mon.TryTakeToast(out _), "toast cooldown failed");
 
-            // Severe packet loss triggers in one 4s window (>=18%, >=3 lost) and clears <3%.
             mon.Reset();
-            mon.Advance(0.0, true, 50.0, 10f, 100, 0, false, "Host", 1);
-            mon.Advance(4.1, true, 50.0, 10f, 112, 4, false, "Host", 1);
-            assert(mon.Issue == LinkIssueKind.PacketLoss && mon.Metric == 33, "severe packet loss missed: " + mon.Metric);
-            mon.Advance(8.2, true, 50.0, 10f, 160, 4, false, "Host", 1);
-            assert(mon.Issue == LinkIssueKind.None, "packet loss did not clear after clean window");
-
-            // Joining a second Ready peer changes peerSetKey and re-baselines cumulative stats without false PacketLoss.
-            mon.Advance(12.5, true, 50.0, 10f, 180, 12, false, "Alice", 2);
-            assert(mon.Issue == LinkIssueKind.None, "peerSetKey transition caused false packet loss");
-            mon.Advance(16.7, true, 50.0, 10f, 195, 12, false, "Alice", 2);
-            assert(mon.Issue == LinkIssueKind.None, "clean window after peerSetKey change failed");
-
             // Silence >= 3s takes priority and loading resets detectors.
-            mon.Advance(17.5, true, 350.0, 3400f, 195, 12, false, "Alice", 2);
+            mon.AdvanceDedicated(17.5, true, 350.0, 3400f, false, "Alice", default);
             assert(mon.Issue == LinkIssueKind.HostSilent && mon.FormatBadge("Alice").Contains("Alice"),
                 "silence priority or label formatting failed");
-            mon.Advance(18.0, true, 350.0, 200f, 195, 12, false, "Alice", 2);
+            mon.AdvanceDedicated(18.0, true, 350.0, 200f, false, "Alice", default);
             assert(mon.Issue == LinkIssueKind.None, "silence did not clear below 500ms");
 
-            mon.Advance(18.5, true, 350.0, 3500f, 200, 12, false, "Alice", 2);
+            mon.AdvanceDedicated(18.5, true, 350.0, 3500f, false, "Alice", default);
             assert(mon.Issue == LinkIssueKind.HostSilent, "expected HostSilent before loading pause");
-            mon.Advance(18.6, true, 350.0, 3500f, 200, 12, true, "Alice", 2);
+            mon.AdvanceDedicated(18.6, true, 350.0, 3500f, true, "Alice", default);
             assert(mon.Issue == LinkIssueKind.None, "loadingOrTransfer failed to suppress warning");
         });
 

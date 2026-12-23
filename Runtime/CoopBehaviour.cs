@@ -874,7 +874,7 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger.ReportError("[Coop] Game menu failed", e, ref _gameMenuFailures);
             }
 
-            // Do not accept new Classic mutations between end-of-frame save commit
+            // Do not accept new changes between end-of-frame save commit
             // and teardown, or process a loopback disconnect as connection loss
             // after the Embedded close. Still poll normally if the save fails.
             if (_mainMenuExitCommitted || MainMenuNativeSaveCommitted) return;
