@@ -22,6 +22,7 @@ namespace SailwindCoop.ModApi
             lock (Sync)
             {
                 _sessionActiveFlag = true;
+                _diagnosticAdmission = default;
                 Endpoints.ResetForDedicatedHandshake(effectiveModApis, localNetId, localPlayerId);
                 _dedicatedSupply = effectiveModApis != null && Array.Exists(effectiveModApis, e =>
                     e != null && e.ModId == ModConsumable.ModId && e.SchemaVersion == ModConsumable.Schema &&
@@ -303,10 +304,12 @@ namespace SailwindCoop.ModApi
         internal static void OnDedicatedCatchUpComplete(string worldId, uint localNetId, Guid localPlayerId, JoinBootstrapData bootstrap)
         {
             SeedDedicatedBootstrapVessels(bootstrap);
+            var cut = ReadPublishedDiagnosticRoute();
             ModHandle[] snapshot;
             lock (Sync)
             {
                 _sessionActiveFlag = true;
+                PublishDiagnosticAdmission(cut, localNetId, localPlayerId, worldId);
                 string normalizedWorldId = worldId ?? "";
                 _activeDedicatedWorldId = normalizedWorldId;
                 Endpoints.SetPeerPlayerId(localNetId, localPlayerId);
@@ -396,6 +399,7 @@ namespace SailwindCoop.ModApi
                 snapshot = OrderedHandles.ToArray();
                 wasStarted = _sessionStartedEmitted;
                 _teardownInProgress = true;
+                _diagnosticAdmission = default;
                 _sessionActiveFlag = false;
                 _sessionStartedEmitted = false;
 

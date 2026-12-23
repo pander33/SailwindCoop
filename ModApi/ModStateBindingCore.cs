@@ -5,12 +5,6 @@ using SailwindCoop.Net;
 
 namespace SailwindCoop.ModApi
 {
-    internal static class ModDiagnosticClock
-    {
-        private static long _seq;
-        internal static long Next() => System.Threading.Interlocked.Increment(ref _seq);
-    }
-
     internal struct ModBindingWrite
     {
         internal ModStateKeyRef Key;
@@ -99,24 +93,18 @@ namespace SailwindCoop.ModApi
         private double _hours;
         private float _now;
         private float _nextSend;
-        private string _lastRefusalReason = "";
-        private long _lastRefusalSeq;
-
-        internal string LastRefusalReason => _lastRefusalReason;
-        internal long LastRefusalSeq => _lastRefusalSeq;
-
-        private void RecordRefusal(string reason)
-        {
-            _lastRefusalReason = reason ?? "";
-            _lastRefusalSeq = ModDiagnosticClock.Next();
-        }
+        private readonly ModDiagnosticHistory _issues;
+        internal string LastRefusalReason => _issues.Last;
 
         private readonly Func<double?> _currentClock;
         internal ModStateBindingCore(IModStateBindingPort port) : this(port, null) { }
         internal ModStateBindingCore(IModStateBindingPort port, Func<double?> currentClock)
+            : this(port, currentClock, new ModDiagnosticHistory()) { }
+        internal ModStateBindingCore(IModStateBindingPort port, Func<double?> currentClock, ModDiagnosticHistory issues)
         {
             _port = port;
             _currentClock = currentClock;
+            _issues = issues;
         }
 
         internal static byte[] EncodeEnvelope(double gameHours, byte[] data)
@@ -398,7 +386,7 @@ namespace SailwindCoop.ModApi
                 if (data == null && !entry.Exists) continue;
                 if (data != null && data.Length > MaxDataBytes)
                 {
-                    RecordRefusal("state payload exceeds " + MaxDataBytes + " bytes");
+                    if (SameCut(entry, revision)) _issues.OversizedBinding();
                     WarnOnce(entry, "is too large to save: " + data.Length + " bytes, at most " + MaxDataBytes + ".");
                     continue;
                 }
@@ -428,7 +416,7 @@ namespace SailwindCoop.ModApi
             Guid request = _port.Submit(writes);
             var record = new Request { Entries = sent.ToArray(), Expected = writes.Select(w => w.ExpectedRevision).ToArray() };
             if (request != Guid.Empty) _requests[request] = record;
-            else Finish(record, OperationReceiptStatus.Rejected, null);
+            else Finish(record, OperationReceiptStatus.Rejected, null, submitted: false);
             return bytes;
         }
 
@@ -440,8 +428,9 @@ namespace SailwindCoop.ModApi
             Finish(record, status, revisions);
         }
 
-        private void Finish(Request record, OperationReceiptStatus status, uint[] revisions)
+        private void Finish(Request record, OperationReceiptStatus status, uint[] revisions, bool submitted = true)
         {
+            bool reported = false; // One outcome for the batch, not one refusal per key.
             for (int i = 0; i < record.Entries.Length; i++)
             {
                 Entry entry = record.Entries[i];
@@ -470,7 +459,7 @@ namespace SailwindCoop.ModApi
                         Remember(entry, sent);
                         break;
                     case OperationReceiptStatus.Conflict:
-                        RecordRefusal("state revision conflict");
+                        if (!reported) { _issues.BindingResult(status, submitted); reported = true; }
                         if (revision.HasValue && revision.Value == record.Expected[i])
                         {
                             Repeat(entry); // Another key of the transaction was out of date.
@@ -481,7 +470,7 @@ namespace SailwindCoop.ModApi
                         entry.AwaitsServerValue = !IsNewerThan(entry, record.Expected[i]);
                         break;
                     default:
-                        RecordRefusal("state write refused by server");
+                        if (!reported) { _issues.BindingResult(status, submitted); reported = true; }
                         entry.RetrySeconds = Math.Min(MaxRetrySeconds, entry.RetrySeconds * 2f);
                         if (entry.RetrySeconds >= MaxRetrySeconds) WarnOnce(entry, "is refused by the server again and again.");
                         Repeat(entry);
@@ -513,8 +502,7 @@ namespace SailwindCoop.ModApi
             _toWrite.Clear();
             _requests.Clear();
             _nextSend = 0f;
-            _lastRefusalReason = "";
-            _lastRefusalSeq = 0L;
+            _issues.Reset();
             foreach (ModStateBinding binding in _bindings.Values.ToArray())
                 if (binding.Reset != null) Guarded(binding, "State.Reset", b => b.Reset());
         }

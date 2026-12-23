@@ -59,6 +59,10 @@ namespace SailwindCoop.ModApi
         private readonly HashSet<ModStateKeyRef> _granted = new HashSet<ModStateKeyRef>(); // World and places.
         private readonly Dictionary<ModStateKeyRef, bool> _reported = new Dictionary<ModStateKeyRef, bool>();
         private readonly Dictionary<string, Place> _places = new Dictionary<string, Place>(StringComparer.Ordinal);
+        // Owned items among the keys this mod has actually watched, sampled by the normal scope tick.
+        // F8 never asks IsAuthorityFor: looking at a shore item there would send/renew an interest.
+        private int _sampledItems = -1, _sampledOwnedItems;
+        private long _sampleGeneration;
         private bool _executorReady;
         private bool _announced;
         private bool _reportQueued;
@@ -188,6 +192,7 @@ namespace SailwindCoop.ModApi
             lock (_gate)
             {
                 _granted.Clear();
+                ForgetDiagnosticItemSample();
                 _announced = false;
                 _reportQueued = false; // The callback queue is emptied with the session.
                 _sinceCheck = CheckSeconds;
@@ -240,15 +245,20 @@ namespace SailwindCoop.ModApi
         private List<KeyValuePair<ModStateKeyRef, bool>> Changes()
         {
             KeyValuePair<ModStateKeyRef, bool>[] known;
-            lock (_gate) known = _reported.ToArray();
+            long generation;
+            lock (_gate) { known = _reported.ToArray(); generation = _sampleGeneration; }
+            int items = 0, ownedItems = 0;
             var changes = new List<KeyValuePair<ModStateKeyRef, bool>>();
             foreach (KeyValuePair<ModStateKeyRef, bool> entry in known)
             {
                 bool now = Evaluate(entry.Key);
+                if (entry.Key.Scope == ModStateScope.Item) { ++items; if (now) ++ownedItems; }
                 if (now != entry.Value) changes.Add(new KeyValuePair<ModStateKeyRef, bool>(entry.Key, now));
                 else if (!now && IsForgettable(entry.Key))
                     lock (_gate) _reported.Remove(entry.Key);
             }
+            lock (_gate)
+                if (generation == _sampleGeneration) { _sampledItems = items; _sampledOwnedItems = ownedItems; }
             return changes;
         }
 
@@ -259,11 +269,23 @@ namespace SailwindCoop.ModApi
             lock (_gate) return !_places.ContainsKey(key.SceneKey);
         }
 
-        // Read-only snapshot for F8 diagnostics: touches neither port nor mod callbacks and exposes no place names.
-        internal void ReadOwnedScopeCounts(out bool world, out int places)
+        internal void ForgetDiagnosticItemSample()
         {
             lock (_gate)
             {
+                _sampledItems = -1;
+                _sampledOwnedItems = 0;
+                ++_sampleGeneration;
+            }
+        }
+
+        // Read-only snapshot for F8 diagnostics: touches neither port nor mod callbacks and exposes no place names.
+        internal void ReadOwnedScopeCounts(out bool world, out int places, out int sampledItems, out int sampledOwnedItems)
+        {
+            lock (_gate)
+            {
+                sampledItems = _sampledItems;
+                sampledOwnedItems = _sampledOwnedItems;
                 world = _executorReady && _granted.Contains(ModStateKeyRef.Global());
                 places = 0;
                 foreach (ModStateKeyRef key in _granted)

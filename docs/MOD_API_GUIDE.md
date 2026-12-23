@@ -162,6 +162,8 @@ Instead of writing manual `Resync` baselines and save patches, mods can store ke
 
 ### Reading confirmed state
 
+To inspect a live integration, open **F8 → Settings → Mods → Show Mod API**. See [Reading the in-game Mod API panel](../Tools/ModApiSdk/README-SDK-PACKAGE.md#reading-the-in-game-mod-api-panel) for the distinction between declared bindings, observed authority, outstanding operations and confirmed refusals.
+
 A bound value may be your own write that the server has not stored yet. When that difference matters, as for a counter, open `CoopModBridge.OpenConfirmedBindingView(modGuid, scope, keyId)` after `SessionStarted`, on a key registered with `BindStateAfterWriteClock`. Check `HasConfirmedBindingView` first.
 
 - The view returns **null** when it cannot answer. Otherwise it returns the payload last received from the server (null: none has been seen) and a flag that tells whether a write of yours is still on its way. "None has been seen" is not proof that there is none, so keep the expected revision on the first write.

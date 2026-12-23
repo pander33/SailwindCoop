@@ -160,6 +160,7 @@ namespace SailwindCoop.ModApi
             private readonly ModStateClientImpl _stateClient;
             private readonly ModStreamServiceImpl _streamService;
             private readonly ModInputServiceImpl _inputService;
+            internal readonly ModDiagnosticHistory DiagnosticHistory = new ModDiagnosticHistory();
             internal readonly ModScopeService ScopeService;
             internal readonly ModStateBindingCore StateBindings;
             internal readonly ModWorldOperationsPort WorldOperationsPort;
@@ -185,10 +186,10 @@ namespace SailwindCoop.ModApi
                 _streamService = new ModStreamServiceImpl(this);
                 _inputService = new ModInputServiceImpl(this);
                 ScopeService = new ModScopeService(modId, ModGuid, new ModScopePort(this));
-                StateBindings = new ModStateBindingCore(new ModStateBindingPort(this), CurrentBindingClockCut);
+                StateBindings = new ModStateBindingCore(new ModStateBindingPort(this), CurrentBindingClockCut, DiagnosticHistory);
                 ScopeService.AuthorityChanged += StateBindings.OnAuthorityChanged;
                 WorldOperationsPort = new ModWorldOperationsPort(this);
-                WorldOperations = new ModWorldOperationsClient(WorldOperationsPort);
+                WorldOperations = new ModWorldOperationsClient(WorldOperationsPort, DiagnosticHistory);
             }
 
             public string ModGuid { get; }

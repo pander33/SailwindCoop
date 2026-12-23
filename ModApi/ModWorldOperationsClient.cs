@@ -71,21 +71,17 @@ namespace SailwindCoop.ModApi
         private readonly Queue<Guid> _readFenceOrder = new Queue<Guid>();
         private int _pendingWrites, _pendingReads;
         private readonly List<Guid> _finished = new List<Guid>();
-        private string _lastRefusalReason = "";
-        private long _lastRefusalSeq;
+        private readonly ModDiagnosticHistory _issues;
 
         internal int PendingCount => _pending.Count;
         internal int UnresolvedCount => _unresolved.Count;
-        internal string LastRefusalReason => _lastRefusalReason;
-        internal long LastRefusalSeq => _lastRefusalSeq;
-
-        private void RecordRefusal(string reason)
+        // Unresolved keys survive reconnects for recovery, but F8 must not aggregate other worlds or players.
+        internal void ReadDiagnosticCounts(ModWorldOperationRoute route, out int pending, out int unresolved)
         {
-            if (string.IsNullOrEmpty(reason)) return;
-            string clean = reason.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
-            if (clean.Length == 0) return;
-            _lastRefusalReason = clean.Length > 96 ? clean.Substring(0, 96) : clean;
-            _lastRefusalSeq = ModDiagnosticClock.Next();
+            pending = unresolved = 0;
+            if (!route.IsValid) return;
+            foreach (var op in _pending.Values) if (op.Route.SameSession(route)) ++pending;
+            foreach (var receipt in _unresolved.Values) if (receipt.Matches(route)) ++unresolved;
         }
 
         private readonly struct History
@@ -145,8 +141,12 @@ namespace SailwindCoop.ModApi
             internal ModWorldOperationWire.Reply Reply;
         }
 
-        internal ModWorldOperationsClient(IModWorldOperationPort port)
-            => _port = port ?? throw new ArgumentNullException(nameof(port));
+        internal ModWorldOperationsClient(IModWorldOperationPort port) : this(port, new ModDiagnosticHistory()) { }
+        internal ModWorldOperationsClient(IModWorldOperationPort port, ModDiagnosticHistory issues)
+        {
+            _port = port ?? throw new ArgumentNullException(nameof(port));
+            _issues = issues;
+        }
 
         public bool IsAvailable => TryRoute(true, out _);
 
@@ -171,6 +171,7 @@ namespace SailwindCoop.ModApi
             if (known && (!repeat || !earlier.Matches(route)) || !remembered && !HasWriteRoom(route)) return false;
 
             var pending = Begin(requestId, route, onResult, statusOnly: false);
+            long diagnosticGeneration = _issues.Generation;
             var builder = new ModWorldOperationBuilder();
             var shore = new List<Vector3>();
             try
@@ -201,7 +202,7 @@ namespace SailwindCoop.ModApi
             }
             catch (Exception error)
             {
-                RecordRefusal("world operation build failed");
+                _issues.BuildFailed(diagnosticGeneration);
                 NoteFault("WorldOperationBuild", error);
                 return pending.Sent;
             }
@@ -310,11 +311,7 @@ namespace SailwindCoop.ModApi
 
         internal void Collect(bool ending, List<Action> output)
         {
-            if (ending)
-            {
-                _lastRefusalReason = "";
-                _lastRefusalSeq = 0L;
-            }
+            if (ending) _issues.Reset();
             if (_pending.Count == 0) return;
             ModWorldOperationRoute current = default;
             bool readable = !ending && TryRoute(false, out current);
@@ -335,15 +332,14 @@ namespace SailwindCoop.ModApi
                 _finished.Add(id);
                 if (reply == null)
                 {
-                    if (!ending) RecordRefusal("world operation timed out or lost connection");
+                    if (same) _issues.OperationTimedOut(); // An earlier join's timeout isn't this player's event.
                     var lost = Unknown(id);
                     output.Add(() => pending.Callback(lost));
                     continue;
                 }
 
                 if (reply.Durable) MarkComplete(id);
-                if (!IsSuccess(reply.Status))
-                    RecordRefusal(string.IsNullOrEmpty(reply.Error) ? ("world operation " + reply.Status) : reply.Error);
+                _issues.OperationReply(reply);
                 bool keyConflict = !reply.Durable && reply.Status == OperationReceiptStatus.Conflict &&
                     reply.Error == ModWorldOperationWire.KeyConflictError;
                 var result = keyConflict

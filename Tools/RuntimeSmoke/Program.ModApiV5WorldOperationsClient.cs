@@ -79,7 +79,7 @@ internal static partial class Program
         internal readonly List<string> Faults = new List<string>();
         internal readonly Dictionary<uint, uint> Revisions = new Dictionary<uint, uint>();
 
-        internal WorldOperationProbe(Assembly asm)
+        internal WorldOperationProbe(Assembly asm, object diagnosticHistory = null)
         {
             _assembly = asm;
             _routeType = asm.GetType("SailwindCoop.ModApi.ModWorldOperationRoute", true);
@@ -88,7 +88,8 @@ internal static partial class Program
             _reply = _wire.GetNestedType("Reply", BindingFlags.NonPublic);
             Type port = asm.GetType("SailwindCoop.ModApi.IModWorldOperationPort", true);
             _client = Activator.CreateInstance(asm.GetType("SailwindCoop.ModApi.ModWorldOperationsClient", true),
-                V5Instance, null, new[] { new V5Port(port, Answer).GetTransparentProxy() }, null);
+                V5Instance, null, diagnosticHistory == null ? new[] { new V5Port(port, Answer).GetTransparentProxy() } :
+                    new[] { new V5Port(port, Answer).GetTransparentProxy(), diagnosticHistory }, null);
         }
 
         internal bool Available => (bool)_client.GetType().GetProperty("IsAvailable").GetValue(_client);

@@ -25,6 +25,21 @@ Requirements: a .NET SDK, a local copy of Sailwind, and BepInEx 5. On first buil
 
 For scoped gameplay, start with the [open-world sample](../ModApiSamples/OpenWorldSample/README.md). The sample includes an item timer, UUID-scoped vessel visits, a calendar counter written by the world's executor, a place purchase and a one-to-two item exchange. Counter reads use the optional confirmed binding view; they never claim that a queued write has reached the server. The optional scope capability is independent of support for operations that also change money or items.
 
+### Reading the in-game Mod API panel
+
+Open **F8 → Settings → Mods → Show Mod API** on the client you are testing. A registered
+binding is not a grant. Under **Owned scopes**, **own player** means only this player;
+world, vessel and place grants are shown separately. **Tracked items owned** is the
+number owned out of those this mod actually watched at its last scope tick, not an
+inventory of the whole world. Opening the panel does not request or renew an item.
+
+The panel keeps the last five binding/operation issues for this join, newest first.
+**Recorded** means the server has a durable result. **No durable receipt** or a timeout
+does not tell you whether the original write took effect: query its status with the
+original request ID. Rejoining clears this display, not the outstanding operation.
+Unresolved counts refer only to this world, epoch, player and local profile. The panel
+does not print IDs, positions, custom server text or item payloads.
+
 ### Migrating an existing mod to Dedicated
 
 Keep the integration in your own mod. Start with the [optional client starter](ClientStarter/SailwindModStarter.cs):
