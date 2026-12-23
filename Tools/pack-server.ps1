@@ -231,6 +231,9 @@ foreach ($req in $requiredFiles) {
         Fail "$req is missing from staged server directory: $stageDir"
     }
 }
+if (Test-Path -LiteralPath (Join-Path $stageDir 'server_identity.key')) {
+    Fail "server_identity.key must not be in server archives: every server creates its own private key"
+}
 if (Test-Path -LiteralPath (Join-Path $stageDir 'server.config.json')) {
     Fail "server.config.json must not be pre-bundled in server archives (created on first launch so updates never overwrite user config)"
 }

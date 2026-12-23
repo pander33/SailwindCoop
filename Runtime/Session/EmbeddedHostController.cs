@@ -910,8 +910,12 @@ namespace SailwindCoop.Runtime
         private static ClientIdentity LoadOrCreateOwnerIdentity() =>
             IdentityCrypto.LoadOrCreateKeyFile(ResolveKeyPath("coop_identity.key"));
 
-        private static ServerIdentity LoadServerIdentity() =>
-            ServerIdentity.LoadOrCreate(ResolveKeyPath(ServerIdentity.FileName));
+        private static ServerIdentity LoadServerIdentity()
+        {
+            var identity = ServerIdentity.LoadOrCreate(ResolveKeyPath(ServerIdentity.FileName));
+            Plugin.Logger?.LogInfo("[Host] Server key: " + IdentityCrypto.ToHex(identity.PublicKey));
+            return identity;
+        }
 
         private static string ResolveKeyPath(string baseName)
         {

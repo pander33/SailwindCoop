@@ -143,6 +143,7 @@ DESIGN.md
 # Local dedicated server runtime files when testing inside Server/
 /Server/server.config.json
 /Server/server.config.json.bak
+server_identity.key*
 /Server/world/
 /Server/logs/
 /docs/SMOOTHNESS_AND_VISUAL_SYNC_PLAN.md

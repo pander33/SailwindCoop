@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Sailwind **1.0.6** and matching SailwindCoop Dedicated server and client builds (protocol **143**). The current world profile is mandatory; the protocol number alone is not sufficient.
+- Sailwind **1.0.6** and matching SailwindCoop Dedicated server and client builds (protocol **144**). The current world profile is mandatory; the protocol number alone is not sufficient.
 
 ## Teams and ownership
 
@@ -267,7 +267,7 @@ Each ZIP contains the template, current manifest and a single complete checkpoin
 including player profiles, receipts, markets and packed sidecars. Pinned world content,
 cargo market and carrier fee catalogs are included and checked against the world's hashes.
 For older archives, restore the exact original catalogs separately. Keep archives private.
-Server settings, plugins, logs, loose keys and the active WAL are **not** included.
+Server settings, plugins, logs, `server_identity.key` and the active WAL are **not** included.
 Keep the configuration and plugins separately, and copy important backups off-host.
 
 For a verified Dedicated-to-Dedicated transfer, run `backup` and wait for completion. Use a trusted archive.
@@ -433,11 +433,26 @@ For browser-based setup, live SSE console/status telemetry, drag-and-drop `slot*
 3. Keep the pack private. Transfer it as a unit into a new, empty server world directory while the server is stopped. Do not copy it over an existing directory or merge checkpoint pointers, generations, or the operation log. Start with `--world <new-directory>` (or point `WorldDirectory` in the selected config at the new directory), after reviewing `PublicEndpoint`, `Port`, `Passcode`, and `AdminIds`.
 4. To restore the imported owner's private profile, wallet and belt, set `ImportOwnerPlayerId` in `server.config.json` to that player's verified UUID before the owner first joins. A trusted operator can obtain it from `players` / `list` while the intended owner is connected with the same client profile; it is the `PlayerId` column, not a Steam ID or display name. Leave it unset if you cannot verify it: an ordinary guest does not claim the pending data, wallet, boats or houses. Personal balances are not credited to a shared crew treasury. Conflicting mission slots are not overwritten.
 
+## Server key
+
+Connections are encrypted. On the first start the server creates `server_identity.key` next to
+`server.config.json` and prints its public half in the log as `Server key: <64 hex digits>`.
+Players' games remember that key and warn when it changes.
+
+- Keep a private copy of the file. World backups do not contain it.
+- When you move the server to another machine, move the file with the configuration.
+- Never publish or share it: whoever has it can impersonate your server.
+- If the file is lost, delete what is left of it and start the server. It creates a new key, and
+  every player is asked once whether to trust it. Tell them in advance.
+- If the file is damaged, the server does not start and names the file. Restore your copy.
+- The folder with `server.config.json` must be writable on the first start.
+
 ## Server & World Directory Layout
 
 By default (or when `--config <file>` is passed), `server.config.json`, `logs/` (`server.log`, `server.prev.log`, and `server.status.json`), and `server_plugins/` reside next to the server executable / launcher (or config file), while `WorldDirectory` (default `"world"`) stores the world data. When `--world <dir>` is passed without `--config`, `server.config.json`, `logs/`, and `server_plugins/` live inside `<world>/` (matching Docker).
 
 - `server.config.json` — written via atomic `.tmp` swap (`AtomicSaveFile.Write`, rotating `.bak` fallback on replace).
+- `server_identity.key` — the server's permanent private key, see [Server key](#server-key).
 - `logs/server.log`, `logs/server.prev.log`, `logs/server.status.json` — rotated logs and periodic atomic JSON status telemetry.
 - `server_plugins/` — optional `.NET 10` `ISailwindServerPlugin` DLLs (when `EnableServerPlugins` is `true`).
 

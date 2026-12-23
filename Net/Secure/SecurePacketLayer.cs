@@ -107,13 +107,7 @@ namespace SailwindCoop.Net.Secure
 
         public override void ProcessOutBoundPacket(ref IPEndPoint endPoint, ref byte[] data, ref int offset, ref int length)
         {
-            if (endPoint == null || !TryGet(endPoint, out Entry entry)) return;
-            if (!_isServer && (data[offset] & 0x1F) == ConnectRequest)
-            {
-                _entries.TryRemove(endPoint, out _); // a new connection to the same server
-                return;
-            }
-            if (!_isServer && !entry.Confirmed) return;
+            if (endPoint == null || !TryGet(endPoint, out Entry entry) || !_isServer && !entry.Confirmed) return;
             if (offset != 0)
             {
                 Buffer.BlockCopy(data, offset, data, 0, length);

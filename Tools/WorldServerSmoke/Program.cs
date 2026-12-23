@@ -468,6 +468,7 @@ internal static partial class Program
         if (args.Length == 1 && args[0] == "--m9-udp-load") return RunM9UdpLoad(quick: false);
         if (args.Length == 1 && args[0] == "--m9-udp-smoke") return RunM9UdpLoad(quick: true);
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
+        if (args.Contains("--load-perf-udp")) return RunLoadPerfUdpOnly();
         if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));
         bool authorExampleOnly = args.Contains("--m7-author-example-only");
         bool modOperationOnly = args.Contains("--m7-mod-operation-only");
@@ -1977,7 +1978,7 @@ internal static partial class Program
     private sealed class TestUdpClient : INetEventListener, IDisposable
     {
         public readonly ClientIdentity Identity;
-        public readonly NetManager Net;
+        public NetManager Net;
         public NetPeer Peer;
         public uint AssignedNetId;
         public uint SubscriptionId;
@@ -2012,7 +2013,7 @@ internal static partial class Program
         public RejectReason LastRejectReason;
         public string LastRejectDetail = "";
         public DisconnectReason LastDisconnectReason;
-        public readonly SecureTestHandshake Secure = new SecureTestHandshake();
+        public SecureTestHandshake Secure;
         public readonly List<byte[]> ReceivedTemplateChunks = new List<byte[]>();
         public readonly List<RelayStampedEnvelopeMsg> StampedEnvelopes = new List<RelayStampedEnvelopeMsg>();
         public readonly List<MsgType> ReceivedTypes = new List<MsgType>();
@@ -2037,6 +2038,13 @@ internal static partial class Program
         public TestUdpClient(ClientIdentity existingIdentity = null)
         {
             Identity = existingIdentity ?? IdentityCrypto.GenerateIdentity();
+            OpenNet();
+        }
+
+        // As in the game: every connection has its own socket and its own encryption.
+        private void OpenNet()
+        {
+            Secure = new SecureTestHandshake();
             Net = new NetManager(this, Secure.Layer)
             {
                 ChannelsCount = PeerExt.ChannelCount,
@@ -2047,6 +2055,7 @@ internal static partial class Program
 
         public void Connect(int port, string worldId, string name)
         {
+            if (Peer != null) OpenNet();
             Assert(Net.Start(), "client net start failed");
             Peer = Net.Connect("127.0.0.1", port, LiteNetLibWorldTransport.ConnectionKey);
         }

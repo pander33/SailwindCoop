@@ -926,7 +926,29 @@ internal static partial class Program
         }
     }
 
-    private static void RunLoadPerfUdpScenario(string tempRoot, int players, int items, int bubbles)
+    // --load-perf-udp: only the real loopback scenario, long enough to compare two builds.
+    private static int RunLoadPerfUdpOnly()
+    {
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        var (from, to) = SecurePair();
+        var frame = new byte[1200 + SailwindCoop.Net.Secure.SecureSession.Overhead];
+        const int rounds = 20000;
+        Stopwatch clock = null;
+        for (int i = -2000; i < rounds; i++)
+        {
+            if (i == 0) clock = Stopwatch.StartNew();
+            int length = 1200;
+            from.Seal(frame, ref length);
+            Assert(to.TryOpen(frame, ref length) && length == 1200, "sealed frame did not open");
+        }
+        Console.WriteLine("SEAL+OPEN 1200 bytes: " + (clock.Elapsed.TotalMilliseconds * 1000.0 / rounds).ToString("F2") + " us");
+        DirectoryInfo tempRoot = Directory.CreateTempSubdirectory("sailwind-load-perf-udp-");
+        try { RunLoadPerfUdpScenario(tempRoot.FullName, 32, 5000, 2, 240); }
+        finally { tempRoot.Delete(true); }
+        return 0;
+    }
+
+    private static void RunLoadPerfUdpScenario(string tempRoot, int players, int items, int bubbles, int udpTicks = 100)
     {
         string tag = "players=" + players + " items=" + items + " bubbles=" + bubbles;
         string worldDir = Path.Combine(tempRoot, "udp-world-" + players + "-" + items + "-" + bubbles);
@@ -1096,7 +1118,7 @@ internal static partial class Program
                 clients[i].PacketsReceived = 0;
                 clients[i].BytesReceived = 0;
             }
-            const int udpTicks = 100;
+            TimeSpan cpuBefore = Process.GetCurrentProcess().TotalProcessorTime;
             var serverTickMs = new double[udpTicks];
             var runSw = Stopwatch.StartNew();
             long simClock = host.ClockMs + 1000L;
@@ -1153,6 +1175,7 @@ internal static partial class Program
             double p95 = LoadPerfPercentile(serverTickMs, .95);
             double max = serverTickMs[udpTicks - 1];
             double seconds = udpTicks * 0.05;
+            double cpuMs = (Process.GetCurrentProcess().TotalProcessorTime - cpuBefore).TotalMilliseconds;
             double rxWireMbps = ((totalClientBytes + totalClientPackets * 32.0) * 8.0) / (seconds * 1_000_000.0);
             LoadPerfMemory(out long heapBytes, out long wsBytes);
             Console.WriteLine("UDP-LOOPBACK " + tag
@@ -1160,6 +1183,7 @@ internal static partial class Program
                 + " serverTickP50=" + p50.ToString("F3", CultureInfo.InvariantCulture) + "ms"
                 + " p95=" + p95.ToString("F3", CultureInfo.InvariantCulture) + "ms"
                 + " max=" + max.ToString("F3", CultureInfo.InvariantCulture) + "ms"
+                + " cpuOfOneCore=" + (cpuMs / seconds / 10.0).ToString("F0", CultureInfo.InvariantCulture) + "%"
                 + " clientRxPkts/s=" + (totalClientPackets / seconds).ToString("F0", CultureInfo.InvariantCulture)
                 + " rxWireMbps=" + rxWireMbps.ToString("F2", CultureInfo.InvariantCulture)
                 + " heap=" + (heapBytes / 1048576.0).ToString("F1", CultureInfo.InvariantCulture) + "MiB"

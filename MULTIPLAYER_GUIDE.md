@@ -4,13 +4,13 @@ This guide is for the 0.20.0 Dedicated development build. It explains what chang
 
 A Dedicated server runs the world and keeps your character progress. SailwindCoop does not host a
 world from the game client. Use Sailwind **1.0.6** and matching SailwindCoop client and server
-builds (protocol **143**). Previous multiplayer world profiles are not migrated. Keep their files
+builds (protocol **144**). Previous multiplayer world profiles are not migrated. Keep their files
 separately and start in a new directory, or restore a compatible Dedicated backup.
 
 ## Start Here
 
 1. Get the matching build, server address and passcode, if required, from the server operator.
-   The client and server need matching SailwindCoop **0.20.0** builds (protocol **143**), Sailwind **1.0.6**
+   The client and server need matching SailwindCoop **0.20.0** builds (protocol **144**), Sailwind **1.0.6**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.
@@ -64,6 +64,9 @@ updatable mods from the server. The title of the status overlay shows the editio
   within five minutes; a changed world or incompatible scene requires a fresh join. Kicks and
   deliberate shutdowns are not retried.
 - Only join servers you trust. Your client loads the server's supplied world template.
+- The connection is encrypted. Your game remembers the key of every server you join. If it shows
+  **SERVER KEY CHANGED**, ask the operator whether the server was moved or reinstalled. Choose
+  **Trust new key** only if it was; otherwise choose **Cancel**.
 
 ## How The Shared World Works
 
@@ -634,6 +637,7 @@ longer matches, the game needs a fresh join. If you deliberately left, were kick
 stopped, check with its operator before retrying.
 
 If you cannot connect, check the exact game build, mod build, server address and passcode first.
+After five wrong passcodes the server refuses your address for up to ten minutes.
 Then confirm the server is running and ask the operator about any required mods or access rules.
 
 ## Reporting A Problem

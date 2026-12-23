@@ -2,7 +2,7 @@
 
 ## Joining a Dedicated server
 
-Start with Sailwind **1.0.6**, matching **SailwindCoop 0.20.0** client and Dedicated server builds and protocol **143**. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
+Start with Sailwind **1.0.6**, matching **SailwindCoop 0.20.0** client and Dedicated server builds and protocol **144**. If the server requires other mods, install the exact versions and shared settings its operator specifies. Map and world-generation mods are not automatically compatible; ask the server operator before adding them to a saved world.
 
 For connection problems, check the mod comparison in **F8 → Mods**. Restart the game after changing plugins. If you are reporting a gameplay issue, say whether it also happens with only SailwindCoop installed. The tables below distinguish integrations and limitations; old Classic/P2P notes are not a promise of Dedicated support.
 
@@ -142,9 +142,9 @@ By contrast, a mod **usually needs `SailwindCoop.ModApi` integration (Section 4)
 
 ---
 
-## 4. Building Co-op Native Mods (`SailwindCoop.ModApi` v1, Dedicated protocol 143)
+## 4. Building Co-op Native Mods (`SailwindCoop.ModApi` v1, Dedicated protocol 144)
 
-With **Dedicated protocol 143** (`ModApi v1`, `CoopModBridge ABI 1`, `Server.Contracts v1`), external BepInEx mods do not require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom RPCs/messages, world content, or media in Dedicated sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md), [docs/mod-api/README.md](docs/mod-api/README.md), and [Tools/ModApiSdk/README-SDK-PACKAGE.md](Tools/ModApiSdk/README-SDK-PACKAGE.md) for the complete SDK reference across all three integration tiers:
+With **Dedicated protocol 144** (`ModApi v1`, `CoopModBridge ABI 1`, `Server.Contracts v1`), external BepInEx mods do not require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom RPCs/messages, world content, or media in Dedicated sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md), [docs/mod-api/README.md](docs/mod-api/README.md), and [Tools/ModApiSdk/README-SDK-PACKAGE.md](Tools/ModApiSdk/README-SDK-PACKAGE.md) for the complete SDK reference across all three integration tiers:
 
 1. **Tier 1 — Zero-dependency session awareness (`Tools/ModApiSdk/CoopModBridge.cs` ABI 1 & `CoopStatus`)**:
    - Read `SailwindCoop.CoopStatus` (`InSession`, `IsCaptain`) directly or drop the single C# 5.0 file `Tools/ModApiSdk/CoopModBridge.cs` into any BepInEx mod project (`ModApiBridgeEntry` reflection delegates with automatic solo fallback — zero compile-time reference to `SailwindCoop.dll`).
