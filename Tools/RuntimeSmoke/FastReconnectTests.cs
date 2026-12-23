@@ -169,7 +169,7 @@ internal static class FastReconnectTests
             {
                 state.SetValue(client, Enum.Parse(state.PropertyType, phase));
                 foreach (string name in new[] { "SaveSnapshotBegin", "SaveSnapshotChunk", "SaveSnapshotEnd", "ClientWorldLoaded", "PauseRequest" })
-                    Receive(name, Message(name));
+                    Receive(name, null); // the numbers stay reserved, their codecs are gone
                 Assert(forwarded == 1 && state.GetValue(client).ToString() == phase,
                     "no retired save or pause event, load or session change in " + phase + ", owner=" + owner);
             }
@@ -238,9 +238,10 @@ internal static class FastReconnectTests
             var manager = new LiteNetLib.NetManager(listener) { AutoRecycle = true };
             var before = (System.Collections.IList)Field("_scopedBefore");
             var after = (System.Collections.IList)Field("_scopedAfter");
-            LiteNetLib.NetPacketReader Receive(object msg)
+            LiteNetLib.NetPacketReader Receive(object msg) =>
+                ReceiveRaw((LiteNetLib.Utils.NetDataWriter)write.Invoke(null, new[] { msg }));
+            LiteNetLib.NetPacketReader ReceiveRaw(LiteNetLib.Utils.NetDataWriter encoded)
             {
-                var encoded = (LiteNetLib.Utils.NetDataWriter)write.Invoke(null, new[] { msg });
                 var reader = (LiteNetLib.NetPacketReader)Activator.CreateInstance(typeof(LiteNetLib.NetPacketReader),
                     hidden, null, new object[] { manager, null }, null);
                 reader.SetSource(encoded);
@@ -261,7 +262,11 @@ internal static class FastReconnectTests
                 "control: expected the current gameplay frame in the reliable cut; read=" + realFrame.Position + ", remaining=" + realFrame.AvailableBytes + ", queues=" + before.Count + "/" + after.Count + ", bytes=" + bytes);
             foreach (string name in new[] { "SaveSnapshotBegin", "SaveSnapshotChunk", "SaveSnapshotEnd", "ClientWorldLoaded", "PauseRequest" })
             {
-                var old = Receive(Activator.CreateInstance(plugin.GetType("SailwindCoop.Net." + name + "Msg", true)));
+                // An old peer can still send the reserved number, though nothing here can decode it.
+                var raw = new LiteNetLib.Utils.NetDataWriter();
+                raw.Put(Convert.ToByte(Enum.Parse(plugin.GetType("SailwindCoop.Net.MsgType", true), name)));
+                raw.Put(new byte[8]);
+                var old = ReceiveRaw(raw);
                 Assert(before.Count == 1 && after.Count == 0 && (int)Field("_scopedBufferedBytes") == bytes &&
                     old.Position == 1 && old.AvailableBytes > 0 && (bool)at.GetMethod("IsCurrent", hidden)
                         .Invoke(attempt, new[] { ticket }) && state.GetValue(client).ToString() == "WaitingCatchUp",

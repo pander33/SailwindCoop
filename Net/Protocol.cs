@@ -220,15 +220,12 @@ namespace SailwindCoop.Net
         {
             switch (type)
             {
-                case MsgType.Hello: return new HelloMsg();
-                case MsgType.HelloAck: return new HelloAckMsg();
                 case MsgType.Reject: return new RejectMsg();
                 case MsgType.Disconnect: return new DisconnectMsg();
                 case MsgType.TimeSync: return new TimeSyncMsg();
                 case MsgType.PlayerState: return new PlayerStateMsg();
                 case MsgType.BoatState: return new BoatStateMsg();
                 case MsgType.EnvState: return new EnvStateMsg();
-                case MsgType.PauseRequest: return new PauseRequestMsg();
                 case MsgType.PauseState: return new PauseStateMsg();
                 case MsgType.ControlState: return new ControlStateMsg();
                 case MsgType.AnchorState: return new AnchorStateMsg();
@@ -354,14 +351,9 @@ namespace SailwindCoop.Net
                 case MsgType.MissionAbandon: return new MissionAbandonMsg();
                 case MsgType.BoatPurchase: return new BoatPurchaseMsg();
                 case MsgType.AvatarChange: return new AvatarChangeMsg();
-                case MsgType.SaveSnapshotBegin: return new SaveSnapshotBeginMsg();
-                case MsgType.SaveSnapshotChunk: return new SaveSnapshotChunkMsg();
-                case MsgType.SaveSnapshotEnd: return new SaveSnapshotEndMsg();
-                case MsgType.ClientWorldLoaded: return new ClientWorldLoadedMsg();
                 case MsgType.RodState: return new RodStateMsg();
                 case MsgType.WavePhases: return new WavePhasesMsg();
                 case MsgType.NpcBoatState: return new NpcBoatStateMsg();
-                case MsgType.SessionRoster: return new SessionRosterMsg();
                 case MsgType.GameplayNotice: return new GameplayNoticeMsg();
                 case MsgType.MissionDeliver: return new MissionDeliverMsg();
                 case MsgType.MissionDeliverResult: return new MissionDeliverResultMsg();
@@ -487,9 +479,6 @@ namespace SailwindCoop.Net
         {
             switch (type)
             {
-                case MsgType.SaveSnapshotBegin:
-                case MsgType.SaveSnapshotChunk:
-                case MsgType.SaveSnapshotEnd:
                 case MsgType.PaintingImageRequest:
                 case MsgType.PaintingImageChunk:
                 case MsgType.TemplateRequest:

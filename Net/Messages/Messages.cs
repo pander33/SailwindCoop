@@ -248,18 +248,6 @@ namespace SailwindCoop.Net
         GameBuildMismatch = 7,
     }
 
-    public enum MemberJoinState : byte
-    {
-        Handshaking = 0,
-        Queued = 1,
-        ReceivingWorld = 2,
-        LoadingWorld = 3,
-        Ready = 4,
-        Failed = 5,
-        CheckingMods = 6,   // the host sent its mod list and waits for the client's answer
-        WaitingForResume = 7,
-    }
-
     public enum GameplayNoticeKind : byte
     {
         PlayerJoined = 0,
@@ -289,64 +277,6 @@ namespace SailwindCoop.Net
         MsgType Type { get; }
         void Serialize(NetDataWriter w);
         void Deserialize(NetDataReader r);
-    }
-
-    public sealed class HelloMsg : INetMessage
-    {
-        public int ProtocolVersion;
-        public string ModVersion = "";
-        public string WorldId = "";      // host save identity; must match
-        public string PlayerName = "";
-        public string SelectedAvatar = ""; // NPC appearance key, e.g. "npc:auto|..." or "npc:custom|..."
-        public string PlayerGuid = "";
-        public string GameBuild = "";
-
-        public MsgType Type => MsgType.Hello;
-
-        public void Serialize(NetDataWriter w)
-        {
-            w.Put(ProtocolVersion);
-            w.Put(ModVersion);
-            w.Put(WorldId);
-            w.Put(PlayerName);
-            w.Put(SelectedAvatar ?? "");
-            w.Put(PlayerGuid ?? "");
-            w.Put(GameBuild ?? "", 64);
-        }
-
-        public void Deserialize(NetDataReader r)
-        {
-            ProtocolVersion = r.GetInt();
-            ModVersion = r.GetString();
-            WorldId = r.GetString();
-            PlayerName = r.GetString();
-            SelectedAvatar = r.GetString();
-            PlayerGuid = r.GetString(64);
-            GameBuild = r.GetString(64);
-        }
-    }
-
-    public sealed class HelloAckMsg : INetMessage
-    {
-        public uint AssignedNetId;       // the joining player's NetId
-        public long ServerTick;          // host clock at send (ms)
-        public string HostPlayerName = "";
-
-        public MsgType Type => MsgType.HelloAck;
-
-        public void Serialize(NetDataWriter w)
-        {
-            w.Put(AssignedNetId);
-            w.Put(ServerTick);
-            w.Put(HostPlayerName);
-        }
-
-        public void Deserialize(NetDataReader r)
-        {
-            AssignedNetId = r.GetUInt();
-            ServerTick = r.GetLong();
-            HostPlayerName = r.GetString();
-        }
     }
 
     public sealed class RejectMsg : INetMessage
@@ -420,14 +350,6 @@ namespace SailwindCoop.Net
         Boat = 1,    // Pos = position local to the player's current boat (shared ship)
     }
 
-    public sealed class PauseRequestMsg : INetMessage
-    {
-        public bool Paused;
-        public MsgType Type => MsgType.PauseRequest;
-        public void Serialize(NetDataWriter w) => w.Put(Paused);
-        public void Deserialize(NetDataReader r) => Paused = r.GetBool();
-    }
-
     public sealed class PauseStateMsg : INetMessage
     {
         public uint Revision;
@@ -465,168 +387,6 @@ namespace SailwindCoop.Net
         {
             BoatIndex = reader.GetUShort(); Domain = (ResyncDomain)reader.GetByte();
             if (Domain > ResyncDomain.World) throw new System.IO.InvalidDataException("Unknown resync domain");
-        }
-    }
-
-    /// <summary>Host -> client: announces a save transfer. <see cref="GameVersion"/> is the host's
-    /// <c>SaveLoadManager.gameVersion</c> so the client can refuse a mismatched save format.</summary>
-    public sealed class SaveSnapshotBeginMsg : INetMessage
-    {
-        public const int MaxWorldCompatibilityBytes = 60000;
-        public int TotalBytes;   // bytes on the wire (the sum of all chunks)
-        public int ChunkCount;
-        public int GameVersion;
-        public int RawBytes;     // size after gzip unpacking; 0 = the chunks are the save as it is
-        public byte[] WorldCompatibility = System.Array.Empty<byte>();
-
-        public MsgType Type => MsgType.SaveSnapshotBegin;
-
-        public void Serialize(NetDataWriter w)
-        {
-            w.Put(TotalBytes);
-            w.Put(ChunkCount);
-            w.Put(GameVersion);
-            w.Put(RawBytes);
-            if (WorldCompatibility.Length > MaxWorldCompatibilityBytes)
-                throw new System.IO.InvalidDataException("World compatibility data is too large");
-            w.PutBytesWithLength(WorldCompatibility);
-        }
-
-        public void Deserialize(NetDataReader r)
-        {
-            TotalBytes = r.GetInt();
-            ChunkCount = r.GetInt();
-            GameVersion = r.GetInt();
-            RawBytes = r.GetInt();
-            if (r.AvailableBytes < sizeof(ushort))
-                throw new System.IO.InvalidDataException("Truncated world compatibility length");
-            int length = r.GetUShort();
-            if (length > MaxWorldCompatibilityBytes || length > r.AvailableBytes)
-                throw new System.IO.InvalidDataException("Invalid world compatibility length");
-            WorldCompatibility = length == 0 ? System.Array.Empty<byte>() : new byte[length];
-            if (length > 0) r.GetBytes(WorldCompatibility, length);
-        }
-    }
-
-    /// <summary>Host -> client: one ordered chunk of the serialized SaveContainer.</summary>
-    public sealed class SaveSnapshotChunkMsg : INetMessage
-    {
-        public const int MaxBytes = ushort.MaxValue;
-
-        public int Index;
-        public byte[] Data = System.Array.Empty<byte>();
-
-        public MsgType Type => MsgType.SaveSnapshotChunk;
-
-        public void Serialize(NetDataWriter w)
-        {
-            w.Put(Index);
-            w.PutBytesWithLength(Data);
-        }
-
-        public void Deserialize(NetDataReader r)
-        {
-            Index = r.GetInt();
-            if (r.AvailableBytes < sizeof(ushort))
-                throw new System.IO.InvalidDataException("Truncated save snapshot chunk length");
-            int len = r.GetUShort();
-            if (len > MaxBytes || len > r.AvailableBytes)
-                throw new System.IO.InvalidDataException("Truncated save snapshot chunk");
-            Data = len == 0 ? System.Array.Empty<byte>() : new byte[len];
-            if (len > 0) r.GetBytes(Data, len);
-        }
-    }
-
-    /// <summary>Host -> client: all chunks sent; the client now merges + loads.</summary>
-    public sealed class SaveSnapshotEndMsg : INetMessage
-    {
-        public bool Ok;
-
-        public MsgType Type => MsgType.SaveSnapshotEnd;
-
-        public void Serialize(NetDataWriter w) { w.Put(Ok); }
-        public void Deserialize(NetDataReader r) { Ok = r.GetBool(); }
-    }
-
-    /// <summary>Client -> host: the streamed world finished loading (<see cref="Ok"/> = true) or the
-    /// load failed/was refused (false). Either way the host lifts its join-pause for this client.</summary>
-    public sealed class ClientWorldLoadedMsg : INetMessage
-    {
-        public bool Ok;
-
-        public MsgType Type => MsgType.ClientWorldLoaded;
-
-        public void Serialize(NetDataWriter w) { w.Put(Ok); }
-        public void Deserialize(NetDataReader r) { Ok = r.GetBool(); }
-    }
-
-    public sealed class SessionRosterMsg : INetMessage
-    {
-        public const int MaxMembers = 16;
-
-        public struct Member
-        {
-            public uint NetId;
-            public string Name;
-            public bool IsHost;
-            public MemberJoinState State;
-            public int PingMs;
-            public int BoatIndex;
-            public string ModVersion;   // "" from a host that does not send versions
-            public string VoiceKey;     // stable privacy-safe mute/volume key derived by the host
-        }
-
-        public int Revision;
-        public bool AcceptingClients;
-        public Member[] Members = new Member[0];
-
-        public MsgType Type => MsgType.SessionRoster;
-
-        public void Serialize(NetDataWriter w)
-        {
-            int count = Members == null ? 0 : System.Math.Min(Members.Length, MaxMembers);
-            w.Put(Revision);
-            w.Put(AcceptingClients);
-            w.Put((byte)count);
-            for (int i = 0; i < count; i++)
-            {
-                Member m = Members[i];
-                w.Put(m.NetId);
-                w.Put(m.Name ?? "");
-                w.Put(m.IsHost);
-                w.Put((byte)m.State);
-                w.Put(m.PingMs);
-                w.Put(m.BoatIndex);
-                w.Put(m.VoiceKey ?? "", 32);
-            }
-            // Appended after the members, so a build that does not know the versions reads the
-            // roster as before and leaves these bytes unread.
-            for (int i = 0; i < count; i++) w.Put(ModVersions.Clean(Members[i].ModVersion));
-        }
-
-        public void Deserialize(NetDataReader r)
-        {
-            Revision = r.GetInt();
-            AcceptingClients = r.GetBool();
-            int count = r.GetByte();
-            if (count > MaxMembers) throw new System.InvalidOperationException("Roster member count exceeds limit");
-            Members = new Member[count];
-            for (int i = 0; i < count; i++)
-            {
-                Members[i] = new Member
-                {
-                    NetId = r.GetUInt(),
-                    Name = r.GetString(),
-                    IsHost = r.GetBool(),
-                    State = (MemberJoinState)r.GetByte(),
-                    PingMs = r.GetInt(),
-                    BoatIndex = r.GetInt(),
-                    VoiceKey = r.GetString(32),
-                };
-            }
-            // A host that does not send versions ends the roster here.
-            bool versions = r.AvailableBytes > 0;
-            for (int i = 0; i < count; i++) Members[i].ModVersion = versions ? r.GetString(ModVersions.MaxLength) : "";
         }
     }
 

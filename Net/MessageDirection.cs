@@ -15,7 +15,7 @@ namespace SailwindCoop.Net
         {
             switch (type)
             {
-                case MsgType.Hello:
+                case MsgType.Hello: // no codec: WorldServer answers it with a protocol mismatch
                 case MsgType.HelloExt:
                 case MsgType.TemplateRequest:
                 case MsgType.ClientBootstrapReady:
@@ -35,8 +35,6 @@ namespace SailwindCoop.Net
                 case MsgType.MissionAccept:
                 case MsgType.MissionAbandon:
                 case MsgType.MissionDeliver:
-                case MsgType.ClientWorldLoaded:
-                case MsgType.PauseRequest:
                 case MsgType.ItemOperationRequest:
                 case MsgType.VittlesPourRequest:
                 case MsgType.VittlesAction:
@@ -83,7 +81,6 @@ namespace SailwindCoop.Net
                 case MsgType.CargoTradeStatus:
                     return MsgFlow.ToHost;
 
-                case MsgType.HelloAck:
                 case MsgType.Reject:
                 case MsgType.SpawnObject:
                 case MsgType.DespawnObject:
@@ -104,12 +101,8 @@ namespace SailwindCoop.Net
                 case MsgType.MissionJournal:
                 case MsgType.MissionReward:
                 case MsgType.MissionDeliverResult:
-                case MsgType.SaveSnapshotBegin:
-                case MsgType.SaveSnapshotChunk:
-                case MsgType.SaveSnapshotEnd:
                 case MsgType.WavePhases:
                 case MsgType.NpcBoatState:
-                case MsgType.SessionRoster:
                 case MsgType.GameplayNotice:
                 case MsgType.HatchSnapshot:
                 case MsgType.ItemOperationResult:
@@ -342,7 +335,6 @@ namespace SailwindCoop.Net
                 case MsgType.HelloExt:
                     accept = inbound == MsgFlow.ToHost && !senderHandshaked;
                     return true;
-                case MsgType.HelloAck:
                 case MsgType.HelloExtAck:
                 case MsgType.Reject:
                     accept = inbound == MsgFlow.ToClient;
@@ -362,7 +354,7 @@ namespace SailwindCoop.Net
             return flow == MsgFlow.Both || flow == inbound;
         }
 
-        /// <summary>Original receiver-role API retained for the Classic transport.</summary>
+        /// <summary>Direction by receiver role. WorldServer uses <see cref="AcceptOnWorldServer"/>.</summary>
         public static bool Accept(MsgType type, bool receiverIsHost, bool senderHandshaked)
         {
             MsgFlow inbound = receiverIsHost ? MsgFlow.ToHost : MsgFlow.ToClient;
@@ -396,9 +388,6 @@ namespace SailwindCoop.Net
 
             switch (type)
             {
-                case MsgType.ClientWorldLoaded:
-                case MsgType.PauseRequest:
-                    return false;
                 case MsgType.MissionReward:
                     return true;
                 case MsgType.GameplayNotice:

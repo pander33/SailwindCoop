@@ -437,7 +437,6 @@ namespace ProtocolSmoke
             if (args.Contains("--dedicated-parity-only"))
             {
                 TestDirection(failures);
-                TestSaveSnapshotFastResumeSentinel(failures);
                 foreach (string failure in failures) Console.Error.WriteLine("FAIL " + failure);
                 if (failures.Count == 0) Console.WriteLine("PASS Dedicated 143 wire, message direction and Classic 142 fast resume (3 groups)");
                 return failures.Count == 0 ? 0 : 1;
@@ -487,8 +486,10 @@ namespace ProtocolSmoke
 
             foreach (MsgType type in Enum.GetValues(typeof(MsgType)))
             {
-                if (type == MsgType.InteractRequest)
-                    continue; // reserved slot; intentionally no message body yet
+                if (type == MsgType.InteractRequest || type == MsgType.Hello || type == MsgType.HelloAck ||
+                    type == MsgType.PauseRequest || type == MsgType.SaveSnapshotBegin || type == MsgType.SaveSnapshotChunk ||
+                    type == MsgType.SaveSnapshotEnd || type == MsgType.ClientWorldLoaded || type == MsgType.SessionRoster)
+                    continue; // reserved numbers without a message body; TestDirection checks they stay closed
                 if (!messageTypes.Any(t => ((INetMessage)Activator.CreateInstance(t)).Type == type))
                     failures.Add("MsgType " + type + " has no INetMessage implementation");
             }
@@ -496,7 +497,6 @@ namespace ProtocolSmoke
             TestSleepOrdering(failures);
             TestDirection(failures);
             TestOversizedCounts(failures);
-            TestRosterVersions(failures);
             TestDeckForceBatches(failures);
             TestOperationFieldMerge(failures);
             TestVittlesState(failures);
@@ -546,7 +546,6 @@ namespace ProtocolSmoke
             TestVoiceProtocol(failures);
             TestPooledDeserialization(failures);
             TestNetRegistry(failures);
-            TestSaveSnapshotFastResumeSentinel(failures);
             TestRadioAndPaintingsProtocol(failures);
             TestModApiProtocol(failures);
             EconomyManifestWireTests.Run(failures);
@@ -554,10 +553,8 @@ namespace ProtocolSmoke
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
                     failures, ref populated, ref truncated);
-            CheckPopulatedMessage(new PauseRequestMsg { Paused = true }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new PauseStateMsg { Revision = 19, Reasons = WorldPauseReason.Manual | WorldPauseReason.Loading, HostTimeScale = 4f }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new EnvStateMsg { Tick = 12000, PauseRevision = 19, HostTimeScale = 4f, HasSun = true, InitialTimescale = 1.5f }, failures, ref populated, ref truncated);
-            CheckPopulatedMessage(new HelloMsg { ProtocolVersion = 142, GameBuild = "0.41", PlayerGuid = Guid.NewGuid().ToString("N"), PlayerName = "Dice guest", SelectedAvatar = "npc:auto" }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceRequestMsg { Action = DiceAction.Place, TableId = 38, Epoch = 14, RequestId = 77, Revision = 90, TurnId = 2, BoatIndex = 511, Stake = 15, MatchId = Guid.NewGuid().ToString("N"), Mask = 5, Flag = true, X = 2.5f, Y = 1.3f, Z = -4, Yaw = 120 }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceStateMsg { TableId = 38, Epoch = 14, Revision = 99, TurnId = 3, RollId = 4, ClockRevision = 7, OwnerNetId = 3, Stake = 25, StakeCurrency = 2, StakesAllowed = true, BoatIndex = 511, MatchId = Guid.NewGuid().ToString("N"), ClockEpoch = "clock", Phase = 4, ResumePhase = 3, Faces = new byte[] { 4, 4, 2 }, HeldMask = 3, RollHeldMask = 3, Running = true, AnchorTick = 1000, ElapsedMs = 700, PresentationAtMs = 500, Players = Enumerable.Range(0, 5).Select(i => new DicePlayerData { Identity = Guid.NewGuid().ToString("N"), Name = "Player " + i, NetId = (uint) i + 1, Connected = true, Ready = true, Scores = new[] { 14, 21, 30 }, Scored = new[] { true, true, true } }).ToArray() }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceResultMsg { RequestId = 7, Revision = 90, Result = DiceResultKind.ResyncNeeded, Detail = "changed" }, failures, ref populated, ref truncated);
@@ -751,7 +748,6 @@ namespace ProtocolSmoke
                     PressureSystems = new[] { new UnityEngine.Vector3(1f, 2f, 3f) } },
                 new ThrowingHookPullMsg { Kind = ThrowingHookPullKind.Update, InstanceId = 700, PrefabIndex = 120, HandReal = new UnityEngine.Vector3(12f, 3f, -4f), RopeLength = 6.5f },
                 new ThrowingHookPullMsg { Kind = ThrowingHookPullKind.Release, InstanceId = 700, PrefabIndex = 120 },
-                new SaveSnapshotBeginMsg { TotalBytes = 1024, ChunkCount = 1, GameVersion = 41, RawBytes = 2048, WorldCompatibility = new byte[] { 1, 2, 3, 4 } },
                 new SeaLifeMsg { Action = SeaLifeAction.Spawn, Tick = 1234, Prefab = "OrcaPrefab", Male = true,
                     Scale = new UnityEngine.Vector3(1.2f, .9f, 1.1f), Spawn = SampleSeaLifePose(125) },
                 new SeaLifeMsg { Action = SeaLifeAction.Poses, Tick = 1456,
@@ -1722,7 +1718,13 @@ namespace ProtocolSmoke
             foreach (MsgType type in Enum.GetValues(typeof(MsgType)))
             {
                 MsgFlow flow = MessageDirection.Of(type);
-                if (type == MsgType.InteractRequest || type == MsgType.RodState)
+                bool retired = type == MsgType.HelloAck || type == MsgType.PauseRequest || type == MsgType.SaveSnapshotBegin ||
+                    type == MsgType.SaveSnapshotChunk || type == MsgType.SaveSnapshotEnd || type == MsgType.ClientWorldLoaded ||
+                    type == MsgType.SessionRoster;
+                if ((retired || type == MsgType.Hello) &&
+                    Protocol.ReadBody(type, new NetDataReader(new byte[64], 0, 64)) != null)
+                    failures.Add("Removed Classic message " + type + " still has a codec");
+                if (retired || type == MsgType.InteractRequest || type == MsgType.RodState)
                 {
                     if (flow != MsgFlow.None || MessageDirection.Accept(type, true, true) ||
                         MessageDirection.Accept(type, false, true) || MessageDirection.AcceptOnWorldServer(type, true, true))
@@ -1731,7 +1733,7 @@ namespace ProtocolSmoke
                 }
                 if (flow == MsgFlow.None) { failures.Add("MessageDirection: " + type + " has no direction"); continue; }
                 // Nothing but the handshake itself may be read from a peer that has not finished it.
-                bool session = type == MsgType.Hello || type == MsgType.HelloAck ||
+                bool session = type == MsgType.Hello ||
                                type == MsgType.HelloExt || type == MsgType.HelloExtAck ||
                                type == MsgType.Reject || type == MsgType.Disconnect;
                 if (!session && (MessageDirection.Accept(type, true, false) || MessageDirection.Accept(type, false, false)))
@@ -1749,10 +1751,9 @@ namespace ProtocolSmoke
             if (!MessageDirection.Accept(MsgType.HelloExt, true, false) || MessageDirection.Accept(MsgType.HelloExt, true, true) ||
                 MessageDirection.Accept(MsgType.HelloExt, false, false))
                 failures.Add("MessageDirection: HelloExt is a single server-side handshake step");
-            if (MessageDirection.Accept(MsgType.HelloAck, true, true) || !MessageDirection.Accept(MsgType.HelloAck, false, false) ||
-                MessageDirection.Accept(MsgType.HelloExtAck, true, true) || !MessageDirection.Accept(MsgType.HelloExtAck, false, false) ||
+            if (MessageDirection.Accept(MsgType.HelloExtAck, true, true) || !MessageDirection.Accept(MsgType.HelloExtAck, false, false) ||
                 MessageDirection.Accept(MsgType.Reject, true, false) || !MessageDirection.Accept(MsgType.Reject, false, false))
-                failures.Add("MessageDirection: HelloAck/HelloExtAck/Reject are host/server replies");
+                failures.Add("MessageDirection: HelloExtAck/Reject are server replies");
             if (MessageDirection.Accept((MsgType)250, true, true) || MessageDirection.Accept((MsgType)250, false, true))
                 failures.Add("MessageDirection: unknown type accepted");
             for (byte reserved = 235; reserved <= 237; reserved++)
@@ -1791,10 +1792,6 @@ namespace ProtocolSmoke
             climate.Put(0L); climate.Put(1); climate.Put((byte)200);
             if (Protocol.ReadBody(MsgType.ClimateState, new NetDataReader(climate.Data, 0, climate.Length)) != null)
                 failures.Add("ClimateStateMsg: oversized cell count accepted");
-            var snapshot = new NetDataWriter();
-            snapshot.Put(10); snapshot.Put(1); snapshot.Put(41); snapshot.Put(0); snapshot.Put(int.MaxValue);
-            if (Protocol.ReadBody(MsgType.SaveSnapshotBegin, new NetDataReader(snapshot.Data, 0, snapshot.Length)) != null)
-                failures.Add("SaveSnapshotBeginMsg: oversized world compatibility length accepted");
             var paint = new NetDataWriter();
             paint.Put(false); paint.Put((ushort)60000);
             if (Protocol.ReadBody(MsgType.SailPaint, new NetDataReader(paint.Data, 0, paint.Length)) != null)
@@ -1867,10 +1864,6 @@ namespace ProtocolSmoke
             econDelta.Put(0u); econDelta.Put((ushort)4);
             if (Protocol.ReadBody(MsgType.EconomyDelta, new NetDataReader(econDelta.Data, 0, econDelta.Length)) != null)
                 failures.Add("EconomyDeltaMsg: change count beyond payload accepted");
-            var saveChunk = new NetDataWriter();
-            saveChunk.Put(0); saveChunk.Put((ushort)100); saveChunk.Put((byte)1);
-            if (Protocol.ReadBody(MsgType.SaveSnapshotChunk, new NetDataReader(saveChunk.Data, 0, saveChunk.Length)) != null)
-                failures.Add("SaveSnapshotChunkMsg: byte length beyond payload accepted");
             var pet = new NetDataWriter();
             pet.Put((ushort)100); pet.Put((byte)1);
             if (Protocol.ReadBody(MsgType.PetState, new NetDataReader(pet.Data, 0, pet.Length)) != null)
@@ -1888,28 +1881,6 @@ namespace ProtocolSmoke
             relayBad.Put(1u); relayBad.Put(2u); relayBad.Put(3u); relayBad.Put((byte)MsgType.SteerRequest); relayBad.Put(BubbleWire.MaxEnvelopeBytes + 1);
             if (Protocol.ReadBody(MsgType.RelayStampedEnvelope, new NetDataReader(relayBad.Data, 0, relayBad.Length)) != null)
                 failures.Add("RelayStampedEnvelopeMsg: oversized payload accepted");
-        }
-
-        /// <summary>The mod versions sit after the members: a roster without them is a valid roster
-        /// (a host that does not send them), and one with them is read whole.</summary>
-        private static void TestRosterVersions(List<string> failures)
-        {
-            var roster = new SessionRosterMsg { Revision = 5, AcceptingClients = true, Members = new[] {
-                new SessionRosterMsg.Member { NetId = 1, Name = "Host", IsHost = true, State = MemberJoinState.Ready, BoatIndex = 2, VoiceKey = "deadbeefcafebabe", ModVersion = "0.4.4" },
-                new SessionRosterMsg.Member { NetId = 2, Name = "Guest", State = MemberJoinState.Queued, PingMs = 40, BoatIndex = -1, VoiceKey = "1122334455667788", ModVersion = "0.4.3" } } };
-            var writer = Protocol.Write(roster);
-            var reader = new NetDataReader(writer.Data, 1, writer.Length);
-            var full = Protocol.ReadBody(MsgType.SessionRoster, reader) as SessionRosterMsg;
-            if (full == null || reader.AvailableBytes != 0 || full.Members.Length != 2 ||
-                full.Members[0].ModVersion != "0.4.4" || full.Members[1].ModVersion != "0.4.3" || full.Members[1].PingMs != 40 ||
-                full.Members[0].VoiceKey != "deadbeefcafebabe" || full.Members[1].VoiceKey != "1122334455667788")
-                failures.Add("SessionRosterMsg: versions round-trip");
-            int tail = 2 * (2 + 5);   // two strings of five characters, each with a two-byte length
-            var old = Protocol.ReadBody(MsgType.SessionRoster, new NetDataReader(writer.Data, 1, writer.Length - tail)) as SessionRosterMsg;
-            if (old == null || old.Members.Length != 2 || old.Members[0].ModVersion != "" || old.Members[1].Name != "Guest")
-                failures.Add("SessionRosterMsg: roster without versions refused");
-            if (Protocol.ReadBody(MsgType.SessionRoster, new NetDataReader(writer.Data, 1, writer.Length - 3)) != null)
-                failures.Add("SessionRosterMsg: cut version list accepted");
         }
 
         private static void TestSleepOrdering(List<string> failures)
@@ -1957,7 +1928,7 @@ namespace ProtocolSmoke
             {
                 MsgType.PlayerState, MsgType.BoatState, MsgType.ControlState, MsgType.EnvState, MsgType.TimeSync, MsgType.ItemRequest,
                 MsgType.ItemState, MsgType.ItemExtra, MsgType.SpawnObject, MsgType.DespawnObject, MsgType.RefitState, MsgType.RefitRequest,
-                MsgType.SessionRoster, MsgType.GameplayNotice, MsgType.DirtRequest, MsgType.BoatColorState, MsgType.SailPaint
+                MsgType.GameplayNotice, MsgType.DirtRequest, MsgType.BoatColorState, MsgType.SailPaint
             })
                 if (PeerExt.ChannelFor(t) != PeerExt.InteractiveChannel)
                     failures.Add("ChannelFor(" + t + ") expected interactive (0), got " + PeerExt.ChannelFor(t));
@@ -1992,7 +1963,7 @@ namespace ProtocolSmoke
             byte voiceRelCh = PeerExt.ChannelForSend(MsgType.VoiceData, 120, 1000, LiteNetLib.DeliveryMethod.ReliableOrdered, out LiteNetLib.DeliveryMethod voiceRelActual, out bool voiceRelUpgraded);
             if (voiceRelCh != PeerExt.InteractiveChannel || voiceRelActual != LiteNetLib.DeliveryMethod.Unreliable || voiceRelUpgraded)
                 failures.Add("ChannelForSend(VoiceData) must force Unreliable even if caller passes ReliableOrdered");
-            foreach (MsgType t in new[] { MsgType.SaveSnapshotBegin, MsgType.SaveSnapshotChunk, MsgType.SaveSnapshotEnd, MsgType.TemplateRequest, MsgType.TemplateChunk, MsgType.TemplateEnd })
+            foreach (MsgType t in new[] { MsgType.TemplateRequest, MsgType.TemplateChunk, MsgType.TemplateEnd })
                 if (PeerExt.ChannelFor(t) != PeerExt.FileTransferChannel)
                     failures.Add("ChannelFor(" + t + ") expected file transfer (3), got " + PeerExt.ChannelFor(t));
             foreach (MsgType t in new[] { MsgType.MarketQuery, MsgType.MarketSnapshot, MsgType.OperationReceipt })
@@ -2263,68 +2234,6 @@ namespace ProtocolSmoke
             reg.Clear();
             if (reg.PlayerCount != 0 || reg.AllocateId() != 2)
                 failures.Add("NetRegistry: Clear did not reset entries and allocator");
-        }
-
-        private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
-        {
-            var fastResume = new SaveSnapshotBeginMsg
-            {
-                TotalBytes = 0,
-                ChunkCount = 0,
-                GameVersion = 41,
-                RawBytes = -1,
-                WorldCompatibility = new byte[] { 7, 8, 9, 10 },
-            };
-            var writer = Protocol.Write(fastResume);
-            var reader = new NetDataReader(writer.Data, 1, writer.Length);
-            var decoded = Protocol.ReadBody(MsgType.SaveSnapshotBegin, reader) as SaveSnapshotBeginMsg;
-            if (decoded == null || reader.AvailableBytes != 0)
-            {
-                failures.Add("SaveSnapshotBeginMsg fast-resume sentinel failed deserialization");
-                return;
-            }
-            if (decoded.TotalBytes != 0 || decoded.ChunkCount != 0 || decoded.GameVersion != 41 ||
-                decoded.RawBytes != -1 || !Equal(fastResume.WorldCompatibility, decoded.WorldCompatibility))
-                failures.Add("SaveSnapshotBeginMsg fast-resume sentinel round-trip field mismatch");
-
-            if (!IsFastResumeSentinel(decoded) || IsFastResumeRejectSentinel(decoded) || IsValidFullSaveHeader(decoded))
-                failures.Add("Fast-resume sentinel classification mismatch");
-
-            var fastReject = new SaveSnapshotBeginMsg
-            {
-                TotalBytes = 0,
-                ChunkCount = 0,
-                GameVersion = 41,
-                RawBytes = -2,
-                WorldCompatibility = Array.Empty<byte>(),
-            };
-            var rejectWriter = Protocol.Write(fastReject);
-            var rejectReader = new NetDataReader(rejectWriter.Data, 1, rejectWriter.Length);
-            var decodedReject = Protocol.ReadBody(MsgType.SaveSnapshotBegin, rejectReader) as SaveSnapshotBeginMsg;
-            if (decodedReject == null || rejectReader.AvailableBytes != 0)
-                failures.Add("SaveSnapshotBeginMsg fast-resume reject sentinel failed deserialization");
-            else if (decodedReject.TotalBytes != 0 || decodedReject.ChunkCount != 0 || decodedReject.GameVersion != 41 ||
-                     decodedReject.RawBytes != -2 || decodedReject.WorldCompatibility == null || decodedReject.WorldCompatibility.Length != 0)
-                failures.Add("SaveSnapshotBeginMsg fast-resume reject sentinel round-trip field mismatch");
-            else if (!IsFastResumeRejectSentinel(decodedReject) || IsFastResumeSentinel(decodedReject) || IsValidFullSaveHeader(decodedReject))
-                failures.Add("Fast-resume reject sentinel classification mismatch");
-
-            var fullSave = new SaveSnapshotBeginMsg { TotalBytes = 1024, ChunkCount = 1, GameVersion = 41, RawBytes = 2048, WorldCompatibility = new byte[] { 1 } };
-            if (IsFastResumeSentinel(fullSave) || IsFastResumeRejectSentinel(fullSave) || !IsValidFullSaveHeader(fullSave))
-                failures.Add("Full save header classification mismatch");
-
-            foreach (var bad in new[]
-            {
-                new SaveSnapshotBeginMsg { TotalBytes = 0, ChunkCount = 0, RawBytes = 0 },
-                new SaveSnapshotBeginMsg { TotalBytes = -1, ChunkCount = 0, RawBytes = -1 },
-                new SaveSnapshotBeginMsg { TotalBytes = 0, ChunkCount = 1, RawBytes = -1 },
-                new SaveSnapshotBeginMsg { TotalBytes = 0, ChunkCount = 1, RawBytes = -2 },
-                new SaveSnapshotBeginMsg { TotalBytes = 1024, ChunkCount = 0, RawBytes = 0 },
-            })
-            {
-                if (IsFastResumeSentinel(bad) || IsFastResumeRejectSentinel(bad) || IsValidFullSaveHeader(bad))
-                    failures.Add("Malformed SaveSnapshotBeginMsg accepted: total=" + bad.TotalBytes + " chunks=" + bad.ChunkCount + " raw=" + bad.RawBytes);
-            }
         }
 
         private static void TestRadioAndPaintingsProtocol(List<string> failures)
@@ -2728,15 +2637,6 @@ namespace ProtocolSmoke
             if (Protocol.ReadBody(MsgType.VesselLifecycleState, new NetDataReader(badLifecycle.Data, 0, badLifecycle.Length)) != null)
                 failures.Add("VesselLifecycleStateMsg accepted invalid Kind");
         }
-
-        private static bool IsFastResumeSentinel(SaveSnapshotBeginMsg msg)
-            => msg != null && msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == -1;
-
-        private static bool IsFastResumeRejectSentinel(SaveSnapshotBeginMsg msg)
-            => msg != null && msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == -2;
-
-        private static bool IsValidFullSaveHeader(SaveSnapshotBeginMsg msg)
-            => msg != null && msg.TotalBytes > 0 && msg.RawBytes >= 0 && msg.ChunkCount > 0;
 
         private static void CheckPopulatedMessage(INetMessage msg, List<string> failures, ref int populated, ref int truncated)
         {

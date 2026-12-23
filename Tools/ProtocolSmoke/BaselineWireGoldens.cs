@@ -13,12 +13,6 @@ namespace ProtocolSmoke
 
         private static IEnumerable<KeyValuePair<string, INetMessage>> Samples()
         {
-            yield return Sample("classic-hello", new HelloMsg
-            {
-                ProtocolVersion = 142, ModVersion = "0.13.0", WorldId = "fixture",
-                PlayerName = "Test Sailor", SelectedAvatar = "npc:auto",
-                PlayerGuid = Actor.ToString("D"), GameBuild = "0.41.1",
-            });
             yield return Sample("classic-offer", new MoneyOfferMsg
             {
                 FromNetId = 3, ToNetId = 7, Kind = (MoneyOfferKind)1, Currency = 2, Amount = 75,
@@ -85,8 +79,6 @@ namespace ProtocolSmoke
         // fixtures; do not update this baseline to approve an accidental wire change.
         private static readonly Dictionary<string, string> LegacyBytes = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            { "classic-hello", "AY4AAAAHADAuMTMuMAgAZml4dHVyZQwAVGVzdCBTYWlsb3IJAG5wYzphdXRvJQAwMDExMjIzMy00NDU1LTY2NzctODg5OS1h" +
-                "YWJiY2NkZGVlZmYHADAuNDEuMQ==" },
             { "classic-offer", "cgMAAAAHAAAAAQJLAAAA" },
             { "classic-transfer", "cQMAAAAHAAAAAksAAAAA" },
             { "classic-mission-reward", "RwIAAAAAAAAAAgAAAAEAAAAEAAAAegAAAAoAVGVzdCBQb3J0CgAAAAAAAAAAAAAAAAA=" },

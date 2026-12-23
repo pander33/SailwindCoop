@@ -289,10 +289,8 @@ Domain notes:
   `slotsActive` on late scene init. Protocol 127 hardens `AtomicSaveFile` with OS/AV lock retries
   (`RetryIo`), `FlushFileBuffers`, `.prev` swap, backup rollback before `File.Replace`, off-thread
   save compression (`Task.Run`) before `Pause.Hold`, and paced chunk sending (`TickSend`).
-  `Runtime/Session/FastReconnectPolicy.cs` enables in-place P2P reconnects within `MaxOfflineSeconds = 300.0`
-  when the client still holds the live world copy (`resume:v1:` token in `HelloMsg.WorldId`,
-  `SaveSnapshotBeginMsg.RawBytes` `-1` resume / `-2` reject sentinels), skipping `JoinPause` and
-  save streaming. `Runtime/Session/LocalInstanceSlot.cs` acquires non-shared OS lock files across
+  `Runtime/Session/FastReconnectPolicy.cs` enables in-place Dedicated reconnects within `MaxOfflineSeconds = 300.0`
+  when the client still holds the live world copy with the same epoch and template. `Runtime/Session/LocalInstanceSlot.cs` acquires non-shared OS lock files across
   slots `0..63` (`MaxSlots = 64`, `MaxUiSlots = 16`) so single-window client switching (`Client #1..#16`:
   `<`, `>`, `New Client`, 2-step `Reset Start`, `Leave to Title` in F8 and `[Client #N: Name]` +
   `"Save checkpoint"` in 3D `GameMenuUI`) and multi-copy launches (`-coop-slot`, `-coop-client`,
@@ -738,8 +736,7 @@ Domain notes:
   FMOD buffers, per-sample crossfaded `4.0` max volume / `220 Hz` shout HPF / `550 Hz` underwater LPF
   via `Crest.SampleHeightHelper` gated off inside an upright hull, structural `WorldAudioOcclusion` LPF,
   `0.85..0.98` soft limiter, `dopplerLevel = 0`, `Normal 5.5..55 m` / `Shout 10..120 m` with `+3 m`
-  playing hysteresis in `VoiceSync`). Privacy-safe per-member keys (`SessionRosterMsg.Member.VoiceKey`
-  or `Dedicated.LatestCrewRoster` `PlayerId` GUID via `VoiceKeyUtil.Derive`; transient `netid-*` keys
+  playing hysteresis in `VoiceSync`). Privacy-safe per-member keys (`Dedicated.LatestCrewRoster` `PlayerId` GUID via `VoiceKeyUtil.Derive`; transient `netid-*` keys
   kept memory-only and purged on session/peer teardown) persist per-crewmate mutes and `0–200%` volumes
   atomically in `BepInEx/config/SailwindCoop/voice_peers.txt` (`Voice/VoicePrefsStore.cs`).
   All P2P/Dedicated/Bubble session entry points (`CoopBehaviour.Session.cs`) and menu closes

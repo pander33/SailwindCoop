@@ -1,6 +1,6 @@
 Id,Message,Codec,Flow,Channel,Oversize,ServerBefore,ServerMember,ServerLeader,ClientBefore,ClientAfter,LeaderRequest,BroadcastState
-1,Hello,HelloMsg,ToHost,0,2,True,False,False,False,False,False,False
-2,HelloAck,HelloAckMsg,ToClient,0,2,False,False,False,True,True,False,False
+1,Hello,reserved,ToHost,0,2,True,False,False,False,False,False,False
+2,HelloAck,reserved,None,0,2,False,False,False,False,False,False,False
 3,Reject,RejectMsg,ToClient,0,2,False,False,False,True,True,False,False
 4,Disconnect,DisconnectMsg,Both,0,2,True,True,True,True,True,False,False
 10,TimeSync,TimeSyncMsg,Both,0,2,False,True,True,False,True,False,False
@@ -38,14 +38,14 @@ Id,Message,Codec,Flow,Channel,Oversize,ServerBefore,ServerMember,ServerLeader,Cl
 73,MissionAbandon,MissionAbandonMsg,ToHost,0,2,False,True,True,False,False,True,False
 74,BoatPurchase,BoatPurchaseMsg,Both,0,2,False,True,True,False,True,False,False
 75,AvatarChange,AvatarChangeMsg,Both,0,2,False,True,True,False,True,False,False
-76,SaveSnapshotBegin,SaveSnapshotBeginMsg,ToClient,3,3,False,False,False,False,True,False,False
-77,SaveSnapshotChunk,SaveSnapshotChunkMsg,ToClient,3,3,False,False,False,False,True,False,False
-78,SaveSnapshotEnd,SaveSnapshotEndMsg,ToClient,3,3,False,False,False,False,True,False,False
-79,ClientWorldLoaded,ClientWorldLoadedMsg,ToHost,0,2,False,False,False,False,False,False,False
+76,SaveSnapshotBegin,reserved,None,0,2,False,False,False,False,False,False,False
+77,SaveSnapshotChunk,reserved,None,0,2,False,False,False,False,False,False,False
+78,SaveSnapshotEnd,reserved,None,0,2,False,False,False,False,False,False,False
+79,ClientWorldLoaded,reserved,None,0,2,False,False,False,False,False,False,False
 80,RodState,RodStateMsg,None,0,2,False,False,False,False,False,False,False
 81,WavePhases,WavePhasesMsg,ToClient,2,2,False,False,True,False,True,False,True
 82,NpcBoatState,NpcBoatStateMsg,ToClient,0,2,False,False,True,False,True,False,True
-83,SessionRoster,SessionRosterMsg,ToClient,0,2,False,False,False,False,True,False,False
+83,SessionRoster,reserved,None,0,2,False,False,False,False,False,False,False
 84,GameplayNotice,GameplayNoticeMsg,ToClient,0,2,False,False,True,False,True,False,False
 85,MissionDeliver,MissionDeliverMsg,ToHost,0,2,False,True,True,False,False,True,False
 86,MissionDeliverResult,MissionDeliverResultMsg,ToClient,0,2,False,False,True,False,True,False,True
@@ -102,7 +102,7 @@ Id,Message,Codec,Flow,Channel,Oversize,ServerBefore,ServerMember,ServerLeader,Cl
 137,PostalBoard,PostalBoardMsg,ToClient,1,1,False,False,True,False,True,False,True
 138,TradeSale,TradeSaleMsg,ToHost,1,1,False,True,True,False,False,True,False
 139,TradeSaleReceipt,TradeSaleReceiptMsg,ToClient,1,1,False,False,True,False,True,False,True
-140,PauseRequest,PauseRequestMsg,ToHost,0,2,False,False,False,False,False,False,False
+140,PauseRequest,reserved,None,0,2,False,False,False,False,False,False,False
 141,PauseState,PauseStateMsg,ToClient,0,2,False,False,False,False,True,False,False
 142,SoupMugState,SoupMugStateMsg,ToClient,0,2,False,False,True,False,True,False,True
 143,BoatColorState,BoatColorStateMsg,Both,0,2,False,True,True,False,True,False,False

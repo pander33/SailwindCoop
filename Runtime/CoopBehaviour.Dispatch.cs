@@ -32,8 +32,6 @@ namespace SailwindCoop.Runtime
             // Check it before any projection; a previous connection or retained scene is not a route.
             if (!IsCurrentDedicatedDispatch(fromPeer)) return;
 
-            // Global pause is an operator command, never an input from a peer or local clock.
-            if (type == MsgType.PauseRequest) return;
             if (type == MsgType.PauseState)
             {
                 var state = (PauseStateMsg)msg;
@@ -161,9 +159,6 @@ namespace SailwindCoop.Runtime
                     Dice.Receive(msg, fromPeer); break;
                 case MsgType.PlayerState:
                     Players.OnPlayerState((PlayerStateMsg)msg, fromPeer);
-                    break;
-                case MsgType.SessionRoster:
-                    // Reserved legacy roster. WorldServer delivers its own crew roster.
                     break;
                 case MsgType.BoatState:
                     Boats.OnBoatState((BoatStateMsg)msg, fromPeer);

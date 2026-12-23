@@ -963,7 +963,7 @@ namespace SailwindCoop.Runtime
             return null;
         }
 
-        // These Classic host inputs are not WorldServer state and must not enter the join mailbox.
+        // Reserved numbers of the removed Classic mode. They have no codec and must not enter the join mailbox.
         private static bool IsRetiredHostInput(MsgType type) =>
             type == MsgType.SaveSnapshotBegin || type == MsgType.SaveSnapshotChunk ||
             type == MsgType.SaveSnapshotEnd || type == MsgType.ClientWorldLoaded || type == MsgType.PauseRequest;
