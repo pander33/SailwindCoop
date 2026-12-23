@@ -42,6 +42,12 @@ namespace SailwindCoop.WorldServer
         private static bool VanillaMissionPeers(WorldClientSession source, WorldClientSession leader) =>
             ((source.ModFeatures | leader.ModFeatures) & (ModFeatures.EconomyOverhaul | ModFeatures.MissionRework)) == 0;
 
+        // Mission Rework moves the hand-in to the receiving area and keeps the vanilla reward,
+        // so a staged crate is settled here too. Economy Overhaul has prices of its own.
+        private static bool VanillaMissionReward(WorldClientSession source, WorldClientSession leader, bool staged) =>
+            staged ? ((source.ModFeatures | leader.ModFeatures) & ModFeatures.EconomyOverhaul) == 0
+                : VanillaMissionPeers(source, leader);
+
         private void ForwardMissionDelivery(WorldClientSession source, PlayerRecord actor, ActiveBubble bubble,
             MissionDeliverMsg request, DeliveryRoute released = null)
         {
@@ -79,7 +85,7 @@ namespace SailwindCoop.WorldServer
 
             MissionEntry? journal = null;
             ItemRecord cargo = null;
-            if (!request.PostalDropOff && (!request.StagedCargo || foreignCrew) &&
+            if (!request.PostalDropOff && (!request.StagedCargo || foreignCrew || requiresPreparation) &&
                 Database.Items.TryGetValue((uint)request.InstanceId, out cargo) && cargo.MissionIndex >= 0 &&
                 Economy.CanDeliverCargo(actor, cargo, request.PrefabIndex, request.PortIndex))
             {
@@ -102,10 +108,10 @@ namespace SailwindCoop.WorldServer
                 : source.SupportsCrewPreparedMissionDelivery && leader.SupportsCrewPreparedMissionDelivery;
             bool surveyedVanillaPorts = source.SurveyedVanillaMissionScene && leader.SurveyedVanillaMissionScene;
             request.PrepareOnly = surveyedVanillaPorts && journal.HasValue && journal.Value.PostalKind == 0 &&
-                !request.StagedCargo && peersReady && (!witnessedRelease || source.SupportsReleasedMissionDelivery && leader.SupportsReleasedMissionDelivery) &&
+                (!request.StagedCargo || requiresPreparation) && peersReady && (!witnessedRelease || source.SupportsReleasedMissionDelivery && leader.SupportsReleasedMissionDelivery) &&
                 (request.RequestId != 0 || witnessedRelease) && !HasCanonicalCargoCredit &&
                 journal.Value.ModFlags == 0 && (foreignCrew || cargo.AccessMode != ItemAccessMode.Public) &&
-                VanillaMissionPeers(source, leader) &&
+                VanillaMissionReward(source, leader, request.StagedCargo) &&
                 PreparedMissionPorts.TryResolve(Ports, journal.Value.OriginPort, surveyedVanillaPorts, out _) &&
                 PreparedMissionPorts.TryResolve(Ports, journal.Value.DestinationPort, surveyedVanillaPorts, out _);
             // A release witness already came from the physical authority. It is
@@ -141,7 +147,8 @@ namespace SailwindCoop.WorldServer
                     Reply(request.RequestId, false, "Cargo delivery is not available here.");
                 return; // A legacy leader runs the vanilla trigger locally, never a self relay.
             }
-            bool surveyed = request.PrepareOnly && request.PortIndex == 0 &&
+            // The surveyed point is the office trigger; the receiving area is elsewhere in the port.
+            bool surveyed = request.PrepareOnly && !request.StagedCargo && request.PortIndex == 0 &&
                 surveyedVanillaPorts && !Ports.HasPortOverride(0);
             long now = CurrentLogicMs();
             int queued = 0;

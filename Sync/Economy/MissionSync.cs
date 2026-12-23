@@ -445,10 +445,14 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static bool CrewPreparedDeliveryAvailable =>
+        private static bool ServerCheckedDeliveryAvailable =>
             SessionGateway.IsDedicatedPlaying && !SessionGateway.AtomicCargoCredit && !EconomyOverhaulCompat.Present &&
-            !MissionReworkCompat.Ready && !MissionReworkCompat.HostUsesStaging && !WorldContentCompat.HasBetterPorts &&
+            !WorldContentCompat.HasBetterPorts &&
             Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsCrewPreparedMissionDelivery == true;
+
+        // At the port office. Mission Rework hands in from the receiving area instead.
+        private static bool CrewPreparedDeliveryAvailable => ServerCheckedDeliveryAvailable &&
+            !MissionReworkCompat.Ready && !MissionReworkCompat.HostUsesStaging;
 
         private bool TryArmDelivery(Good good, int prefab, int port, out uint request, bool requireCurrentJournal = false,
             bool requirePreparation = false)
@@ -562,7 +566,10 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsBubbleLeader()) return;
             if (MissionPatches.RefuseNativeCreditMission()) return;
             if (msg.StagedCargo && msg.PostalDropOff) return;
-            if (!msg.PostalDropOff && msg.StagedCargo != MissionReworkCompat.HostUsesStaging) return;
+            // A staged crate that the server settles only needs a check here, with or without the mod.
+            bool stagedCheck = msg.StagedCargo && msg.PrepareOnly;
+            if (!msg.PostalDropOff && !stagedCheck && msg.StagedCargo != MissionReworkCompat.HostUsesStaging) return;
+            bool canCheck = stagedCheck ? ServerCheckedDeliveryAvailable : CrewPreparedDeliveryAvailable;
             try
             {
                 var ports = Port.ports;
@@ -588,7 +595,7 @@ namespace SailwindCoop.Sync
                     if (msg.PrepareOnly)
                     {
                         if (Runtime.CoopBehaviour.Instance?.Dedicated is Runtime.DedicatedClientSession d &&
-                            d.HasMissionPortPolicy && (!CrewPreparedDeliveryAvailable ||
+                            d.HasMissionPortPolicy && (!canCheck ||
                                 !d.CanPrepareMissionPorts(msg.PortIndex, msg.PortIndex)))
                         {
                             ReplyDelivery(fromPeer, msg, false, "The leader no longer has a qualified delivery route.");
@@ -609,7 +616,7 @@ namespace SailwindCoop.Sync
                 Mission mission = good != null ? good.GetAssignedMission() : null;
                 if (SessionGateway.IsDedicatedPlaying && msg.PrepareOnly)
                 {
-                    bool allowed = CrewPreparedDeliveryAvailable && !msg.PostalDropOff && !msg.StagedCargo &&
+                    bool allowed = canCheck && !msg.PostalDropOff &&
                         port != null && mission != null && mission.destinationPort == port &&
                         (Runtime.CoopBehaviour.Instance?.Dedicated?.HasMissionPortPolicy != true ||
                             CanPrepareFreightRoute(mission)) &&
@@ -673,6 +680,7 @@ namespace SailwindCoop.Sync
             {
                 var pending = _pendingDeliveries.Find(p => p.Request == msg.RequestId);
                 if (pending != null) _pendingDeliveries.Remove(pending);
+                if (SettleStagedCrate(msg, pending)) return;
                 if (directLeader && (pending == null || pending.Crew != _journalCrew || pending.Until <= SafeRealtimeSinceStartup() ||
                     msg.Text?.StartsWith("SOLO_DELIVER:", StringComparison.Ordinal) == true)) return;
                 if (msg.Text != null && msg.Text.StartsWith("SOLO_DELIVER:", StringComparison.Ordinal))
@@ -836,6 +844,7 @@ namespace SailwindCoop.Sync
             _lastDeliverId = 0;
             _suppressLocalPatch = false;
             _pendingDeliveries.Clear();
+            ClearStagedHandIn();
             _nextHandInSyncHintAt = 0f;
             _forwardedSlot = -1;
             _forwardedReward = false;

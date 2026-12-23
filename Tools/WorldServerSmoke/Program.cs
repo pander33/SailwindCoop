@@ -179,6 +179,7 @@ internal static partial class Program
         Test("Mission scenes require an exact claimed cohort and each dependency", () => TestMissionSceneProfileNegotiation(tempRoot));
         Test("Mission port policy permits ordinary fallback but not stale prepared settlement", () => TestMissionPortPolicyRouting(tempRoot));
         Test("Dedicated mission retry drops stale leader and requester routes", () => TestStaleMissionRouteRetry(tempRoot));
+        Test("Dedicated staged cargo is settled by the server", () => TestStagedMissionDelivery(tempRoot));
         Test("Dedicated released cargo requires a current holder drop and leader trigger", () => TestReleasedMissionDelivery(tempRoot));
         Test("Released mission receipts survive topology, releaser exit and reused connections",
             () => TestReleasedMissionObserverRouteChanges(tempRoot));

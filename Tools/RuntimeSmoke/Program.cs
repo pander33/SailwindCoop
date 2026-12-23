@@ -126,6 +126,7 @@ internal static partial class Program
     {
         Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
         Test("Dedicated mission board, cold item registry and guarded journal wiring", VerifyMissionClientReview);
+        Test("Mission Rework hands staged cargo in through the server", VerifyMissionReworkHandIn);
         RunLegacyBoatCargoTests();
         Test("Both native controls use the authorized Dedicated caulk action", VerifyDedicatedCaulkNativeEntries);
         Test("Prepared freight day details survive midnight and a clock rewind without blocking history", VerifyPreparedMissionDays);
@@ -381,6 +382,12 @@ internal static partial class Program
         {
             Test("Native food ownership and knockdown fences at the exact Sailwind input entry points", VerifyNativeConsumeCustodyInput);
             Console.WriteLine("Runtime native consume custody: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--mission-rework-only"))
+        {
+            Test("Mission Rework hands staged cargo in through the server", VerifyMissionReworkHandIn);
+            Console.WriteLine("Runtime Mission Rework: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
         if (args.Contains("--prepared-mission-history-only"))

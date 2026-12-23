@@ -475,7 +475,7 @@ namespace SailwindCoop.WorldServer
                                     OnReleasedCargoWitness(session, reqBubble, witness, explicitWitness: false)) return;
                             }
                         }
-                        if (request is MissionDeliverMsg delivery && !delivery.PostalDropOff && !delivery.StagedCargo)
+                        if (request is MissionDeliverMsg delivery && !delivery.PostalDropOff && (!delivery.StagedCargo || delivery.PrepareOnly))
                         {
                             if (!Database.Items.TryGetValue((uint)delivery.InstanceId, out var cargo) ||
                                 !Economy.CanDeliverCargo(sender, cargo, delivery.PrefabIndex, delivery.PortIndex))
