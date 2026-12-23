@@ -60,6 +60,7 @@ internal static partial class Program
         private readonly string _worldId, _templateSha;
         private readonly long _sceneLoad;
         private readonly NetManager _net;
+        private readonly SecureTestHandshake _secure = new SecureTestHandshake();
         private readonly LagRelay _lag;         // The link simulation of the F8 Debug panel.
         private readonly DatagramTunnel _tunnel;
         private NetPeer _peer;
@@ -85,7 +86,7 @@ internal static partial class Program
             _templateSha = templateSha;
             _sceneLoad = M9Ticks(sceneLoadMs);
             // The same values as DedicatedClientSession.
-            _net = new NetManager(this)
+            _net = new NetManager(this, _secure.Layer)
             {
                 ChannelsCount = PeerExt.ChannelCount, UpdateTime = 15, DisconnectTimeout = 45000,
                 AutoRecycle = false, UnconnectedMessagesEnabled = false, EnableStatistics = true,
@@ -170,8 +171,12 @@ internal static partial class Program
         {
             switch (type)
             {
+                case MsgType.SecureOffer:
+                    _secure.TryHandle(_peer, Protocol.ReadBody(type, reader));
+                    break;
                 case MsgType.HelloExtAck:
                     var ack = (HelloExtAckMsg)Protocol.ReadBody(type, reader);
+                    _secure.TryHandle(_peer, ack);
                     if (ack.Mode == 0) SendSignedHello(ack);
                     else
                     {

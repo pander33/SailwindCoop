@@ -406,7 +406,7 @@ namespace ProtocolSmoke
             DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 143) failures.Add("the WorldServer protocol is 143");
+            if (wireVersion != 144) failures.Add("the WorldServer protocol is 144");
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
             Dedicated143WireGoldens.Run(failures);
@@ -428,6 +428,7 @@ namespace ProtocolSmoke
             NativeLampSocketProjectionTests.Run(failures);
             TestHorizonVisualWire(failures);
             TestExactMoneyOffers(failures);
+            SecureCryptoTests.Run(failures);
             TestPayoffWire(failures);
             TestCargoAgeNegotiationWire(failures);
             TestMissionPortPolicyAcknowledgement(failures);
@@ -1146,6 +1147,12 @@ namespace ProtocolSmoke
                         new NegotiatedModApiEntry { ModId = ModIdHasher.ComputeModId("com.example.alpha"), SchemaVersion = 3, Requirement = ModRequirementPolicy.WorldCritical, NegotiatedFlags = 1u },
                     },
                 },
+                new SecureOfferMsg
+                {
+                    ServerPublicKey = Enumerable.Repeat((byte)1, 32).ToArray(), EphemeralPublicKey = Enumerable.Repeat((byte)2, 32).ToArray(),
+                    WorldId = "archipelago-alpha", Signature = Enumerable.Repeat((byte)3, 64).ToArray(), Challenge = Enumerable.Repeat((byte)4, 32).ToArray(),
+                },
+                new SecureStartMsg { EphemeralPublicKey = Enumerable.Repeat((byte)5, 32).ToArray() },
                 new TemplateRequestMsg { TemplateSha256 = "deadbeef", ResumeChunkIndex = 3 },
                 new TemplateChunkMsg { ChunkIndex = 3, Data = new byte[] { 9, 8, 7, 6, 5 } },
                 new TemplateEndMsg { Ok = true, TemplateSha256 = "deadbeef", Error = "" },
@@ -1736,6 +1743,7 @@ namespace ProtocolSmoke
                 // Nothing but the handshake itself may be read from a peer that has not finished it.
                 bool session = type == MsgType.Hello ||
                                type == MsgType.HelloExt || type == MsgType.HelloExtAck ||
+                               type == MsgType.SecureOffer || type == MsgType.SecureStart ||
                                type == MsgType.Reject || type == MsgType.Disconnect;
                 if (!session && (MessageDirection.Accept(type, true, false) || MessageDirection.Accept(type, false, false)))
                     failures.Add("MessageDirection: " + type + " accepted before handshake");

@@ -146,7 +146,7 @@ namespace SailwindCoop.Runtime
             if (_activeJoinTarget != null || _retryJoinTarget != null ||
                 (_sessionJoinTarget != null && !ReferenceEquals(_sessionJoinTarget, link.Target))) return;
             _dedicatedPasscode = "";
-            NeedsPasscodePrompt = PasscodePromptWrongAttempt = false;
+            ClearJoinPrompts();
         }
 
         // Connect may throw before creating a peer or fail synchronously through

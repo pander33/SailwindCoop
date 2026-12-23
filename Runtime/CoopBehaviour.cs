@@ -427,6 +427,7 @@ namespace SailwindCoop.Runtime
             Dedicated = new DedicatedClientSession(Authority, Boats, CrestWater, SessionClock)
             {
                 OnGameMessage = DispatchDedicatedMessage,
+                ServerKeyGate = CheckServerKey,
             };
             Dedicated.Bubbles.OnMemberDeparted = netId =>
             {

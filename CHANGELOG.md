@@ -4,14 +4,16 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Target version **0.20.0**. Dedicated is the only supported multiplayer mode. Use Sailwind **1.0.6** and matching client and server builds (protocol **143**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
+Target version **0.20.0**. Dedicated is the only supported multiplayer mode. Use Sailwind **1.0.6** and matching client and server builds (protocol **144**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
+- Joining and playing on a Dedicated server is now encrypted, including the passcode, player name, admin commands and voice. The client remembers each server's key and asks before joining if the key has changed. Update the server and all clients together: protocol 143 and 144 cannot connect to each other. Server owners: keep a private copy of the new `server_identity.key` file, which is not part of world backups.
+- Dedicated server: after five wrong passcodes or admin tokens from one address, further attempts from it are refused for up to ten minutes.
 - Deck Dice: place a table on any solid surface under the crosshair within 3 metres, including pier edges, slopes and cargo. Nearby boats keep their tables in their own moving frame.
 - Dedicated server on Windows: the server answers player actions sooner. It now asks Windows for a 1 ms timer; before, it read the network only about every 15 ms.
 - The regular world save no longer pauses the server while files are written.
 - The player who simulates the boats changes less often: a short ping spike no longer moves the role. Items and mission crates created while the role changes are no longer lost.
 - Mission Rework: cargo handed in from a port's receiving area is now paid and removed by the server, for the leader too. A partial hand-in keeps the mission open, a stale button no longer abandons the mission, and a crew member's request to abandon a mission is no longer also carried out on their own computer.
-- Sailwind 1.0.6 clients recognize the updated prefab references and restore the saved rope length when a boat is moored again. The Dedicated protocol remains 143.
+- Sailwind 1.0.6 clients recognize the updated prefab references and restore the saved rope length when a boat is moored again. This change does not affect the protocol.
 - Retired client config keys: `Network.ListenIp`, `Server.AnnounceOnLan`, `Steam.FriendsOnly`, `Steam.JoinId`, `Save.CoopSaveSlot`, `Save.ForceHostSaveOnJoin`, `Save.PauseHostOnJoin`, `Save.AutoSyncEmbeddedWorldOnStop`, `Coop.HostMode`, `Economy.SharedWallet`, `Economy.ClassicHostCarrierTransactions`, `Economy.ClassicLanCartIdentity`, `Economy.ClassicLanCartPeer`, `Economy.ClassicHostRentals`, `Dice.AllowStakes`, `Gameplay.KnockdownByItems`, and `Gameplay.CatchThrownItems`. Old values have no effect. Set Dedicated access and address in the server configuration; choose a treasury when creating a team.
 - After a ship is recovered or teleported, its captain sends the crew its sails, anchor, mooring and damage again.
 - The unused peer-to-peer transport is removed. Clients that still use its connection key are refused by the server instead of being redirected; update them. Source compatibility: the public types `CoopNet`, `Role`, `LinkState`, `PeerSession`, `SessionMemberInfo` and `SaveTransferSync`, the handshake, save transfer and roster messages of that mode, and `CoopBehaviour.Net` and `CoopBehaviour.SaveTransfer`, no longer exist. The documented Mod API is unchanged.

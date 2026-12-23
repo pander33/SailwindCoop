@@ -226,6 +226,10 @@ internal static class FastReconnectTests
             state.SetValue(client, Enum.Parse(state.PropertyType, "WaitingCatchUp"));
             var peer = (LiteNetLib.NetPeer)FormatterServices.GetUninitializedObject(typeof(LiteNetLib.NetPeer));
             session.GetField("_serverPeer", hidden).SetValue(client, peer);
+            // The key exchange of this connection is over.
+            var login = Activator.CreateInstance(plugin.GetType("SailwindCoop.WorldServer.SecureClientLogin", true), nonPublic: true);
+            login.GetType().GetProperty("Transcript", hidden).SetValue(login, new byte[32]);
+            session.GetField("_secure", hidden).SetValue(client, login);
             var attempt = Field("_joinAttempt");
             var at = attempt.GetType();
             at.GetField("_now", hidden).SetValue(attempt, new Func<double>(() => 0d));

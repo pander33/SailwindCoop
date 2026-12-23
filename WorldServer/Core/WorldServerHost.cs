@@ -22,6 +22,8 @@ namespace SailwindCoop.WorldServer
         private readonly IWorldServerTransport _transport;
         private readonly Dictionary<uint, WorldClientSession> _sessionsById;
         private readonly Dictionary<uint, WorldClientSession> _sessionsByNetId;
+        private readonly JoinAttemptLimiter _passcodeFailures = new JoinAttemptLimiter();
+        private readonly JoinAttemptLimiter _adminTokenFailures = new JoinAttemptLimiter();
         private readonly Dictionary<uint, PeerEndpointInfo> _routingByNetId = new Dictionary<uint, PeerEndpointInfo>();
         private readonly Dictionary<Guid, uint> _onlineSessionByPlayerId;
         private readonly List<HardDependencyEdge> _manualHardEdges = new List<HardDependencyEdge>();

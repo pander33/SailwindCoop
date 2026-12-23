@@ -182,6 +182,7 @@ namespace SailwindCoop.Net
             switch (type)
             {
                 case MsgType.HelloExt:
+                case MsgType.SecureStart:
                 case MsgType.ModSyncResult:
 #if !THUNDERSTORE
                 case MsgType.ModFileRequest:

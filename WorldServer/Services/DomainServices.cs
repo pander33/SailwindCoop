@@ -268,6 +268,8 @@ namespace SailwindCoop.WorldServer
             if (dispatcher == null) return;
             dispatcher.RegisterDecoded(MsgType.HelloExt, (in PacketDispatchContext ctx) =>
                 _host.HandleHelloExtExternal(ctx.Session, (HelloExtMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.SecureStart, (in PacketDispatchContext ctx) =>
+                _host.HandleSecureStart(ctx.Session, (SecureStartMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.SpawnSelect, (in PacketDispatchContext ctx) =>
                 _host.HandleSpawnSelectExternal(ctx.Session, (SpawnSelectMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.ClientBootstrapReady, (in PacketDispatchContext ctx) =>

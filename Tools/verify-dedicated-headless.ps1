@@ -147,7 +147,7 @@ try {
         $status = Get-Content -LiteralPath $statusPath -Raw | ConvertFrom-Json
         if ($status.state -ne 'stopped' -or $status.bindAddress -ne '127.0.0.1' -or
             $status.boundPort -le 0 -or $status.boundPort -gt 65535 -or $status.boundPort -eq 7777 -or
-            $status.protocolVersion -ne 143 -or $status.worldId -ne $Manifest.WorldId -or
+            $status.protocolVersion -ne 144 -or $status.worldId -ne $Manifest.WorldId -or
             [ulong]$status.lastOperationId -ne [ulong]$Manifest.LastOperationId) {
             throw "$Name did not report an isolated loopback bind and intact final checkpoint."
         }

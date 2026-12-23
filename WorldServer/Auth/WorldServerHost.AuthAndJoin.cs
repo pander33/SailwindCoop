@@ -237,6 +237,85 @@ namespace SailwindCoop.WorldServer
             session.LeaderLink.RecordTransportSample(CurrentLogicMs(), sampleRtt, sent, retries);
         }
 
+        // Everything the client learns here is already encrypted on a network transport.
+        private void SendHelloChallenge(WorldClientSession session, long logicNowMs)
+        {
+            uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
+            if (Config.MissionTimerMode == ServerConfig.NoDeadline) flags |= (uint)HelloExtServerFlags.NoMissionDeadline;
+            if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
+            if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
+
+            if (_cargoTradeCatalog?.PriceGrid == null) flags |= (uint)HelloExtServerFlags.EoMarketSettings;
+            if (_warehouseProfile != null) flags |= (uint)HelloExtServerFlags.VanillaWarehouseCheckout;
+            if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
+            if (CargoCarrierFeesActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees;
+            if (_cargoTradeCatalog?.PriceGrid != null) flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
+            if (_cargoTradeCatalog?.Credit != null) flags |= (uint)HelloExtServerFlags.AtomicCargoCredit;
+            if (_cargoTradeCatalog?.PriceGrid?.NativeQuotes == true) flags |= (uint)HelloExtServerFlags.EconomyNativeQuotes124;
+            if (_worldContent != null) flags |= (uint)HelloExtServerFlags.WorldContent;
+            flags |= (uint)(HelloExtServerFlags.HorizonVisual | HelloExtServerFlags.CrestVisualPrewarm |
+                HelloExtServerFlags.StampedNpcBoats | HelloExtServerFlags.DeckHandoverFence | HelloExtServerFlags.PreparedMissionDelivery);
+
+            if (Config.VanillaShelfReservations) flags |= (uint)HelloExtServerFlags.VanillaShelfReservations;
+            flags |= (uint)(HelloExtServerFlags.CargoStorageAge | HelloExtServerFlags.ExactMoneyOffers);
+            flags |= (uint)HelloExtServerFlags.CrestAtomicFollowerClock;
+            flags |= (uint)HelloExtServerFlags.BoundMissionCargo;
+            flags |= (uint)HelloExtServerFlags.BubbleModProducers;
+            flags |= (uint)(HelloExtServerFlags.VanillaExchange | HelloExtServerFlags.CrewPreparedMissionDelivery |
+                HelloExtServerFlags.ReleasedMissionDelivery |
+                HelloExtServerFlags.PreparedMissionReputationFence);
+
+            session.ChallengeIssued = true;
+            ModFeatures mode0Features = Config.PinFirstClientMods && ModCompat != null
+                ? ModCompat.GetEffectiveModFeatures()
+                : ModFeatures.None;
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
+            {
+                Mode = 0,
+                NativeRescueV2 = NativeRescueAdapterActive,
+                AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
+                NativeShipyardLeaseContinuity = Config.AtomicNativeShipyard && RequiresScopedAuthorityV1,
+                NativeOnsenPurchaseV1 = Config.NativeOnsenPurchases,
+                ScopedItemStreamsV1 = true,
+                AtomicStarterSetV1 = true,
+                DedicatedCaulkV1 = true,
+                NativeConsumptionV1 = Database.RequiresNativeConsumption,
+                DeckCharts = DeckChartsEnabled,
+                CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
+                NativeShelfCheckoutV1 = (Database.RequiredDurableFeatures & DurableWorldFeatures.NativeShelfCheckoutV1) != 0,
+                AtomicNativeWaterV1 = _requireAtomicNativeWater,
+                NativeWaterReceiptV3 = _requireAtomicNativeWater,
+                NativeDomainContracts = true,
+                WorldId = Database.WorldId,
+                SessionId = session.SessionId,
+                AssignedNetId = 0u,
+                PlayerId = Guid.Empty,
+                ServerTick = logicNowMs,
+                ChallengeOrAck = session.Challenge,
+                TemplateSha256 = Checkpoints.TemplateSha256,
+                TemplateRawBytes = Checkpoints.TemplateBytes.Length,
+                ServerFlags = flags | (uint)HelloExtServerFlags.TradeBookQuotes,
+                EffectiveModFeatures = (ulong)mode0Features,
+                PublicEndpoint = Config.PublicEndpoint ?? "",
+            });
+        }
+
+        internal void HandleSecureStart(WorldClientSession session, SecureStartMsg start, long logicNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Connected || session.SecureOffer == null || session.SecureTranscript != null) return;
+            if (!(_transport is ISecureWorldTransport secure) ||
+                !SecureHandshake.TryAcceptStart(session.SecureOffer, session.SecureEphemeral, start, out var keys, out byte[] transcript) ||
+                !secure.InstallSession(session.SessionId, keys))
+            {
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Could not establish a secure connection.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+            session.SecureTranscript = transcript;
+            session.SecureEphemeral = null;
+            SendHelloChallenge(session, logicNowMs);
+        }
+
         private void HandleHelloExt(WorldClientSession session, HelloExtMsg hello, long logicNowMs, long wallNowMs)
         {
             if (session.Stage != PeerJoinStage.Connected)
@@ -258,32 +337,8 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
-            if (Config.MissionTimerMode == ServerConfig.NoDeadline) flags |= (uint)HelloExtServerFlags.NoMissionDeadline;
-            if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
-            if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
-
-            if (_cargoTradeCatalog?.PriceGrid == null) flags |= (uint)HelloExtServerFlags.EoMarketSettings;
-            if (_warehouseProfile != null) flags |= (uint)HelloExtServerFlags.VanillaWarehouseCheckout;
-            if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
-            if (CargoCarrierFeesActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees;
-            if (_cargoTradeCatalog?.PriceGrid != null) flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
-            if (_cargoTradeCatalog?.Credit != null) flags |= (uint)HelloExtServerFlags.AtomicCargoCredit;
-            if (_cargoTradeCatalog?.PriceGrid?.NativeQuotes == true) flags |= (uint)HelloExtServerFlags.EconomyNativeQuotes124;
-            if (_worldContent != null) flags |= (uint)HelloExtServerFlags.WorldContent;
-            flags |= (uint)(HelloExtServerFlags.HorizonVisual | HelloExtServerFlags.CrestVisualPrewarm |
-                HelloExtServerFlags.StampedNpcBoats | HelloExtServerFlags.DeckHandoverFence | HelloExtServerFlags.PreparedMissionDelivery);
-
             if (hello.RequestedMode == 0)
             {
-                if (Config.VanillaShelfReservations) flags |= (uint)HelloExtServerFlags.VanillaShelfReservations;
-                flags |= (uint)(HelloExtServerFlags.CargoStorageAge | HelloExtServerFlags.ExactMoneyOffers);
-                flags |= (uint)HelloExtServerFlags.CrestAtomicFollowerClock;
-                flags |= (uint)HelloExtServerFlags.BoundMissionCargo;
-                flags |= (uint)HelloExtServerFlags.BubbleModProducers;
-                flags |= (uint)(HelloExtServerFlags.VanillaExchange | HelloExtServerFlags.CrewPreparedMissionDelivery |
-                    HelloExtServerFlags.ReleasedMissionDelivery |
-                    HelloExtServerFlags.PreparedMissionReputationFence);
                 if (!string.IsNullOrEmpty(hello.WorldId) &&
                     !string.IsNullOrEmpty(Config.WorldId) &&
                     !string.Equals(hello.WorldId, Config.WorldId, StringComparison.Ordinal))
@@ -293,39 +348,12 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
 
-                session.ChallengeIssued = true;
-                ModFeatures mode0Features = Config.PinFirstClientMods && ModCompat != null
-                    ? ModCompat.GetEffectiveModFeatures()
-                    : ModFeatures.None;
-                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
+                if (!(_transport is ISecureWorldTransport secure)) SendHelloChallenge(session, logicNowMs);
+                else if (session.SecureOffer == null)
                 {
-                    Mode = 0,
-                    NativeRescueV2 = NativeRescueAdapterActive,
-                    AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
-                    NativeShipyardLeaseContinuity = Config.AtomicNativeShipyard && RequiresScopedAuthorityV1,
-                    NativeOnsenPurchaseV1 = Config.NativeOnsenPurchases,
-                    ScopedItemStreamsV1 = true,
-                    AtomicStarterSetV1 = true,
-                    DedicatedCaulkV1 = true,
-                    NativeConsumptionV1 = Database.RequiresNativeConsumption,
-                    DeckCharts = DeckChartsEnabled,
-                    CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
-                    NativeShelfCheckoutV1 = (Database.RequiredDurableFeatures & DurableWorldFeatures.NativeShelfCheckoutV1) != 0,
-                    AtomicNativeWaterV1 = _requireAtomicNativeWater,
-                    NativeWaterReceiptV3 = _requireAtomicNativeWater,
-                    NativeDomainContracts = true,
-                    WorldId = Database.WorldId,
-                    SessionId = session.SessionId,
-                    AssignedNetId = 0u,
-                    PlayerId = Guid.Empty,
-                    ServerTick = logicNowMs,
-                    ChallengeOrAck = session.Challenge,
-                    TemplateSha256 = Checkpoints.TemplateSha256,
-                    TemplateRawBytes = Checkpoints.TemplateBytes.Length,
-                    ServerFlags = flags | (uint)HelloExtServerFlags.TradeBookQuotes,
-                    EffectiveModFeatures = (ulong)mode0Features,
-                    PublicEndpoint = Config.PublicEndpoint ?? "",
-                });
+                    session.SecureOffer = secure.CreateOffer(Database.WorldId, session.Challenge, out session.SecureEphemeral);
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, session.SecureOffer);
+                }
                 return;
             }
 
@@ -336,6 +364,12 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             session.ChallengeIssued = false;
+            if (_transport is ISecureWorldTransport secureTransport && !secureTransport.IsConfirmed(session.SessionId))
+            {
+                DisconnectJoinPeer(session.SessionId, RejectReason.SessionLocked, "Login requires an encrypted connection.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
 #if EMBEDDED_OWNER_UNITY_QA
             var guestStockJoin = FindPrivateQaGuestStockJoin(session);
             guestStockJoin?.ObserveConsumedChallenge(session, hello);
@@ -418,8 +452,21 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            bool authorized = Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.Challenge,
-                out Guid playerId, out RejectReason rejectReason, out string authDetail);
+            Guid playerId = Guid.Empty;
+            RejectReason rejectReason = RejectReason.SessionLocked;
+            string authDetail = JoinAttemptLimiter.BlockedText;
+            bool authorized = !_passcodeFailures.IsBlocked(session.Endpoint, logicNowMs);
+            if (authorized)
+            {
+                bool acceptedPasscode = Identity.AcceptsPasscode(hello.Passcode);
+                authorized = Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.SecureTranscript ?? session.Challenge,
+                    out playerId, out rejectReason, out authDetail);
+                // A client without a stored passcode sends an empty one first. That is not a guess.
+                if (!acceptedPasscode && !string.IsNullOrEmpty(hello.Passcode))
+                    _passcodeFailures.RecordFailure(session.Endpoint, logicNowMs);
+                else if (authorized)
+                    _passcodeFailures.RecordSuccess(session.Endpoint);
+            }
             // Do not retain credentials during mod verification or invoke plugin hooks with them.
             hello.Passcode = "";
             if (hello.SteamTicketOpt != null) Array.Clear(hello.SteamTicketOpt, 0, hello.SteamTicketOpt.Length);

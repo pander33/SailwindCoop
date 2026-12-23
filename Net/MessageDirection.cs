@@ -17,6 +17,7 @@ namespace SailwindCoop.Net
             {
                 case MsgType.Hello: // no codec: WorldServer answers it with a protocol mismatch
                 case MsgType.HelloExt:
+                case MsgType.SecureStart:
                 case MsgType.TemplateRequest:
                 case MsgType.ClientBootstrapReady:
                 case MsgType.CatchUpAck:
@@ -139,6 +140,7 @@ namespace SailwindCoop.Net
                 case MsgType.RadioState:
                 case MsgType.RadioAudio:
                 case MsgType.HelloExtAck:
+                case MsgType.SecureOffer:
                 case MsgType.FarBoatVisual:
                 case MsgType.TemplateChunk:
                 case MsgType.TemplateEnd:
@@ -333,9 +335,11 @@ namespace SailwindCoop.Net
             {
                 case MsgType.Hello:
                 case MsgType.HelloExt:
+                case MsgType.SecureStart:
                     accept = inbound == MsgFlow.ToHost && !senderHandshaked;
                     return true;
                 case MsgType.HelloExtAck:
+                case MsgType.SecureOffer:
                 case MsgType.Reject:
                     accept = inbound == MsgFlow.ToClient;
                     return true;

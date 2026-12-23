@@ -30,6 +30,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private readonly Func<ServerIdentity> _identity;
         private LegacyReservation _legacyStart;
         private Ticket _ticket;
         private PlayableWorldStartup _prepared;
@@ -38,6 +39,8 @@ namespace SailwindCoop.WorldServer
         private bool _disposed;
         private long _openedTick, _openedGeneration;
         private ulong _openedOpId;
+
+        internal EmbeddedStartCandidates(Func<ServerIdentity> identity = null) => _identity = identity;
 
         internal bool HasCandidate => _ticket != null;
         internal string LastReleaseDirectory { get; private set; }
@@ -70,6 +73,7 @@ namespace SailwindCoop.WorldServer
             try
             {
                 transport = new LiteNetLibWorldTransport();
+                if (_identity != null) transport.Identity = _identity();
                 _host = startup.Open(transport);
                 _transport = transport;
                 _openedTick = _host.Database.ServerTick;

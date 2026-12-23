@@ -91,6 +91,54 @@ namespace SailwindCoop.Runtime
         public bool NeedsPasscodePrompt { get; private set; }
         public bool PasscodePromptWrongAttempt { get; private set; }
 
+        // The key a known server presented instead of the remembered one, until the player decides.
+        private byte[] _changedServerKey;
+        public bool NeedsServerKeyPrompt => _changedServerKey != null;
+
+        private void ClearJoinPrompts()
+        {
+            NeedsPasscodePrompt = false;
+            PasscodePromptWrongAttempt = false;
+            _changedServerKey = null;
+        }
+
+        private static KnownServerStore KnownServers => new KnownServerStore(System.IO.Path.Combine(
+            BepInEx.Paths.ConfigPath, "SailwindCoop",
+            LocalInstanceSlot.FormatSlotFileName(KnownServerStore.FileName, LocalInstanceSlot.CurrentSlot)));
+
+        private bool CheckServerKey(byte[] key)
+        {
+            var known = KnownServerResult.NotTracked;
+            // An unreadable list cannot tell a known server from an impostor: stop before the passcode is sent.
+            if (!Guarded("Reading the known server keys", () => known = KnownServers.Check(KnownServerStore.TargetFor(_activeJoinTarget), key))) return false;
+            if (known != KnownServerResult.Changed) return true;
+            _changedServerKey = key;
+            return false;
+        }
+
+        private void RememberServerKey(JoinTarget joined) => Guarded("Recording the server key", () =>
+        {
+            string target = KnownServerStore.TargetFor(joined);
+            byte[] key = Dedicated.ServerPublicKey;
+            if (key != null && KnownServers.Check(target, key) == KnownServerResult.New) KnownServers.Trust(target, key);
+        });
+
+        public void TrustServerKeyAndRetry()
+        {
+            byte[] key = _changedServerKey;
+            if (key == null) return;
+            ClearJoinPrompts();
+            // Without the saved key a retry would only ask the same question again.
+            if (!Guarded("Recording the server key", () => KnownServers.Trust(KnownServerStore.TargetFor(_retryJoinTarget), key)))
+            {
+                JoinFailure = "Could not save the new server key to known_servers.txt. Check that the file can be written.";
+                return;
+            }
+            JoinFailure = "";
+            ClearNotice();
+            RetryJoin();
+        }
+
         private void RefreshWatchedServerEndpoints(float now)
         {
             if (now < _nextWatchedRefreshAt) return;
@@ -116,8 +164,7 @@ namespace SailwindCoop.Runtime
 
         public void SubmitPasscodeAndRetry(string passcode)
         {
-            NeedsPasscodePrompt = false;
-            PasscodePromptWrongAttempt = false;
+            ClearJoinPrompts();
             _dedicatedPasscode = passcode ?? "";
             JoinFailure = "";
             ClearNotice();
@@ -362,8 +409,7 @@ namespace SailwindCoop.Runtime
             Reconnect.Cancel();
             InvalidateLoadedHostWorld();
             JoinFailure = "";
-            NeedsPasscodePrompt = false;
-            PasscodePromptWrongAttempt = false;
+            ClearJoinPrompts();
             _retryJoinTarget = null;
             _dedicatedPasscode = "";
             if (_avatarUI != null && _avatarUI.Visible)
@@ -612,8 +658,7 @@ namespace SailwindCoop.Runtime
             _activeJoinTarget = null;
             _retryJoinTarget = null;
             _sessionIsDedicated = false;
-            NeedsPasscodePrompt = false;
-            PasscodePromptWrongAttempt = false;
+            ClearJoinPrompts();
             _dedicatedPasscode = "";
             JoinFailure = "";
         }
@@ -866,6 +911,7 @@ namespace SailwindCoop.Runtime
             _activeJoinTarget = null;
             _retryJoinTarget = null;
             _sessionJoinTarget = joinedDed;
+            RememberServerKey(joinedDed);
             _fastReconnectInFlight = false;
             if (_loadedDedicatedWorldCopy && !_bubbleStayInOwnWorld && !Dedicated.SkipDiskStageForLocalHost)
                 Guarded("Reconciling Economy Overhaul after catch-up", EconomyOverhaulCompat.OnGuestWorldLoaded);
@@ -938,7 +984,8 @@ namespace SailwindCoop.Runtime
             bool wasRejected = Dedicated != null && Dedicated.LastRejectReason != RejectReason.None;
             string msg = !string.IsNullOrEmpty(reason) ? reason : "Disconnected from dedicated server.";
             string disconnectReason = Dedicated?.LastDisconnectReason ?? "";
-            if (wasRejected || !string.IsNullOrEmpty(disconnectReason) ||
+            // A retry would meet the same key or the same open server.
+            if (wasRejected || Dedicated?.SecureLoginFailed == true || !string.IsNullOrEmpty(disconnectReason) ||
                 msg.IndexOf("RemoteConnectionClose", System.StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 InvalidateLoadedHostWorld();
@@ -955,6 +1002,13 @@ namespace SailwindCoop.Runtime
                 string reconnectText = "Connection to " + lostTarget.Label + " lost. Reconnecting automatically...";
                 Notice(reconnectText);
                 _notifications?.Add(reconnectText, 8f);
+                if (_menuUI != null) _menuUI.Visible = true;
+                return;
+            }
+            if (NeedsServerKeyPrompt)
+            {
+                JoinFailure = "";
+                ClearNotice();
                 if (_menuUI != null) _menuUI.Visible = true;
                 return;
             }
@@ -1014,8 +1068,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             Voice?.SetMicTest(false);
-            NeedsPasscodePrompt = false;
-            PasscodePromptWrongAttempt = false;
+            ClearJoinPrompts();
 
             string knownHostName = "";
             bool plainAddress = ownerLink == null && relayTarget == null;
@@ -1368,8 +1421,7 @@ namespace SailwindCoop.Runtime
         /// <summary>Back on the failure screen: the attempt is over and nothing is repeated.</summary>
         public void DismissJoinFailure()
         {
-            NeedsPasscodePrompt = false;
-            PasscodePromptWrongAttempt = false;
+            ClearJoinPrompts();
             DisconnectSession("back");
             _retryJoinTarget = null;
             _dedicatedPasscode = "";
@@ -1799,8 +1851,7 @@ namespace SailwindCoop.Runtime
             if (reason != "retry")
             {
                 Reconnect.Cancel();
-                NeedsPasscodePrompt = false;
-                PasscodePromptWrongAttempt = false;
+                ClearJoinPrompts();
                 _dedicatedPasscode = "";
             }
             _fastReconnectFallbackPending = false;

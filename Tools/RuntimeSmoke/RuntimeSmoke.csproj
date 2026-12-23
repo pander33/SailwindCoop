@@ -130,6 +130,7 @@
     <Compile Include="..\..\Net\Transport\SteamJoinLink.cs" Link="Net\Transport\SteamJoinLink.cs" />
     <Compile Include="..\..\Runtime\Session\DedicatedSteamInviteState.cs" Link="Runtime\Session\DedicatedSteamInviteState.cs" />
     <Compile Include="..\..\Runtime\Session\JoinPreferences.cs" Link="JoinPreferences.cs" />
+    <Compile Include="..\..\Runtime\Session\KnownServerStore.cs" Link="KnownServerStore.cs" />
     <Compile Include="..\..\Runtime\Session\HostBookmarks.cs" Link="HostBookmarks.cs" />
     <Compile Include="..\..\Runtime\Session\AutoReconnect.cs" Link="AutoReconnect.cs" />
     <Compile Include="..\..\Runtime\Session\DedicatedJoinAttempt.cs" Link="DedicatedJoinAttempt.cs" />

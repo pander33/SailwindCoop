@@ -39,6 +39,7 @@
     <Compile Include="..\..\Net\Messages\NativeShelfVanillaPrice104.cs" Link="Net\Messages\NativeShelfVanillaPrice104.cs" />
     <Compile Include="..\..\Net\Messages\ItemOperationChange.cs" Link="Net\Messages\ItemOperationChange.cs" />
     <Compile Include="..\..\Net\Primitives\Crc32.cs" Link="Net\Primitives\Crc32.cs" />
+    <Compile Include="..\..\Net\Messages\SecureMessages.cs" Link="Net\Messages\SecureMessages.cs" />
     <Compile Include="..\..\Net\Messages\Messages.cs" Link="Net\Messages\Messages.cs" />
     <Compile Include="..\..\Net\Messages\NativeDomainContract.cs" Link="Net\Messages\NativeDomainContract.cs" />
     <Compile Include="..\..\Net\Messages\BubbleMessages.cs" Link="Net\Messages\BubbleMessages.cs" />
@@ -80,6 +81,7 @@
     <Compile Include="..\..\Net\Messages\RadioMessages.cs" Link="Net\Messages\RadioMessages.cs" />
     <Compile Include="..\..\Net\Messages\CustomPaintingsMessages.cs" Link="Net\Messages\CustomPaintingsMessages.cs" />
     <Compile Include="..\..\Net\Messages\WorldGameplayMessages.cs" Link="Net\Messages\WorldGameplayMessages.cs" />
+    <Compile Include="..\..\Net\Secure\*.cs" Link="Net\Secure\%(Filename)%(Extension)" />
     <Compile Include="..\..\Net\Protocol.cs" Link="Net\Protocol.cs" />
     <Compile Include="..\..\Net\MessageDirection.cs" Link="Net\MessageDirection.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />

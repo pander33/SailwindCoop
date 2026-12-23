@@ -362,7 +362,7 @@ internal static partial class Program
             Assert(Calls(Find("CoopReport", "Build"), "CoopReport", "ActiveProtocolVersion") &&
                 Calls(Find("WaterDump", "Write"), "CoopReport", "ActiveProtocolVersion") &&
                 Find("CoopReport", "ActiveProtocolVersion").Body.Instructions.Any(i =>
-                    i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4 && (int)i.Operand == 143),
+                    i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4 && (int)i.Operand == 144),
                 "both reports must use the active mode rather than always reporting Dedicated");
         }
     }

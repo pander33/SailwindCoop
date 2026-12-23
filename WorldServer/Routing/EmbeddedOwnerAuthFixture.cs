@@ -35,7 +35,7 @@ namespace SailwindCoop.WorldServer
         // ClientBootstrapReady, JoinApplied envelope, or gameplay input can
         // reach the common dispatch over this unpublished fixture mode.
         internal static bool AllowsSetupMessage(MsgType type) =>
-            type == MsgType.HelloExt || type == MsgType.ModSyncResult || type == MsgType.ModFileRequest ||
+            type == MsgType.HelloExt || type == MsgType.SecureStart || type == MsgType.ModSyncResult || type == MsgType.ModFileRequest ||
             type == MsgType.TemplateRequest || type == MsgType.SpawnSelect;
 
         internal bool TryClaim(NetPeer peer, uint session)

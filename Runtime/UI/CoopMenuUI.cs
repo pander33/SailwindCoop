@@ -170,6 +170,7 @@ namespace SailwindCoop.Runtime
         private bool _viewIsDedicated;
         private bool _viewDedicatedFailed;
         private bool _viewNeedsPasscode;
+        private bool _viewServerKeyChanged;
         private bool _viewPasscodeWrong;
         private string _passcodeField = "";
         private bool _viewIsBubbleHosting;
@@ -670,6 +671,7 @@ namespace SailwindCoop.Runtime
             _viewLeavesHostCopy = _coop.PendingJoinLeavesHostCopy;
             _viewJoinFailure = _coop.JoinFailure ?? "";
             _viewNeedsPasscode = _coop.NeedsPasscodePrompt;
+            _viewServerKeyChanged = _coop.NeedsServerKeyPrompt;
             _viewPasscodeWrong = _coop.PasscodePromptWrongAttempt;
             _viewSavedTarget = SavedTargetLabel();
             _viewLanHosts = _coop.LanSearch.Running ? Array.FindAll(_coop.LanSearch.Hosts, h => h != null && h.IsDedicated) : Array.Empty<LanHost>();
@@ -885,6 +887,12 @@ namespace SailwindCoop.Runtime
             }
 #endif
             if (_viewConfirmWorldJoin) { DrawWorldJoinConfirmation(); GUILayout.EndVertical(); return; }
+            if (_mode == Mode.Offline && _viewServerKeyChanged)
+            {
+                DrawServerKeyPrompt();
+                GUILayout.EndVertical();
+                return;
+            }
             if (_mode == Mode.Offline && _viewNeedsPasscode)
             {
                 DrawPasscodePrompt();
@@ -1493,6 +1501,22 @@ namespace SailwindCoop.Runtime
             }
             _status = "";
             return true;
+        }
+
+        internal const string ServerKeyChangedText =
+            "This server presents a different key than last time. This is expected if its owner moved or reinstalled it. " +
+            "Otherwise someone may be impersonating it.";
+
+        private void DrawServerKeyPrompt()
+        {
+            GUILayout.Label("SERVER KEY CHANGED", _caption);
+            GUILayout.Label("Server: " + _viewJoinDestination, _text);
+            GUILayout.Label(ServerKeyChangedText, _error);
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Cancel", _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight))) _coop.DismissJoinFailure();
+            if (GUILayout.Button("Trust new key", _button, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight))) _coop.TrustServerKeyAndRetry();
+            GUILayout.EndHorizontal();
         }
 
         private void DrawPasscodePrompt()

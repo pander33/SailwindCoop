@@ -12,6 +12,7 @@ Server/world/
 Server/logs/
 Server/server.config.json
 Server/server.config.json.bak
+**/server_identity.key*
 *.save
 *.log
 *.pdb
