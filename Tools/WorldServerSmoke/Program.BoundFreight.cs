@@ -260,6 +260,26 @@ internal static partial class Program
                 tx.Sent.Any(s => s.SessionId == 94 && s.Msg is DespawnObjectMsg m && m.InstanceId == 588) &&
                 tx.Sent.Any(s => s.SessionId == 95 && s.Msg is DespawnObjectMsg m && m.InstanceId == 588),
                 "after a stalled coroutine a teammate may cancel, paying the penalty once with no late spawn");
+
+            // The leader changes between the two crates of one mission.
+            Guid split = Guid.NewGuid();
+            Accept(split);
+            Spawn(590, split);
+            author.LeaderLink.RecordHeartbeat(1);
+            author.LeaderLink.RecordHeartbeat(2);
+            host.Tick(host.ClockMs + 9000L);
+            Assert(!author.Routing.IsBubbleLeader && host.SessionsByIdInternal[95].Routing.IsBubbleLeader, "the teammate leads now");
+            Spawn(591, split);
+            Spawn(591, split);
+            Spawn(592, split);
+            Assert(host.Economy.CanDeliverCargo(leader, host.Database.Items[590], 55, 0) &&
+                host.Database.Items.TryGetValue(591, out var lateCrate) && host.Economy.CanDeliverCargo(leader, lateCrate, 55, 0),
+                "the second crate still belongs to the mission");
+            Assert(tx.Sent.Count(s => s.SessionId == 95 && s.Msg is SpawnObjectMsg m && m.InstanceId == 591 && m.FreightId == Guid.Empty) == 1,
+                "the new leader learns the crate once, without the private tag");
+            Assert(!host.Database.Items.ContainsKey(592) &&
+                tx.Sent.Any(s => s.SessionId == 94 && s.Msg is DespawnObjectMsg m && m.InstanceId == 592),
+                "a crate beyond the mission is refused and taken back from its creator");
         }
         finally { host.SimulateCrashDispose(); }
     }

@@ -789,6 +789,7 @@ namespace SailwindCoop.WorldServer
                 var timeouts = Handovers.PollTimeouts(logicNowMs, Config.HandoverTimeoutMs, Database);
                 DispatchHandoverSnapshots(timeouts);
             }
+            FlushFormerLeaderSpawns(logicNowMs);
 
             long cpIntervalMs = Math.Max(5, Config.CheckpointIntervalSeconds) * 1000L;
             if (_lastCheckpointMs == 0) _lastCheckpointMs = logicNowMs;

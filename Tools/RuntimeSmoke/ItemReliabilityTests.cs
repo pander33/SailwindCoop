@@ -188,6 +188,15 @@ internal static class ItemReliabilityTests
             Assert(ReferenceEquals(authoring.Resolve(10, 10, 2, 12, 902), waiting) && authoring.Contains(waiting), "request awaiting its id was dropped");
             Assert(ReferenceEquals(authoring.Resolve(10, 10, 3, 12, 903), alive), "live bound item lost");
         });
+        test("a new leader takes over only its own unanswered items", () => {
+            var authoring = new ItemAuthoring<object>(); var waiting = new object(); var bound = new object(); var sold = new object(); var gone = new object();
+            authoring.Add(1, waiting, 12); authoring.Add(2, bound, 12); authoring.Add(3, sold, 12); authoring.Add(4, gone, 12);
+            authoring.Bind(2, 902); authoring.MarkSoldBeforeBind(sold, 12);
+            var taken = authoring.TakeUnanswered(item => !ReferenceEquals(item, gone));
+            Assert(taken.Count == 1 && ReferenceEquals(taken[0], waiting) && !authoring.Contains(waiting), "answered, sold or lost item published again");
+            Assert(ReferenceEquals(authoring.Resolve(10, 10, 2, 12, 902), bound) && authoring.TakeSoldBeforeBind(1, 1, 3, 12, 903), "kept request lost");
+            Assert(authoring.TakeUnanswered(item => !ReferenceEquals(item, gone)).Count == 0, "item published twice");
+        });
         test("a spawn waits for its own authored item only while the request and the item exist", () => {
             var authoring = new ItemAuthoring<object>(); var item = new object();
             authoring.Add(14, item, 110);

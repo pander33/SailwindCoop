@@ -340,6 +340,12 @@ internal static class DedicatedItemTests
                     i => i.Operand is FieldReference f && f.Name == "HeldSample") &&
                 Calls("StartLeaderHandPlayback").Contains("MaySeedRemoteHand"),
                 "both new and already-observed server hand snapshots must reach the same tick guard on promotion");
+            var role = Calls("OnBubbleAuthorityChanged");
+            Check(Array.IndexOf(role, "SendUnpublishedItems") >= 0 && Array.IndexOf(role, "PublishUnansweredItems") >= 0 &&
+                Calls("SendUnpublishedItems").Contains("TryPublishAuthor") && Calls("SendUnpublishedItems").Contains("KnownServerItem") &&
+                Calls("SendUnpublishedItems").Contains("RefreshItems") &&
+                Calls("PublishUnansweredItems").Contains("TakeUnanswered") && Calls("PublishUnansweredItems").Contains("RefreshItems") && Calls("PublishUnansweredItems").Contains("TryPublishAuthor"),
+                "a change of leader must not forget items the server has not heard of");
             var receive = Calls("OnSpawnObject");
             int apply = Array.IndexOf(receive, "TryApplyItemState");
             int committed = Array.IndexOf(receive, "CommittedObserverPose");

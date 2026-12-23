@@ -31,7 +31,7 @@ When a bubble forms, bubbles merge, or a bubble loses its leader, the server sel
 
 $$\text{Score}(p) = -\text{RttP95}_{\text{ms}}(p) - 4.0 \cdot \text{Jitter}_{\text{ms}}(p) - 200.0 \cdot \text{LossRate}(p) + \text{StickyBonus}(p) + \text{VesselAffinity}(p)$$
 
-- $\text{StickyBonus}(p) = +50.0$ if $p$ already leads most of the vessels in this bubble (or was the sole leader before a merge). This prevents unnecessary handovers when ping fluctuates by 5–10 ms.
+- $\text{StickyBonus}(p) = +50.0$ if $p$ already leads most of the vessels in this bubble (or was the sole leader before a merge). This prevents unnecessary handovers when ping fluctuates by 5–10 ms. A leader who is present and healthy also keeps the role until another player has scored higher for 45 seconds without a break, so a single ping spike cannot move it. In a merge the better of the two leaders is chosen at once.
 - $\text{VesselAffinity}(p) = +25.0 \cdot (\text{number of vessels belonging to the crew of } p \text{ in } B)$. With equal connection quality, a captain whose vessel is already in the bubble takes priority.
 - Clients that are loading, teleporting, or flagged `DegradedHost` (low FPS or lost connectivity) receive a temporary `-1000` penalty. The server does not select them if a healthy alternative exists.
 

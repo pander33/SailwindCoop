@@ -104,6 +104,9 @@ namespace SailwindCoop.WorldServer
                 return;
 
             bool handshaked = session.Stage != PeerJoinStage.Connected;
+            if (type == MsgType.SpawnObject && TryReceiveFormerLeaderSpawn(session, payload)) return;
+            if (_formerLeaderSpawns.Count != 0 && (type == MsgType.ItemRequest || type == MsgType.DespawnObject))
+                ForgetRemovedFormerLeaderSpawn(session, type, payload);
             bool operatorDebugSpawn = handshaked && type == MsgType.SpawnObject &&
                 session.Stage == PeerJoinStage.Playing && !session.Routing.IsBubbleLeader &&
                 IsOperatorDebugSession(session);
