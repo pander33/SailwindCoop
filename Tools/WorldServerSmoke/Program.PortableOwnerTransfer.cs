@@ -202,6 +202,51 @@ internal static partial class Program
         Assert(!publicCopy.HasOwner && publicCopy.Bootstrap.Items.Count == 0 && publicCopy.RequiredFeatures == features &&
             !File.ReadAllText(safe).Contains("\"balances\""), "World-only must remain private-free.");
         Assert(before.SequenceEqual(SourceHashes()), "No input file may change during export.");
+        // A stored hull has no native Solo equivalent, even if it is empty and the player is on another boat.
+        // Follow the current crew rather than a historical buyer when the hull was reassigned.
+        var stored = db.AddStarterVessel(40, Vector3.zero);
+        string previousCopyHash = CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(output));
+        void StoredScenario(Guid crew, Guid buyer, byte kind, bool reject, string scenario)
+        {
+            stored.OwnerCrewId = crew;
+            stored.OriginalOwnerPlayerId = buyer;
+            stored.StorageKind = kind;
+            Checkpoint(false);
+            string[] oldSource = SourceHashes();
+            string target = Path.Combine(root, scenario + ".json");
+            var previousError = Console.Error;
+            using var error = new StringWriter();
+            int exit;
+            try
+            {
+                Console.SetError(error);
+                exit = Invoke("--world", world, "--export-transfer", target, "--owner-copy", id.ToString("D"), "--no-pause");
+            }
+            finally { Console.SetError(previousError); }
+            if (reject)
+                Assert(exit == 3 && !File.Exists(target) &&
+                    error.ToString().Contains("restore", StringComparison.OrdinalIgnoreCase),
+                    scenario + ": expected actionable CLI refusal before publication.");
+            else
+            {
+                Assert(exit == 0, scenario + ": a different player's stored vessel must not block export.");
+                var result = PortableTransferReader.Parse(File.ReadAllBytes(target));
+                result.RequireOwner(id);
+                Assert(result.Bootstrap.Vessels.Any(v => v.VesselId == ship.VesselId) &&
+                    !result.Bootstrap.Vessels.Any(v => v.VesselId == stored.VesselId),
+                    scenario + ": preserve the player's active ship and omit the foreign stored ship.");
+            }
+            Assert(oldSource.SequenceEqual(SourceHashes()) &&
+                previousCopyHash == CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(output)) &&
+                !Directory.GetFiles(root, "*.stage-*").Any(), scenario + ": source, prior copy or staging changed.");
+        }
+        StoredScenario(Guid.Empty, id, 1, true, "stored-personal");
+        StoredScenario(player.CrewId, otherId, 1, true, "stored-crew");
+        StoredScenario(player.CrewId, id, 2, true, "stored-quarantined");
+        StoredScenario(player.CrewId, id, 3, true, "stored-trash");
+        StoredScenario(other.CrewId, id, 1, false, "stored-former-owner");
+        StoredScenario(Guid.Empty, otherId, 1, false, "stored-other-personal");
+
         player.BeltItemIds[3] = 0;
         Checkpoint(false);
         Refused(() => PortableWorldTransferCli.WriteCopy(world, extra, cfg, id), "Orphan belt");
