@@ -25,6 +25,13 @@ internal static partial class Program
             "clear the compatibility feature mirror at session teardown, before Dedicated.Stop");
 
         var mod = plugin.MainModule.Types.Single(t => t.Name == "ModSync");
+        Assert(!mod.Fields.Any(f => f.FieldType.Name == "CoopNet") && !mod.Methods.Any(m =>
+                m.Parameters.Any(p => p.ParameterType.Name == "CoopNet") ||
+                m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.DeclaringType.Name == "CoopNet")),
+            "the mod check knows only the WorldServer session");
+        Assert(!coop.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference call &&
+                call.DeclaringType.Name == "ModSync" && (call.Name == "OnManifest" || call.Name == "OnResult" || call.Name == "OnFileRequest")),
+            "a game message cannot start a mod check past the admission stage");
         var tickCalls = mod.Methods.Single(m => m.Name == "Tick").Body.Instructions
             .Select(i => (i.Operand as MethodReference)?.Name).ToList();
         int tickCheck = tickCalls.IndexOf("TickPendingCheck");

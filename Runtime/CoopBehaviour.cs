@@ -509,9 +509,6 @@ namespace SailwindCoop.Runtime
             SaveTransfer.CanCompleteFastResume = () => _fastReconnectInFlight && _activeJoinTarget != null && CanFastReconnectTo(_activeJoinTarget);
             Mods = new ModSync()
             {
-                // Stream the host's world (or issue an instant in-place resume token match) once the
-                // client answered the mod check.
-                HostProceed = (peer, netId) => HandleHostProceed(peer, netId),
                 ClientLeave = reason => DisconnectSession(reason),
                 NeedsAttention = () =>
                 {

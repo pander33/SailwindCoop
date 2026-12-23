@@ -63,14 +63,6 @@ namespace SailwindCoop.Runtime
             {
                 switch (type)
                 {
-                    case MsgType.ModSyncResult:
-                        Mods.OnResult((ModSyncResultMsg)msg, fromPeer);
-                        return;
-#if !THUNDERSTORE
-                    case MsgType.ModFileRequest:
-                        Mods.OnFileRequest((ModFileRequestMsg)msg, fromPeer);
-                        return;
-#endif
                     case MsgType.AvatarChange:
                         HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
                         return;
@@ -91,17 +83,6 @@ namespace SailwindCoop.Runtime
             {
                 switch (type)
                 {
-                    case MsgType.ModManifest:
-                        Mods.OnManifest((ModManifestMsg)msg);
-                        return;
-#if !THUNDERSTORE
-                    case MsgType.ModFileChunk:
-                        Mods.OnFileChunk((ModFileChunkMsg)msg);
-                        return;
-                    case MsgType.ModFileEnd:
-                        Mods.OnFileEnd((ModFileEndMsg)msg);
-                        return;
-#endif
                     case MsgType.AvatarChange:
                         HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
                         return;
@@ -231,18 +212,6 @@ namespace SailwindCoop.Runtime
                 case MsgType.DiceBaseline:
                 case MsgType.DiceJournal:
                     Dice.Receive(msg, fromPeer); break;
-                case MsgType.ModManifest:
-                    Mods.OnManifest((ModManifestMsg)msg); break;
-                case MsgType.ModSyncResult:
-                    Mods.OnResult((ModSyncResultMsg)msg, fromPeer); break;
-#if !THUNDERSTORE
-                case MsgType.ModFileRequest:
-                    Mods.OnFileRequest((ModFileRequestMsg)msg, fromPeer); break;
-                case MsgType.ModFileChunk:
-                    Mods.OnFileChunk((ModFileChunkMsg)msg); break;
-                case MsgType.ModFileEnd:
-                    Mods.OnFileEnd((ModFileEndMsg)msg); break;
-#endif
                 case MsgType.PlayerState:
                     Players.OnPlayerState((PlayerStateMsg)msg, fromPeer);
                     break;

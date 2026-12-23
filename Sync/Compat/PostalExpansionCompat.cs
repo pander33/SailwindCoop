@@ -129,18 +129,6 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static string Version => _version;
-
-        internal static bool MatchesHost(ModEntry[] mods)
-        {
-            if (!SyncEnabled) return false;
-            foreach (var mod in mods)
-                foreach (var plugin in mod.Plugins)
-                    if (string.Equals(plugin.Guid, Guid, StringComparison.OrdinalIgnoreCase))
-                        return string.Equals(plugin.Version, Version, StringComparison.Ordinal);
-            return false;
-        }
-
         internal static bool GuestBoard => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
             SessionGateway.IsBubbleMember() && SessionGateway.HasRemoteModFeature(ModFeatures.PostalExpansion);
         internal static bool PostalSessionActive => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
