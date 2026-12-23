@@ -52,6 +52,22 @@ namespace SailwindCoop.WorldServer
             return score;
         }
 
+        private static int Availability(in LeaderCandidate c) => c.IsLoadingOrTeleporting ? 0 : (c.DegradedHost ? 1 : 2);
+
+        /// <summary>True when the current leader can still simulate as well as the winner and only scored lower.</summary>
+        internal static bool WinsOnScoreOnly(IReadOnlyList<LeaderCandidate> candidates, uint current, uint winner)
+        {
+            if (current == 0u || winner == 0u || current == winner) return false;
+            int currentAvailability = -1, winnerAvailability = -1;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                LeaderCandidate c = candidates[i];
+                if (c.NetId == current && !c.CannotLead) currentAvailability = Availability(in c);
+                if (c.NetId == winner) winnerAvailability = Availability(in c);
+            }
+            return currentAvailability >= 0 && currentAvailability >= winnerAvailability;
+        }
+
         public static uint SelectLeader(IReadOnlyList<LeaderCandidate> candidates)
         {
             if (candidates == null || candidates.Count == 0)
@@ -68,7 +84,7 @@ namespace SailwindCoop.WorldServer
                 if (c.NetId == 0u || c.CannotLead) continue;
                 // Pick an available simulator before comparing quality. If all are degraded or
                 // still loading, keep the same sticky/score/NetId fallback within that tier.
-                int availability = c.IsLoadingOrTeleporting ? 0 : (c.DegradedHost ? 1 : 2);
+                int availability = Availability(in c);
                 if (availability < bestAvailability) continue;
                 double score = ScoreCandidate(in c);
 

@@ -58,6 +58,8 @@ namespace SailwindCoop.WorldServer
         public List<ushort> PrewarmBoatIndices = new List<ushort>();
         public List<ushort> HorizonBoatIndices = new List<ushort>();
         public Vector3 Centroid;
+        /// <summary>Since when another present player has had a better score, null while the leader is best.</summary>
+        internal long? LeaderOutscoredSinceMs;
     }
 
     public sealed class BubbleTransition
@@ -94,6 +96,11 @@ namespace SailwindCoop.WorldServer
         public const float MergeLookaheadSeconds = 4.0f;
         public const float SplitMeters = 1350f;
         public const long SplitHoldMs = 10000L;
+        /// <summary>
+        /// How long a present leader must stay outscored before a better link takes over. As long as the
+        /// link window (<see cref="LeaderLinkMeasurements"/>), so one ping spike cannot move the lead.
+        /// </summary>
+        public const long LeaderChallengeHoldMs = LeaderLinkMeasurements.SampleLifetimeMs;
         public const float PrewarmEnterMeters = 2400f;
         public const float PrewarmExitMeters = 2800f;
         public const float HorizonEnterMeters = 6500f;
@@ -206,6 +213,13 @@ namespace SailwindCoop.WorldServer
             float radius = MergeBaseMeters + closing * MergeLookaheadSeconds;
             if (radius > MergeMaxMeters) return MergeMaxMeters;
             return radius < MergeBaseMeters ? MergeBaseMeters : radius;
+        }
+
+        private bool LedAnotherBubble(uint netId, uint bubbleId)
+        {
+            foreach (var previous in _prevBubbles.Values)
+                if (previous.LeaderNetId == netId && previous.BubbleId != bubbleId) return true;
+            return false;
         }
 
         public ClusterStepResult Step(
@@ -544,11 +558,21 @@ namespace SailwindCoop.WorldServer
                 }
 
                 uint leaderNetId = LeaderElection.SelectLeader(candidates);
+                long? outscoredSince = null;
+                // In a merge one of the two leaders loses the role anyway, so the better one takes it at once.
+                if (!forceFailoverTick && !LedAnotherBubble(leaderNetId, bubbleId) &&
+                    LeaderElection.WinsOnScoreOnly(candidates, prevLeader, leaderNetId))
+                {
+                    outscoredSince = prevBubble.LeaderOutscoredSinceMs ?? nowMs;
+                    if (nowMs - outscoredSince.Value < LeaderChallengeHoldMs) leaderNetId = prevLeader;
+                    else outscoredSince = null;
+                }
 
                 var bubble = new ActiveBubble
                 {
                     BubbleId = bubbleId,
                     LeaderNetId = leaderNetId,
+                    LeaderOutscoredSinceMs = outscoredSince,
                 };
 
                 Vector3 sumPos = Vector3.zero;

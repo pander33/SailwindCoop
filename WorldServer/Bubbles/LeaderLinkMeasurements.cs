@@ -9,7 +9,7 @@ namespace SailwindCoop.WorldServer
         private const long HeartbeatSilenceMs = 5000;
         private const long CheckpointSilenceMs = 6000;
         private const long RecoveryHoldMs = 10000;
-        private const long SampleLifetimeMs = 45000;
+        internal const long SampleLifetimeMs = 45000;
 
         private struct Sample
         {

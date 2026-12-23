@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
@@ -15,13 +14,6 @@ internal static partial class Program
             PrefabIndex = 49, BoatLocalPos = new Vector3(i, 1, 0), BoatLocalRot = Quaternion.identity,
             Amount = 1, Health = 100 - i
         }).ToArray();
-
-    // Leader election scores live ping. On a busy machine a jitter spike hands the bubble to the other
-    // client, and whatever the test still sends as the old leader is refused. Without server pings
-    // both links score the same and the current leader stays.
-    private static void HoldLeaderElection(LiteNetLibWorldTransport wire) =>
-        ((NetManager)typeof(LiteNetLibWorldTransport).GetField("_net",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(wire)).PingInterval = int.MaxValue;
 
     private static void TestStarterSetReconnect(string root, bool ordinaryDeckSpawn = false)
     {
@@ -46,7 +38,6 @@ internal static partial class Program
         uint[] expected;
         using (var wire = new LiteNetLibWorldTransport(10, 10000))
         {
-            HoldLeaderElection(wire);
             Assert(wire.Start("127.0.0.1", 0, 16), "starter UDP bind");
             int port = wire.BoundPort;
             using var host = new WorldServerHost(dir, wire, cfg);
