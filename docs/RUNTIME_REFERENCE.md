@@ -630,7 +630,8 @@ Domain notes:
   player and routes table states only within the assigned bubble. The server builds each Liar's Dice
   view: a player receives only their own dice before reveal; spectators receive none.
   A table is boat-local or real-space on shore (`BoatIndex = NoBoat`). The server permits one table
-  per owner and up to five per bubble. A seated disconnect cancels an in-progress game; the server's
+  per owner, one per boat across all bubbles and up to five per bubble. Shore tables share no boat limit.
+  A seated disconnect cancels an in-progress game. The server's
   economy handles stakes, payouts and refunds. Clients do not settle coins when they display the result.
   The table itself is not persisted.
   `Runtime/Dice/DiceTableInput.cs` maps cup, dice and score-board inputs; the gesture wheel starts

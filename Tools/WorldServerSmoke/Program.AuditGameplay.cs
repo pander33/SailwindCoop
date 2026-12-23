@@ -22,6 +22,8 @@ internal static partial class Program
         uint beforeDuplicate = dice.MaxRevision;
         Assert(!Act(owner, DiceAction.Place, id) && !Act(guest, DiceAction.Place, id) && dice.MaxRevision == beforeDuplicate &&
             dice.BuildStateForViewer(id, owner).Players.Length == 2, "Occupied table remains unchanged for both owner and guest");
+        Assert(!Act(guest, DiceAction.Place, 0) && dice.MaxRevision == beforeDuplicate &&
+            dice.GetBubbleTableIds(1).SequenceEqual(new[] { id }), "A competing placement cannot claim the same hull");
         Assert(!Act(guest, DiceAction.Join, id + 1) && dice.GetBubbleTableIds(1).Length == 1,
             "Join never creates a fresh unknown table");
         Assert(Act(owner, DiceAction.Start, id) && Act(guest, DiceAction.Leave, id), "Leaving a started game cancels it");
@@ -44,13 +46,23 @@ internal static partial class Program
         Assert(expired != null && expired.Count == 1 && expired[0].Removed && dice.GetBubbleTableIds(1).Length == 0,
             "Idle table eventually releases its capacity");
 
+        var moving = new ServerDiceEngine(null);
+        Assert(moving.HandleRequest(owner, 2, "Owner", 1, new DiceRequestMsg { Action = DiceAction.Place, BoatIndex = 0 }, ++now),
+            "Hull zero is a valid table location");
+        Assert(moving.HandleRequest(guest, 3, "Guest", 2, new DiceRequestMsg { Action = DiceAction.Place, BoatIndex = 2 }, ++now, out uint second),
+            "Another hull accepts a second table");
+        uint beforeMove = moving.MaxRevision;
+        Assert(!moving.HandleRequest(guest, 3, "Guest", 2, new DiceRequestMsg { Action = DiceAction.Place, BoatIndex = 0 }, ++now) &&
+            moving.MaxRevision == beforeMove && moving.BuildStateForViewer(second, guest).BoatIndex == 2,
+            "An occupied hull in another bubble cannot displace the guest's old table");
+
         var fullBubble = new ServerDiceEngine(null);
         for (int i = 0; i < DiceTablePlace.MaxTables; i++)
             Assert(fullBubble.HandleRequest(i == 0 ? owner : Guid.NewGuid(), (uint)i + 2, "Player", 1,
-                new DiceRequestMsg { Action = DiceAction.Place }, ++now), "Place below the bubble limit");
-        Assert(!fullBubble.HandleRequest(guest, 99, "Guest", 1, new DiceRequestMsg { Action = DiceAction.Place }, ++now),
+                new DiceRequestMsg { Action = DiceAction.Place, BoatIndex = ushort.MaxValue }, ++now), "Place below the bubble limit");
+        Assert(!fullBubble.HandleRequest(guest, 99, "Guest", 1, new DiceRequestMsg { Action = DiceAction.Place, BoatIndex = ushort.MaxValue }, ++now),
             "A new owner cannot exceed the bubble limit");
-        Assert(fullBubble.HandleRequest(owner, 2, "Owner", 1, new DiceRequestMsg { Action = DiceAction.Place }, ++now)
+        Assert(fullBubble.HandleRequest(owner, 2, "Owner", 1, new DiceRequestMsg { Action = DiceAction.Place, BoatIndex = ushort.MaxValue }, ++now)
             && fullBubble.GetBubbleTableIds(1).Length == DiceTablePlace.MaxTables,
             "An existing owner can move their table at the limit");
     }
