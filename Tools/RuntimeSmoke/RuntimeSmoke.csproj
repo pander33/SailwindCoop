@@ -35,7 +35,6 @@
     <Compile Include="..\..\Net\Transport\LanDiscovery.cs" Link="Net\Transport\LanDiscovery.cs" />
     <Compile Include="..\..\Sync\Mods\ModCatalog.cs" Link="ModCatalog.cs" />
     <Compile Include="..\..\Sync\Mods\DedicatedLocalModNotice.cs" Link="DedicatedLocalModNotice.cs" />
-    <Compile Include="..\..\Sync\Save\JoinWorldManifest.cs" Link="JoinWorldManifest.cs" />
     <Compile Include="..\..\Sync\Items\PrefabRegistryFingerprint.cs" Link="PrefabRegistryFingerprint.cs" />
     <Compile Include="..\..\Sync\Compat\BetterFishingShopMeshContract.cs" Link="BetterFishingShopMeshContract.cs" />
     <Compile Include="..\..\Sync\Compat\KemyPublishedContent.cs" Link="KemyPublishedContent.cs" />

@@ -43,7 +43,6 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            if (IsGuestOnlyPrefab(e.PrefabIndex)) return;
             PrepareLocalPickupPose(pointer, item);
             SyncHeldBoatMembership(item);
             // Taken off a hook that holds it only on the host: this copy has the host's attached flag
@@ -128,7 +127,6 @@ namespace SailwindCoop.Sync
             var item = pickup as ShipItem;
             if (item == null || PaidCartNativeHooks.InProgress(item)) return;
             bool isMember = SessionGateway.IsBubbleMember();
-            if (isMember && IsGuestOnlyPrefab(PrefabIndexOf(item))) return;
             if (_pendingHeldItem == item) _pendingHeldItem = null;
             if (_rowingOar?.Item == item) FlushOarStroke();
             if (_suppressNextDrop.Remove(item))
@@ -1341,7 +1339,7 @@ namespace SailwindCoop.Sync
                 RefreshItems(force: false);
                 if (!_byItem.TryGetValue(item, out e)) return;
             }
-            if (IsGuestOnlyPrefab(e.PrefabIndex) || IsBeltProjectionPending(e.InstanceId)) return;
+            if (IsBeltProjectionPending(e.InstanceId)) return;
             _localHeld[item] = SessionGateway.LocalNetId();
             if (!InPersonalInventory(item))
                 SetPuppet(item, true);    // hand-held items stay visual/kinematic; belt slots need vanilla ItemRigidbody

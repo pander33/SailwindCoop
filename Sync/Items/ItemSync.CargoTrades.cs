@@ -58,7 +58,7 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 int prefab = PrefabIndexOf(item);
-                var author = CanAuthorSharedPrefab(prefab) ? Guid.NewGuid() : Guid.Empty;
+                var author = Guid.NewGuid();
                 if (++_nextRequest == 0) ++_nextRequest;
                 _pendingClientItems.Add(_nextRequest, item, prefab, author);
                 purchases.Add(new TradePurchaseLine

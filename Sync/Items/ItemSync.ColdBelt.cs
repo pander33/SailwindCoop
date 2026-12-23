@@ -285,7 +285,7 @@ namespace SailwindCoop.Sync
             int id = (int)record.ItemId;
             // Do not let SpawnClientItem remap a dormant, mismatched or cached
             // object. Staging is only for a genuinely absent server identity.
-            if (!_baselineReady || !CoordSpace.Ready || !CanReceiveSharedPrefab(record.PrefabIndex) ||
+            if (!_baselineReady || !CoordSpace.Ready ||
                 _byInstanceId.ContainsKey(id) || SaveablePrefab.existingInstanceIds?.Contains(id) == true ||
                 CachedLocalItemIds().Contains(id)) return null;
             foreach (var other in ShipItemRegistry.Active())

@@ -46,8 +46,7 @@ namespace SailwindCoop.Sync
         internal bool TryBindConsumable(uint grantedId, GameObject obj, int expectedPrefab)
         {
             if (!SessionGateway.IsDedicatedPlaying || !_baselineReady || grantedId == 0 ||
-                grantedId > int.MaxValue || obj == null || !HasConsumableTemplate(expectedPrefab) ||
-                !CanReceiveSharedPrefab(expectedPrefab)) return false;
+                grantedId > int.MaxValue || obj == null || !HasConsumableTemplate(expectedPrefab)) return false;
             var item = obj.GetComponent<ShipItem>();
             var save = obj.GetComponent<SaveablePrefab>();
             int id = (int)grantedId;
@@ -143,7 +142,7 @@ namespace SailwindCoop.Sync
                 return true;
             }
             if (msg.HolderNetId == 0) return false; // unknown box: restore an ordinary world copy
-            if (msg.HolderNetId != msg.AuthorRequester || !msg.Sold || !CanReceiveSharedPrefab(msg.PrefabIndex)) return true;
+            if (msg.HolderNetId != msg.AuthorRequester || !msg.Sold) return true;
             using (InteractionContext.Begin(InteractionSource.Baseline))
             {
                 var spawned = SpawnClientItem(id, msg.PrefabIndex, msg.Frame, msg.BoatIndex,

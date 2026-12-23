@@ -65,7 +65,6 @@ namespace SailwindCoop.Sync
             {
                 if (!_byInstanceId.TryGetValue(id, out var entry) || entry.Item == null)
                 {
-                    if (!CanReceiveSharedPrefab(msg.PrefabIndex)) return false;
                     entry = ResolveClient(id, msg.PrefabIndex, msg.Frame, msg.BoatIndex, msg.Pos,
                         msg.Amount, msg.Health, msg.Sold, msg.Nailed, allowSpawn: true, baseline: true);
                 }

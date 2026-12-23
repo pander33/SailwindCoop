@@ -45,8 +45,7 @@ namespace SailwindCoop.Sync
                             !WirePoseInReach(CoordFrame.Boat, seed.Boat, seed.Pose.Position, Camera.main.transform.position) ||
                             _projectionLosses.TryGet(id, out var loss) && (loss.PrefabIndex != seed.Prefab ||
                                 loss.MinimumRevision > seed.Revision || Time.unscaledTime < loss.ReadyAt) ||
-                            SaveablePrefab.existingInstanceIds?.Contains(id) == true || CachedLocalItemIds().Contains(id) ||
-                            !CanReceiveSharedPrefab(seed.Prefab)) return NativeFittingResult.Waiting;
+                            SaveablePrefab.existingInstanceIds?.Contains(id) == true || CachedLocalItemIds().Contains(id)) return NativeFittingResult.Waiting;
                         foreach (var other in ShipItemRegistry.Active())
                             if (other != null && InstanceIdOf(other) == id) return NativeFittingResult.Waiting;
                         var created = SpawnClientItem(id, seed.Prefab, CoordFrame.Boat, seed.Boat, seed.Pose.Position,

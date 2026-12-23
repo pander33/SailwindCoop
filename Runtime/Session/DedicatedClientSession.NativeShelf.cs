@@ -62,7 +62,7 @@ namespace SailwindCoop.Runtime
                 !ShopSync.ShelfPlace(item, out var shelf)) return false;
             var prefab = item.GetComponent<SaveablePrefab>();
             return prefab != null && VanillaShelfSites.Resolve(prefab.prefabIndex, shelf, out slot, out position) &&
-                ItemSync.Instance?.CanAuthorSharedPrefab(prefab.prefabIndex) == true;
+                ItemSync.Instance != null;
         }
 
         // TryToSellItem is reached both via R (ShipItem.OnAltActivate) and via

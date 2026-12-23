@@ -1,9 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Reflection;
 using BepInEx.Bootstrap;
 using HarmonyLib;
@@ -18,55 +16,6 @@ namespace SailwindCoop.Sync
         internal const string Guid = "com.raddude.betterfishing";
         internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
         private static bool _adapterReady;
-
-        private static Assembly _verifiedAliasAssembly;
-        private static string _verifiedAliasLocation;
-        private static bool _aliasPackageMatches;
-
-        internal static bool OwnsPinnedPrefabAlias(string itemsProperty, GameObject prefab)
-        {
-            if (prefab == null || !Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) ||
-                plugin?.Instance == null || !plugin.Instance.enabled ||
-                plugin.Metadata?.Version != BetterFishingPrefabAliases.Version172)
-                return false;
-            try
-            {
-                var assembly = plugin.Instance.GetType().Assembly;
-                if (assembly.ManifestModule.ModuleVersionId != BetterFishingPrefabAliases.Module172) return false;
-                var items = assembly.GetType("BetterFishing.Items");
-                var owned = items?.GetField("<" + itemsProperty + ">k__BackingField",
-                    BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.NonPublic);
-                if (owned?.FieldType != typeof(GameObject) || !ReferenceEquals(owned.GetValue(null), prefab))
-                    return false;
-                var location = plugin.Location;
-                // Both peers already compare their simulation DLL builds. Pin our actual tools
-                // bundle too, once for this loaded package, only after an exact alternate hash.
-                if (!ReferenceEquals(_verifiedAliasAssembly, assembly) || _verifiedAliasLocation != location)
-                {
-                    _verifiedAliasAssembly = assembly;
-                    _verifiedAliasLocation = location;
-                    _aliasPackageMatches = false;
-                    var folder = Path.GetDirectoryName(location);
-                    string bundle = Path.Combine(folder, "Assets", "tools_bundle");
-                    if (!File.Exists(bundle)) bundle = Path.Combine(folder, "tools_bundle");
-                    _aliasPackageMatches = HasHash(location, BetterFishingPrefabAliases.AssemblyLength172, BetterFishingPrefabAliases.AssemblySha256172) &&
-                        HasHash(bundle, BetterFishingPrefabAliases.ToolsBundleLength172, BetterFishingPrefabAliases.ToolsBundleSha256172);
-                }
-                return _aliasPackageMatches;
-            }
-            catch (Exception)
-            {
-                // An unavailable or different package never broadens the registry check.
-                return false;
-            }
-        }
-
-        private static bool HasHash(string path, long length, string expected)
-        {
-            using (var stream = File.OpenRead(path))
-            using (var hash = SHA256.Create())
-                return stream.Length == length && BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "") == expected;
-        }
 
         private static FieldInfo _sealingNails;
         private static FieldInfo _hammer;

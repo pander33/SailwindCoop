@@ -217,7 +217,7 @@ namespace SailwindCoop.Sync
                 !ReferenceEquals(pending.Live, null) ||
                 !MatchesDeferredBootstrapPlacement(pending, msg.PrefabIndex, msg.Revision, msg.CrateId,
                     msg.CargoPort, msg.Frame, msg.BoatIndex, out var issue) ||
-                !CanReceiveSharedPrefab(msg.PrefabIndex) || !BootstrapAttachmentReady(msg.CargoPort, msg.CrateId)) return null;
+                !BootstrapAttachmentReady(msg.CargoPort, msg.CrateId)) return null;
             var frame = msg.Frame;
             ushort boat = msg.BoatIndex;
             var pos = msg.Pos;

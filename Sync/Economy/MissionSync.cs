@@ -273,12 +273,6 @@ namespace SailwindCoop.Sync
                 if (nuiPostal != null) nuiPostal.ShowNotification("Postal missions require the same Postal Expansion version as the host.");
                 return true;
             }
-            if (ItemSync.Instance != null && !ItemSync.Instance.CanAuthorSharedPrefab(d.goodPrefabIndex))
-            {
-                NotificationUi nuiCargo = NotificationUi.instance;
-                if (nuiCargo != null) nuiCargo.ShowNotification("This mission cargo is not installed on the host.");
-                return true;
-            }
             // Economy Overhaul rolls modifiers per offer object on this machine; the host builds a new one.
             if (SessionGateway.HasRemoteModFeature(ModFeatures.EconomyOverhaul) &&
                 EconomyOverhaulCompat.ReadOffer(mission, out int modifiers, out bool world, out int offered))
