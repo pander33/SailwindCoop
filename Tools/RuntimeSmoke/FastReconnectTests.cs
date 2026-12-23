@@ -425,8 +425,9 @@ internal static class FastReconnectTests
                 "scene reload must reset the baseline; refused hosting must not touch the loaded world");
 
             // Pre-resume host/client gameplay isolation & Shattered Seas local-only boat tolerance.
-            Assert(Calls(onGameMessage, "CanPeerExchangeItems"),
-                "CoopBehaviour.OnGameMessage must gate host gameplay dispatch on CanPeerExchangeItems");
+            Assert(Calls(onGameMessage, "IsCurrentDedicatedDispatch") && !Calls(onGameMessage, "CanPeerExchangeItems") &&
+                !Calls(onGameMessage, "get_Net"),
+                "only the current WorldServer peer, never a retained Classic roster, may authorize a game callback");
             Assert(coopNet.Fields.Any(f => f.Name == "SuppressClientGameplaySend") &&
                 Calls(Method(coopNet, "Broadcast"), "ClientGameplaySendSuppressed") &&
                 Calls(Method(coopNet, "SendMod"), "ClientGameplaySendSuppressed") &&

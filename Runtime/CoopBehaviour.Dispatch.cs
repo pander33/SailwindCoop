@@ -8,11 +8,8 @@ namespace SailwindCoop.Runtime
     {
         private int _gateExpiries, _oversizedPackets;
 
-        internal void DispatchDedicatedMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
-        {
-            if (IsCurrentDedicatedDispatch(fromPeer))
-                OnGameMessage(type, msg, fromPeer);
-        }
+        internal void DispatchDedicatedMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer) =>
+            OnGameMessage(type, msg, fromPeer);
 
         internal bool IsCurrentDedicatedDispatch(LiteNetLib.NetPeer peer)
         {
@@ -29,44 +26,22 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        private static ModFeatures RequiredP2PSenderFeature(MsgType type)
-        {
-            switch (type)
-            {
-                case MsgType.BoatColorState: return ModFeatures.BoatColors;
-                case MsgType.TarpState: return ModFeatures.TentandPlank;
-                case MsgType.KeepsakeState: return ModFeatures.SailorsKeepsakes;
-                case MsgType.PlayerHomeState: return ModFeatures.PlayerHome;
-                case MsgType.LeopardState: return ModFeatures.Leopard;
-                default: return ModFeatures.None;
-            }
-        }
-
         private void OnGameMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
         {
-            // Refit replay carries the original peer; a replacement connection can't authorize it.
-            bool dedicated = HasDedicatedSceneOrTransition;
-            if (dedicated && !IsCurrentDedicatedDispatch(fromPeer)) return;
-            var legacyTransport = dedicated ? null : Net;
-            if (!dedicated && (legacyTransport == null || legacyTransport.Role == Role.None)) return;
+            // Both the live callback and shipyard replay carry the original WorldServer peer.
+            // Check it before any projection; a previous connection or retained scene is not a route.
+            if (!IsCurrentDedicatedDispatch(fromPeer)) return;
 
             // Global pause is an operator command, never an input from a peer or local clock.
             if (type == MsgType.PauseRequest) return;
             if (type == MsgType.PauseState)
             {
                 var state = (PauseStateMsg)msg;
-                if (dedicated && TryReceiveWorldPause(state, fromPeer)) Env.OnPauseState(state);
+                if (TryReceiveWorldPause(state, fromPeer)) Env.OnPauseState(state);
                 return;
             }
-            if (legacyTransport?.Role == Role.Host && !legacyTransport.CanPeerExchangeItems(fromPeer))
-            {
-                if (type == MsgType.AvatarChange) HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
-                return;
-            }
-            // A warm rejoin is still provisional here. Allow only the current
-            // Dedicated peer's accepted catch-up replay through; a late packet
-            // from the old attempt or classic transport must stay gated.
-            if (ClientAwaitingWorldSync && !(dedicated && Dedicated.IsApplyingJoinCatchUp(fromPeer)))
+            // A warm rejoin stays provisional until its own verified catch-up replay.
+            if (ClientAwaitingWorldSync && !Dedicated.IsApplyingJoinCatchUp(fromPeer))
             {
                 switch (type)
                 {
@@ -101,12 +76,6 @@ namespace SailwindCoop.Runtime
                 SailwindCoop.ModApi.ModApiRuntime.OnOperationReceipt((OperationReceiptMsg)msg);
                 return;
             }
-            if (!dedicated && CoopNet.IsP2PHost(legacyTransport))
-            {
-                ModFeatures required = RequiredP2PSenderFeature(type);
-                if (required != ModFeatures.None && !SessionGateway.HasPeerModFeature(required))
-                    return;
-            }
             // A cancellation is addressed to the exact live assignment; never replay it out of the refit queue.
             if (type == MsgType.MooringCarryCancel)
             {
@@ -114,7 +83,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             // A live 1.0.3 Moor refers to a particular authenticated remote hand, not a future refit.
-            if (dedicated && SessionGateway.IsDedicatedPlaying && MooringCarryPatches.UsesVerifiedNativeThrow &&
+            if (SessionGateway.IsDedicatedPlaying && MooringCarryPatches.UsesVerifiedNativeThrow &&
                 msg is MooringRequestMsg nativeMoor && nativeMoor.Kind == MooringKind.Moor)
             {
                 Mooring?.OnMooringRequest(nativeMoor, fromPeer);
@@ -194,7 +163,7 @@ namespace SailwindCoop.Runtime
                     Players.OnPlayerState((PlayerStateMsg)msg, fromPeer);
                     break;
                 case MsgType.SessionRoster:
-                    // Handled in CoopNet.
+                    // Reserved legacy roster. WorldServer delivers its own crew roster.
                     break;
                 case MsgType.BoatState:
                     Boats.OnBoatState((BoatStateMsg)msg, fromPeer);

@@ -132,7 +132,7 @@ internal static partial class Program
         Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
         RunDedicatedJoinAttemptTests();
-        Test("Dedicated dispatch verifies its exact source before legacy state", TestDedicatedWorldDispatchGuards);
+        Test("Dedicated dispatch and refit replay accept only the current WorldServer peer", TestDedicatedWorldDispatchGuards);
         RunAtomicCheckoutTests(dir);
         DedicatedLinkProbeTests.Run(Test, Assert);
         Test("Dedicated mod check survives and ends on the actual session route without Classic transport", VerifyM2ModSessionRoute);
