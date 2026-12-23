@@ -1,8 +1,8 @@
 {
     "name": "SailwindCoop",
-    "version_number": "0.14.4",
+    "version_number": "0.14.5",
     "website_url": "https://github.com/pander33/SailwindCoop",
-    "description": "Play Sailwind 1.0.5 and compatible 1.0.x patches (1.0.3+) with friends over Steam, LAN or VPN. Shared sailing, 3D voice chat, custom sailors, shared wallet, world pause, crew sleep, deck dice and a mod list check.",
+    "description": "Play Sailwind 1.0.6 and compatible 1.0.x patches (1.0.3+) with friends over Steam, LAN or VPN. Shared sailing, 3D voice chat, custom sailors, shared wallet, world pause, crew sleep, deck dice and a mod list check.",
     "dependencies": [
         "BepInEx-BepInExPack-5.4.2100"
     ]

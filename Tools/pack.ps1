@@ -39,7 +39,7 @@ $dist = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) 
 if ($PublishedArchive) { $PublishedArchive = [System.IO.Path]::GetFullPath($PublishedArchive) }
 
 # manifest.json in the repository describes the Thunderstore edition; the full archive gets this text.
-$fullDescription = 'Play Sailwind 1.0.5 and compatible 1.0.x patches (1.0.3+) with friends over Steam, LAN or VPN. Shared sailing, mod sharing, shared wallet, gestures and crew sleep.'
+$fullDescription = 'Play Sailwind 1.0.6 and compatible 1.0.x patches (1.0.3+) with friends over Steam, LAN or VPN. Shared sailing, mod sharing, shared wallet, gestures and crew sleep.'
 
 # The Steam libraries. Both editions carry them: Thunderstore allows them (support, 2026-10-07).
 $steamLibraries = @('steam_api64.dll', 'Facepunch.Steamworks.Win64.dll')

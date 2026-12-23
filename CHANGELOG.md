@@ -2,9 +2,9 @@
 
 All notable user-facing changes are documented in this file.
 
-## [Unreleased]
+## [0.14.5] - 2026-12-23
 
-Wire protocol **132** is unchanged. Update both host and guests.
+Sailwind 1.0.6 support. Wire protocol **132** is unchanged. Update both host and guests to **0.14.5**.
 
 ### Fixed
 
