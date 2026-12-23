@@ -1005,6 +1005,15 @@ namespace SailwindCoop.Runtime
                 if (_menuUI != null) _menuUI.Visible = true;
                 return;
             }
+            else if (_retryJoinTarget != null &&
+                     AutoReconnectController.ShouldJoinAgain(Dedicated?.WorldChangedDuringJoin == true, hadActiveAttempt, localOwner))
+            {
+                Reconnect.Arm(_retryJoinTarget, AutoReconnectController.FreshJoinAttempts, 1f, Time.unscaledTime, AutoReconnectController.WorldChanged);
+                JoinFailure = "";
+                Notice(AutoReconnectController.WorldChanged + _retryJoinTarget.Label);
+                if (_menuUI != null) _menuUI.Visible = true;
+                return;
+            }
             if (NeedsServerKeyPrompt)
             {
                 JoinFailure = "";

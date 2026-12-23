@@ -205,8 +205,10 @@ namespace SailwindCoop.WorldServer
                 if((_db.RequiredDurableFeatures & DurableWorldFeatures.ModWorldOperationsV1)==0) FenceModOperations(_db);
                 if(!_wal.CanWriteDurableFeature(DurableWorldFeatures.ModWorldOperationsV1)) return Deny("World storage cannot commit this operation.");
                 result.Durable=true; result.Intent=(byte[])hash.Clone();
-                WalTx.CommitAndReceiptLocked(WalOpKind.ModWorldOperationV1,actor,request.Id,now,facts,Wire.Encode(result),
+                var refused=WalTx.CommitAndReceiptLocked(WalOpKind.ModWorldOperationV1,actor,request.Id,now,facts,Wire.Encode(result),
                     op=>ModWorldOperationHistory.Record(_db,actor,mod,hash,result));
+                // Only the server-side history grew: no joining player has to load a new snapshot for it.
+                ObserveProjectedJoinWrite(refused.OperationId);
                 return result;
             }
             ModWorldFacts preview;

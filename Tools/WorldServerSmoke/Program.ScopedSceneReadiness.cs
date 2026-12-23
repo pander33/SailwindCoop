@@ -8,28 +8,84 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    // The client may start the scene for 15 s, load it for 60 s and catch up for 45 s.
+    // The server must not give up earlier, and must free the slot soon after.
+    private static void TestScopedSlowSceneLoad(string root)
+    {
+        foreach (int seconds in new[] { 31, 61, 124, 126 })
+        {
+            using var world = new ScopedUdpWorld(root, 1);
+            var client = world.Clients[0];
+            var key = world.Begin(client);
+            world.SendReady(client, key);
+            var fence = world.Fence(client);
+
+            long granted = world.Host.CurrentLogicMsExternal();
+            world.SendReady(client, key); // a repeat must not restart the clock
+            world.Pump();
+            world.Host.Tick(granted + seconds * 1000L);
+            bool inTime = seconds * 1000L <= ScopedJoinTiming.SceneApplyMs;
+            Assert(world.Host.Sessions.ById.ContainsKey(key.Session) == inTime, "scene load of " + seconds + " s: kept=" + !inTime);
+            if (!inTime) continue;
+            world.Apply(client, fence);
+            Assert(world.Host.PlayingCount == 1 && world.Events(client, ScopedAuthorityOp.Resnapshot).Length == 0, "a slow scene still joins");
+        }
+    }
+
+    // A recorded refusal changes nothing a joining player can see, so it must not cost them the load.
+    private static void TestScopedJoinDuringModRefusals(string root)
+    {
+        using var world = new ScopedUdpWorld(root, 2);
+        var host = world.Host;
+        TestUdpClient actor = world.Clients[0], guest = world.Clients[1];
+        var actorKey = world.Begin(actor);
+        world.SendReady(actor, actorKey);
+        world.Apply(actor, world.Fence(actor));
+        var session = host.Sessions.ById[actorKey.Session];
+
+        void Refuse()
+        {
+            ulong before = host.Database.LastOperationId;
+            Assert(host.Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var bubble), "the actor has an area");
+            var reply = host.Economy.TransactModWorldOperation(host.ModApi, session.PlayerId, session.NetId, bubble, 11, 1,
+                new ModWorldOperationWire.Request { Id = Guid.NewGuid(), BubbleEpoch = bubble.BubbleEpoch,
+                    Consumed = new[] { new ModWorldOperationWire.Item { Id = 999999, Revision = 1 } } },
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), () => true, _ => false, out var change);
+            Assert(reply.Durable && change == null && host.Database.LastOperationId == before + 1, "a refusal is recorded without an effect: " + reply.Error);
+        }
+
+        var key = world.Begin(guest);
+        Refuse();
+        world.SendReady(guest, key);
+        var fence = world.Fence(guest);
+        Refuse();
+        world.Apply(guest, fence);
+        Assert(world.Events(guest, ScopedAuthorityOp.Resnapshot).Length == 0 && host.PlayingCount == 2, "the guest joined on the first attempt");
+    }
+
+    private static TestUdpClient NewReturningClient() => new TestUdpClient
+    {
+        SupportsInteractiveSpawn = true, PendingCompleteNativeConsumption = true, PendingDeckCharts = true,
+        PendingCoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
+            HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
+            HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1,
+        PendingGameBuild = "1.0.4",
+    };
+
     private static void TestScopedOverlappingFinalFence(string root, bool expire = false, bool three = false)
     {
         var cfg = new ServerConfig
         {
             WorldId = Guid.NewGuid().ToString("N"), Port = 0, ShareMods = false, UseRealStarterWorld = true,
-            CatchUpMaxLoadSeconds = expire ? 90 : 30,
+            CatchUpMaxLoadSeconds = expire ? 300 : 30, // keeps the older fence alive for the whole queue wait
         };
         using var udp = new LiteNetLibWorldTransport(10, 10000);
         Assert(udp.Start("127.0.0.1", 0, 4), "bind Dedicated loopback UDP");
         using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), udp, cfg,
             prelockedCheckpoints: null, standardStandaloneWorlds: true);
-        TestUdpClient NewClient() => new TestUdpClient
-        {
-            SupportsInteractiveSpawn = true, PendingCompleteNativeConsumption = true, PendingDeckCharts = true,
-            PendingCoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
-                HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
-                HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1,
-            PendingGameBuild = "1.0.4",
-        };
-        using var a = NewClient();
-        using var b = NewClient();
-        using var third = three ? NewClient() : null;
+        using var a = NewReturningClient();
+        using var b = NewReturningClient();
+        using var third = three ? NewReturningClient() : null;
         var clients = three ? new[] { a, b, third } : new[] { a, b };
 
         BubbleControlEnvelopeMsg[] Events(TestUdpClient client, ScopedAuthorityOp op) =>

@@ -1722,7 +1722,7 @@ namespace SailwindCoop.Runtime
             else if (mode == CoopMenuUI.Mode.Offline && _coop.Reconnect.Active)
             {
                 int secs = _coop.Reconnect.SecondsRemaining(Time.unscaledTime);
-                body = "Connection lost. Reconnecting to " + (_coop.Reconnect.Target?.Label ?? "host") +
+                body = _coop.Reconnect.Lead + (_coop.Reconnect.Target?.Label ?? "host") +
                        "\nin " + secs + "s (attempt " + (_coop.Reconnect.Attempt + 1) + "/" + _coop.Reconnect.MaxAttempts + ")...";
                 rows.Add(new Entry("Cancel reconnect", _coop.CancelReconnect));
                 primary = new Entry("Reconnect now", _coop.TriggerReconnectNow);

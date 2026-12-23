@@ -78,14 +78,14 @@ namespace SailwindCoop.Runtime
         {
             if (!Pending || (Phase != DedicatedJoinPhase.Connecting && Phase != DedicatedJoinPhase.AwaitingSpawnGrant))
                 return false;
-            Enter(DedicatedJoinPhase.AwaitingSceneStart, 15);
+            Enter(DedicatedJoinPhase.AwaitingSceneStart, ScopedJoinTiming.SceneStartSeconds);
             return true;
         }
 
         internal void SceneStarted(long ticket)
         {
             if (IsCurrent(ticket) && Phase == DedicatedJoinPhase.AwaitingSceneStart)
-                Enter(DedicatedJoinPhase.LoadingScene, 60);
+                Enter(DedicatedJoinPhase.LoadingScene, ScopedJoinTiming.SceneLoadSeconds);
         }
 
         internal bool SceneLoaded(long ticket)
@@ -93,7 +93,7 @@ namespace SailwindCoop.Runtime
             if (!IsCurrent(ticket) ||
                 (Phase != DedicatedJoinPhase.AwaitingSceneStart && Phase != DedicatedJoinPhase.LoadingScene))
                 return false;
-            Enter(DedicatedJoinPhase.CatchingUp, 45);
+            Enter(DedicatedJoinPhase.CatchingUp, ScopedJoinTiming.CatchUpSeconds);
             return true;
         }
 

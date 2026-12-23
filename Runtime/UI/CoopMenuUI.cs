@@ -95,6 +95,7 @@ namespace SailwindCoop.Runtime
         private int _viewReconnectMax;
         private int _viewReconnectSecs;
         private string _viewReconnectLabel = "";
+        private string _viewReconnectLead = "";
         private ConnectionHint _viewFailureHint;
         private float _viewCrewVolume;
         private float _viewEmoteVolume;
@@ -683,6 +684,7 @@ namespace SailwindCoop.Runtime
                 _viewReconnectMax = _coop.Reconnect.MaxAttempts;
                 _viewReconnectSecs = _coop.Reconnect.SecondsRemaining(Time.unscaledTime);
                 _viewReconnectLabel = _coop.Reconnect.Target?.Label ?? "";
+                _viewReconnectLead = _coop.Reconnect.Lead;
             }
             else
             {
@@ -1584,7 +1586,7 @@ namespace SailwindCoop.Runtime
         private void DrawAutoReconnect()
         {
             GUILayout.Label("RECONNECTING", _caption);
-            GUILayout.Label("Connection lost. Reconnecting to " + _viewReconnectLabel + " in " +
+            GUILayout.Label(_viewReconnectLead + _viewReconnectLabel + " in " +
                             _viewReconnectSecs + "s (attempt " + (_viewReconnectAttempt + 1) + "/" + _viewReconnectMax + ")...", _text);
             GUILayout.Space(4f);
             GUILayout.BeginHorizontal();

@@ -292,7 +292,7 @@ namespace SailwindCoop.Runtime
                 {
                     if (!HandleNativeLampDelivery(lamp))
                     {
-                        RequireFreshScopedBootstrap("native-lamp-baseline-invalid", "Native fittings could not be loaded. Rejoin for a fresh view.");
+                        RequireFreshScopedBootstrap("native-lamp-baseline-invalid", "Native fittings could not be loaded. Rejoin for a fresh view.", worldChanged: false);
                         return false;
                     }
                     continue;
@@ -409,9 +409,10 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private void RequireFreshScopedBootstrap(string reason, string userMessage)
+        private void RequireFreshScopedBootstrap(string reason, string userMessage, bool worldChanged = true)
         {
             if (InPlaceReconnectMode) CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+            WorldChangedDuringJoin = worldChanged;
             EndLink(reason, userMessage);
         }
 

@@ -57,6 +57,9 @@ internal static partial class Program
             () => TestScopedOverlappingFinalFence(tempRoot, three: true));
         Test("A queued Dedicated UDP ready has a separate finite budget that retries cannot extend",
             () => TestScopedOverlappingFinalFence(tempRoot, expire: true));
+        Test("Scoped join waits for the whole scene load the client allows itself, and no longer",
+            () => TestScopedSlowSceneLoad(tempRoot));
+        Test("Scoped join survives refused mod operations of another player", () => TestScopedJoinDuringModRefusals(tempRoot));
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
         Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);

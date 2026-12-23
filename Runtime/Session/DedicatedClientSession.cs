@@ -60,6 +60,7 @@ namespace SailwindCoop.Runtime
         // Asked before anything about the player is sent. False stops the login.
         internal Func<byte[], bool> ServerKeyGate;
         internal bool SecureLoginFailed { get; private set; }
+        internal bool WorldChangedDuringJoin { get; private set; }
         internal long NextJoinTicket => _joinAttempt.NextTicket;
         internal bool IsCurrentJoin(long ticket) => _joinAttempt.IsCurrent(ticket);
         internal void NotifyWorldSceneStarted(long ticket) => _joinAttempt.SceneStarted(ticket);
@@ -807,6 +808,7 @@ namespace SailwindCoop.Runtime
         {
             // A new connection has no negotiated grant, even if the previous cleanup was interrupted.
             SecureLoginFailed = false;
+            WorldChangedDuringJoin = false;
             EffectiveModFeatures = ModFeatures.None;
             WorldId = "";
             WorldEpoch = 0UL;

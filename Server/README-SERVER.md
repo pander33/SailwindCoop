@@ -356,7 +356,7 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `BubbleCheckpointIntervalMs` | int | `1500` | Interval in milliseconds at which bubble leaders send `BubbleCheckpoint` state to the server. |
 | `HandoverTimeoutMs` | int | `1500` | Timeout in milliseconds for vessel ownership handovers / leader failover. |
 | `CatchUpMaxPendingDeltas` | int | `2048` | Maximum queued delta messages while a joining client is loading its scene before disconnecting that join attempt. |
-| `CatchUpMaxLoadSeconds` | int | `30` | Maximum seconds allowed for template transfer / bootstrap scene loading (`>= 5` clamped at runtime). |
+| `CatchUpMaxLoadSeconds` | int | `30` | Maximum seconds allowed for template transfer and for receiving the world snapshot (`>= 5` clamped at runtime). Scene loading always gets at least 125 seconds, which covers every limit of the client. |
 | `TicksPerSecond` | int | `20` | Server simulation loop tick rate (`1..60`). |
 | `TemplateChunkBytes` | int | `16384` | Chunk byte size when streaming `template.save` (`1024..65536`). |
 | `TemplateChunksPerTickPerClient` | int | `16` | Max `TemplateChunk` packets sent per tick per downloading client. |

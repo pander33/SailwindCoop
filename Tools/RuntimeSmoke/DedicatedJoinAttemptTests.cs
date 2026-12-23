@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Mono.Cecil;
+using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using SailwindCoop.Sync;
 
@@ -11,6 +12,7 @@ internal static partial class Program
     {
         Test("D4a pre-scene deadline closes the attempt, preserving automatic and explicit retry", VerifyDedicatedPreSceneTimeout);
         Test("Scoped SpawnGrant wait covers two slow predecessors, but cannot be renewed", VerifyScopedSpawnGrantTimeout);
+        Test("A join interrupted by world changes starts again, three times at most", VerifyWorldChangedJoin);
         Test("D4a scene-created disconnect before the final barrier cannot reset the retry budget", VerifyDedicatedPreBarrierDrop);
         Test("D4a attempt fencing drops stale callbacks and reports one outcome through the native and transport entry points", VerifyDedicatedAttemptFencing);
         Test("M3 late disconnect, manifest and scene callbacks cannot cross a retry", VerifyDedicatedCallbackOwnership);
@@ -110,13 +112,62 @@ internal static partial class Program
         var attempt = new DedicatedJoinAttempt(() => clock);
         attempt.Begin();
         attempt.AwaitSpawnGrant(scoped: true);
-        clock = 60;
-        Assert(attempt.DeadlineFailure() == null, "two 30s scoped predecessors fit inside the client window");
+        clock = 2 * ScopedJoinTiming.SceneApplyMs / 1000.0;
+        Assert(attempt.DeadlineFailure() == null, "two slow scoped predecessors fit inside the client window");
         attempt.AwaitSpawnGrant(scoped: true);
-        clock = 79.9;
-        Assert(attempt.DeadlineFailure() == null, "the server's 75s waiting budget has a little delivery margin");
-        clock = 80;
+        clock = ScopedJoinTiming.ReadyQueueWaitMs / 1000.0 + 4.9;
+        Assert(attempt.DeadlineFailure() == null, "the server's waiting budget has a little delivery margin");
+        clock = ScopedJoinTiming.ReadyQueueWaitMs / 1000.0 + 5;
         Assert(attempt.DeadlineFailure() != null, "a repeat cannot renew the original bounded queue wait");
+
+        // Every phase between SpawnGrant and JoinApplied used to its last moment still fits the server's wait.
+        double granted = clock = 1000;
+        attempt = new DedicatedJoinAttempt(() => clock);
+        long slow = attempt.Begin();
+        attempt.AwaitSpawnGrant(scoped: true);
+        Assert(attempt.TryRequestScene(), "scene requested");
+        clock += 14.9;
+        Assert(attempt.DeadlineFailure() == null, "slow scene start");
+        attempt.SceneStarted(slow);
+        clock += 59.9;
+        Assert(attempt.DeadlineFailure() == null && attempt.SceneLoaded(slow), "slow scene load");
+        clock += 44.9;
+        Assert(attempt.DeadlineFailure() == null && attempt.TryApplyCatchUp(slow, null, null), "slow catch-up");
+        Assert((clock - granted) * 1000 < ScopedJoinTiming.SceneApplyMs, "the server gave up while the client was still loading");
+    }
+
+    private static void VerifyWorldChangedJoin()
+    {
+        Assert(AutoReconnectController.ShouldJoinAgain(true, true, false) &&
+            !AutoReconnectController.ShouldJoinAgain(false, true, false) && // any other failure is shown to the player
+            !AutoReconnectController.ShouldJoinAgain(true, false, false) &&
+            !AutoReconnectController.ShouldJoinAgain(true, true, true), "only a joining guest of a changed world joins again");
+        double clock = 0;
+        var retry = new AutoReconnectController();
+        var target = new JoinTarget(JoinTransport.Lan, "example.test", 7777, "Player", isDedicated: true);
+        retry.Arm(target, AutoReconnectController.FreshJoinAttempts, 1, clock, AutoReconnectController.WorldChanged);
+        Assert(retry.Lead == AutoReconnectController.WorldChanged, "the countdown names the real cause");
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            clock += 1;
+            Assert(retry.Tick(clock, out _) && retry.OnAttemptFailed(clock) == (attempt < 3), "three fresh joins at most");
+        }
+        Assert(!retry.Active, "a world that never settles ends in the ordinary failure screen");
+        retry.Arm(target, 2, 1, clock);
+        Assert(retry.Lead == AutoReconnectController.ConnectionLost, "a later drop is described as a drop");
+
+        using var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        MethodDefinition Entry(string type, string method) => asm.MainModule.Types.Single(t => t.Name == type).Methods.Single(m => m.Name == method);
+        int Call(MethodDefinition m, string name, int from = 0) => m.Body.Instructions.ToList()
+            .FindIndex(from, i => i.Operand is MethodReference c && c.Name == name);
+        var fresh = Entry("DedicatedClientSession", "RequireFreshScopedBootstrap");
+        Assert(Call(fresh, "set_WorldChangedDuringJoin") >= 0 && Call(fresh, "set_WorldChangedDuringJoin") < Call(fresh, "EndLink") &&
+            Call(Entry("DedicatedClientSession", "ResetPerConnectSessionFields"), "set_WorldChangedDuringJoin") >= 0,
+            "the cause is known before the failure is reported and belongs to one connection");
+        var lost = Entry("CoopBehaviour", "HandleDedicatedDisconnected");
+        int again = Call(lost, "ShouldJoinAgain");
+        Assert(again > Call(lost, "ReportFailedReconnectAttempt") && Call(lost, "Arm", again) > again,
+            "a running retry keeps its own limit; only a first join arms a new one");
     }
 
     private static void VerifyDedicatedPreBarrierDrop()

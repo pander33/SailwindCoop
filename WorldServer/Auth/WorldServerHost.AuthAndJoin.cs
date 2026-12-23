@@ -2008,6 +2008,7 @@ namespace SailwindCoop.WorldServer
         private void CheckLoadingDeadlines(long nowMs)
         {
             long maxLoadMs = Math.Max(5, Config.CatchUpMaxLoadSeconds) * 1000L;
+            long maxSceneMs = Math.Max(maxLoadMs, ScopedJoinTiming.SceneApplyMs);
             const long maxHandshakeMs = 30000L;
             var timedOut = new List<uint>();
             foreach (var s in _sessionsById.Values)
@@ -2053,7 +2054,7 @@ namespace SailwindCoop.WorldServer
                 }
                 else if ((s.Stage == PeerJoinStage.LoadingBootstrap || s.Stage == PeerJoinStage.WaitingCatchUpAck) &&
                          s.LoadingStartedMs > 0 &&
-                         nowMs - s.LoadingStartedMs > maxLoadMs)
+                         nowMs - s.LoadingStartedMs > (s.Stage == PeerJoinStage.WaitingCatchUpAck ? maxSceneMs : maxLoadMs))
                 {
                     timedOut.Add(s.SessionId);
                 }
