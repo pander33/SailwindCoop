@@ -37,23 +37,17 @@ public static class VanillaNpcBaselineProbe {
         public void Run() {
             var slots = new NPCBoatController[45];
             for(int i=1;i<slots.Length;i++) slots[i]=new NPCBoatController();
-            var guest = new NetPeer();
-            var anotherGuest = new NetPeer();
             int cursor=0,budget=2;
-            DrainNpcBaseline(slots,slots.Length,ref cursor,ref budget,guest);
-            if(cursor!=33 || budget!=0 || guest.Seen.Count!=2 || _dedicated.Seen.Count!=0 ||
-               guest.Seen[0].Boats[0]!=1 || guest.Seen[1].Boats[15]!=32 || anotherGuest.Seen.Count!=0)
-                throw new Exception("ready Classic peer did not receive bounded per-peer NPC baseline without reindexing its null slot");
+            DrainNpcBaseline(slots,slots.Length,ref cursor,ref budget);
+            if(cursor!=33 || budget!=0 || _dedicated.Seen.Count!=2 ||
+               _dedicated.Seen[0].Boats[0]!=1 || _dedicated.Seen[1].Boats[15]!=32)
+                throw new Exception("the baseline is not bounded per tick or reindexed its null slot");
             budget=1;
-            DrainNpcBaseline(slots,slots.Length,ref cursor,ref budget,guest);
-            if(cursor!=45 || guest.Seen[2].Boats[11]!=44 || guest.Seen[2].Tick!=123)
-                throw new Exception("Classic tail of baseline lost entries or producer tick");
-            cursor=0; budget=3;
-            DrainNpcBaseline(slots,slots.Length,ref cursor,ref budget,null);
-            if(_dedicated.Seen.Count!=3 || _dedicated.Seen[2].Boats[11]!=44 || _dedicated.Seen[2].Tick!=123)
-                throw new Exception("Dedicated handoff did not send the full bounded authoritative snapshot");
+            DrainNpcBaseline(slots,slots.Length,ref cursor,ref budget);
+            if(cursor!=45 || _dedicated.Seen.Count!=3 || _dedicated.Seen[2].Boats[11]!=44 || _dedicated.Seen[2].Tick!=123)
+                throw new Exception("the tail of the baseline lost entries or its producer tick");
         }
 "@
 Add-Type -TypeDefinition ($head + $source.Substring($from,$end-$from) + '}}')
 [VanillaNpcBaselineProbe]::Run()
-Write-Output 'PASS Classic per-peer and Dedicated handoff reliable NPC baseline drain without broadcast side effects'
+Write-Output 'PASS reliable NPC baseline drain in bounded batches without broadcast side effects'

@@ -75,16 +75,16 @@ Players do not need to register an account or enter a password by default:
 
 ### One-click joins through `SteamJoinLink`, including dedicated servers
 Extend [SteamJoinLink.cs](../../Net/Transport/SteamJoinLink.cs) to support two formats:
-- Format 1 (internal host-link path; not publicly available): `+sailwind_coop_join <17-digit SteamID64>` connects to the host via `SteamLink.OpenClient(hostId)`.
+- Format 1: `+sailwind_coop_join <17-digit SteamID64>` belonged to the removed peer-to-peer mode. It is still recognized, but starts no session.
 - Format 2 (`Dedicated` with `AllowSteamFriendJoin = true`): `+sailwind_coop_join srv:<host-or-ip>:<port>`. A client already playing on the dedicated server sets the Steam Rich Presence `connect` key to this value. For a private or LAN IP without a public domain, the server can optionally supply `PublicEndpoint` from its configuration. Steam friends can click **Join Game** to launch Sailwind and connect directly to the dedicated server.
 
 ## Client join pipeline without a global `JoinPause`
 
-In retired Classic co-op, [SaveTransferSync.cs](../../Sync/Save/SaveTransferSync.cs) transfers the host's entire live save (`SaveContainer`) while `JoinPause` freezes physics for every player (`Time.timeScale = 0`). In Dedicated and Embedded sessions, a guest joining does not globally pause the live world:
+A guest joining a Dedicated or Embedded session does not pause the live world:
 
 ```text
 1. HelloExt (Mode=0 -> Challenge) / HelloExt (Mode=1, BIP-340 + Passcode) -> HelloExtAck (Mode=1)
-     └─ Validate the protocol version, GameBuild (SameGameFamily), WorldId, and Capabilities/ClientModApis (SMC3).
+     └─ Validate the protocol version, GameBuild (the 1.0.x family, SailwindBuildProfile.AcceptsNative), WorldId, and Capabilities/ClientModApis (SMC3).
         HelloExt retains CachedTemplateSha256 for compatibility; the server ignores this field.
 2. TemplateCacheCheck (FileTransfer Ch.3)
      After the final HelloExtAck, the client checks the local template size and SHA-256 once.

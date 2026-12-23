@@ -405,7 +405,8 @@ namespace ProtocolSmoke
             NativeWaterProjectionTests.Run(failures);
             DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
-            if (Protocol.Version != 143) failures.Add("the WorldServer protocol is 143");
+            int wireVersion = Protocol.Version;
+            if (wireVersion != 143) failures.Add("the WorldServer protocol is 143");
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
             Dedicated143WireGoldens.Run(failures);
@@ -438,7 +439,7 @@ namespace ProtocolSmoke
             {
                 TestDirection(failures);
                 foreach (string failure in failures) Console.Error.WriteLine("FAIL " + failure);
-                if (failures.Count == 0) Console.WriteLine("PASS Dedicated 143 wire, message direction and Classic 142 fast resume (3 groups)");
+                if (failures.Count == 0) Console.WriteLine("PASS Dedicated 143 wire, message direction (2 groups)");
                 return failures.Count == 0 ? 0 : 1;
             }
             TestMarketQuotes(failures);

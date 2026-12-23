@@ -45,6 +45,10 @@ try {
         & $psExe -NoProfile -ExecutionPolicy Bypass -File Tools\Check-ClassicUsage.ps1
     }
 
+    Invoke-Step 'SDK version table' {
+        & $psExe -NoProfile -ExecutionPolicy Bypass -File Tools\ModApiSdk\Get-SdkVersions.ps1 -Check
+    }
+
     if (-not $SkipDebug) {
         Invoke-Step 'Build Full (Debug)' {
             dotnet build SailwindCoop.csproj -c Debug -p:OutputPath=bin\Debug\ --nologo

@@ -411,7 +411,7 @@ internal static class FastReconnectTests
             // Pre-resume host/client gameplay isolation & Shattered Seas local-only boat tolerance.
             Assert(Calls(onGameMessage, "IsCurrentDedicatedDispatch") && !Calls(onGameMessage, "CanPeerExchangeItems") &&
                 !Calls(onGameMessage, "get_Net"),
-                "only the current WorldServer peer, may authorize a game callback");
+                "only the current WorldServer peer may authorize a game callback");
             var liveClient = plugin.MainModule.GetType("SailwindCoop.Runtime.DedicatedClientSession");
             var outboundGate = Method(liveClient, "CanSendScopedMessage");
             Assert(new[] { "Send", "SendWalletTransfer", "SendMarketEnvelope" }.All(name =>

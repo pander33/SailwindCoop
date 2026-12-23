@@ -13,8 +13,6 @@ namespace SailwindCoop.Runtime
     public sealed partial class CoopBehaviour : MonoBehaviour
     {
         public static CoopBehaviour Instance { get; private set; }
-        // Legacy adapter identity remains available to explicitly composed compatibility paths until M7.
-        // A normal client always composes its WorldServer session without this carrier.
         internal NetClock SessionClock { get; } = new NetClock();
         internal NetRegistry SessionRegistry { get; } = new NetRegistry();
         internal string LocalPlayerName { get; set; }

@@ -284,11 +284,11 @@ Domain notes:
   the load and world checks succeed. A rejected or cancelled load discards the staged file.
   `Save/CoopSaveSlot` defaults to `6` (`slot6.save`, a dedicated hidden 7th co-op slot outside
   vanilla slots `0..5` so single-player saves are never overwritten; `0..5` remain selectable).
-  For slots outside `SaveSlots.slotsActive[0..5]`, `SaveTransferSync` starts the load directly
+  For slots outside `SaveSlots.slotsActive[0..5]`, `CoopBehaviour` starts the load directly
   through `StartMenu.LoadGame(0)` with an early check before writing `.join` and rolls back
   `slotsActive` on late scene init. Protocol 127 hardens `AtomicSaveFile` with OS/AV lock retries
   (`RetryIo`), `FlushFileBuffers`, `.prev` swap, backup rollback before `File.Replace`, off-thread
-  save compression (`Task.Run`) before `Pause.Hold`, and paced chunk sending (`TickSend`).
+  save compression (`Task.Run`).
   `Runtime/Session/FastReconnectPolicy.cs` enables in-place Dedicated reconnects within `MaxOfflineSeconds = 300.0`
   when the client still holds the live world copy with the same epoch and template. `Runtime/Session/LocalInstanceSlot.cs` acquires non-shared OS lock files across
   slots `0..63` (`MaxSlots = 64`, `MaxUiSlots = 16`) so single-window client switching (`Client #1..#16`:
@@ -347,23 +347,10 @@ Domain notes:
   (`Sync/Boats/ShipyardExpansionRig.cs`). `NpcBoatPatches.PostUpdateKinematic` (last postfix) keeps a
   driven body kinematic against Towable Boats' sleep postfix. `AnchorThrow` adds Anchor
   Improvements' throw to a client's anchor drop.
-  Ship Shuffle 1.0.4 reads its saved berths from `GameState.modData` during the stock load.
-  `SaveTransferSync` removes `ShipShuffle.BoatRoster` from the guest's copy before writing the
-  co-op slot. Ship Shuffle applies the stored berths and records the loaded roster without
-  planning any new moves. The original host save retains the roster.
-  Scrambled Seas: NANDbrew Edition loads the host's embedded map in `LoadModData`.
-  `SaveTransferSync` marks the guest's copy from the menu click until the load settles, even
-  across disconnect. While the mod loads that copy, `ScrambledSeasCompat` suppresses local XML
-  and JSON exports and restores the user's settings in a finalizer. A scrambled save requires
-  a working adapter on the guest. After a scene reload the adapter drops destroyed boats and
-  recovery ports and lets the mod rebuild its region cache before moving or generating a map.
-  Before writing the guest slot, `SaveTransferSync` verifies the host's region definition
-  fingerprint and the host's Ship Shuffle state for the worlds that use them. The region hash
-  uses the mod's parser and defaults. Both checks use the existing mod settings message.
-  Terra Incognita compares its loaded build, seed and generation settings. If a guest process
-  already generated islands, the existing layout must match before the slot is written. A
-  fresh process uses the host seed during the staged load and compares the generated
-  island layout before committing the slot and advertising its world as ready.
+  Ship Shuffle, Scrambled Seas and Terra Incognita change the map or the berths. A WorldServer
+  refuses them until a world can store that map (`UnsupportedDedicatedMods` in
+  `ServerModCompatCoordinator`), unless the operator allows them. While Scrambled Seas loads a
+  co-op copy, `ScrambledSeasCompat` suppresses its local XML and JSON exports.
   Patch sets that name another mod's types are installed from `CoopBehaviour.Start`, not `Awake`:
   the loader may start this plugin before that mod. Economy Overhaul (`Sync/Compat/EconomyOverhaulCompat.cs`):
   finance is the host's (on a client its daily loan and rental processing

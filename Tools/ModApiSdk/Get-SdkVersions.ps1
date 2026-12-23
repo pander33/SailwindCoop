@@ -22,7 +22,6 @@ $versions = [ordered]@{
     clientApi = [int](Read-Constant 'ModApi/ModApiContracts.cs' 'int' 'ApiVersion' '(\d+)')
     bridgeAbi = [int](Read-Constant 'ModApi/ModApiBridgeEntry.cs' 'int' 'BridgeApiVersion' '(\d+)')
     minimumBridgeAbi = [int](Read-Constant 'Tools/ModApiSdk/CoopModBridge.cs' 'int' 'RequiredBridgeApiVersion' '(\d+)')
-    classicWireProtocol = [int](Read-Constant 'Net/Protocol.cs' 'int' 'ClassicP2PVersion' '(\d+)')
     dedicatedWireProtocol = [int](Read-Constant 'Net/Protocol.cs' 'int' 'Version' '(\d+)')
     serverPluginApi = [int](Read-Constant 'ServerContracts/Primitives/ServerContractPrimitives.cs' 'int' 'CurrentApiVersion' '(\d+)')
 }
@@ -54,7 +53,6 @@ $table = @(
     "| Typed client API | $($versions.clientApi) |"
     "| Source bridge runtime ABI | $($versions.bridgeAbi) |"
     "| Minimum ABI accepted by the source bridge | $($versions.minimumBridgeAbi) |"
-    "| Classic P2P wire protocol (retired) | $($versions.classicWireProtocol) |"
     "| Dedicated wire protocol | $($versions.dedicatedWireProtocol) |"
     "| Dedicated server plugin API | $($versions.serverPluginApi) |"
     "| Dedicated server Contracts release | $($versions.serverContracts) |"
