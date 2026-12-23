@@ -172,6 +172,9 @@ internal static partial class Program
         var topo = viewType.GetProperty("Topology", V5Instance);
         topo.SetValue(view, Enum.Parse(topo.PropertyType, "Dedicated"));
         viewType.GetProperty("Status", V5Instance).SetValue(view, "Ready");
+        viewType.GetProperty("Reason", V5Instance).SetValue(view, "Connected");
+        foreach (string flag in new[] { "HasCompatiblePeer", "HasServerEndpoint", "ConsumablesReady", "WorldContentReady" })
+            viewType.GetProperty(flag, V5Instance).SetValue(view, true);
         var publish = runtime.GetMethod("PublishDiagnosticAdmission", V5Static);
         publish.Invoke(null, new object[] { route, probe.Actor, probe.Player, probe.World });
         var entryType = asm.GetType("SailwindCoop.Net.NegotiatedModApiEntry", true);
@@ -180,12 +183,13 @@ internal static partial class Program
             "SchemaVersion", (ushort)1, "NegotiatedFlags", scopeFlag);
         V5Call(runtime.GetField("Endpoints", V5Static).GetValue(null), "ResetForDedicatedHandshake",
             V5Array(entryType, entry), probe.Actor, probe.Player);
-        string Display()
+        string DisplayAt(object observed)
         {
             var text = new StringBuilder();
-            runtime.GetMethod("AppendModScopeAndRefusalDiagnostics", V5Static).Invoke(null, new[] { text, handle, view, probe.Route });
+            runtime.GetMethod("AppendDiagnosticModRow", V5Static).Invoke(null, new[] { text, handle, view, observed });
             return text.ToString();
         }
+        string Display() => DisplayAt(probe.Route);
         Assert(Display().Contains("Owned scopes: own player") && Display().Contains("Recent issues") &&
             !Display().Contains(probe.World) && !Display().Contains(probe.Player.ToString()),
             "current admitted F8 scope shows no player or world identifiers");
@@ -193,7 +197,19 @@ internal static partial class Program
         probe.Actor++; Assert(!Display().Contains("Recent issues"), "different actor is not the previous observer"); probe.Actor--;
         probe.Epoch++; Assert(!Display().Contains("own player"), "different world epoch"); probe.Epoch--;
         probe.Session++; Assert(!Display().Contains("Recent issues"), "different server session"); probe.Session--;
-        probe.Profile++; Assert(!Display().Contains("Recent issues"), "another profile"); probe.Profile--;
+        probe.Profile++;
+        string retired = Display();
+        Assert(retired.Contains("Pending / AwaitPublishedSession | World policy: not joined") &&
+            !retired.Contains("Ready / Connected") && !retired.Contains(" | server") && !retired.Contains(" | peer") &&
+            !retired.Contains(" | consumables") && !retired.Contains(" | world content") &&
+            !retired.Contains("Recent issues"), "losing the local slot masks every session-derived field, not just scopes");
+        probe.Profile--;
+        string noLease = DisplayAt(Activator.CreateInstance(probe.Route.GetType()));
+        Assert(noLease.Contains("Pending / AwaitPublishedSession") && !noLease.Contains("Connected") &&
+            !noLease.Contains(" | server") && !noLease.Contains("Recent issues"),
+            "losing the lease completely must hide the previous endpoint snapshot");
+        Assert(Display().Contains("Ready / Connected") && Display().Contains(" | peer | server | consumables | world content"),
+            "current admission still sees the real snapshot; F8 did not modify public capabilities");
         string world = probe.World; probe.World = "other-world"; Assert(!Display().Contains("Recent issues"), "foreign world"); probe.World = world;
         Guid player = probe.Player; probe.Player = Guid.NewGuid(); Assert(!Display().Contains("Recent issues"), "foreign player"); probe.Player = player;
         string noGame = (string)runtime.GetMethod("DescribeSession", V5Static).Invoke(null, null);

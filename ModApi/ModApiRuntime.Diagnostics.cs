@@ -199,42 +199,55 @@ namespace SailwindCoop.ModApi
                 var session = new ModSessionCapabilities { Topology = CurrentTopology };
                 var text = new StringBuilder("Coop ").Append(session.CoopVersion).Append(" | Bridge ")
                     .Append(session.BridgeVersion).Append(" | ");
-                if (session.ProtocolVersion != 0)
+                if (HasDiagnosticAdmission(session, route))
                     text.Append(session.Topology).Append(" ").Append(session.ProtocolVersion);
+                else if (session.Topology != SessionTopology.Offline)
+                    text.Append("Awaiting current WorldServer admission");
                 else
                     text.Append("No session (protocol ").Append(Protocol.Version).Append(')');
                 if (OrderedHandles.Count == 0) text.Append("\nNo registered mods.");
                 foreach (ModHandle handle in OrderedHandles)
-                {
-                    ModSessionCapabilities view = GetSessionCapabilities(handle.ModGuid);
-                    int modStreams = 0;
-                    foreach (OutboundStreamRecord s in OutboundStreams.Values)
-                        if (s != null && s.ModId == handle.ModId && !s.Aborted) modStreams++;
-                    text.Append('\n').Append(handle.ModGuid).Append(" schema ").Append(view.SchemaVersion)
-                        .Append(" (").Append(handle.Spec.Requirement).Append("): ").Append(view.Status)
-                        .Append(" / ").Append(view.Reason);
-                    bool worldJoined = HasDiagnosticAdmission(view, route);
-                    AppendModSynchronization(text, handle, worldJoined);
-                    if (view.HasCompatiblePeer) text.Append(" | peer");
-                    if (view.HasServerEndpoint) text.Append(" | server");
-                    if (view.ConsumablesReady) text.Append(" | consumables");
-                    if (view.WorldContentReady) text.Append(" | world content");
-                    text.Append(" | keys=").Append(worldJoined || view.CanRunSolo ? handle.StateCache.Count : 0);
-                    if (worldJoined && modStreams > 0) text.Append(" | streams=").Append(modStreams);
-                    if (handle.Faults.TotalErrors > 0 || handle.Faults.IsTripped)
-                    {
-                        text.Append(" | faults=").Append(handle.Faults.TotalErrors);
-                        if (handle.Faults.IsTripped) text.Append(" (TRIPPED)");
-                    }
-                    var counts = handle.StateBindings.ReadDiagnostics();
-                    if (!worldJoined && !view.CanRunSolo)
-                        counts = new ModStateBindingCore.DiagnosticCounts(counts.World, counts.Vessels, counts.Items,
-                            counts.Players, counts.Places, 0, 0);
-                    AppendModBindingDiagnostics(text, counts);
-                    AppendModScopeAndRefusalDiagnostics(text, handle, view, route);
-                }
+                    AppendDiagnosticModRow(text, handle, GetSessionCapabilities(handle.ModGuid), route);
                 return text.ToString();
             }
+        }
+
+        private static void AppendDiagnosticModRow(StringBuilder text, ModHandle handle, ModSessionCapabilities view,
+            ModWorldOperationRoute route)
+        {
+            bool worldJoined = HasDiagnosticAdmission(view, route);
+            if (!worldJoined && (view.Topology != SessionTopology.Offline || _sessionActiveFlag || _teardownInProgress))
+            {
+                // A stale Playing/endpoint registry isn't an admission. Keep immutable registration data only.
+                // This display cut must not change the public capabilities snapshot exposed to mod authors.
+                string wait = view.Topology != SessionTopology.Offline || _sessionStartedEmitted
+                    ? "AwaitPublishedSession" : "AwaitSessionStart";
+                view = new ModSessionCapabilities { SchemaVersion = view.SchemaVersion }.Result("Pending", wait);
+            }
+            int modStreams = 0;
+            foreach (OutboundStreamRecord s in OutboundStreams.Values)
+                if (s != null && s.ModId == handle.ModId && !s.Aborted) modStreams++;
+            text.Append('\n').Append(handle.ModGuid).Append(" schema ").Append(view.SchemaVersion)
+                .Append(" (").Append(handle.Spec.Requirement).Append("): ").Append(view.Status)
+                .Append(" / ").Append(view.Reason);
+            AppendModSynchronization(text, handle, worldJoined);
+            if (view.HasCompatiblePeer) text.Append(" | peer");
+            if (view.HasServerEndpoint) text.Append(" | server");
+            if (view.ConsumablesReady) text.Append(" | consumables");
+            if (view.WorldContentReady) text.Append(" | world content");
+            text.Append(" | keys=").Append(worldJoined || view.CanRunSolo ? handle.StateCache.Count : 0);
+            if (worldJoined && modStreams > 0) text.Append(" | streams=").Append(modStreams);
+            if ((worldJoined || view.CanRunSolo) && (handle.Faults.TotalErrors > 0 || handle.Faults.IsTripped))
+            {
+                text.Append(" | faults=").Append(handle.Faults.TotalErrors);
+                if (handle.Faults.IsTripped) text.Append(" (TRIPPED)");
+            }
+            var counts = handle.StateBindings.ReadDiagnostics();
+            if (!worldJoined && !view.CanRunSolo)
+                counts = new ModStateBindingCore.DiagnosticCounts(counts.World, counts.Vessels, counts.Items,
+                    counts.Players, counts.Places, 0, 0);
+            AppendModBindingDiagnostics(text, counts);
+            AppendModScopeAndRefusalDiagnostics(text, handle, view, route);
         }
 
         private static bool HasDiagnosticAdmission(ModSessionCapabilities view, ModWorldOperationRoute route) =>
