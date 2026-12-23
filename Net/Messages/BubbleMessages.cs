@@ -2047,7 +2047,7 @@ namespace SailwindCoop.Net
         EconomyOfficeWagesOrder = 152,
         EconomyOfficeWagesProposal = 153,
         EconomyOfficeWagesResult = 154,
-        ClassicNativeRental = 157,
+        ClassicNativeRental = 157, // retired, do not reuse
         ClassicLanCarrier = 161, // retired, do not reuse
         VanillaExchange = 162,
         VanillaExchangeResult = 163,

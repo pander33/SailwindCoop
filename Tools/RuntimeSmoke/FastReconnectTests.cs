@@ -349,9 +349,6 @@ internal static class FastReconnectTests
                 "ItemSync.ReleaseUnsharedCollision must exclude personal belt IDs");
             var onGameMessage = Method(coop, "OnGameMessage");
             Assert(Calls(onGameMessage, "ResendBoatState"), "ClientWorldLoaded must resend boat state");
-            var shipBaseline = Method(shipyard, "SendBaseline");
-            Assert(Calls(shipBaseline, "GetCurrentObjects"),
-                "ShipyardSync.SendBaseline must scan SaveLoadManager.GetCurrentObjects() for all PurchasableBoat ownership");
             Assert(Calls(Method(items, "SetSaveBaseline"), "Add") &&
                 Method(items, "SetSaveBaseline").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_lastLoadedSaveIdentity"),
                 "ItemSync.SetSaveBaseline must persist _lastLoadedSaveIdentity across disconnects");
@@ -487,9 +484,6 @@ internal static class FastReconnectTests
             Assert(guestConnIdx >= 0 && playingIdx > guestConnIdx && saveProfileIdx > playingIdx &&
                 Calls(Method(savePatches, "GuestConnected"), "get_PendingJoinLeavesHostCopy"),
                 "SavePatches.PreSaveGame must protect unpromoted host-world copies and guard SaveFromGame on GameState.playing");
-            Assert(Method(shipSync, "SendBaseline").Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
-                    i.Operand is FieldReference f && f.Name == "_ownershipPrimed"),
-                "ShipyardSync.SendBaseline must set _ownershipPrimed after scanning boat ownership");
             Assert(Calls(Method(transferType, "ValidateLiveWorldCompatibility"), "get_VerifiedIdenticalMods") &&
                 Calls(Method(transferType, "TryApplyVerifiedWorld"), "get_VerifiedIdenticalMods") &&
                 Calls(Method(prefabRegistry, "LiveWorldItemProblem"), "CatalogProblem"),

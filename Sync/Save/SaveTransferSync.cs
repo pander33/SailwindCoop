@@ -321,7 +321,6 @@ namespace SailwindCoop.Sync
         /// <summary>Reads the host's current save file bytes (the world the client will join).</summary>
         public static byte[] ReadHostSaveBytes()
         {
-            if (ShipyardSync.RentalRecoveryBlocked) return null;
             try
             {
                 using (var source = SavePatches.OpenCurrentWorldRead())

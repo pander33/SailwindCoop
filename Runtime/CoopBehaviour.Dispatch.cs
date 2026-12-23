@@ -369,12 +369,7 @@ namespace SailwindCoop.Runtime
                     FinancedCargo.Receive((FinancedCargoMsg)msg);
                     break;
                 case MsgType.WorldAdminEnvelope:
-                    var admin = (WorldAdminEnvelopeMsg)msg;
-                    if (admin.SubType == (ushort)WorldAdminSubType.ClassicNativeRental)
-                    {
-                        if (!dedicated) Shipyard?.OnClassicRental(admin, fromPeer);
-                    }
-                    else Offices?.ReceivePayWages(admin, fromPeer);
+                    Offices?.ReceivePayWages((WorldAdminEnvelopeMsg)msg, fromPeer);
                     break;
                 case MsgType.EoTraderVisual:
                     EconomyOverhaulCompat.ReceiveTraderVisuals((EoTraderVisualMsg)msg, fromPeer);
@@ -484,7 +479,6 @@ namespace SailwindCoop.Runtime
                             : MemberJoinState.Failed);
                         if (ok && netId != 0)
                         {
-                            Shipyard.SendBaseline(fromPeer);
                             Items.SendTradeSaleBaseline();
                             ResendBoatState();
                             legacyTransport.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);

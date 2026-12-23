@@ -218,39 +218,10 @@ try
     Method("Rentals", "AdvanceDay", V, I);
     Method("Rentals", "Refusal", S, "PurchasableBoat");
     Method("Rentals", "ReturnRefusal", S, "PurchasableBoat");
-    Fields("SaveState", E + "RentalState", "rental");
-    Fields("RentalState", I, "ship region currency startDay lastDay charges deposit daily");
     Method("Rentals", "Rent", B, "PurchasableBoat");
     Method("Rentals", "Return", B, "PurchasableBoat");
-    Method("Rentals", "HomeRegion", I, "PurchasableBoat");
-    Method("Rentals", "Currency", I, I);
-    Method("Rentals", "Value", D, "PurchasableBoat", I);
-    Method("Rentals", "get_DaysDue", I);
-    Method("Rentals", "BillFor", E + "Rentals/Bill", "PurchasableBoat", I, B);
-    Method("Rentals", "NearBerth", B, "PurchasableBoat", F);
-    Method("Rentals", "HasCleats", B, "PurchasableBoat");
-    Method("Rentals", "Clean", B, "PurchasableBoat");
-    Method("Rentals", "Rate", F, I);
-    Method("SailDamageCompatibility", "RepairFee", I, "PurchasableBoat", F, B + "&");
-    Method("Rentals", "Loaded", V);
-    Method("Rentals", "Restore", V, "PurchasableBoat");
-    Method("Rentals", "ResetJibs", V, "PurchasableBoat");
-    Method("Pledges", "Unown", V, "PurchasableBoat");
-    Method("Rules", "RentalValue", D, I, D, D);
-    Method("Rules", "RentalDays", I, I, I, I);
-    Method("Rentals", "Moored", B, "PurchasableBoat");
-    Method("Rentals", "ForRent", B, "PurchasableBoat");
-    foreach (var term in new[] { ("RentalDeposit", 0.2), ("RentalDaily", 0.05) })
-    {
-        var formula = Method("Rules", term.Item1, I, D);
-        Check(formula?.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_R8 &&
-            i.Operand is double factor && factor == term.Item2) == true &&
-            formula.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "Round"),
-            term.Item1 + " pinned tariff and rounding");
-    }
-    Method("Rules", "NextRentDay", I, I, I);
-    Method("StateCodec", "Encode", S, E + "SaveState");
-    Method("StateCodec", "Decode", E + "SaveState", S);
+    foreach (var ending in new[] { "ForcedEnd", "Bankruptcy", "Sank", "SinkAndCharge", "TakenByLender", "EndForUninstall" })
+        Check(eo.GetType(E + "Rentals")?.Methods.Any(m => m.Name == ending && m.HasBody) == true, "Rentals." + ending);
     Method("Uninstall", "Refusal", S);
 
     // Price calculation, trade book, cart/office selection and the currency queue.

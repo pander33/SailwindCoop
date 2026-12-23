@@ -59,7 +59,7 @@ internal static partial class Program
         var save = main.Types.Single(t => t.Name == "SavePatches");
         var write = Find(save, "WriteWorld");
         int durableGuard = CallIndex(write, "EnsureWriteAllowed");
-        Assert(durableGuard >= 0 && durableGuard < CallIndex(write, "ValidateClassicRentalSave") &&
+        Assert(durableGuard >= 0 && durableGuard < CallIndex(write, "StripDynamicClonesFromSaveContainer") &&
             durableGuard < CallIndex(write, "WriteWorld"),
             "the exact native save iterator guards its approval before any save hooks or disk writes");
         Assert(Find(save, "FinishSave").Body.Instructions.Count(i => i.Operand is MethodReference call &&

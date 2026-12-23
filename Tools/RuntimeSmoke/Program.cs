@@ -182,34 +182,6 @@ internal static partial class Program
         Test("Managed carrier independently installs first-priority guards before enabling handshake", VerifyManagedCarrierGuardRegistration);
         Test("Native Embedded save keeps unresolved dice funds in hosted state", VerifyNativeEmbeddedDiceSaveGuard);
     }
-    private static void VerifyClassicRentalProjectionGuards()
-    {
-        using (var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
-        {
-            MethodDefinition Find(string name, string method) => assembly.MainModule.Types
-                .Single(t => t.Name == name).Methods.Single(m => m.Name == method);
-            int CalledAt(MethodDefinition method, string target) => method.Body.Instructions.ToList()
-                .FindIndex(i => i.Operand is MethodReference call && call.Name == target);
-
-            var after = Find("ShipyardSync", "AfterClassicRentalWorldWrite");
-            int tryProject = CalledAt(after, "TryProject");
-            int commitReceipt = CalledAt(after, "Record");
-            Assert(tryProject > 0 && commitReceipt > tryProject, "never record live Applied before projection");
-            Assert(after.Body.Instructions.Skip(tryProject + 1).Take(commitReceipt - tryProject - 1)
-                .Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ret), "failed projection must exit before Applied");
-            var project = Find("ShipyardSync", "TryCompleteRentalProjection");
-            Assert(CalledAt(project, "ApplyClassicRentalSnapshot") >= 0 &&
-                CalledAt(project, "TryProjectSavedRentalScene") >= 0 &&
-                CalledAt(project, "TryNativeRental") > CalledAt(project, "TryProjectSavedRentalScene"),
-                "native state and scene must both project and verify");
-            Assert(CalledAt(Find("ShipyardSync", "TryRentalOrder"), "MaySettle") >= 0 &&
-                CalledAt(Find("ShipyardSync", "TryRentalOrder"), "IsP2PHost") >= 0, "legacy quote must bind host role");
-            Assert(CalledAt(Find("SavePatches", "PreSaveGame"), "get_RentalRecoveryBlocked") >= 0 &&
-                CalledAt(Find("SaveTransferSync", "ReadHostSaveBytes"), "get_RentalRecoveryBlocked") >= 0 &&
-                CalledAt(Find("CoopBehaviour", "TryFastResumePeer"), "get_RentalRecoveryBlocked") >= 0,
-                "postwrite recovery must fence saves, world transfer and reconnect");
-        }
-    }
 
     private static int Main(string[] args)
     {
@@ -476,7 +448,7 @@ internal static partial class Program
         }
         if (args.Contains("--classic-rental-only"))
         {
-            Test("Classic rental lease, projection and recovery guards", VerifyClassicRentalProjectionGuards);
+            Test("Economy Overhaul rentals run in solo and are refused in a server world", VerifyNativeRentalGuards);
             return _failed == 0 ? 0 : 1;
         }
         if (args.Length >= 2)

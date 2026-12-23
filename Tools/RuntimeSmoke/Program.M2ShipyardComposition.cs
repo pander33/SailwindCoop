@@ -16,20 +16,23 @@ internal static partial class Program
 
         var compose = Find(coop, "Awake").Body.Instructions.Select(i => i.Operand).OfType<MethodReference>()
             .Single(call => call.DeclaringType.Name == "ShipyardSync" && call.Name == ".ctor");
-        Assert(compose.Parameters.Count == 0 && yard.Methods.Any(m => m.IsConstructor &&
-                   m.Parameters.Count == 2 && m.Parameters[0].ParameterType.Name == "CoopNet"),
-            "production refits must start without a Classic carrier, while the explicit legacy constructor remains");
+        var all = yard.NestedTypes.Concat(new[] { yard }).ToArray();
+        bool Classic(MemberReference member) => member != null && member.FullName.Contains("SailwindCoop.Net.CoopNet");
+        Assert(compose.Parameters.Count == 0 && yard.Methods.Count(m => m.IsConstructor && !m.IsStatic) == 1 &&
+               !all.SelectMany(t => t.Fields).Any(f => f.FieldType.Name == "CoopNet") &&
+               !all.SelectMany(t => t.Methods).Any(m => m.HasBody && m.Body.Instructions.Any(i => Classic(i.Operand as MemberReference))) &&
+               !yard.Methods.Any(m => m.Name == "SendBaseline" || m.Name == "RequestClassicRental"),
+            "refits, purchases and rentals keep no Classic transport");
 
-        var classic = Find(yard, "get_ClassicTransport");
-        var relay = Find(yard, "BroadcastRefit");
         var ready = Find(yard, "get_RefitWorldReady");
-        Assert(Calls(classic, "CoopBehaviour", "get_HasDedicatedSceneOrTransition") &&
-               Calls(ready, "ShipyardSync", "get_Connected") &&
+        var request = Find(yard, "OnRefitRequest");
+        Assert(Calls(ready, "ShipyardSync", "get_Connected") &&
                Calls(Find(yard, "get_Connected"), "SessionGateway", "IsConnected") &&
-               Calls(relay, "SessionGateway", "get_IsDedicatedPlaying") &&
-               Calls(relay, "SessionGateway", "Send") && Calls(relay, "ShipyardSync", "get_ClassicHost") &&
-               Calls(Find(yard, "SendBaseline"), "ShipyardSync", "get_ClassicHost") &&
+               Calls(Find(yard, "CommitLocal"), "SessionGateway", "Send") &&
+               Calls(request, "SessionGateway", "IsBubbleLeader") && Calls(request, "SessionGateway", "SenderNetId") &&
+               Calls(request, "SessionGateway", "Send") &&
+               all.SelectMany(t => t.Methods).Any(m => m.HasBody && Calls(m, "CoopBehaviour", "IsCurrentDedicatedDispatch")) &&
                Calls(Find(yard, "RequestDedicatedPurchase"), "DedicatedClientSession", "Send"),
-            "admission, refit fanout, ownership and legacy baseline must use their exact routes");
+            "admission, refit results and purchases must use the server route");
     }
 }

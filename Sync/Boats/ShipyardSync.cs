@@ -20,18 +20,7 @@ namespace SailwindCoop.Sync
     {
         public static ShipyardSync Instance { get; private set; }
 
-        private readonly CoopNet _net;
-        public ShipyardSync() : this(null, null) { }
-
-        // Retained for the explicit Classic adapter; WorldServer does not supply a carrier.
-        public ShipyardSync(CoopNet net, System.Func<bool> guestWorldLoaded)
-        {
-            _net = net;
-            Instance = this;
-        }
-
-        private CoopNet ClassicTransport => Runtime.CoopBehaviour.Instance?.HasDedicatedSceneOrTransition == true ? null : _net;
-        private CoopNet ClassicHost => CoopNet.IsP2PHost(ClassicTransport) ? ClassicTransport : null;
+        public ShipyardSync() { Instance = this; }
 
         private uint _nextPurchaseRequestId = 1u;
         private readonly HashSet<uint> _pendingDedicatedPurchaseRequests = new HashSet<uint>();
@@ -88,7 +77,7 @@ namespace SailwindCoop.Sync
                 if (!msg.Owned)
                 {
                     if (SessionGateway.IsEconomyAuthority()) return; // only the economy authority's world gives a boat back
-                    // Only a real change: the join baseline lists every boat the host does not own.
+                    // Only a real change.
                     if (so == null || !so.extraSetting) return;
                     Unown(so, boat);
                     _ownership[msg.SceneIndex] = false;
@@ -116,11 +105,6 @@ namespace SailwindCoop.Sync
                 // The boat set just grew — force a fresh enumeration before it is addressed by index.
                 BoatLocator.Invalidate();
                 _ownership[msg.SceneIndex] = true;
-
-                // Host relays a client's purchase to any other clients (2-player needs nothing more).
-                var classic = ClassicHost;
-                if (classic != null)
-                    classic.Broadcast(new BoatPurchaseMsg { SceneIndex = msg.SceneIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] OnBoatPurchase: " + e.Message); }
         }
@@ -144,11 +128,10 @@ namespace SailwindCoop.Sync
             var objects = SaveLoadManager.instance != null ? SaveLoadManager.instance.GetCurrentObjects() : null;
             if (objects == null) return;
             bool changed = false;
-            int blockedShip = RentalRecoveryBlocked ? _rentalWritten.Quote.Ship : -1;
             for (int i = 0; i < objects.Length; i++)
             {
                 var so = objects[i];
-                if (i == blockedShip || so == null || so.GetComponent<PurchasableBoat>() == null) continue;
+                if (so == null || so.GetComponent<PurchasableBoat>() == null) continue;
                 bool owned = so.extraSetting;
                 if (_ownership.TryGetValue(i, out bool known) && known == owned) continue;
                 _ownership[i] = owned;
@@ -167,19 +150,15 @@ namespace SailwindCoop.Sync
 
         internal void UnownSceneVessel(SaveableObject so, PurchasableBoat boat) => Unown(so, boat);
 
-        internal static void SetPurchaseUiVisible(PurchasableBoat boat, bool visible) => TrySetPurchaseUiVisible(boat, visible);
-
-        private static bool TrySetPurchaseUiVisible(PurchasableBoat boat, bool visible)
+        internal static void SetPurchaseUiVisible(PurchasableBoat boat, bool visible)
         {
-            if (boat == null) return false;
+            if (boat == null) return;
             try
             {
                 var ui = AccessTools.Field(typeof(PurchasableBoat), "purchaseUI")?.GetValue(boat) as UnityEngine.GameObject;
-                if (ui == null) return false;
-                ui.SetActive(visible);
-                return ui.activeSelf == visible;
+                if (ui != null) ui.SetActive(visible);
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] for-sale sign: " + e.Message); return false; }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] for-sale sign: " + e.Message); }
         }
 
         /// <summary>The boat back to the shipyard: not owned, its for-sale sign out again.</summary>

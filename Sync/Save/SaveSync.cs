@@ -333,7 +333,6 @@ namespace SailwindCoop.Sync
                 ClientBootstrapSynthesizer.StripDynamicClonesFromSaveContainer(liveContainer, excludedIds, forceRemapPlayer: aboardClone);
             }
 
-            ShipyardSync.Instance?.ValidateClassicRentalSave(data as SaveContainer);
             var formatter = new BinaryFormatter();
             string primary = ResolveSlotSavePath(slot);
             if (_writingCargoCheckpoint)
@@ -353,11 +352,6 @@ namespace SailwindCoop.Sync
                     stream => formatter.Serialize(stream, data),
                     () => AtomicSaveFile.PruneVanillaCargoCheckpoints(primary));
                 if (menuSave != null) menuSave.Written = true;
-            }
-            if (data is SaveContainer saved)
-            {
-                PatchGuard.Run(() => ShipyardSync.Instance?.AfterClassicRentalWorldWrite(saved),
-                    error => Plugin.Logger.LogWarning("[SavePatches] Rental confirmation: " + error.Message));
             }
         }
 
@@ -462,7 +456,6 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                ShipyardSync.BeforeRentalWorldLoad();
                 DynamicBoatCloneManager.OnBeforeLoadGame();
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[SavePatches] PreLoadGame: " + e.Message); }
@@ -472,11 +465,6 @@ namespace SailwindCoop.Sync
         private static bool PreSaveGame()
         {
             _nextEmbeddedNativeSave = null;
-            if (ShipyardSync.RentalRecoveryBlocked)
-            {
-                CoopBehaviour.Notice(ShipyardSync.RentalRecoveryNotice);
-                return false;
-            }
             try
             {
                 CoopBehaviour coop = CoopBehaviour.Instance;

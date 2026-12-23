@@ -54,12 +54,11 @@ internal static partial class Program
         IEnumerable<MethodDefinition> Methods(TypeDefinition t) => t.Methods.Concat(t.NestedTypes.SelectMany(Methods));
         var refit = plugin.MainModule.Types.Single(t => t.Name == "ShipyardSync");
         var queued = Methods(refit).Single(m => m.HasBody && CallIndex(m, "IsCurrentDedicatedDispatch") >= 0);
-        int restore = CallIndex(queued, "RunWithEnvelopeSender");
         Assert(CallIndex(queued, "get_IsDedicatedPlaying") >= 0 &&
             CallIndex(queued, "get_IsDedicatedPlaying") < CallIndex(queued, "IsCurrentDedicatedDispatch") &&
             GuardPrecedes(queued, "IsCurrentDedicatedDispatch", "RunWithEnvelopeSender") &&
-            CallIndex(queued, "get_HasDedicatedSceneOrTransition") > restore,
-            "a suspended refit must keep its original Dedicated peer and never replay as Classic during teardown");
+            CallIndex(queued, "OnRefitRequest") == -1,
+            "a suspended refit must keep its original peer and sender and never replay outside them during teardown");
 
         var notices = Find("CoopNotifications", "AddWithPlayerNames");
         Assert(CallIndex(notices, "get_Net") == -1 && notices.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr &&

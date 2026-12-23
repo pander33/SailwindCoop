@@ -298,7 +298,7 @@ namespace SailwindCoop.Sync
             if (SessionGateway.IsBubbleLeader())
             {
                 result.Generation = BoatGenerationBook.Session.Next(hull.Id); hull.Committed = result;
-                ScheduleRebuild(hull); BroadcastRefit(result);
+                ScheduleRebuild(hull); SessionGateway.Send(result, DeliveryMethod.ReliableOrdered);
             }
             else
             {
@@ -306,8 +306,6 @@ namespace SailwindCoop.Sync
                 request.CleanedSurfaces = cleanedSurfaces.ToArray();
                 if (++_nextRefit == 0) ++_nextRefit;
                 hull.Gate.Begin(_nextRefit); request.RequestId = _nextRefit;
-                if (!SessionGateway.IsDedicatedPlaying && ((ClassicTransport?.HostModFeatures ?? ModFeatures.None) & ModFeatures.ShipyardExpansion) == 0)
-                    request.ModRig = "";
                 SessionGateway.Send(request, DeliveryMethod.ReliableOrdered);
             }
             Plugin.Logger.LogInfo("[Shipyard] committed boat=" + hull.Id + " request=" + _nextRefit + " repair=" + repair + " clean=" + clean);
@@ -323,27 +321,6 @@ namespace SailwindCoop.Sync
             target.ModRig = source.ModRig;
         }
 
-        private static RefitStateMsg WithoutModRig(RefitStateMsg state)
-        {
-            var vanilla = new RefitStateMsg();
-            Copy(state, vanilla);
-            vanilla.ModRig = "";
-            return vanilla;
-        }
-
-        private void BroadcastRefit(RefitStateMsg state)
-        {
-            if (SessionGateway.IsDedicatedPlaying || string.IsNullOrEmpty(state.ModRig)) SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
-            else ClassicHost?.BroadcastForFeature(ModFeatures.ShipyardExpansion, state, WithoutModRig(state));
-        }
-
-        private void SendRefit(NetPeer peer, RefitStateMsg state)
-        {
-            if (!SessionGateway.IsDedicatedPlaying && !string.IsNullOrEmpty(state.ModRig) &&
-                ((ClassicTransport?.FeaturesOf(peer) ?? ModFeatures.None) & ModFeatures.ShipyardExpansion) == 0)
-                state = WithoutModRig(state);
-            SessionGateway.Send(state, DeliveryMethod.ReliableOrdered);
-        }
         private void ScheduleRebuild(Hull hull, bool closedPreview = false)
         {
             // Only a preview close can authorize the paid scalar cut during
@@ -474,7 +451,7 @@ namespace SailwindCoop.Sync
             }
             if (hull == null) { SessionGateway.Send(new RefitStateMsg { BoatIndex = message.BoatIndex, Requester = actor,
                 RequestId = message.RequestId, Outcome = RefitOutcome.MissingObject }, DeliveryMethod.ReliableOrdered); return; }
-            if (message.Baseline) { SendRefit(peer, hull.Committed); return; }
+            if (message.Baseline) { SessionGateway.Send(hull.Committed, DeliveryMethod.ReliableOrdered); return; }
             // A suspended editor can outlive the server's reservation. Recheck
             // the actual hull and current scope before applying queued orders.
             if (CoopBehaviour.Instance?.Dedicated?.BlocksNativeFittingRefit(hull.Id, message.Generation, localPayment: false) == true)
@@ -483,9 +460,9 @@ namespace SailwindCoop.Sync
                     RequestId = message.RequestId, Outcome = RefitOutcome.PartialFault }, DeliveryMethod.ReliableOrdered);
                 return;
             }
-            if (Suspended(hull.Id)) { _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer, EnvelopeSenderNetId = SessionGateway.IsDedicatedActive ? actor : 0u }); return; }
+            if (Suspended(hull.Id)) { _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer, EnvelopeSenderNetId = actor }); return; }
             var result = new RefitStateMsg { BoatIndex = hull.Id, Requester = actor, RequestId = message.RequestId };
-            if (!_refits.TryBegin(actor, message.RequestId, result, out var previous)) { SendRefit(peer, previous); return; }
+            if (!_refits.TryBegin(actor, message.RequestId, result, out var previous)) { SessionGateway.Send(previous, DeliveryMethod.ReliableOrdered); return; }
             result.Outcome = RefitOutcome.PartialFault;
             try
             {
@@ -504,7 +481,7 @@ namespace SailwindCoop.Sync
                     var actual = Capture(hull); actual.Repair = result.Repair; actual.Clean = message.Clean;
                     actual.Generation = BoatGenerationBook.Session.Next(hull.Id); actual.Requester = actor;
                     actual.RequestId = message.RequestId; actual.Outcome = result.Outcome; Copy(actual, result);
-                    hull.Committed = result; BroadcastRefit(result);
+                    hull.Committed = result; SessionGateway.Send(result, DeliveryMethod.ReliableOrdered);
                 }
                 catch (Exception error) { Report("refit result capture boat=" + hull.Id, error); result.Generation = 0; SessionGateway.Send(result, DeliveryMethod.ReliableOrdered); }
                 finally { ScheduleRebuild(hull); }
@@ -687,7 +664,6 @@ namespace SailwindCoop.Sync
         public void Tick(float dt)
         {
             TickOwnership(dt);
-            TickClassicRental();
             if (!RefitWorldReady) return;
             DrainShipyardProjection();
             if (_pendingRefitStates.Count > 0) DrainRefitStates();
@@ -701,20 +677,11 @@ namespace SailwindCoop.Sync
                     var current = packet;
                     PatchGuard.Run(() =>
                     {
-                        void ApplyPacket()
-                        {
-                            OnRefitRequest((RefitRequestMsg)current.Message, current.Peer);
-                        }
+                        // The original server connection may have stopped owning this scene.
                         var coop = CoopBehaviour.Instance;
-                        if (current.EnvelopeSenderNetId != 0)
-                        {
-                            // Do not reclassify queued WorldServer work as local or Classic
-                            // when its original server connection has stopped owning this scene.
-                            if (coop?.IsDedicatedPlaying != true || !coop.IsCurrentDedicatedDispatch(current.Peer)) return;
-                            coop.Dedicated.Bubbles.RunWithEnvelopeSender(current.EnvelopeSenderNetId, ApplyPacket);
-                        }
-                        else if (coop?.HasDedicatedSceneOrTransition != true)
-                            ApplyPacket();
+                        if (coop?.IsDedicatedPlaying != true || !coop.IsCurrentDedicatedDispatch(current.Peer)) return;
+                        coop.Dedicated.Bubbles.RunWithEnvelopeSender(current.EnvelopeSenderNetId,
+                            () => OnRefitRequest((RefitRequestMsg)current.Message, current.Peer));
                     }, e => Report("queued refit " + current.Type, e));
                 }
             }
@@ -752,37 +719,9 @@ namespace SailwindCoop.Sync
                 }
             }
         }
-        public void SendBaseline(NetPeer peer)
-        {
-            if (peer == null || ClassicHost == null) return;
-            var objects = SaveLoadManager.instance != null ? SaveLoadManager.instance.GetCurrentObjects() : null;
-            if (objects != null)
-            {
-                for (int i = 0; i < objects.Length; i++)
-                {
-                    var so = objects[i];
-                    if (so != null && so.GetComponent<PurchasableBoat>() != null)
-                        _ownership[i] = so.extraSetting;
-                }
-                _ownershipPrimed = true;
-            }
-            // Ownership changed since the save this client loaded (a rental or purchase between the save and now).
-            foreach (var pair in _ownership)
-                peer.Send(new BoatPurchaseMsg { SceneIndex = pair.Key, Owned = pair.Value }, DeliveryMethod.ReliableOrdered);
-            SendRentalBaseline(peer);
-            foreach (var boat in BoatLocator.FindBoats())
-            {
-                var hull = Bind(BoatLocator.IndexOf(boat)); if (hull == null) continue;
-                if (!hull.Editing) hull.Committed = Capture(hull);
-                var baseline = new RefitStateMsg(); Copy(hull.Committed, baseline); baseline.Baseline = true;
-                baseline.Requester = baseline.RequestId = 0; baseline.Repair = baseline.Clean = false;
-                SendRefit(peer, baseline);
-            }
-        }
         public void Clear()
         {
             ClearOwnership();
-            ClearClassicRental();
             ClearShipyardOrder();
             _paidYardEditor = null;
             _shipyardProjection.Clear();

@@ -1588,84 +1588,6 @@ namespace ProtocolSmoke
                 failures.Add("VittlesActionMsg: accepted an unknown action");
         }
 
-        private static void TestClassicRentalJournal(List<string> failures)
-        {
-            const string eo = "DogEggz.EconomyOverhaul";
-            var quote = new ClassicRentalMessage
-            {
-                World = Guid.NewGuid(), Request = Guid.NewGuid(), OfferToken = Guid.NewGuid(),
-                Step = ClassicRentalStep.Offer, Action = ClassicRentalAction.Rent, Ship = 3, Day = 50, Coin = 2,
-                Debit = 100, Terms = new ClassicRentalTerms(3, 1, 2, 50, 50, 0, 100, 25),
-            };
-            var read = ClassicRentalMessage.Decode(quote.Encode());
-            if (!quote.QuoteMatches(read)) { failures.Add("Classic rental exact signed offer framing"); return; }
-            var invalid = quote.Encode();
-            Array.Resize(ref invalid.Payload, 99);
-            if (ClassicRentalMessage.Decode(invalid) != null)
-                failures.Add("Classic rental extra data accepted");
-            var mismatched = quote.With(ClassicRentalStep.Confirm);
-            mismatched.OfferToken = Guid.NewGuid();
-            var data = new Dictionary<string, string> { [eo] = "native-before", ["otherMod"] = "untouched" };
-            int[] wallet = { 20, 42, 900, 0 };
-            if (!ClassicRentalJournal.TryStage(data, wallet, quote.Terms, 123, quote, eo, "native-after", out var saved, out var coins))
-            { failures.Add("Classic rental cannot stage valid native snapshot"); return; }
-            if (data.Count != 2 || data[eo] != "native-before" || wallet[2] != 900 || coins[2] != 800 || coins[1] != 42 ||
-                saved[eo] != "native-after" || !ClassicRentalJournal.Tracked(saved, quote.Terms))
-                failures.Add("Classic rental stage must isolate wallet and native state");
-            var receipt = ClassicRentalJournal.Read(saved, 123, quote.With(ClassicRentalStep.Confirm));
-            if (receipt?.Step != ClassicRentalStep.Applied || !quote.QuoteMatches(receipt) ||
-                ClassicRentalJournal.Read(saved, 124, quote) != null || ClassicRentalJournal.Read(saved, 123, mismatched) != null)
-                failures.Add("Classic rental private restart receipt or exact token mismatch");
-            var guest = new Dictionary<string, string>(saved);
-            if (!ClassicRentalJournal.StripFromGuestSnapshot(guest) || guest.Count != 2 || guest[eo] != "native-after" ||
-                guest["otherMod"] != "untouched") failures.Add("Classic rental private receipt leaked into guest bytes");
-
-            if (quote.Terms.TryInstallment(69, out _, out _) || !quote.Terms.TryInstallment(70, out var next, out int debit) ||
-                next.Charges != 1 || next.Last != 70 || debit != 500 || next.TryInstallment(70, out _, out _))
-                failures.Add("Classic rental must match native twenty-day installment and never pay twice");
-            var returned = quote.With(ClassicRentalStep.Offer);
-            returned.Action = ClassicRentalAction.Return;
-            returned.Debit = -10;
-            returned.Request = Guid.NewGuid();
-            if (!ClassicRentalJournal.TryStage(saved, coins, default, 123, returned, eo, "returned", out var settled, out var credit) ||
-                credit[2] != 810 || ClassicRentalJournal.Tracked(settled, quote.Terms) || coins[2] != 800)
-                failures.Add("Classic rental return must refund and clear same detached save");
-            if (!ClassicRentalJournal.MaySettle(data, quote.Terms, ClassicRentalAction.Return, localHost: true) ||
-                ClassicRentalJournal.MaySettle(data, quote.Terms, ClassicRentalAction.Return, localHost: false) ||
-                ClassicRentalJournal.MaySettle(data, quote.Terms, ClassicRentalAction.Installment, localHost: true) ||
-                !ClassicRentalJournal.MaySettle(saved, quote.Terms, ClassicRentalAction.Return, localHost: false))
-                failures.Add("Legacy rental settlement must be host-only and not start shared installments");
-            var staleMarker = new Dictionary<string, string>(data) { [ClassicRentalJournal.Lease] = "30:40" };
-            if (ClassicRentalJournal.MaySettle(staleMarker, quote.Terms, ClassicRentalAction.Return, localHost: true))
-                failures.Add("A mismatched existing lease stamp is not a legacy rental");
-
-            if (!ClassicRentalJournal.TryStage(data, wallet, default, 0, returned, eo, "native-legacy-return",
-                    out var legacyDisk, out var legacyWallet) ||
-                ClassicRentalJournal.Read(legacyDisk, 0, returned)?.Step != ClassicRentalStep.Applied ||
-                legacyWallet[2] != 910 || ClassicRentalJournal.Read(data, 0, returned) != null)
-                failures.Add("Legacy return should write exactly one private host receipt and refund on disk");
-
-            var fence = new ClassicRentalProjectionFence(data);
-            int attempts = 0;
-            if (fence.TryProject(() => { attempts++; return false; }) ||
-                fence.TryProject(() => { attempts++; return true; }) || attempts != 1 ||
-                fence.CanReopen(legacyDisk, true, () => true))
-                failures.Add("Failed projection must neither succeed nor retry before a real load");
-            fence.BeginLoad();
-            if (fence.CanReopen(data, true, () => true) || fence.CanReopen(legacyDisk, false, () => true) ||
-                fence.CanReopen(legacyDisk, true, () => false) ||
-                !fence.CanReopen(legacyDisk, true, () => legacyDisk[eo] == "native-legacy-return"))
-                failures.Add("Recovery must wait for the loaded EO state and scene");
-            var needsReload = ClassicRentalMessage.Decode(returned.With(ClassicRentalStep.SavedNeedsReload).Encode());
-            if (needsReload?.Step != ClassicRentalStep.SavedNeedsReload || !needsReload.QuoteMatches(returned) ||
-                ClassicRentalJournal.Read(data, 0, returned) != null)
-                failures.Add("Postwrite recovery response must preserve the order but not grant Applied");
-
-            if (ClassicRentalJournal.TryStage(data, new[] { 0, 0, 99, 0 }, quote.Terms, 123,
-                quote, eo, "after", out _, out _))
-                failures.Add("Classic rental can stage a charge without funds");
-        }
-
         // The rows are written byte by byte: older versions left them in profiles and worlds.
         private static void TestClassicCarrierStorage(List<string> failures)
         {
@@ -1718,7 +1640,6 @@ namespace ProtocolSmoke
         private static void TestCargoTradeJournal(List<string> failures)
         {
             TestClassicCarrierStorage(failures);
-            TestClassicRentalJournal(failures);
             var order = new TradePurchaseMsg
             {
                 Trade = Guid.NewGuid(), World = Guid.NewGuid(), ClassicCurrency = 3, ClassicCart = 2, ClassicOffice = 18,

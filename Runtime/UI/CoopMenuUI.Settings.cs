@@ -180,8 +180,7 @@ namespace SailwindCoop.Runtime
             !CoopSettingsLogic.IsDedicatedCoopSlot(saveSlot) &&
             SaveSlots.currentSlot == saveSlot && LocalInstanceSlot.CurrentSlot == profileSlot &&
             _coop.ClientProfileRevision == profileRevision &&
-            !LocalInstanceSlot.ActiveResetRequiresRecovery && !SavePatches.WorldSaveBusy &&
-            !ShipyardSync.RentalRecoveryBlocked;
+            !LocalInstanceSlot.ActiveResetRequiresRecovery && !SavePatches.WorldSaveBusy;
 
         private void ExportCurrentSoloWorldPack()
         {
