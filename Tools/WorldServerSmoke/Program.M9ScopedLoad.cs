@@ -106,7 +106,13 @@ internal static partial class Program
             {
                 ProtocolVersion = Protocol.Version, RequestedMode = 0, WorldId = "other-synthetic-world",
             });
+            const uint legacy = 33;
+            host.OnPeerConnected(legacy, "127.0.0.1:25033");
+            host.OnPacketReceived(legacy, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                MsgType.Hello, new ArraySegment<byte>(Array.Empty<byte>()));
             var failedJoin = (Dictionary<string, long>)perf.ToStatus()["joinRejectsByReason"];
+            Assert(!host.Sessions.ById.ContainsKey(legacy) && failedJoin[nameof(RejectReason.ProtocolMismatch)] == 1,
+                "M9: rejecting a Classic Hello counts exactly once before the HelloExt handler");
             Assert(!host.Sessions.ById.ContainsKey(rejected) && failedJoin[nameof(RejectReason.WorldMismatch)] == 1 &&
                 (long)perf.ToStatus()["connectToPlayingCount"] == 1,
                 "M9: a stock world mismatch is measured as a rejection, not a successful join");

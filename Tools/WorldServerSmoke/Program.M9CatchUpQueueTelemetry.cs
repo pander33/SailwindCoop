@@ -30,7 +30,7 @@ internal static partial class Program
     private static void TestRealCatchUpQueueTelemetry(string root)
     {
         using var host = new WorldServerHost(Path.Combine(root, "queue-telemetry"), new NullTransport(),
-            new ServerConfig { WorldId = "queue-telemetry", Port = 0 });
+            new ServerConfig { WorldId = "queue-telemetry", Port = 0, CatchUpMaxPendingDeltas = 64, RequireScopedAuthorityV1 = false });
         const uint peer = 28;
         host.OnPeerConnected(peer, "inproc:queue-telemetry");
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -67,6 +67,13 @@ internal static partial class Program
         Enqueue();
         Assert(session.CatchUpBacklogStartedTimestamp >= before, "the real refill must replace any prior interval");
         CheckStatus(1);
+        for (int i = 1; i < 64; i++) Enqueue();
+        CheckStatus(64);
+        Enqueue();
+        Enqueue(); // A second message for the same captured session must not count twice.
+        var rejects = (Dictionary<string, long>)host.Storage.Performance.ToStatus()["joinRejectsByReason"];
+        Assert(!sessions.ContainsKey(peer) && rejects[nameof(RejectReason.SessionLocked)] == 1,
+            "An overflow disconnects and records exactly one rejection per joining peer");
     }
 
     private static void TestCatchUpQueueTelemetry()

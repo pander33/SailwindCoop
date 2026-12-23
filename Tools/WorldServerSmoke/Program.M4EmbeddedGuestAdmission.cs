@@ -274,6 +274,9 @@ internal static partial class Program
                 ScopedSent(f.Transport.Wire, b.SessionId, ScopedAuthorityOp.LiveGranted).Length == 0 &&
                 f.Host.Sessions.ById[a.SessionId] == a && f.Host.PlayingCount == 1,
                 "the ordinary final fence rechecks the owner publication before first Playing");
+            var rejects = (Dictionary<string, long>)f.Host.Storage.Performance.ToStatus()["joinRejectsByReason"];
+            Assert(rejects[nameof(RejectReason.SessionLocked)] == 1,
+                "Withdrawing the owner's publication records one rejection for the pending guest");
             return;
         }
         f.Gate.RetireOwner(f.Lease, oldLink, 1);
