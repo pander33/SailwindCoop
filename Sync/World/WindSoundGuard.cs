@@ -69,7 +69,7 @@ namespace SailwindCoop.Sync
                float.IsInfinity(v.x) || float.IsInfinity(v.y) || float.IsInfinity(v.z);
 
         private static string Context()
-            => "role=" + CoopBehaviour.Instance?.Net?.Role + " timeScale=" + Time.timeScale + " deltaTime=" + Time.deltaTime +
+            => "session=" + (CoopBehaviour.Instance?.Dedicated?.State.ToString() ?? "Solo") + " timeScale=" + Time.timeScale + " deltaTime=" + Time.deltaTime +
                " frame=" + Time.frameCount + " joinPause=" + (CoopBehaviour.Instance?.Pause?.Active == true) +
                " hostPause=" + (CoopBehaviour.Instance?.HostPause?.Frozen == true);
     }

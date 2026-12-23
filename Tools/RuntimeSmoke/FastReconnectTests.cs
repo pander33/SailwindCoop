@@ -592,9 +592,16 @@ internal static class FastReconnectTests
             var shipSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
             var paintings = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CustomPaintingsCompat");
             var coopStatusInSession = Method(coopStatus, "get_InSession");
-            Assert(Calls(coopStatusInSession, "get_ClientAwaitingWorldSync") &&
-                !Calls(coopStatusInSession, "get_PendingJoinLeavesHostCopy"),
-                "CoopStatus.InSession must gate on !ClientAwaitingWorldSync without PendingJoinLeavesHostCopy bypass");
+            var coopStatusIsCaptain = Method(coopStatus, "get_IsCaptain");
+            Assert(coopStatus.IsPublic && coopStatusInSession.IsPublic && coopStatusInSession.IsStatic &&
+                coopStatusIsCaptain.IsPublic && coopStatusIsCaptain.IsStatic &&
+                coopStatusInSession.ReturnType.MetadataType == MetadataType.Boolean &&
+                coopStatusIsCaptain.ReturnType.MetadataType == MetadataType.Boolean &&
+                Calls(coopStatusInSession, "get_IsActive") && Calls(coopStatusInSession, "get_State") &&
+                !Calls(coopStatusInSession, "get_Net") && !Calls(coopStatusIsCaptain, "get_Net") &&
+                Calls(coopStatusIsCaptain, "get_IsDedicatedPlaying") &&
+                Calls(coopStatusIsCaptain, "IsHostOrBubbleLeader"),
+                "CoopStatus keeps its public boolean reflection contract on the live WorldServer session");
             Assert(Calls(Method(furst, "get_Guest"), "get_PlayingCoop") &&
                 Calls(Method(furst, "GuestSkipPrefix"), "get_GuestWorld") &&
                 Calls(Method(furst, "get_GuestWorld"), "get_IsDedicatedCatchingUp") &&

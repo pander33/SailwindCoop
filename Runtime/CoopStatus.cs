@@ -22,13 +22,7 @@ namespace SailwindCoop
                         state == DedicatedClientState.WaitingCatchUp ||
                         (state == DedicatedClientState.Playing && GameState.playing && !GameState.currentlyLoading);
                 }
-                var net = coop?.Net;
-                if (net == null || net.Role == Role.None || net.State != LinkState.Connected)
-                    return false;
-                if (net.Role == Role.Host)
-                    return GameState.playing && !GameState.currentlyLoading;
-                return coop.SaveTransfer?.LoadingHostWorld == true ||
-                    (GameState.playing && !coop.ClientAwaitingWorldSync);
+                return false;
             }
         }
 
@@ -37,10 +31,7 @@ namespace SailwindCoop
             get
             {
                 var coop = CoopBehaviour.Instance;
-                if (coop?.IsDedicatedPlaying == true)
-                    return SessionGateway.IsHostOrBubbleLeader();
-                var net = coop?.Net;
-                return net != null && net.Role == Role.Host && net.State == LinkState.Connected;
+                return coop?.IsDedicatedPlaying == true && SessionGateway.IsHostOrBubbleLeader();
             }
         }
     }

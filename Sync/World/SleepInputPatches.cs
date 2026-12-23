@@ -228,6 +228,6 @@ namespace SailwindCoop.Sync
         }
 
         private static void Warn(string site, Exception error)
-            => Plugin.Logger.LogWarning("[SleepPatches] " + site + " role=" + CoopBehaviour.Instance?.Net?.Role + ": " + error);
+            => Plugin.Logger.LogWarning("[SleepPatches] " + site + " session=" + (CoopBehaviour.Instance?.Dedicated?.State.ToString() ?? "Solo") + ": " + error);
     }
 }
