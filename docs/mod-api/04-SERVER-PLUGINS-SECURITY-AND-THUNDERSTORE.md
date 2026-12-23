@@ -20,7 +20,7 @@ As a result, the client `SailwindCoop.dll` (both `Full` and `Thunderstore`) cont
 - `"ServerPluginPermissions": { "<pluginGuid>|*": ["WorldRead", "CustomCommands", ...] }` — optional operator-side permission cap intersected with both `Metadata.RequestedPermissions` and the optional `<Plugin>.plugin.json` manifest;
 - `"ModApiMaxBytesPerMod"` / `"ModApiMaxTotalBytes"` — memory caps (default `2 MB` per mod and `15 MB` total in `ModStateStore`, clamped under the 16 MiB sidecar ceiling).
 
-Each `.dll` loads inside its own collectible `PluginLoadContext` (`AssemblyLoadContext`) that delegates `SailwindCoop.Server.Contracts`, `SailwindCoop.Server`, and `LiteNetLib` to the host context. V4 plugins support optional sidecar `<Plugin>.plugin.json` manifests, topological dependency ordering (`Metadata.Dependencies`), and two-phase lifecycle (`OnLoad` -> `OnStart` -> `OnStop`).
+Each `.dll` loads inside its own collectible `PluginLoadContext` (`AssemblyLoadContext`) that delegates `SailwindCoop.Server.Contracts`, `SailwindCoop.Server`, and `LiteNetLib` to the host context. Contracts v1 plugins support optional sidecar `<Plugin>.plugin.json` manifests, topological dependency ordering (`Metadata.Dependencies`), and two-phase lifecycle (`OnLoad` -> `OnStart` -> `OnStop`).
 
 ### 1.3. Recommended SDK: API v1 (`SailwindCoop.Server.Contracts`)
 
@@ -42,7 +42,7 @@ public sealed class MyPlugin : ServerPluginBase
 
     public override void OnLoad(IPluginContext ctx)
     {
-        ctx.Commands.RegisterCommand("hello", (cmd, args) => "Hello from v4!");
+        ctx.Commands.RegisterCommand("hello", (cmd, args) => "Hello from Contracts v1!");
         ctx.Panel.RegisterStatusContributor("info", () => new Dictionary<string, object> { ["ok"] = true });
     }
 
@@ -54,7 +54,7 @@ public sealed class MyPlugin : ServerPluginBase
 }
 ```
 
-Through `IPluginContext`, a v4 plugin receives capability-gated services (enforced by `PluginPermission` and server-thread affinity):
+Through `IPluginContext`, a Contracts v1 plugin receives capability-gated services (enforced by `PluginPermission` and server-thread affinity):
 1. **`Events` (`IServerEventBus`):** prioritized (`First`/`Normal`/`Last`/`Monitor`) subscriptions to `PeerAuthenticatingEvent`, `PeerJoinedEvent`, `PeerLeftEvent`, `EconomyOpValidatingEvent`, `EconomyOpCommittedEvent` (with `SourcePluginGuid`), `ItemOpValidatingEvent`, `ModStateWriteValidatingEvent`, `ModPacketRelayValidatingEvent`, `PlayerCrewChangedEvent`, `VesselSpawnPlanningEvent`, `VesselActionValidatingEvent`, `VesselLifecycleEvent`, `CrewActionValidatingEvent`, `SleepWarpValidatingEvent`, `BubbleTopologyChangedEvent`, `WorldDayChangedEvent`, `WorldPausedChangedEvent`, `CheckpointWrittenEvent`.
 2. **`World` (`IWorldQueryService`) & `Ports` (`IPortCatalogContract`):** read-only world/vessel/player/bubble/economy/item snapshots plus `RegisterCustomPort`/`RegisterCustomBerth`/`RegisterCustomAnchorage` (honored directly by `VesselSpawnService` alongside `world/port-berths.override.json`).
 3. **Mutations (`Economy`, `Items`, `Vessels`, `Control`, `Moderation`):** WAL-backed wallet & crew treasury adjustments, dynamic market price modifiers, contract creation/completion, item spawn/despawn/ownership, vessel spawn/rename/assign/store/restore/recover/sweep, pause/time/notice control, and kick/ban/unban/whitelist/admin operations.
