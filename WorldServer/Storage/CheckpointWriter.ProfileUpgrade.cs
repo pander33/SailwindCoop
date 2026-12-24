@@ -41,6 +41,35 @@ namespace SailwindCoop.WorldServer
             }
 #endif
         }
+        internal static Func<string, bool> IsMountPoint = IsSystemMountPoint;
+
+        internal static bool IsSystemMountPoint(string directory)
+        {
+#if NET8_0_OR_GREATER
+            if (OperatingSystem.IsLinux())
+            {
+                try { return Array.Exists(DriveInfo.GetDrives(), d => d.Name.TrimEnd('/') == directory); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+            }
+#endif
+            return false;
+        }
+
+        // Backups made before an upgrade lie beside the world. If the world folder is a volume of its own, as in
+        // Docker, that place is another disk and may vanish: then they go into its backups folder, which no copy includes.
+        internal static string UpgradeBackupParent(string source)
+        {
+            string parent = Path.GetDirectoryName(source);
+            if (!IsMountPoint(source)) return parent;
+            string inside = Path.Combine(source, "backups");
+            if (!Directory.Exists(inside))
+            {
+                Directory.CreateDirectory(inside);
+                SyncStorageDirectory(source);
+            }
+            return inside;
+        }
+
         internal Action AfterProfileBackupForTest { get; set; }
         internal Action AfterProfileFenceForTest { get; set; }
 
@@ -434,7 +463,9 @@ namespace SailwindCoop.WorldServer
             string identity = ComputeSha256Hex(Encoding.UTF8.GetBytes(expected.WorldId + ":" + epoch));
             // v1 images were byte-only and did not verify modes. Preserve them as
             // earlier recovery points without trusting them as ready v2 images.
-            string primary = Path.Combine(parent, Path.GetFileName(source) + ".before-pro6-" + identity.Substring(0, 16) + "-v2");
+            string imageName = Path.GetFileName(source) + ".before-pro6-" + identity.Substring(0, 16) + "-v2";
+            string primary = Path.Combine(parent, imageName);
+            if (!Directory.Exists(primary)) primary = Path.Combine(UpgradeBackupParent(source), imageName);
             string staging = primary + ".partial";
             string owner = "SailwindCoop PRO6 staging v2\n" + source + "\n" + expected.WorldId + "\n" + epoch;
             RemoveProfileStaging(staging, owner);

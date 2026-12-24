@@ -15,9 +15,10 @@ for argument in "$@"; do
     esac
     previous=$argument
 done
-# With --world alone the server also writes beside the world: the backup made before a format upgrade.
+# The backup made before a format upgrade lies beside a world that is not a volume of its own.
 folder=$world
-beside=$(dirname "$world")
+beside=$folder
+mountpoint -q "$world" || beside=$(dirname "$world")
 [ -z "$config" ] || { folder=$(dirname "$config"); beside=$folder; }
 
 # A mounted host folder keeps its owner, so that person can still manage the files.
@@ -30,8 +31,6 @@ group=0
 if [ -d /world ]; then
     find /world ! -uid "$owner" -exec chown -h "$owner:$group" {} + 2>/dev/null || true
 fi
-# As on /tmp: anyone may add files, nobody can touch those of others.
-[ "$beside" != / ] || chmod 1777 / 2>/dev/null || true
 
 can_write() { setpriv --reuid "$owner" --regid "$group" --clear-groups test -w "$1" 2>/dev/null; }
 if can_write "$folder" && can_write "$beside"; then

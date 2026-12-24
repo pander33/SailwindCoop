@@ -15,6 +15,8 @@ internal static partial class Program
             () => TestDurableWorldThroughLinkedParent(root));
         Test("Dedicated creates and reopens a durable world whose own folder is a link",
             () => TestDurableWorldThroughLinkedRoot(root));
+        Test("Upgrade backups of a world on its own volume stay on that volume",
+            () => TestUpgradeBackupsOnOwnVolume(root));
         Test("Durable world refuses a checkpoint folder replaced by a link",
             () => TestDurableWorldRefusesLinkedGeneration(root));
         Test("Directory publication waits out a brief file lock and never replaces a target",
@@ -69,6 +71,46 @@ internal static partial class Program
                 "a read-only check accepts the same path");
         }
         finally { Directory.Delete(link); }
+    }
+
+    // A Docker volume: whatever is written beside it disappears with the container.
+    private static void TestUpgradeBackupsOnOwnVolume(string root)
+    {
+        string parent = Path.Combine(root, "own-volume");
+        string world = Path.Combine(parent, "world"), kept = Path.Combine(parent, "earlier");
+        string[] Beside(string name) => Directory.GetDirectories(parent, name + ".before-*");
+        string[] Inside(string name, string pattern) => Directory.Exists(Path.Combine(parent, name, "backups"))
+            ? Directory.GetDirectories(Path.Combine(parent, name, "backups"), name + pattern) : new string[0];
+        var cfg = DurableLinkFixtureConfig("own-volume");
+        void Run(string directory)
+        {
+            using var host = new WorldServerHost(directory, new NullTransport(), cfg);
+            host.WriteEmbeddedCheckpoint();
+            Assert(host.TryFinalizeShutdown(out string error), "stop: " + error);
+        }
+
+        Run(kept); // made before the folder became a volume of its own
+        string earlier = Beside("earlier").Single();
+        CheckpointWriter.IsMountPoint = path => path == Path.GetFullPath(world) || path == Path.GetFullPath(kept);
+        try
+        {
+            Run(world);
+            Run(world);
+            string image = Inside("world", ".before-pro6-*").Single();
+            Assert(File.Exists(Path.Combine(image, "COMPLETE.txt")) && Beside("world").Length == 0, "the image left the volume");
+            Assert(!Directory.Exists(Path.Combine(image, "world", "backups")), "the image contains itself");
+            Assert(CheckpointWriter.TryLoadLatestValidReadOnly(Path.Combine(image, "world"), out _, out _, out _), "the image opens");
+
+            Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out _, out _, out var current), "the world opens");
+            WorldStorageService.BackupBeforeUpgrade(world, current);
+            string copy = Inside("world", ".before-v*").Single();
+            Assert(Beside("world").Length == 0 && !Directory.Exists(Path.Combine(copy, "backups")), "the format copy left the volume");
+
+            Run(kept);
+            Assert(Beside("earlier").Single() == earlier && Inside("earlier", ".before-pro6-*").Length == 0,
+                "an image that already lies beside the world stays in use");
+        }
+        finally { CheckpointWriter.IsMountPoint = CheckpointWriter.IsSystemMountPoint; }
     }
 
     private static void TestDurableWorldThroughLinkedRoot(string root)

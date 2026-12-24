@@ -261,7 +261,7 @@ namespace SailwindCoop.WorldServer
             string name = Path.GetFileName(source) + ".before-v" +
                 WorldDatabase.CurrentSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-" +
                 Guid.NewGuid().ToString("N");
-            string target = Path.Combine(parent, name);
+            string target = Path.Combine(CheckpointWriter.UpgradeBackupParent(source), name);
             string staging = target + ".partial";
             string[] rootFiles = { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak", "template.save", CheckpointWriter.Pro6TemplateName };
             Directory.CreateDirectory(staging);
