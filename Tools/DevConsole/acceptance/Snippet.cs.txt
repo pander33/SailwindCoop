@@ -230,6 +230,18 @@ public static class Snippet
             return s.slotIndex + ": id " + (saved == null ? 0 : saved.instanceId) + " prefab " +
                 (saved == null ? 0 : saved.prefabIndex) + " amount " + F(s.currentItem.amount); }).ToArray();
 
+    // Every bought or caught item this copy sees, with its kind. Food has no owner, so `owned` misses it.
+    private static string Goods(CoopBehaviour coop)
+    {
+        var rows = new SortedDictionary<int, string>();
+        foreach (DictionaryEntry pair in (IDictionary)Read(coop.Items, "_byInstanceId"))
+        {
+            var item = (ShipItem)Read(pair.Value, "Item");
+            if (item != null && item.sold) rows[(int)pair.Key] = pair.Key + ":" + Read(pair.Value, "PrefabIndex");
+        }
+        return string.Join(",", rows.Values.ToArray());
+    }
+
     // Live items the server records as belonging to this player or crew. A shared wallet buys for the crew.
     private static string Owned(DedicatedClientSession ded)
     {
@@ -398,7 +410,7 @@ public static class Snippet
             row.Add("boats", BoatLocator.FindBoats().Where(b => b != null).Select(b => Boat(coop, b))
                 .OrderBy(b => (int)b["index"]).ToArray());
             row.Add("wallet", Wallet(coop)); row.Add("missions", Missions());
-            row.Add("belt", Belt()); row.Add("owned", Owned(ded));
+            row.Add("belt", Belt()); row.Add("owned", Owned(ded)); row.Add("goods", Goods(coop));
             return row;
         }
 

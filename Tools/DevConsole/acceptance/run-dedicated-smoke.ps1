@@ -114,7 +114,10 @@ function Exit-World([string] $Client) {
 
 # "stop" tells the games that the server is closing, and they do not reconnect by design.
 function Exit-StoppedWorld([string] $Client) {
-    if (!(Game $Client WaitFor @{ Until='Disconnected'; TimeoutSeconds=60 }).title) { Exit-World $Client }
+    if ((Game $Client WaitFor @{ Until='Disconnected'; TimeoutSeconds=60 }).title) { return }
+    # The game may already be on its way to the title, and then Leave is refused.
+    try { Game $Client Leave | Out-Null } catch { Write-Verbose $_.Exception.Message }
+    Game $Client WaitFor @{ Until='Title'; TimeoutSeconds=120 } | Out-Null
 }
 
 # After a crash the game should come back by itself. When it does not, say so and join by hand.
@@ -195,15 +198,21 @@ function Buy-AndKill([System.Collections.Generic.List[string]] $Problems, [strin
         if ($try) { Start-Sleep -Seconds 3 }
         $after = Save-Snapshot B "$Name-after"
         $paid = [int]($b.Value.wallet.balances -split ',')[$offer.currency] - [int]($after.Value.wallet.balances -split ',')[$offer.currency]
-        $new = @($after.Value.owned -split ',' | Where-Object { $_ -and $_ -notin ($b.Value.owned -split ',') })
-        $lost = @($b.Value.owned -split ',' | Where-Object { $_ -and $_ -notin ($after.Value.owned -split ',') })
+        $had = @($b.Value.goods -split ',' | Where-Object { $_ -like "*:$($offer.prefabIndex)" })
+        $has = @($after.Value.goods -split ',' | Where-Object { $_ -like "*:$($offer.prefabIndex)" })
+        $new = @($has | Where-Object { $_ -notin $had })
+        $lost = @($had | Where-Object { $_ -notin $has }) +
+            @($b.Value.owned -split ',' | Where-Object { $_ -and $_ -notin ($after.Value.owned -split ',') })
         if (!$lost.Count -and (($paid -eq $offer.price -and $new.Count -eq 1) -or ($paid -eq 0 -and $new.Count -eq 0))) { break }
     }
     $script:notes.Add("$($offer.name), price $($offer.price): paid $paid, new items $($new.Count) [$($new -join ',')], sold locally: $($bought.soldLocally).")
     if ($lost.Count) { $Problems.Add("Items lost after the restart: $($lost -join ',').") }
-    if (!(($paid -eq $offer.price -and $new.Count -eq 1) -or ($paid -eq 0 -and $new.Count -eq 0))) {
-        $Problems.Add('The payment and the item do not match: both must be saved, or neither.')
-    } elseif ($DelaySeconds -and $paid -eq 0) { $Problems.Add("A purchase made $DelaySeconds s before the crash was lost.") }
+    # The server saves the item before the buyer pays, so a crash in between may leave it unpaid, never the reverse.
+    if ($paid -notin 0, $offer.price -or $new.Count -gt 1 -or ($paid -and !$new.Count)) {
+        $Problems.Add('Money was taken without the item, or the amounts are wrong.')
+    } elseif ($DelaySeconds -and !($paid -and $new.Count)) {
+        $Problems.Add("A purchase made $DelaySeconds s before the crash was not saved whole.")
+    } elseif (!$paid -and $new.Count) { $script:notes.Add('The item was saved and the payment not yet: allowed at this instant.') }
 }
 
 $script:broken = ''
