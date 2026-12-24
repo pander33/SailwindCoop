@@ -144,6 +144,13 @@ namespace SailwindCoop.Runtime
             if (now < _nextWatchedRefreshAt) return;
             _nextWatchedRefreshAt = now + 2.5f;
 
+            PublicServerList.StartIfEnabled(Plugin.Cfg.PublicServers.Value, text => Plugin.Logger.LogInfo(text));
+            if (Plugin.Cfg.PublicServers.Value)
+            {
+                foreach (JoinTarget server in PublicServerList.Servers)
+                    LanSearch.WatchEndpoint(server.Address, server.Port);
+            }
+
             string lastAddr = Plugin.Cfg.LastJoinAddress.Value;
             int lastPort = Plugin.Cfg.LastJoinPort.Value;
             if (!Plugin.Cfg.LastJoinWasSteam.Value &&

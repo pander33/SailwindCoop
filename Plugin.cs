@@ -202,6 +202,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<int> AutoReconnectAttempts;
         public readonly ConfigEntry<int> AutoReconnectDelaySec;
         public readonly ConfigEntry<bool> ConnectionIndicator;
+        public readonly ConfigEntry<bool> PublicServers;
 #if !THUNDERSTORE
         public readonly ConfigEntry<bool> CheckForUpdates;
 #endif
@@ -302,6 +303,7 @@ namespace SailwindCoop
             AutoReconnectAttempts = c.Bind("Network", "AutoReconnectAttempts", 3, "Maximum automatic reconnect attempts after an unexpected disconnect.");
             AutoReconnectDelaySec = c.Bind("Network", "AutoReconnectDelaySec", 5, "Seconds to wait between automatic reconnect attempts.");
             ConnectionIndicator = c.Bind("Network", "ConnectionIndicator", true, "Show a compact warning banner when network latency, packet loss, or silence spikes.");
+            PublicServers = c.Bind("Network", "PublicServers", true, "Show public servers on the Co-op page. Their addresses are read from the SailwindCoop repository on GitHub.");
 #if !THUNDERSTORE
             CheckForUpdates = c.Bind("Updates", "CheckForUpdates", true, "Check GitHub once on startup to see if a newer release is available.");
 #endif

@@ -172,7 +172,7 @@ namespace SailwindCoop.Net
     public sealed class LanSearch
     {
         public const float QueryInterval = 1.5f;
-        public const int MaxWatchedEndpoints = 16;
+        public const int MaxWatchedEndpoints = 32;
         private sealed class WatchedEndpoint
         {
             public string Host;

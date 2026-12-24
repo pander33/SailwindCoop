@@ -46,12 +46,16 @@ updatable mods from the server. The title of the status overlay shows the editio
 
 ## Joining A Server
 
-- Start Sailwind and choose **Co-op** on the title screen. The page lists discovered Dedicated
-  servers, saved bookmarks and friends on a public server. Select a server from the list, or select
+- Start Sailwind and choose **Co-op** on the title screen. The page lists public servers,
+  discovered Dedicated servers, saved bookmarks and friends on a public server. Select a server from the list, or select
   **Join by address**, enter the address and press **Enter** (the button reads **Join** while you
   type). If the server needs a passcode, the page prompts for **Passcode** before joining.
 - An address can be a host name or IP with an optional port, such as `sailwind-mp.online:7777`,
   `127.0.0.1:7777`, `[IPv6]:port`, or a Steam server invite starting with `srv:`.
+- Public servers come from
+  [`servers.txt`](https://github.com/pander33/SailwindCoop/blob/main/servers.txt) in the mod's
+  repository; only those that answer are shown. To turn the list off, set
+  `Network.PublicServers = false` in `BepInEx/config/com.sailwind.coop.cfg`.
 - Select **Settings** on the Co-op page to open **Co-op Settings** (**General**, **Audio**,
   **Controls**). These settings are also available in the pause menu under **Co-op -> Settings**.
 - Press **F8** (the **Co-op menu** key) to open the **Sailwind Co-op** window for joining again,
