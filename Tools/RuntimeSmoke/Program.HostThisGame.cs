@@ -13,6 +13,8 @@ internal static partial class Program
         Test("HostThisGame T01: disposing an unpublished slot preserves the original bytes", () => TestUnpublishedHostSlot(root));
         RunHostedSlotBackupTests(root);
         RunHostedSlotLinkTests(root);
+        Test("HostThisGame T19: lure outer guard accepts only the native prefix signature", VerifyBetterFishingLureOuterContract);
+        Test("HostThisGame T19: delayed hand grant cannot steal a newer item", VerifySwapLureGrantFence);
     }
 
     private static void TestUnpublishedHostSlot(string root)

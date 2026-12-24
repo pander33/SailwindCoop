@@ -1,0 +1,145 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using SailwindCoop.ModApi;
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+using UnityEngine;
+using Wire = SailwindCoop.Net.SwapLureWire;
+
+namespace SailwindCoop.Sync
+{
+    // Native spawn/mesh/hand integration requires a real Better Fishing Unity acceptance.
+    // Keep this client capability closed until that acceptance, without changing ordinary
+    // v144 messages or weakening the protective outer prefix in existing builds.
+    internal static class BetterFishingSwapLureClient
+    {
+        private static ICoopModHandle _handle;
+        private static FieldInfo _visuals;
+        private static MethodInfo _attach;
+        private static Type _items;
+        private sealed class Pending { internal Wire.Request Request; internal float LastSent; internal uint Returned; }
+        private readonly struct AppliedVisual
+        {
+            internal readonly GameObject Object; internal readonly uint Revision;
+            internal AppliedVisual(GameObject obj,uint revision){Object=obj;Revision=revision;}
+        }
+        private static readonly Dictionary<uint,Pending> PendingByRod=new Dictionary<uint,Pending>();
+        private static readonly Dictionary<uint,Wire.Projection> Slots=new Dictionary<uint,Wire.Projection>();
+        private static readonly Dictionary<uint,AppliedVisual> Applied=new Dictionary<uint,AppliedVisual>();
+        private static readonly HashSet<uint> Queries=new HashSet<uint>();
+        private static readonly HashSet<uint> ExpectedGrants=new HashSet<uint>();
+        private static readonly Dictionary<uint,SpawnObjectMsg> GrantSnapshots=new Dictionary<uint,SpawnObjectMsg>();
+        private static float _nextQuery;
+        private static ulong Epoch => CoopBehaviour.Instance?.Dedicated?.WorldEpoch??0;
+        private static bool Active => _handle!=null&&ModApiRuntime.IsSwapLureNegotiated()&&CoopBehaviour.Instance?.Dedicated?.HasPublishedWorldSession==true;
+        internal static void Init(Assembly vendor, Version version)
+        {
+            if(!Wire.NativeProjectionQualified||_handle!=null||vendor==null||!BetterFishingShopMeshContract.IsReleasedBuild(version,vendor.ManifestModule.ModuleVersionId,vendor.Location))return;
+            _visuals=AccessTools.Field(typeof(ShipItemFishingRod),"hookVisuals");
+            _attach=AccessTools.DeclaredMethod(vendor.GetType("BetterFishing.LurePatches"),"AttachLure",new[]{typeof(string),typeof(GameObject).MakeByRefType()});
+            _items=vendor.GetType("BetterFishing.Items");
+            if(_visuals?.FieldType!=typeof(GameObject)||_attach?.ReturnType!=typeof(void)||!_attach.IsStatic||_items==null)return;
+            _handle=CoopModApi.RegisterMod(new ModRegistrationSpec{ModGuid=Wire.ModGuid,DisplayName="Better Fishing lure transaction",ModVersion="1.7.2",SchemaVersion=Wire.Schema,Requirement=ModRequirementPolicy.ClientOptional,Flags=Wire.Flag,PrefabFingerprint=0x21D1A590u});
+            _handle.Net.RegisterReliableHandler(Wire.ResponseId,(ctx,r)=>{if(ctx.SenderNetId==1&&Wire.TryRead(r.ReadRemainingBytes(),out Wire.Reply a))Receive(a);});
+            _handle.Net.RegisterReliableHandler(Wire.ProjectionId,(ctx,r)=>{if(ctx.SenderNetId==1&&Wire.TryRead(r.ReadRemainingBytes(),out Wire.Projection p))Receive(p);});
+            _handle.ItemRegistered+=(id,prefab,obj)=>{if(prefab==Wire.RodPrefab&&Queries.Count<4096){Queries.Add(id);Applied.Remove(id);}};
+            _handle.ItemDespawned+=id=>{Queries.Remove(id);Slots.Remove(id);Applied.Remove(id);ExpectedGrants.Remove(id);GrantSnapshots.Remove(id);var gone=PendingByRod.Values.FirstOrDefault(x=>x.Returned==id);if(gone!=null)PendingByRod.Remove(gone.Request.Rod);};
+            _handle.SessionEnded+=_=>Clear();
+            _handle.SessionStarted+=_=>{Clear();foreach(var rod in UnityEngine.Object.FindObjectsOfType<ShipItemFishingRod>())if(Queries.Count<4096&&_handle.Entities.TryGetItemId(rod,out uint id))Queries.Add(id);};
+            _handle.NetworkTick+=Tick;
+        }
+        private static void Clear(){PendingByRod.Clear();Slots.Clear();Applied.Clear();Queries.Clear();ExpectedGrants.Clear();GrantSnapshots.Clear();_nextQuery=0;}
+        internal static bool TryRequest(ShipItemFishingRod rod,PickupableItem input)
+        {
+            if(!Active||rod==null||input==null||!_handle.Entities.TryGetItemId(rod,out uint rodId)||!_handle.Entities.TryGetItemId(input,out uint sourceId)||
+                !Wire.ValidId(rodId)||!Wire.ValidId(sourceId)||ItemSync.Instance==null)return false;
+            if(PendingByRod.ContainsKey(rodId))return true; // Repeated clicks cannot issue a second replacement.
+            if(PendingByRod.Count>=1||PendingByRod.Values.Any(x=>x.Request.Incoming==sourceId))return false;
+            Slots.TryGetValue(rodId,out var p);
+            var q=new Wire.Request(Guid.NewGuid(),Epoch,rodId,ItemSync.Instance.GetTrackedRevision((int)rodId),sourceId,ItemSync.Instance.GetTrackedRevision((int)sourceId),p.SlotRevision);
+            if(!q.Valid)return false;
+            var pending=new Pending{Request=q};PendingByRod.Add(rodId,pending);Send(pending);return true;
+        }
+                private static void Send(Pending p)
+        {
+            p.LastSent=Time.realtimeSinceStartup;
+            try { _handle.Net.SendToWorldServer(Wire.RequestId,w=>w.WriteRawBytes(p.Request.Encode())); }
+            catch(Exception e) { PatchGuard.Fail(ex=>Plugin.Logger.LogWarning("[SwapLureV1] "+ex),e); }
+            // A send may already have reached the server before throwing. Keep the exact GUID
+            // until a terminal reply or session end; do not make a new operation after a timer.
+        }
+        private static void Tick(float _)
+        {
+            if(!Active)return;
+            foreach(var p in PendingByRod.Values.ToArray())
+            {
+                if(Time.realtimeSinceStartup-p.LastSent>=1f)Send(p);
+            }
+            // Flush in bounded batches; registration of every remote rod can arrive during join.
+            if(Queries.Count>0 && Time.realtimeSinceStartup>=_nextQuery){uint id=Queries.First();Queries.Remove(id);_nextQuery=Time.realtimeSinceStartup+0.1f;_handle.Net.SendToWorldServer(Wire.QueryId,w=>w.WriteUInt(id));}
+            foreach(var p in Slots.Values.ToArray())TryApply(p);
+            foreach(var pair in GrantSnapshots.ToArray()) if(ItemSync.Instance?.TryApplySwapLureGrant(pair.Value)==true){GrantSnapshots.Remove(pair.Key);ExpectedGrants.Remove(pair.Key);var done=PendingByRod.Values.FirstOrDefault(x=>x.Returned==pair.Key);if(done!=null)PendingByRod.Remove(done.Request.Rod);}
+        }
+        private static void Receive(Wire.Reply a)
+        {
+            if(!Active)return;
+            var match=PendingByRod.Values.FirstOrDefault(x=>x.Request.Id==a.Id);
+            if(match==null||match.Request.Epoch!=Epoch)return;
+            if(!a.Applied||!a.GrantAvailable)
+            {
+                PendingByRod.Remove(match.Request.Rod);ExpectedGrants.Remove(a.Returned);GrantSnapshots.Remove(a.Returned);
+                if(a.Applied&&Queries.Count<4096)Queries.Add(match.Request.Rod);
+            }
+            if(!a.Applied){CoopBehaviour.Instance?.ShowToast("The server could not replace this lure. Your items were not changed.");return;}
+            // The server's absolute projection never replays the native consumption coroutine.
+            if(a.GrantAvailable&&ExpectedGrants.Count<32){match.Returned=a.Returned;ExpectedGrants.Add(a.Returned);}
+            Receive(a.Projection);
+        }
+        private static void Receive(Wire.Projection p)
+        {
+            if(!Active||!p.Valid||p.Epoch!=Epoch)return;
+            Slots.TryGetValue(p.Rod,out var old); if(!Wire.IsNewProjection(Epoch,old,p))return;
+            if(Slots.Count>=4096&&!Slots.ContainsKey(p.Rod))return;
+            Slots[p.Rod]=p;TryApply(p);
+        }
+        internal static bool IsReservedPrivateGrant(SpawnObjectMsg msg,uint local) => msg!=null&&
+            Wire.ValidId((uint)msg.InstanceId)&&SwapLureGrantFence.IsPrivateHandGrant(ModApiRuntime.IsSwapLureNegotiated(),
+                msg.IsSnapshot,msg.IsBaselineItem,local,msg.HolderNetId,msg.AuthorRequester,msg.AuthorRequestId,Wire.IsLure(msg.PrefabIndex),msg.Sold);
+        internal static bool StageReturnedGrant(SpawnObjectMsg msg)
+        {
+            if(!IsReservedPrivateGrant(msg,SessionGateway.LocalNetId()))return false;
+            // This reserved grant shape must never fall back to loose restore, even if its
+            // ACK has not yet been consumed, is delayed, or is an already completed retry.
+            if(!ExpectedGrants.Contains((uint)msg.InstanceId))return true;
+            if(GrantSnapshots.TryGetValue((uint)msg.InstanceId,out var previous)&&previous.Revision>msg.Revision)return true;
+            GrantSnapshots[(uint)msg.InstanceId]=msg;
+            return true; // do not flatten a canonical hand grant to a loose item while local hand teardown is in flight
+        }
+        private static void TryApply(Wire.Projection p)
+        {
+            if(!_handle.Entities.TryGetItem(p.Rod,out var obj)||obj==null||obj.GetComponent<ShipItemFishingRod>() is not ShipItemFishingRod rod||ItemSync.Instance==null)return;
+            uint current=ItemSync.Instance.GetTrackedRevision((int)p.Rod);
+            if(current<p.RodRevision)return; // Wait for the authoritative ordinary item revision.
+            if(Applied.TryGetValue(p.Rod,out var old)&&old.Object==obj&&old.Revision>=p.SlotRevision)return;
+            try
+            {
+                var visual=(GameObject)_visuals.GetValue(rod);if(visual==null)return;
+                string key=p.LurePrefab==803?"SpoonLure":p.LurePrefab==804?"SwimbaitLure":p.LurePrefab==805?"TopwaterLure":null;
+                string nativeName="99 fishing hook(Clone)";
+                if(key!=null){var prefab=AccessTools.Property(_items,key)?.GetValue(null,null) as GameObject;if(prefab==null)return;nativeName=prefab.name+"(Clone)";}
+                object[] args={nativeName,visual};
+                using(InteractionContext.Begin(InteractionSource.RemoteApply))
+                {
+                    _attach.Invoke(null,args);_visuals.SetValue(rod,args[1]);
+                    if(current==p.RodRevision)rod.health=p.RodHealth;
+                    ((GameObject)args[1]).SetActive(rod.health>0f);
+                }
+                Applied[p.Rod]=new AppliedVisual(obj,p.SlotRevision);
+            }
+            catch(Exception e){PatchGuard.Fail(ex=>Plugin.Logger.LogWarning("[SwapLureV1] "+ex),e);}
+        }
+    }
+}

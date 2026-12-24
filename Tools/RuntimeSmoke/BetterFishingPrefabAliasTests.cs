@@ -29,6 +29,40 @@ internal static partial class Program
                 () => VerifyBetterFishingPinnedPackage(package));
     }
 
+    private static class FakeLurePrefix
+    {
+        public static bool Exact(FakeHeld heldItem, FakeRod __instance, FakeVisual ___hookVisuals, ref bool __result) => false;
+        public static bool Wrong(FakeHeld heldItem, FakeRod __instance, FakeVisual ___hookVisuals, bool __result) => false;
+    }
+    private sealed class FakeHeld { }
+    private sealed class FakeRod { }
+    private sealed class FakeVisual { }
+
+    private static void VerifyBetterFishingLureOuterContract()
+    {
+        Assert(BetterFishingLureContract.IsOuterPrefix(typeof(FakeLurePrefix).GetMethod("Exact"), typeof(FakeHeld), typeof(FakeRod), typeof(FakeVisual)), "exact outer prefix must be recognized");
+        Assert(!BetterFishingLureContract.IsOuterPrefix(typeof(FakeLurePrefix).GetMethod("Wrong"), typeof(FakeHeld), typeof(FakeRod), typeof(FakeVisual)), "changed outer prefix must not be patched by signature guesswork");
+        Assert(BetterFishingLureContract.BlockMutation(true, true), "Dedicated transition must veto before native side effects");
+        Assert(!BetterFishingLureContract.BlockMutation(true, false), "Solo must pass through");
+        Assert(!BetterFishingLureContract.BlockMutation(false, true), "mod-owned synchronization must not be overridden");
+        Assert(!BetterFishingLureContract.AllowNativeOrFailClosed(()=>throw new InvalidOperationException(), _=>throw new InvalidOperationException()), "recognised Dedicated exception cannot restore vendor mutation");
+        bool nativeResult = false, prefixResult = true;
+        Assert(!BetterFishingLureContract.SuppressOuterMutation(ref nativeResult, ref prefixResult) && nativeResult && !prefixResult,
+            "both the mutating vendor prefix and the native game's original method must be skipped");
+    }
+    private static void VerifySwapLureGrantFence()
+    {
+        Assert(!SwapLureGrantFence.Retire(1,1,false,true,7,7,false), "matching current hand may wait for the local pointer");
+        Assert(SwapLureGrantFence.Retire(1,2,false,true,8,7,false), "delayed grant after transfer cannot capture the new holder's item");
+        Assert(SwapLureGrantFence.Retire(1,2,false,false,0,7,false), "new revision wins even when no native holder exists yet");
+        Assert(SwapLureGrantFence.Retire(1,1,false,true,0,7,false), "equal revision with contradictory placement is not a grant");
+        Assert(SwapLureGrantFence.Retire(1,1,false,true,7,7,true), "belt or attachment cannot be moved by delayed grant");
+        Assert(SwapLureGrantFence.Retire(1,1,true,false,0,7,false), "tombstone retires the wait permanently");
+        var ledger=new ClientItemLedger();
+        Assert(ledger.TryAcceptSnapshot(24,1,0,0,true)&&ledger.MarkTombstone(24,1)&&!ledger.TryAcceptSnapshot(24,1,0,0,true,explicitRestore:false)&&ledger.IsTombstoned(24), "delayed grant is a fresh identity, never an explicit tombstone revival");
+        Assert(SwapLureGrantFence.WaitForNativeReady(true,false,true)&&SwapLureGrantFence.WaitForNativeReady(true,true,false)&&!SwapLureGrantFence.WaitForNativeReady(true,true,true), "temporary baseline or coordinates must permit later grant application");
+        Assert(SwapLureGrantFence.IsPrivateHandGrant(true,true,true,7,7,7,0,true,true)&&!SwapLureGrantFence.IsPrivateHandGrant(true,true,false,7,7,7,0,true,true), "delayed private grant keeps its reserved shape without a pending ACK; observer is not private");
+    }
     private sealed class FakeBfMesh { }
     private sealed class FakeBfMeshFilter
     {
@@ -163,6 +197,14 @@ internal static partial class Program
                 (int)i.Previous.Operand == row.Key && i.Next?.OpCode == Mono.Cecil.Cil.OpCodes.Stelem_Ref),
                 "stock directory must store the exact Items reference in slot " + row.Key);
         }
+        var outer = gameMod.MainModule.Types.Single(t => t.FullName == "BetterFishing.LurePatches")
+            .NestedTypes.Single(t => t.Name == "ShipItemFishingRodPatches").Methods.Single(m => m.Name == "AttachHookType");
+        Assert(outer.IsStatic && outer.ReturnType.FullName == "System.Boolean" &&
+               outer.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(new[] { "PickupableItem", "ShipItemFishingRod", "UnityEngine.GameObject", "System.Boolean&" }),
+            "outer Harmony prefix signature differs from the native guard contract");
+        var calls = outer.Body.Instructions.Where(i => i.Operand is MethodReference).Select(i => ((MethodReference)i.Operand).Name).ToArray();
+        Assert(calls.Contains("SwappingLures") && calls.Contains("StartCoroutine") && calls.Contains("AttachLure") && calls.Contains("DestroyItem"),
+            "outer method must still own all destructive and visual effects; the coroutine-only guard is insufficient");
         var spawner = gameMod.MainModule.Types.Single(t => t.FullName == "BetterFishing.AddShopItems");
         var makeShop = spawner.Methods.Single(m => m.Name == "MakeShopItem" && m.Parameters.Count == 5);
         Assert(makeShop.Body.Instructions.Count(i => i.Operand is MethodReference mr && mr.Name == "get_mesh") == 1 &&

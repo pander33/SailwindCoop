@@ -89,6 +89,7 @@ namespace SailwindCoop.WorldServer
             walTx.RegisterReplayHandler(new NativeWaterWal(walTx));
             walTx.RegisterReplayHandler(new DeckChartWal(walTx));
             walTx.RegisterReplayHandler(new NativeShelfCheckoutWal(walTx));
+            walTx.RegisterReplayHandler(new SwapLureWal(walTx));
             walTx.AtomicIntents = new AtomicIntentWal(walTx, fixtureDomain);
             walTx.RegisterReplayHandler(walTx.AtomicIntents);
             if (economy != null)
@@ -218,7 +219,7 @@ namespace SailwindCoop.WorldServer
         private void RestoreReceiptIfMissing(WalRecord rec, uint domainRevision)
         {
             // These control/terminal frames have typed actor-stream outcomes, never legacy Applied receipts.
-            if (rec.OpKind == (ushort)WalOpKind.AtomicIntentV1 || rec.OpKind == (ushort)WalOpKind.ModWorldOperationV1 ||
+            if (rec.OpKind == (ushort)WalOpKind.AtomicIntentV1 || rec.OpKind == (ushort)WalOpKind.ModWorldOperationV1 || rec.OpKind == (ushort)WalOpKind.SwapLureV1 ||
                 rec.ClientRequestGuid == Guid.Empty || NativeConsumptionWal.IsInternalProgressRecord(rec) ||
                 _receipts.HasReceiptAtLeast(rec.PlayerId, rec.ClientRequestGuid, rec.OperationId)) return;
             _receipts.Add(new OperationReceiptRecord
@@ -365,7 +366,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("WAL apply advanced beyond its operation id.");
                 receiptRec.DomainRevision = _db.DomainRevision;
                 // Mod operations use the durable (actor, mod, request) history, not the shared (actor, request) cache.
-                if (kind != WalOpKind.ModWorldOperationV1) _receipts.Add(receiptRec);
+                if (kind != WalOpKind.ModWorldOperationV1 && kind != WalOpKind.SwapLureV1) _receipts.Add(receiptRec);
             });
 
             return new OperationReceiptMsg
