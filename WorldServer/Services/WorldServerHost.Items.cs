@@ -620,7 +620,12 @@ namespace SailwindCoop.WorldServer
             else if (isNew)
             {
                 Database.Items[iid] = rec;
-                if (sp.StarterItem && boundVessel != null && boundVessel.OriginalOwnerPlayerId != Guid.Empty)
+                if (sp.StarterItem && boundVessel != null && HostCrewRecord.UsesCrewItemAccess(Database, boundVessel.OwnerCrewId))
+                {
+                    ItemAccessPolicyEngine.SetAccess(rec, ItemAccessMode.Crew, boundVessel.OwnerCrewId);
+                    PublishOwnership(rec);
+                }
+                else if (sp.StarterItem && boundVessel != null && boundVessel.OriginalOwnerPlayerId != Guid.Empty)
                 {
                     rec.AccessMode = ItemAccessMode.Personal;
                     rec.OwnerPlayerId = boundVessel.OriginalOwnerPlayerId;

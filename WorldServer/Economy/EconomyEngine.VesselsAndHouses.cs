@@ -225,7 +225,7 @@ namespace SailwindCoop.WorldServer
             {
                 ResolveActiveWallet(buyer, out CrewRecord sharedCrew)[currency] -= price;
                 crewId = buyer.CrewId;
-                if (sharedCrew != null) originalOwner = Guid.Empty;
+                if (sharedCrew != null) originalOwner = HostCrewPurchaseOwner(crewId);
             }
             if (_db.Markets.TryGetValue(portId, out PortMarketRecord port))
             {
@@ -545,7 +545,7 @@ namespace SailwindCoop.WorldServer
                     (_db.Crews.TryGetValue(targetCrewId, out CrewRecord buyerCrew) &&
                      buyerCrew.UseSharedTreasury &&
                      (buyerCrew.IsExplicitTeam || buyerCrew.IsGlobalSingleCrew || buyerCrew.MemberPlayerIds.Count > 1));
-                Guid originalOwner = buyerInSharedTeam ? Guid.Empty : buyerPlayerId;
+                Guid originalOwner = buyerInSharedTeam ? HostCrewPurchaseOwner(targetCrewId) : buyerPlayerId;
 
                 if (_db.TryGetVesselByBoatIndex(boatIndex, out VesselRecord existing))
                 {
@@ -622,6 +622,7 @@ namespace SailwindCoop.WorldServer
                 if (!_db.Vessels.TryGetValue(vesselId, out var vessel) || vessel.IsStored || !vessel.StarterSetPending ||
                     templates == null || templates.Length == 0 || templates.Length > StarterItemTemplate.MaxCount)
                     return null;
+                bool hostCrewStarter = HostCrewRecord.UsesCrewItemAccess(_db, vessel.OwnerCrewId);
                 var ids = PeekNextItemIds(templates.Length);
                 var items = new ItemRecord[templates.Length];
                 for (int i = 0; i < items.Length; i++)
@@ -633,8 +634,10 @@ namespace SailwindCoop.WorldServer
                     items[i] = new ItemRecord
                     {
                         ItemId = ids[i], PrefabIndex = t.PrefabIndex,
-                        OwnerPlayerId = vessel.OriginalOwnerPlayerId,
-                        AccessMode = vessel.OriginalOwnerPlayerId == Guid.Empty ? ItemAccessMode.Public : ItemAccessMode.Personal,
+                        OwnerPlayerId = hostCrewStarter ? Guid.Empty : vessel.OriginalOwnerPlayerId,
+                        OwnerCrewId = hostCrewStarter ? vessel.OwnerCrewId : Guid.Empty,
+                        AccessMode = hostCrewStarter ? ItemAccessMode.Crew :
+                            vessel.OriginalOwnerPlayerId == Guid.Empty ? ItemAccessMode.Public : ItemAccessMode.Personal,
                         Placement = ItemPlacementKind.VesselDeck, VesselId = vesselId,
                         LocalPos = t.BoatLocalPos, LocalRot = t.BoatLocalRot,
                         LastConfirmedKind = SupportAnchorKind.Vessel, LastConfirmedVesselId = vesselId,
@@ -1128,7 +1131,7 @@ namespace SailwindCoop.WorldServer
                 Guid vid = Guid.NewGuid();
                 bool usedSharedTreasury = sharedCrew != null;
                 Guid walletCrewId = sharedCrew != null ? sharedCrew.CrewId : Guid.Empty;
-                Guid origOwner = (IsSingleCrewMode || usedSharedTreasury) ? Guid.Empty : playerId;
+                Guid origOwner = (IsSingleCrewMode || usedSharedTreasury) ? HostCrewPurchaseOwner(crew.CrewId) : playerId;
                 opId = CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseCloneVessel, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
@@ -1480,6 +1483,8 @@ namespace SailwindCoop.WorldServer
             _db.OwnedHouses[houseIdx] = crewId;
             if (!usedSharedTreasury && playerId != Guid.Empty && (useTreasury.HasValue || !IsSingleCrewMode))
                 _db.OwnedHouseOriginalBuyers[houseIdx] = playerId;
+            else if (usedSharedTreasury && HostCrewPurchaseOwner(crewId) is Guid owner && owner != Guid.Empty)
+                _db.OwnedHouseOriginalBuyers[houseIdx] = owner;
             else
                 _db.OwnedHouseOriginalBuyers.Remove(houseIdx);
             _db.PersistHousesSidecar();

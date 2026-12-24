@@ -471,6 +471,8 @@ namespace SailwindCoop.WorldServer
         {
             lock (_txLock)
             {
+                if (HostCrewRecord.Read(_db)?.OwnerPlayerId == playerId)
+                    throw new InvalidOperationException("The original host crew owner cannot be purged.");
                 int pvCount = purgeVessels != null ? purgeVessels.Count : 0;
                 int uvCount = unclaimVessels != null ? unclaimVessels.Count : 0;
                 int tiCount = tombstoneItems != null ? tombstoneItems.Count : 0;

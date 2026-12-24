@@ -239,7 +239,27 @@ namespace SailwindCoop.WorldServer
                     }
                 }
 
-                if (!_db.IsNewWorld && preserveExistingWorldSpawn && _db.Vessels.Count > 0)
+                var host = HostCrewRecord.Read(_db);
+                if (host != null && host.OwnerPlayerId != playerId)
+                {
+                    // Do not complete a first guest spawn before the owner's imported crew exists.
+                    // The owner's next join completes the pending import and enables retry.
+                    if (host.CrewId == Guid.Empty || !_db.Crews.ContainsKey(host.CrewId)) return false;
+                    if (kind == 1)
+                    {
+                        if (!_db.Vessels.TryGetValue(requestedVesselId, out var crewVessel) ||
+                            crewVessel.IsStored || crewVessel.OwnerCrewId != host.CrewId)
+                            return false;
+                        spawnAboardVessel = true;
+                        spawnVesselId = crewVessel.VesselId;
+                        spawnBoatIdx = crewVessel.BoatIndex;
+                        spawnPos = new Vector3(0f, 1.8f, 0f);
+                        spawnRot = Quaternion.identity;
+                        affectedVessel = crewVessel;
+                    }
+                    claimPrivateImport = false;
+                }
+                else if (!_db.IsNewWorld && preserveExistingWorldSpawn && _db.Vessels.Count > 0)
                 {
                     bool reclaimingOrphanedImport = !isSingle && HasOrphanedImportedAssetsLocked();
                     if (!_db.ImportedCurrencyClaimed && (anyOtherSpawned == 0 || reclaimingOrphanedImport))
@@ -508,6 +528,16 @@ namespace SailwindCoop.WorldServer
                     error = "Player crew not found.";
                     return false;
                 }
+                if (HostCrewRecord.IsPendingOwner(_db, actorPlayerId))
+                {
+                    error = "The original owner's import must finish before editing the host crew.";
+                    return false;
+                }
+                if (HostCrewRecord.ForCrew(_db, crew.CrewId) is HostCrewRecord mark && mark.OwnerPlayerId != actorPlayerId)
+                {
+                    error = "Only the owner can edit the host crew.";
+                    return false;
+                }
                 if (crew.IsExplicitTeam && crew.MemberPlayerIds.Count > 1 &&
                     crew.LeaderPlayerId != Guid.Empty && crew.LeaderPlayerId != actorPlayerId)
                 {
@@ -550,6 +580,11 @@ namespace SailwindCoop.WorldServer
                 if (player.CrewId == targetCrewId)
                     return true;
 
+                if (HostCrewRecord.IsPendingOwner(_db, playerId) || HostCrewRecord.ForCrew(_db, player.CrewId)?.OwnerPlayerId == playerId)
+                {
+                    error = "The owner must remain in the host crew.";
+                    return false;
+                }
                 Guid prevCrewId = player.CrewId;
                 string prevCrewName = _db.Crews.TryGetValue(prevCrewId, out CrewRecord prevCrewObj) ? (prevCrewObj?.Name ?? "") : "";
                 if (targetCrew.MemberPlayerIds.Count >= CrewRosterStateMsg.MaxMembers)
@@ -592,6 +627,11 @@ namespace SailwindCoop.WorldServer
                 if (oldCrew.IsGlobalSingleCrew)
                 {
                     error = "Cannot leave the global crew in single_crew mode.";
+                    return false;
+                }
+                if (HostCrewRecord.IsPendingOwner(_db, departingPlayerId) || HostCrewRecord.ForCrew(_db, oldCrew.CrewId)?.OwnerPlayerId == departingPlayerId)
+                {
+                    error = "The owner must remain in the host crew.";
                     return false;
                 }
                 bool isKick = actorPlayerId != departingPlayerId;
@@ -644,6 +684,11 @@ namespace SailwindCoop.WorldServer
                     error = "Target member not found.";
                     return false;
                 }
+                if (HostCrewRecord.ForCrew(_db, crew.CrewId) is HostCrewRecord mark && mark.OwnerPlayerId != targetPlayerId)
+                {
+                    error = "The owner is always the host crew leader.";
+                    return false;
+                }
                 if (!bypassLeaderCheck &&
                     (actorPlayerId == Guid.Empty ||
                      !_db.Players.TryGetValue(actorPlayerId, out PlayerRecord actor) ||
@@ -676,6 +721,16 @@ namespace SailwindCoop.WorldServer
                 if (!_db.Crews.TryGetValue(crewId, out CrewRecord crew))
                 {
                     error = "Crew not found.";
+                    return false;
+                }
+                if (HostCrewRecord.IsPendingOwner(_db, crew.LeaderPlayerId))
+                {
+                    error = "The original owner's import must finish before enabling shared money.";
+                    return false;
+                }
+                if (HostCrewRecord.ForCrew(_db, crewId) is HostCrewRecord mark && mark.OwnerPlayerId != actorPlayerId)
+                {
+                    error = "Only the owner can toggle shared money.";
                     return false;
                 }
                 if (sharedTreasury && !crew.IsExplicitTeam && !crew.IsGlobalSingleCrew && crew.MemberPlayerIds.Count <= 1)
@@ -726,6 +781,11 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
 
+                if (HostCrewRecord.Read(_db)?.OwnerPlayerId == playerId)
+                {
+                    error = "The original owner cannot be reset while this host world exists.";
+                    return false;
+                }
                 var removeVessels = new List<Guid>();
                 var unclaimVessels = new List<Guid>();
                 bool disbandsCrew = false;
@@ -881,6 +941,11 @@ namespace SailwindCoop.WorldServer
                     error = "Player or crew not found.";
                     return false;
                 }
+                if (HostCrewRecord.ForCrew(_db, crew.CrewId) != null)
+                {
+                    error = HostCrewMoney.NoDeposit;
+                    return false;
+                }
                 if (!((IsSingleCrewMode && crew.IsGlobalSingleCrew) || (crew.UseSharedTreasury && (crew.IsExplicitTeam || crew.IsGlobalSingleCrew || crew.MemberPlayerIds.Count > 1))))
                 {
                     error = "Join or enable shared crew treasury before depositing.";
@@ -932,6 +997,11 @@ namespace SailwindCoop.WorldServer
                     !_db.Crews.TryGetValue(actor.CrewId, out CrewRecord crew))
                 {
                     error = "Player or crew not found.";
+                    return false;
+                }
+                if (HostCrewRecord.ForCrew(_db, crew.CrewId) != null)
+                {
+                    error = HostCrewMoney.NoDeposit;
                     return false;
                 }
                 bool sharedActive = crew.UseSharedTreasury && (crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1);
@@ -1028,6 +1098,9 @@ namespace SailwindCoop.WorldServer
                         aboard, sVid, sBIdx, sPos, sRot, claimAll, markImp, rep, grantStarter, claimPrivateImport);
                     break;
                 }
+                case CrewMutationSubOp.EnsureHostCrew:
+                    ApplyEnsureHostCrew(new Guid(br.ReadBytes(16)), new Guid(br.ReadBytes(16)));
+                    break;
                 case CrewMutationSubOp.ClaimPendingVanillaOwnerImport:
                     ApplyPendingVanillaOwnerImport(new Guid(br.ReadBytes(16)));
                     break;
@@ -1734,6 +1807,7 @@ namespace SailwindCoop.WorldServer
             if (claimPrivateImport) VanillaOwnerImport.Apply(_db, pr, crew);
             if (grantStarterBoat)
                 pr.StarterBoatGranted = true;
+            JoinHostCrewOnFirstSpawn(pr);
         }
 
         private void ApplyClaimStarterBoat(
@@ -1864,6 +1938,11 @@ namespace SailwindCoop.WorldServer
             PromoteToExplicitTeam(crew, leaderPlayerId);
             crew.Name = cleanName;
             if (crew.LeaderPlayerId == Guid.Empty) crew.LeaderPlayerId = leaderPlayerId;
+            if (HostCrewRecord.ForCrew(_db, crewId) is HostCrewRecord mark)
+            {
+                HostCrewMoney.Toggle(_db, mark, crew, sharedTreasury);
+                return;
+            }
             crew.UseSharedTreasury = sharedTreasury;
             bool nowUsingTreasury = crew.UseSharedTreasury && (crew.IsExplicitTeam || crew.IsGlobalSingleCrew || crew.MemberPlayerIds.Count > 1);
             if (!wasUsingTreasury && nowUsingTreasury)
@@ -1921,7 +2000,11 @@ namespace SailwindCoop.WorldServer
             if (_db.Crews.TryGetValue(oldCrewId, out CrewRecord oldCrew))
             {
                 bool oldUsingTreasury = oldCrew.UseSharedTreasury && (oldCrew.IsExplicitTeam || oldCrew.IsGlobalSingleCrew || oldCrew.MemberPlayerIds.Count > 1);
-                if (oldUsingTreasury) RestorePlayerReserve(pr);
+                if (oldUsingTreasury)
+                {
+                    if (HostCrewRecord.ForCrew(_db, oldCrewId) != null) HostCrewMoney.Restore(pr);
+                    else RestorePlayerReserve(pr);
+                }
                 oldCrew.MemberPlayerIds.Remove(playerId);
 
                 MoveVesselsOnCrewChange(oldCrew, targetCrew, playerId);
@@ -1974,7 +2057,10 @@ namespace SailwindCoop.WorldServer
                 targetCrew.MemberPlayerIds.Add(playerId);
 
             if (targetCrew.UseSharedTreasury)
-                FreezePlayerToReserve(pr);
+            {
+                if (HostCrewRecord.ForCrew(_db, targetCrewId) != null) HostCrewMoney.PutAside(pr);
+                else FreezePlayerToReserve(pr);
+            }
         }
 
         private void ApplyLeaveCrewToSolo(Guid playerId, Guid newSoloCrewId, string soloCrewName, bool cancel)
@@ -1984,7 +2070,10 @@ namespace SailwindCoop.WorldServer
             _db.Crews.TryGetValue(oldCrewId, out CrewRecord oldCrew);
 
             if (oldCrew != null && oldCrew.UseSharedTreasury)
-                RestorePlayerReserve(pr);
+            {
+                if (HostCrewRecord.ForCrew(_db, oldCrewId) != null) HostCrewMoney.Restore(pr);
+                else RestorePlayerReserve(pr);
+            }
 
             var soloCrew = new CrewRecord
             {
@@ -2101,6 +2190,11 @@ namespace SailwindCoop.WorldServer
         private void ApplySetCrewSharedTreasury(Guid crewId, bool sharedTreasury)
         {
             if (!_db.Crews.TryGetValue(crewId, out CrewRecord crew)) return;
+            if (HostCrewRecord.ForCrew(_db, crewId) is HostCrewRecord mark)
+            {
+                HostCrewMoney.Toggle(_db, mark, crew, sharedTreasury);
+                return;
+            }
             bool wasUsing = crew.UseSharedTreasury && (crew.IsExplicitTeam || crew.IsGlobalSingleCrew || crew.MemberPlayerIds.Count > 1);
             crew.UseSharedTreasury = sharedTreasury;
             bool nowUsing = crew.UseSharedTreasury && (crew.IsExplicitTeam || crew.IsGlobalSingleCrew || crew.MemberPlayerIds.Count > 1);

@@ -14,7 +14,8 @@ namespace SailwindCoop.WorldServer
         {
             if (!_db.Players.TryGetValue(buyerId, out PlayerRecord buyer)) return;
             ResolveActiveWallet(buyer, out CrewRecord shared);
-            bool team = shared != null || (mission && _db.Crews.TryGetValue(buyer.CrewId, out CrewRecord crew) &&
+            bool team = shared != null || HostCrewRecord.UsesCrewItemAccess(_db, buyer.CrewId) ||
+                (mission && _db.Crews.TryGetValue(buyer.CrewId, out CrewRecord crew) &&
                 (crew.IsExplicitTeam || crew.IsGlobalSingleCrew));
             SetAccess(item, team ? ItemAccessMode.Crew : ItemAccessMode.Personal, team ? buyer.CrewId : buyerId);
         }

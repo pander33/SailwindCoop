@@ -123,7 +123,8 @@ namespace SailwindCoop.Runtime
             _coop = coop;
             _window = window;
             _togglePause = coop.ToggleWorldPause;
-            _crew = new CrewMenu(new CrewHost(this));
+            _crew = new CrewMenu(new CrewHost(this), roster =>
+                _coop.EmbeddedHost?.UsesHostCrewWallet(_coop.Dedicated, roster.CrewId, roster.LocalPlayerId) == true);
             _settings = new GameCoopSettingsUI(coop, window, ReturnFromSettingsToCoopPage, RegisterScrollBackground);
         }
 
