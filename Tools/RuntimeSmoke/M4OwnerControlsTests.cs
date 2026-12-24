@@ -19,6 +19,7 @@ internal static class M4OwnerControlsTests
         test("M4 EmbeddedHostActionGateway routes through canonical controller, and wires LanGuests", TestWave7HostActionsAndLanConfig);
         test("Embedded guests are offered mod files only when the owner shares them; Friends only needs a friend check", TestGuestSharingAndFriendPolicy);
         test("M4 Host menus share one guarded start and stop path in every edition", TestHostMenus);
+        test("M4 Host setup reserves five fixed rows and a bounded caption across every Access mode", TestHostAccessLayout);
     }
 
     private static void TestOwnerRetryDeadline()
@@ -258,6 +259,82 @@ internal static class M4OwnerControlsTests
         });
     }
 
+    private static void TestHostAccessLayout()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var native = plugin.MainModule.GetType("SailwindCoop.Runtime.GameMenuUI");
+        var window = plugin.MainModule.GetType("SailwindCoop.Runtime.CoopMenuUI");
+        bool Calls(TypeDefinition type, string method, string target) =>
+            type.Methods.Single(m => m.Name == method).Body.Instructions.Any(i =>
+                i.Operand is MethodReference call && call.Name == target);
+        bool UsesField(string method, string field) => native.Methods.Single(m => m.Name == method).Body.Instructions.Any(i =>
+            i.Operand is FieldReference member && member.Name == field);
+        object Constant(string name) => native.Fields.Single(f => f.Name == name).Constant;
+        int slots = (int)Constant("Rows"), width = (int)Constant("BodyWidth"), lines = (int)Constant("HostSetupBodyLines");
+        Assert(slots == 5 && lines == 3 && (float)Constant("HostSetupBodyY") > (float)Constant("BodyY") &&
+            (float)Constant("HostSetupBodyScale") < (float)Constant("BodyScale"), "caption has reserved space above five rows");
+        Assert(Calls(native, "HostSetup", "BuildHostSetupRows") && Calls(native, "HostSetup", "ParchmentDetails") &&
+            UsesField("HostSetup", "_hostSetupLayout") && UsesField("BeginPage", "_hostSetupLayout") &&
+            UsesField("Show", "_hostSetupLayout") && UsesField("Show", "_bodyAnchor") && Calls(native, "Show", "set_anchor"),
+            "use the compact top-anchored layout only in main Host setup, restoring other pages");
+        Assert(Calls(window, "DrawHostSetup", "set_enabled") && Calls(window, "DrawHostSetup", "Height"),
+            "F8 reserves height and disables LAN controls instead of removing them");
+        Program.WithRuntimeAssembly(asm =>
+        {
+            const System.Reflection.BindingFlags inst = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            const System.Reflection.BindingFlags stat = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+            var menuType = asm.GetType(native.FullName, true);
+            var setupType = asm.GetType("SailwindCoop.Runtime.HostPreviewSetup", true);
+            var worldType = asm.GetType("SailwindCoop.WorldServer.EmbeddedOwnedWorldSummary", true);
+            var worlds = Array.CreateInstance(worldType, 1);
+            Guid id = Guid.NewGuid();
+            const string refusal = "The selected world requires standalone Dedicated because it uses server plugins.";
+            worlds.SetValue(Activator.CreateInstance(worldType, inst, null,
+                new object[] { id, id.ToString("N"), "A very long world name", 1L, 1, 12f, false, false, false, refusal, "" }, null), 0);
+            object setup = Activator.CreateInstance(setupType, inst, null, new object[] { worlds, null, 1, 7777 }, null);
+            var next = setupType.GetMethod("NextAccess", inst);
+            var rowsMethod = menuType.GetMethod("BuildHostSetupRows", stat);
+            var wrap = menuType.GetMethod("Wrap", stat);
+            object Read(string name) => setupType.GetProperty(name, inst).GetValue(setup);
+            string Text(bool valid) => (string)setupType.GetMethod("ParchmentDetails", inst).Invoke(setup, new object[] { valid });
+            string Wrap(string body) => (string)wrap.Invoke(null, new object[] { body, width, lines });
+            bool Valid() => (bool)setupType.GetMethod("TryOptions", inst).Invoke(setup, new object[] { null });
+            int lanOpens = 0;
+            Action noop = () => { };
+            Action<Action> change = action => action();
+            string[] modes = { "Owner only", "This PC", "LAN / VPN", "Steam friends", "LAN + Steam friends" };
+            for (int i = 0; i < modes.Length; i++)
+            {
+                Assert(Read("Access").Equals(modes[i]) && Valid(), modes[i]);
+                var rows = (Array)rowsMethod.Invoke(null, new object[] { setup, "None", change, noop, noop, (Action)(() => lanOpens++) });
+                Assert(rows.Length == slots, "every mode occupies all five fixed coordinates");
+                object Value(int row, string field) => rows.GetValue(row).GetType().GetField(field, inst).GetValue(rows.GetValue(row));
+                Assert(new[] { "World: New world", "From Solo...", "Access: " + modes[i], "Passcode: None", "LAN settings..." }
+                    .SequenceEqual(Enumerable.Range(0, slots).Select(n => (string)Value(n, "Label"))), "row order must not shift");
+                bool lan = (bool)Read("Lan");
+                Assert((bool)Value(4, "Enabled") == lan && (Value(4, "Action") != null) == lan,
+                    "the same LAN row is disabled and cannot act without LAN");
+                ((Action)Value(4, "Action"))?.Invoke();
+                string body = Text(true);
+                string wrapped = Wrap(body);
+                Assert(wrapped == body && wrapped.Split('\n').Length <= 2 && !body.Contains("New world") &&
+                    body.Contains("UDP 7777") == lan, "every ordinary access caption fits above row zero without truncation: " + modes[i]);
+                if (lan)
+                {
+                    var port = setupType.GetField("Port", inst);
+                    port.SetValue(setup, "65536");
+                    Assert(!Valid() && Text(false) == "Enter a UDP port from 0 to 65535." && Wrap(Text(false)) == Text(false),
+                        "invalid port remains visible and blocks starting");
+                    port.SetValue(setup, "7777");
+                }
+                next.Invoke(setup, null);
+            }
+            Assert(lanOpens == 2 && Read("Access").Equals(modes[0]), "only the two LAN-enabled modes can open LAN settings");
+            setupType.GetMethod("NextWorld", inst).Invoke(setup, null);
+            Assert(!Valid() && Text(false) == refusal && Wrap(refusal).Replace('\n', ' ') == refusal,
+                "the selected world's refusal gets the caption, not truncated network details");
+        });
+    }
     private static void TestOwnerReconnectPolicy()
     {
         long clock = 10_000L; // 1000 ticks/sec -> 1 tick = 1 ms

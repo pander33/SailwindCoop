@@ -34,6 +34,18 @@ namespace SailwindCoop.Runtime
             Steam ? "Friends join by your Steam invitation. Steam must be running." :
             Audience == Audience.LocalGuests ? "Only clients on this PC can join." : "No guest connections.";
 
+        // The world name already has its own button. Do not spend a caption line repeating it.
+        internal string ParchmentDetails(bool valid)
+        {
+            if (World?.CanContinue == false) return Details;
+            if (!valid) return "Enter a UDP port from 0 to 65535.";
+            string summary = Lan && Steam ? "IP or Steam invite. Access rules apply." :
+                Lan ? "All interfaces. World access rules apply." :
+                Steam ? "Steam invite only. Steam must be running." : Details;
+            return Lan ? summary + "\nUDP " + Port + " · Up to " + Limit + " · LAN list " +
+                (Advertise ? "on" : "off") : summary;
+        }
+
         internal HostPreviewSetup(EmbeddedOwnedWorldSummary[] worlds, LocalInstanceSlot.Lease lease,
             int revision, int port)
         {
@@ -307,17 +319,21 @@ namespace SailwindCoop.Runtime
             if (GUILayout.Button("World: " + setup.Choice, _smallButton)) setup.NextWorld();
             if (GUILayout.Button("From Solo...", _smallButton)) OpenSoloImport(setup);
             if (GUILayout.Button("Access: " + setup.Access, _smallButton)) setup.NextAccess();
-            GUILayout.Label(setup.Details, _muted);
-            if (setup.Lan)
-            {
-                GUILayout.BeginHorizontal();
-                GUILayout.Label("UDP port (0 = auto)", _muted);
-                GUI.SetNextControlName("CoopMenuField_HostPort");
-                setup.Port = GUILayout.TextField(setup.Port, 5, _textField, GUILayout.Width(76f));
-                if (GUILayout.Button("Up to " + setup.Limit + " players", _smallButton)) setup.NextLimit();
-                GUILayout.EndHorizontal();
-                setup.Advertise = GUILayout.Toggle(setup.Advertise, "Show in LAN search");
-            }
+            // Fixed space for access hints and the LAN controls. Keep the IMGUI tree identical
+            // when Access is clicked, including on the MouseUp event before the next Layout.
+            if (setup.World?.CanContinue == false) GUILayout.Label(setup.Details, _muted);
+            else GUILayout.Label(setup.Details, _muted, GUILayout.Height(48f));
+            bool controlsEnabled = GUI.enabled;
+            GUI.enabled = controlsEnabled && setup.Lan;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("UDP port (0 = auto)", _muted);
+            GUI.SetNextControlName("CoopMenuField_HostPort");
+            string port = GUILayout.TextField(setup.Port, 5, _textField, GUILayout.Width(76f));
+            if (GUILayout.Button("Up to " + setup.Limit + " players", _smallButton)) setup.NextLimit();
+            GUILayout.EndHorizontal();
+            bool advertise = GUILayout.Toggle(setup.Advertise, "Show in LAN search");
+            GUI.enabled = controlsEnabled;
+            if (setup.Lan) { setup.Port = port; setup.Advertise = advertise; }
             GUILayout.BeginHorizontal();
             GUILayout.Label("Passcode", _muted, GUILayout.Width(CaptionWidth));
             GUI.SetNextControlName("CoopMenuField_HostPasscode");
@@ -325,7 +341,8 @@ namespace SailwindCoop.Runtime
             GUILayout.EndHorizontal();
             GUILayout.Label("Use the existing world passcode if set. A new code applies to this session only.", _muted);
             bool valid = setup.TryOptions(out _);
-            if (!valid && setup.World?.CanContinue != false) GUILayout.Label("Enter a UDP port from 0 to 65535.", _muted);
+            GUILayout.Label(!valid && setup.World?.CanContinue != false ? "Enter a UDP port from 0 to 65535." : " ",
+                _muted, GUILayout.Height(24f));
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Back", _smallButton)) CloseHostSetup();
             bool enabled = GUI.enabled;

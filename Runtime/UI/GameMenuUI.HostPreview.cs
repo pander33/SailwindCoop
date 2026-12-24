@@ -98,20 +98,26 @@ namespace SailwindCoop.Runtime
                 primary = new Entry("Done", () => Change(() => _lanOptions = null));
                 return setup.Access + " · Includes the owner. The world's player limit still applies.";
             }
-            rows.Add(new Entry("World: " + Clip(setup.Choice, RowWidth - 7), () => Change(setup.NextWorld)));
-            rows.Add(new Entry("From Solo...", () => Change(() => _window.OpenSoloImport(setup))));
-            rows.Add(new Entry("Access: " + setup.Access, () => Change(setup.NextAccess)));
-            rows.Add(new Entry("Passcode: " + code, () => Change(() => EditHostField(setup, false))));
-            if (setup.Lan)
-            {
-                rows.Add(new Entry("LAN settings...", () => Change(() => _lanOptions = setup)));
-            }
+            _hostSetupLayout = true;
+            rows.AddRange(BuildHostSetupRows(setup, code, Change,
+                () => _window.OpenSoloImport(setup), () => EditHostField(setup, false), () => _lanOptions = setup));
             bool valid = setup.TryOptions(out _);
             primary = new Entry(setup.StartLabel, () => { _window.StartHostPreview(setup); Refresh(); }, valid);
-            return setup.Choice + "\n" + (!valid && setup.World?.CanContinue != false
-                ? "Enter a UDP port from 0 to 65535." : setup.Details) +
-                (setup.Lan ? "\nUDP " + setup.Port + " · Up to " + setup.Limit + " · LAN list " +
-                    (setup.Advertise ? "on" : "off") : "");
+            return setup.ParchmentDetails(valid);
+        }
+
+        // Fixed row order and an explicitly disabled LAN slot avoid shifting the other controls.
+        private static Entry[] BuildHostSetupRows(HostPreviewSetup setup, string code, Action<Action> change,
+            Action openImport, Action editPasscode, Action openLanSettings)
+        {
+            return new[]
+            {
+                new Entry("World: " + Clip(setup.Choice, RowWidth - 7), () => change(setup.NextWorld)),
+                new Entry("From Solo...", () => change(openImport)),
+                new Entry("Access: " + setup.Access, () => change(setup.NextAccess)),
+                new Entry("Passcode: " + code, () => change(editPasscode)),
+                new Entry("LAN settings...", setup.Lan ? (Action)(() => change(openLanSettings)) : null, setup.Lan)
+            };
         }
 
         private string HostControls(List<Entry> rows, out Entry primary)

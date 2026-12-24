@@ -187,6 +187,7 @@ namespace SailwindCoop.Runtime
         {
             _heading = "Co-op";
             _rowsFromTop = false;
+            _hostSetupLayout = false;
             SetPager(0, 1, null);
         }
 

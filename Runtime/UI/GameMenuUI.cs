@@ -58,6 +58,10 @@ namespace SailwindCoop.Runtime
         // The page is a copy of the game's recovery page; these places on it were tried in game 0.39.
         private const float BodyY = 1.25f, FirstRowY = 0.82f, RowStep = 0.255f, PrimaryY = -0.48f, BackY = -0.82f, FrontZ = -0.10f;
         private const float LabelZ = -0.06f, VersionX = -0.84f, VersionY = -0.88f, VersionScale = 0.0095f;
+        private const float BodyScale = 0.013f;
+        // Host setup always has five rows. Its compact, top-anchored caption must fit above row zero.
+        private const int HostSetupBodyLines = 3;
+        private const float HostSetupBodyY = 1.30f, HostSetupBodyScale = 0.0115f;
 
         internal static readonly Color InkColor = Color.black;
         internal static readonly Color HintInkColor = Color.black;
@@ -84,6 +88,8 @@ namespace SailwindCoop.Runtime
         private StartMenu _menu;
         private GameObject _kit, _startUI, _settingsUI, _recoveryUI, _confirmQuitUI, _page, _pausePage, _pauseBack, _titleEntry;
         private TextMesh _body, _pauseTitle, _pauseBody;
+        private TextAnchor _bodyAnchor;
+        private bool _hostSetupLayout;
         private readonly Row[] _rows = new Row[Rows];
         private readonly Row[] _pauseRows = new Row[PauseRows];
         private Row _primary;
@@ -788,7 +794,8 @@ namespace SailwindCoop.Runtime
             StyleParchmentText(_body, pageTitle);
             Transform body = _body.transform;
             body.localPosition = new Vector3(body.localPosition.x, BodyY, LabelZ);
-            body.localScale = Vector3.one * 0.013f;
+            body.localScale = Vector3.one * BodyScale;
+            _bodyAnchor = _body.anchor;
 
             GameObject versionObj = UnityEngine.Object.Instantiate(_body.gameObject, page);
             versionObj.name = "version label";
@@ -2060,7 +2067,13 @@ namespace SailwindCoop.Runtime
         private void Show(string body, List<Entry> rows, Entry primary)
         {
             if (_pageTitle != null) _pageTitle.text = _heading;
-            _body.text = Wrap(WithPageNumber(body), BodyWidth, BodyLines);
+            // Explicitly restore the copied native layout when leaving Host setup.
+            _body.anchor = _hostSetupLayout ? TextAnchor.UpperCenter : _bodyAnchor;
+            Transform bodyTransform = _body.transform;
+            bodyTransform.localPosition = new Vector3(bodyTransform.localPosition.x,
+                _hostSetupLayout ? HostSetupBodyY : BodyY, LabelZ);
+            bodyTransform.localScale = Vector3.one * (_hostSetupLayout ? HostSetupBodyScale : BodyScale);
+            _body.text = Wrap(WithPageNumber(body), BodyWidth, _hostSetupLayout ? HostSetupBodyLines : BodyLines);
             // What is always offered stays at the bottom; an open list grows downwards instead.
             int first = _rowsFromTop ? 0 : Rows - Mathf.Min(rows.Count, Rows);
             _layoutChanged = false;
