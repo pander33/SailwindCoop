@@ -21,6 +21,43 @@ namespace SailwindCoop.Sync
     /// </summary>
     public sealed class ClientBootstrapSynthesizer
     {
+        internal SaveContainer OwnerPersonalSource { get; set; }
+
+        private sealed class CanonicalPersonalSource
+        {
+            internal SaveContainer Save;
+            internal string WorldId;
+            internal ulong Epoch;
+            internal int NativeQuestLength;
+            internal Func<bool> Current;
+        }
+        private CanonicalPersonalSource _canonicalPersonalSource;
+
+        internal void BindCanonicalOwnerPersonalSource(SaveContainer source, string worldId, ulong epoch,
+            int nativeQuestLength, Func<bool> current)
+        {
+            if (source == null || string.IsNullOrEmpty(worldId) || epoch == 0 || current == null)
+                throw new ArgumentException("An exact owner route and source are required.");
+            OwnerPersonalSource = source;
+            _canonicalPersonalSource = new CanonicalPersonalSource { Save = source, WorldId = worldId,
+                Epoch = epoch, NativeQuestLength = nativeQuestLength, Current = current };
+        }
+
+        private CanonicalPersonalSource TakeCanonicalOwnerPersonalSource(string worldId, ulong epoch)
+        {
+            var source = _canonicalPersonalSource;
+            bool same = ReferenceEquals(OwnerPersonalSource, source?.Save);
+            ClearOwnerPersonalSource();
+            return same && source != null && source.WorldId == worldId && source.Epoch == epoch && source.Current()
+                ? source : null;
+        }
+
+        private void ClearOwnerPersonalSource()
+        {
+            OwnerPersonalSource = null;
+            _canonicalPersonalSource = null;
+        }
+
         private const string NeutralTemplateMarker = "SW_NEUTRAL_TEMPLATE_V1";
 
         // Both streams are ReliableOrdered and start at chunk 0. Keep only actual
@@ -434,6 +471,17 @@ namespace SailwindCoop.Sync
 
         public bool OnJoinBootstrapEnd(JoinBootstrapEndMsg msg, int coopSlot, Action<INetMessage, DeliveryMethod> send, bool skipDiskStage)
         {
+            bool requiredOwnerSource = _canonicalPersonalSource != null;
+            CanonicalPersonalSource canonical;
+            try { canonical = TakeCanonicalOwnerPersonalSource(_expectedWorldId, _expectedWorldEpoch); }
+            catch { canonical = null; }
+            if (requiredOwnerSource && canonical == null)
+            {
+                LastError = "The original owner save no longer matches this join. Restart hosting this save.";
+                SendBootstrapFailure(send);
+                return false;
+            }
+            var ownerSource = canonical?.Save;
             if (msg == null || msg.SessionId != _bootstrapSessionId || msg.BaselineTick != _bootstrapBaselineTick || !msg.Ok)
             {
                 LastError = msg != null && !msg.Ok && !string.IsNullOrEmpty(msg.Error)
@@ -499,9 +547,9 @@ namespace SailwindCoop.Sync
                 {
                     var deferred = new List<ItemRecord>();
                     synthesizedContainer = SynthesizeSaveContainer(_cachedTemplateBytes, decoded, deferred);
-                    if (deferred.Count > DeferredBootstrapSpawns<ItemRecord>.Capacity)
-                        throw new InvalidDataException("Too many stored items for a safe cold join. Ask the server operator to reduce the stored item count.");
-                    synthesized = SerializeContainer(synthesizedContainer);
+                    if (canonical != null)
+                        synthesizedContainer.quests = OwnerPersonalOverlay.CopyQuests(ownerSource.quests, synthesizedContainer.quests, canonical.NativeQuestLength);
+                    synthesized = CompleteJoinSaveBytes(synthesizedContainer, deferred, ownerSource);
                     _deferredSceneItems = deferred;
                 }
                 catch (Exception e)
@@ -570,6 +618,15 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        // Shared by the actual cold join and the offline byte-identity check, with no Unity scene or disk access.
+        private static byte[] CompleteJoinSaveBytes(SaveContainer container, List<ItemRecord> deferred,
+            SaveContainer ownerSource)
+        {
+            if (deferred.Count > DeferredBootstrapSpawns<ItemRecord>.Capacity)
+                throw new InvalidDataException("Too many stored items for a safe cold join. Ask the server operator to reduce the stored item count.");
+            OwnerPersonalOverlay.Apply(container, ownerSource);
+            return SerializeContainer(container);
+        }
         internal static bool MatchesDedicatedBootstrap(JoinBootstrapData decoded, string worldId, ulong epoch)
             => decoded != null && decoded.SchemaVersion == WorldDatabase.CurrentSchemaVersion &&
                epoch != 0UL && decoded.WorldEpoch == epoch &&
@@ -1988,6 +2045,7 @@ namespace SailwindCoop.Sync
 
         public void Reset()
         {
+            ClearOwnerPersonalSource();
             _templateChunks.Clear();
             _bootstrapChunks.Clear();
             _expectedTemplateSha = "";

@@ -37,6 +37,20 @@ namespace SailwindCoop.Sync
         public int[][] MissionWarehouses;
 
         public Dictionary<int, ChartData> ChartDataByInstanceId;
+        private readonly Dictionary<int, int> _chartPrefabs = new Dictionary<int, int>();
+        internal void RecordChartRead(int instanceId, int prefabIndex, ChartData data)
+        {
+            if (data == null || instanceId <= 0) return; // unavailable, not an observed erasure
+            if (ChartDataByInstanceId == null) ChartDataByInstanceId = new Dictionary<int, ChartData>();
+            _chartPrefabs[instanceId] = prefabIndex;
+            ChartDataByInstanceId[instanceId] = OwnerPersonalOverlay.CopyChart(data);
+        }
+        internal bool TryReadChart(int id, int prefab, out ChartData chart)
+        {
+            chart = null;
+            return _chartPrefabs.TryGetValue(id, out int sourcePrefab) && sourcePrefab == prefab &&
+                ChartDataByInstanceId != null && ChartDataByInstanceId.TryGetValue(id, out chart);
+        }
         public Dictionary<int, HullDirtEntry> DirtBySceneIndex;
     }
 
@@ -190,7 +204,7 @@ namespace SailwindCoop.Sync
                 List<SaveablePrefab> prefabs = SaveLoadManager.instance.GetCurrentPrefabs();
                 if (prefabs != null && prefabs.Count > 0)
                 {
-                    var charts = new Dictionary<int, ChartData>();
+
                     for (int i = 0; i < prefabs.Count; i++)
                     {
                         SaveablePrefab sp = prefabs[i];
@@ -198,10 +212,9 @@ namespace SailwindCoop.Sync
                         SavePrefabData data = null;
                         try { data = sp.PrepareSaveData(); } catch { }
                         if (data != null && data.chartData != null)
-                            charts[sp.instanceId] = data.chartData;
+                            overlay.RecordChartRead(sp.instanceId, data.prefabIndex, data.chartData);
                     }
-                    if (charts.Count > 0)
-                        overlay.ChartDataByInstanceId = charts;
+
                 }
             });
 
@@ -312,23 +325,25 @@ namespace SailwindCoop.Sync
         private static void ApplyDiskPersonalFallback(SaveContainer container, SaveContainer personal)
         {
             if (personal.savedMissions != null) container.savedMissions = personal.savedMissions;
-            if (personal.loggedMissions != null) container.loggedMissions = personal.loggedMissions;
-            if (personal.tradeReceipts != null) container.tradeReceipts = personal.tradeReceipts;
-            if (personal.quests != null) container.quests = personal.quests;
-            if (personal.playerKnownPrices != null) container.playerKnownPrices = personal.playerKnownPrices;
-            if (personal.currencyDayLogs != null) container.currencyDayLogs = personal.currencyDayLogs;
-            if (personal.dayLogs != null) container.dayLogs = personal.dayLogs;
+            OwnerPersonalOverlay.CopyDiskFields(container, personal);
             MergeModData(container, personal.modData, preserveDiceJournal: false);
         }
 
         private static void ApplyLiveOverlay(SaveContainer container, LiveSceneExportOverlay live)
         {
             if (live.SavedMissions != null) container.savedMissions = live.SavedMissions;
-            if (live.LoggedMissions != null) container.loggedMissions = live.LoggedMissions;
-            if (live.TradeReceipts != null) container.tradeReceipts = live.TradeReceipts;
-            if (live.Quests != null) container.quests = live.Quests;
-            if (live.PlayerKnownPrices != null) container.playerKnownPrices = live.PlayerKnownPrices;
-            if (live.CurrencyDayLogs != null) container.currencyDayLogs = live.CurrencyDayLogs;
+            if (live.LoggedMissions != null && (OwnerPersonalOverlay.HasContent(live.LoggedMissions) || !OwnerPersonalOverlay.HasContent(container.loggedMissions)))
+                container.loggedMissions = OwnerPersonalOverlay.Copy(live.LoggedMissions);
+            if (live.TradeReceipts != null && (OwnerPersonalOverlay.HasContent(live.TradeReceipts) || !OwnerPersonalOverlay.HasContent(container.tradeReceipts)))
+                container.tradeReceipts = OwnerPersonalOverlay.Copy(live.TradeReceipts);
+            if (live.Quests?.Length > 0)
+                container.quests = OwnerPersonalOverlay.HasContent(live.Quests) || !OwnerPersonalOverlay.HasContent(container.quests)
+                    ? OwnerPersonalOverlay.CopyQuests(live.Quests, container.quests)
+                    : OwnerPersonalOverlay.CopyQuests(container.quests, null, live.Quests.Length);
+            if (live.PlayerKnownPrices != null && (OwnerPersonalOverlay.HasContent(live.PlayerKnownPrices) || !OwnerPersonalOverlay.HasContent(container.playerKnownPrices)))
+                container.playerKnownPrices = OwnerPersonalOverlay.Copy(live.PlayerKnownPrices);
+            if (live.CurrencyDayLogs != null && (OwnerPersonalOverlay.HasContent(live.CurrencyDayLogs) || !OwnerPersonalOverlay.HasContent(container.currencyDayLogs)))
+                container.currencyDayLogs = OwnerPersonalOverlay.Copy(live.CurrencyDayLogs);
 
             if (live.HasWind) container.wind = live.Wind;
             if (live.HasMoonPhase) container.moonPhase = live.MoonPhase;
@@ -372,33 +387,11 @@ namespace SailwindCoop.Sync
             if (container.savedPrefabs == null || container.savedPrefabs.Count == 0)
                 return;
 
-            Dictionary<int, ChartData> diskCharts = null;
-            if (diskFallback != null && diskFallback.savedPrefabs != null)
-            {
-                for (int i = 0; i < diskFallback.savedPrefabs.Count; i++)
-                {
-                    SavePrefabData sp = diskFallback.savedPrefabs[i];
-                    if (sp != null && sp.instanceId > 0 && sp.chartData != null)
-                    {
-                        if (diskCharts == null) diskCharts = new Dictionary<int, ChartData>();
-                        diskCharts[sp.instanceId] = sp.chartData;
-                    }
-                }
-            }
-
-            Dictionary<int, ChartData> liveCharts = live != null ? live.ChartDataByInstanceId : null;
-            if (liveCharts == null && diskCharts == null)
-                return;
-
-            for (int i = 0; i < container.savedPrefabs.Count; i++)
-            {
-                SavePrefabData sp = container.savedPrefabs[i];
-                if (sp == null || sp.instanceId <= 0) continue;
-                if (liveCharts != null && liveCharts.TryGetValue(sp.instanceId, out ChartData liveChart) && liveChart != null)
-                    sp.chartData = liveChart;
-                else if (sp.chartData == null && diskCharts != null && diskCharts.TryGetValue(sp.instanceId, out ChartData diskChart) && diskChart != null)
-                    sp.chartData = diskChart;
-            }
+            if (diskFallback != null) OwnerPersonalOverlay.CopyDiskCharts(container, diskFallback);
+            if (live == null) return;
+            foreach (var item in container.savedPrefabs)
+                if (item != null && live.TryReadChart(item.instanceId, item.prefabIndex, out var chart))
+                    item.chartData = OwnerPersonalOverlay.CopyChart(chart);
         }
 
         private static void MergeVanillaHullDirt(SaveContainer container, LiveSceneExportOverlay live, SaveContainer diskFallback)

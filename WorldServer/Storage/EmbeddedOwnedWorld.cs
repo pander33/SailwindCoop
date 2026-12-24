@@ -53,6 +53,7 @@ namespace SailwindCoop.WorldServer
         internal string WorldDirectory { get; }
         internal string WorldId { get; }
         internal long Generation { get; }
+        internal ulong Epoch => _epoch;
         internal bool IsNew => _fingerprint == null;
 
         internal bool MatchesListing(EmbeddedOwnedWorldSummary displayed) =>
