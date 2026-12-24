@@ -54,6 +54,7 @@ These ideas are not decided yet.
 
 - **Session rules:** presets for a world, such as who can pause it, how fast food and water run out, whether thrown items knock players down, and whether dice stakes are allowed.
 - **Sleeping with an idle crewmate:** a player who is away from the keyboard would no longer keep the crew from skipping the night together.
+- **Player weight on a boat:** an optional setting for how much each player adds to a boat. The game uses 160 kg per player, which a small boat notices with a crew aboard; a lower value would make the boat sit higher and heel less. Every player would need the same value.
 
 ## For mod authors
 
