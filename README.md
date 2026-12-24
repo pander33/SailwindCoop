@@ -88,6 +88,7 @@ The Dedicated server saves character progress, including needs, belt and money.
 - [Multiplayer Guide](MULTIPLAYER_GUIDE.md) - gameplay, joining a server, teams, voice chat and deck dice.
 - [Dedicated Server Guide](Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
 - [Mod Compatibility](MOD_COMPATIBILITY.md) - supported third-party mods, out-of-the-box compatibility and shared settings.
+- [Roadmap](ROADMAP.md) - what is planned after the first release with in-game hosting.
 - [Mod Network API Guide](docs/MOD_API_GUIDE.md) - building co-op native mods with `SailwindCoop.ModApi` and `.NET 10` server plugins.
 
 ## Installation

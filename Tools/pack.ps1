@@ -158,7 +158,7 @@ function EditionDocument([string]$source, [string]$target, [string]$name) {
     }
     # These guides are also read on Thunderstore and outside a checked-out repository.
     # Pin only known project links to the matching release, preserving optional anchors.
-    $projectDocs = 'LICENSE|MULTIPLAYER_GUIDE\.md|MOD_COMPATIBILITY\.md|Server/README-SERVER\.md|docs/MOD_API_GUIDE\.md|docs/mod-api/README\.md|Tools/ModApiSdk/README-SDK-PACKAGE\.md'
+    $projectDocs = 'LICENSE|ROADMAP\.md|MULTIPLAYER_GUIDE\.md|MOD_COMPATIBILITY\.md|Server/README-SERVER\.md|docs/MOD_API_GUIDE\.md|docs/mod-api/README\.md|Tools/ModApiSdk/README-SDK-PACKAGE\.md'
     $projectLink = '(?<=\]\()(?<target>(?:\./)?(?:' + $projectDocs + '))(?=(?:#[^\s()]+)?\))'
     $text = [regex]::Replace($text, $projectLink, {
         param($match)
