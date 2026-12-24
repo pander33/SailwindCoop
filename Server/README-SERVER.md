@@ -96,6 +96,12 @@ docker run -d \
   sailwindcoop-server
 ```
 
+The server itself does not run as root. The container starts as root only to give the files in `/world`
+to the account that runs the server, so worlds made by older images keep working. That account is `app`
+(uid 1654), or the owner of the folder you mount at `/world`. With `--user` or `user:` in Compose this step
+is skipped, and that user needs write access to `/world`. If the log warns that the server runs as root,
+the mounted folder is not writable for that account: give the folder to an ordinary user.
+
 Run an ephemeral smoke check inside Docker:
 
 ```sh

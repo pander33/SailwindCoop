@@ -11,6 +11,7 @@ COPY libs/ libs/
 COPY Net/ Net/
 COPY Sync/ Sync/
 COPY WorldServer/ WorldServer/
+COPY Tools/Fixtures/ Tools/Fixtures/
 COPY ServerContracts/ ServerContracts/
 COPY Server/ Server/
 COPY ServerPlugins/ ServerPlugins/
@@ -29,11 +30,13 @@ WORKDIR /app
 COPY --from=build /app/publish/ /app/
 COPY Server/server.config.example.json /app/server.config.example.json
 COPY LICENSE /app/LICENSE
+COPY Server/docker-entrypoint.sh /app/docker-entrypoint.sh
 
-RUN mkdir -p /world && chmod 777 /world
+RUN mkdir -p /world && chown app:app /world && chmod 777 /world
 
 VOLUME ["/world"]
 EXPOSE 7777/udp
 
-ENTRYPOINT ["dotnet", "/app/SailwindCoop.Server.dll"]
+# Starts as root only to take over worlds made by older images, then drops to an ordinary account.
+ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
 CMD ["--world", "/world"]
