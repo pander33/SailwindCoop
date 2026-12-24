@@ -38,6 +38,15 @@ internal static class LanSearchTests
             Check(HostBookmarks.DedicatedWithoutLiveStatus(saved, _ => false).Count() == 1,
                 "saved row did not return after live status expired");
         });
+        test("Public server list takes addresses and skips comments, junk and the excess", () =>
+        {
+            var list = PublicServerListFormat.Parse("\uFEFF# comment\r\nsailwind-mp.online:7777\r\n\r\n10.0.0.2\nbad address\nhost:99999\n");
+            Check(list.Length == 2 && list[0].Address == "sailwind-mp.online" && list[0].Port == 7777 &&
+                  list[1].Address == "10.0.0.2" && list[1].Port == 7777 && list[1].IsDedicated, "parsed addresses");
+            var many = string.Join("\n", Enumerable.Range(1, 40).Select(i => "192.0.2." + i));
+            Check(PublicServerListFormat.Parse(many).Length == PublicServerListFormat.MaxServers, "list not capped");
+            Check(PublicServerListFormat.Parse(null).Length == 0, "no text");
+        });
         test("LAN search datagrams round-trip and reject anything else", () =>
         {
             var query = new NetDataWriter(); LanBeacon.WriteQuery(query);

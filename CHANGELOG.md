@@ -7,6 +7,7 @@ All notable user-facing changes are documented in this file.
 Target version **0.20.0**. Host a world from the game or join a Dedicated server. Use Sailwind **1.0.6** and matching client and server builds (protocol **144**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
 - Host from the game (new, still being tested): **Co-op → Host a world** starts or continues a co-op world inside your game, for yourself, for players on LAN or VPN, or for Steam friends. A co-op world can also be made from a copy of a solo save. The world runs while your game is open; finish with **Save and stop**.
+- The **Co-op** page now shows public servers, so a new player can join one without typing an address. The list is read from `servers.txt` in the mod's GitHub repository; turn it off with `Network.PublicServers`.
 - Joining and playing on a Dedicated server is now encrypted, including the passcode, player name, admin commands and voice. The client remembers each server's key and asks before joining if the key has changed. Update the server and all clients together: protocol 143 and 144 cannot connect to each other. Server owners: keep a private copy of the new `server_identity.key` file, which is not part of world backups.
 - Dedicated server: after five wrong passcodes or admin tokens from one address, further attempts from it are refused for up to ten minutes.
 - Dedicated server: one address can hold at most four unfinished logins, so a single person can no longer keep everyone else out.
