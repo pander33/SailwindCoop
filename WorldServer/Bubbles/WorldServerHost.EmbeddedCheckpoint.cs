@@ -178,7 +178,7 @@ namespace SailwindCoop.WorldServer
                     if (item.LastLoosePose.SampleTick > cp.Tick || !item.LocalPos.Equals(si.LocalPos) ||
                         !SameEmbeddedRotation(item.LocalRot, si.LocalRot) || item.Nailed != si.Nailed ||
                         (!waterFence && (item.NativeConsumeRevision == 0 || si.ItemRevision > item.NativeConsumeRevision) &&
-                            (!item.Health.Equals(si.Health) || !IsManagedConsumablePrefab(peer, item.PrefabIndex) &&
+                            (!item.Health.Equals(si.Health) || !IsManagedConsumablePrefab(peer, item.PrefabIndex) && !(BlocksLegacySealCrate && item.PrefabIndex == SealCrateWire.NailsPrefab) &&
                                 !item.Amount.Equals(CaulkStackAmountObservation(peer, item.ItemId, item.PrefabIndex,
                                     cp.Tick, si.ItemRevision, si.Amount))))) return false;
                     continue;

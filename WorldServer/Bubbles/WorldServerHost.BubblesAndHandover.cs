@@ -197,7 +197,7 @@ namespace SailwindCoop.WorldServer
             if (!waterFence && (ir.NativeConsumeRevision == 0 || si.ItemRevision > ir.NativeConsumeRevision))
             {
                 ir.Health = si.Health;
-                if (!IsManagedConsumablePrefab(session, ir.PrefabIndex))
+                if (!IsManagedConsumablePrefab(session, ir.PrefabIndex) && !(BlocksLegacySealCrate && ir.PrefabIndex == SealCrateWire.NailsPrefab))
                     ir.Amount = CaulkStackAmountObservation(session, si.ItemId, ir.PrefabIndex, cp.Tick, si.ItemRevision, si.Amount);
             }
         }
