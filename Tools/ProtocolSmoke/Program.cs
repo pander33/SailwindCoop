@@ -598,7 +598,8 @@ namespace ProtocolSmoke
                         if (msg is DirtStateMsg dirt) { dirt.Chunk = 1; dirt.Chunks = 2; }
                         if (msg is RefitBody refit)
                         {
-                            refit.CustomColors = new[] { -1, 0, 7, 18, 5 };
+                            // Shipyard Expansion adds paint slots after the game's five.
+                            refit.CustomColors = boat == 511 ? new[] { -1, 0, 7, 18, 5 } : new[] { -1, 0, 7, 18, 5, -1, 3 };
                             refit.CleanedSurfaces = new[] { -1, 2 };
                         }
                         if (msg is ChartStateMsg chart) { chart.Chunk = 1; chart.Chunks = 2; }

@@ -606,6 +606,7 @@ namespace SailwindCoop.Sync
             container.modData.Remove(TradeWorldIdentity.SaveKey);
             if (tradeWorld != Guid.Empty)
                 container.modData[TradeWorldIdentity.SaveKey] = tradeWorld.ToString("N");
+            ShipyardExpansionRig.StampSave(container.modData, bootstrap.Vessels);
 
             container.day = bootstrap.GameDay;
             container.time = bootstrap.TimeOfDay;

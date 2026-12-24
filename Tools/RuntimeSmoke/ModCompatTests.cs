@@ -171,6 +171,29 @@ internal static class ModCompatTests
             }
         });
 
+        test("a joining client's save names the Shipyard Expansion version its boats were made with", () =>
+        {
+            KeyValuePair<string, bool> Ship(string rig, bool sails = true) => new KeyValuePair<string, bool>(rig, sails);
+            string Version(params KeyValuePair<string, bool>[] ships) => ShipyardExpansionSave.Version(ships, "0.13.1");
+
+            assert(Version() == "0.13.1",
+                "stock boats must not be converted");
+            assert(Version(Ship("0(3,1,1,0,False,x])|0.13.1"), Ship("")) == "0.13.1", "a boat refitted with the mod must not be converted again");
+            assert(Version(Ship("|0.12.2"), Ship("|0.9.4")) == "0.12.2", "boats of an older mod version lose their conversion");
+            assert(Version(Ship("|0.9.4"), Ship("|0.12.2")) == "0.12.2", "the newest version must win in any order");
+            assert(Version(Ship("")) == null && Version(Ship("0(3,1,1,0])")) == null, "a save made without the mod loses its conversion");
+            assert(Version(Ship("", sails: false)) == "0.13.1", "a bare boat says nothing about the save");
+
+            using (var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var synth = plugin.MainModule.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer") ??
+                    plugin.MainModule.Types.Single(t => t.Name == "ClientBootstrapSynthesizer");
+                assert(synth.Methods.Any(m => m.Name == "SynthesizeSaveContainer" && m.Body.Instructions.Any(i =>
+                        i.Operand is Mono.Cecil.MethodReference r && r.Name == "StampSave")),
+                    "the assembled save does not carry the mod's version");
+            }
+        });
+
         test("custom mod GoPointerButton subclasses stay local in InteractionPolicy", () =>
         {
             string pluginPath = ItemReliabilityTests.PluginPath();
@@ -186,7 +209,7 @@ internal static class ModCompatTests
                 {
                     "HearthDoorLeaf", "HearthOvenDoor", "HearthOvenMouth", "GRPart",
                     "VittlesButton", "CoopHatch", "MillButton",
-                    "ClotheslineLine", "PortLadder", "TarpKnot"
+                    "ClotheslineLine", "PortLadder", "NANDLadder", "TarpKnot"
                 })
                     assert(strings.Contains(name), "custom button " + name + " missing from InteractionPolicy.Local");
             }
