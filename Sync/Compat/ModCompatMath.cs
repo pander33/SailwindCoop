@@ -101,12 +101,13 @@ namespace SailwindCoop.Sync
     /// <summary>Pure visual visibility rules for Windicators InvSwitcher.toSwitch (kept Unity-free for RuntimeSmoke).</summary>
     internal static class WindicatorsVisualPolicy
     {
-        public static bool ShouldShowInvSwitcher(bool sold, bool held, bool inInventory, bool hanging,
+        /// <summary>Null: the mod leaves the part as it was (<c>ShipItemPatches.DropPatch</c> skips stored items).</summary>
+        public static bool? ShouldShowInvSwitcher(bool sold, bool held, bool inInventory, bool hanging,
             bool attached, bool wallAttachment, bool hasHangable)
         {
-            if (!sold) return false;
             if (held) return true;
-            if (inInventory) return false;
+            if (inInventory) return null;
+            if (!sold) return false;
             if (hanging) return true;
             return attached && (wallAttachment || hasHangable);
         }
@@ -127,26 +128,29 @@ namespace SailwindCoop.Sync
     }
 
     /// <summary>Rain caught by one shared bottle but not yet in it. The mod adds a little every frame; the bottle
-    /// gets it in steps, so that between steps its level equals the published one.</summary>
+    /// gets it in steps, so that between steps its level equals the published one. The mod's heaviest rain
+    /// gives a barrel 0.006 a second, and a mug one whole unit at a time.</summary>
     internal sealed class RainWater
     {
-        public const float StepSeconds = 2f;
+        public const float StepSeconds = 2f, StepAmount = 0.05f;
 
         private float _caught, _liquid, _nextStep, _heldUntil;
 
         public void Hold(float until) => _heldUntil = Math.Max(_heldUntil, until);
+        public bool Held(float now) => now < _heldUntil;
 
         /// <summary>The level the bottle must have after one run of the mod. <paramref name="publish"/> is true
         /// when a step went into the bottle and has to be reported.</summary>
         public float Step(float beforeAmount, float beforeHealth, float afterAmount, float afterHealth,
-            float capacity, float now, bool busy, out bool publish)
+            float capacity, float now, out bool publish)
         {
             publish = false;
             if (!beforeAmount.Equals(_liquid)) { _caught = 0f; _liquid = beforeAmount; }
-            // The first drop into an empty bottle, or a drink the rain turned into another one.
+            // The first water in an empty mug, a drink the rain turned into water, or a mug that spills.
             if (!afterAmount.Equals(beforeAmount) || !(afterHealth >= beforeHealth)) return afterHealth;
             _caught += afterHealth - beforeHealth;
-            if (busy || now < _heldUntil || now < _nextStep || !(_caught > 0f)) return beforeHealth;
+            if (now < _nextStep || !(_caught >= StepAmount || _caught > 0f && beforeHealth + _caught >= capacity))
+                return beforeHealth;
             float level = Math.Max(beforeHealth, Math.Min(capacity, beforeHealth + _caught));
             _caught = 0f;
             _nextStep = now + StepSeconds;

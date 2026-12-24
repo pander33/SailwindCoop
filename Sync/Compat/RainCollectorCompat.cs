@@ -19,7 +19,7 @@ namespace SailwindCoop.Sync
     ///    references and restore the collider idempotently on scene load.
     /// 2. Rain collection (`BarrelRainCollection`) mutates bottle health/amount every frame from local
     ///    rain audio volumes. In co-op only the bubble leader collects, and the water goes into the bottle
-    ///    in steps: a drink or a pour is accepted only while its level equals the one the server knows.
+    ///    in small steps: a drink or a pour is accepted only while its level equals the one the server knows.
     /// 3. Well refills (`MouseButtonPointer.LateUpdate` prefix) mutate `heldBottle.health` directly
     ///    without calling `ShipItemBottle.OnItemClick`. Bracket `MouseButtonPointer.LateUpdate` to
     ///    refresh look text/mass and immediately report the refill via ItemSync.
@@ -242,7 +242,7 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>A pour from this bottle is on its way to the server: its level must not move until the
-        /// answer. The rain that falls meanwhile is added afterwards.</summary>
+        /// answer. No rain is collected meanwhile.</summary>
         internal static void HoldForPour(ShipItem bottle)
         {
             if (SyncEnabled && bottle != null) _water.GetOrCreateValue(bottle).Hold(Time.time + PourHoldSeconds);
@@ -254,6 +254,13 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!SyncEnabled) return true;
+                bool inCoop = SessionGateway.IsDedicatedActive;
+                if (inCoop)
+                {
+                    bool owns = ItemSync.Instance?.OwnsRainwater(__0) == true;
+                    bool paused = CoopBehaviour.Instance?.WorldGameplayPaused == true;
+                    if (!RainCollectorPolicy.ShouldRunRainCollection(inCoop, owns, paused)) return false;
+                }
                 if (!HasLiveRainSources())
                 {
                     var scene = SceneManager.GetActiveScene();
@@ -267,13 +274,11 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                bool inCoop = SessionGateway.IsDedicatedActive;
-                var items = ItemSync.Instance;
-                bool owns = inCoop && items != null && items.OwnsRainwater(__0);
-                bool paused = inCoop && CoopBehaviour.Instance?.WorldGameplayPaused == true;
-                if (!RainCollectorPolicy.ShouldRunRainCollection(inCoop, owns, paused)) return false;
-                if (inCoop && __0 != null)
-                    __state = new RainState { Ran = true, Amount = __0.amount, Health = __0.health };
+                if (!inCoop) return true;
+                // A mug takes whole units and can change its drink, so it must not run at all during a pour or a sip.
+                if (_water.TryGetValue(__0, out var water) && water.Held(Time.time) ||
+                    NativeConsumptionPatches.BlocksPendingItem(__0)) return false;
+                __state = new RainState { Ran = true, Amount = __0.amount, Health = __0.health };
                 return true;
             }
             catch
@@ -286,11 +291,10 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!__state.Ran || __0 == null) return;
+                if (!__state.Ran || (__0.amount.Equals(__state.Amount) && __0.health.Equals(__state.Health))) return;
                 var water = _water.GetOrCreateValue(__0);
-                bool busy = NativeConsumptionPatches.BlocksPendingItem(__0);
                 __0.health = water.Step(__state.Amount, __state.Health, __0.amount, __0.health,
-                    __0.GetCapacity(), Time.time, busy, out bool publish);
+                    __0.GetCapacity(), Time.time, out bool publish);
                 if (!publish) return;
                 RefreshBottle(__0);
                 ItemSync.Instance?.NotifyItemStateChanged(__0, "rain-collector-rain");

@@ -149,10 +149,10 @@ namespace SailwindCoop.Sync
                     if (irb != null && irb.attached) isAttached = true;
                 }
 
-                bool show = WindicatorsVisualPolicy.ShouldShowInvSwitcher(
+                bool? show = WindicatorsVisualPolicy.ShouldShowInvSwitcher(
                     item.sold, held, inv, hanging, isAttached, item.wallAttachment, hangable != null);
-                if (toSwitch.activeSelf != show)
-                    toSwitch.SetActive(show);
+                if (show.HasValue && toSwitch.activeSelf != show.Value)
+                    toSwitch.SetActive(show.Value);
             }
             catch { }
         }

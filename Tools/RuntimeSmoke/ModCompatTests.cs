@@ -314,21 +314,23 @@ internal static class ModCompatTests
 
         test("Windicators InvSwitcher visual policy matches sold, held, inventory, hanging and wall-attach rules", () =>
         {
-            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(false, true, false, true, true, true, true),
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(false, false, false, true, true, true, true) == false,
                 "unsold shop item should keep InvSwitcher visual hidden");
-            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, true, false, false, false, false, false),
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(false, true, false, false, false, false, false) == true,
+                "a shop item in a hand should show InvSwitcher visual");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, true, false, false, false, false, false) == true,
                 "remote-held item should show InvSwitcher visual");
-            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, true, true, true, true, true),
-                "item in inventory/crate should hide InvSwitcher visual");
-            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, true, false, false, true),
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, true, true, true, true, true) == null,
+                "the mod leaves the visual of a stored item as it was");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, true, false, false, true) == true,
                 "locally hanging HangableItem should show InvSwitcher visual");
-            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, false, true),
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, false, true) == true,
                 "client puppet of a remote-hung HangableItem (attached=true) should show InvSwitcher visual");
-            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, true, false),
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, true, false) == true,
                 "wall-attached item should show InvSwitcher visual");
-            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, false, false),
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, false, false) == false,
                 "non-wall, non-hangable attached item should not force InvSwitcher visual");
-            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, false, true, true),
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, false, true, true) == false,
                 "loose dropped item should fold InvSwitcher visual");
         });
 
@@ -347,17 +349,17 @@ internal static class ModCompatTests
             assert(RainCollectorPolicy.DidBottleScalarChange(0f, 0f, 1f, 10f), "liquid type change not detected");
         });
 
-        test("ISA_RainCollector: rain enters a shared bottle in steps, none is lost and a pour holds it", () =>
+        test("ISA_RainCollector: rain enters a shared bottle in steps, and none is lost", () =>
         {
             var water = new RainWater();
             float level = 1f, now = 100f;
             int steps = 0;
-            void Rain(int frames, bool busy = false)
+            void Rain(int frames, float perFrame = 0.0625f)
             {
                 for (int i = 0; i < frames; i++, now += 0.125f)
                 {
                     float before = level;
-                    level = water.Step(1f, before, 1f, before + 0.0625f, 10f, now, busy, out bool publish);
+                    level = water.Step(1f, before, 1f, before + perFrame, 10f, now, out bool publish);
                     assert(publish == level > before, "a level changed without a report, or was reported unchanged");
                     if (publish) steps++;
                 }
@@ -365,23 +367,23 @@ internal static class ModCompatTests
             Rain(33);   // 4 seconds: steps at 0, 2 and 4
             assert(steps == 3 && level == 1f + 33 * 0.0625f, "steps=" + steps + " level=" + level);
             water.Hold(now + 6f);
-            float held = level;
-            Rain(48);
-            assert(level == held, "the level moved while a pour was waiting for its answer");
-            Rain(1, busy: true);
-            assert(level == held, "the level moved while a drink was waiting for its answer");
-            Rain(1);
-            assert(level == held + 50 * 0.0625f, "rain caught during the wait was lost: " + level);
+            assert(water.Held(now + 5.9f) && !water.Held(now + 6f), "a pour must hold the rain until its answer or the timeout");
+            now += 6f;
+            float drizzle = level;
+            Rain(51, 1f / 1024f);
+            assert(level == drizzle, "less than one step of light rain was reported");
+            Rain(1, 1f / 1024f);
+            assert(level == drizzle + 52f / 1024f, "a full step of light rain did not go in: " + level);
             Rain(200);
             assert(level == 10f, "the bottle must fill to its capacity and no further: " + level);
             int full = steps;
             Rain(40);
             assert(steps == full, "a full bottle keeps reporting");
 
-            level = water.Step(0f, 0f, 1f, 0.5f, 10f, now, false, out bool first);
+            level = water.Step(0f, 0f, 1f, 0.5f, 10f, now, out bool first);
             assert(level == 0.5f && !first, "the first drop into an empty bottle must stay as the mod made it");
-            level = water.Step(1f, 5f, 1f, 5.25f, 10f, now, false, out _);
-            level = water.Step(3f, 5f, 3f, 5f, 10f, now + 60f, false, out _);
+            level = water.Step(1f, 5f, 1f, 5.25f, 10f, now, out _);
+            level = water.Step(3f, 5f, 3f, 5f, 10f, now + 60f, out _);
             assert(level == 5f, "rain caught for the old contents went into a new drink");
         });
 
@@ -442,6 +444,10 @@ internal static class ModCompatTests
                 assert(Calls(rainStep, "SailwindCoop.Sync.RainWater", "Step") &&
                     Calls(rainStep, "SailwindCoop.Sync.ItemSync", "NotifyItemStateChanged"),
                     "RainCollectorCompat does not report the caught rain in steps");
+                var preRain = rain.Methods.FirstOrDefault(m => m.Name == "PreBarrelRainCollection");
+                assert(Calls(preRain, "SailwindCoop.Sync.RainWater", "Held") && Calls(preRain, null, "BlocksPendingItem") &&
+                    Calls(preRain, "SailwindCoop.Sync.ItemSync", "OwnsRainwater"),
+                    "RainCollectorCompat lets rain into a bottle that is poured, drunk from or owned by another machine");
                 assert(Calls(items.Methods.FirstOrDefault(m => m.Name == "TryPrepareNativeWater"),
                     "SailwindCoop.Sync.RainCollectorCompat", "HoldForPour"),
                     "a pour does not hold the rain in its source bottle");
