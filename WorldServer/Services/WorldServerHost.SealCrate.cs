@@ -26,6 +26,14 @@ namespace SailwindCoop.WorldServer
         private void HandleSealCrate(WorldClientSession actor,Wire.Request q)
         {
             if(!SupportsSealCrate(actor)||!Clusterer.CurrentBubbles.TryGetValue(actor.Routing.BubbleId,out var bubble))return;
+            var wal=new SealCrateWal(WalTx,Checkpoints.FenceOptionalFeature);
+            var prior=wal.RecallCommitted(actor.PlayerId,q);
+            if(prior!=null)
+            {
+                _transport.SendToPeer(actor.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
+                    new ModPacketReliableMsg{RoutingTarget=ModRoutingTarget.ToSpecificPlayer,PeerNetId=1,ModId=Wire.ModId,MessageId=Wire.ResponseId,Payload=prior.Encode()});
+                return;
+            }
             bool Authorize(ItemRecord item)
             {
                 if(IsPaused||IsDraining||actor.PendingTeleportVesselId!=Guid.Empty||actor.PendingTeleportGuardUntilMs>CurrentLogicMs()||
@@ -48,7 +56,6 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             ulong before=Database.LastOperationId;
-            var wal=new SealCrateWal(WalTx,Checkpoints.FenceOptionalFeature);
             var result=wal.Commit(actor.PlayerId,q,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Authorize);
             _transport.SendToPeer(actor.SessionId,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered,
                 new ModPacketReliableMsg{RoutingTarget=ModRoutingTarget.ToSpecificPlayer,PeerNetId=1,ModId=Wire.ModId,MessageId=Wire.ResponseId,Payload=result.Encode()});

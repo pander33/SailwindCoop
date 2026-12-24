@@ -17,6 +17,7 @@ internal static partial class Program
             Test("SealCrate exact BetterFishing mapping and bounded wire", TestSealCrateWire);
             Test("SealCrate exact closure, zero nails, terminal replay",()=>TestSealCrateAtomic(root));
             Test("SealCrate negotiated route and compatibility",()=>TestSealCrateRoute(root));
+            Test("SealCrate canonical nails survive newer settled checkpoint",()=>TestSealCrateCheckpoint(root));
             Test("SealCrate flush-before-apply recovery",()=>TestSealCrateCrash(root));
             Test("SealCrate full WorldPack retains receipts and portable refuses",()=>TestSealCratePack(root));
             Console.WriteLine("SealCrate: "+_passed+" passed, "+_failed+" failed");
@@ -114,9 +115,47 @@ internal static partial class Program
         Assert(host.Database.Items[q.Nails.Id].Amount==0,"a newer delayed ordinary pose cannot restore spent nails");
         transport.Sent.Clear();Send(70,Wire.RequestId,q.Encode());
         Assert(transport.Sent.Any(s=>s.SessionId==70&&s.Msg is ModPacketReliableMsg m&&m.MessageId==Wire.ResponseId)&&!transport.Sent.Any(s=>s.Msg is SpawnObjectMsg||s.Msg is DespawnObjectMsg),"retry is private receipt only");
+        // A compatible peer awaiting scene bootstrap cannot authorize new writes yet, but it does
+        // not erase the terminal receipt of a transaction already committed for the actor.
+        var observer=host.SessionsByNetIdInternal[nb]; observer.Stage=PeerJoinStage.LoadingBootstrap;
+        ulong settledOperation=host.Database.LastOperationId;
+        transport.Sent.Clear();Send(70,Wire.RequestId,q.Encode());
+        var retained=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<ModPacketReliableMsg>().Single(m=>m.MessageId==Wire.ResponseId);
+        Assert(Wire.TryRead(retained.Payload,out Wire.Reply retainedReceipt)&&retainedReceipt.Output==result.Output&&
+            host.Database.LastOperationId==settledOperation&&!transport.Sent.Any(s=>s.Msg is SpawnObjectMsg||s.Msg is DespawnObjectMsg),"compatible loading peer cannot replace terminal success with synthetic refusal");
+        var fresh=new Wire.Request(Guid.NewGuid(),q.Epoch,q.Crate,q.Nails,q.Hammer,q.Fish,q.Bubble,q.BubbleEpoch);
+        transport.Sent.Clear();Send(70,Wire.RequestId,fresh.Encode());
+        var declined=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<ModPacketReliableMsg>().Single(m=>m.MessageId==Wire.ResponseId);
+        Assert(Wire.TryRead(declined.Payload,out Wire.Reply rejectedFresh)&&!rejectedFresh.Applied&&host.Database.LastOperationId==settledOperation,"compatible loading peer may defer fresh write without WAL mutation");
+        observer.Stage=PeerJoinStage.Playing;
         var old=IdentityCrypto.GenerateIdentity();host.Database.GetOrCreatePlayer(old.PlayerId,"Legacy","").SupportPos=pos;
         AuthenticateModClient(host,transport,72,old,"Legacy",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
         Assert(denied,"promoted world does not admit a mutating legacy BetterFishing simulator");
+    }
+    private static void TestSealCrateCheckpoint(string root)
+    {
+        var cfg=NativeConsumeConfig("seal-checkpoint");var transport=new ModApiSmokeTransport();
+        using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),transport,cfg);
+        var identity=IdentityCrypto.GenerateIdentity();var pos=EconomyEngine.MerchantAnchor(0);
+        var vessel=host.Database.AddStarterVessel(101,pos);
+        var player=host.Database.GetOrCreatePlayer(identity.PlayerId,"Actor","");
+        player.SupportPos=pos;player.SupportKind=SupportAnchorKind.Vessel;player.SupportVesselId=vessel.VesselId;player.SupportBoatIndex=vessel.BoatIndex;
+        var caps=new[]{new ModCapabilityEntry{Guid="com.raddude.betterfishing",Version="1.7.2",FeatureFlags=(ulong)ModFeatures.BetterFishing}};
+        var mod=MakeModRec(Wire.ModGuid,ModRequirementPolicy.ClientOptional,Wire.Schema,0x21D1A590u,"1.7.2");mod.Flags|=Wire.Flag;
+        uint actor=AuthenticateModClient(host,transport,73,identity,"Actor",new[]{mod},out bool denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!denied,"checkpoint fixture actor joins");
+        var bubble=host.Clusterer.CurrentBubbles.Values.Single(x=>x.SimulatedBoatIndices.Contains(vessel.BoatIndex));
+        Assert(bubble.LeaderNetId==actor,"fixture is actual vessel leader");
+        var q=SeedSealFixture(host,identity.PlayerId,25100,pos);
+        foreach(uint id in new[]{q.Crate.Id,q.Nails.Id}){var i=host.Database.Items[id];i.Placement=ItemPlacementKind.VesselDeck;i.VesselId=vessel.VesselId;i.LocalPos=Vector3.zero;}
+        var result=new SealCrateWal(host.WalTx,host.Checkpoints.FenceOptionalFeature).Commit(identity.PlayerId,q,50,_=>true);
+        Assert(result.Applied&&host.Database.Items[q.Nails.Id].Amount==0,"fixture seals crate on deck");
+        var moved=new Vector3(1,2,3);
+        SendModWireMsg(host,73,new BubbleCheckpointMsg { BubbleId=bubble.BubbleId,BubbleEpoch=bubble.BubbleEpoch,Tick=host.Database.ServerTick+5,
+            Vessels=new[]{new VesselCheckpointDto{VesselId=vessel.VesselId,BoatIndex=vessel.BoatIndex,Generation=vessel.Generation,RealPos=vessel.RealPos,Rot=Quaternion.identity}},
+            SettledItems=new[]{new SettledItemPoseDto{ItemId=q.Nails.Id,VesselId=vessel.VesselId,LocalPos=moved,LocalRot=Quaternion.identity,ItemRevision=3,Health=1,Amount=1}} });
+        var nails=host.Database.Items[q.Nails.Id];
+        Assert(nails.ItemRevision==3&&nails.LocalPos==moved&&nails.Amount==0,"newer actual settled pose must not restore spent nails");
     }
     private static void TestSealCrateCrash(string root)
     {

@@ -33,6 +33,18 @@ namespace SailwindCoop.WorldServer
             }
             return null;
         }
+        // Existing terminal results are not new writes. A peer can be loading or incompatible after
+        // a committed decision; its admission state must not replace Applied with a synthetic refusal.
+        internal Wire.Reply RecallCommitted(Guid actor,Wire.Request q)
+        {
+            lock(_tx.SyncRoot)
+            {
+                if(!q.Valid||actor==Guid.Empty||q.Epoch!=Db.WorldEpoch||!Db.Players.ContainsKey(actor)||!Db.IsDurableCommandWorld||!Db.RequiresNativeConsumption)return null;
+                _tx.EnsureCommittedCutLocked();
+                if((Db.RequiredDurableFeatures&DurableWorldFeatures.SealCrateV1)==0)return null;
+                return Recall(actor,q);
+            }
+        }
         private bool CanRecord(Wire.Request q)
         {
             bool exists=Db.Sidecars.TryGetValue(ReceiptKey(q.Id),out var old);
