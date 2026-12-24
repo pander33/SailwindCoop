@@ -20,6 +20,9 @@ namespace SailwindCoop.WorldServer
         // checkpoint. The first matching physical catalog must therefore be durable before play.
         private bool _pendingSignalFlaresPinCheckpoint;
 
+        // Without it one address could hold every place and nobody else could log in.
+        private const int MaxPendingLoginsPerAddress = 4;
+
         public void OnPeerConnected(uint sessionId, string endpoint)
         {
             if (_embeddedGuestAdmission != null && _sessionsById.ContainsKey(sessionId)) return;
@@ -35,12 +38,15 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            int unauthedCount = 0;
+            int unauthedCount = 0, fromSameAddress = 0;
+            bool counted = JoinAttemptLimiter.TryGetKey(endpoint, out string address);
             foreach (var existing in _sessionsById.Values)
             {
-                if (existing.Stage == PeerJoinStage.Connected) unauthedCount++;
+                if (existing.Stage != PeerJoinStage.Connected) continue;
+                unauthedCount++;
+                if (counted && JoinAttemptLimiter.TryGetKey(existing.Endpoint, out string other) && other == address) fromSameAddress++;
             }
-            if (unauthedCount >= Math.Max(8, Config.MaxClients))
+            if (unauthedCount >= Math.Max(8, Config.MaxClients) || fromSameAddress >= MaxPendingLoginsPerAddress)
             {
                 DisconnectJoinPeer(sessionId, RejectReason.ServerFull, "Too many pending handshakes.");
                 return;

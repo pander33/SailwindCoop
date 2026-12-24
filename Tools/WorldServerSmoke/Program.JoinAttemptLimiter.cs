@@ -12,6 +12,7 @@ internal static partial class Program
     {
         Test("Secure limiter counts by address", TestJoinAttemptLimiterAddresses);
         Test("Secure limiter guards join and admin token", () => TestJoinAttemptLimiterGuards(tempRoot));
+        Test("Secure pending logins per address", () => TestPendingLoginsPerAddress(tempRoot));
     }
 
     private static void TestJoinAttemptLimiterAddresses()
@@ -130,5 +131,29 @@ internal static partial class Program
         Assert(Status(1, "right-token") == limited, "token guessing was not limited");
         string byIdentity = Status(2, "right-token");
         Assert(byIdentity != limited && !byIdentity.StartsWith("Unauthorized"), "an operator from AdminIds was blocked");
+    }
+
+    private static void TestPendingLoginsPerAddress(string tempRoot)
+    {
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, "pending-logins"), transport,
+            new ServerConfig { WorldId = "pending", Port = 0, MaxClients = 16 });
+        bool Refused(uint sid) => transport.Disconnects.Any(d => d.SessionId == sid);
+
+        for (uint i = 1; i <= 5; i++) host.OnPeerConnected(i, "203.0.113.50:" + (1000 + i));
+        Assert(Enumerable.Range(1, 4).All(i => !Refused((uint)i)), "four logins at once from one home must work");
+        Assert(Refused(5) && transport.Disconnects.Single(d => d.SessionId == 5).Reason == RejectReason.ServerFull,
+            "one address took a fifth place among unfinished logins");
+        host.OnPeerConnected(6, "203.0.113.51:1");
+        Assert(!Refused(6), "another address must still get in");
+
+        for (uint i = 0; i < 5; i++) host.OnPeerConnected(10 + i, "[2001:db8:1:2::" + (i + 1) + "]:1");
+        Assert(!Refused(13) && Refused(14), "IPv6 counts by /64");
+        for (uint i = 0; i < 6; i++) host.OnPeerConnected(20 + i, "127.0.0.1:" + (2000 + i));
+        Assert(!Refused(25), "guests over Steam Relay share the loopback address");
+
+        host.OnPeerDisconnected(1, "left");
+        host.OnPeerConnected(30, "203.0.113.50:2000");
+        Assert(!Refused(30), "a finished connection must free its place");
     }
 }

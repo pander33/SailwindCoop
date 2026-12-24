@@ -54,7 +54,8 @@ namespace SailwindCoop.WorldServer
             if (oldest != null) _records.Remove(oldest);
         }
 
-        private static bool TryGetKey(string endpoint, out string key)
+        // The address without its port. False for loopback, which is never limited.
+        internal static bool TryGetKey(string endpoint, out string key)
         {
             key = null;
             if (string.IsNullOrWhiteSpace(endpoint) || WorldServerHost.IsLoopbackEndpoint(endpoint)) return false;
