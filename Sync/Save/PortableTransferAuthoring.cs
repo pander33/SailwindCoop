@@ -19,18 +19,13 @@ namespace SailwindCoop.Sync
         private static readonly SailwindBuildProfile VerifiedNativeCopyBuild =
             SailwindBuildProfile.FindCatalog("1.0.3", "27456040", SailwindBuildProfile.Assembly103);
 
-        // 1.0.6: its save writer and loader were read, and every hull, rope, dock, item and port is
-        // matched against the live scene before writing. No such copy has been loaded in the game
-        // yet, so only the closed host build offers it.
+        // The 1.0.6 native writer and reader were surveyed for the exact build only.
+        // Keep the live scene checks and detached write verification in every edition.
         private static bool QualifiesNativeCopy(Guid loadedModule, SailwindBuildProfile observed)
         {
             if (VerifiedNativeCopyBuild != null && loadedModule == VerifiedNativeCopyBuild.ModuleId) return true;
-#if EMBEDDED_HOST_PREVIEW
             return observed != null && observed.ModuleId == loadedModule &&
                 observed.AssemblySha256 == SailwindBuildProfile.Assembly106;
-#else
-            return false;
-#endif
         }
 
         internal static bool SupportsNativeCopy =>

@@ -382,6 +382,7 @@ internal static partial class Program
         }
         if (args.Contains("--native-owner-dto-only"))
         {
+            Test("Portable owner copy: exact build qualification in the selected edition", VerifyNativeCopyQualification);
             string root = Path.Combine(Path.GetTempPath(), "sailwind-owner-dto-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try { Test("Native DTO roundtrip, guarded live owner copy and native reimport", () =>

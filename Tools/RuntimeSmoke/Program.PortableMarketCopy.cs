@@ -80,12 +80,14 @@ internal static partial class Program
         Guid Module(object profile) => (Guid)profile.GetType().GetField("ModuleId", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(profile);
         bool Ask(Guid module, object observed) => (bool)qualifies.Invoke(null, new[] { module, observed });
         object v103 = Profile("1.0.3", "Assembly103"), v105 = Profile("1.0.5", "Assembly105"), v106 = Profile("1.0.6", "Assembly106");
-        bool preview = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_HOST_PREVIEW") == "1";
-
         Assert(Ask(Module(v103), v103), "Sailwind 1.0.3 lost its verified Solo copy");
-        Assert(Ask(Module(v106), v106) == preview, "Sailwind 1.0.6 may write a Solo copy in the closed build only");
-        Assert(!Ask(Module(v106), null) && !Ask(Module(v106), v105) && !Ask(Guid.NewGuid(), v106),
-            "An unobserved or different build was accepted as 1.0.6");
+        Assert(Ask(Module(v106), v106), "The exact verified Sailwind 1.0.6 must support an experimental Solo copy in every edition");
+        var constructor = profiles.GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
+        object badHash = constructor.Invoke(new object[] { "1.0.6", "27613042", new string('0', 64),
+            Module(v106).ToString(), Enum.ToObject(constructor.GetParameters()[4].ParameterType, 0), "", "" });
+        Assert(!Ask(Module(v106), null) && !Ask(Module(v106), v105) && !Ask(Guid.NewGuid(), v106) &&
+            !Ask(Module(v106), badHash),
+            "An unobserved build or mismatched module/hash was accepted as 1.0.6");
         Assert(!Ask(Module(v105), v105), "Sailwind 1.0.5 was never checked and must stay closed");
     }
 }
