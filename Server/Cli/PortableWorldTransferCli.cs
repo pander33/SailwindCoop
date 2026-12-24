@@ -81,6 +81,8 @@ namespace SailwindCoop.Server
                 throw new InvalidDataException("The selected player must match the configured ImportOwnerPlayerId.");
             var snapshot = PortableWorldTransfer.ReadSnapshot(source, config);
             var db = snapshot.Database;
+            if ((db.RequiredDurableFeatures & DurableWorldFeatures.SwapLureV1) != 0)
+                throw new InvalidDataException("Portable JSON cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
             var owner = requestedOwner == Guid.Empty ? null : new OwnerSelection(db, requestedOwner);
             bool v2 = owner != null || db.IsDurableCommandWorld;
             string format = v2 ? Format2 : Format;

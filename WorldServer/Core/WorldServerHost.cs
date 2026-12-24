@@ -505,6 +505,7 @@ namespace SailwindCoop.WorldServer
                 {
                     WorldOperationRequest = HandleModWorldOperation,
                     ConsumableRequest = HandleConsumableRequest,
+                    SwapLureRequest = HandleSwapLurePacket,
                     IsWorldContentMod = modId => _worldContent != null && _worldContent.Mods.ContainsKey(modId),
                     WorldContentRequest = HandleWorldContentRequest,
                 };

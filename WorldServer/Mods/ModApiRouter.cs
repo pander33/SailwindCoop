@@ -52,6 +52,7 @@ namespace SailwindCoop.WorldServer
     {
         internal Action<WorldClientSession, uint, ModWorldOperationWire.Request> WorldOperationRequest;
         internal Action<WorldClientSession, ModConsumable.Request> ConsumableRequest;
+        internal Action<WorldClientSession, ModPacketReliableMsg> SwapLureRequest;
         internal Func<uint, bool> IsWorldContentMod;
         internal Action<WorldClientSession, uint, ModConsumable.Request> WorldContentRequest;
         public const int ReliablePktsPerSec = 30;
@@ -387,6 +388,17 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (msg.ModId == SwapLureWire.ModId)
+            {
+                if (msg.RoutingTarget == ModRoutingTarget.ToWorldServer && sender.Stage == PeerJoinStage.Playing &&
+                    (msg.MessageId == SwapLureWire.RequestId || msg.MessageId == SwapLureWire.QueryId) &&
+                    Array.Exists(sender.EffectiveModApis ?? Array.Empty<NegotiatedModApiEntry>(), e => e != null && e.ModId == msg.ModId && (e.NegotiatedFlags & SwapLureWire.Flag) != 0) &&
+                    SwapLureRequest != null)
+                    SwapLureRequest(sender, msg);
+                else DroppedByAuthorityCount++;
+                return; // Never relay client-supplied projections or receipts.
+            }
+
             // Consume only the reserved opcodes of this negotiated product. Never relay
             // client-supplied acknowledgements or forward requests to another player.
             if (msg.ModId == ModConsumable.ModId &&
@@ -517,7 +529,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
+            if (msg.ModId == SwapLureWire.ModId || sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
             { DroppedByAuthorityCount++; return; }
 
             if ((msg.ModId == ModConsumable.ModId || IsWorldContentMod?.Invoke(msg.ModId) == true) &&

@@ -275,6 +275,8 @@ namespace SailwindCoop.Sync
                 BlocksNativeLampLegacyItem(msg.CrateId)) return;
             if (ItemDedicatedBridge.IsDedicatedServerRestorePush(msg, fromPeer))
             {
+                // Lure grants allocate fresh IDs; they are not explicit revocations of tombstones.
+                if (BetterFishingSwapLureClient.StageReturnedGrant(msg)) return;
                 if (!ItemDedicatedBridge.TryAcceptServerRestore(msg))
                     return;
                 ReviveTombstone(msg.InstanceId);

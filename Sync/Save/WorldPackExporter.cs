@@ -594,6 +594,8 @@ namespace SailwindCoop.Sync
             if (db == null)
                 throw new ArgumentNullException(nameof(db));
 
+            if ((db.RequiredDurableFeatures & DurableWorldFeatures.SwapLureV1) != 0)
+                throw new InvalidDataException("Native Solo export cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
             return AtomicSaveFile.PreparedSlot.Stage(ResolveTargetSavePath(targetSavePath),
                 keepPersonalBytes: playerId != Guid.Empty, preservePersonalBytes =>
                     SynthesizeSaveBytesFromDatabase(db, templateBytes, playerId, preservePersonalBytes, liveOverlay),

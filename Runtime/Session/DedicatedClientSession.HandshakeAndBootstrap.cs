@@ -149,7 +149,11 @@ namespace SailwindCoop.Runtime
                     else if (b.Type != MsgType.ModStateBaseline && b.Type != MsgType.ModStateDelta)
                     {
                         if (b.Message is SpawnObjectMsg spPending && spPending.Kind == (byte)NetObjKind.Item && spPending.InstanceId > 0)
-                            ItemLedger.TryAcceptSnapshot((uint)spPending.InstanceId, spPending.Revision, spPending.BoatIndex, (uint)Math.Max(0, spPending.CrateId), spPending.IsBaselineItem, explicitRestore: spPending.IsSnapshot && spPending.IsBaselineItem);
+                        {
+                            bool lureGrant = BetterFishingSwapLureClient.IsReservedPrivateGrant(spPending, AssignedNetId);
+                            bool accepted = ItemLedger.TryAcceptSnapshot((uint)spPending.InstanceId, spPending.Revision, spPending.BoatIndex, (uint)Math.Max(0, spPending.CrateId), spPending.IsBaselineItem, explicitRestore: spPending.IsSnapshot && spPending.IsBaselineItem && !lureGrant);
+                            if (lureGrant && !accepted) continue;
+                        }
                         else if (b.Message is DespawnObjectMsg dsoPending && dsoPending.Kind == (byte)NetObjKind.Item && dsoPending.InstanceId > 0)
                             ItemLedger.MarkTombstone((uint)dsoPending.InstanceId);
                         OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
@@ -1091,9 +1095,10 @@ namespace SailwindCoop.Runtime
                 return;
             if (msg is SpawnObjectMsg sp && sp.Kind == (byte)NetObjKind.Item && sp.InstanceId > 0)
             {
-                bool explicitRestore = sp.IsSnapshot && sp.IsBaselineItem;
+                bool lureGrant = BetterFishingSwapLureClient.IsReservedPrivateGrant(sp, AssignedNetId);
+                bool explicitRestore = sp.IsSnapshot && sp.IsBaselineItem && !lureGrant;
                 if (!ItemLedger.TryAcceptSnapshot((uint)sp.InstanceId, sp.Revision, sp.BoatIndex, (uint)Math.Max(0, sp.CrateId), sp.IsBaselineItem, explicitRestore: explicitRestore) &&
-                    explicitRestore)
+                    (explicitRestore || lureGrant))
                     return;
             }
             else if (msg is DespawnObjectMsg dso && dso.Kind == (byte)NetObjKind.Item && dso.InstanceId > 0)

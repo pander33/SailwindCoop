@@ -287,6 +287,9 @@ namespace SailwindCoop.WorldServer
                         nFlags |= 1u;
                     // Older protocol-143 builds can pin an arbitrary mod but cannot settle its purchases.
                     if (ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
+                    if (SwapLureNativeReady && SwapLureWire.IsCompatible(c) && capabilities != null && Array.Exists(capabilities, row => row != null &&
+                        row.Guid == "com.raddude.betterfishing" && row.Version == "1.7.2") && _db?.RequiresNativeConsumption == true &&
+                        (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0) nFlags |= SwapLureWire.Flag;
                     if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
                     if ((c.Flags & ModScopeWire.ScopeAwareRegistration) != 0u) nFlags |= ModScopeWire.ScopesNegotiated;
                     if (_db?.RequiresNativeConsumption == true &&

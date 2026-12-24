@@ -6,6 +6,10 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         Test("HostThisGame T01: snapshot mutations leave the source world unchanged", TestHostSnapshotIsolation);
+        Test("HostThisGame T19: atomic lure slot, refusal, retry and WAL replay", () => TestSwapLureWal(root));
+        Test("HostThisGame T19: negotiated ModPacket route and baseline", () => TestSwapLureWireRoute(root));
+        Test("HostThisGame T19: custody, unknown slot and late projection fences", () => TestSwapLurePolicy(root));
+        Test("HostThisGame T19: full WorldPack retains slot/receipt in both directions and portable JSON refuses loss", () => TestSwapLureWorldPack(root));
     }
 
     private static void TestHostSnapshotIsolation()

@@ -32,6 +32,7 @@ namespace SailwindCoop.Sync
                 var assembly = plugin.Instance.GetType().Assembly;
                 // The Dedicated veto must not depend on the unrelated crate or fish patches.
                 TryInstallLureSwapPatch(harmony, assembly);
+                BetterFishingSwapLureClient.Init(assembly, plugin.Metadata.Version);
                 var sealer = assembly.GetType("BetterFishing.HammerCrateSealer", throwOnError: true);
                 var fishData = assembly.GetType("BetterFishing.FishData", throwOnError: true);
                 var movement = assembly.GetType("BetterFishing.FishMovement", throwOnError: true);
@@ -67,6 +68,21 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                // Patch the vendor Harmony prefix itself, not just its iterator. It sets
+                // rod health and hook visuals and may destroy the incoming hook before
+                // the iterator ever executes. An exact unknown signature is never guessed.
+                var outerType = assembly.GetType("BetterFishing.LurePatches+ShipItemFishingRodPatches");
+                var outer = outerType == null ? null : AccessTools.DeclaredMethod(outerType, "AttachHookType",
+                    new[] { typeof(PickupableItem), typeof(ShipItemFishingRod), typeof(GameObject), typeof(bool).MakeByRefType() });
+                if (BetterFishingLureContract.IsOuterPrefix(outer, typeof(PickupableItem), typeof(ShipItemFishingRod), typeof(GameObject)))
+                {
+                    var outerGuard = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreAttachHookType));
+                    if (Harmony.GetPatchInfo(outer)?.Prefixes.Any(p => p.PatchMethod == outerGuard) != true)
+                        harmony.Patch(outer, prefix: new HarmonyMethod(outerGuard));
+                }
+                else
+                    Plugin.Logger.LogWarning("[BetterFishingCompat] Outer lure guard was not installed: unsupported AttachHookType signature.");
+
                 var lurePatches = assembly.GetType("BetterFishing.LurePatches");
                 var swapping = lurePatches != null ? AccessTools.DeclaredMethod(lurePatches, "SwappingLures",
                     new[] { typeof(GameObject), typeof(PickupableItem) }) : null;
@@ -83,6 +99,22 @@ namespace SailwindCoop.Sync
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
+        private static bool PreAttachHookType(PickupableItem __0, ShipItemFishingRod __1, ref bool __3, ref bool __result)
+        {
+            var coop = CoopBehaviour.Instance;
+            if (coop?.HasDedicatedSceneOrTransition != true) return true; // Solo retains native behaviour.
+            if (BetterFishingLureContract.AllowNativeOrFailClosed(() =>
+            {
+                if (!ModApi.ModSyncOwnership.AdapterMayRun(Guid) || __0 == null || __0.GetComponent<ShipItemFishingHook>() == null)
+                    return true;
+                if (coop.Dedicated?.HasPublishedWorldSession == true && !InteractionContext.Suppressed && !BetterFishingSwapLureClient.TryRequest(__1, __0))
+                    coop.ShowToast("Swapping lures is not supported on Dedicated servers yet. Your current lure was not changed.");
+                return false;
+            }, error => PatchGuard.Fail(Report, error))) return true;
+            // Return false from the vendor Harmony prefix as well as bypassing its body;
+            // the underlying vanilla AttachHookType must not run either.
+            return BetterFishingLureContract.SuppressOuterMutation(ref __3, ref __result);
+        }
         private static bool PreSwappingLures(ref IEnumerator __result)
         {
             // Consume + author are separate legacy sends. WorldServer cannot safely replace a

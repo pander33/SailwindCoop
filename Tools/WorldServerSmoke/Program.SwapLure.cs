@@ -1,0 +1,171 @@
+using System;
+using System.IO;
+using System.Linq;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void TestSwapLureWal(string tempRoot)
+    {
+        var cfg = NativeConsumeConfig("swap-lure-wal");
+        var world = Path.Combine(tempRoot, cfg.WorldId);
+        var actor = Guid.NewGuid();
+        const uint rod = 15000, incoming = 15001, next = 15002;
+        SwapLureWire.Request first, second;
+        uint returned;
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            host.Database.GetOrCreatePlayer(actor, "Sailor", "");
+            host.Database.Items[rod] = new ItemRecord { ItemId = rod, PrefabIndex = 95, IsSold = true,
+                Health = 0, Placement = ItemPlacementKind.WorldShore, OwnerPlayerId = actor, AccessMode = ItemAccessMode.Personal };
+            host.Database.Items[incoming] = HeldConsume(incoming, 803, actor, 2, 0.65f);
+            host.Database.Items[next] = HeldConsume(next, 804, actor, 3, 0.35f);
+            host.Database.NextItemId = next + 1;
+            Assert(host.WriteEmbeddedCheckpoint() != null, "save predecessor");
+            var wal = new SwapLureWal(host.WalTx, host.Checkpoints.FenceOptionalFeature);
+            first = new SwapLureWire.Request(Guid.NewGuid(), host.Database.WorldEpoch, rod, 1, incoming, 1, 0);
+            var rejected = wal.Commit(actor, first, 10, _ => false);
+            Assert(!rejected.Applied && host.Database.Items[incoming].Placement == ItemPlacementKind.PlayerHand, "authority refusal changes nothing");
+            first = new SwapLureWire.Request(Guid.NewGuid(), host.Database.WorldEpoch, rod, 1, incoming, 1, 0);
+            var install = wal.Commit(actor, first, 11, _ => true);
+            Assert(install.Applied && install.Projection.LurePrefab == 803 && install.Projection.Amount == 2 && install.Projection.Health == .65f && install.Returned == 0, "first install consumes and preserves exact slot properties");
+            Assert(host.Database.Items[incoming].Placement == ItemPlacementKind.Tombstone, "incoming consumed once");
+            second = new SwapLureWire.Request(Guid.NewGuid(), host.Database.WorldEpoch, rod, 2, next, 1, 1);
+            var swap = wal.Commit(actor, second, 12, _ => true);
+            returned = swap.Returned;
+            Assert(swap.Applied && returned != 0 && host.Database.Items[returned].Health == .65f && host.Database.Items[returned].Amount == 2 && swap.Projection.LurePrefab == 804, "second install returns exact first lure");
+            Assert(wal.Commit(actor, second, 13, _ => false).Returned == returned, "lost response retry recalls same receipt without authority or extra allocation");
+            Assert(!wal.Commit(actor, new SwapLureWire.Request(Guid.NewGuid(), host.Database.WorldEpoch, rod, 2, next, 1, 1), 14, _ => true).Applied, "rapid stale swap rejected");
+            Assert(!wal.Commit(actor, new SwapLureWire.Request(Guid.NewGuid(), host.Database.WorldEpoch, rod, 3, returned, 1, 2), 15, _ => false).Applied, "rod lost or authority changed rejects");
+            host.SimulateCrashDispose();
+        }
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            var wal = new SwapLureWal(host.WalTx, host.Checkpoints.FenceOptionalFeature);
+            Assert(host.ReplayedWalRecords == 5, "all five accepted decisions must be replayed from WAL, not checkpoint");
+            Assert(wal.GetProjection(rod).LurePrefab == 804 && host.Database.Items[returned].Health == .65f && host.Database.Items[returned].Amount == 2, "cold replay restores both items and slot");
+            Assert(wal.Commit(actor, second, 16, _ => false).Returned == returned, "cold retry returns same receipt");
+        }
+    }
+    private static void TestSwapLureWireRoute(string tempRoot)
+    {
+        var cfg = NativeConsumeConfig("swap-lure-route");
+        var mod = MakeModRec(SwapLureWire.ModGuid, ModRequirementPolicy.ClientOptional, SwapLureWire.Schema, 0x21D1A590u, "1.7.2");
+        mod.Flags |= SwapLureWire.Flag;
+        var caps = new[] {new ModCapabilityEntry { Guid="com.raddude.betterfishing", Version="1.7.2", FeatureFlags=(ulong)ModFeatures.BetterFishing }};
+        var a = IdentityCrypto.GenerateIdentity(); var b = IdentityCrypto.GenerateIdentity();
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot,cfg.WorldId), transport, cfg);
+        Assert(!host.ModCompat.SwapLureNativeReady, "production adapter remains closed pending Unity acceptance");
+        host.ModCompat.SwapLureNativeReady=true;
+        var position = EconomyEngine.MerchantAnchor(0);
+        var owner=host.Database.GetOrCreatePlayer(a.PlayerId,"A","");
+        var guest=host.Database.GetOrCreatePlayer(b.PlayerId,"B","");
+        owner.SupportPos=guest.SupportPos=position;
+        uint na=AuthenticateModClient(host,transport,70,a,"A",new[]{mod},out bool denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!denied,"qualified adapter joins");
+        uint nb=AuthenticateModClient(host,transport,71,b,"B",new[]{mod},out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!denied,"qualified observer joins");
+        SendModWireMsg(host,70,new PlayerStateMsg{NetId=na,Frame=CoordFrame.World,Pos=position,Rot=Quaternion.identity});
+        SendModWireMsg(host,71,new PlayerStateMsg{NetId=nb,Frame=CoordFrame.World,Pos=position,Rot=Quaternion.identity});
+        host.Tick(host.ClockMs+500L);
+        const uint rod=16000,source=16001;
+        host.Database.Items[rod]=new ItemRecord{ItemId=rod,PrefabIndex=95,IsSold=true,Health=0,Placement=ItemPlacementKind.WorldShore,
+            LocalPos=position,OwnerPlayerId=a.PlayerId,AccessMode=ItemAccessMode.Personal};
+        host.Database.Items[source]=HeldConsume(source,803,a.PlayerId,1,.8f);
+        host.Database.NextItemId=source+1;
+        var q=new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,1,source,1,0);
+        void Send(uint sid,ushort op,byte[] payload,ModRoutingTarget target=ModRoutingTarget.ToWorldServer) => SendModWireMsg(host,sid,new ModPacketReliableMsg{ModId=SwapLureWire.ModId,MessageId=op,RoutingTarget=target,Payload=payload});
+        transport.Sent.Clear();
+        Send(71,SwapLureWire.ProjectionId,new byte[36],ModRoutingTarget.ToSpecificPlayer);
+        Assert(!transport.Sent.Any(s=>s.Msg is ModPacketReliableMsg m&&m.ModId==SwapLureWire.ModId),"client cannot forge projection");
+        Send(70,SwapLureWire.RequestId,q.Encode());
+        var receipt=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<ModPacketReliableMsg>().FirstOrDefault(m=>m.MessageId==SwapLureWire.ResponseId);
+        Assert(receipt!=null&&SwapLureWire.TryRead(receipt.Payload,out SwapLureWire.Reply answer)&&answer.Applied,"actual server route writes receipt");
+        Assert(transport.Sent.Any(s=>s.SessionId==71&&s.Msg is ModPacketReliableMsg m&&m.MessageId==SwapLureWire.ProjectionId),"observer receives absolute slot");
+        transport.Sent.Clear(); Send(70,SwapLureWire.RequestId,q.Encode());
+        Assert(transport.Sent.Any(s=>s.SessionId==70&&s.Msg is ModPacketReliableMsg m&&m.MessageId==SwapLureWire.ResponseId)&&
+            !transport.Sent.Any(s=>s.SessionId==71&&s.Msg is ModPacketReliableMsg m&&m.ModId==SwapLureWire.ModId),"retry sends only private receipt");
+        transport.Sent.Clear();Send(71,SwapLureWire.QueryId,BitConverter.GetBytes(rod));
+        Assert(transport.Sent.Any(s=>s.SessionId==71&&s.Msg is ModPacketReliableMsg m&&m.MessageId==SwapLureWire.ProjectionId&&
+            SwapLureWire.TryRead(m.Payload,out SwapLureWire.Projection p)&&p.SlotRevision==1&&p.LurePrefab==803&&p.Health==.8f),"baseline query reads current durable slot");
+        host.Database.Items[source+1]=HeldConsume(source+1,804,a.PlayerId,1,.4f);host.Database.NextItemId=source+2;
+        var secondRequest=new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,2,source+1,1,1);
+        transport.Sent.Clear();Send(70,SwapLureWire.RequestId,secondRequest.Encode());
+        var privateGrant=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<SpawnObjectMsg>().Single(m=>m.PrefabIndex==803&&m.HolderNetId==na);
+        var publicGrant=transport.Sent.Where(s=>s.SessionId==71).Select(s=>s.Msg).OfType<SpawnObjectMsg>().Single(m=>m.InstanceId==privateGrant.InstanceId);
+        Assert(privateGrant.IsBaselineItem&&privateGrant.AuthorRequester==na&&PublicHandSnapshot.IsSnapshot(publicGrant)&&!publicGrant.IsBaselineItem,
+            "return owner sees private hand grant; observer sees one public held identity, never a loose baseline copy");
+        var returnedRow=host.Database.Items[(uint)privateGrant.InstanceId];returnedRow.Placement=ItemPlacementKind.WorldShore;returnedRow.HolderPlayerId=Guid.Empty;returnedRow.ItemRevision++;
+        transport.Sent.Clear();Send(70,SwapLureWire.RequestId,secondRequest.Encode());
+        var late=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<ModPacketReliableMsg>().Single(m=>m.MessageId==SwapLureWire.ResponseId);
+        Assert(SwapLureWire.TryRead(late.Payload,out SwapLureWire.Reply lateReply)&&lateReply.Applied&&lateReply.Returned==(uint)privateGrant.InstanceId&&!lateReply.GrantAvailable&&
+            !transport.Sent.Any(s=>s.Msg is SpawnObjectMsg m&&m.InstanceId==privateGrant.InstanceId),"retained receipt terminates wait when current grant has left actor hand; never respawn it");
+        var c=IdentityCrypto.GenerateIdentity();var legacy=host.Database.GetOrCreatePlayer(c.PlayerId,"Legacy","");legacy.SupportPos=position;
+        uint nc=AuthenticateModClient(host,transport,72,c,"Legacy",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!denied,"old v144 client can join without extension");
+        SendModWireMsg(host,72,new PlayerStateMsg{NetId=nc,Frame=CoordFrame.World,Pos=position,Rot=Quaternion.identity});host.Tick(host.ClockMs+500L);
+        host.Database.Items[source+5]=HeldConsume(source+5,804,a.PlayerId,1,.4f);host.Database.NextItemId=source+6;
+        transport.Sent.Clear();Send(70,SwapLureWire.RequestId,new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,3,source+5,1,2).Encode());
+        Assert(host.Database.Items[source+5].Placement==ItemPlacementKind.PlayerHand&&host.Database.Items[rod].ItemRevision==3,"old observer prevents incompatible atomic effect, but admission remains compatible");
+    }
+
+    private static void TestSwapLurePolicy(string tempRoot)
+    {
+        var cfg=NativeConsumeConfig("swap-lure-policy");
+        using var host=new WorldServerHost(Path.Combine(tempRoot,cfg.WorldId),new NullTransport(),cfg);
+        var actor=Guid.NewGuid();var other=Guid.NewGuid();host.Database.GetOrCreatePlayer(actor,"A","");host.Database.GetOrCreatePlayer(other,"B","");
+        const uint rid=17000,sid=17001;
+        var rod=new ItemRecord{ItemId=rid,PrefabIndex=95,Health=1,Placement=ItemPlacementKind.WorldShore};
+        var lure=HeldConsume(sid,805,actor,1,.42f);
+        host.Database.Items[rid]=rod;host.Database.Items[sid]=lure;
+        var op=new SwapLureWal(host.WalTx,host.Checkpoints.FenceOptionalFeature);
+        SwapLureWire.Request Q(uint rev=1)=>new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rid,rev,sid,1,0);
+        Assert(!op.Commit(actor,Q(),20,_=>true).Applied&&lure.Placement==ItemPlacementKind.PlayerHand,"legacy equipped rod never fabricates unknown lure");
+        rod.Health=0;rod.Placement=ItemPlacementKind.Tombstone;
+        Assert(!op.Commit(actor,Q(),21,_=>true).Applied,"sold/retired rod cannot mutate hand");
+        rod.Placement=ItemPlacementKind.WorldShore;rod.ItemRevision=2;
+        Assert(!op.Commit(actor,Q(),22,_=>true).Applied,"moving rod invalidates stale revision");
+        lure.HolderPlayerId=other;
+        Assert(!op.Commit(actor,Q(2),23,_=>true).Applied,"hand transferred to another actor invalidates request");
+        lure.HolderPlayerId=actor;
+        var pending=Q(2);var accepted=op.Commit(actor,pending,24,_=>true);
+        Assert(accepted.Applied&&op.Commit(actor,pending,25,_=>false).Applied,"exact retry accepts already committed outcome");
+        var conflicting=new SwapLureWire.Request(pending.Id,pending.Epoch,pending.Rod,pending.RodRevision,pending.Incoming,pending.IncomingRevision+1,pending.SlotRevision);
+        Assert(!op.Commit(actor,conflicting,26,_=>true).Applied,"same GUID with different terms is rejected");
+        var p=accepted.Projection;var newer=new SwapLureWire.Projection(p.Epoch,p.Rod,p.RodRevision+1,p.SlotRevision+1,804,.7f,1,1);
+        Assert(SwapLureWire.IsNewProjection(p.Epoch,p,newer)&&!SwapLureWire.IsNewProjection(p.Epoch,newer,p)&&
+            !SwapLureWire.IsNewProjection(p.Epoch,p,p)&&!SwapLureWire.IsNewProjection(p.Epoch+1,p,newer),"late duplicate and previous-session absolute projections cannot reapply");
+        Assert(!SwapLureWire.TryRead(new byte[43],out SwapLureWire.Request _)&&!SwapLureWire.TryRead(new byte[35],out SwapLureWire.Projection _),"invalid typed payload lengths rejected");
+    }
+    private static void TestSwapLureWorldPack(string root)
+    {
+        var actor=Guid.NewGuid();const uint rod=19000,lure=19001;
+        var fixture=new M5OwnedPackFixture(root,pending:false,beforeStop:host=>
+        {
+            host.Database.GetOrCreatePlayer(actor,"Lure user","");
+            host.Database.Items[rod]=new ItemRecord{ItemId=rod,PrefabIndex=95,Health=0};
+            host.Database.Items[lure]=HeldConsume(lure,803,actor,1,.75f);host.Database.NextItemId=lure+1;
+            var wal=new SwapLureWal(host.WalTx,host.Checkpoints.FenceOptionalFeature);
+            Assert(wal.Commit(actor,new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,1,lure,1,0),DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),_=>true).Applied,"real durable lure before pack preparation");
+        });
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(fixture.Source,out var original,out _,out _),"original checkpoint loads");
+        var expected=original.Sidecars.Where(kv=>SwapLureWal.IsReserved(kv.Key)).ToArray();
+        Assert(expected.Length==2,"fixture includes slot sidecar and durable receipt bucket");
+        string stage=M5EmptyPackStage(fixture.Root,"lure-dedicated");string target=Path.Combine(Path.GetDirectoryName(stage),"lure-target");
+        using(var transfer=StoppedWorldPackPreparation.CreateVerifiedStage(fixture.Source,stage,target,StoppedWorldPackPreparation.TargetShell.Dedicated,fixture.Fingerprint,fixture.OwnerKey))transfer.ConfirmPreparation(transfer.Preview);
+        string returned=M5EmptyPackStage(fixture.Root,"lure-embedded");string returnTarget=Path.Combine(Path.GetDirectoryName(returned),fixture.WorldId.ToString("N"));
+        using(var transfer=StoppedWorldPackPreparation.CreateVerifiedStage(stage,returned,returnTarget,StoppedWorldPackPreparation.TargetShell.Embedded,fixture.Fingerprint,fixture.OwnerKey))transfer.ConfirmPreparation(transfer.Preview);
+        foreach(string copy in new[]{stage,returned})
+        {
+            Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(copy,out var db,out _,out _)&&
+                (db.RequiredDurableFeatures&DurableWorldFeatures.SwapLureV1)!=0&&expected.All(kv=>db.Sidecars.TryGetValue(kv.Key,out var value)&&value.SequenceEqual(kv.Value))&&
+                db.Items[lure].Placement==ItemPlacementKind.Tombstone,"full copied WST must preserve exact slot/receipt bytes and item result in both directions");
+        }
+        string json=Path.Combine(fixture.Root,"lure-lossy.json");
+        Refused(()=>SailwindCoop.Server.PortableWorldTransferCli.WriteWorldOnly(fixture.Source,json,ServerConfig.ReadRequiredPrimaryConfig(Path.Combine(fixture.Source,"server.config.json"),true,out _)),"lossy portable JSON must reject atomic lure world");
+        Assert(!File.Exists(json),"portable refusal happens before publication");
+    }
+}
