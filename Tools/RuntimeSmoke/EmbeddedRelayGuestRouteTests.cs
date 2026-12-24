@@ -92,6 +92,20 @@ internal static class EmbeddedRelayGuestRouteTests
         test("M6 guest route: a retired attempt cannot bind, deliver or close the next attempt", OldWorld);
     }
 
+    internal static void RunScope(Action<string, Action> test)
+    {
+        test("HostThisGame T13: standard LAN and mixed entry both install a scoped classifier", () =>
+        {
+            using var asm = Mono.Cecil.AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var host = asm.MainModule.Types.Single(t => t.Name == "EmbeddedHostController");
+            var bind = host.NestedTypes.Single(t => t.Name == "StandardOwnerPreparation").Methods.Single(m => m.Name == "TryBind");
+            var calls = bind.Body.Instructions.Select(i => (i.Operand as Mono.Cecil.MethodReference)?.Name).ToArray();
+            Check(calls.Contains("StartDirectGuestScope") && calls.Contains("TryInstallGuestSourceClassifier"), "LAN path installs classifier");
+            var mixed = host.Methods.Single(m => m.Name == "TryStageSteamRelay");
+            Check(mixed.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference m && m.Name == "StartDirectGuestScope"), "mixed path uses policy");
+        });
+    }
+
     private static void GateAndCopy()
     {
         var f = new Fixture();

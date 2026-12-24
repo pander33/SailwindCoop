@@ -18,11 +18,14 @@ namespace SailwindCoop.WorldServer
         {
             internal readonly bool IsRelay;
             internal readonly Func<bool> StillAllowed;
+            // Optional direct address policy only. A Playing guest is independent of its owner's join ticket.
+            internal readonly Func<bool> PlayingStillAllowed;
 
-            internal GuestTransportLease(bool isRelay, Func<bool> stillAllowed)
+            internal GuestTransportLease(bool isRelay, Func<bool> stillAllowed, Func<bool> playingStillAllowed = null)
             {
                 IsRelay = isRelay;
                 StillAllowed = stillAllowed;
+                PlayingStillAllowed = isRelay ? null : playingStillAllowed;
             }
         }
 
@@ -57,7 +60,7 @@ namespace SailwindCoop.WorldServer
             internal readonly Owner Owner;
             internal readonly Publication GuestsOf;
             internal readonly bool IsRelay;
-            internal readonly Func<bool> TransportStillAllowed;
+            internal readonly Func<bool> TransportStillAllowed, PlayingStillAllowed;
             private readonly IPAddress _address;
             private readonly int _port;
             internal uint SessionId;
@@ -65,12 +68,13 @@ namespace SailwindCoop.WorldServer
             internal bool ServerRetired;
 
             internal Seat(Owner owner, Publication guestsOf, IPAddress address, int port,
-                bool isRelay = false, Func<bool> transportStillAllowed = null)
+                bool isRelay = false, Func<bool> transportStillAllowed = null, Func<bool> playingStillAllowed = null)
             {
                 Owner = owner;
                 GuestsOf = guestsOf;
                 IsRelay = isRelay;
                 TransportStillAllowed = transportStillAllowed;
+                PlayingStillAllowed = playingStillAllowed;
                 _port = port;
                 var bytes = address.GetAddressBytes();
                 _address = bytes.Length == 16 ? new IPAddress(bytes, address.ScopeId) : new IPAddress(bytes);
@@ -274,7 +278,7 @@ namespace SailwindCoop.WorldServer
                 int guests = 0;
                 foreach (var existing in _seats) if (existing.Owner == null) ++guests;
                 if (guests >= _maximum - 1 || _seats.Count >= _maximum) return Admission.Full;
-                seat = new Seat(null, published, address, port, lease.IsRelay, lease.StillAllowed);
+                seat = new Seat(null, published, address, port, lease.IsRelay, lease.StillAllowed, lease.PlayingStillAllowed);
             }
             _seats.Add(seat);
             return Admission.Reserved;
@@ -370,12 +374,12 @@ namespace SailwindCoop.WorldServer
             RetireOwnerSeat(seat);
         }
 
-        internal WorldClientSession[] RetiredGuests()
+        internal WorldClientSession[] RetiredGuests(bool playingOnly = false)
         {
             var retired = new List<WorldClientSession>();
             var snapshot = _seats.ToArray();
             foreach (var seat in snapshot)
-                if (seat.Session != null && IsRetiredGuest(seat.Session)) retired.Add(seat.Session);
+                if (seat.Session != null && (!playingOnly || seat.Session.Stage == PeerJoinStage.Playing) && IsRetiredGuest(seat.Session)) retired.Add(seat.Session);
             return retired.ToArray();
         }
 
@@ -394,8 +398,10 @@ namespace SailwindCoop.WorldServer
         internal bool IsRetiredGuest(WorldClientSession session)
         {
             var seat = session == null ? null : Find(session.SessionId);
-            if (seat?.GuestsOf == null || session.Stage == PeerJoinStage.Playing || !IsExactSession(seat, session))
+            if (seat?.GuestsOf == null || !IsExactSession(seat, session))
                 return false;
+            if (session.Stage == PeerJoinStage.Playing)
+                return !_reading && seat.PlayingStillAllowed != null && !ReadProof(seat.PlayingStillAllowed);
             if (_host.IsSessionLocked || _host.PreparingStop || !ReferenceEquals(seat.GuestsOf, _published))
                 return true;
             // Never treat a re-entrant ReadProof guard as transport revocation.
@@ -476,10 +482,10 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        internal void RetirePreviousEmbeddedGuestJoins(EmbeddedGuestAdmission admission)
+        internal void RetirePreviousEmbeddedGuestJoins(EmbeddedGuestAdmission admission, bool playingOnly = false)
         {
             if (admission == null || !ReferenceEquals(_embeddedGuestAdmission, admission)) return;
-            foreach (var session in admission.RetiredGuests())
+            foreach (var session in admission.RetiredGuests(playingOnly))
                 if (admission.IsRetiredGuest(session)) RefuseRetiredEmbeddedJoin(session);
         }
 

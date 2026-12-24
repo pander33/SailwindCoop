@@ -41,6 +41,7 @@
     <Compile Include="..\ModApiSamples\OpenWorldSample\SavedActionsFile.cs" Link="Sample\SavedActionsFile.cs" />
     <Compile Include="..\ModApiSamples\OpenWorldSample\BoundWorldCounters.cs" Link="Sample\BoundWorldCounters.cs" />
     <!-- The closed Relay listener in front of a real WorldServer, with a fake Steam. -->
+    <Compile Include="..\..\Runtime\Session\EmbeddedDirectGuestSources.cs" Link="Runtime\EmbeddedDirectGuestSources.cs" />
     <Compile Include="..\..\Runtime\Session\EmbeddedRelayGuestSources.cs" Link="Runtime\EmbeddedRelayGuestSources.cs" />
     <Compile Include="..\BadLink\LagRelay.cs" Link="BadLink\LagRelay.cs" />
     <Compile Include="..\BadLink\BadLinkProxy.cs" Link="BadLink\BadLinkProxy.cs" />

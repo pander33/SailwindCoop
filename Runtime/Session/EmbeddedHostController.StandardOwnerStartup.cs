@@ -8,6 +8,25 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class EmbeddedHostController
     {
+        private EmbeddedDirectGuestSources _directGuestSources;
+        private EmbeddedStartCandidates.Ticket _directGuestTicket;
+        internal bool InternetOpen
+        {
+            get => _directGuestSources?.InternetOpen == true && _startCandidates.OwnsCandidate(_directGuestTicket);
+            set { if (_directGuestSources != null && _startCandidates.OwnsCandidate(_directGuestTicket)) _directGuestSources.InternetOpen = value; }
+        }
+
+        private EmbeddedDirectGuestSources StartDirectGuestScope(EmbeddedStartCandidates.Ticket ticket)
+        {
+            if (_directGuestSources == null || !ReferenceEquals(_directGuestTicket, ticket))
+            {
+                _directGuestTicket = ticket;
+                _directGuestSources = EmbeddedDirectGuestSources.Create(note => Plugin.Logger?.LogInfo("[EmbeddedHost] " + note));
+                _directGuestSources.Refresh();
+            }
+            return _directGuestSources;
+        }
+
         internal readonly struct EmbeddedLanBindConfig
         {
             internal readonly int ListenPort;
@@ -65,6 +84,8 @@ namespace SailwindCoop.Runtime
                 if (!host.CanAdvanceOwnerAttempt(this, attempt) ||
                     !host._startCandidates.HasLiveSelectedOwnerAccess(Candidate, Profile.PlayerId, Profile.PublicKey))
                     return false;
+                host._directGuestSources = null;
+                host._directGuestTicket = null;
                 if (_audience == StandardOwnerAudience.OwnerOnly)
                     return host._startCandidates.TryBindOwnerLoopback(Candidate, Profile.PlayerId, Profile.PublicKey, out port);
                 bool direct = UsesDirectListener(_audience);
@@ -74,7 +95,8 @@ namespace SailwindCoop.Runtime
                         !host._startCandidates.TryBindOwnerLanWithGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
                             _lanConfig.ListenPort, _lanConfig.AdvertiseLan, Plugin.Version, out port, out _guestAdmission))
                         return false;
-                    if (_audience == StandardOwnerAudience.LanGuests) return true; // Does not open Steam.
+                    if (_audience == StandardOwnerAudience.LanGuests)
+                        return _guestAdmission.TryInstallGuestSourceClassifier(Candidate, host.StartDirectGuestScope(Candidate).Classify);
                 }
                 else
                 {
@@ -135,6 +157,7 @@ namespace SailwindCoop.Runtime
             protected override bool PollCore(EmbeddedHostController host)
             {
                 if (!IsCurrent(host)) return false;
+                if (ReferenceEquals(host._directGuestTicket, Owner.Candidate)) host._directGuestSources.Refresh();
                 host.PumpSteamRelayToWorld(this);
                 bool ok = host._startCandidates.TryPollOwner(Owner.Candidate,
                     () => host.CanAdvanceOwnerAttempt(Owner, Attempt) && IsCurrent(host),
