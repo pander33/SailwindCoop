@@ -594,7 +594,7 @@ namespace SailwindCoop.Runtime
 
         private void ResetPageState()
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             CloseRelayJoinPreview();
             EndHostField();
             _lanOptions = null;
@@ -1000,7 +1000,7 @@ namespace SailwindCoop.Runtime
             if (_pauseBack != null && !_pauseBack.activeSelf) _pauseBack.SetActive(true);
 
             bool canWorldPause = _coop.CanUseWorldPause;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             bool owner = _coop.HasCanonicalOwnerSession && _coop.EmbeddedOwnerPlaying;
             var hostState = owner ? _coop.HostActions.ReadStatus() : default;
 #endif
@@ -1010,7 +1010,7 @@ namespace SailwindCoop.Runtime
 
             if (_pauseBody != null)
             {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
                 if (owner) _pauseBody.text = hostState.SummaryText;
                 else
 #endif
@@ -1038,7 +1038,7 @@ namespace SailwindCoop.Runtime
             {
                 new Entry("Resume", ResumeFromPauseMenu),
             };
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (owner)
             {
                 var scope = _coop.CaptureMainMenuExitApproval();
@@ -1221,7 +1221,7 @@ namespace SailwindCoop.Runtime
 
         private void ShowPage(Place place)
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             CloseRelayJoinPreview();
             _window?.CloseHostSetup();
 #endif
@@ -1253,7 +1253,7 @@ namespace SailwindCoop.Runtime
             if (_crewTypingRename) { _crewTypingRename = false; _typing = false; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; Refresh(); return; }
             if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
             if (_crewSubPageOpen) { _teams.Cancel(); _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (CloseRelayJoinPreview()) { Refresh(); return; }
             if (_editingHost != null) { EndHostField(); Refresh(); return; }
             if (_lanOptions != null) { _lanOptions = null; Refresh(); return; }
@@ -1287,7 +1287,7 @@ namespace SailwindCoop.Runtime
         private void OpenSettings()
         {
             if (_place == Place.Closed) return;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             CloseRelayJoinPreview();
             _window.CloseHostSetup();
 #endif
@@ -1553,7 +1553,7 @@ namespace SailwindCoop.Runtime
 
         private void ReadTyping()
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (_editingHost != null) { ReadHostField(); return; }
 #endif
             if (_crewTypingRename)
@@ -1591,7 +1591,7 @@ namespace SailwindCoop.Runtime
         {
             _refreshAt = Time.unscaledTime + 0.2f;
             _window.RefreshView();
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             RefreshRelayJoinPreview();
             if (_editingHost != null && !ReferenceEquals(_editingHost, _window.PreviewSetup)) EndHostField();
             if (!ReferenceEquals(_lanOptions, _window.PreviewSetup)) _lanOptions = null;
@@ -1647,7 +1647,7 @@ namespace SailwindCoop.Runtime
             }
             else
 #endif
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (_window.RecoveryScope != null)
             {
                 var scope = _window.RecoveryScope;
@@ -1849,7 +1849,7 @@ namespace SailwindCoop.Runtime
 
         private void OpenCrewSubPage()
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             _window?.CloseHostSetup();
 #endif
             PlayUiSound(UISounds.buttonClick);
@@ -2343,7 +2343,7 @@ namespace SailwindCoop.Runtime
 
         private string JoinList(List<Entry> rows, out Entry primary, bool world)
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (!world && _window.PreviewSetup != null) return HostSetup(rows, out primary);
             if (!world && _relayJoinWindow != null) return RelayJoinPreview(rows, out primary);
 #endif
@@ -2383,7 +2383,7 @@ namespace SailwindCoop.Runtime
             }
 
             var fixedRows = new List<Entry>();
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (!_typing && !world && _window.CanOfferHostPreview)
                 fixedRows.Add(new Entry("Host a world", () => { CloseRelayJoinPreview(); _window.OpenHostSetup(); Refresh(); }, canJoin));
             if (!_typing && !world && canJoin && CanUseRelayJoinPreview())
@@ -2538,7 +2538,7 @@ namespace SailwindCoop.Runtime
 
         private string Hosting(List<Entry> rows, out Entry primary)
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (_window.PreviewHosting && !_crewSubPageOpen) return HostControls(rows, out primary);
 #endif
             if (!_window.ViewIsBubbleHosting)

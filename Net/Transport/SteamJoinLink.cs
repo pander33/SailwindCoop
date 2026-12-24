@@ -472,7 +472,7 @@ namespace SailwindCoop.Net
             return true;
         }
 
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
         // Explicit click on the exact displayed receipt. Ordinary callbacks, refresh and plain TryTake
         // cannot use this handoff. A queued Dedicated invite invalidates the receiver in either order.
         internal bool TryConfirm(Review displayed, ulong recipient, out EmbeddedSteamRelayTarget target)

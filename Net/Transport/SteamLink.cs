@@ -168,7 +168,7 @@ namespace SailwindCoop.Net
             RelayInvitations.IsWaiting && RelayInvitations.Capture(InviteAccount, invitingAccount, parsed, ref pendingDedicated);
         internal static void SupersedeRelayInvite() => RelayInvitations.DiscardPending();
 
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
         internal static EmbeddedRelayInvitations.Window OpenRelayInvitePreviewWindow(Func<bool> scopeCurrent) =>
             RelayInvitations.OpenDisplayOnly(InviteAccount, scopeCurrent);
         internal static bool IsCurrentRelayInviteWindow(EmbeddedRelayInvitations.Window window) =>
@@ -203,7 +203,7 @@ namespace SailwindCoop.Net
             return true;
         }
 
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
         internal static bool IsRelayInviteOfferCurrent(EmbeddedRelayInviteOffers.Offer offer) => RelayInviteOffers.CanSelect(offer);
 #endif
         internal static void CloseRelayInviteOffer(EmbeddedRelayInviteOffers.Offer offer) => RelayInviteOffers.Close(offer);

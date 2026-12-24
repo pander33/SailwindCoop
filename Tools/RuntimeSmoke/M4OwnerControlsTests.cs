@@ -16,9 +16,9 @@ internal static class M4OwnerControlsTests
         test("M4 owner retries share a single deadline across failures, cancellation and another world", TestOwnerRetryDeadline);
         test("M4 lost owner uses the live listener, ordinary client, fresh seat and confirmed route", TestOwnerReconnectDriver);
         test("M4 EmbeddedHostController wires canonical Lock, Pause, Checkpoint, reconnect swap, and Locked status observation", TestCompiledOwnerControlsWiring);
-        test("M4 EmbeddedHostActionGateway keeps PublicHost gated off, routes through canonical controller, and wires LanGuests", TestWave7HostActionsAndLanConfig);
+        test("M4 EmbeddedHostActionGateway routes through canonical controller, and wires LanGuests", TestWave7HostActionsAndLanConfig);
         test("Embedded guests are offered mod files only when the owner shares them; Friends only needs a friend check", TestGuestSharingAndFriendPolicy);
-        test("M4 HostPreview menus share one guarded start and stop path, absent in shipping editions", TestHostMenus);
+        test("M4 Host menus share one guarded start and stop path in every edition", TestHostMenus);
     }
 
     private static void TestOwnerRetryDeadline()
@@ -83,16 +83,7 @@ internal static class M4OwnerControlsTests
                 i.Operand is MethodReference call && call.Name == target);
         Assert(Calls(Runtime("CoopBehaviour"), "TryStartContinueStandardEmbeddedOwnerWithAudience", "MatchesListing"),
             "Continue must revalidate the displayed checkpoint");
-        bool expected = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_HOST_PREVIEW") == "1";
-        Assert((setup != null) == expected, "only an explicitly selected HostPreview assembly may expose menu setup");
-        if (!expected)
-        {
-            Assert(!module.GetTypes().SelectMany(t => t.Methods).Where(m => m.HasBody)
-                .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference call &&
-                    call.DeclaringType.FullName == gateway.FullName && (call.Name == "TryStartNew" || call.Name == "TryStartContinue")),
-                "shipping UI must have no start calls into the preview gateway");
-            return;
-        }
+        Assert(setup != null, "every edition offers Host in its menus");
         Assert(Calls(window, "DrawSessionOffline", "DrawHostSetup") && Calls(native, "JoinList", "HostSetup") &&
             Calls(window, "DrawSession", "StopOwnerRecovery") && Calls(native, "Refresh", "get_RecoveryScope") &&
             Calls(window, "StopOwnerRecovery", "TryCancelOwnerReconnectForStop") &&
@@ -311,14 +302,6 @@ internal static class M4OwnerControlsTests
         Assert(!ReferencesType(gateway, "CoopNet"),
             "EmbeddedHostActionGateway must have zero references to legacy CoopNet");
 
-        // PublicHostMenuEnabled must remain hard-gated to false until §9.2 live Unity acceptance
-        var publicGate = gateway.Methods.Single(m => m.Name == "get_PublicHostMenuEnabled");
-        var opcodes = publicGate.Body.Instructions.Where(i => i.OpCode != Mono.Cecil.Cil.OpCodes.Nop).ToArray();
-        Assert(opcodes.Length == 2 &&
-               opcodes[0].OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_0 &&
-               opcodes[1].OpCode == Mono.Cecil.Cil.OpCodes.Ret,
-            "PublicHostMenuEnabled must stay hard-coded false until live Unity acceptance (§9.2)");
-
         // ListOwnedWorlds must use TryReadForListing + EmbeddedOwnedWorld.ListSummaries and never mint keys
         var listWorlds = gateway.Methods.Single(m => m.Name == "TryListOwnedWorlds");
         Assert(Calls(listWorlds, "TryReadForListing") &&
@@ -375,12 +358,10 @@ internal static class M4OwnerControlsTests
             Assert(Check("OwnerOnly", 0, false), "OwnerOnly with empty LAN config must be valid");
             Assert(!Check("OwnerOnly", 7777, false) && !Check("LocalGuests", 0, true) && !Check("SteamRelayOnly", 7777, true),
                 "Non-LAN audiences must reject non-empty EmbeddedLanBindConfig");
-            bool privateRelay = ehcRt.GetMethod("TryOpenPrivateRelayListener",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) != null;
-            Assert(Enum.IsDefined(audEnum, "DirectAndSteamFriends") == privateRelay &&
-                (!privateRelay || (Check("DirectAndSteamFriends", 0, false) && Check("DirectAndSteamFriends", 7777, true) &&
-                    !Check("DirectAndSteamFriends", -1, false) && !Check("DirectAndSteamFriends", 65536, false))),
-                "only HostPreview accepts explicit mixed transport, with the same direct bind constraints");
+            Assert(Enum.IsDefined(audEnum, "DirectAndSteamFriends") &&
+                Check("DirectAndSteamFriends", 0, false) && Check("DirectAndSteamFriends", 7777, true) &&
+                !Check("DirectAndSteamFriends", -1, false) && !Check("DirectAndSteamFriends", 65536, false),
+                "mixed transport keeps the same direct bind constraints");
             Assert(Check("LanGuests", 0, false) && Check("LanGuests", 7777, true) && Check("LanGuests", 65535, false),
                 "LanGuests with port 0..65535 must be valid");
             Assert(!Check("LanGuests", -1, false) && !Check("LanGuests", 65536, true),

@@ -6,9 +6,8 @@ using SailwindCoop.WorldServer;
 namespace SailwindCoop.Runtime
 {
     /// <summary>
-    /// Single M4 Host action gateway shared by the preview F8 (<see cref="CoopMenuUI"/>)
+    /// Single M4 Host action gateway shared by the F8 (<see cref="CoopMenuUI"/>)
     /// and 3D title/pause menu (<see cref="GameMenuUI"/>) surfaces.
-    /// Public Host remains gated OFF until live Unity acceptance (§9.1-§9.2) completes.
     /// Never mints keys during listing/Continue, and routes
     /// every start, lock, pause, checkpoint, and stop command through the single canonical
     /// <see cref="EmbeddedHostController"/>.
@@ -21,12 +20,6 @@ namespace SailwindCoop.Runtime
         {
             _coop = coop ?? throw new ArgumentNullException(nameof(coop));
         }
-
-        /// <summary>
-        /// Hard gate from EMBEDDED_AND_DEDICATED_PLAN.md §8.3 / §9.1:
-        /// Public Host buttons in F8 and 3D menus stay disabled until live acceptance passes.
-        /// </summary>
-        internal bool PublicHostMenuEnabled => false;
 
         internal EmbeddedHostStatus ReadStatus() => _coop.ReadEmbeddedHostStatus();
 

@@ -28,17 +28,14 @@ internal static partial class Program
             WithVanillaSaveTypes((plugin, saveContainer) =>
             {
                 M5SoloFixture Fixture(string name) => new M5SoloFixture(plugin, saveContainer, Path.Combine(root, name));
-                if (Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_HOST_PREVIEW") == "1")
-                {
-                    Test("M5 HostPreview copies only after each explicit action, recovers on reopening and selects ordinary Continue", () =>
-                        M5HostPreviewSoloCopy(Fixture("ui")));
-                    Test("M5 HostPreview resumes a selected private copy after its native save has changed or disappeared", () =>
-                        M5HostPreviewResumeChangedNative(Fixture("ui-resume")));
-                    Test("M5 HostPreview offers an empty co-op profile without creating a key or importing until separately confirmed", () =>
-                        M5HostPreviewFirstProfile(Fixture("ui-first")));
-                    Test("M5 HostPreview refuses changed source, revoked selection and nonliteral slot before creating directories", () =>
-                        M5HostPreviewSoloReject(Fixture("ui-refuse")));
-                }
+                Test("M5 HostPreview copies only after each explicit action, recovers on reopening and selects ordinary Continue", () =>
+                    M5HostPreviewSoloCopy(Fixture("ui")));
+                Test("M5 HostPreview resumes a selected private copy after its native save has changed or disappeared", () =>
+                    M5HostPreviewResumeChangedNative(Fixture("ui-resume")));
+                Test("M5 HostPreview offers an empty co-op profile without creating a key or importing until separately confirmed", () =>
+                    M5HostPreviewFirstProfile(Fixture("ui-first")));
+                Test("M5 HostPreview refuses changed source, revoked selection and nonliteral slot before creating directories", () =>
+                    M5HostPreviewSoloReject(Fixture("ui-refuse")));
                 Test("M5 Solo candidate is a canonical, private checked genesis with an idempotent restart", () =>
                     M5SoloCheckGenesis(Fixture("canonical")));
                 Test("M5 Solo staging binds the exact future Embedded destination and neither migrates nor activates a stage", () =>
@@ -75,7 +72,7 @@ internal static partial class Program
                 Test("M5 Solo actual origin-bound private import grants only the WAL-backed remainder after restart", () =>
                     M5SoloVerifyClaimAcrossRestart(Fixture("restart")));
             });
-            Test("M5 Solo staging only has the explicitly gated HostPreview consumer, never shipping/startup", VerifyM5SoloNoRuntimeCaller);
+            Test("M5 Solo staging is only reached from the confirmed From Solo page, never at startup", VerifyM5SoloNoRuntimeCaller);
             Console.WriteLine("M5 private Solo import: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
@@ -1137,15 +1134,12 @@ internal static partial class Program
             (c.DeclaringType.FullName == delivery.FullName &&
                 (c.Name == "Prepare" || c.Name == "Deliver" || c.Name == "Activate")))).ToArray();
         const string flow = "SailwindCoop.Runtime.HostPreviewSoloImport";
-        bool gated = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_HOST_PREVIEW") == "1";
         Assert(prepared != null && !prepared.IsPublic && delivery != null && !delivery.IsPublic &&
-            (plugin.MainModule.GetType(flow) != null) == gated &&
-            (gated ? callers.Length == 2 && callers.Count(m => m.Name == "Advance" && m.DeclaringType.FullName == flow + "/Source") == 1 &&
+            plugin.MainModule.GetType(flow) != null &&
+            callers.Length == 2 && callers.Count(m => m.Name == "Advance" && m.DeclaringType.FullName == flow + "/Source") == 1 &&
                 callers.Count(m => m.Name == "InspectKnownStage" && m.DeclaringType == delivery &&
-                    !Calls(m, c => c.Name == "Deliver" || c.Name == "Activate" || c.Name == "Stage")) == 1
-                : callers.Length == 0),
+                    !Calls(m, c => c.Name == "Deliver" || c.Name == "Activate" || c.Name == "Stage")) == 1,
             "Only a confirmed preview action can mutate; the one recovery entry can only open a verified stage for inspection.");
-        if (!gated) return;
         Assert(methods.Where(m => m.DeclaringType.FullName.StartsWith(flow, StringComparison.Ordinal))
             .All(m => !Calls(m, c => c.Name == "TryStartContinue" || c.Name == "TryStartNew" || c.Name == "TryStartOwner")),
             "An import may not implicitly start a world.");

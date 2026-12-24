@@ -9,8 +9,7 @@ internal static class EmbeddedRelayInvitePreviewTests
     private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static void Check(bool value, string message) { if (!value) throw new Exception(message); }
     private static bool IsPreview(AssemblyDefinition dll) =>
-        dll.CustomAttributes.Any(a => a.AttributeType.Name == "AssemblyConfigurationAttribute" &&
-            a.ConstructorArguments.Count == 1 && (string)a.ConstructorArguments[0].Value == "HostPreview");
+        dll.MainModule.Types.Any(t => t.Name == "HostPreviewSetup") ? true : throw new Exception("this build has no Host menu");
     private static TypeDefinition Controller(ModuleDefinition module) => module.Types.Single(t => t.Name == "EmbeddedHostController");
     private static MethodDefinition Find(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
     private static string[] Calls(MethodDefinition m) => m.Body.Instructions.Select(i => i.Operand as MethodReference)
@@ -18,7 +17,7 @@ internal static class EmbeddedRelayInvitePreviewTests
 
     internal static void Run(Action<string, Action> test)
     {
-        test("M6 Steam invitation views are private HostPreview only and never enable public Host", () =>
+        test("M6 Steam invitation views ship with Host in every edition", () =>
         {
             using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
             var module = dll.MainModule;
@@ -26,8 +25,7 @@ internal static class EmbeddedRelayInvitePreviewTests
             foreach (string type in new[] { "HostPreviewRelayInvitePicker", "FacepunchRelayBoundInviteListener" })
                 Check(module.Types.Any(t => t.Name == type) == preview, "wrong distribution boundary: " + type);
             var gateway = module.Types.Single(t => t.Name == "EmbeddedHostActionGateway");
-            Check(Find(gateway, "get_PublicHostMenuEnabled").Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_0) &&
-                gateway.Methods.Any(m => m.Name == "TrySendRelayInvitePreview") == preview, "public Host never gains the preview action");
+            Check(gateway.Methods.Any(m => m.Name == "TrySendRelayInvitePreview"), "Host can send a confirmed Steam invitation");
         });
 
         test("M6 HostPreview retires exact offers on lock, owner loss, listener replacement and menu exit without opening a socket", () =>

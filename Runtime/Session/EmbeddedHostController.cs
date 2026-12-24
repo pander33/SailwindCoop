@@ -45,7 +45,7 @@ namespace SailwindCoop.Runtime
         {
             if (_disposed || _releasing || _menuStopInProgress || RecoveryRequired) return false;
             _menuStopInProgress = true;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             CloseRelayInvitePreviewOffer(_relayInvitePreviewOffer);
 #endif
             return true;
@@ -452,7 +452,7 @@ namespace SailwindCoop.Runtime
 
         public void TickRealtime()
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             PollPrivateRelayDeparture();
 #endif
             if (!IsRunning)
@@ -751,7 +751,7 @@ namespace SailwindCoop.Runtime
             {
                 try { _startCandidates.Dispose(); }
                 catch (Exception e) { RequireRecovery(_startCandidates.LastReleaseDirectory, e.Message); }
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
                 // No later frame will do it.
                 if (_departingRelayListener != null) RelaySockets.WaitForLastData();
                 CloseDepartingRelayListener();

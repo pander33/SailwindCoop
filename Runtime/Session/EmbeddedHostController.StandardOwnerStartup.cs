@@ -90,7 +90,7 @@ namespace SailwindCoop.Runtime
                 if (!host.TryStageSteamRelay(Candidate, port, _guestAdmission, relayOnly: !direct,
                         guestPolicy: guest => guest != null && SteamLink.IsCurrentFriend(guest.Account)))
                     return false;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
                 if (!host.TryOpenPrivateRelayListener(Candidate)) return false;
 #endif
                 return true;
@@ -153,7 +153,7 @@ namespace SailwindCoop.Runtime
 
         private static bool UsesDirectListener(StandardOwnerAudience audience) =>
             audience == StandardOwnerAudience.LanGuests
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             || audience == StandardOwnerAudience.DirectAndSteamFriends
 #endif
             ;

@@ -19,7 +19,7 @@ namespace SailwindCoop.Runtime
 
         private bool IsSteamRelayAdvertising =>
             !_disposed && !RecoveryRequired && _relayPermit != null &&
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             PrivateListenerAvailable() &&
 #endif
             _relayLifetime.MayAdvertise(_relayPermit);
@@ -104,7 +104,7 @@ namespace SailwindCoop.Runtime
 
             if (!_relayLifetime.TryConfirmPublishedOwner(_relayAttempt, link.Ticket, publishedRouteCurrent, out var permit))
                 return false;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             RetireRelayInvitePreview();
 #endif
             _relayPermit = permit;
@@ -119,7 +119,7 @@ namespace SailwindCoop.Runtime
                 permit.JoinGeneration != link.Ticket)
                 return false;
             _relayPermit = null;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             RetireRelayInvitePreview();
 #endif
             return _relayLifetime.WithdrawOwner(permit);
@@ -128,7 +128,7 @@ namespace SailwindCoop.Runtime
         internal void RetireSteamRelay(EmbeddedStartCandidates.Ticket ticket)
         {
             if (ticket == null || !ReferenceEquals(_relayTicket, ticket)) return;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             RetireRelayInvitePreview();
             DepartPrivateRelay(_relayAttempt);
 #endif
@@ -153,7 +153,7 @@ namespace SailwindCoop.Runtime
             var attempt = _relayAttempt;
             if (attempt == null || link == null || !ReferenceEquals(_relayTicket, link.Owner.Candidate) ||
                 !_startCandidates.TryDescribeOwnerLoopback(_relayTicket, out _)) return; // Nothing enters a draining world.
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             PollPrivateRelayListener(link);
             if (!ReferenceEquals(attempt, _relayAttempt)) return;
 #endif
@@ -174,7 +174,7 @@ namespace SailwindCoop.Runtime
             permit = null;
             var current = _relayPermit;
             if (link == null || current == null ||
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
                 !PrivateListenerAvailable() ||
 #endif
                 !ReferenceEquals(_activeOwnerLink, link) ||

@@ -61,7 +61,13 @@
     <IntermediateOutputPath>obj\Thunderstore\</IntermediateOutputPath>
   </PropertyGroup>
 
-  <!-- Opt-in standard-world menu build for live acceptance, never a distribution artifact. -->
+  <!-- Host in the F8 and 3D menus. The private QA fixtures start their own worlds. -->
+  <PropertyGroup Condition="'$(PaidVesselFixture)'!='true' And '$(EmbeddedOwnerFixture)'!='true'">
+    <DefineConstants>$(DefineConstants);EMBEDDED_HOST</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Live acceptance build with features still closed to players (the Solo copy of a co-op world
+       on 1.0.6), never a distribution artifact. -->
   <PropertyGroup Condition="'$(Configuration)'=='HostPreview'">
     <DefineConstants>$(DefineConstants);EMBEDDED_HOST_PREVIEW</DefineConstants>
     <OutputPath>$(MSBuildProjectDirectory)\bin\HostPreview\$(Edition)\</OutputPath>

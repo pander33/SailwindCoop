@@ -29,13 +29,8 @@ internal static class NativeSteamRelayTests
     {
         void Preview(string name, Action<Assembly> body) => test(name, () => withRuntimeAssembly(asm =>
         {
-            if (asm.GetType("SailwindCoop.Net.IRelaySockets") != null) { body(asm); return; }
-            foreach (string type in new[] { "Net.RelaySockets", "Net.FacepunchRelaySockets", "Net.RelayHostListener", "Net.RelayGuestDial", "Net.PreviewRelayReadBatch" })
-                Check(asm.GetType("SailwindCoop." + type) == null, "public build contains " + type);
-            Check(!asm.GetType("SailwindCoop.Runtime.EmbeddedHostController", true).GetMethods(All).Any(m => m.Name == "TryOpenPrivateRelayListener") &&
-                !asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true).GetMethods(All).Any(m => m.Name == "StartPrivateRelayDial") &&
-                !asm.GetType("SailwindCoop.Runtime.CoopBehaviour", true).GetMethods(All).Any(m => m.Name == "ConfirmPrivateRelayJoin"),
-                "public build can open a Steam Relay connection");
+            Check(asm.GetType("SailwindCoop.Net.IRelaySockets") != null, "this build has no Steam Relay for Host");
+            body(asm);
         }));
 
         Preview("M6 native Relay admits only friends of the published owner and gives every guest its own route", asm =>
@@ -1136,14 +1131,12 @@ internal static class NativeSteamRelayTests
         {
             var state = _type.GetProperty("State", All);
             state.SetValue(_session, Enum.Parse(state.PropertyType, "Playing"));
-            // Take the "connected" event out of the queue. Its handler cannot even be compiled without Unity.
-            bool connected = false;
+            // Take the "connected" event out of the queue. In this state its handler starts no login.
             _rig.Wait(() =>
             {
                 Pump();
-                try { PollNet(); }
-                catch (System.Security.SecurityException) { connected = true; }
-                return connected;
+                PollNet();
+                return ((NetManager)Get("_net"))?.FirstPeer?.ConnectionState == ConnectionState.Connected;
             }, "the guest's client connects");
         }
 

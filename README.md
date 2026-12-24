@@ -10,7 +10,7 @@ separate ships across different archipelagos in a persistent Dedicated world.
 
 - **Development version:** 0.20.0
 - **Requirements:** Sailwind 1.0.6, BepInEx 5.x, and matching client and Dedicated server builds (protocol 144).
-- **Hosting:** Run `SailwindCoop.Server` on Windows, Linux, or Docker. The game client only joins Dedicated worlds.
+- **Hosting:** Choose **Co-op → Host a world** in the game, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
 - **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Old multiplayer
   worlds are not migrated or replaced. New worlds use the full gameplay profile without feature switches.
 
@@ -22,7 +22,7 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
 2. Follow [Installation](#installation). Start Sailwind and choose **Co-op → Join by address**, or select a discovered Dedicated server or bookmark.
 3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
 
-**Available in this build:** join a separate Dedicated server. **Planned:** start or continue your own co-op world from an in-game Host menu, using the same world-server model. The public Host and its Steam Relay are not open. A Steam invitation to an existing Dedicated server is a shortcut to its regular server address.
+**Host from the game (new, still being tested):** start or continue your own co-op world with **Co-op → Host a world** and let friends join over LAN, VPN or Steam. The world runs only while the owner's game is open. See [Hosting From The Game](MULTIPLAYER_GUIDE.md#hosting-from-the-game). A Steam invitation to a Dedicated server is a shortcut to its regular server address.
 
 **Older Classic releases are separate.** A Classic 0.14.x client or a Classic world is not compatible with this Dedicated build. Keep those saves separate. Do not assume that the latest public package on a distribution site is the build your server runs.
 

@@ -8,7 +8,7 @@ namespace SailwindCoop.Runtime
         internal enum StandardOwnerAudience
         {
             OwnerOnly, LocalGuests, LanGuests, SteamRelayOnly,
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             // No menu or public Host entry until mixed-route acceptance.
             DirectAndSteamFriends
 #endif

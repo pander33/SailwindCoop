@@ -318,7 +318,7 @@ namespace SailwindCoop.Runtime
 
         private void PumpEmbeddedRelay()
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             PollPrivateSteamDial();
 #endif
             var relay = _embeddedRelayClient;
@@ -363,7 +363,7 @@ namespace SailwindCoop.Runtime
             _embeddedRelayBinding = null;
             if (relay != null && active != null)
             {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
                 _privateRelayDial?.BeginDeparture();
 #endif
                 relay.FlushDeparture(binding);

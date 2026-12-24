@@ -1,4 +1,4 @@
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
 using System;
 using System.Globalization;
 using SailwindCoop.Net;

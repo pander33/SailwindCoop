@@ -554,7 +554,7 @@ namespace SailwindCoop.Runtime
 
         internal void JoinTargetDirect(JoinTarget target)
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (TryStartPrivateRelay(target, preserveReconnect: false)) return;
 #endif
             if (target == null || !target.IsDedicated || target.Transport != JoinTransport.Lan) return;
@@ -580,7 +580,7 @@ namespace SailwindCoop.Runtime
         {
             if (!Reconnect.IsCurrentAttempt(ticket)) return;
             bool reachable = target != null && target.IsDedicated && target.Transport == JoinTransport.Lan;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (IsPrivateRelayTarget(target))
             {
                 reachable = ConsentFor(target) != null;
@@ -613,7 +613,7 @@ namespace SailwindCoop.Runtime
         private void ConnectReconnectDirect(JoinTarget target, long ticket)
         {
             if (!Reconnect.IsCurrentAttempt(ticket) || target == null) return;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (TryStartPrivateRelay(target, preserveReconnect: true)) return;
 #endif
             if (!target.IsDedicated || target.Transport != JoinTransport.Lan) { Reconnect.Cancel(); return; }
@@ -936,7 +936,7 @@ namespace SailwindCoop.Runtime
                 if (!recoveredOwner) PublishLocalGuestsAfterOwnerScene(_ownerJoin);
                 return;
             }
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             // An approved invitation is not an address: it cannot be saved or joined again later.
             if (IsPrivateRelayTarget(joinedDed)) return;
 #endif
@@ -1170,7 +1170,7 @@ namespace SailwindCoop.Runtime
             var client = Dedicated;
             if (client != null) BindDedicatedJoinCallbacks(client, target);
             bool started = client != null &&
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
                 (_privateRelayConsent.TryGetValue(target, out var consent)
                     ? client.StartPrivateRelayDial(consent.Target, consent.Recipient, LocalPlayerName, avatar, coopSlot, resolvedPasscode)
                     : client.Connect(target.Address, target.Port, LocalPlayerName, avatar, coopSlot, resolvedPasscode));
@@ -1411,7 +1411,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             var target = _retryJoinTarget;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (IsPrivateRelayTarget(target))
             {
                 // The prompt stores what the player typed for the join that has just failed: this one.
@@ -1914,7 +1914,7 @@ namespace SailwindCoop.Runtime
             Pause?.Clear();
             _sessionGen++;
             bool keepFailedState = preserveDedicatedFailure && Dedicated != null && Dedicated.State == DedicatedClientState.Failed;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             // Only the teardown between a lost connection and its next attempt keeps the lost Relay route.
             bool reconnecting = string.Equals(reason, "dedicated-disconnected", System.StringComparison.Ordinal) ||
                 reason?.StartsWith("start-dedicated", System.StringComparison.Ordinal) == true;

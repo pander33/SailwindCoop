@@ -2,8 +2,8 @@
 
 This guide is for the 0.20.0 Dedicated development build. It explains what changes when you sail with other players.
 
-A Dedicated server runs the world and keeps your character progress. SailwindCoop does not host a
-world from the game client. Use Sailwind **1.0.6** and matching SailwindCoop client and server
+A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
+progress. Use Sailwind **1.0.6** and matching SailwindCoop client and server
 builds (protocol **144**). Previous multiplayer world profiles are not migrated. Keep their files
 separately and start in a new directory, or restore a compatible Dedicated backup.
 
@@ -27,7 +27,7 @@ cancels your solo missions and removes their mission cargo.
 | Mode | What to expect |
 |---|---|
 | **Dedicated (available)** | A separate server keeps the world running and saves shared state and character progress. You join it from the game. The server operator supplies a reachable address and the matching build. |
-| **Host from the game (planned)** | The finished Host flow is intended to run the same world inside the owner's game: start or continue a world, invite friends, and save and stop from the menu. Public Host and its Steam Relay are not available yet. |
+| **Host from the game (new, still being tested)** | The same world runs inside the owner's game, and only while that game is open. Friends join over LAN, VPN or Steam. See [Hosting From The Game](#hosting-from-the-game). |
 
 Classic 0.14.x clients cannot join this Dedicated build. Keep old Classic saves separate.
 Use a server your group already has access to. This guide does not mean that the project's public
@@ -67,6 +67,27 @@ updatable mods from the server. The title of the status overlay shows the editio
 - The connection is encrypted. Your game remembers the key of every server you join. If it shows
   **SERVER KEY CHANGED**, ask the operator whether the server was moved or reinstalled. Choose
   **Trust new key** only if it was; otherwise choose **Cancel**.
+
+## Hosting From The Game
+
+Hosting is new and still being tested. Keep backups of worlds you care about.
+
+1. On the title screen choose **Co-op -> Host a world**, or use the same button in the **F8** window.
+2. **World**: choose **New world** or one of your saved worlds. **From Solo...** makes a co-op world
+   from a copy of a solo save; the solo save itself is not changed.
+3. **Access** decides who can join:
+   - **Owner only**: nobody else.
+   - **This PC**: only game copies on the same computer.
+   - **LAN / VPN**: players who can reach your address. Choose the UDP port, the player limit and
+     whether the world is shown in the LAN search. Allow the port in your firewall.
+   - **Steam friends**: friends you invite with **Invite via Steam**. A friend first opens **Receive
+     Steam invite...** in the **F8** window. Steam must be running for both of you.
+4. Set a **Passcode** if you want one, then choose **Host new world** or **Continue**.
+5. While you host, the **Co-op** page of the pause menu has **Lock session**, **Pause world**,
+   **Save checkpoint** and **Save and stop...**.
+
+Finish with **Save and stop...**: it saves the world and disconnects everyone. Next time choose the
+same world and **Continue**.
 
 ## How The Shared World Works
 
@@ -450,7 +471,7 @@ names what the pick-up button and the use button do on the part of the table you
 On a Dedicated server configured with `AllowSteamFriendJoin = true` and a reachable public
 endpoint, players can share that server through Steam. Click **Join Game** for a friend on that
 server or accept an invitation. Steam is a way to find the same Dedicated server, not a way to
-host a different type of world. The game still connects directly to the advertised UDP endpoint. Steam Relay for the planned in-game Host is a different feature and is not public yet.
+host a different type of world. The game still connects directly to the advertised UDP endpoint. A world hosted from the game with **Steam friends** access is different: its connection goes through Steam, see [Hosting From The Game](#hosting-from-the-game).
 
 ## Dedicated WorldServer
 

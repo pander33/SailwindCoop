@@ -14,7 +14,7 @@ namespace SailwindCoop.Sync
     {
         internal enum Outcome { Delivered = 1, AlreadyDelivered = 2 }
         internal enum ActivationOutcome { Activated = 1, AlreadyActive = 2 }
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
         internal enum RecoveryState { Staged, Delivered, Active }
 #endif
 
@@ -74,7 +74,7 @@ namespace SailwindCoop.Sync
                 return fields;
             }
 
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             // This string is only an input hint for the existing full validator.
             // Never take a path, identity, grant or claimed phase from this file.
             internal static string ReadSourceHint(FileStream held, Guid world, int slot)
@@ -172,7 +172,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
         // Read-only, detached result. The selected owner and native path are
         // supplied independently by the current local profile; the recovery
         // code selects only a UUID at one exact app-owned private staging root.

@@ -8,7 +8,7 @@ For connection problems, check the mod comparison in **F8 → Mods**. Restart th
 
 ## Development scope
 
-Current work focuses on the multiplayer core and vanilla Sailwind. Dedicated is the only supported multiplayer mode. Existing integrations stay in place. New adapters and changes specific to individual mods are on hold. The next phase will extend the shared [Mod API](docs/MOD_API_GUIDE.md) so authors can implement multiplayer behavior in their own mods.
+Current work focuses on the multiplayer core and vanilla Sailwind. Multiplayer runs on a Dedicated server or in a world hosted from the game. Existing integrations stay in place. New adapters and changes specific to individual mods are on hold. The next phase will extend the shared [Mod API](docs/MOD_API_GUIDE.md) so authors can implement multiplayer behavior in their own mods.
 
 When reporting an issue, please say whether it also occurs with only SailwindCoop installed. The compatibility list below describes existing behavior.
 

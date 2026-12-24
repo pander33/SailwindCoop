@@ -865,7 +865,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 _gameMenu?.Tick();
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
                 _menuUI?.TickSoloImport();
 #endif
             }
@@ -1223,7 +1223,7 @@ namespace SailwindCoop.Runtime
             Voice?.Dispose();
             GameMenuPause.Reset();
             LanSearch.Stop();
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             RelaySockets.WaitForLastData(); // A guest's own last state.
 #endif
             SteamLink.Shutdown();
@@ -1243,7 +1243,7 @@ namespace SailwindCoop.Runtime
             Dedicated?.Stop("quit", failed: false);
             EmbeddedHost?.Dispose();
             ResetClientSession();
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             RelaySockets.WaitForLastData(); // A guest's own last state.
 #endif
             SteamLink.Shutdown();

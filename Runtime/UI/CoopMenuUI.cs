@@ -302,7 +302,7 @@ namespace SailwindCoop.Runtime
 
         private void RefreshHostAddresses()
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (_previewHosting && _previewStatus.LoopbackOnly) { _viewHostAddress = ""; return; }
 #endif
             bool allowLanAddr = _viewIsBubbleHosting;
@@ -464,7 +464,7 @@ namespace SailwindCoop.Runtime
             bool dedicatedActive = _coop.IsDedicatedActive || (_coop.Dedicated != null && _coop.Dedicated.IsActive);
             bool dedicatedPlaying = _coop.IsDedicatedPlaying;
             bool bubbleHosting = _coop.IsBubbleHosting;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             SnapshotHostPreview();
             bubbleHosting |= _previewHosting;
 #endif
@@ -539,7 +539,7 @@ namespace SailwindCoop.Runtime
             _viewBubbleSteamId = _viewBubbleSteamRelay && SteamLink.Ready ? SteamLink.MyId : 0UL;
             _viewBubbleSteamName = _viewBubbleSteamId != 0UL ? (SteamLink.MyName ?? "") : "";
             _viewBubbleHasSourceSave = bubbleHosting && _coop.EmbeddedHost != null && _coop.EmbeddedHost.HasSourceSave;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (_previewHosting)
             {
                 _viewBubbleHostPort = _previewStatus.UdpPort;
@@ -770,7 +770,7 @@ namespace SailwindCoop.Runtime
             _viewInHostWorldCopy = _coop.PendingJoinLeavesHostCopy;
             _viewAdvanced = _technicalSettingsOpen;
             _viewCanUseWorldPause = _coop.CanUseWorldPause;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (_previewHosting) _viewCanUseWorldPause = false;
 #endif
             _viewAdminCommandPending = _coop.DedicatedAdminCommandPending;
@@ -878,7 +878,7 @@ namespace SailwindCoop.Runtime
         private void DrawSession()
         {
             GUILayout.BeginVertical(_card);
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (RecoveryScope != null)
             {
                 GUILayout.Label(RecoveryText, _text);
@@ -936,7 +936,7 @@ namespace SailwindCoop.Runtime
         private void DrawSessionOffline()
         {
             bool canJoin = _viewCanJoin;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (_previewSetup != null) { DrawHostSetup(); return; }
             if (_relayJoinWindow != null) { DrawRelayJoin(); return; }
             if (canJoin && CanOfferHostPreview &&
@@ -1229,7 +1229,7 @@ namespace SailwindCoop.Runtime
 
         private void DrawSessionBubbleHosting()
         {
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             if (_previewHosting) { DrawHostControls(); return; }
 #endif
             GUILayout.Label("BUBBLE WORLD SERVER", _caption);
@@ -1699,7 +1699,7 @@ namespace SailwindCoop.Runtime
         private void SetVisible(bool visible)
         {
             if (_visible == visible) return;
-#if EMBEDDED_HOST_PREVIEW
+#if EMBEDDED_HOST
             CloseHostSetup();
             CloseRelayJoin(_relayJoinWindow);
 #endif
