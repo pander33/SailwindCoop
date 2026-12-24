@@ -1,0 +1,4 @@
+# Public SailwindCoop servers. The mod reads this file from the main branch and
+# shows the servers that answer on the Co-op page.
+# One server per line: a host name or IPv4 address, optionally with :port (default 7777).
+sailwind-mp.online:7777
