@@ -1223,6 +1223,9 @@ namespace SailwindCoop.Sync
             Remember("out client-authored prefab=" + PrefabIndexOf(item) + " '" + item.name + "'");
         }
 
+        /// <summary>Asked the host for this item and have not had its id back.</summary>
+        internal bool AwaitsServerItem(ShipItem item) => item != null && _pendingClientItems.Contains(item);
+
         private FishCatchMsg BuildAuthorRequest(ShipItem item, uint requestId, Guid tradeAuthor)
         {
             bool held = LocalHand(item);

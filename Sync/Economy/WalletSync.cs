@@ -323,6 +323,17 @@ namespace SailwindCoop.Sync
         private readonly List<DedicatedPendingDelta> _dedicatedPending = new List<DedicatedPendingDelta>();
         private uint _seq;
         private WalletStateMsg _waiting;  // arrived before the wallet existed
+        private readonly HeldDebits _held = new HeldDebits();
+        private static double Now => System.Diagnostics.Stopwatch.GetTimestamp() / (double)System.Diagnostics.Stopwatch.Frequency;
+
+        /// <summary>A good was just paid for: report the payment once <paramref name="waiting"/> says no more.</summary>
+        internal void HoldPurchase(int[] before, float seconds, Func<bool> waiting)
+        {
+            int[] wallet = PlayerGold.currency;
+            if (!SessionGateway.IsDedicatedPlaying || before == null || wallet == null || before.Length != wallet.Length) return;
+            for (int i = 0; i < wallet.Length; i++)
+                _held.Add(i, before[i] - wallet[i], Now + seconds, waiting);
+        }
 
         private Runtime.CoopLog.Repeat _tickFailures;
 
@@ -398,16 +409,17 @@ namespace SailwindCoop.Sync
             if (!Ready || Runtime.CoopBehaviour.Instance?.Dedicated?.HoldsNativeRescueWallet == true) return;
             int[] wallet = PlayerGold.currency;
             if (wallet == null) return;
+            int[] seen = _held.Including(wallet, Now);
             if (_dedicatedBaseline == null)
             {
-                _dedicatedBaseline = (int[])wallet.Clone();
+                _dedicatedBaseline = seen;
                 return;
             }
-            if (Same(wallet, _dedicatedBaseline)) return;
-            var delta = new int[wallet.Length];
-            for (int i = 0; i < wallet.Length; i++)
-                delta[i] = wallet[i] - (i < _dedicatedBaseline.Length ? _dedicatedBaseline[i] : 0);
-            _dedicatedBaseline = (int[])wallet.Clone();
+            if (Same(seen, _dedicatedBaseline)) return;
+            var delta = new int[seen.Length];
+            for (int i = 0; i < seen.Length; i++)
+                delta[i] = seen[i] - (i < _dedicatedBaseline.Length ? _dedicatedBaseline[i] : 0);
+            _dedicatedBaseline = seen;
             SendDedicatedDelta(delta, _dedicatedShared);
         }
 
@@ -432,7 +444,9 @@ namespace SailwindCoop.Sync
             _dedicatedPending.Clear();
             _waiting = null;
             _dedicatedShared = msg.Shared;
-            Array.Copy(msg.Currency, PlayerGold.currency, 4);
+            // Payments still held are not in the server balance yet, but the player has made them.
+            int[] seen = _held.Including(PlayerGold.currency, Now);
+            for (int i = 0; i < 4; i++) PlayerGold.currency[i] = msg.Currency[i] - (seen[i] - PlayerGold.currency[i]);
             _dedicatedBaseline = (int[])msg.Currency.Clone();
             return true;
         }
@@ -534,6 +548,7 @@ namespace SailwindCoop.Sync
         {
             _waiting = null;
             _dedicatedBaseline = null;
+            _held.Clear();
             _dedicatedShared = false;
             _dedicatedPending.Clear();
             _seq = 0;

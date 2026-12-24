@@ -1502,6 +1502,9 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.FormerLeaderDespawn:
                     ApplyFormerLeaderDespawn(WorldDatabase.ReadItem(br, 7));
                     break;
+                case CrewMutationSubOp.ItemCommitted:
+                    ApplyNewItem(WorldDatabase.ReadItem(br, 7));
+                    break;
                 case CrewMutationSubOp.AdminItemMove:
                     ApplyAdminItemMove(br);
                     break;
@@ -1531,7 +1534,23 @@ namespace SailwindCoop.WorldServer
         }
 
 
-        internal void CommitFormerLeaderDespawn(ItemRecord item, long nowUtcMs)
+        // Money is journaled at once. An item that was bought, caught or sold must be too, or a crash
+        // before the next checkpoint keeps the payment without the item.
+        internal void CommitNewItem(ItemRecord item, long nowUtcMs)
+        {
+            lock (_txLock)
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.ItemCommitted, nowUtcMs,
+                    w => WorldDatabase.WriteItem(w, item, 7), () => ApplyNewItem(item));
+        }
+
+        private void ApplyNewItem(ItemRecord item)
+        {
+            if (item.ItemId == 0) throw new InvalidDataException("Invalid journaled item.");
+            _db.Items[item.ItemId] = item;
+            if (item.ItemId < 0x80000000u && item.ItemId >= _db.NextItemId) _db.NextItemId = item.ItemId + 1u;
+        }
+
+        internal void CommitItemDespawn(ItemRecord item, long nowUtcMs)
         {
             lock (_txLock)
             {

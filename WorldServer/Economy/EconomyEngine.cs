@@ -524,6 +524,7 @@ namespace SailwindCoop.WorldServer
             EnsureHostCrew = 54,
             FormerLeaderDespawn = 55,
             WorldContentStarterBelt = 56,
+            ItemCommitted = 57,
         }
 
         private void AdvanceOp(ulong opId)

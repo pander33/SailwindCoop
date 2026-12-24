@@ -316,7 +316,7 @@ namespace SailwindCoop.WorldServer
             if (st == null)
             {
                 var remove = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)late.Id };
-                if (!HandleBubbleLeaderDespawnObject(bubble, remove, durableFormerLeader: true)) return true;
+                if (!HandleBubbleLeaderDespawnObject(bubble, remove)) return true;
                 MarkFormerLeaderItemChanged(late.Id);
                 foreach (uint netId in bubble.MemberNetIds)
                     if (_sessionsByNetId.TryGetValue(netId, out var peer)) SendItemMessageToPeer(peer, remove, null);

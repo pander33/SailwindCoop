@@ -401,6 +401,7 @@ namespace SailwindCoop.Sync
             internal BuyState Previous;
             internal ShipItem Item;
             internal bool Paid, HasPlace, Reserved;
+            internal int[] Wallet; // before the game took the price
             internal Vector3 Place;
             internal int PrefabIndex;
         }
@@ -427,7 +428,7 @@ namespace SailwindCoop.Sync
                 atomic = false;  // Mod-owned items and native cargo keep their existing routes.
                 reserved = reserved && (prefab == null || prefab.prefabIndex < 390);
                 if (reserved && !Runtime.CoopBehaviour.Instance.Dedicated.BeforeShelfPurchase(__instance, item)) return false;
-                var state = new BuyState { Previous = _buy, Item = item, Reserved = reserved };
+                var state = new BuyState { Previous = _buy, Item = item, Reserved = reserved, Wallet = (int[])PlayerGold.currency?.Clone() };
                 if (prefab != null)
                 {
                     state.PrefabIndex = prefab.prefabIndex;
@@ -454,11 +455,22 @@ namespace SailwindCoop.Sync
             {
                 var item = __state.Item;
                 if (item == null || !item.sold || ((__state.Reserved || __exception != null) && !__state.Paid)) return;
+                // A reserved shelf sale is confirmed by the server itself.
+                if (!__state.Reserved) HoldUntilServerHasIt(item, __state.Wallet);
                 ShopSync.Instance?.OnBought(item);
                 if (!__state.Reserved && __state.HasPlace)
                     ShopSync.Instance?.OnShelfBought(__state.PrefabIndex, __state.Place);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] FinishBuy: " + e.Message); }
+        }
+
+        // A bubble member learns that the server has the item when its id arrives. The leader gets no
+        // answer for its own item, which goes ahead of the payment: a short wait covers a resend.
+        private static void HoldUntilServerHasIt(ShipItem item, int[] before)
+        {
+            bool leader = SessionGateway.IsBubbleLeader();
+            WalletSync.Instance?.HoldPurchase(before, leader ? 2f : 15f,
+                () => leader || ItemSync.Instance?.AwaitsServerItem(item) == true);
         }
 
         private sealed class Sale

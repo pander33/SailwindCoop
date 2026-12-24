@@ -713,6 +713,9 @@ namespace SailwindCoop.WorldServer
             SaveItemDetails(rec, sp.Details);
             ModCompat?.RecordCompatItemDetails(rec.ItemId, sp.Details);
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
+            // Before anyone hears of it: the buyer pays only after that.
+            if (isNew && sp.Sold && !sp.IsBaselineItem && !sp.StarterItem && !freight)
+                Economy.CommitNewItem(rec, wallNowMs);
             if (rec.Placement != ItemPlacementKind.PlayerHand || rec.HolderPlayerId != previousHand)
                 ForgetPublicHandSample(previousHand, iid);
             if (rec.Placement == ItemPlacementKind.PlayerHand && sp.Sold)
@@ -776,7 +779,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso, bool durableFormerLeader = false)
+        private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso)
         {
             if (dso == null)
                 return false;
@@ -799,13 +802,7 @@ namespace SailwindCoop.WorldServer
                     _sessionsByNetId.TryGetValue(stateBubble.LeaderNetId, out var leader) && IsManagedConsumablePrefab(leader, rec.PrefabIndex))
                     return false;
                 ForgetPublicHandSample(rec.HolderPlayerId, iid);
-                if (durableFormerLeader) Economy.CommitFormerLeaderDespawn(rec, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                else
-                {
-                    rec.Placement = ItemPlacementKind.Tombstone;
-                    rec.TombstoneReason = "BubbleDespawn";
-                    rec.LifecycleRevision++;
-                }
+                Economy.CommitItemDespawn(rec, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 ModCompat?.RemoveCompatItemDetails(iid);
                 Events?.Publish(new SailwindCoop.Server.Contracts.ItemDespawnedEvent
                 {
