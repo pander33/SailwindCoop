@@ -359,6 +359,7 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--join-under-load") return RunJoinUnderLoad();
         string shard = args.FirstOrDefault(a => a.StartsWith("--shard=", StringComparison.Ordinal));
         _only = args.FirstOrDefault(a => a.StartsWith("--only=", StringComparison.Ordinal))?.Substring(7);
         args = args.Where(a => !a.StartsWith("--only=", StringComparison.Ordinal)).ToArray();
