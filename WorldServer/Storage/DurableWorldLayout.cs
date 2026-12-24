@@ -28,6 +28,7 @@ namespace SailwindCoop.WorldServer
         PaidVesselServiceV1 = 16384,
         ModWorldOperationsV1 = 32768,
         DiceMatchesV1 = 65536,
+        SealCrateV1 = 262144,
     }
 
     /// <summary>
@@ -71,11 +72,12 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.PaidVesselServiceV1, "PAID-VESSEL-SERVICE-1\n"),
             new FeatureStamp(DurableWorldFeatures.ModWorldOperationsV1, "MOD-WORLD-OPERATIONS-1\n"),
             new FeatureStamp(DurableWorldFeatures.DiceMatchesV1, "DICE-MATCHES-1\n"),
+            new FeatureStamp(DurableWorldFeatures.SealCrateV1, "BF-SEAL-1\n"),
         };
 
         // Features that may first be elected on an already playable world, in any order. The disk downgrade
         // fence may lead an older checkpoint by any of them, but never trail a checkpoint.
-        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1;
+        internal const DurableWorldFeatures Promotable = DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.DiceMatchesV1 | DurableWorldFeatures.SealCrateV1;
 
         internal static bool MarkerCovers(DurableWorldFeatures marker, DurableWorldFeatures checkpoint) =>
             (marker & checkpoint) == checkpoint && (marker & ~checkpoint & ~Promotable) == 0;
@@ -85,6 +87,8 @@ namespace SailwindCoop.WorldServer
             if ((features & (DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.AtomicIntentV1)) ==
                     (DurableWorldFeatures.ModWorldOperationsV1 | DurableWorldFeatures.AtomicIntentV1))
                 throw new InvalidDataException("Mod operations and the experimental intent layout cannot share a writer.");
+            if ((features & DurableWorldFeatures.SealCrateV1) != 0 && ((features & DurableWorldFeatures.NativeConsumptionV1) == 0 || (features & DurableWorldFeatures.AtomicIntentV1) != 0))
+                throw new InvalidDataException("Atomic seal needs the native consumption layout.");
             if ((features & DurableWorldFeatures.DiceMatchesV1) != 0 && (features & DurableWorldFeatures.AtomicIntentV1) != 0)
                 throw new InvalidDataException("Durable dice matches and the experimental intent layout cannot share a writer.");
             if ((features & (DurableWorldFeatures.AtomicCatalogClosureV1 | DurableWorldFeatures.PaidVesselServiceV1)) != 0 &&

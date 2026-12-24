@@ -74,6 +74,7 @@ namespace SailwindCoop.WorldServer
         // Dice stakes, results and remainders linked to a MatchId. Requires DurableWorldFeatures.DiceMatchesV1;
         // kinds 10 and 22 keep their released facts and are never written with this content.
         DiceMatchV1 = 44,
+        SealCrateV1 = 46,
     }
 
     public sealed class VesselRecord

@@ -607,6 +607,8 @@ namespace SailwindCoop.Sync
             byte[] preservePersonalBytes = null,
             LiveSceneExportOverlay liveOverlay = null)
         {
+            if ((db.RequiredDurableFeatures & DurableWorldFeatures.SealCrateV1) != 0)
+                throw new InvalidDataException("Native Solo export cannot preserve atomic seal receipts; use a full WorldPack.");
             Guid player = targetPlayerId;
             if (player == Guid.Empty || !db.Players.ContainsKey(player))
             {

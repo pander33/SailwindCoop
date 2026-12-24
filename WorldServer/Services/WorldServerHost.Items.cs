@@ -450,6 +450,9 @@ namespace SailwindCoop.WorldServer
             // particular a late joiner has no tombstone in its bootstrap, and a
             // snapshot's flags are not proof of an authorized server restore.
             Database.Items.TryGetValue((uint)sp.InstanceId, out var existing);
+            // Once the world owns sealing, stock nails have no native amount-changing operation except SealCrateV1.
+            // A newer pose/hold revision from a slow simulator must not undo the committed debit.
+            if (BlocksLegacySealCrate && existing?.PrefabIndex == SealCrateWire.NailsPrefab && sp.Amount != existing.Amount) return false;
             if (existing != null &&
                 (existing.Placement == ItemPlacementKind.Tombstone ||
                  existing.TombstoneReason == "MissionAbandon" ||
@@ -848,6 +851,7 @@ namespace SailwindCoop.WorldServer
                     st.Details?.RecipeKind > 0)) return false;
             if (rec == null)
                 return true;
+            if (BlocksLegacySealCrate && rec.PrefabIndex == SealCrateWire.NailsPrefab && st.Amount != rec.Amount) return false;
             if (rec.Placement == ItemPlacementKind.Tombstone || !preserveWaterOnBelt && Math.Max(1u, st.Revision) < rec.ItemRevision)
                 return false;
             if (!IsItemInBubbleScope(rec, stateBubble))

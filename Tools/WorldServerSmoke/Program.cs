@@ -370,6 +370,7 @@ internal static partial class Program
             if (_shards < 1 || _shard < 0 || _shard >= _shards) throw new ArgumentException("Use --shard=0/4 to --shard=3/4.");
             args = args.Where(a => a != shard).ToArray();
         }
+        if (args.Length == 1 && args[0] == "--seal-crate-only") return RunSealCrateOnly();
         if (args.Length == 1 && args[0] == "--canonical-mission-board-only")
             return RunCanonicalMissionBoardOnly();
         if (args.Length == 1 && args[0] == "--m4-ordinary-pair-only")

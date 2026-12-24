@@ -413,6 +413,7 @@ namespace SailwindCoop.WorldServer
                     {
                         var opReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, opReader) is ItemOperationRequestMsg op)) return;
+                        if ((op.WorldEffects & ItemOperationBody.SealCrate) != 0 && BlocksLegacySealCrate) return;
                         if (op.HasCaulk) { AdmitCaulkRequest(session, reqBubble, op, payload, method); return; }
                         if ((op.WorldEffects & ItemOperationRequestMsg.KemySinkPair) != 0)
                         {
@@ -703,6 +704,7 @@ namespace SailwindCoop.WorldServer
                         {
                             var operationReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                             if (!(Protocol.ReadBody(type, operationReader) is ItemOperationResultMsg result)) return;
+                            if ((result.WorldEffects & ItemOperationBody.SealCrate) != 0 && BlocksLegacySealCrate) return;
                             if (result.HasCaulk) { CommitCaulkResult(session, stateBubble, result, method); return; }
                             if (BlocksLegacyManagedOperation(result) || BlocksNativeLampOperation(result)) return;
                             if (Handovers.ActiveCount != 0)
