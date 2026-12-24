@@ -4839,6 +4839,7 @@ internal static partial class Program
                         ["CustomVanillaKey"] = "live-wins",
                         ["LiveOnlyKey"] = "fresh",
                         ["SEboatSails.1000"] = "strip-clone-rig",
+                        ["com.nandbrew.shipyardexpansion"] = "9.9.9",
                         ["SailwindCoop.LiveHostSession"] = "strip-session-token",
                     });
                     var dirtDict = (System.Collections.IDictionary)Activator.CreateInstance(
@@ -4865,6 +4866,7 @@ internal static partial class Program
                            mergedMod.TryGetValue("CustomVanillaKey", out string liveModVal) && liveModVal == "live-wins" &&
                            mergedMod.TryGetValue("LiveOnlyKey", out string freshVal) && freshVal == "fresh" &&
                            !mergedMod.ContainsKey("SEboatSails.1000") &&
+                           !mergedMod.Values.Contains("9.9.9") && // the boats come from the server, not from this scene
                            !mergedMod.ContainsKey("SailwindCoop.LiveHostSession"),
                         "LiveSceneExportOverlay must merge live modData and strip clone rigs & LiveHostSessionModKey");
                     bool foundVanillaDirt = false;

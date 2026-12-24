@@ -81,7 +81,7 @@ namespace SailwindCoop.Sync
                 "ClotheslineLine",
                 // Better Ports ladders: local player climb only.
                 "PortLadder",
-                // Shipyard Expansion ladders: they move the local player; replayed, they would move the bubble leader.
+                // Shipyard Expansion ladders: local player climb only.
                 "NANDLadder",
                 // Sailwind Radio physical controls: handled via RadioSync guest events / RadioCompat.
                 "RadioPowerButton", "RadioActionButton", "RadioVolumeKnob",

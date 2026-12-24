@@ -627,6 +627,14 @@ namespace ProtocolSmoke
                 }
             }
 
+            foreach (int colors in new[] { 1, 4, 33 })
+            {
+                bool refused = false;
+                try { Protocol.Write(new RefitStateMsg { CustomColors = new int[colors] }); }
+                catch (System.IO.InvalidDataException) { refused = true; }
+                if (!refused) failures.Add("RefitState accepted " + colors + " hull colors.");
+            }
+
             var freightSpawn = new SpawnObjectMsg
             {
                 Kind = (byte)NetObjKind.Item, InstanceId = 71, PrefabIndex = 12,

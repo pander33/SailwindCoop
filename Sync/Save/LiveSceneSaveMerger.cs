@@ -357,7 +357,9 @@ namespace SailwindCoop.Sync
                 if (string.IsNullOrEmpty(kv.Key)) continue;
                 if (!preserveDiceJournal && string.Equals(kv.Key, DiceJournal.SaveKey, StringComparison.Ordinal))
                     continue;
-                if (kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal))
+                // The boats come from the server's records; so do their mod entries and the version they name.
+                if (kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal) ||
+                    string.Equals(kv.Key, ShipyardExpansionRig.Guid, StringComparison.Ordinal))
                     continue;
                 if (string.Equals(kv.Key, LocalSaveState.LiveHostSessionModKey, StringComparison.Ordinal))
                     continue;

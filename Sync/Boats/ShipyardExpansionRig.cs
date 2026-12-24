@@ -15,7 +15,7 @@ namespace SailwindCoop.Sync
     /// </summary>
     internal static class ShipyardExpansionRig
     {
-        private const string Guid = "com.nandbrew.shipyardexpansion";
+        internal const string Guid = "com.nandbrew.shipyardexpansion";
         private const string KeyPrefix = "SEboatSails.";
         /// <summary>Wire ceiling for one boat's entry.</summary>
         internal const int MaxChars = 16 * 1024;
@@ -132,14 +132,21 @@ namespace SailwindCoop.Sync
         internal static void StampSave(System.Collections.Generic.Dictionary<string, string> modData,
             System.Collections.Generic.IEnumerable<WorldServer.VesselRecord> vessels)
         {
-            if (modData == null || !Resolve() ||
-                !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out BepInEx.PluginInfo info)) return;
+            if (modData == null) return;
+            string installed = null;
+            try
+            {
+                if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out BepInEx.PluginInfo info))
+                    installed = info?.Metadata?.Version?.ToString();
+            }
+            catch { } // no plugin loader: an offline export
             var rigs = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, bool>>();
             if (vessels != null)
                 foreach (var vessel in vessels)
                     if (vessel != null && vessel.HasCustomRig)
                         rigs.Add(new System.Collections.Generic.KeyValuePair<string, bool>(vessel.ModRig, vessel.Sails != null && vessel.Sails.Length > 0));
-            string version = ShipyardExpansionSave.Version(rigs, info.Metadata.Version.ToString());
+            if (installed == null && rigs.Count == 0) return;
+            string version = ShipyardExpansionSave.Version(rigs, installed);
             if (version == null) modData.Remove(Guid);
             else modData[Guid] = version;
         }
