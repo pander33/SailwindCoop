@@ -1,6 +1,6 @@
 # SailwindCoop dedicated worlds and unified multiplayer: technical design
 
-This is a technical overview of the shared Dedicated and Embedded architecture. For installation, configuration, and current operating guidance, see the [dedicated server guide](../../Server/README-SERVER.md). For setup and joining as a player, use the [Player Guide](../../MULTIPLAYER_GUIDE.md). Sailwind 1.0.6 and matching protocol 143 builds are required. The public client can join Dedicated servers; in-game Host and its Steam Relay are not publicly available. Classic P2P is retired and its remaining code is being removed. The Embedded flows below describe architecture and intended behavior, not an available player mode. Some implementation details below are historical; verify current protocol and schema values against the source.
+This is a technical overview of the shared Dedicated and Embedded architecture. For installation, configuration, and current operating guidance, see the [dedicated server guide](../../Server/README-SERVER.md). For setup and joining as a player, use the [Player Guide](../../MULTIPLAYER_GUIDE.md). Sailwind 1.0.6 and matching protocol 144 builds are required. The public client can join Dedicated servers and host a world itself (**Co-op -> Host a world**, over LAN, VPN or Steam Relay); hosting is new and still being tested. Classic P2P is removed. Some implementation details below are historical; verify current protocol and schema values against the source.
 
 ## Design documents
 
@@ -50,7 +50,7 @@ Instead of separate, incompatible LAN/Steam and dedicated clients, players insta
                      +------------------------------------+
 ```
 
-- **Embedded (internal design):** EmbeddedWorldServer shares the Dedicated world core. This is not a public Steam hosting option.
+- **Embedded (`Host a world`):** EmbeddedWorldServer runs the Dedicated world core inside the owner's game. The world is open only while that game runs.
 - **Dedicated hosting (`Dedicated`):** The `SailwindCoop.Server` daemon (~5–10 MB, `.NET 10`, [Server/Dockerfile](../../Server/Dockerfile)) runs around the clock on an inexpensive VPS without a GPU or `UnityEngine`. It loads server plugins in isolation (`Server/Plugins/ServerPluginLoader.cs`). `Thunderstore` clients do not download server binaries.
 - **One-click Steam access to dedicated servers:** Any online player on an open dedicated server can publish its connection address (`+sailwind_coop_join srv:<host>:<port>`) via Steam Rich Presence. Friends can then select “Join Game” in Steam.
 
@@ -58,7 +58,7 @@ Instead of separate, incompatible LAN/Steam and dedicated clients, players insta
 
 | Directory / project | Target | External references | Purpose |
 |---|---|---|---|
-| `Net/` (compiled into both `.csproj` projects) | `net46` + `net10.0` (`HEADLESS_SERVER`) | `LiteNetLib` only (`UnityMathShim.cs` replaces `UnityEngine.dll`) | Math shims in `UnityMathShim.cs`, `Crc32`, [`MsgType`](../../Net/Messages/Messages.cs) and [routing matrix](../../Tools/ProtocolSmoke/RoutingMatrix.csv), all `*Msg` DTOs (including `200..255`), `Protocol` (143 for Dedicated/Embedded), `MessageDirection`, `NetClock`, `ModManifest`, `ModVersions` |
+| `Net/` (compiled into both `.csproj` projects) | `net46` + `net10.0` (`HEADLESS_SERVER`) | `LiteNetLib` only (`UnityMathShim.cs` replaces `UnityEngine.dll`) | Math shims in `UnityMathShim.cs`, `Crc32`, [`MsgType`](../../Net/Messages/Messages.cs) and [routing matrix](../../Tools/ProtocolSmoke/RoutingMatrix.csv), all `*Msg` DTOs (including `200..255`), `Protocol` (144 for Dedicated/Embedded), `MessageDirection`, `NetClock`, `ModManifest`, `ModVersions` |
 | `WorldServer/` (compiled into both `.csproj` projects) | `net46` + `net10.0` (`HEADLESS_SERVER`) | `LiteNetLib` | `WorldServerHost`, `ServerConfig`, `IdentityStore`, `WorldDatabase`, `WalJournal`, `CheckpointWriter`, `VanillaSaveImporter`, `EconomyEngine`, `ServerDiceEngine`, `SpatialGrid`, `BubbleClusterer`, `HandoverCoordinator`, `RelayRouter`, `ServerModCompatCoordinator`, `ModApiStore`, `ModApiRouter` |
 | `Server/SailwindCoop.Server.csproj` | `net10.0` (`LangVersion 9.0`, `HEADLESS_SERVER`) | `LiteNetLib` + sources from `Net/` and `WorldServer/` | Standalone Windows/Linux/Docker console application (`Server/Program.cs`, `Server/Dockerfile`), [ServerPluginLoader.cs](../../Server/Plugins/ServerPluginLoader.cs), `world.lock`, admin console, `--status-file` telemetry |
 | `SailwindCoop.csproj` (`Full` and `Thunderstore`) | `net46` (Unity Mono, excluding `Server\`) | `Assembly-CSharp`, `Crest`, `BepInEx`, `0Harmony`, `LiteNetLib` | Game patches, `Sync/*` (including `Sync/Bubbles/*` and **54** files in `Sync/Compat/*`), `ModApi/*`, `Voice/*`, `Avatar/*`, `ClientBootstrapSynthesizer`, `WorldPackExporter`, `EmbeddedHostController` |

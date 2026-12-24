@@ -130,6 +130,11 @@ Do not mix a manual install with a mod manager profile.
 
 ## How to Play
 
+**Host from the game (new, still being tested):** choose **Co-op -> Host a world**, pick a new or
+saved world and decide who can join: nobody, this PC, LAN / VPN or Steam friends. The world runs
+only while your game is open; finish with **Save and stop...**. See
+[Hosting From The Game](MULTIPLAYER_GUIDE.md#hosting-from-the-game).
+
 **Dedicated Server:** run `SailwindCoop.Server` on Windows, Linux, or Docker for an always-on
 multi-ship world with WAL persistence, backups, teams and admin controls — see the
 [Dedicated Server Guide](Server/README-SERVER.md).

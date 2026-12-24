@@ -681,5 +681,3 @@ the log will not contain the moment it broke. Report issues on
 - Unusual item subclasses may need specific sync support.
 - High latency can cause temporary visual delay even when the authoritative result eventually
   converges.
-- Saved dice history is not enabled by default. Without it, a result remains visible only while its
-  table is open; this does not change payouts or refunds.
