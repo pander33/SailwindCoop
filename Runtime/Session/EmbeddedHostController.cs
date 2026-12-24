@@ -133,6 +133,7 @@ namespace SailwindCoop.Runtime
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
 
             startup = null;
+            if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError)) { LastError=betterFishingError; return false; }
             if (RecoveryRequired || _releasing || _menuStopInProgress) return false;
             try
             {
@@ -154,6 +155,7 @@ namespace SailwindCoop.Runtime
             out EmbeddedStartCandidates.Ticket ticket)
         {
             ticket = null;
+            if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError)) { LastError=betterFishingError; return false; }
             if (_disposed || RecoveryRequired || _releasing || _menuStopInProgress ||
                 _running || _host != null || _transport != null ||
                 !_startCandidates.TryPrepare(worldDirectory, selection, out ticket)) return false;
@@ -325,6 +327,7 @@ namespace SailwindCoop.Runtime
                 if (forceExportFromSave || expectedCheckpoint != null)
                     VerifySlotChoice(targetWorldDir, expectedCheckpoint);
                 bool standaloneFreshSeed = resetExistingWorld || (!hasSave && !hasCheckpoint);
+                if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError)) throw new InvalidOperationException(betterFishingError);
                 ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, worldName, overrideConfig, ownerIdentity, standaloneFreshSeed, resetExistingWorld);
                 cfg.ValidateDurableCommandSource(targetWorldDir);
                 if ((resetExistingWorld || shouldReexport) && cfg.DurableCommandWorld == true)

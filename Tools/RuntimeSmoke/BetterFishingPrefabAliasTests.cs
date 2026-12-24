@@ -77,6 +77,30 @@ internal static partial class Program
         Assert(retry==rods[0]&&sent.Count==64,"all 64 rods receive a first attempt; then retry oldest");
         Assert(BetterFishingLureContract.NextProjectionAck(new[]{rods[63]},sent,6.4f,3f)==0,"exact per-rod retry delay retained");
     }
+    private static class FakeAsyncItems
+    {
+        public static object EmptyCrate {get;set;} public static object SealingNails {get;set;}
+        public static object SpoonLure {get;set;} public static object SwimbaitLure {get;set;} public static object TopwaterLure {get;set;}
+        public static object CrateSpoonLures {get;set;} public static object CrateSwimbaitLures {get;set;} public static object CrateTopwaterLures {get;set;}
+    }
+    private static class PoisonedItems
+    {
+        static PoisonedItems() { throw new Exception("must never execute while binding readiness"); }
+    }
+    private static void VerifyBetterFishingDeferredAssetReadiness()
+    {
+        Assert(BetterFishingAssetReadiness.Bind(typeof(PoisonedItems),typeof(object))==null,"reject cctor-bearing type before field read");
+        var fields=BetterFishingAssetReadiness.Bind(typeof(FakeAsyncItems),typeof(object));
+        Assert(fields!=null&&fields.Length==8,"bind only cctor-free backing storage");
+        foreach(var f in fields)f.SetValue(null,null);
+        for(int i=0;i<fields.Length;i++)
+        {
+            Assert(!BetterFishingAssetReadiness.TryRead(fields,x=>x!=null,out _),"must not install after partial async asset completion");
+            fields[i].SetValue(null,new object());
+        }
+        Assert(BetterFishingAssetReadiness.TryRead(fields,x=>x!=null,out var ready)&&ready.Length==8,"all eight loaded assets enable deferred initialization");
+        foreach(var f in fields)f.SetValue(null,null);
+    }
     private sealed class FakeBfMesh { }
     private sealed class FakeBfMeshFilter
     {
@@ -195,6 +219,16 @@ internal static partial class Program
         Assert(BetterFishingShopMeshContract.IsReleasedBuild(BetterFishingPrefabAliases.Version172, gameMod.MainModule.Mvid, path),
             "IsReleasedBuild must accept the official Better Fishing 1.7.2 DLL");
         var items = gameMod.MainModule.Types.Single(t => t.FullName == "BetterFishing.Items");
+        Assert(!items.Methods.Any(m=>m.Name==".cctor")&&BetterFishingAssetReadiness.Names.All(name=>items.Fields.Any(f=>f.Name=="<"+name+">k__BackingField"&&f.IsStatic&&f.FieldType.FullName=="UnityEngine.GameObject")),
+            "verified stock readiness reads only cctor-free direct asset backing fields");
+        var loader=gameMod.MainModule.Types.Single(t=>t.FullName=="BetterFishing.AssetLoader").NestedTypes.Single(t=>t.Name.StartsWith("<LoadAssets>"));
+        var writes=loader.Methods.Single(m=>m.Name=="MoveNext").Body.Instructions.ToList();
+        int initialized=writes.FindIndex(i=>i.Operand is MethodReference m&&m.DeclaringType.FullName=="BetterFishing.Items"&&m.Name=="Initialize");
+        Assert(initialized>=0&&BetterFishingAssetReadiness.Names.All(name=>{int write=writes.FindIndex(i=>i.Operand is MethodReference m&&m.Name=="set_"+name);return write>=0&&write<initialized;}),
+            "async loader assigns all assets before synchronous native Initialize");
+        var lureType=gameMod.MainModule.Types.Single(t=>t.FullName=="BetterFishing.Lure");
+        Assert(lureType.Methods.Single(m=>m.Name==".cctor").Body.Instructions.Any(i=>i.Operand is MethodReference m&&m.DeclaringType.FullName=="BetterFishing.Items"&&m.Name=="get_SpoonLure"),
+            "real static constructor reads loaded assets; early detour is dangerous");
         var register = gameMod.MainModule.Types.Single(t => t.Name == "PrefabLoadingPatches")
             .NestedTypes.Single(t => t.Name == "PrefabDirectoryPatches").Methods.Single(m => m.Name == "Prefix");
         var slots = new Dictionary<int, string> {

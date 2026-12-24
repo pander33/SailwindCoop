@@ -16,6 +16,7 @@ namespace SailwindCoop.Sync
     internal static class BetterFishingSwapLureClient
     {
         private static ICoopModHandle _handle;
+        internal static bool RegistrationReady { get; private set; }
         private static FieldInfo _visuals;
         private static MethodInfo _attach;
         private static Type _items;
@@ -74,6 +75,7 @@ namespace SailwindCoop.Sync
             _handle.SessionEnded+=_=>Clear();
             _handle.SessionStarted+=_=>{Clear();ScanRods();};
             _handle.NetworkTick+=Tick;
+            RegistrationReady=true;
         }
         private static void ScanRods(){foreach(var rod in UnityEngine.Object.FindObjectsOfType<ShipItemFishingRod>())if(Queries.Count<4096&&_handle.Entities.TryGetItemId(rod,out uint id))Queries.Add(id);}
         private static void Clear(){PendingByRod.Clear();Slots.Clear();Applied.Clear();Queries.Clear();ExpectedGrants.Clear();GrantSnapshots.Clear();AckSentAt.Clear();_seenSession=0;_seenTicket=0;_seenBubble=_seenEpoch=0;_nextQuery=_nextAck=0;}

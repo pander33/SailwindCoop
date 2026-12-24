@@ -13,6 +13,7 @@ namespace SailwindCoop.Sync
     internal static class BetterFishingSealCrateClient
     {
         private static ICoopModHandle _handle;
+        internal static bool RegistrationReady { get; private set; }
         private static Wire.Request _pending;
         private static float _lastSent;
         private static ulong Epoch=>CoopBehaviour.Instance?.Dedicated?.WorldEpoch??0;
@@ -24,6 +25,7 @@ namespace SailwindCoop.Sync
             _handle.Net.RegisterReliableHandler(Wire.ResponseId,(ctx,r)=>{if(ctx.SenderNetId==1&&Wire.TryRead(r.ReadRemainingBytes(),out Wire.Reply reply))Receive(reply);});
             _handle.SessionStarted+=_=>Clear();_handle.SessionEnded+=_=>Clear();
             _handle.NetworkTick+=_=>{if(Active&&_pending.Valid&&_pending.Epoch==Epoch&&Time.realtimeSinceStartup-_lastSent>=1f)Send();};
+            RegistrationReady=true;
         }
         private static void Clear(){_pending=default;_lastSent=0;}
         private static void Send()

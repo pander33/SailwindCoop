@@ -14,8 +14,15 @@ namespace SailwindCoop.Sync
     internal static class BetterFishingCompat
     {
         internal const string Guid = "com.raddude.betterfishing";
-        internal static bool Ready { get => _adapterReady && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
+        internal static bool Ready { get => _adapterReady && _nativeGuardsReady && !_failed && ModApi.ModSyncOwnership.AdapterMayRun(Guid); private set => _adapterReady = value; }
         private static bool _adapterReady;
+        private static Harmony _pendingHarmony;
+        private static Assembly _vendor;
+        private static BepInEx.PluginInfo _plugin;
+        private static FieldInfo[] _assetFields;
+        private static Type _nailsType;
+        private static bool _installed, _failed, _nativeGuardsReady;
+        private static float _nextAssetProbe;
 
         private static FieldInfo _sealingNails;
         private static FieldInfo _hammer;
@@ -25,14 +32,69 @@ namespace SailwindCoop.Sync
 
         internal static void Init(Harmony harmony)
         {
-            _adapterReady = false;
-            if (!Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) || plugin.Instance == null) return;
+            _adapterReady=false;_nativeGuardsReady=false;
+            if(!Chainloader.PluginInfos.TryGetValue(Guid,out var plugin)||plugin.Instance==null)return;
+            _plugin=plugin;_vendor=plugin.Instance.GetType().Assembly;_pendingHarmony=harmony;
             try
             {
-                var assembly = plugin.Instance.GetType().Assembly;
-                // The Dedicated veto must not depend on the unrelated crate or fish patches.
-                if (TryInstallLureSwapPatch(harmony, assembly))
-                    BetterFishingSwapLureClient.Init(assembly, plugin.Metadata.Version);
+                // No vendor detours at plugin Awake. The 1.7.2 asset coroutine has not
+                // necessarily completed; patch preparation can permanently poison Lure..cctor.
+                if(!BetterFishingShopMeshContract.IsReleasedBuild(plugin.Metadata.Version,_vendor.ManifestModule.ModuleVersionId,_vendor.Location))
+                { _failed=true;return; }
+                _assetFields=BetterFishingAssetReadiness.Bind(_vendor.GetType("BetterFishing.Items"),typeof(GameObject));
+                _nailsType=_vendor.GetType("BetterFishing.ShipItemSealingNails");
+                if(_assetFields==null||_nailsType==null||_nailsType.TypeInitializer!=null||!typeof(Component).IsAssignableFrom(_nailsType))_failed=true;
+            }
+            catch(Exception e){_failed=true;PatchGuard.Fail(Report,e);}
+        }
+
+        internal static void Tick()
+        {
+            if(_plugin==null||_installed||_failed||Time.realtimeSinceStartup<_nextAssetProbe)return;
+            _nextAssetProbe=Time.realtimeSinceStartup+0.1f;
+            TryCompleteInitialization();
+        }
+
+        internal static bool TryPrepareCoop(out string reason)
+        {
+            reason=null;
+            if(_plugin==null||!ModApi.ModSyncOwnership.AdapterMayRun(Guid))return true;
+            TryCompleteInitialization();
+            if(_nativeGuardsReady&&_adapterReady)return true;
+            reason=_failed?"Better Fishing's co-op adapter could not initialize safely. Check the game log and use stock Better Fishing 1.7.2.":
+                "Better Fishing assets are still loading. Please wait a moment and try Co-op again.";
+            return false;
+        }
+
+        private static void TryCompleteInitialization()
+        {
+            if(_plugin==null||_installed||_failed)return;
+            try
+            {
+                if(!BetterFishingAssetReadiness.TryRead(_assetFields,o=>o is GameObject go&&go!=null,out var assets))return;
+                // AssetLoader assigns all 8 objects, then calls Items.Initialize synchronously.
+                // Its first native step creates the sealing nails component. Polling in a
+                // later main-thread Update cannot interleave with that initialization.
+                if(((GameObject)assets[1]).GetComponent(_nailsType)==null)return;
+                foreach(int i in new[]{0,5,6,7})if(((GameObject)assets[i]).GetComponent<ShipItemCrate>()==null)return;
+                for(int i=2;i<=4;i++)
+                {
+                    var lure=(GameObject)assets[i];var mesh=lure.GetComponent<MeshFilter>();var render=lure.GetComponent<MeshRenderer>();
+                    if(lure.GetComponent<ShipItemFishingHook>()==null||mesh==null||mesh.sharedMesh==null||render==null||render.sharedMaterial==null)return;
+                }
+                _installed=true;InstallReadyAdapters(_pendingHarmony,_vendor,_plugin);
+                if(!_nativeGuardsReady||!_adapterReady)_failed=true;
+            }
+            catch(Exception e){_failed=true;PatchGuard.Fail(Report,e);}
+        }
+
+        private static void InstallReadyAdapters(Harmony harmony,Assembly assembly,BepInEx.PluginInfo plugin)
+        {
+            try
+            {
+                // Assets have been proven ready without touching the risky Lure type.
+                bool lureGuardReady=TryInstallLureSwapPatch(harmony,assembly);
+                if(lureGuardReady)BetterFishingSwapLureClient.Init(assembly,plugin.Metadata.Version);
                 var sealer = assembly.GetType("BetterFishing.HammerCrateSealer", throwOnError: true);
                 var sealCrate = AccessTools.DeclaredMethod(sealer, "SealCrate", new[] { typeof(ShipItemCrate) });
                 // The native guard must be installed before optional fish motion checks, so a
@@ -42,6 +104,7 @@ namespace SailwindCoop.Sync
                     throw new MissingMemberException("Better Fishing SealCrate signature");
                 if (Harmony.GetPatchInfo(sealCrate)?.Prefixes.Any(p => p.PatchMethod == preSeal) != true)
                     harmony.Patch(sealCrate, prefix: new HarmonyMethod(preSeal));
+                _nativeGuardsReady=lureGuardReady&&Harmony.GetPatchInfo(sealCrate)?.Prefixes.Any(p=>p.PatchMethod==preSeal)==true;
                 var fishData = assembly.GetType("BetterFishing.FishData", throwOnError: true);
                 var movement = assembly.GetType("BetterFishing.FishMovement", throwOnError: true);
                 var movementUpdate = AccessTools.DeclaredMethod(movement, "Update", Type.EmptyTypes);
@@ -62,12 +125,15 @@ namespace SailwindCoop.Sync
                 if (preMove != null && Harmony.GetPatchInfo(movementUpdate)?.Prefixes.Any(p => p.PatchMethod == preMove) != true)
                     harmony.Patch(movementUpdate, prefix: new HarmonyMethod(preMove));
                 BetterFishingShopMeshPatch.TryInstall(harmony, plugin);
-                TryInstallLineTensionGuard(harmony, assembly);
+                bool tensionReady=TryInstallLineTensionGuard(harmony, assembly);
                 BetterFishingSealCrateClient.Init(assembly, plugin.Metadata.Version);
-                _adapterReady = true;
+                _adapterReady = _nativeGuardsReady && tensionReady && Harmony.GetPatchInfo(movementUpdate)?.Prefixes.Any(p=>p.PatchMethod==preMove)==true &&
+                    (!SwapLureWire.NativeProjectionQualified || BetterFishingSwapLureClient.RegistrationReady) &&
+                    (!SealCrateWire.NativeProjectionQualified || BetterFishingSealCrateClient.RegistrationReady);
+                if(!_adapterReady)throw new InvalidOperationException("Better Fishing guards or negotiated registrations did not complete.");
                 Plugin.Logger.LogInfo("[BetterFishingCompat] Ready for Better Fishing " + plugin.Metadata.Version);
             }
-            catch (Exception error) { PatchGuard.Fail(Report, error); }
+            catch (Exception error) { _adapterReady=false;_nativeGuardsReady=false;_failed=true;PatchGuard.Fail(Report, error); }
         }
 
         private static bool TryInstallLureSwapPatch(Harmony harmony, Assembly assembly)
@@ -103,7 +169,7 @@ namespace SailwindCoop.Sync
                 if (preSwap == null) return false;
                 if (Harmony.GetPatchInfo(swapping)?.Prefixes.Any(p => p.PatchMethod == preSwap) != true)
                     harmony.Patch(swapping, prefix: new HarmonyMethod(preSwap));
-                return outerReady;
+                return outerReady&&Harmony.GetPatchInfo(swapping)?.Prefixes.Any(p=>p.PatchMethod==preSwap)==true;
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); return false; }
         }
@@ -146,24 +212,25 @@ namespace SailwindCoop.Sync
         // HarmonyX still invokes subsequent prefixes after InstrumentPosePatches.PreFish returns false.
         // Patch Better Fishing's FishingLineTension prefix directly so remote rods never simulate
         // local bobber forces, tension audio or line snapping.
-        private static void TryInstallLineTensionGuard(Harmony harmony, Assembly assembly)
+        private static bool TryInstallLineTensionGuard(Harmony harmony, Assembly assembly)
         {
             try
             {
                 var rodPatches = assembly.GetType("BetterFishing.FishingPatches+FishingRodFishPatches");
                 var tension = rodPatches != null ? AccessTools.DeclaredMethod(rodPatches, "FishingLineTension") : null;
                 if (tension == null || !tension.IsStatic || tension.ReturnType != typeof(bool))
-                    return;
+                    return false;
                 var args = tension.GetParameters();
                 if (args.Length < 3 || args[0].ParameterType != typeof(FishingRodFish) ||
                     args[2].ParameterType != typeof(ShipItemFishingRod))
-                    return;
+                    return false;
                 var pre = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreFishingLineTension));
-                if (pre == null) return;
-                if (Harmony.GetPatchInfo(tension)?.Prefixes.Any(p => p.PatchMethod == pre) == true) return;
+                if (pre == null) return false;
+                if (Harmony.GetPatchInfo(tension)?.Prefixes.Any(p => p.PatchMethod == pre) == true) return true;
                 harmony.Patch(tension, prefix: new HarmonyMethod(pre));
+                return Harmony.GetPatchInfo(tension)?.Prefixes.Any(p=>p.PatchMethod==pre)==true;
             }
-            catch (Exception error) { PatchGuard.Fail(Report, error); }
+            catch (Exception error) { PatchGuard.Fail(Report, error); return false; }
         }
 
         private static bool PreFishingLineTension(FishingRodFish __0, ShipItemFishingRod __2, ref bool __result)

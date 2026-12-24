@@ -477,6 +477,11 @@ namespace SailwindCoop.Runtime
                     return;
                 }
 
+                if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError))
+                {
+                    EndLink("better-fishing-not-ready", betterFishingError);
+                    return;
+                }
                 if (SailwindCoop.ModApi.ModApiRuntime.RequiresWorldContent &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.WorldContent) == 0)
                 {

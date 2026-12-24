@@ -456,6 +456,8 @@ namespace SailwindCoop.Runtime
             _avatar = rawAvatar.Length > BubbleWire.MaxAvatarChars ? "npc:auto" : rawAvatar;
             _coopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
             _passcode = passcode ?? "";
+            if (!SailwindCoop.Sync.BetterFishingCompat.TryPrepareCoop(out string betterFishingError))
+                return ConnectFailed("better-fishing-not-ready", betterFishingError);
             _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
             ResetPerConnectSessionFields();
 

@@ -346,6 +346,8 @@ namespace SailwindCoop.Runtime
                 ? CoopSettingsLogic.ClampSaveSlot(coopSlot)
                 : CoopSettingsLogic.DedicatedCoopSaveSlot;
             _passcode = passcode ?? "";
+            if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError))
+                return ConnectFailed("better-fishing-not-ready", betterFishingError);
             _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
             ResetPerConnectSessionFields();
 

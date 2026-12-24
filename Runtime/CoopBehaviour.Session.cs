@@ -236,6 +236,8 @@ namespace SailwindCoop.Runtime
                 Notice("This client profile needs reset recovery. See BepInEx/LogOutput.log.");
                 return true;
             }
+            if (!BetterFishingCompat.TryPrepareCoop(out string betterFishingError))
+            { Notice(betterFishingError); return true; }
             if (PatchHealth.Blocker == null) return false;
             Plugin.Logger.LogError("[Coop] role=None session refused: required patch set absent: " + PatchHealth.Blocker);
             Notice("Co-op is unavailable with this game version: " + PatchHealth.Blocker + ". See BepInEx/LogOutput.log.");

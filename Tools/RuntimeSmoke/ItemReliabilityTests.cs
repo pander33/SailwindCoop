@@ -892,9 +892,21 @@ internal static class ItemReliabilityTests
             // BetterFishingCompat: shop shared-mesh fix, Dedicated lure swap guard, direct FishingLineTension guard.
             var bfCompat = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.BetterFishingCompat");
             var bfInit = Method(bfCompat, "Init");
-            Assert(Calls(bfInit, "TryInstall") && Calls(bfInit, "TryInstallLureSwapPatch") &&
-                   Calls(bfInit, "TryInstallLineTensionGuard"),
-                "BetterFishingCompat.Init must wire shop shared-mesh fix, Dedicated lure swap guard, and line tension guard");
+            Assert(!Calls(bfInit,"TryInstallLureSwapPatch")&&!Calls(bfInit,"TryInstallLineTensionGuard")&&!Calls(bfInit,"Patch")&&Calls(bfInit,"Bind"),
+                "BetterFishingCompat.Init must only bind safe storage and not compile any vendor detour before assets");
+            var deferredInit=Method(bfCompat,"TryCompleteInitialization");
+            var readyCalls=deferredInit.Body.Instructions.Where(i=>i.Operand is MethodReference).Select(i=>((MethodReference)i.Operand).Name).ToList();
+            Assert(readyCalls.IndexOf("TryRead")>=0&&readyCalls.IndexOf("InstallReadyAdapters")>readyCalls.IndexOf("TryRead"),
+                "asset readiness proof precedes all adapter detours");
+            var readyInstall=Method(bfCompat,"InstallReadyAdapters");
+            Assert(Calls(readyInstall,"TryInstall")&&Calls(readyInstall,"TryInstallLureSwapPatch")&&Calls(readyInstall,"TryInstallLineTensionGuard"),
+                "deferred Better Fishing installs all existing guards and shop fix");
+            var client=plugin.MainModule.Types.Single(t=>t.FullName=="SailwindCoop.Runtime.DedicatedClientSession");
+            foreach(string name in new[]{"ConnectCore","PrepareEmbeddedRelayLocalSocket"})
+            {
+                var calls=Method(client,name).Body.Instructions.Where(i=>i.Operand is MethodReference).Select(i=>((MethodReference)i.Operand).Name).ToList();
+                Assert(calls.IndexOf("TryPrepareCoop")>=0&&calls.IndexOf("CollectCapabilitiesWithRuntimeFlags")>calls.IndexOf("TryPrepareCoop"),"BF readiness precedes capability cache on "+name);
+            }
             Assert(Calls(Method(bfCompat, "PreFishingLineTension"), "SuppressInstrumentSimulation"),
                 "BetterFishingCompat.PreFishingLineTension must route through SuppressInstrumentSimulation");
             Assert(Calls(Method(items, "NotifyConsume"), "MarkSoldBeforeBind"),

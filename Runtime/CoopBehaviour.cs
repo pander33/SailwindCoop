@@ -835,6 +835,7 @@ namespace SailwindCoop.Runtime
 
         private void Update()
         {
+            BetterFishingCompat.Tick();
             // Both of these can fail every single frame (a null _menuUI after a failed Awake), so
             // they are throttled like every other repeating site — an unthrottled per-frame stack trace
             // is the sustained disk I/O this containment exists to avoid.

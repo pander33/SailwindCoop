@@ -38,6 +38,7 @@
     <Compile Include="..\..\Sync\Mods\DedicatedLocalModNotice.cs" Link="DedicatedLocalModNotice.cs" />
     <Compile Include="..\..\Sync\Compat\BetterFishingPrefabAliases.cs" Link="BetterFishingPrefabAliases.cs" />
     <Compile Include="..\..\Sync\Compat\BetterFishingLureContract.cs" Link="BetterFishingLureContract.cs" />
+    <Compile Include="..\..\Sync\Compat\BetterFishingAssetReadiness.cs" Link="BetterFishingAssetReadiness.cs" />
     <Compile Include="..\..\Sync\Items\SwapLureGrantFence.cs" Link="SwapLureGrantFence.cs" />
     <Compile Include="..\..\Sync\Compat\BetterFishingShopMeshContract.cs" Link="BetterFishingShopMeshContract.cs" />
     <Compile Include="..\..\Sync\Compat\KemyPublishedContent.cs" Link="KemyPublishedContent.cs" />
