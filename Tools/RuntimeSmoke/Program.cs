@@ -508,6 +508,12 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            if (args.Contains("--host-this-game-only"))
+            {
+                RunHostThisGameTests(dir);
+                Console.WriteLine("Runtime HostThisGame: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 && _passed > 0 ? 0 : 1;
+            }
             if (args.Contains("--m7-shelf-body-contract-only"))
             {
                 Test("M7 dormant compass matches genuine 1.0.5 metadata but not a different shelf", VerifyM7NativeShelfMetadata);
@@ -3257,6 +3263,7 @@ internal static partial class Program
             FastReconnectTests.Run(Test, FindRepoRoot, ResolveGameRootDir, WithRuntimeAssembly);
             ModApiSmokeTests.Run(Test, dir, FindRepoRoot, ResolveGameRootDir);
             RunModApiV5Tests();
+            RunHostThisGameTests(dir);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");
