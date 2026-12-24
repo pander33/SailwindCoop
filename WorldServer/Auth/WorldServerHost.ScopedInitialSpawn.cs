@@ -62,7 +62,7 @@ namespace SailwindCoop.WorldServer
                 // Ordinary returns don't change the cut. For a stored boat,
                 // eligibility is checked without running hooks or applying it.
                 Guid playerId = session.PlayerId;
-                bool pendingImport = playerId != Guid.Empty && playerId == Config.ImportOwnerPlayerId &&
+                bool pendingImport = MayClaimPrivateImport(playerId, session.IdentityPubKeyHex) &&
                     Economy.CanCompletePendingVanillaOwnerImport(playerId);
                 if (!pendingImport && !Economy.HasRestorableStoredVessel(playerId)) return false;
             }

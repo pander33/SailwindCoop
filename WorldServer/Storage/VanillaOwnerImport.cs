@@ -13,12 +13,15 @@ namespace SailwindCoop.WorldServer
         private const string Key = "vanilla_owner";
         private const byte LegacyVersion = 2;
         private const byte PrivateWalletVersion = 3;
+        private const byte OpenOwnerVersion = 4;
 
         private sealed class Pending
         {
             public PlayerRecord Profile;
             public bool RestoreProfile;
             public bool PrivateWallet;
+            // A save import or a fresh World Pack without a named owner.
+            public bool OpenOwner;
             public Guid PendingAssetCrewId;
             public readonly List<MissionEntry> Journal = new List<MissionEntry>(5);
         }
@@ -26,16 +29,34 @@ namespace SailwindCoop.WorldServer
         internal static bool HasPending(WorldDatabase db) => db.Sidecars.ContainsKey(Key);
 
         internal static void Capture(WorldDatabase db, PlayerRecord imported, IReadOnlyList<MissionEntry> missions,
-            bool privateWallet = false, Guid pendingAssetCrewId = default)
-            => Store(db, imported, restoreProfile: true, missions, privateWallet, pendingAssetCrewId);
+            bool privateWallet = false, Guid pendingAssetCrewId = default, bool openOwner = false)
+            => Store(db, imported, restoreProfile: true, missions, privateWallet, pendingAssetCrewId, openOwner);
+
+        internal static void OpenToFirstOwner(WorldDatabase db, Guid pendingAssetCrewId)
+        {
+            var pending = Read(db) ?? throw new InvalidDataException("The import has no owner state.");
+            Store(db, pending.Profile, restoreProfile: true, pending.Journal, privateWallet: true, pendingAssetCrewId, openOwner: true);
+        }
+
+        // Before the first claim any player may be offered an open import; after
+        // a partial claim only its recorded recipient may collect the remainder.
+        internal static bool IsOpenTo(WorldDatabase db, Guid playerId, out bool alreadyBound)
+        {
+            alreadyBound = false;
+            if (playerId == Guid.Empty || !HasPending(db)) return false;
+            var pending = Read(db);
+            if (pending == null || !pending.OpenOwner) return false;
+            alreadyBound = pending.Profile.PlayerId != Guid.Empty;
+            return !alreadyBound || pending.Profile.PlayerId == playerId;
+        }
 
         private static void Store(WorldDatabase db, PlayerRecord imported, bool restoreProfile,
-            IReadOnlyList<MissionEntry> missions, bool privateWallet, Guid pendingAssetCrewId)
+            IReadOnlyList<MissionEntry> missions, bool privateWallet, Guid pendingAssetCrewId, bool openOwner)
         {
             using (var stream = new MemoryStream(512))
             using (var writer = new BinaryWriter(stream, Encoding.UTF8, true))
             {
-                writer.Write(privateWallet ? PrivateWalletVersion : LegacyVersion);
+                writer.Write(openOwner ? OpenOwnerVersion : privateWallet ? PrivateWalletVersion : LegacyVersion);
                 writer.Write(restoreProfile);
                 if (privateWallet) writer.Write(pendingAssetCrewId.ToByteArray());
                 WorldDatabase.WritePlayer(writer, imported, version: 5);
@@ -84,11 +105,13 @@ namespace SailwindCoop.WorldServer
                 using (var reader = new BinaryReader(stream, Encoding.UTF8, true))
                 {
                     byte version = reader.ReadByte();
-                    if (version != 1 && version != LegacyVersion && version != PrivateWalletVersion) return null;
+                    if (version != 1 && version != LegacyVersion && version != PrivateWalletVersion &&
+                        version != OpenOwnerVersion) return null;
                     var pending = new Pending
                     {
                         RestoreProfile = version == 1 || reader.ReadBoolean(),
-                        PrivateWallet = version == PrivateWalletVersion,
+                        PrivateWallet = version == PrivateWalletVersion || version == OpenOwnerVersion,
+                        OpenOwner = version == OpenOwnerVersion,
                     };
                     if (pending.PrivateWallet) pending.PendingAssetCrewId = new Guid(reader.ReadBytes(16));
                     pending.Profile = WorldDatabase.ReadPlayer(reader, version: 5);
@@ -207,7 +230,7 @@ namespace SailwindCoop.WorldServer
                 imported.BeltItemIds[slot] = 0;
             }
             if (unresolved.Count != 0 || retainedBelt || retainedBalance)
-                Store(db, imported, restoreProfile: false, unresolved, pending.PrivateWallet, Guid.Empty);
+                Store(db, imported, restoreProfile: false, unresolved, pending.PrivateWallet, Guid.Empty, pending.OpenOwner);
             else
                 db.Sidecars.Remove(Key);
         }

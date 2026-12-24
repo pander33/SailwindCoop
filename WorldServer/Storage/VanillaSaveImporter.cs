@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using SailwindCoop.Net;
 using UnityEngine;
@@ -95,6 +96,10 @@ namespace SailwindCoop.WorldServer
         internal static bool HasSavedMooringLength(float slot, float length) =>
             slot >= 1f && slot < int.MaxValue && slot == Math.Floor(slot) && length > 0f && length <= 120f;
 
+        // The game writes an empty extra-texture list for every row, ropes and anchors included.
+        internal static bool HasTexture(byte[] texture, IEnumerable<object> extra) =>
+            texture != null || (extra != null && extra.Any(t => t != null));
+
         // Active 1.0.6 level24 SaveableObject identities, not ranges of arbitrary item parents:
         // NPCBoatController groups and WanderingStorm. The registered Cutter at 252 is a
         // legacy identity, not proof that the stock wandering storm is a player vessel.
@@ -166,6 +171,14 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // Ropes of boats nobody bought stay in the save, often far from their hull or without
+        // its row. A dock slot (or a length no hull damage value can have) proves the rope.
+        private static bool IsUnownedStockRope(FleetScene row, Dictionary<int, FleetScene> hulls) =>
+            StockAttachmentSlot(row.Id, out int parent, out int slot) && slot != 9 &&
+            !(hulls.TryGetValue(parent, out FleetScene hull) && hull.Active) &&
+            row.Value >= 1f && row.Value < int.MaxValue && row.Value == Math.Floor(row.Value) &&
+            (row.Length == 0f || HasSavedMooringLength(row.Value, row.Length)) && (row.Value >= 2f || row.Length > 1f);
+
         // A saved native line must re-import into the SAME canonical rope of the SAME hull.
         internal static bool IsStockMooringScene(int hull, int rope, int scene) =>
             StockAttachmentSlot(scene, out int parent, out int slot) && parent == hull && slot != 9 && slot - 1 == rope;
@@ -174,8 +187,13 @@ namespace SailwindCoop.WorldServer
         {
             link = default;
             if (!StockAttachmentSlot(row.Id, out int parent, out int slot) ||
-                !hulls.TryGetValue(parent, out FleetScene hull) ||
-                !((row.Position - hull.Position).sqrMagnitude <= 120f * 120f)) return false;
+                !hulls.TryGetValue(parent, out FleetScene hull)) return false;
+            // The game lowers a distant island with its docks. No dock is below the waterline:
+            // put such a rope back at the usual dock height so that the client finds the dock.
+            if (slot != 9 && row.Position.y < hull.Position.y - 3f)
+                row = new FleetScene(row.Id, new Vector3(row.Position.x, hull.Position.y + 2f, row.Position.z),
+                    row.Active, row.Rig, row.Texture, row.Value, row.Length);
+            if (!((row.Position - hull.Position).sqrMagnitude <= 120f * 120f)) return false;
             bool anchor = slot == 9, saved = false;
             if (anchor)
             {
@@ -256,6 +274,7 @@ namespace SailwindCoop.WorldServer
                     return "Cannot distinguish a vessel from the native object at Solo scene " + row.Id +
                         (cargo ? " with attached cargo" : "") + ". The source save was not changed.";
                 }
+                if (!row.Texture && !cargo && IsUnownedStockRope(row, hulls)) continue;
                 if (row.Texture || cargo || !TryStockAttachment(row, hulls, out Attachment match))
                     return "Cannot identify active Solo scene object " + row.Id + (cargo ? " with attached cargo" : "") +
                         ". A modded hull or attachment needs an identity known to the importer. The source save was not changed.";
@@ -269,7 +288,7 @@ namespace SailwindCoop.WorldServer
                 o.HasTypedHullCustomization, o.HasTexture, o.ExtraValue, o.ExtraValue1), parsed.Prefabs,
                 p => p.CrateId <= 0 && (p.InventorySlot < 0 || p.InventorySlot >= 100) ? p.ItemParentObject : 0, out layout);
 
-        private const int MaxSaveBytes = 64 * 1024 * 1024;
+        internal const int MaxSaveBytes = 64 * 1024 * 1024;
         private const int MaxRecords = 2000000;
         private const int MaxArrayLen = 8 * 1024 * 1024;
 
@@ -509,8 +528,8 @@ namespace SailwindCoop.WorldServer
             var pendingOwner = new PlayerRecord
             {
                 Food = VanillaOwnerImport.FiniteOr(parsed.Food, 100f),
-                FoodDebt = VanillaOwnerImport.FiniteOr(parsed.FoodDebt, 100f),
-                SleepDebt = VanillaOwnerImport.FiniteOr(parsed.SleepDebt, 100f),
+                FoodDebt = parsed.FoodDebt > 0f ? VanillaOwnerImport.FiniteOr(parsed.FoodDebt, 100f) : 100f,
+                SleepDebt = parsed.SleepDebt > 0f ? VanillaOwnerImport.FiniteOr(parsed.SleepDebt, 100f) : 100f,
                 Tobacco = VanillaOwnerImport.FiniteOr(parsed.TobaccoWhite, 0f),
                 TobaccoGreen = VanillaOwnerImport.FiniteOr(parsed.TobaccoGreen, 0f),
                 TobaccoBlack = VanillaOwnerImport.FiniteOr(parsed.TobaccoBlack, 0f),
@@ -692,7 +711,7 @@ namespace SailwindCoop.WorldServer
                     parsed.CurrencyRates = rates;
                 }
 
-                if (sailListType != null) ObserveNativePorts(reader, root, parsed);
+                ObserveNativePorts(reader, root, parsed);
 
                 ExtractStringDictionary(reader, GetField(root, "modData"), parsed.ModData);
                 if (reader.Resolve(GetField(root, "savedMissions")) is object[] journal)
@@ -767,7 +786,8 @@ namespace SailwindCoop.WorldServer
                         // opaque value is not proof of a boat at a conflicting native ID.
                         HasTypedHullCustomization = custObj is NrbfInstance typedRig &&
                             string.Equals(typedRig.ClassName, "SaveBoatCustomizationData", StringComparison.Ordinal),
-                        HasTexture = reader.Resolve(GetField(inst, "texture")) != null || reader.Resolve(GetField(inst, "textures")) != null,
+                        HasTexture = HasTexture(reader.Resolve(GetField(inst, "texture")) as byte[],
+                            (reader.Resolve(GetField(inst, "textures")) as object[])?.Select(reader.Resolve)),
                         SerializedMastSlots = serializedMastSlots,
                         SerializedSailCount = serializedSailCount,
                         HasExactNativeSails = exactSails,

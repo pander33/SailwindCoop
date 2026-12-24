@@ -172,7 +172,7 @@ namespace SailwindCoop.WorldServer
             bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false,
             Action<string> publishStartupConfig = null, bool qualifyStagedPaidVesselLayoutForTests = false,
             bool qualifyAtomicBoundMissionForTests = false, int atomicBoundMissionClaimLimitForTests = MaximumAtomicMissionClaims,
-            bool qualifyPaidVesselWireForTests = false, PlayableWorldSelection selection = null
+            bool qualifyPaidVesselWireForTests = false, PlayableWorldSelection selection = null, RawSaveWorldImport saveImport = null
 #if EMBEDDED_OWNER_UNITY_QA
             , SailwindCoop.Runtime.EmbeddedUnityQaOwnerPin privateOwner = null
 #endif
@@ -292,6 +292,7 @@ namespace SailwindCoop.WorldServer
                     }
                     if (haveCheckpoint)
                     {
+                        if (saveImport != null) throw DedicatedWorldProfile.ImportOverExistingWorld();
                         Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
                         DedicatedWorldProfile.RequirePlayableCheckpoint(loadedDb, loadedManifest);
                     }
@@ -299,7 +300,7 @@ namespace SailwindCoop.WorldServer
                     {
                         if (DedicatedWorldProfile.IsInitializedOrIncomplete(_worldDir))
                             throw new InvalidDataException("A verified current Dedicated checkpoint is required; incomplete world data was left in place.");
-                        DedicatedWorldProfile.RejectDroppedSave(_worldDir, Config);
+                        if (saveImport == null) DedicatedWorldProfile.RejectDroppedSave(_worldDir, Config);
                     }
                     ownedWorld?.VerifyLocation(_worldDir);
                     ownedWorld?.RequireMatchingConfig(Config);
@@ -431,8 +432,8 @@ namespace SailwindCoop.WorldServer
                     }
                     if (droppedSave != null)
                     {
-                        // Raw NRBF is useful for typed inspection but neither its fidelity nor
-                        // its safety as a guest bootstrap template is established. Never publish it.
+                        // Never publish raw NRBF as a guest bootstrap template. A playable
+                        // import goes through RawSaveWorldImport on an explicit request.
                         throw new InvalidDataException(
                             "Raw vanilla save import is disabled for new worlds. Use Sailwind's F8 > Settings > Export World Pack on a trusted local copy, then use a new world directory. The source save was not modified.");
                     }
@@ -467,10 +468,11 @@ namespace SailwindCoop.WorldServer
                             Checkpoints.CreateFreshDurableCommandLayout(required);
                         }
                         Checkpoints.EnsureTemplate();
-                        Database = Config.UseRealStarterWorld
+                        Database = saveImport != null ? saveImport.CreateWorld(Config.WorldId)
+                            : Config.UseRealStarterWorld
                             ? WorldDatabase.CreateStarterWorld(Config.WorldId, Config.StartRegion)
                             : WorldDatabase.CreateDefault(Config.WorldId);
-                        if (durable)
+                        if (durable && saveImport == null)
                             Database.InitializeDurableCommandWorld(required);
 #if EMBEDDED_OWNER_UNITY_QA
                         if (privateOwner != null && ReferenceEquals(selection, PlayableWorldSelection.New))

@@ -63,11 +63,13 @@ namespace SailwindCoop.WorldServer
 #endif
         private readonly PlayableWorldSelection _selection;
         private readonly Action<string> _publish;
+        private readonly RawSaveWorldImport _import;
         private int _opened;
 
         private PlayableWorldStartup(string directory, ServerConfig config, bool created,
-            Action<string> publish, PlayableWorldSelection selection)
+            Action<string> publish, PlayableWorldSelection selection, RawSaveWorldImport import)
         {
+            _import = import;
             WorldDirectory = directory;
             Config = config;
             CreatedNewConfig = created;
@@ -85,11 +87,12 @@ namespace SailwindCoop.WorldServer
         }
 
         internal static PlayableWorldStartup PrepareDedicated(string configPath, string configDirectory,
-            string explicitWorld, bool worldOnly)
-            => Prepare(configPath, configDirectory, explicitWorld, worldOnly, null);
+            string explicitWorld, bool worldOnly, string importSavePath = null)
+            => Prepare(configPath, configDirectory, explicitWorld, worldOnly, null,
+                string.IsNullOrWhiteSpace(importSavePath) ? null : RawSaveWorldImport.Read(importSavePath));
 
         private static PlayableWorldStartup Prepare(string configPath, string configDirectory,
-            string explicitWorld, bool worldOnly, PlayableWorldSelection selection)
+            string explicitWorld, bool worldOnly, PlayableWorldSelection selection, RawSaveWorldImport import = null)
         {
             if (!string.IsNullOrWhiteSpace(explicitWorld))
                 RequireOrdinaryStartupDirectory(explicitWorld, selection?.OwnedWorld);
@@ -127,7 +130,7 @@ namespace SailwindCoop.WorldServer
                         DedicatedWorldProfile.RejectRawImport(candidate);
                         selection.OwnedWorld.VerifyPreparedCurrent();
                     }
-                    else DedicatedWorldProfile.Preflight(directory, candidate, selection);
+                    else DedicatedWorldProfile.Preflight(directory, candidate, selection, explicitImport: import != null);
                     ValidateRules(directory, candidate);
                 }, out var publish, canonicalDedicated: true, requireExactPrimary: selection?.OwnedWorld?.IsNew == false);
 
@@ -140,7 +143,7 @@ namespace SailwindCoop.WorldServer
                 publish = _ => { };
                 created = false;
             }
-            return new PlayableWorldStartup(directory, config, created, publish, selection);
+            return new PlayableWorldStartup(directory, config, created, publish, selection, import);
         }
 
         private static void RequireOrdinaryStartupDirectory(string directory, EmbeddedOwnedWorld owned)
@@ -194,7 +197,7 @@ namespace SailwindCoop.WorldServer
             }
             return new WorldServerHost(WorldDirectory, transport, Config, prelockedCheckpoints: null,
                 deferModSharingScan: _selection != null, standardStandaloneWorlds: true,
-                publishStartupConfig: _publish, selection: _selection
+                publishStartupConfig: _publish, selection: _selection, saveImport: _import
 #if EMBEDDED_OWNER_UNITY_QA
                 , privateOwner: PrivateOwner
 #endif

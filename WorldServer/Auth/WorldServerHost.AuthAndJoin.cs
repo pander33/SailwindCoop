@@ -1293,9 +1293,19 @@ namespace SailwindCoop.WorldServer
             SendModWorldStatuses(session, hello);
         }
 
+        // The configured owner always decides. An imported save or a new World Pack names
+        // nobody: it goes to an operator, or to the first player if there are none.
+        internal bool MayClaimPrivateImport(Guid playerId, string pubKeyHex)
+        {
+            if (playerId == Guid.Empty) return false;
+            if (Config.ImportOwnerPlayerId != Guid.Empty) return playerId == Config.ImportOwnerPlayerId;
+            return VanillaOwnerImport.IsOpenTo(Database, playerId, out bool alreadyBound) &&
+                (alreadyBound || !Identity.HasAdmins || Identity.IsAdmin(playerId, pubKeyHex));
+        }
+
         private void BeginBootstrapForSession(WorldClientSession session, long nowMs)
         {
-            if (session.PlayerId != Guid.Empty && session.PlayerId == Config.ImportOwnerPlayerId)
+            if (MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex))
                 Economy.TryCompletePendingVanillaOwnerImport(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             session.Stage = PeerJoinStage.LoadingBootstrap;
             session.LoadingStartedMs = nowMs;
@@ -1771,7 +1781,7 @@ namespace SailwindCoop.WorldServer
                 out bool createdNewVessel,
                 out VesselRecord affectedVessel,
                 preserveExistingWorldSpawn: preserveExistingWorldSpawn,
-                claimPrivateImport: session.PlayerId != Guid.Empty && session.PlayerId == Config.ImportOwnerPlayerId))
+                claimPrivateImport: MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex)))
             {
                 if (!automatic && session.Stage == PeerJoinStage.WaitingSpawnChoice &&
                     Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retry))

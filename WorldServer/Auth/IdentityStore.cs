@@ -789,6 +789,8 @@ namespace SailwindCoop.WorldServer
             return toRemove.Count > 0;
         }
 
+        internal bool HasAdmins => _admins.Count > 0;
+
         public bool IsAdmin(Guid playerId, string pubKeyHex = "", string suppliedToken = "")
         {
             if (MatchesSet(_admins, playerId, pubKeyHex))

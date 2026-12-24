@@ -193,6 +193,8 @@ internal static partial class Program
             prefabs.SetValue(source, nativeBelt);
             byte[] bytes = Bytes(source);
             VerifyEmbeddedMenuSlotPublication(plugin, save, tempRoot, bytes);
+            VerifyRawSaveParity(plugin, bytes, tempRoot, "synthetic");
+            VerifyMooredSaveImport(plugin, save, tempRoot, Bytes);
             var importer = plugin.GetType("SailwindCoop.WorldServer.VanillaSaveImporter", true)
                 .GetMethod("TryImportToDatabase");
             var import = new object[] { bytes, "roundtrip", null, null, null };

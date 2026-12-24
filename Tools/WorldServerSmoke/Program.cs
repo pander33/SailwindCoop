@@ -262,6 +262,8 @@ internal static partial class Program
         Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
         Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
         Test("Verified v7 rollback copy preserves fallback and fails before upgrade", () => TestVerifiedV7RollbackCopy(tempRoot));
+        Test("Raw single-player save becomes a new playable world in one server launch", () => TestRawSaveImportCli(tempRoot));
+        Test("Imported ships and belt go to the configured owner, an operator or the first player", () => TestRawSaveImportClaim(tempRoot));
         Test("Explicit owner imports private profile, belt and crew mission once through WAL", () => TestVanillaOwnerImportClaim(tempRoot));
         Test("Portable world transfer exact replay and no source writes", () => TestPortableWorldTransfer(tempRoot));
         Test("Vanilla import fresh private wallet and fail-closed raw boot", () => TestPrivateVanillaImportTransfer(tempRoot));

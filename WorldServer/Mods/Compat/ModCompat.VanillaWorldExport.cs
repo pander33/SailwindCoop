@@ -8,6 +8,27 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class ServerModCompatCoordinator
     {
+        // The inverse for a new world made from a save: ports keep the source stock.
+        // The first market leader supplies the rates; unusable rows are left to it too.
+        internal static void SeedVanillaMarket(WorldDatabase db, float[][] supply)
+        {
+            if (supply == null || supply.Length > EconomyStateMsg.MaxPorts) return;
+            var ports = new System.Collections.Generic.List<MarketPort>();
+            for (int i = 0; i < supply.Length; i++)
+                if (supply[i] != null && supply[i].Length > 0)
+                    ports.Add(new MarketPort { Port = (short)i, Bonus = float.NaN, Supply = (float[])supply[i].Clone() });
+            var market = new EconomyStateMsg { VanillaStock = true, Ports = ports.ToArray() };
+            if (ports.Count == 0 || !ValidateEconomyStateMsg(market)) return;
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream, Encoding.UTF8))
+            {
+                writer.Write(SidecarMagic);
+                WriteMarketRecord(writer, market, 0UL, null, null, new double[4], new double[4]);
+                writer.Flush();
+                db.Sidecars[SidecarMarket] = stream.ToArray();
+            }
+        }
+
         // Vanilla SaveContainer uses exactly the vanilla market's port + good
         // indices. Economy Overhaul payloads do not have that guarantee.
         internal static EconomyStateMsg ReadVanillaMarketForExport(WorldDatabase db)

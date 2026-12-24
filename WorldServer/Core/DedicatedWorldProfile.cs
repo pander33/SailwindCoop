@@ -22,7 +22,8 @@ namespace SailwindCoop.WorldServer
 
         // Used before writing a generated config and again under the world lock at open.
         // A missing marker is not a request to create a fresh world over existing data.
-        internal static void Preflight(string directory, ServerConfig config, PlayableWorldSelection selection = null)
+        internal static void Preflight(string directory, ServerConfig config, PlayableWorldSelection selection = null,
+            bool explicitImport = false)
         {
             RejectRawImport(config);
             if (StoppedWorldPackProof.MarkerExists(directory, CheckpointWriter.WorldPackStageMarker) ||
@@ -31,6 +32,7 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("This world is staged offline and cannot be opened on the ordinary Dedicated path.");
             if (IsInitializedOrIncomplete(directory))
             {
+                if (explicitImport) throw ImportOverExistingWorld();
                 var activation = StoppedWorldPackProof.ReadCompletedActivationIfPresent(directory);
                 WorldDatabase db;
                 GenerationManifest manifest;
@@ -48,7 +50,7 @@ namespace SailwindCoop.WorldServer
                 selection?.Verify(null, null);
                 if (!ServerConfig.IsPlaceholderOrEmptyWorldId(config.WorldId))
                     RequireWorldId(config.WorldId);
-                RejectDroppedSave(directory, config);
+                if (!explicitImport) RejectDroppedSave(directory, config);
             }
         }
 
@@ -59,13 +61,15 @@ namespace SailwindCoop.WorldServer
             IsPlayableLayout(DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(directory)));
 
         private const string RawImportRefusal =
-            "Raw vanilla save import is disabled for Dedicated worlds. Use Sailwind's F8 > Settings > " +
-            "Export World Pack on a trusted local copy, then use a new world directory. The source save was not modified.";
+            "A save is imported only on request. Start a new world directory once with --import-save <slot*.save>, " +
+            "or use Sailwind's F8 > Settings > Export World Pack. The source save was not modified.";
 
-        internal static void RejectRawImport(ServerConfig config = null, string commandLinePath = null)
+        internal static InvalidDataException ImportOverExistingWorld() => new InvalidDataException(
+            "--import-save creates a new world and this directory already has one. Select a new world directory. Nothing was changed.");
+
+        internal static void RejectRawImport(ServerConfig config)
         {
-            if (!string.IsNullOrWhiteSpace(commandLinePath) || !string.IsNullOrWhiteSpace(config?.ImportSave) ||
-                !string.IsNullOrWhiteSpace(config?.ImportSavePath))
+            if (!string.IsNullOrWhiteSpace(config?.ImportSave) || !string.IsNullOrWhiteSpace(config?.ImportSavePath))
                 throw new InvalidDataException(RawImportRefusal);
         }
 

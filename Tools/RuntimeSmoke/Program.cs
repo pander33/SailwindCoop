@@ -34,8 +34,12 @@ internal static partial class Program
         try { action(); } catch { failed = true; }
         Assert(failed, "expected failure");
     }
+    // Repeat one check while working on it: --only=<part of its name>.
+    private static readonly string _only = Environment.GetCommandLineArgs()
+        .FirstOrDefault(a => a.StartsWith("--only=", StringComparison.Ordinal))?.Substring(7);
     private static void Test(string name, Action action)
     {
+        if (_only != null && name.IndexOf(_only, StringComparison.OrdinalIgnoreCase) < 0) return;
         try { action(); _passed++; Console.WriteLine("PASS " + name); }
         catch (Exception e) { _failed++; Console.Error.WriteLine("FAIL " + name + ": " + e); }
     }

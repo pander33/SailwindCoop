@@ -118,14 +118,14 @@ internal static partial class Program
         bytes[5] = bytes[6] = bytes[7] = bytes[8] = 0xff;
         bytes[9] = 1;
         File.WriteAllBytes(raw, bytes);
-        void RefuseRaw(ServerCliOptions opts)
+        void RefuseRaw(ServerCliOptions opts, string reason = "Export World Pack")
         {
             bool refused = false;
             try { DedicatedServerApp.ResolveStartupConfig(opts, out _, out _, out _, out _); }
-            catch (InvalidDataException e) { refused = e.Message.Contains("Export World Pack"); }
+            catch (InvalidDataException e) { refused = e.Message.Contains(reason); }
             Assert(refused, "reject a raw vanilla save explicitly before writing any startup artifact");
         }
-        RefuseRaw(new ServerCliOptions { BaseDir = rawRoot, WorldArg = rawRoot, ImportSaveArg = raw });
+        RefuseRaw(new ServerCliOptions { BaseDir = rawRoot, WorldArg = rawRoot, ImportSaveArg = raw }, "cannot be imported");
         RefuseRaw(new ServerCliOptions { BaseDir = rawRoot, WorldArg = rawRoot });
         RefuseRaw(new ServerCliOptions { BaseDir = rawRoot });
         Assert(Directory.GetFileSystemEntries(rawRoot).Length == 1, "raw saves leave no generated config, logs or world storage");

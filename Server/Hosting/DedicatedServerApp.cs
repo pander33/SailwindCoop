@@ -28,13 +28,12 @@ namespace SailwindCoop.Server
 
         private static PlayableWorldStartup PrepareStartup(ServerCliOptions opt, out string configPath, out string configDir)
         {
-            DedicatedWorldProfile.RejectRawImport(commandLinePath: opt.ImportSaveArg);
             bool explicitConfig = !string.IsNullOrWhiteSpace(opt.ConfigArg);
             bool worldOnly = !explicitConfig && !string.IsNullOrWhiteSpace(opt.WorldArg);
             configDir = worldOnly ? opt.WorldArg : explicitConfig ? Path.GetDirectoryName(opt.ConfigArg) : opt.BaseDir;
             if (string.IsNullOrWhiteSpace(configDir)) configDir = opt.BaseDir;
             configPath = explicitConfig ? opt.ConfigArg : Path.Combine(configDir, "server.config.json");
-            return PlayableWorldStartup.PrepareDedicated(configPath, configDir, opt.WorldArg, worldOnly);
+            return PlayableWorldStartup.PrepareDedicated(configPath, configDir, opt.WorldArg, worldOnly, opt.ImportSaveArg);
         }
 
         public static int Run(ServerCliOptions opt, string serverModVersion)

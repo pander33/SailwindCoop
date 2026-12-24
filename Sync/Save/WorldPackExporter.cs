@@ -225,7 +225,7 @@ namespace SailwindCoop.Sync
         {
             string error = VanillaSaveImporter.ReadFleet(source.savedObjects,
                 o => new VanillaSaveImporter.FleetScene(o.sceneIndex, o.position, o.extraSetting, o.customization != null,
-                    o.texture != null || o.textures != null, o.extraValue, o.extraValue1), source.savedPrefabs,
+                    VanillaSaveImporter.HasTexture(o.texture, o.textures), o.extraValue, o.extraValue1), source.savedPrefabs,
                 p => p.crateId <= 0 && (p.inventorySlot < 0 || p.inventorySlot >= 100) ? p.itemParentObject : 0, out var fleet);
             if (error != null) throw new InvalidDataException(error);
             return fleet;
@@ -508,7 +508,8 @@ namespace SailwindCoop.Sync
 
             if (ownerRecord == null)
                 VanillaOwnerImport.Capture(db, ownerState, ownerJournal, privateWallet: privateOwnerTransfer,
-                    pendingAssetCrewId: pendingAssetCrew?.CrewId ?? Guid.Empty);
+                    pendingAssetCrewId: pendingAssetCrew?.CrewId ?? Guid.Empty,
+                    openOwner: privateOwnerTransfer && intendedPrivateRecipient == Guid.Empty);
             return db;
         }
 
@@ -712,7 +713,7 @@ namespace SailwindCoop.Sync
                         clone.savedObjects.RemoveAt(i);
                         continue;
                     }
-                    if (so.sceneIndex > 0 && so.customization == null && so.texture == null && so.textures == null)
+                    if (so.sceneIndex > 0 && so.customization == null && !VanillaSaveImporter.HasTexture(so.texture, so.textures))
                     {
                         // Strip anchors, mooring ropes, and non-boat scene props that keep template extraSetting/position
                         clone.savedObjects.RemoveAt(i);
