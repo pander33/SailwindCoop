@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Builds a release archive of one or both editions (and optionally the dedicated server) into dist\.
 
@@ -52,7 +52,7 @@ $dist = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) 
 if ($PublishedArchive) { $PublishedArchive = [System.IO.Path]::GetFullPath($PublishedArchive) }
 
 # manifest.json in the repository describes the Thunderstore edition; the full archive gets this text.
-$fullDescription = 'Multiplayer & co-op mod for Sailwind over Steam, LAN, VPN or Dedicated Server. Multi-ship bubble worlds, teams & cargo ownership, 3D voice chat, custom avatars, mod sharing, shared wallet, crew sleep and deck dice.'
+$fullDescription = 'Open World co-op mod for Sailwind over Steam, LAN, VPN or Dedicated Server. Multi-ship bubble worlds, teams & cargo ownership, 3D voice chat, custom avatars, mod sharing, shared wallet, crew sleep and deck dice.'
 
 # The Steam libraries. Both editions carry them: Thunderstore allows them (support, 2026-10-07).
 $steamLibraries = @('steam_api64.dll', 'Facepunch.Steamworks.Win64.dll')

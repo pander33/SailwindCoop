@@ -1,21 +1,21 @@
-# ⚓ SailwindCoop — Multiplayer & Co-op Mod
+# ⚓ SailwindCoop — Open World & Co-op Mod
 
 ![Dedicated build 0.20.0](https://img.shields.io/badge/Dedicated-0.20.0-blue)
 [![Game](https://img.shields.io/badge/game-Sailwind%201.0.6-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A multiplayer and co-op mod for Sailwind by **pander33**. Sail one ship together or captain
+An Open World co-op mod for Sailwind by **pander33**. Sail one ship together or captain
 separate ships across different archipelagos in a persistent Dedicated world.
 
 - **Development version:** 0.20.0
 - **Requirements:** Sailwind 1.0.6, BepInEx 5.x, and matching client and Dedicated server builds (protocol 144).
 - **Hosting:** Choose **Co-op → Host a world** in the game, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
 - **Project site:** <https://sailwind-mp.online/>
-- **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Old multiplayer
-  worlds are not migrated or replaced. New worlds use the full gameplay profile without feature switches.
+- **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Older Open World
+  saves are not migrated or replaced. New worlds use the full gameplay profile without feature switches.
 
-Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op core.
+Expect occasional bugs. Development focuses on the vanilla Open World and the Co-op core.
 
 ## Start here
 
@@ -87,7 +87,7 @@ The Dedicated server saves character progress, including needs, belt and money.
 
 ## Documentation
 
-- [Multiplayer Guide](MULTIPLAYER_GUIDE.md) - gameplay, joining a server, teams, voice chat and deck dice.
+- [Open World Guide](MULTIPLAYER_GUIDE.md) - gameplay, joining a server, teams, voice chat and deck dice.
 - [Dedicated Server Guide](Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
 - [Mod Compatibility](MOD_COMPATIBILITY.md) - supported third-party mods, out-of-the-box compatibility and shared settings.
 - [Roadmap](ROADMAP.md) - what is planned after the first release with in-game hosting.

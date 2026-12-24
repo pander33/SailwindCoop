@@ -547,7 +547,7 @@ namespace SailwindCoop.Runtime
 
         public void StartHostSession(int port, bool steam = false)
         {
-            Notice("Run a standalone Dedicated server to host a multiplayer world.");
+            Notice("Run a standalone Dedicated server to host an Open World.");
         }
 
         internal JoinTarget FailedJoinTarget => _retryJoinTarget;
@@ -1204,12 +1204,12 @@ namespace SailwindCoop.Runtime
 
         public void StartEmbeddedBubbleHostSession(int port, bool enableSteam = false)
         {
-            Notice("Run a standalone Dedicated server to host a multiplayer world.");
+            Notice("Run a standalone Dedicated server to host an Open World.");
         }
 
         public void StartStandaloneBubbleWorldSession(int port, bool enableSteam = false, bool resetExistingWorld = false)
         {
-            Notice("Run a standalone Dedicated server to host a multiplayer world.");
+            Notice("Run a standalone Dedicated server to host an Open World.");
         }
 
         private System.Action _pendingSlotReplacement;

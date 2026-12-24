@@ -4,7 +4,7 @@ This guide is for the 0.20.0 Dedicated development build. It explains what chang
 
 A Dedicated server, or the game of the player who hosts, runs the world and keeps your character
 progress. Use Sailwind **1.0.6** and matching SailwindCoop client and server
-builds (protocol **144**). Previous multiplayer world profiles are not migrated. Keep their files
+builds (protocol **144**). Previous Open World profiles are not migrated. Keep their files
 separately and start in a new directory, or restore a compatible Dedicated backup.
 
 ## Start Here

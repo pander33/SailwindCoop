@@ -21,7 +21,7 @@ Support for **Terra Incognita**, **Scrambled Seas** and **Ship Shuffle**, which 
 
 ### Fuller support for other mods
 
-The goal is that no mod is blocked and no mod action is refused in multiplayer. These gaps are known today:
+The goal is that no mod is blocked and no mod action is refused in the Open World. These gaps are known today:
 
 | Mod | What is missing |
 |---|---|
@@ -57,7 +57,7 @@ These ideas are not decided yet.
 
 ## For mod authors
 
-Our main way to support more mods is the public [Mod API](docs/MOD_API_GUIDE.md): a mod uses it to work in multiplayer by itself. Built-in support is for mods that cannot do that. See [Mod Compatibility](MOD_COMPATIBILITY.md) for what works today.
+Our main way to support more mods is the public [Mod API](docs/MOD_API_GUIDE.md): a mod uses it to work in the Open World by itself. Built-in support is for mods that cannot do that. See [Mod Compatibility](MOD_COMPATIBILITY.md) for what works today.
 
 ## Suggest something
 
