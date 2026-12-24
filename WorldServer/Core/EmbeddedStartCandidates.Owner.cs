@@ -25,6 +25,10 @@ namespace SailwindCoop.WorldServer
             OwnsCandidate(ticket) && _host?.CanPumpEmbeddedWorld == true &&
             AllowsSelectedOwner(_host.Identity, player, publicKey);
 
+        internal bool UsesHostCrewWallet(Ticket ticket, Guid crew, Guid player) =>
+            OwnsCandidate(ticket) && _host?.CanPumpEmbeddedWorld == true &&
+            HostCrewRecord.ForCrew(_host.Database, crew)?.OwnerPlayerId == player;
+
         private static bool AllowsSelectedOwner(IdentityStore identity, Guid player, string publicKey) =>
             identity != null && player != Guid.Empty && publicKey?.Length == 64 &&
             !identity.IsBanned(player, publicKey) &&

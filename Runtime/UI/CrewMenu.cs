@@ -79,7 +79,12 @@ namespace SailwindCoop.Runtime
         private string _newTeamName = "";
         private bool _newTeamShared;
 
-        internal CrewMenu(ICrewMenuHost host) { _host = host; }
+        private readonly Func<CrewRosterStateMsg, bool> _usesHostCrewWallet;
+        internal CrewMenu(ICrewMenuHost host, Func<CrewRosterStateMsg, bool> usesHostCrewWallet = null)
+        {
+            _host = host;
+            _usesHostCrewWallet = usesHostCrewWallet;
+        }
 
         internal bool Open => _frames.Count > 0;
         internal bool Editing => Open && Top.Page == Page.Typing;
@@ -583,6 +588,7 @@ namespace SailwindCoop.Runtime
                             new CrewActionRequestMsg { Action = action, CurrencyRegion = region, Amount = amount }, "Asked to " + verb.ToLowerInvariant() + " " + amount + " " + _host.Currency(region)));
                 }
             }
+            if (_usesHostCrewWallet?.Invoke(roster) == true) return;
             Move("Deposit", roster.PersonalReserve, CrewActionKind.DepositToTreasury);
             if (roster.CrewMode == 0 && Manages(roster)) Move("Withdraw", roster.Treasury, CrewActionKind.WithdrawFromTreasury);
         }

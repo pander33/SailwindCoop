@@ -595,11 +595,12 @@ namespace SailwindCoop.Runtime
                 GUILayout.Label("Personal Wallet: " + FormatCurrencySummary(roster.PersonalCurrencies), _text);
             }
 
+            bool usesHostCrewWallet = _coop.EmbeddedHost?.UsesHostCrewWallet(_coop.Dedicated, roster.CrewId, roster.LocalPlayerId) == true;
             if (HasAnyPositiveCurrency(roster.PersonalReserve))
             {
                 GUILayout.Space(2f);
                 GUILayout.Label("Protected Personal Reserve: " + FormatCurrencySummary(roster.PersonalReserve), _text);
-                if (sharedTreasuryActive)
+                if (sharedTreasuryActive && !usesHostCrewWallet)
                 {
                     GUILayout.BeginHorizontal();
                     GUILayout.Label("Deposit to Treasury:", _muted, GUILayout.Width(132f));
@@ -625,7 +626,7 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-            if (!isSingleMode && sharedTreasuryActive && isLeader && HasAnyPositiveCurrency(roster.Treasury))
+            if (!usesHostCrewWallet && !isSingleMode && sharedTreasuryActive && isLeader && HasAnyPositiveCurrency(roster.Treasury))
             {
                 GUILayout.Space(2f);
                 GUILayout.BeginHorizontal();

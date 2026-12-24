@@ -1025,6 +1025,7 @@ namespace SailwindCoop.WorldServer
 
             // action == "purge" (Stage 5.5: offline-only profile purge with verified backup)
             if (onlineNow) blocked.Add("online");
+            if (HostCrewRecord.Read(db)?.OwnerPlayerId == playerId) blocked.Add("hostCrewOwner");
 
             bool includeTrashClones = SimpleJson.GetBool(targetObj, "includeTrashClones", false);
             bool disbandsCrew = false;

@@ -61,6 +61,9 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
+        internal bool UsesHostCrewWallet(DedicatedClientSession client, Guid crew, Guid player) =>
+            HasVerifiedPublishedCanonicalOwner(client, out var ticket) && _startCandidates.UsesHostCrewWallet(ticket, crew, player);
+
         internal bool HasPublishedOwnerControls(DedicatedClientSession client) =>
             HasVerifiedPublishedCanonicalOwner(client, out _);
 

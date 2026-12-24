@@ -1307,6 +1307,7 @@ namespace SailwindCoop.WorldServer
         {
             if (MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex))
                 Economy.TryCompletePendingVanillaOwnerImport(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            Economy.EnsureHostCrew(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             session.Stage = PeerJoinStage.LoadingBootstrap;
             session.LoadingStartedMs = nowMs;
             session.CatchUpQueue.Clear();
@@ -1525,6 +1526,8 @@ namespace SailwindCoop.WorldServer
         {
             var options = new List<SpawnOptionDto>();
             bool isSingle = Config.IsSingleCrewMode;
+            var host = HostCrewRecord.Read(Database);
+            bool hostGuest = host != null && host.OwnerPlayerId != joiner.PlayerId;
             byte nextOptId = 1;
 
             bool anySpawned = false;
@@ -1537,20 +1540,20 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            if (isSingle && (anySpawned || !Database.IsNewWorld) && Database.Vessels.Count > 0)
+            if (hostGuest || (isSingle && (anySpawned || !Database.IsNewWorld) && Database.Vessels.Count > 0))
             {
                 var vesselsSorted = new List<VesselRecord>(Database.Vessels.Values);
                 vesselsSorted.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
                 for (int i = 0; i < vesselsSorted.Count && options.Count < SpawnOptionsMsg.MaxOptions - 3; i++)
                 {
                     VesselRecord vr = vesselsSorted[i];
-                    if (vr == null || vr.IsStored) continue;
+                    if (vr == null || vr.IsStored || (hostGuest && (host.CrewId == Guid.Empty || vr.OwnerCrewId != host.CrewId))) continue;
                     string hullName = DescribeBoatSceneIndex(vr.PrefabIndex);
                     options.Add(new SpawnOptionDto
                     {
                         OptionId = nextOptId++,
                         Kind = 1,
-                        Region = 0,
+                        Region = hostGuest ? byte.MaxValue : (byte)0,
                         VesselId = vr.VesselId,
                         BoatIndex = vr.BoatIndex,
                         Title = "Join Crew Vessel: " + hullName + " (#" + vr.BoatIndex + ")",
@@ -1642,7 +1645,7 @@ namespace SailwindCoop.WorldServer
                     out string hullName);
 
                 string subtitle;
-                if (isSingle)
+                if (isSingle || hostGuest)
                 {
                     subtitle = portName + " pier";
                 }
@@ -1660,7 +1663,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 int amount = globalTreasurySeeded ? 0 : starterCur[r];
-                bool hideStarterBoatInfo = isSingle && (anySpawned || !Database.IsNewWorld);
+                bool hideStarterBoatInfo = hostGuest || (isSingle && (anySpawned || !Database.IsNewWorld));
                 options.Add(new SpawnOptionDto
                 {
                     OptionId = nextOptId++,

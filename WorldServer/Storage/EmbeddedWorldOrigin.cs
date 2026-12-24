@@ -9,7 +9,8 @@ namespace SailwindCoop.WorldServer
     {
         internal const string SidecarKey = "embedded:origin:v1";
         internal static bool IsReserved(string key) =>
-            key != null && key.StartsWith("embedded:", StringComparison.OrdinalIgnoreCase);
+            key != null && (key.StartsWith("embedded:", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(key, HostCrewRecord.Key, StringComparison.OrdinalIgnoreCase));
 
         internal static void RecordNew(WorldDatabase database, Guid playerId, string publicKey)
         {
@@ -17,6 +18,7 @@ namespace SailwindCoop.WorldServer
                 !TryCreate(database.WorldId, database.WorldEpoch, playerId, publicKey, out var origin))
                 throw new InvalidDataException("Cannot record the Embedded world's original owner.");
             database.Sidecars.Add(SidecarKey, origin.Encode());
+            HostCrewRecord.Record(database, playerId, Guid.Empty);
         }
 
         internal static EmbeddedWorldOrigin RequireExisting(WorldDatabase database, Guid playerId, string publicKey)
