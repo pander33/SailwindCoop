@@ -1,0 +1,49 @@
+# Site, HTTPS, web panel and game server. See docs/DOCKER_DEPLOYMENT.md.
+name: sailwind
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?set SITE_DOMAIN in .env}
+      PANEL_DOMAIN: ${PANEL_DOMAIN:?set PANEL_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /var/www/sailwind:/var/www/sailwind:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # The panel starts and stops the game server as its child process, so both live here.
+  panel:
+    image: mcr.microsoft.com/dotnet/aspnet:10.0
+    restart: unless-stopped
+    init: true
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    working_dir: /opt/sailwind-panel
+    # Same path inside and outside, so paths saved in the panel settings stay valid.
+    volumes:
+      - /opt/sailwind-panel:/opt/sailwind-panel
+    entrypoint: ["/opt/sailwind-panel/SailwindPanel"]
+    command:
+      - --headless
+      - --bind
+      - 0.0.0.0
+      - --port
+      - "8099"
+      - --data-dir
+      - /opt/sailwind-panel/data
+      - --trust-proxy
+      - --public-count-origin
+      - https://${SITE_DOMAIN}
+    ports:
+      - "7777:7777/udp"
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,23 @@
+{$SITE_DOMAIN} {
+	root * /var/www/sailwind
+	encode gzip zstd
+	header Strict-Transport-Security "max-age=31536000"
+	file_server
+}
+
+{$PANEL_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+
+	request_body {
+		max_size 264MB
+	}
+
+	reverse_proxy panel:8099 {
+		flush_interval -1
+	}
+}
+
+# Delete this block if www.<site domain> has no DNS record.
+www.{$SITE_DOMAIN} {
+	redir https://{$SITE_DOMAIN}{uri} permanent
+}
