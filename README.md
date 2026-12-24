@@ -19,8 +19,8 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
 
 ## Start here
 
-1. Ask your server operator for its **0.20.0 Dedicated client build**, address, and passcode if required. Use Sailwind **1.0.6**, BepInEx **5.x**, and matching client and server builds (protocol **144**, including the matching world profile).
-2. Follow [Installation](#installation). Start Sailwind and choose **Co-op → Join by address**, or select a discovered Dedicated server or bookmark.
+1. Ask your server operator for its **0.20.0 Dedicated client build**, and for the address and passcode if the server is not listed in the game. Use Sailwind **1.0.6**, BepInEx **5.x**, and matching client and server builds (protocol **144**, including the matching world profile).
+2. Follow [Installation](#installation). Start Sailwind, choose **Co-op** and select a public or discovered server or a bookmark, or choose **Join by address**.
 3. Choose a starting location if asked. Leave with **Co-op → Disconnect**. Return with the same client identity to keep your character progress.
 
 **Host from the game (new, still being tested):** start or continue your own co-op world with **Co-op → Host a world** and let friends join over LAN, VPN or Steam. The world runs only while the owner's game is open. See [Hosting From The Game](MULTIPLAYER_GUIDE.md#hosting-from-the-game). A Steam invitation to a Dedicated server is a shortcut to its regular server address.
@@ -69,7 +69,7 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
 
 ### Menus, Reconnect & Modding
 - **Native 3D Co-op & Escape menus:** on the title screen choose **Co-op**; its main button is
-  **Join by address**, with live `[Server]` servers, bookmarks and Steam friends on the scroll and
+  **Join by address**, with public and discovered `[Server]` servers, bookmarks and Steam friends on the scroll and
   an inline **Passcode** prompt when needed. **Settings** opens **Co-op Settings**. **Escape**
   opens the native 3D pause menu with **Resume**, **Pause world** / **Resume world** (server
   operators only), **Co-op**, vanilla **Settings** and **Quit Game**. **Co-op -> Settings** opens
@@ -140,7 +140,7 @@ multi-ship world with WAL persistence, backups, teams and admin controls — see
 [Dedicated Server Guide](Server/README-SERVER.md).
 
 **Join:** choose **Co-op** on the title screen; its main button is **Join by address**. Available
-`[Server]` LAN or bookmarked servers and Steam friends appear on the scroll. Select **Join by
+`[Server]` public, LAN or bookmarked servers and Steam friends appear on the scroll. Select **Join by
 address**, enter the server address (`IP`, `domain`, `IP:port`, `[IPv6]:port`, or `srv:<endpoint>`)
 and press **Enter** (the button reads **Join** while you type). Enter the inline **Passcode** if
 required. The world is loaded into the hidden co-op save slot (`slot6.save`); ordinary
@@ -155,7 +155,9 @@ and boat (`Boat #n` or `Shore`). A team leader can promote or kick team members;
 can kick or ban players in **F8 -> SERVER ADMIN**. **Teleport to boat** (**F8**, or **Co-op ->
 Settings -> General**) puts you back on deck if you fell overboard.
 
-LAN servers are discovered automatically. For a remote server, use its public address, a bookmark,
+LAN servers are discovered automatically, and public servers that answer are listed from
+[`servers.txt`](https://github.com/pander33/SailwindCoop/blob/main/servers.txt). For any other remote
+server, use its public address, a bookmark,
 or a Steam link shared by a player on that server. Steam provides the address; game traffic goes
 directly to the server over UDP. A Dedicated process on your own computer can
 be joined at `127.0.0.1:7777`.
@@ -168,6 +170,7 @@ in the file. The ones most often changed:
 | Setting | Default | What it does |
 |---|---|---|
 | `Network.PlayerName` | Player | Your name in the crew list |
+| `Network.PublicServers` | true | Show public servers on the **Co-op** page (the list is read from GitHub) |
 | `Audio.CrewSoundsVolume` | 0.7 | Volume for other players' footsteps, splashes and work sounds |
 | `Audio.SoundOcclusion` | true | Muffle crew actions, footsteps, ship gear and voice through decks, cabin walls and buildings |
 | `Voice.VoiceEnabled` | true | Enable 3D spatial proximity voice chat |

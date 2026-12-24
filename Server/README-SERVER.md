@@ -160,7 +160,7 @@ needs the system ICU libraries for globalization.
    - `"StartRegion": "alankh"` (`0`, default): Gold Rock City starter dock + **Dhow** (`sceneIndex = 10`)
    - `"StartRegion": "emerald"` (`1`): Dragon Cliffs starter dock + **Kakham** (`sceneIndex = 80`)
    - `"StartRegion": "aestrin"` (`2`): Fort Aestrin starter dock + **Cog** (`sceneIndex = 40`)
-2. **Create a new Dedicated world from a trusted solo save using a World Pack:**
+2. **Create a new Dedicated world from a trusted solo save:**
    Use the web panel's **Import & Start Server** button, or start the server once with `--import-save <file>` and a new, empty world directory. See [Using an Existing Save](#using-an-existing-save). An existing world is never replaced, and the save file itself is not changed.
 
 ### Rolling back a server update
@@ -230,13 +230,16 @@ duplicate native hull scene or incompatible catalog blocks creation. Unique elig
 become owned native hulls. Cross-vessel lines, exact dock tension, stored ships, custom rigs,
 mod state, fixtures, event and weather history, drawings, logs, receipts, private third-party
 assets and the authoritative cargo ledger are not transferred. This is a vanilla projection,
-not a WST migration. It neither enables raw server-side save imports nor repairs old records.
+not a WST migration and does not repair old records.
 Always keep the full stopped world, plugin data, configuration and game slots.
 
 ## How Players Join (No F8 Required)
 
 - **Local network / VPN:** Open **Co-op** on Sailwind's title screen. The server appears automatically as `[Server] <WorldName> 0/16` via UDP `LanBeacon` discovery — click once to join.
 - **Remote Internet / VPS (3D Co-op Scroll or F8):** enter the server public IP or hostname, with a UDP port if needed. Bracketed IPv6 and `srv:<endpoint>` are supported. This connects directly to the Dedicated server, then prompts for its passcode if configured. A saved bookmark can show the server status on later launches.
+- **Public list:** the **Co-op** page also shows the servers named in
+  [`servers.txt`](https://github.com/pander33/SailwindCoop/blob/main/servers.txt) on the repository's `main` branch, while they answer on their UDP
+  port. The mod's author maintains that list; running a server does not add it.
 - **1-Click via Steam Friends:** Set `PublicEndpoint` to your public hostname/IP and keep `AllowSteamFriendJoin` set to `true`. Once one player is connected, they broadcast `+sailwind_coop_join srv:<PublicEndpoint>:<Port>` in Steam Rich Presence so Steam friends see `[Server] <FriendName>` in **Co-op** (and **Join Game** in Steam) and join in one click without typing an IP.
 - **Invite via Steam:** With the same `PublicEndpoint` and `AllowSteamFriendJoin` settings, any player connected directly to the dedicated server can open **Esc -> Co-op -> Invite via Steam** or **F8 -> Invite via Steam**. Choose a friend, check their Steam ID, then press **Send invite**. They need not be playing Sailwind yet. The invite includes the public server address, never its password. Steam accepting the request does not confirm delivery.
   Start Sailwind from your Steam library. If Steam was unavailable, use **Refresh friends** to retry. If your friend already has the game open, ask them to open **Co-op** once to initialize Steam before accepting. They still need a compatible mod and must enter the server password if required.
@@ -303,8 +306,8 @@ and generation before allowing players back in.
 
 ## Ship and house prices
 
-By default, the server charges the Gold Lion price from the active Sailwind
-1.0.3 seller (for example: Dhow 42, Sanbuq 75, house #201 300). The server
+By default, the server charges the Gold Lion price from its built-in catalog, taken from the
+Sailwind 1.0.3 sellers (for example: Dhow 42, Sanbuq 75, house #201 300). The server
 does not use a client-supplied price. Custom prices in the world's
 `vessels-catalog.override.json` still apply after a server update and restart;
 they can differ from the native sign. Use `priceGold` for an exact custom price,

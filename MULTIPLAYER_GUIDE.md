@@ -9,13 +9,14 @@ separately and start in a new directory, or restore a compatible Dedicated backu
 
 ## Start Here
 
-1. Get the matching build, server address and passcode, if required, from the server operator.
+1. Get the matching build from the server operator, plus the address and passcode if the server is
+   not listed on the **Co-op** page.
    The client and server need matching SailwindCoop **0.20.0** builds (protocol **144**), Sailwind **1.0.6**
    and a matching world profile.
 2. Install SailwindCoop as described in the README or use the server's download link, then start
    Sailwind.
-3. Choose **Co-op** on the title screen, select a discovered server, a bookmark, or **Join by
-   address**, and enter the address and passcode.
+3. Choose **Co-op** on the title screen and select a public or discovered server or a bookmark. Or
+   choose **Join by address** and enter the address. Enter the passcode if the page asks for it.
 4. Choose a starting location if asked. Sail together or take separate ships. When you finish,
    choose **Co-op -> Disconnect**. Rejoin with the same client identity to keep your progress.
 
@@ -30,8 +31,8 @@ cancels your solo missions and removes their mission cargo.
 | **Host from the game (new, still being tested)** | The same world runs inside the owner's game, and only while that game is open. Friends join over LAN, VPN or Steam. See [Hosting From The Game](#hosting-from-the-game). |
 
 Classic 0.14.x clients cannot join this Dedicated build. Keep old Classic saves separate.
-Use a server your group already has access to. This guide does not mean that the project's public
-server is open.
+You can use your group's own server or a public one from the **Co-op** page. A public server is run
+by its operator: it may be offline, require a passcode or run a different build.
 
 <!--full-->
 ## Editions
@@ -484,8 +485,9 @@ The server operator can run `backup` at the server console to make a portable ar
 only into a new directory using a matching build. This operation does not move the server config
 or separately installed plugins. It does not convert the world into a solo save.
 
-LAN beacons can discover local servers. For an internet server, save its public address as a
-bookmark or follow a Steam link. A world created by an old Co-op build may not open in this build.
+LAN beacons can discover local servers. An internet server appears on the **Co-op** page if it is
+on the public list; otherwise join it by address (it is then kept as a bookmark) or follow a Steam
+link. A world created by an old Co-op build may not open in this build.
 Keep its files in a separate directory and do not overwrite them.
 
 ## Teams And Item Ownership
