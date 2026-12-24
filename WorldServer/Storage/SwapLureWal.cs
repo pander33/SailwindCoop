@@ -18,6 +18,13 @@ namespace SailwindCoop.WorldServer
         internal SwapLureWal(WalTransactionService tx, Action<WorldDatabase, DurableWorldFeatures> fence = null) { _tx=tx; _fence=fence; }
         public WalOpKind OpKind => WalOpKind.SwapLureV1;
         internal static bool IsReserved(string key) => key != null && key.StartsWith(Prefix,StringComparison.OrdinalIgnoreCase);
+        internal static bool HasLiveCanonicalSlots(WorldDatabase db)
+        {
+            if(db==null||(db.RequiredDurableFeatures&DurableWorldFeatures.SwapLureV1)==0)return false;
+            return db.Sidecars.Keys.Any(key=>key.StartsWith(Prefix+"s_",StringComparison.OrdinalIgnoreCase)&&
+                uint.TryParse(key.Substring((Prefix+"s_").Length),out uint id)&&db.Items.TryGetValue(id,out var rod)&&
+                rod.PrefabIndex==Wire.RodPrefab&&rod.Placement!=ItemPlacementKind.Tombstone);
+        }
         private static string SlotKey(uint rod) => Prefix+"s_"+rod.ToString(System.Globalization.CultureInfo.InvariantCulture);
         private static string ReceiptKey(Guid id) => Prefix+"r_"+id.ToByteArray()[0].ToString("x2",System.Globalization.CultureInfo.InvariantCulture);
         private WorldDatabase Db => _tx.Database;
@@ -101,7 +108,7 @@ namespace SailwindCoop.WorldServer
                 var result=afterRod==null?deny:new Wire.Reply{Id=q.Id,Applied=true,Returned=returned?.ItemId??0,GrantAvailable=returned!=null,
                     Projection=new Wire.Projection(q.Epoch,q.Rod,afterRod.ItemRevision,q.SlotRevision+1,afterSource.PrefabIndex,afterSource.Health,afterSource.Amount,afterRod.Health)};
                 // The new feature marker must be on disk before even the first no-effect frame.
-                _fence(Db,DurableWorldFeatures.SwapLureV1);
+                if((Db.RequiredDurableFeatures&DurableWorldFeatures.SwapLureV1)==0)_fence(Db,DurableWorldFeatures.SwapLureV1);
                 if(_tx.Wal?.CanWriteDurableFeature(DurableWorldFeatures.SwapLureV1)!=true)return deny;
                 using(var m=new MemoryStream())using(var w=new BinaryWriter(m))
                 {

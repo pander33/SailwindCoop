@@ -459,6 +459,7 @@ namespace SailwindCoop.WorldServer
                  Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
+            PreserveSwapLureScalars(existing, stateBubble, sp.Revision, ref sp.Amount, ref sp.Health);
             if (existing?.NativeConsumeRevision > 0 && sp.Revision <= existing.NativeConsumeRevision &&
                 !KeepSoupRecipeOnPose(existing, sp.PrefabIndex, sp.Details, ref sp.Amount, ref sp.Health) &&
                 (sp.Amount != existing.Amount || sp.Health != existing.Health || sp.Details?.RecipeKind > 0)) return false;
@@ -866,6 +867,7 @@ namespace SailwindCoop.WorldServer
             if (!IsItemInBubbleScope(rec, stateBubble))
                 return false;
             if (preserveWater) PreserveNativeWaterOnPlacement(st, rec, waterBelt);
+            PreserveSwapLureScalars(rec, stateBubble, st.Revision, ref st.Amount, ref st.Health);
             if (rec.NativeConsumeRevision != 0 && st.Revision <= rec.NativeConsumeRevision &&
                 !KeepSoupRecipeOnPose(rec, st.PrefabIndex, st.Details, ref st.Amount, ref st.Health) &&
                 (st.Amount != rec.Amount || st.Health != rec.Health || st.Details?.RecipeKind > 0)) return false;

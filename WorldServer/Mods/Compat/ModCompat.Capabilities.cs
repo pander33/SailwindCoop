@@ -163,6 +163,15 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
+            bool CompatibleLureAdapter(ModRegistrationRecord row) => SwapLureNativeReady && SwapLureWire.IsCompatible(row) &&
+                capabilities != null && Array.Exists(capabilities, cap => cap != null && cap.Guid == "com.raddude.betterfishing" && cap.Version == "1.7.2") &&
+                _db?.RequiresNativeConsumption == true && (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0;
+            if (SwapLureWal.HasLiveCanonicalSlots(_db) && !validatedList.Exists(CompatibleLureAdapter))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "This world contains server-authoritative Better Fishing lures. Update Sailwind Co-op and install Better Fishing 1.7.2 to join.";
+                return false;
+            }
             var statuses = new ModWorldStatus[validatedList.Count];
             lock (_modApiLock)
             {
@@ -295,11 +304,10 @@ namespace SailwindCoop.WorldServer
                         nFlags |= 1u;
                     // Older protocol-143 builds can pin an arbitrary mod but cannot settle its purchases.
                     if (ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
-                    if (SwapLureNativeReady && SwapLureWire.IsCompatible(c) && capabilities != null && Array.Exists(capabilities, row => row != null &&
-                        row.Guid == "com.raddude.betterfishing" && row.Version == "1.7.2") && _db?.RequiresNativeConsumption == true &&
-                        (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0) nFlags |= SwapLureWire.Flag;
+                    if (CompatibleLureAdapter(c)) nFlags |= SwapLureWire.Flag;
                     if (SealCrateNativeReady && SealCrateWire.IsCompatible(c) && ExactBetterFishing(capabilities) && _db?.RequiresNativeConsumption==true &&
                         (_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)==0) nFlags |= SealCrateWire.Flag;
+
                     if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
                     if ((c.Flags & ModScopeWire.ScopeAwareRegistration) != 0u) nFlags |= ModScopeWire.ScopesNegotiated;
                     if (c.ModId != SealCrateWire.ModId && _db?.RequiresNativeConsumption == true &&

@@ -172,15 +172,17 @@ namespace SailwindCoop.WorldServer
                 bool waterFence = ConflictsNativeWaterFence(si.ItemId, si.ItemRevision, si.Health, null, peer.SessionId);
                 uint revision = Math.Max(1u, waterFence ? item.ItemRevision : si.ItemRevision);
                 bool sameStream = item.LastLoosePose.Matches(cp.BubbleId, cp.BubbleEpoch, peer.NetId, revision);
+                float effectiveAmount=si.Amount,effectiveHealth=si.Health;
+                PreserveSwapLureScalars(item,bubble,si.ItemRevision,ref effectiveAmount,ref effectiveHealth);
                 if (sameStream && item.LastLoosePose.SampleTick >= cp.Tick)
                 {
                     refusal = EmbeddedOwnerSaveRefusal.DeckOrder;
                     if (item.LastLoosePose.SampleTick > cp.Tick || !item.LocalPos.Equals(si.LocalPos) ||
                         !SameEmbeddedRotation(item.LocalRot, si.LocalRot) || item.Nailed != si.Nailed ||
                         (!waterFence && (item.NativeConsumeRevision == 0 || si.ItemRevision > item.NativeConsumeRevision) &&
-                            (!item.Health.Equals(si.Health) || !IsManagedConsumablePrefab(peer, item.PrefabIndex) && !(BlocksLegacySealCrate && item.PrefabIndex == SealCrateWire.NailsPrefab) &&
+                            (!item.Health.Equals(effectiveHealth) || !IsManagedConsumablePrefab(peer, item.PrefabIndex) && !(BlocksLegacySealCrate && item.PrefabIndex == SealCrateWire.NailsPrefab) &&
                                 !item.Amount.Equals(CaulkStackAmountObservation(peer, item.ItemId, item.PrefabIndex,
-                                    cp.Tick, si.ItemRevision, si.Amount))))) return false;
+                                    cp.Tick, si.ItemRevision, effectiveAmount))))) return false;
                     continue;
                 }
                 writes.Add(() => ApplySettledCheckpointPose(peer, cp, si, item, si.VesselId, waterFence, revision, sameStream));

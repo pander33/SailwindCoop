@@ -403,7 +403,10 @@ namespace SailwindCoop.WorldServer
             if (msg.ModId == SwapLureWire.ModId)
             {
                 if (msg.RoutingTarget == ModRoutingTarget.ToWorldServer && sender.Stage == PeerJoinStage.Playing &&
-                    (msg.MessageId == SwapLureWire.RequestId || msg.MessageId == SwapLureWire.QueryId) &&
+                    (msg.MessageId == SwapLureWire.RequestId || msg.MessageId == SwapLureWire.QueryId || msg.MessageId == SwapLureWire.StatusId || msg.MessageId == SwapLureWire.ProjectionAckId) &&
+                    msg.PeerNetId == sender.NetId && msg.ScopeRef == 0 && msg.Flags == ModPacketReliableMsg.FlagRequireSchemaMatch &&
+                    senderBubble != null && senderBubble.BubbleId == sender.Routing.BubbleId && senderBubble.BubbleEpoch == sender.Routing.BubbleEpoch &&
+                    msg.BubbleEpoch == senderBubble.BubbleEpoch && senderBubble.MemberNetIds.Contains(sender.NetId) &&
                     Array.Exists(sender.EffectiveModApis ?? Array.Empty<NegotiatedModApiEntry>(), e => e != null && e.ModId == msg.ModId && (e.NegotiatedFlags & SwapLureWire.Flag) != 0) &&
                     SwapLureRequest != null)
                     SwapLureRequest(sender, msg);

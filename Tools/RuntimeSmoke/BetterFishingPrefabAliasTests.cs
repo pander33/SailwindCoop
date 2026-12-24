@@ -63,6 +63,20 @@ internal static partial class Program
         Assert(SwapLureGrantFence.WaitForNativeReady(true,false,true)&&SwapLureGrantFence.WaitForNativeReady(true,true,false)&&!SwapLureGrantFence.WaitForNativeReady(true,true,true), "temporary baseline or coordinates must permit later grant application");
         Assert(SwapLureGrantFence.IsPrivateHandGrant(true,true,true,7,7,7,0,true,true)&&!SwapLureGrantFence.IsPrivateHandGrant(true,true,false,7,7,7,0,true,true), "delayed private grant keeps its reserved shape without a pending ACK; observer is not private");
     }
+    private static void VerifySwapLureAckFairness()
+    {
+        uint[] rods=Enumerable.Range(1,64).Select(x=>(uint)x).ToArray();
+        var sent=new Dictionary<uint,float>();
+        for(int i=0;i<64;i++)
+        {
+            float now=i/10f;uint next=BetterFishingLureContract.NextProjectionAck(rods,sent,now,3f);
+            Assert(next!=0&&!sent.ContainsKey(next),"every unsent rod must precede repeat even after first retries become eligible");
+            sent[next]=now;
+        }
+        uint retry=BetterFishingLureContract.NextProjectionAck(rods,sent,6.4f,3f);
+        Assert(retry==rods[0]&&sent.Count==64,"all 64 rods receive a first attempt; then retry oldest");
+        Assert(BetterFishingLureContract.NextProjectionAck(new[]{rods[63]},sent,6.4f,3f)==0,"exact per-rod retry delay retained");
+    }
     private sealed class FakeBfMesh { }
     private sealed class FakeBfMeshFilter
     {
@@ -175,6 +189,7 @@ internal static partial class Program
         Assert(new FileInfo(bundle).Length == 23089847 &&
             HexHash(bundle) == "456D5DD1EA7365A547E9C63EEF35F599C5658EB523D68F10B64CAD5A53E5985E",
             "installed Better Fishing tools bundle hash differs from the pinned stock package");
+        Assert(BetterFishingLureContract.IsQualifiedToolsBundle(bundle), "production lure qualification checks the pinned tools bundle");
         using var gameMod = AssemblyDefinition.ReadAssembly(path);
         Assert(gameMod.MainModule.Mvid == new Guid("1158c116-ff6f-4aeb-9ac4-af57afcecc8f"), "the pin is for a different native module");
         Assert(BetterFishingShopMeshContract.IsReleasedBuild(BetterFishingPrefabAliases.Version172, gameMod.MainModule.Mvid, path),

@@ -6,10 +6,10 @@ namespace SailwindCoop.Net
     // Reserved private ModPacket payload. It does not add a MsgType or change v144 layouts.
     internal static class SwapLureWire
     {
-        // Closed until both the real game actor grant and remote/reconnect visuals pass acceptance.
-        internal static readonly bool NativeProjectionQualified = false;
+        // Enabled for controlled live acceptance; Unity gameplay is not qualified yet.
+        internal static readonly bool NativeProjectionQualified = true;
         internal const string ModGuid = "com.pander33.sailwind.betterfishing.swaplure";
-        internal const ushort Schema = 1, RequestId = 0xFB14, ResponseId = 0xFB15, QueryId = 0xFB16, ProjectionId = 0xFB17;
+        internal const ushort Schema = 1, RequestId = 0xFB14, ResponseId = 0xFB15, QueryId = 0xFB16, ProjectionId = 0xFB17, StatusId = 0xFB18, ProjectionAckId = 0xFB19;
         internal const uint Flag = 0x1000u;
         internal static readonly uint ModId = ModIdHasher.ComputeModId(ModGuid);
         internal const int RodPrefab = 95;
@@ -20,6 +20,16 @@ namespace SailwindCoop.Net
             row.ModGuid == ModGuid && row.SchemaVersion == Schema && row.ModVersion == "1.7.2" &&
             row.Requirement == ModRequirementPolicy.ClientOptional && (row.Flags & Flag) != 0 &&
             row.PrefabFingerprint == 0x21D1A590u;
+        // Network-only scope witness; stored WAL request bytes remain the original 44-byte terms.
+        internal static byte[] WrapIngress(uint bubble,uint epoch,byte[] payload) => Write(w=>{w.Write(bubble);w.Write(epoch);w.Write(payload);});
+        internal static bool TryUnwrapIngress(byte[] wrapped,uint bubble,uint epoch,int payloadBytes,out byte[] payload)
+        {
+            payload=null;
+            if(payloadBytes<0||wrapped?.Length!=8+payloadBytes||bubble==0||epoch==0)return false;
+            using(var r=new BinaryReader(new MemoryStream(wrapped,false)))
+            {if(r.ReadUInt32()!=bubble||r.ReadUInt32()!=epoch)return false;payload=r.ReadBytes(payloadBytes);return true;}
+        }
+        internal static byte[] EncodeProjectionAck(uint rod,uint slot,uint observed) => Write(w=>{w.Write(rod);w.Write(slot);w.Write(observed);});
         internal readonly struct Request
         {
             public readonly Guid Id;
