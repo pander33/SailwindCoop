@@ -77,6 +77,19 @@ namespace SailwindCoop.Sync
             return boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
         }
 
+        // A crate's amount otherwise follows on a later background pass, unreliably at first. A leader
+        // who left in between had handed over the contents and a crate still full of them.
+        private void SendCrateBeforeContents(int crateId)
+        {
+            if (!_byInstanceId.TryGetValue(crateId, out var crate) || crate.Item == null) return;
+            var state = BuildState(crate, _clock.ServerTick);
+            if (crate.Revision == crate.SentRevision && !crate.SemanticActive) return;
+            crate.SentRevision = crate.Revision;
+            crate.SemanticActive = false;
+            RecordHostSentPose(crate, state, clearDeferredFar: true);
+            SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+        }
+
         private void BroadcastSpawn(ItemEntry e, LiteNetLib.NetPeer peer = null, bool snapshot = false)
         {
             if (e == null || e.Item == null || _operationApplying || e.Item == _authoringItem ||
@@ -103,6 +116,9 @@ namespace SailwindCoop.Sync
                 return;
             }
             var state = BuildState(e, _clock.ServerTick);
+            if (!snapshot && peer == null && state.CrateId > 0 && !KnownServerItem(e.InstanceId) &&
+                SessionGateway.IsBubbleLeader())
+                SendCrateBeforeContents(state.CrateId);
             CoordFrame frame = state.Frame; ushort boatIndex = state.BoatIndex;
             Vector3 pos = state.Pos, vel = state.Vel; Quaternion rot = state.Rot;
             var msg = new SpawnObjectMsg
