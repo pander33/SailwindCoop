@@ -39,14 +39,14 @@ namespace SailwindCoop.Sync
                 _save = manager?.GetMethod("SaveSailConfig", BindingFlags.Public | BindingFlags.Static, null, args, null);
                 _load = manager?.GetMethod("LoadSailConfig", BindingFlags.Public | BindingFlags.Static, null, args, null);
                 if (_save == null || _load == null)
-                    Plugin.Logger.LogWarning("[Shipyard] Shipyard Expansion is loaded but SailDataManager.SaveSailConfig/LoadSailConfig " +
+                    Plugin.Logger?.LogWarning("[Shipyard] Shipyard Expansion is loaded but SailDataManager.SaveSailConfig/LoadSailConfig " +
                                              "were not found; sail angle, flip and texture will not follow refits");
-                else Plugin.Logger.LogInfo("[Shipyard] Shipyard Expansion found: its sail data follows refits");
+                else Plugin.Logger?.LogInfo("[Shipyard] Shipyard Expansion found: its sail data follows refits");
             }
             catch (Exception e)
             {
                 _save = _load = null;
-                Plugin.Logger.LogWarning("[Shipyard] Shipyard Expansion lookup failed: " + e.Message);
+                Plugin.Logger?.LogWarning("[Shipyard] Shipyard Expansion lookup failed: " + e.Message);
             }
             return _save != null && _load != null;
         }
@@ -124,6 +124,24 @@ namespace SailwindCoop.Sync
         {
             if (string.IsNullOrEmpty(rig) || !Resolve() || !Parts(custom, out BoatRefs refs, out string key)) return;
             GameState.modData[key] = rig;
+        }
+
+        /// <summary>SE takes a save without its version for a vanilla one and converts it on load: it moves
+        /// the sails on every mast it made taller and changes parts of the sanbuq and the jong. The save a
+        /// client assembles from the server's records must therefore name the version they were made with.</summary>
+        internal static void StampSave(System.Collections.Generic.Dictionary<string, string> modData,
+            System.Collections.Generic.IEnumerable<WorldServer.VesselRecord> vessels)
+        {
+            if (modData == null || !Resolve() ||
+                !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out BepInEx.PluginInfo info)) return;
+            var rigs = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, bool>>();
+            if (vessels != null)
+                foreach (var vessel in vessels)
+                    if (vessel != null && vessel.HasCustomRig)
+                        rigs.Add(new System.Collections.Generic.KeyValuePair<string, bool>(vessel.ModRig, vessel.Sails != null && vessel.Sails.Length > 0));
+            string version = ShipyardExpansionSave.Version(rigs, info.Metadata.Version.ToString());
+            if (version == null) modData.Remove(Guid);
+            else modData[Guid] = version;
         }
 
         private static void Fault(string stage, Exception e)

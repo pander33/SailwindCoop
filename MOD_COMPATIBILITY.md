@@ -8,7 +8,7 @@ For connection problems, check the mod comparison in **F8 → Mods**. Restart th
 
 ## Development scope
 
-Current work focuses on the multiplayer core and vanilla Sailwind. Multiplayer runs on a Dedicated server or in a world hosted from the game. Existing integrations stay in place. New adapters and changes specific to individual mods are on hold. The next phase will extend the shared [Mod API](docs/MOD_API_GUIDE.md) so authors can implement multiplayer behavior in their own mods.
+Current work focuses on the multiplayer core and vanilla Sailwind. Multiplayer runs on a Dedicated server or in a world hosted from the game. Existing integrations stay in place. The main way to support more mods is the public [Mod API](docs/MOD_API_GUIDE.md), which lets authors implement multiplayer behavior in their own mods. Built-in adapters are added for mods that cannot do that.
 
 When reporting an issue, please say whether it also occurs with only SailwindCoop installed. The compatibility list below describes existing behavior.
 
@@ -67,7 +67,7 @@ Unless noted as **client-side / local only**, every player in a session should i
 | Mod | What Sailwind Co-op syncs / handles | Notes |
 |---|---|---|
 | **Economy Overhaul** (1.2.4) | Shared markets/currencies/demand events, trade offices (1.2.0+), trade book sales, mission crate modifiers, hull plank repair, pole pushing, and attached plank/pole resizing. On Dedicated servers, the server owns durable market and office state; one compatible player is elected as the economy authority to run EO's native simulation. Native ship rentals are disabled on Dedicated. 1.2.4 adds negotiated NPC trader routes, cargo-condition sync and office wage receipts. | All players must run the same Economy Overhaul version. `Visible traders` setting is checked at join. |
-| **Shipyard Expansion** | Custom sail data (flip, texture, scaling) during shipyard refits, saves and late joins. | `Add lug sails` and `Link topmasts` settings are checked at join. |
+| **Shipyard Expansion** (0.13.1) | Custom sail data (angle, flip, texture, scaling), extra parts and extra paint slots during shipyard refits, saves and late joins. Its ladders move only the player who climbs. | All players need the same version. `Add lug sails` and `Link topmasts` settings are checked at join. 0.13.1 has not been checked in the game yet. |
 | **Towable Boats** | Keeps towed boats under Bubble Leader physics authority (including during shared sleep) and treats towing cleats as mooring points rather than generic deck buttons. | `Small boats can tow` setting is checked at join. |
 | **Anchor Improvements** (v2.0.0+) | Client anchor throws are forwarded to the Bubble Leader with matching throw power; `Resize brig anchor` setting is checked at join. | **Requires v2.0.0+ (GitHub).** Legacy Thunderstore v1.1.7 is incompatible with Sailwind 0.40+ co-op anchor sync. |
 | **HooksHangMore** (2.2.3–2.3.1) | Custom non-`HangableItem` hook attachments (rods, brooms, chip logs, quadrants, knives, hammers, oars, anemometers, anchors) sync live across the crew and on late join. Client-side hooked-rod fishing catch rolls and hanging-food drying postfixes are suppressed so only the Bubble Leader simulates them. | Standard hangable items (buckets, kettles, pots, mugs, fish) already sync via vanilla `HangableItem`. |

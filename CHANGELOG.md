@@ -22,6 +22,7 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 - The player who simulates the boats changes less often: a short ping spike no longer moves the role. Items and mission crates created while the role changes are no longer lost.
 - Mission Rework: cargo handed in from a port's receiving area is now paid and removed by the server, for the leader too. A partial hand-in keeps the mission open, a stale button no longer abandons the mission, and a crew member's request to abandon a mission is no longer also carried out on their own computer.
 - Mod support: **Windicators** 1.2.2 and **ISA_RainCollector** 1.0.2 now work in co-op. Neither has been checked in the game yet.
+- Mod support: **Shipyard Expansion** 0.13.1. A refit of a boat with the mod's extra paint slots now reaches the crew and the server. Joining a world no longer moves sails or changes parts of the sanbuq and the jong. Climbing one of the mod's ladders no longer moves the player who simulates the boat. Not checked in the game yet.
 - The label and weight of a bottle, mug, bucket or barrel now follow its contents when another player changes them.
 - Sailwind 1.0.6 clients recognize the updated prefab references and restore the saved rope length when a boat is moored again. This change does not affect the protocol.
 - Retired client config keys: `Network.ListenIp`, `Server.AnnounceOnLan`, `Steam.FriendsOnly`, `Steam.JoinId`, `Save.CoopSaveSlot`, `Save.ForceHostSaveOnJoin`, `Save.PauseHostOnJoin`, `Save.AutoSyncEmbeddedWorldOnStop`, `Coop.HostMode`, `Economy.SharedWallet`, `Economy.ClassicHostCarrierTransactions`, `Economy.ClassicLanCartIdentity`, `Economy.ClassicLanCartPeer`, `Economy.ClassicHostRentals`, `Dice.AllowStakes`, `Gameplay.KnockdownByItems`, and `Gameplay.CatchThrownItems`. Old values have no effect. Set Dedicated access and address in the server configuration; choose a treasury when creating a team.
@@ -41,7 +42,7 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 ### Added
 
 - **Standalone Dedicated `.NET 10` WorldServer (`SailwindCoop.Server`):**
-  - Sail separate ships across different archipelagos simultaneously on one standalone server. The game client no longer hosts a world.
+  - Sail separate ships across different archipelagos simultaneously on one standalone server.
   - Spatial **Bubble Authority** clustering (`~900..1350 m` merge/split hysteresis), `Parked` tracking for unoccupied ships, horizon `FarBoatState` silhouettes (`~6500 m`), wave-phase prewarm (`~2400 m` with `CrestPhaseSlewer`), `VesselHandover`, and `1500 ms` leader failover.
   - Valheim/Minecraft-style world lifecycle: auto-generated `server.config.json` next to the launcher (`--world <dir>` self-contained mode for Docker), read-only inspection of vanilla saves (`--inspect-save`, `--inspect-save-json`), automatic regional starter worlds (`alankh`/`emerald`/`aestrin`), **Export World Pack**, binary WAL persistence with automatic checkpoint pruning (`CheckpointKeepGenerations`), `world.lock` (`FileShare.Read`), atomic `logs/server.status.json` (`--status-file`), `SIGINT`/`SIGTERM`/`SIGHUP` graceful shutdown, and console/remote `WorldAdminEnvelope` commands (`players`/`list`, `status`, `save`, `pause`, `kick`, `ban`/`unban`/`bans`, `op`/`deop`/`ops`, `whitelist`, `modapi`, `plugins`, `drain [on|off]`, `stop`) plus in-game **F8 -> SERVER ADMIN**.
 - **Unified 3D `Co-op` join (`Join by address / ID`) & `[Server]` discovery:** live UDP `LanBeacon` `[Server]` entries, Steam friend `[Server]` Rich Presence (`srv:<host>:<port>`), live player-count pinging on saved bookmarks, and inline `Passcode` prompt directly on the native 3D scroll.
@@ -75,6 +76,101 @@ Target version **0.20.0**. Host a world from the game or join a Dedicated server
 - **Crest float offload & item AOI hysteresis:** offloads calm ocean-floating item bobbing to clients' synchronized Crest sea (`ClientFloatingOnCrest`) and applies distance-based AOI hysteresis (`<= 30 m`, `30–90 m`, `> 90 m`) on host item updates to cut bandwidth and CPU overhead.
 - **Mission journal & UI/physics fixes:** fixed 5-slot mission journal synchronization (`MissionSync.Slots = 5`), restored cursor and `MouseLook` state cleanly across native 3D/F8 menu transitions, and fixed multi-instance vessel body pose/slot isolation.
 - **Sitting and leaning on a sailing boat:** sitting down, leaning, the deck-return point of boat recovery, dice-table placement and the Debug panel port teleport no longer break after another boat sails close by.
+
+## [0.14.5] - 2026-12-23
+
+Sailwind 1.0.6 support. Wire protocol **132** is unchanged. Update both host and guests to **0.14.5**.
+
+### Fixed
+
+- Hosting and joining work again on Sailwind 1.0.6. The game now saves the length of each mooring rope,
+  and 0.14.4 did not recognize the new save layout and disabled co-op.
+- Joining a host that never answers the compatibility check now ends with an explanation after 20 seconds
+  instead of waiting forever. A 0.14.4 host does this to a guest on Sailwind 1.0.6.
+
+### Compatibility
+
+- Sailwind 1.0.6 restores saved moorings differently from 1.0.5, so the two cannot join each other. Use
+  the same game build on every PC.
+
+## [0.14.4] - 2026-12-22
+
+Fixes only. Wire protocol **132** is unchanged. Update both host and guests to **0.14.4**.
+
+### Fixed
+
+- A crate with an item put into it (for example a hook or a lure) no longer slides or flips, and no
+  longer ends up in a different place on the host and on the guest.
+- An item taken out of a crate by another player now leaves the crate on every screen.
+- Players are no longer knocked down while sailing by crates, stored, attached or resting items on
+  deck that nobody threw.
+
+## [0.14.3] - 2026-12-21
+
+Classic player-hosted co-op for Sailwind 1.0.5 and compatible 1.0.x patches from 1.0.3 onward.
+Wire protocol **132** is unchanged. Update both host and guests to **0.14.3** to enable all new
+mod compatibility integrations. This release does not include a standalone dedicated server.
+
+### Mod Compatibility
+
+- **Kemy's Furniture 1.8.0:** Added host-authoritative sink liquid transfers (bottles, kegs, kettles,
+  soups) and synchronized portable bilge pumps when both sides run the published 1.8.0 release and
+  asset bundle; shop display previews now use shared meshes without mutating registered furniture
+  prefabs, and join diagnostics explain missing/mismatched `kemyfurnitureassets` bundles.
+- **Better Fishing 1.7.2:** Fixed shared-mesh join rejections across stock crate prefabs (slots 802
+  and 806–808), synchronized client lure swaps and host-authoritative fish crate sealing
+  (`HammerCrateSealer.SealCrate`), bracketed rod-hook Harmony priorities alongside `HooksHangMore`,
+  and added shared shop/price config checks.
+- **HooksHangMore 2.3.1:** Added client postfix guards so hooked-rod fishing catch rolls and
+  hanging-food drying simulate on the host only.
+- **PowerfulOar 1.1.5:** Added co-op adapter forwarding `Q`-key reverse rowing thrust to the host
+  and authoring the Bone Island BFO 5000 display item on the host when picked up by a guest
+  (clearing unpicked local copies across the crew).
+- **Windicators 1.2.2:** Added `WindicatorsCompat` to unlock `WindiBridge.AutoLevel` while carried
+  by a remote player and reconcile `InvSwitcher.toSwitch` visuals across remote pickups, drops,
+  wall attachments, hanging telltales and disconnects.
+- **ISA_RainCollector 1.0.2:** Added `RainCollectorCompat` to rebind `rainAudioSources`,
+  `swUISoundPlayer` and the Al'Nilem well collider across scene reloads and reconnects, keep rain
+  collection host-authoritative, and relay well refills immediately through `ItemSync`.
+- **Audited out of the box:** Verified **All Sails in All Shipyards 1.0.2** and **BetterDrag 1.4.0**.
+
+### Fixed
+
+- `ItemSync.ApplyScalarState` now refreshes `ShipItemBottle.UpdateLookText()` and `UpdateMass()`
+  when replicated bottle/barrel liquid scalars change, keeping tooltips and boat cargo weight in
+  sync after remote refills and pours.
+
+## [0.14.1] - 2026-12-20
+
+Classic player-hosted co-op for Sailwind 1.0.5 and compatible 1.0.x patches from 1.0.3 onward.
+Wire protocol **132** is unchanged. This release does not include a standalone dedicated server.
+
+### Fixed
+
+- Fixed a startup error that disabled hosting and joining on Sailwind 1.0.5 even when the game
+  had a compatible anchor update. The shipyard guard now recognizes both branches to the same
+  instruction without disabling the rest of the anchor physics.
+- Restored guest mooring throws on 1.0.5 without creating a second attachment while waiting for
+  the host. Shipyard work preserves anchors on other boats.
+
+### Compatibility
+
+- Hosts and guests should update to 0.14.1. The patch number alone no longer blocks joining.
+  Each side checks the native hooks, save behaviour and actual ordered dock table; existing
+  world item and save checks remain in place.
+- Sailwind 1.0.4 and 1.0.5 restore saved moorings differently and cannot join each other. Use
+  the same game build if this check fails.
+
+## [0.14.0] - 2026-12-17
+
+Sailwind 1.0.3 compatibility release for Classic player-hosted co-op over Steam, LAN or VPN.
+Wire protocol **132** is unchanged. This release does not include a standalone dedicated server.
+
+### Fixed
+
+- Restored the title-screen Co-op button in Sailwind's updated Settings layout. The pause menu opens the game's Settings and Recovery pages and restores its controls if a page fails to open.
+- Refitting a boat in co-op no longer resets unrelated anchors. Guests can see a mooring throw without creating a duplicate rope attachment while waiting for the host.
+- Stock Better Fishing 1.7.2 can use different names for identical tool meshes. Joining with this release accepts the eight known matches; real item conflicts still block entry.
 
 ## [0.13.0] - 2026-12-06
 

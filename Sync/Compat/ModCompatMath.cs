@@ -98,6 +98,30 @@ namespace SailwindCoop.Sync
         }
     }
 
+    /// <summary>Which Shipyard Expansion version a save assembled from the server's records must name.</summary>
+    internal static class ShipyardExpansionSave
+    {
+        /// <summary>The newest version named by the boats' own entries, so that a world last refitted under an
+        /// older version still gets its conversion. Null when boats have sails and none of them an entry: they
+        /// come from a save made without the mod. The installed version when nothing is known.</summary>
+        /// <param name="rigs">Per customized boat: its entry (<c>...|version</c>) and whether it has sails.</param>
+        public static string Version(IEnumerable<KeyValuePair<string, bool>> rigs, string installed)
+        {
+            Version newest = null;
+            bool vanilla = false;
+            foreach (var boat in rigs)
+            {
+                string rig = boat.Key ?? "";
+                if (System.Version.TryParse(rig.Substring(rig.LastIndexOf('|') + 1), out Version made) && made.Build >= 0)
+                {
+                    if (newest == null || made > newest) newest = made;
+                }
+                else if (boat.Value) vanilla = true;
+            }
+            return newest != null ? newest.ToString() : vanilla ? null : installed;
+        }
+    }
+
     /// <summary>Pure visual visibility rules for Windicators InvSwitcher.toSwitch (kept Unity-free for RuntimeSmoke).</summary>
     internal static class WindicatorsVisualPolicy
     {

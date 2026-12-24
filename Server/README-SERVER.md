@@ -170,7 +170,7 @@ including WAL segments, plugin_data, and any server config or provider profiles
 stored outside the world. Keep the matching server and plugin binaries.
 
 Do not start an older binary against storage written by the newer version. A
-matching WST7 label does not guarantee replay compatibility: older binaries can
+matching format label does not guarantee replay compatibility: older binaries can
 skip WAL operation kinds they do not recognize. To roll back, first stop the
 newer server, then restore the complete **pre-upgrade** backup into a separate
 directory and run the matching release against that copy. Changes after the
@@ -185,6 +185,10 @@ history. Server builds before 0.20.0 refuse to open such a world, and the mark
 cannot be removed. Only a backup taken before that game works with them.
 
 ### Offline copy for Sailwind 1.0.3 (experimental)
+
+**This does not work on Sailwind 1.0.6 yet.** The server can write the JSON file, but the released
+client turns it into a save only on Sailwind 1.0.3. On 1.0.6 the
+**Preview BepInEx/WorldTransfer.json** button is not shown.
 
 The offline `--export-transfer` action requires the normal world lock file and the effective server
 configuration. It verifies the current checkpoint, template checksum and complete contiguous WAL;
@@ -356,6 +360,10 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `RequireVerifiedSteamIdentity` | bool | `false` | Reserved for hosts with an integrated trusted Steam verification provider. Stock Dedicated does not have one and refuses to start if this is enabled. |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |
 | `PinFirstClientMods` | bool | `false` | When `true` and `RequiredModGuids` is empty, records the first joining client's mod list as the world's required mod set. |
+| `AutoRequireSharedClientMods` | bool | `false` | When `true`, a joining client must have every mod from the shared client mod catalog that affects the shared world, in the same version. Local-only mods are not required. |
+| `EnforceSimulationConfigs` | bool | `false` | When `true`, a client whose shared-world mod settings differ from the files in `ClientConfigsDirectory` cannot join. When `false`, the player only sees a warning. |
+| `ClientConfigsDirectory` | string | `""` | Folder with the BepInEx `.cfg` files of client mods, used to compare settings at join. It must be inside the server/config root. When empty, `client_configs` next to `server.config.json` is used, then `client_configs` in the world folder. |
+| `AllowUnsupportedDedicatedMods` | bool | `false` | When `true`, lets in clients with mods that are blocked by default (**Terra Incognita**, **Scrambled Seas**, **Ship Shuffle**). They are not supported: back up the world first. |
 | `ShareMods` | bool | `true` | Offers automatic in-game mod downloading (`ModManifest` / `ModFileChunk` on `FileTransferChannel`) to joining **Full** edition clients for mods discovered in `ClientModsDirectory` (Thunderstore clients continue to use mod managers or the web panel's client modpack `.zip`). |
 | `ClientModsDirectory` | string | `""` | Optional directory holding client BepInEx mods to offer to **Full** edition clients. When empty (`""`), automatically resolves `<configDir>/client_mods` if populated, otherwise `../mods/installed` when managed by `sailwind-server-panel` (honoring each package's `Enabled` flag), or `<configDir>/client_mods`. |
 | `CheckpointIntervalSeconds` | int | `60` | Interval in seconds between periodic world checkpoints (`>= 5` clamped at runtime). |
@@ -434,7 +442,7 @@ Optional server-side `.NET 10` plugins extend `SailwindCoop.Server` without modi
 
 ## Companion Web Panel (`sailwind-server-panel`)
 
-For browser-based setup, live SSE console/status telemetry, drag-and-drop `slot*.save` preview/import with Trash recovery, scheduled backups, mod capability policies, and release updates, use the separate **.NET 10** web companion project **`sailwind-server-panel`**.
+For browser-based setup, live SSE console/status telemetry, world management with Trash recovery, scheduled backups, mod capability policies, and release updates, use the separate **.NET 10** web companion project **`sailwind-server-panel`**. Its `slot*.save` import does not work with this server, which refuses raw saves: use [Export World Pack](#using-an-existing-save-export-world-pack) instead.
 
 ## Using an Existing Save (`Export World Pack`)
 
@@ -456,6 +464,17 @@ Players' games remember that key and warn when it changes.
   every player is asked once whether to trust it. Tell them in advance.
 - If the file is damaged, the server does not start and names the file. Restore your copy.
 - The folder with `server.config.json` must be writable on the first start.
+
+## Login limits
+
+These limits are always on and have no settings. Connections from the server's own computer are exempt.
+
+- After five wrong passcodes or admin tokens from one address, the server refuses further attempts from it
+  for up to ten minutes.
+- One address can hold at most four unfinished logins at a time. If many players behind one router join
+  together, some may have to try again.
+
+An IPv6 address is counted by its `/64` network.
 
 ## Server & World Directory Layout
 

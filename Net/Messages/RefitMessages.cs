@@ -23,6 +23,9 @@ namespace SailwindCoop.Net
         public float HullDamage, WaterLevel;
         public int[] Parts = Array.Empty<int>();
         public const int HullColorSlots = 5;
+        /// <summary>Most colors a hull can carry: the game's five, then the ones Shipyard Expansion adds.</summary>
+        public const int MaxHullColors = VesselManifestDto.MaxColors;
+        private static bool ColorCount(int count) => count == 0 || count >= HullColorSlots && count <= MaxHullColors;
         public int[] CustomColors = Array.Empty<int>();
         public NetSailConfiguration[] Sails = Array.Empty<NetSailConfiguration>();
         // The surfaces reached by the paid cleaning operation. -1 denotes the primary surface.
@@ -38,7 +41,7 @@ namespace SailwindCoop.Net
             w.Put(Baseline); w.Put(Repair); w.Put(Clean); w.Put((byte)Outcome); w.Put(HullDamage); w.Put(WaterLevel);
             if (Parts.Length > ushort.MaxValue || Sails.Length > ushort.MaxValue) throw new InvalidDataException("refit array exceeds wire count");
             w.Put((ushort)Parts.Length); foreach (int part in Parts) w.Put(part);
-            if (CustomColors.Length != 0 && CustomColors.Length != HullColorSlots)
+            if (!ColorCount(CustomColors.Length))
                 throw new InvalidDataException("invalid refit color count");
             w.Put((byte)CustomColors.Length); foreach (int color in CustomColors) w.Put(color);
             w.Put((ushort)Sails.Length); foreach (var sail in Sails) sail.Write(w);
@@ -56,7 +59,7 @@ namespace SailwindCoop.Net
             int count = r.GetUShort(); if (count > r.AvailableBytes / 4) throw new InvalidDataException("truncated refit parts");
             Parts = new int[count]; for (int i = 0; i < count; i++) Parts[i] = r.GetInt();
             count = r.GetByte();
-            if ((count != 0 && count != HullColorSlots) || count > r.AvailableBytes / 4)
+            if (!ColorCount(count) || count > r.AvailableBytes / 4)
                 throw new InvalidDataException("invalid refit colors");
             CustomColors = new int[count]; for (int i = 0; i < count; i++) CustomColors[i] = r.GetInt();
             count = r.GetUShort(); if (count > r.AvailableBytes / 36) throw new InvalidDataException("truncated refit sails");
