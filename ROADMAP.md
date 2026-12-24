@@ -19,6 +19,28 @@ You do not need this to play alone: open your world with **Host a world**, choos
 
 Support for **Terra Incognita**, **Scrambled Seas** and **Ship Shuffle**, which are blocked today. A world with a changed map should be created and joined like any other. The server will remember the map, and every player's map will be checked before joining.
 
+### Fuller support for other mods
+
+The goal is that no mod is blocked and no mod action is refused in multiplayer. These gaps are known today:
+
+| Mod | What is missing |
+|---|---|
+| **Better Fishing** | Swapping lures |
+| **RadRefinements** | Cutting containers into firewood |
+| **Better Stoves**, **Vittles** | Drinking straight from an ordinary pot |
+| **Vittles** | Keeping all item details when several groups of players are far apart |
+| **Player Home** | Keeping the house and its storage fully on the server |
+| **Virtual Crew** | Keeping the hired crew and its payroll on the server |
+| **Economy Overhaul** | Renting ships; bulk trades, carts and loans on servers with the server-owned cargo market |
+| **BetterTradeBook** | Bulk trades on servers with the server-owned cargo market |
+| **Windicators**, **RainCollector** | No multiplayer support yet |
+
+Mods that are not listed in [Mod Compatibility](MOD_COMPATIBILITY.md) will be checked one by one. Tell us which ones you play with.
+
+### Crew tax
+
+A team leader will be able to send a share of every mission reward to the team treasury automatically. It will be off by default, and the crew will see the current rate.
+
 ### One weather for the whole world
 
 Wind and storms will belong to a place in the world. Today each group of nearby players has its own weather, so two groups can see a different wind until they meet.
@@ -32,12 +54,11 @@ Today a purchase or a mission taken by another player while you load can make th
 These ideas are not decided yet.
 
 - **Session rules:** presets for a world, such as who can pause it, how fast food and water run out, whether thrown items knock players down, and whether dice stakes are allowed.
-- **Crew tax:** a share of mission rewards goes to the team treasury automatically.
 - **Sleeping with an idle crewmate:** a player who is away from the keyboard would no longer keep the crew from skipping the night together.
 
 ## For mod authors
 
-Our main way to support more mods is the public [Mod API](docs/MOD_API_GUIDE.md): a mod uses it to work in multiplayer by itself. The list of blocked mods should shrink to nothing over time. See [Mod Compatibility](MOD_COMPATIBILITY.md) for what works today.
+Our main way to support more mods is the public [Mod API](docs/MOD_API_GUIDE.md): a mod uses it to work in multiplayer by itself. Built-in support is for mods that cannot do that. See [Mod Compatibility](MOD_COMPATIBILITY.md) for what works today.
 
 ## Suggest something
 
