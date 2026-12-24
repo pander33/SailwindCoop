@@ -290,6 +290,8 @@ namespace SailwindCoop.WorldServer
         private readonly NetManager _net;
         private readonly WorldTrafficCounters[] _traffic = new WorldTrafficCounters[256];
         public WorldTrafficCounters GetTraffic(MsgType type) => _traffic[(byte)type];
+        // UDP payload totals as the socket saw them: protocol headers, encryption and resends included.
+        internal NetStatistics WireStatistics => _net.Statistics;
         private readonly Dictionary<uint, NetPeer> _peersById = new Dictionary<uint, NetPeer>();
         private readonly Dictionary<int, uint> _peerIdsByLiteId = new Dictionary<int, uint>();
         private readonly Dictionary<int, long> _pendingAcceptTicks = new Dictionary<int, long>();

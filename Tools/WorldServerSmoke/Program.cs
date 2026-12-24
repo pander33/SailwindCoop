@@ -2926,6 +2926,14 @@ internal static partial class Program
                     stats.GetProperty("appSentPackets").GetInt64() == counters.Sum(t => t.SentPackets) &&
                     stats.GetProperty("appReceivedPackets").GetInt64() == counters.Sum(t => t.ReceivedPackets),
                     "loopback telemetry must account for each application frame exactly once");
+
+                // Wire totals cover what really goes through the socket: protocol headers, encryption and resends.
+                Assert(stats.GetProperty("netSentBytes").GetInt64() > counters.Sum(t => t.SentBytes) &&
+                    stats.GetProperty("netReceivedBytes").GetInt64() > counters.Sum(t => t.ReceivedBytes) &&
+                    stats.GetProperty("netSentPackets").GetInt64() > 0 &&
+                    stats.GetProperty("netReceivedPackets").GetInt64() > 0 &&
+                    stats.GetProperty("netResentPackets").GetInt64() >= 0,
+                    "wire telemetry must report socket totals above the application bytes");
             }
         }
 

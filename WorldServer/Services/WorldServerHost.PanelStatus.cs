@@ -106,6 +106,13 @@ namespace SailwindCoop.WorldServer
                 performance["appReceivedPackets"] = received;
                 performance["appSentBytes"] = sentBytes;
                 performance["appReceivedBytes"] = receivedBytes;
+                // Lifetime totals of UDP payload. IP and UDP headers are not included.
+                NetStatistics wire = live.WireStatistics;
+                performance["netSentBytes"] = wire.BytesSent;
+                performance["netReceivedBytes"] = wire.BytesReceived;
+                performance["netSentPackets"] = wire.PacketsSent;
+                performance["netReceivedPackets"] = wire.PacketsReceived;
+                performance["netResentPackets"] = wire.PacketLoss;
             }
             payload["serverPerformance"] = performance;
 #endif
