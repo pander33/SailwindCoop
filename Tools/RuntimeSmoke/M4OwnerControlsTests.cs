@@ -69,6 +69,114 @@ internal static class M4OwnerControlsTests
             Calls("TryEndStoppedOwnerReconnect", "TryFinishOwnerReconnectStop"), "a lost owner never falls back to a public address");
     }
 
+    internal static void RunHostThisGame(Action<string, Action> test)
+    {
+        test("HostThisGame T07: both menus cycle through mixed access and retain LAN options", TestHostMenus);
+        test("HostThisGame T07: all audience and Steam readiness combinations", () => Program.WithRuntimeAssembly(asm =>
+        {
+            var host = asm.GetType("SailwindCoop.Runtime.EmbeddedHostController", true);
+            var audience = host.GetNestedType("StandardOwnerAudience", Hidden);
+            var resolve = host.GetMethod("ResolveAudience", Hidden);
+            Assert(resolve != null, "missing audience resolver");
+            foreach (var wanted in Enum.GetValues(audience))
+            foreach (bool ready in new[] { false, true })
+            {
+                bool fallback = wanted.ToString() == "DirectAndSteamFriends" && !ready;
+                object[] args = { wanted, ready, null };
+                object effective = resolve.Invoke(null, args);
+                Assert(effective.ToString() == (fallback ? "LanGuests" : wanted.ToString()) &&
+                    (fallback ? Equals(args[2], OfflineNote) : string.IsNullOrEmpty((string)args[2])),
+                    wanted + ", Steam ready=" + ready);
+            }
+        }));
+        test("HostThisGame T07: refused Steam listener keeps mixed LAN and owner admission, but no invites", () => TestMixedFallback(false));
+        test("HostThisGame T07: unavailable native library keeps mixed LAN and owner admission, but no invites", () => TestMixedFallback(true));
+        test("HostThisGame T07: an active or formerly live mixed Relay never falls back to local admission", () => Program.WithRuntimeAssembly(NativeSteamRelayTests.VerifyMixedEverLive));
+    }
+
+    private const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.NonPublic |
+        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static;
+    private const string OfflineNote = "Steam is not running. Only LAN players can join.";
+
+    private static void TestMixedFallback(bool nativeThrows)
+    {
+        Program.WithRuntimeAssembly(asm =>
+        {
+            var type = asm.GetType("SailwindCoop.Runtime.EmbeddedHostController", true);
+            var audience = type.GetNestedType("StandardOwnerAudience", Hidden);
+            object mixed = Enum.Parse(audience, "DirectAndSteamFriends"), steamOnly = Enum.Parse(audience, "SteamRelayOnly");
+            var finish = type.GetMethod("TryStartStandardRelayListener", Hidden);
+            Assert(finish != null, "missing listener failure handling");
+            string temp = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "t07-" + Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(temp);
+            var open = asm.GetType("SailwindCoop.Net.RelaySockets", true).GetField("Open", Hidden);
+            var previous = open.GetValue(null);
+            object host = Activator.CreateInstance(type);
+            object Call(string method, params object[] args) => type.GetMethod(method, Hidden).Invoke(host, args);
+            try
+            {
+                var socketType = open.FieldType.GetGenericArguments()[0];
+                System.Linq.Expressions.Expression expr = nativeThrows
+                    ? (System.Linq.Expressions.Expression)System.Linq.Expressions.Expression.Throw(
+                        System.Linq.Expressions.Expression.New(typeof(EntryPointNotFoundException)), socketType)
+                    : System.Linq.Expressions.Expression.Default(socketType);
+                open.SetValue(null, System.Linq.Expressions.Expression.Lambda(open.FieldType, expr).Compile());
+                var world = EmbeddedRelayIntegrationTests.SeedOwnedWorld(asm, temp, 4);
+                object[] prepared = { world.Directory, world.Select(), null };
+                Assert((bool)Call("TryPrepareCanonicalCandidate", prepared) && (bool)Call("TryOpenCanonicalCandidate", prepared[2]), "prepare world");
+                var ticket = prepared[2];
+                object candidates = type.GetField("_startCandidates", Hidden).GetValue(host);
+                object[] bind = { ticket, world.OwnerId, world.OwnerPublicKey, 0, false, "T07", 0, null };
+                Assert((bool)candidates.GetType().GetMethod("TryBindOwnerLanWithGuests", Hidden).Invoke(candidates, bind), "bind real LAN socket");
+                var admission = bind[7];
+                var stage = type.GetMethod("TryStageSteamRelay", Hidden);
+                var policy = stage.GetParameters().Last().ParameterType;
+                var friend = System.Linq.Expressions.Expression.Lambda(policy, System.Linq.Expressions.Expression.Constant(false),
+                    System.Linq.Expressions.Expression.Parameter(policy.GetGenericArguments()[0])).Compile();
+                Assert((bool)stage.Invoke(host, new object[] { ticket, bind[6], admission, false, null, friend }), "stage mixed route");
+                var classifier = (Delegate)admission.GetType().GetField("_guestClassifier", Hidden).GetValue(admission);
+                object[] local = { System.Net.IPAddress.Loopback, 30022, null };
+                Assert(!(bool)classifier.DynamicInvoke(local), "mixed staging must not admit unknown loopback");
+                var openMethod = type.GetMethod("TryOpenPrivateRelayListener", Hidden);
+                var listener = Delegate.CreateDelegate(finish.GetParameters().Last().ParameterType, host, openMethod);
+                var refuse = System.Linq.Expressions.Expression.Lambda(listener.GetType(), System.Linq.Expressions.Expression.Constant(false),
+                    System.Linq.Expressions.Expression.Parameter(ticket.GetType())).Compile();
+                Assert(!(bool)finish.Invoke(host, new object[] { steamOnly, ticket, refuse }), "Steam-only must fail");
+                Assert((bool)finish.Invoke(host, new object[] { mixed, ticket, listener }), "mixed must continue on LAN");
+                Assert(!(bool)finish.Invoke(host, new object[] { mixed, ticket, listener }), "cannot reopen using a stale listener request");
+                Assert(Equals(type.GetProperty("SteamRelayNote", Hidden).GetValue(host), OfflineNote), "show the fallback note");
+                Assert((bool)classifier.DynamicInvoke(local) && !(bool)local[2].GetType().GetField("IsRelay", Hidden).GetValue(local[2]),
+                    "an ordinary loopback guest must be admitted by the same classifier after a never-live native failure");
+                var localLease = (Func<bool>)local[2].GetType().GetField("StillAllowed", Hidden).GetValue(local[2]);
+                Assert(localLease(), "the fallback admits an exact local lease");
+                object[] socket = { ticket, bind[6], null };
+                Assert((bool)candidates.GetType().GetMethod("TryObserveBoundSocket", Hidden).Invoke(candidates, socket) &&
+                    ((Func<bool>)socket[2])(), "same UDP port remains bound");
+
+                var prep = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type.GetNestedType("StandardOwnerPreparation", Hidden));
+                type.GetNestedType("OwnerPreparation", Hidden).GetField("Candidate", Hidden).SetValue(prep, ticket);
+                var link = type.GetNestedType("StandardOwnerLink", Hidden).GetConstructors(Hidden).Single()
+                    .Invoke(new object[] { prep, null, bind[6], 1L });
+                Func<bool> current = () => true;
+                Assert((bool)admission.GetType().GetMethod("TryArmOwner", Hidden).Invoke(admission, new object[] { ticket, link, 1L, 30011, current }),
+                    "the same world still arms the owner");
+                type.GetNestedType("OwnerLink", Hidden).GetField("Published", Hidden).SetValue(link, true);
+                type.GetField("_activeOwnerLink", Hidden).SetValue(host, link);
+                Assert((bool)Call("TryConfirmPublishedOwnerRelay", link, current), "owner publication does not depend on Steam");
+                Assert(!(bool)type.GetProperty("SteamRelayActive", Hidden).GetValue(host) &&
+                    !(bool)Call("TryGetActiveRelayPermit", link, null, null), "even a published owner cannot offer invites without Steam");
+                Call("RetireSteamRelay", ticket);
+                Assert(!localLease() && !(bool)classifier.DynamicInvoke(local), "retiring the exact attempt invalidates the fallback lease");
+            }
+            finally
+            {
+                open.SetValue(null, previous);
+                ((IDisposable)host).Dispose();
+                System.IO.Directory.Delete(temp, true);
+            }
+        });
+    }
+
     private static void TestHostMenus()
     {
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
@@ -97,11 +205,22 @@ internal static class M4OwnerControlsTests
             const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
             var type = asm.GetType(setup.FullName, true);
             var world = asm.GetType("SailwindCoop.WorldServer.EmbeddedOwnedWorldSummary", true);
-            object model = Activator.CreateInstance(type, hidden, null, new object[] { Array.CreateInstance(world, 0), null, 1, 7777 }, null);
+            Guid worldId = Guid.NewGuid();
+            var worlds = Array.CreateInstance(world, 1);
+            worlds.SetValue(Activator.CreateInstance(world, hidden, null,
+                new object[] { worldId, worldId.ToString("N"), "Imported", 1L, 1, 12f, true, false, true, "", "" }, null), 0);
+            object model = Activator.CreateInstance(type, hidden, null, new object[] { worlds, null, 1, 7777 }, null);
             object Read(string name) => type.GetProperty(name, hidden).GetValue(model);
             void Next() => type.GetMethod("NextAccess", hidden).Invoke(model, null);
             bool Valid() => (bool)type.GetMethod("TryOptions", hidden).Invoke(model, new object[] { null });
             Assert(Read("Access").Equals("Owner only") && Valid(), "a new host defaults to no guest access");
+            Assert(Read("StartLabel").Equals("Host new world"), "starts on New");
+            type.GetMethod("NextWorld", hidden).Invoke(model, null);
+            Assert(Read("StartLabel").Equals("Continue") && Read("Access").Equals("Owner only"), "Continue keeps the default");
+            type.GetMethod("NextWorld", hidden).Invoke(model, null);
+            Assert((bool)type.GetMethod("SelectImported", hidden).Invoke(model, new object[] { worldId }) &&
+                Read("Access").Equals("Owner only"), "From Solo keeps the default");
+            type.GetField("Passcode", hidden).SetValue(model, "crew");
             Next();
             Assert(Read("Access").Equals("This PC") && Valid(), "local guests must not open LAN");
             Next();
@@ -119,6 +238,21 @@ internal static class M4OwnerControlsTests
             Assert(!((bool)type.GetField("Advertise", hidden).GetValue(model)) && !(bool)Read("Lan"),
                 "leaving LAN must clear advertisement consent");
             Assert(Read("Access").Equals("Steam friends") && (bool)Read("Steam") && Valid(), "Steam is one more explicit choice, without a port");
+            Next();
+            Assert(Read("Access").Equals("LAN + Steam friends") && (bool)Read("Lan") && (bool)Read("Steam") && Valid(),
+                "mixed offers both carriers");
+            Assert(Equals(type.GetField("Passcode", hidden).GetValue(model), "crew"), "access changes preserve the entered passcode");
+            port.SetValue(model, "65536");
+            Assert(!Valid(), "mixed uses the LAN port validation");
+            port.SetValue(model, "7777");
+            type.GetField("Advertise", hidden).SetValue(model, true);
+            type.GetField("Limit", hidden).SetValue(model, 8);
+            object[] options = { null };
+            Assert((bool)type.GetMethod("TryOptions", hidden).Invoke(model, options), "valid mixed options");
+            var config = options[0];
+            Assert((int)config.GetType().GetField("ListenPort", hidden).GetValue(config) == 7777 &&
+                (bool)config.GetType().GetField("AdvertiseLan", hidden).GetValue(config) &&
+                (int)config.GetType().GetField("PlayerLimit", hidden).GetValue(config) == 8, "mixed respects all LAN options");
             Next();
             Assert(Read("Access").Equals("Owner only") && !(bool)Read("Steam"), "and the list returns to no guests");
         });

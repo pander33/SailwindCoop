@@ -14,6 +14,10 @@ namespace SailwindCoop.Runtime
         private EmbeddedRelayLifetime.Attempt _relayAttempt;
         private EmbeddedRelayLifetime.OwnerPermit _relayPermit;
         private bool _relayOnly;
+#if EMBEDDED_HOST
+        // An explicitly failed first native listen is not a lost running carrier.
+        private EmbeddedRelayLifetime.Attempt _neverOpenedMixedRelay;
+#endif
 
         internal bool HasStagedSteamRelay => _relayAttempt != null && _relayTicket != null;
 
@@ -65,7 +69,29 @@ namespace SailwindCoop.Runtime
                     () => ReferenceEquals(_relayAttempt, attempt),
                     () => !relayOnly && !_relayOnly && !_steamFriendsOnly,
                     ResolveRelayGuestPolicy(relayOnly, guestPolicy));
-                if (!admission.TryInstallGuestSourceClassifier(ticket, sources.Classify))
+                bool ClassifyGuest(IPAddress address, int port, out EmbeddedGuestAdmission.GuestTransportLease lease)
+                {
+#if EMBEDDED_HOST
+                    var ip = address?.IsIPv4MappedToIPv6 == true ? address.MapToIPv4() : address;
+                    bool LocalFallbackCurrent() => !_disposed && !RecoveryRequired && !relayOnly && !_relayOnly && !_steamFriendsOnly &&
+                        ReferenceEquals(_neverOpenedMixedRelay, attempt) && ReferenceEquals(_relayAttempt, attempt) &&
+                        ReferenceEquals(_relayTicket, ticket) && _nativeRelayRequested && _nativeRelayListener == null;
+                    if (ip != null && IPAddress.IsLoopback(ip) && LocalFallbackCurrent())
+                    {
+                        lease = default;
+                        if (port <= 0 || port > ushort.MaxValue) return false;
+                        // Normally this carrier never owned a route. Do not let a known or retired
+                        // Relay endpoint take the direct path even if a transport callback misfires.
+                        var origin = _relayLifetime.ClassifySource(attempt, new IPEndPoint(ip, port), out _);
+                        if (origin == EmbeddedRelayOrigin.Current || origin == EmbeddedRelayOrigin.Retired) return false;
+                        lease = new EmbeddedGuestAdmission.GuestTransportLease(false, LocalFallbackCurrent);
+                        return true;
+                    }
+#endif
+                    // All ordinary traffic, including non-loopback LAN/WAN, retains the installed source policy.
+                    return sources.Classify(address, port, out lease);
+                }
+                if (!admission.TryInstallGuestSourceClassifier(ticket, ClassifyGuest))
                     return false;
 
                 committed = true;
@@ -130,6 +156,7 @@ namespace SailwindCoop.Runtime
             if (ticket == null || !ReferenceEquals(_relayTicket, ticket)) return;
 #if EMBEDDED_HOST
             RetireRelayInvitePreview();
+            _neverOpenedMixedRelay = null;
             DepartPrivateRelay(_relayAttempt);
 #endif
             var permit = _relayPermit;

@@ -65,25 +65,37 @@ namespace SailwindCoop.Runtime
                 if (!host.CanAdvanceOwnerAttempt(this, attempt) ||
                     !host._startCandidates.HasLiveSelectedOwnerAccess(Candidate, Profile.PlayerId, Profile.PublicKey))
                     return false;
-                if (_audience == StandardOwnerAudience.OwnerOnly)
+                var audience = _audience;
+#if EMBEDDED_HOST
+                // Do not initialize Steam for LAN, solo or a menu repaint.
+                audience = ResolveAudience(audience, audience != StandardOwnerAudience.DirectAndSteamFriends ||
+                    SteamLink.EnsureReady(), out var note);
+#endif
+                if (audience == StandardOwnerAudience.OwnerOnly)
                     return host._startCandidates.TryBindOwnerLoopback(Candidate, Profile.PlayerId, Profile.PublicKey, out port);
-                bool direct = UsesDirectListener(_audience);
+                bool direct = UsesDirectListener(audience);
                 if (direct)
                 {
                     if (!_lanConfig.IsValid ||
                         !host._startCandidates.TryBindOwnerLanWithGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
                             _lanConfig.ListenPort, _lanConfig.AdvertiseLan, Plugin.Version, out port, out _guestAdmission))
                         return false;
-                    if (_audience == StandardOwnerAudience.LanGuests) return true; // Does not open Steam.
+                    if (audience == StandardOwnerAudience.LanGuests)
+                    {
+#if EMBEDDED_HOST
+                        host.SteamRelayNote = note;
+#endif
+                        return true;
+                    }
                 }
                 else
                 {
-                    if (_audience != StandardOwnerAudience.LocalGuests && _audience != StandardOwnerAudience.SteamRelayOnly)
+                    if (audience != StandardOwnerAudience.LocalGuests && audience != StandardOwnerAudience.SteamRelayOnly)
                         return false;
                     if (!host._startCandidates.TryBindOwnerLoopbackWithLocalGuests(Candidate, Profile.PlayerId, Profile.PublicKey,
                         out port, out _guestAdmission))
                         return false;
-                    if (_audience == StandardOwnerAudience.LocalGuests) return true;
+                    if (audience == StandardOwnerAudience.LocalGuests) return true;
                 }
                 // Mixed and Steam-only both require a verified Steam friendship for Relay. Direct
                 // guests, when explicitly requested, use the same world's ordinary admission rules.
@@ -91,7 +103,8 @@ namespace SailwindCoop.Runtime
                         guestPolicy: guest => guest != null && SteamLink.IsCurrentFriend(guest.Account)))
                     return false;
 #if EMBEDDED_HOST
-                if (!host.TryOpenPrivateRelayListener(Candidate)) return false;
+                if (!host.TryStartStandardRelayListener(audience, Candidate, host.TryOpenPrivateRelayListener))
+                    return false;
 #endif
                 return true;
             }
@@ -149,6 +162,44 @@ namespace SailwindCoop.Runtime
         // A world without guests has nobody to serve. Everyone else follows the owner's setting.
         internal static bool SharesModFiles(StandardOwnerAudience audience, bool shareMods) =>
             shareMods && audience != StandardOwnerAudience.OwnerOnly;
+#endif
+
+#if EMBEDDED_HOST
+        private const string SteamOfflineLanNote = "Steam is not running. Only LAN players can join.";
+
+        internal static StandardOwnerAudience ResolveAudience(StandardOwnerAudience wanted, bool steamReady, out string note)
+        {
+            bool fallback = wanted == StandardOwnerAudience.DirectAndSteamFriends && !steamReady;
+            note = fallback ? SteamOfflineLanNote : "";
+            return fallback ? StandardOwnerAudience.LanGuests : wanted;
+        }
+
+        private bool TryStartStandardRelayListener(StandardOwnerAudience audience, EmbeddedStartCandidates.Ticket ticket,
+            Func<EmbeddedStartCandidates.Ticket, bool> openListener)
+        {
+            if (_nativeRelayRequested) return false;
+            try
+            {
+                if (openListener(ticket)) return true;
+            }
+            catch (Exception e) when (audience == StandardOwnerAudience.DirectAndSteamFriends &&
+                (e is System.Reflection.TargetInvocationException || e is System.Runtime.InteropServices.ExternalException ||
+                 e is DllNotFoundException || e is EntryPointNotFoundException || e is InvalidOperationException))
+            {
+                Plugin.Logger?.LogWarning("[EmbeddedHost] Could not start Steam Relay: " + e.Message);
+            }
+
+            // Keep the installed classifier, including the direct address policy. Only this first
+            // failed attempt admits ordinary loopback guests; a lost live carrier never does.
+            // A requested but unavailable native listener suppresses every Steam invitation.
+            if (audience != StandardOwnerAudience.DirectAndSteamFriends || _disposed || RecoveryRequired ||
+                !_nativeRelayRequested || _nativeRelayListener != null || _relayAttempt == null ||
+                !ReferenceEquals(ticket, _relayTicket) || !_startCandidates.IsBoundEmbeddedLan(ticket)) return false;
+            _neverOpenedMixedRelay = _relayAttempt;
+            LastError = "";
+            SteamRelayNote = SteamOfflineLanNote;
+            return true;
+        }
 #endif
 
         private static bool UsesDirectListener(StandardOwnerAudience audience) =>

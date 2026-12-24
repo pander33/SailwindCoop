@@ -7,6 +7,7 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         RunOwnerPersonalOverlayTests();
+        M4OwnerControlsTests.RunHostThisGame(Test);
         Test("HostThisGame T01: disposing an unpublished slot preserves the original bytes", () => TestUnpublishedHostSlot(root));
         RunHostedSlotBackupTests(root);
     }

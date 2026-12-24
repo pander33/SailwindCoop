@@ -739,6 +739,23 @@ internal static class NativeSteamRelayTests
 
     // ---- Real host controller, real loopback UDP ----------------------------------------------------
 
+    internal static void VerifyMixedEverLive(Assembly asm)
+    {
+        using var rig = new Rig(asm, mixed: true);
+        Check(!rig.ClassifyLocal(30022), "staged mixed listener must refuse unknown loopback");
+        Check(rig.OpenStandardMixedListener(), "native mixed listener opened");
+        rig.PublishOwner();
+        Check(rig.Advertising && !rig.ClassifyLocal(30022), "live listener must refuse unknown loopback");
+        using var guest = new Guest(rig, Ann);
+        rig.Wait(() => guest.Connected && rig.Server.ConnectedPeersCount == 1, "one real relay route");
+        int retiredPort = guest.WorldPort;
+        Check(retiredPort > 0 && rig.ClassifyLocal(retiredPort, relay: true), "known route is classified as relay");
+        rig.Steam.Alive = false;
+        rig.Tick();
+        Check(!rig.Advertising && !rig.OpenStandardMixedListener() && !rig.ClassifyLocal(30022) && !rig.ClassifyLocal(retiredPort),
+            "loss of an ever-live listener must not allow unknown or retired loopback routes through direct admission");
+    }
+
     private sealed class Rig : IDisposable
     {
         internal readonly Assembly Asm;
@@ -755,6 +772,7 @@ internal static class NativeSteamRelayTests
         private readonly object _host;
         private readonly EmbeddedRelayIntegrationTests.SeededWorld _world;
         private readonly int _portLimit;
+        private readonly bool _mixed;
         private object _ticket, _admission;
         internal readonly List<string> WorldHeard = new List<string>();
         private readonly FieldInfo _open;
@@ -763,7 +781,7 @@ internal static class NativeSteamRelayTests
         private long _join;
         private bool _ownerCurrent;
 
-        internal Rig(Assembly asm, int portLimit = int.MaxValue)
+        internal Rig(Assembly asm, int portLimit = int.MaxValue, bool mixed = false)
         {
             Asm = asm;
             Directory.CreateDirectory(_temp);
@@ -791,6 +809,7 @@ internal static class NativeSteamRelayTests
 
             _world = EmbeddedRelayIntegrationTests.SeedOwnedWorld(asm, _temp, 3);
             _portLimit = portLimit;
+            _mixed = mixed;
             _host = Activator.CreateInstance(_type);
             Prepare();
         }
@@ -806,9 +825,11 @@ internal static class NativeSteamRelayTests
             Check((bool)Call("TryPrepareCanonicalCandidate", prepare) && (bool)Call("TryOpenCanonicalCandidate", prepare[2]), "open world");
             _ticket = prepare[2];
             object candidates = _type.GetField("_startCandidates", All).GetValue(_host);
-            object[] bind = { _ticket, world.OwnerId, world.OwnerPublicKey, 0, null };
-            Check((bool)candidates.GetType().GetMethod("TryBindOwnerLoopbackWithLocalGuests", All).Invoke(candidates, bind), "UDP bind");
-            _admission = bind[4];
+            object[] bind = _mixed ? new object[] { _ticket, world.OwnerId, world.OwnerPublicKey, 0, false, "T07", 0, null }
+                : new object[] { _ticket, world.OwnerId, world.OwnerPublicKey, 0, null };
+            Check((bool)candidates.GetType().GetMethod(_mixed ? "TryBindOwnerLanWithGuests" : "TryBindOwnerLoopbackWithLocalGuests", All)
+                .Invoke(candidates, bind), "UDP bind");
+            _admission = bind[bind.Length - 1];
 
             // The carrier leads to the echo server, so the check needs no signed world join.
             var adapterType = asm.GetType("SailwindCoop.Net.EmbeddedRelayAdapter", true);
@@ -829,7 +850,7 @@ internal static class NativeSteamRelayTests
             Func<ulong, bool> friend = Steam.Friends.Contains;
             var policy = Expression.Lambda(typeof(Func<,>).MakeGenericType(bindingType, typeof(bool)),
                 Expression.Invoke(Expression.Constant(friend), Expression.Field(binding, "Account")), binding).Compile();
-            Check((bool)Call("TryStageSteamRelay", _ticket, (int)bind[3], _admission, true, factory, policy), "stage");
+            Check((bool)Call("TryStageSteamRelay", _ticket, (int)bind[bind.Length - 2], _admission, !_mixed, factory, policy), "stage");
         }
 
         internal object Call(string name, params object[] args)
@@ -839,6 +860,20 @@ internal static class NativeSteamRelayTests
         }
 
         internal bool OpenListener() { Opening = Host; return (bool)Call("TryOpenPrivateRelayListener", _ticket); }
+        internal bool OpenStandardMixedListener()
+        {
+            Opening = Host;
+            var finish = _type.GetMethod("TryStartStandardRelayListener", All);
+            var wanted = Enum.Parse(_type.GetNestedType("StandardOwnerAudience", All), "DirectAndSteamFriends");
+            var open = Delegate.CreateDelegate(finish.GetParameters().Last().ParameterType, _host, _type.GetMethod("TryOpenPrivateRelayListener", All));
+            return (bool)finish.Invoke(_host, new object[] { wanted, _ticket, open });
+        }
+        internal bool ClassifyLocal(int port, bool? relay = null)
+        {
+            var classifier = (Delegate)_admission.GetType().GetField("_guestClassifier", All).GetValue(_admission);
+            object[] args = { IPAddress.Loopback, port, null };
+            return (bool)classifier.DynamicInvoke(args) && (!relay.HasValue || (bool)args[2].GetType().GetField("IsRelay", All).GetValue(args[2]) == relay.Value);
+        }
         internal bool Advertising => (bool)_type.GetProperty("SteamRelayActive", All).GetValue(_host);
         internal string Note => (string)_type.GetProperty("SteamRelayNote", All).GetValue(_host);
         internal bool WorldAlive => (bool)_type.GetProperty("HasStagedSteamRelay", All).GetValue(_host) &&
