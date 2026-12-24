@@ -70,6 +70,30 @@ internal static partial class Program
             Assert(days.Length==4 && days.Cast<Array>().All(x=>x!=null && x.Length>=21 && x.GetValue(0)!=null && x.GetValue(20)!=null),"all four currency logs safe for load and next transaction");
             Assert(((int[])f.Get(((Array)days.GetValue(0)).GetValue(0),"profits")).Length>=13,"native ledger category count preserved");
         });
+        Case("mismatched receipt arrays keep each native ShowReceipt index valid", f =>
+        {
+            var slot=f.Save(); f.Fill(slot,7);
+            var receipt=((Array)f.Get(slot,"tradeReceipts")).GetValue(0);
+            var goods=new int[15]; goods[14]=7;
+            var amounts=new int[13]; amounts[12]=3;
+            var totals=new int[16]; totals[15]=11;
+            f.Set(receipt,"goods",goods); f.Set(receipt,"tradeAmounts",amounts);
+            f.Set(receipt,"tradeTotals",totals); f.Set(receipt,"tradeCurrencies",new[]{2});
+            void Check(object dst)
+            {
+                var copy=((Array)f.Get(dst,"tradeReceipts")).GetValue(0);
+                var g=(int[])f.Get(copy,"goods"); var a=(int[])f.Get(copy,"tradeAmounts");
+                var t=(int[])f.Get(copy,"tradeTotals"); var c=(int[])f.Get(copy,"tradeCurrencies");
+                // Native ShowReceipt iterates goods.Length and dereferences the other three arrays at i.
+                Assert(g.Length==15 && a.Length==15 && t.Length==16 && c.Length==15,
+                    "parallel receipt arrays cannot be shorter than the native iteration");
+                Assert(g[14]==7 && a[12]==3 && t[15]==11 && c[0]==2 &&
+                    a[14]==0 && t[14]==0 && c[14]==0,"preserve known cells and use native zero for absent ones");
+            }
+            var owner=f.Save(); f.Apply(owner,slot); Check(owner);
+            var exported=f.Save(); f.Merge(exported,f.Live(slot),null); Check(exported);
+            Assert(goods.Length==15 && amounts.Length==13 && totals.Length==16,"source shape unchanged");
+        });
         Case("short quests use the observed native shape and empty quests preserve defaults", f =>
         {
             var src=f.Save(); var dst=f.Save(); f.Set(dst,"quests",new int[5]);

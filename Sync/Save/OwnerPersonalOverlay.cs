@@ -45,9 +45,13 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < (src?.Length ?? 0); i++)
             {
                 var r = src[i];
-                if (r != null) result[i] = new TradeReceipt { day = r.day, portName = r.portName,
-                    goods = Copy(r.goods, 12), tradeAmounts = Copy(r.tradeAmounts, 12),
-                    tradeTotals = Copy(r.tradeTotals, 12), tradeCurrencies = Copy(r.tradeCurrencies, 12) };
+                if (r == null) continue;
+                // Native ShowReceipt iterates goods.Length and indexes each companion at i.
+                // Keep longer companion data as-is; empty entries use the native zero value.
+                int width = Math.Max(12, r.goods?.Length ?? 0);
+                result[i] = new TradeReceipt { day = r.day, portName = r.portName,
+                    goods = Copy(r.goods, width), tradeAmounts = Copy(r.tradeAmounts, width),
+                    tradeTotals = Copy(r.tradeTotals, width), tradeCurrencies = Copy(r.tradeCurrencies, width) };
             }
             return result;
         }
