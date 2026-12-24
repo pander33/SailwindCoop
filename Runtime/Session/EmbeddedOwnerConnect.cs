@@ -177,7 +177,8 @@ namespace SailwindCoop.Runtime
         // A prepared selection is single use. Re-entry must not retire an
         // attempt that was already started by another invocation.
         private bool TryStartPreparedOwner(EmbeddedHostController host,
-            EmbeddedHostController.OwnerPreparation preparation, string passcode)
+            EmbeddedHostController.OwnerPreparation preparation, string passcode,
+            SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0)
         {
             if (host == null || preparation == null) return false;
             var client = preparation.Client;
@@ -196,7 +197,7 @@ namespace SailwindCoop.Runtime
                 if (link == null || !ReferenceEquals(link.Owner, preparation) || !ReferenceEquals(link.Attempt, attempt) ||
                     link.Port != port || link.Ticket != preparation.ConnectTicket || !CurrentChoice() ||
                     !host.TryOwnStagedOwnerLink(link)) return false;
-                return started = TryConnectEmbeddedOwner(link, passcode);
+                return started = TryConnectEmbeddedOwner(link, passcode, ownerPersonalSource, nativeQuestCount);
             }
             finally
             {
@@ -206,7 +207,7 @@ namespace SailwindCoop.Runtime
 
         // Reuse the ordinary client entry without a privileged connection.
         private bool TryConnectEmbeddedOwner(EmbeddedHostController.OwnerLink link,
-            string passcode)
+            string passcode, SaveContainer ownerPersonalSource, int nativeQuestCount)
         {
             var host = EmbeddedHost;
             var client = Dedicated;
@@ -219,10 +220,22 @@ namespace SailwindCoop.Runtime
                 link.Owner.SessionPasscode = passcode;
                 StartDedicatedClientSessionCore("127.0.0.1", link.Port, passcode, preserveReconnect: false,
                     ownerLink: link);
-                return started = ReferenceEquals(_ownerJoin, link) &&
+                bool connected = ReferenceEquals(_ownerJoin, link) &&
                     ReferenceEquals(EmbeddedHost, host) && ReferenceEquals(Dedicated, client) &&
                     link.IsCurrent(host) && client.HasOwnerConnectStarted(link) &&
                     link.TryArmLocalGuestAdmission(host);
+                if (!connected) return false;
+                if (ownerPersonalSource != null)
+                {
+                    var world = link.Owner.Candidate.Selection.OwnedWorld;
+                    if (world == null || world.IsNew || world.Epoch == 0) return false;
+                    client.Bootstrap.BindCanonicalOwnerPersonalSource(ownerPersonalSource, world.WorldId, world.Epoch,
+                        nativeQuestCount, () => ReferenceEquals(_ownerJoin, link) && ReferenceEquals(EmbeddedHost, host) &&
+                        ReferenceEquals(Dedicated, client) && link.IsCurrent(host) && link.MatchesApproval(host) &&
+                        client.IsExactOwnerConnect(link) && client.PlayerId == link.Owner.Profile.PlayerId &&
+                        client.WorldId == world.WorldId && client.WorldEpoch == world.Epoch);
+                }
+                return started = true;
             }
             finally
             {

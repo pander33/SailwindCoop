@@ -6,6 +6,7 @@ internal static partial class Program
 {
     private static void RunHostThisGameTests(string root)
     {
+        RunOwnerPersonalOverlayTests();
         Test("HostThisGame T01: disposing an unpublished slot preserves the original bytes", () => TestUnpublishedHostSlot(root));
     }
 
