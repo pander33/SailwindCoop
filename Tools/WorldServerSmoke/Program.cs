@@ -370,6 +370,18 @@ internal static partial class Program
             if (_shards < 1 || _shard < 0 || _shard >= _shards) throw new ArgumentException("Use --shard=0/4 to --shard=3/4.");
             args = args.Where(a => a != shard).ToArray();
         }
+        if (args.Contains("--host-this-game-only"))
+        {
+            string root = Path.Combine(Path.GetTempPath(), "sailwind-host-this-game-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try
+            {
+                RunHostThisGameTests(root);
+                Console.WriteLine("WorldServer HostThisGame: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 && _passed > 0 ? 0 : 1;
+            }
+            finally { Directory.Delete(root, true); }
+        }
         if (args.Length == 1 && args[0] == "--canonical-mission-board-only")
             return RunCanonicalMissionBoardOnly();
         if (args.Length == 1 && args[0] == "--m4-ordinary-pair-only")
@@ -910,6 +922,7 @@ internal static partial class Program
                 () => TestServiceArchitectureAndPluginApiV4(tempRoot));
             Test("Extracted domain engines: MarketPriceModifierRegistry, ItemAccessPolicyEngine, and WalFactsCodec",
                 TestExtractedDomainEngines);
+            RunHostThisGameTests(tempRoot);
         }
         finally
         {
