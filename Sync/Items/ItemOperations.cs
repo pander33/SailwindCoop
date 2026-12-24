@@ -13,6 +13,11 @@ namespace SailwindCoop.Sync
             if (_byItem.TryGetValue(item, out var entry)) return _hostIds.Contains(entry.InstanceId);
             return _hostIds.Contains(InstanceIdOf(item));
         }
+        /// <summary>Rain fills a shared bottle on one machine only, the bubble leader's. A bottle on a belt
+        /// belongs to its player, and one on a deck being handed over still has the previous leader's level.</summary>
+        internal bool OwnsRainwater(ShipItem item) =>
+            IsHostSession && item != null && item.GetCurrentInventorySlot() < 0 && !DeckAuthorityHeld(item) &&
+            (!HeldByRemotePlayer(item) || IsRemoteInHand(item));
         internal void NotifyPipeUse(ShipItem item)
         {
             // The same mark as a pot: the state after the last puff must go out too.

@@ -714,6 +714,7 @@ namespace SailwindCoop.Sync
                     SnapHangableToHook(e.Item, hook);
                     MoveProxyToItem(e.Item, kinematic: true, Vector3.zero);
                     SetProxyAttached(e.Item, true);
+                    WindicatorsCompat.SyncVisual(e.Item, remoteHeld: false, inInventory: false, attached: true);
                     RestoreInteractableLayer(e.Item);
                     SetRootCollider(e.Item, true);
                     try
@@ -1075,6 +1076,11 @@ namespace SailwindCoop.Sync
                 else if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != myNetId);
                 if (!locallyHeld && (pose || wasContained)) PushRemoteItemPose(e, msg);
             }
+            if (!locallyHeld)
+                WindicatorsCompat.SyncVisual(e.Item,
+                    remoteHeld: msg.HolderNetId != 0 && msg.HolderNetId != myNetId && msg.InventorySlot < 0,
+                    inInventory: msg.InventorySlot >= 0 || msg.CrateId != 0 || msg.CargoPort >= 0,
+                    attached: msg.Attached);
             EconomyOverhaulCompat.ReceiveCondition(e.InstanceId, e.PrefabIndex, msg.Extras, e.Item);
             if (PlacementPending(e)) _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
             e.AppliedRemoteState = ownReport || locallyHeld || maskedConsumption ? null : msg;
@@ -1784,6 +1790,8 @@ namespace SailwindCoop.Sync
                  item is ShipItemTotem);
             if (localOwnedAmount) amount = item.amount; // Do not undo a fresh local fold or height tweak with an old host echo.
             bool amountChanged = !item.amount.Equals(amount);
+            bool contentsChanged = amountChanged || !item.health.Equals(health);
+            bool soldChanged = item.sold != sold;
             var lamp = item as ShipItemLight;
             if (lamp == null) item.amount = amount;
             if (item is ShipItemOar oarItem)
@@ -1830,6 +1838,17 @@ namespace SailwindCoop.Sync
                 }
             }
             if (amountChanged && !localOwnedAmount) SailorsKeepsakesCompat.OnScalarStateApplied(item);
+            if ((contentsChanged || soldChanged) && item is ShipItemBottle)
+            {
+                // The label and the weight of a bottle follow its contents only in the game's own methods.
+                try { item.UpdateLookText(); } catch { }
+                try
+                {
+                    var irb = item.itemRigidbodyC;
+                    if (contentsChanged && irb != null && irb.GetBody() != null) irb.UpdateMass();
+                }
+                catch { }
+            }
         }
 
         private static readonly MethodInfo RodUpdateHookMethod = typeof(ShipItemFishingRod).GetMethod(

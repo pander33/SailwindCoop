@@ -11,6 +11,7 @@ separate ships across different archipelagos in a persistent Dedicated world.
 - **Development version:** 0.20.0
 - **Requirements:** Sailwind 1.0.6, BepInEx 5.x, and matching client and Dedicated server builds (protocol 144).
 - **Hosting:** Choose **Co-op → Host a world** in the game, or run `SailwindCoop.Server` on Windows, Linux, or Docker.
+- **Project site:** <https://sailwind-mp.online/>
 - **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Old multiplayer
   worlds are not migrated or replaced. New worlds use the full gameplay profile without feature switches.
 

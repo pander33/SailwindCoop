@@ -97,4 +97,61 @@ namespace SailwindCoop.Sync
             return true;
         }
     }
+
+    /// <summary>Pure visual visibility rules for Windicators InvSwitcher.toSwitch (kept Unity-free for RuntimeSmoke).</summary>
+    internal static class WindicatorsVisualPolicy
+    {
+        public static bool ShouldShowInvSwitcher(bool sold, bool held, bool inInventory, bool hanging,
+            bool attached, bool wallAttachment, bool hasHangable)
+        {
+            if (!sold) return false;
+            if (held) return true;
+            if (inInventory) return false;
+            if (hanging) return true;
+            return attached && (wallAttachment || hasHangable);
+        }
+    }
+
+    /// <summary>Pure simulation and well-sync rules for ISA_RainCollector (kept Unity-free for RuntimeSmoke).</summary>
+    internal static class RainCollectorPolicy
+    {
+        public const float ScalarEpsilon = 0.0001f;
+
+        /// <summary>In single-player the mod works as it is. In co-op one machine collects, while the world's time runs.</summary>
+        public static bool ShouldRunRainCollection(bool inCoop, bool ownsBottle, bool worldPaused)
+            => !inCoop || (ownsBottle && !worldPaused);
+
+        public static bool DidBottleScalarChange(float beforeAmount, float beforeHealth, float afterAmount, float afterHealth)
+            => Math.Abs(afterAmount - beforeAmount) > ScalarEpsilon ||
+               Math.Abs(afterHealth - beforeHealth) > ScalarEpsilon;
+    }
+
+    /// <summary>Rain caught by one shared bottle but not yet in it. The mod adds a little every frame; the bottle
+    /// gets it in steps, so that between steps its level equals the published one.</summary>
+    internal sealed class RainWater
+    {
+        public const float StepSeconds = 2f;
+
+        private float _caught, _liquid, _nextStep, _heldUntil;
+
+        public void Hold(float until) => _heldUntil = Math.Max(_heldUntil, until);
+
+        /// <summary>The level the bottle must have after one run of the mod. <paramref name="publish"/> is true
+        /// when a step went into the bottle and has to be reported.</summary>
+        public float Step(float beforeAmount, float beforeHealth, float afterAmount, float afterHealth,
+            float capacity, float now, bool busy, out bool publish)
+        {
+            publish = false;
+            if (!beforeAmount.Equals(_liquid)) { _caught = 0f; _liquid = beforeAmount; }
+            // The first drop into an empty bottle, or a drink the rain turned into another one.
+            if (!afterAmount.Equals(beforeAmount) || !(afterHealth >= beforeHealth)) return afterHealth;
+            _caught += afterHealth - beforeHealth;
+            if (busy || now < _heldUntil || now < _nextStep || !(_caught > 0f)) return beforeHealth;
+            float level = Math.Max(beforeHealth, Math.Min(capacity, beforeHealth + _caught));
+            _caught = 0f;
+            _nextStep = now + StepSeconds;
+            publish = level > beforeHealth;
+            return level;
+        }
+    }
 }

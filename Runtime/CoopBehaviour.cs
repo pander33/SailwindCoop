@@ -567,6 +567,8 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("SailorsKeepsakes", () => { SailorsKeepsakesCompat.Init(); SailorsKeepsakesCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("Better Fishing", () => BetterFishingCompat.Init(_harmony), patchFault);
             PatchHealth.Install("PowerfulOar", () => PowerfulOarCompat.Init(_harmony), patchFault);
+            PatchHealth.Install("Windicators", () => { WindicatorsCompat.Init(); WindicatorsCompat.ApplyPatches(_harmony); }, patchFault);
+            PatchHealth.Install("ISA_RainCollector", () => RainCollectorCompat.Init(_harmony), patchFault);
             PatchHealth.Install("Better Storm", () => Storms.InstallPatches(_harmony), patchFault);
             PatchHealth.Install("Climate", () => Storms.InstallClimatePatches(_harmony), patchFault);
             PatchHealth.Install("Alarm Clock", () => AlarmClockCompat.Install(_harmony), patchFault);

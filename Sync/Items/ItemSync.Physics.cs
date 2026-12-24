@@ -563,6 +563,7 @@ namespace SailwindCoop.Sync
             SetRootCollider(item, false);
             if (item is ShipItemBroom) PrepareForRemotePose(item, true);
             SetPuppet(item, true);
+            WindicatorsCompat.SyncVisual(item, remoteHeld: true, inInventory: false, attached: false);
             LogItemTransition("after held " + reason, item);
         }
 
@@ -627,6 +628,7 @@ namespace SailwindCoop.Sync
                     }
                     if (!body.detectCollisions) body.detectCollisions = true;   // the game never restores it
                 }
+                WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: true, attached: true);
                 // An open window shows the items that have a visible button and hides the rest.
                 var window = CrateInventoryUI.instance;
                 if (window != null && window.showingUI && window.currentCrate != null &&
@@ -653,6 +655,7 @@ namespace SailwindCoop.Sync
             SetRootCollider(item, true);
             ClearStaleHangFlags(item);
             SetPuppet(item, false);
+            WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
             // Boat-frame wire velocity is in boat-local axes; the proxy body simulates in the boat's
             // static walk copy, so map the direction into that frame's axes.
             if (frame == CoordFrame.Boat) vel = BoatToProxyAxes(item, vel);
@@ -801,6 +804,7 @@ namespace SailwindCoop.Sync
                 SetPuppet(item, false);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
                 SetProxyAttached(item, true);
+                WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: true);
                 try
                 {
                     var irb = item.GetItemRigidbody();
@@ -966,6 +970,7 @@ namespace SailwindCoop.Sync
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
                 SetPuppet(item, false);
+                WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
                 MoveProxyToItem(item, kinematic: false, Vector3.zero);
                 if (Instance != null && Instance._byItem.TryGetValue(item, out var entry))
                 {
@@ -1051,6 +1056,7 @@ namespace SailwindCoop.Sync
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
                 SetPuppet(item, false);
+                WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
                 MoveProxyToItem(item, kinematic: false, Vector3.zero);
             }
             catch { }

@@ -33,7 +33,6 @@ The goal is that no mod is blocked and no mod action is refused in multiplayer. 
 | **Virtual Crew** | Keeping the hired crew and its payroll on the server |
 | **Economy Overhaul** | Renting ships; bulk trades, carts and loans on servers with the server-owned cargo market |
 | **BetterTradeBook** | Bulk trades on servers with the server-owned cargo market |
-| **Windicators**, **RainCollector** | No multiplayer support yet |
 
 Mods that are not listed in [Mod Compatibility](MOD_COMPATIBILITY.md) will be checked one by one. Tell us which ones you play with.
 

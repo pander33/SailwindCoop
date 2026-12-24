@@ -66,7 +66,9 @@ namespace SailwindCoop.Sync
                 new Endpoint(intent.Source, intent.SourcePrefab, fromState.Revision, source.health),
                 new Endpoint(intent.Target, intent.TargetPrefab, intoState.Revision, water),
                 capacity, cook != null ? (float?)cook.GetCurrentHeat() : null);
-            return TryCommit(proposal, intent.Authority, proposal.Source, proposal.Target, capacity, false, out _);
+            if (!TryCommit(proposal, intent.Authority, proposal.Source, proposal.Target, capacity, false, out _)) return false;
+            RainCollectorCompat.HoldForPour(source);
+            return true;
         }
 
         internal bool ApplyNativeWaterCommit(Commit commit)

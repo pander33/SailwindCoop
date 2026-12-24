@@ -1967,6 +1967,8 @@ namespace SailwindCoop.Runtime
             CargoTradeCapture.Reset();
             HooksHangMoreCompat.Reset();
             SailDamageCompat.Reset();
+            WindicatorsCompat.Reset();
+            RainCollectorCompat.Reset();
             FurstMateCompat.Reset();
             PostalExpansionCompat.Reset();
             BetterTablesCompat.Reset();

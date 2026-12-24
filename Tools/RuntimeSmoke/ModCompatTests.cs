@@ -311,5 +311,149 @@ internal static class ModCompatTests
                 if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
             }
         });
+
+        test("Windicators InvSwitcher visual policy matches sold, held, inventory, hanging and wall-attach rules", () =>
+        {
+            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(false, true, false, true, true, true, true),
+                "unsold shop item should keep InvSwitcher visual hidden");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, true, false, false, false, false, false),
+                "remote-held item should show InvSwitcher visual");
+            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, true, true, true, true, true),
+                "item in inventory/crate should hide InvSwitcher visual");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, true, false, false, true),
+                "locally hanging HangableItem should show InvSwitcher visual");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, false, true),
+                "client puppet of a remote-hung HangableItem (attached=true) should show InvSwitcher visual");
+            assert(WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, true, false),
+                "wall-attached item should show InvSwitcher visual");
+            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, true, false, false),
+                "non-wall, non-hangable attached item should not force InvSwitcher visual");
+            assert(!WindicatorsVisualPolicy.ShouldShowInvSwitcher(true, false, false, false, false, true, true),
+                "loose dropped item should fold InvSwitcher visual");
+        });
+
+        test("ISA_RainCollector: one machine collects in co-op, and a well refill is noticed", () =>
+        {
+            assert(RainCollectorPolicy.ShouldRunRainCollection(inCoop: false, ownsBottle: false, worldPaused: false),
+                "single-player rain collection should run");
+            assert(RainCollectorPolicy.ShouldRunRainCollection(inCoop: true, ownsBottle: true, worldPaused: false),
+                "the bubble leader should collect");
+            assert(!RainCollectorPolicy.ShouldRunRainCollection(inCoop: true, ownsBottle: true, worldPaused: true),
+                "a paused world should not collect");
+            assert(!RainCollectorPolicy.ShouldRunRainCollection(inCoop: true, ownsBottle: false, worldPaused: false),
+                "another player should not collect");
+            assert(!RainCollectorPolicy.DidBottleScalarChange(1f, 10f, 1f, 10f), "unchanged bottle flagged as changed");
+            assert(RainCollectorPolicy.DidBottleScalarChange(1f, 10f, 1f, 20f), "well health refill not detected");
+            assert(RainCollectorPolicy.DidBottleScalarChange(0f, 0f, 1f, 10f), "liquid type change not detected");
+        });
+
+        test("ISA_RainCollector: rain enters a shared bottle in steps, none is lost and a pour holds it", () =>
+        {
+            var water = new RainWater();
+            float level = 1f, now = 100f;
+            int steps = 0;
+            void Rain(int frames, bool busy = false)
+            {
+                for (int i = 0; i < frames; i++, now += 0.125f)
+                {
+                    float before = level;
+                    level = water.Step(1f, before, 1f, before + 0.0625f, 10f, now, busy, out bool publish);
+                    assert(publish == level > before, "a level changed without a report, or was reported unchanged");
+                    if (publish) steps++;
+                }
+            }
+            Rain(33);   // 4 seconds: steps at 0, 2 and 4
+            assert(steps == 3 && level == 1f + 33 * 0.0625f, "steps=" + steps + " level=" + level);
+            water.Hold(now + 6f);
+            float held = level;
+            Rain(48);
+            assert(level == held, "the level moved while a pour was waiting for its answer");
+            Rain(1, busy: true);
+            assert(level == held, "the level moved while a drink was waiting for its answer");
+            Rain(1);
+            assert(level == held + 50 * 0.0625f, "rain caught during the wait was lost: " + level);
+            Rain(200);
+            assert(level == 10f, "the bottle must fill to its capacity and no further: " + level);
+            int full = steps;
+            Rain(40);
+            assert(steps == full, "a full bottle keeps reporting");
+
+            level = water.Step(0f, 0f, 1f, 0.5f, 10f, now, false, out bool first);
+            assert(level == 0.5f && !first, "the first drop into an empty bottle must stay as the mod made it");
+            level = water.Step(1f, 5f, 1f, 5.25f, 10f, now, false, out _);
+            level = water.Step(3f, 5f, 3f, 5f, 10f, now + 60f, false, out _);
+            assert(level == 5f, "rain caught for the old contents went into a new drink");
+        });
+
+        test("Windicators and ISA_RainCollector adapters are wired into Plugin, CoopBehaviour, and ItemSync", () =>
+        {
+            string pluginPath = ItemReliabilityTests.PluginPath();
+            var resolver = new Mono.Cecil.DefaultAssemblyResolver();
+            resolver.AddSearchDirectory(Path.Combine(ItemReliabilityTests.GameDirPath(), "BepInEx", "core"));
+            resolver.AddSearchDirectory(Path.Combine(ItemReliabilityTests.GameDirPath(), "Sailwind_Data", "Managed"));
+            using (var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(pluginPath,
+                new Mono.Cecil.ReaderParameters { AssemblyResolver = resolver }))
+            {
+                bool Calls(Mono.Cecil.MethodDefinition m, string typeName, string methodName) =>
+                    m != null && m.HasBody && m.Body.Instructions.Any(i =>
+                        i.Operand is Mono.Cecil.MethodReference r &&
+                        r.Name == methodName &&
+                        (typeName == null || r.DeclaringType.FullName == typeName));
+
+                var pluginType = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Plugin");
+                var deps = new HashSet<string>(pluginType.CustomAttributes
+                    .Where(a => a.AttributeType.Name == "BepInDependency" && a.ConstructorArguments.Count > 0)
+                    .Select(a => a.ConstructorArguments[0].Value as string), StringComparer.Ordinal);
+                assert(deps.Contains("com.nandbrew.Windicators"), "Plugin missing SoftDependency for Windicators");
+                assert(deps.Contains("ISA_RainCollector"), "Plugin missing SoftDependency for ISA_RainCollector");
+
+                var behaviour = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+                var allBehaviourMethods = behaviour.Methods.Concat(behaviour.NestedTypes.SelectMany(nt => nt.Methods)).ToList();
+                assert(allBehaviourMethods.Any(m => Calls(m, "SailwindCoop.Sync.WindicatorsCompat", "ApplyPatches")),
+                    "CoopBehaviour does not install WindicatorsCompat");
+                assert(allBehaviourMethods.Any(m => Calls(m, "SailwindCoop.Sync.WindicatorsCompat", "Reset")),
+                    "CoopBehaviour does not reset WindicatorsCompat");
+                assert(allBehaviourMethods.Any(m => Calls(m, "SailwindCoop.Sync.RainCollectorCompat", "Init")),
+                    "CoopBehaviour does not install RainCollectorCompat");
+                assert(allBehaviourMethods.Any(m => Calls(m, "SailwindCoop.Sync.RainCollectorCompat", "Reset")),
+                    "CoopBehaviour does not reset RainCollectorCompat");
+
+                var items = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+                var applyScalar = items.Methods.FirstOrDefault(m => m.Name == "ApplyScalarState");
+                assert(Calls(applyScalar, null, "UpdateLookText") && Calls(applyScalar, null, "UpdateMass"),
+                    "ItemSync.ApplyScalarState does not refresh ShipItemBottle look text and mass");
+                foreach (string hookMethod in new[]
+                {
+                    "TryApplyItemState",
+                    "EnterCrateContents",
+                    "EnterRemoteHeldVisual",
+                    "EnterFreeDynamic",
+                    "EnterAttachedStatic",
+                    "ReleaseRemoteActorItem"
+                })
+                {
+                    var m = items.Methods.FirstOrDefault(x => x.Name == hookMethod);
+                    assert(Calls(m, "SailwindCoop.Sync.WindicatorsCompat", "SyncVisual"),
+                        "ItemSync." + hookMethod + " does not reconcile Windicators InvSwitcher visuals");
+                }
+
+                var rain = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.RainCollectorCompat");
+                var rainStep = rain.Methods.FirstOrDefault(m => m.Name == "PostBarrelRainCollection");
+                assert(Calls(rainStep, "SailwindCoop.Sync.RainWater", "Step") &&
+                    Calls(rainStep, "SailwindCoop.Sync.ItemSync", "NotifyItemStateChanged"),
+                    "RainCollectorCompat does not report the caught rain in steps");
+                assert(Calls(items.Methods.FirstOrDefault(m => m.Name == "TryPrepareNativeWater"),
+                    "SailwindCoop.Sync.RainCollectorCompat", "HoldForPour"),
+                    "a pour does not hold the rain in its source bottle");
+                var postWell = rain.Methods.FirstOrDefault(m => m.Name == "PostWellClick");
+                assert(postWell != null && postWell.Parameters.Any(p => p.Name == "__runOriginal") &&
+                    Calls(postWell, "SailwindCoop.Sync.ItemSync", "NotifyItemStateChanged") &&
+                    Calls(postWell, null, "get_WorldGameplayPaused"),
+                    "RainCollectorCompat.PostWellClick must guard __runOriginal/pause and relay well refills to ItemSync");
+                var initRain = rain.Methods.FirstOrDefault(m => m.Name == "Init");
+                assert(Calls(initRain, null, "add_sceneLoaded"),
+                    "RainCollectorCompat.Init does not subscribe to SceneManager.sceneLoaded for reconnect rebinding");
+            }
+        });
     }
 }
