@@ -20,7 +20,8 @@ internal static partial class Program
 
         public CrewRosterStateMsg Roster { get; set; }
         public void Send(CrewActionRequestMsg request) => Sent.Add(request);
-        public void Status(string text) { }
+        public void Status(string text) => Shown = text;
+        internal string Shown = "";
         public void CloseMenu() => Closed = true;
         public uint HeldItem(CrewRosterStateMsg roster, out ItemAccessMode mode) { mode = HeldMode; return Held; }
         public bool IsSpeaking(uint netId) => false;
@@ -105,6 +106,13 @@ internal static partial class Program
         var sell = f.Only();
         Assert(sell.Action == CrewActionKind.SellVessel && sell.TargetBoatIndex == 1 && sell.TargetVesselId == f.Roster.BoatOwners[0].VesselId,
             "the sale goes to the boat that was asked about");
+        Assert(f.Shown == "Asked to sell Gull", "the server has not answered yet, so the menu only says what was asked: " + f.Shown);
+        f.Menu.Back();
+        Assert(f.Shown == "", "the message stays on the page of the action");
+        f.Press("Gull"); f.Press("Rename");
+        Assert(f.Text.Contains("Leave it empty to remove the name"), "a boat's name can be removed");
+        f.Menu.OpenTeam(); f.Press("Team settings"); f.Press("Rename team");
+        Assert(!f.Text.Contains("empty"), "a team always keeps a name");
 
         f.Menu.OpenTeam(); f.Press("Boats"); f.Press("Gull"); f.Press("Give to");
         Assert(f.Labels.Length == 1 && f.Labels[0].StartsWith("Bob"), "a boat can only go to another crew");
@@ -194,6 +202,11 @@ internal static partial class Program
         f.Roster.PendingInvites = Array.Empty<CrewInviteDto>();
         Assert(f.Find("Yes") == null, "a withdrawn invitation cannot be accepted");
 
+        f.Menu.OpenTeam();
+        Assert(f.Find("Boats (0)") != null, "nothing to claim");
+        f.Roster.CanClaimStarterBoat = true;
+        f.Press("Boats (free boat)"); f.Press("Claim");
+        Assert(f.Only().Action == CrewActionKind.ClaimStarterBoat, "the free boat is announced on the team page");
         f.Menu.OpenTeam(); f.Press("Join a team");
         Assert(!f.Find("Closed").Enabled, "an invite-only team is shown but cannot be joined");
         f.Press("Bobs"); f.Press("Yes");

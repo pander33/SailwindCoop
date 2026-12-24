@@ -51,6 +51,9 @@ internal static partial class Program
                 "both team menus must share one check of the current team authority");
             foreach (string entry in new[] { "Refresh", "HostControls", "Hosting" })
                 Assert(Calls(Find("GameMenuUI", entry), "GameMenuUI", "AddCrewEntries"), "players and teams must be one click away: " + entry);
+            Assert(Calls(Find("GameMenuUI", "AddCrewEntries"), "GameMenuUI", "KeepRosterFresh") &&
+                Calls(Find("GameMenuUI", "BuildCrewSubPage"), "GameMenuUI", "KeepRosterFresh"),
+                "ping and the online count must be refreshed on the first page too");
         }
     }
 }

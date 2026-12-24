@@ -99,6 +99,7 @@ namespace SailwindCoop.Runtime
         private void Start(Page page)
         {
             Close();
+            _host.Status("");
             _crewId = _host.Roster?.CrewId ?? Guid.Empty;
             _frames.Add(new Frame { Page = page });
         }
@@ -115,6 +116,7 @@ namespace SailwindCoop.Runtime
         /// <summary>One level up. False when the first page was left and the menu is closed.</summary>
         internal bool Back()
         {
+            _host.Status("");
             if (_frames.Count > 1)
             {
                 _frames.RemoveAt(_frames.Count - 1);
@@ -210,17 +212,24 @@ namespace SailwindCoop.Runtime
         }
 
         private void Go(Page page, Guid id = default, uint invite = 0) =>
-            _frames.Add(new Frame { Page = page, Id = id, Invite = invite });
+            Push(new Frame { Page = page, Id = id, Invite = invite });
+
+        // A message belongs to the page of its action, not to the next one.
+        private void Push(Frame frame)
+        {
+            _host.Status("");
+            _frames.Add(frame);
+        }
 
         /// <param name="levels">How many pages to leave after "Yes", the question included.</param>
         private void Ask(string question, string yes, CrewActionRequestMsg request, Func<CrewRosterStateMsg, bool> still,
             string done, int levels = 1) =>
-            _frames.Add(new Frame { Page = Page.Confirm, Question = question, Yes = yes, Request = request, Still = still, Done = done, Levels = levels });
+            Push(new Frame { Page = Page.Confirm, Question = question, Yes = yes, Request = request, Still = still, Done = done, Levels = levels });
 
-        private void Type(string current, int maxLength, Action<string> typed)
+        private void Type(string current, int maxLength, Action<string> typed, string hint = "")
         {
             Draft = current ?? "";
-            _frames.Add(new Frame { Page = Page.Typing, MaxLength = maxLength, Typed = typed });
+            Push(new Frame { Page = Page.Typing, MaxLength = maxLength, Typed = typed, Question = hint });
         }
 
         private void Leave(int levels)
@@ -229,6 +238,7 @@ namespace SailwindCoop.Runtime
             _frames.RemoveRange(_frames.Count - count, count);
         }
 
+        // The answer comes later, or not at all when the server refuses: say what was asked, not that it is done.
         private void Send(CrewActionRequestMsg request, string status)
         {
             _host.Send(request);
@@ -295,7 +305,7 @@ namespace SailwindCoop.Runtime
                             {
                                 Action = yes ? CrewActionKind.ApproveJoinRequest : CrewActionKind.DeclineJoinRequest,
                                 TargetCrewId = now.CrewId, TargetPlayerId = frame.Id,
-                            }, yes ? "Request approved" : "Request declined");
+                            }, yes ? "Asked to approve the request" : "Asked to decline the request");
                             Leave(1);
                         });
                     }
@@ -331,7 +341,7 @@ namespace SailwindCoop.Runtime
                     break;
                 case Page.Typing:
                     view.Heading = "Name";
-                    view.Text = "Type a name and press Enter.\nEsc cancels.";
+                    view.Text = "Type a name and press Enter.\nEsc cancels." + frame.Question;
                     view.Question = true;
                     view.Primary = new Choice("Save", Submit, true);
                     break;
@@ -347,19 +357,20 @@ namespace SailwindCoop.Runtime
             view.Heading = "Teams";
             view.Text = CrewTitle(roster) + "\n" + (SharesMoney(roster)
                 ? "Treasury: " + Amounts(roster.Treasury) : "Wallet: " + Amounts(roster.PersonalCurrencies));
-            int boats = Boats(roster).Count, requests = NewCount(roster);
+            int requests = NewCount(roster);
+            string boats = "Boats (" + (roster.CanClaimStarterBoat ? "free boat" : Boats(roster).Count.ToString()) + ")";
             if (roster.CrewMode == 0 && roster.IsSoloCrew)
             {
                 add("Invitations (" + requests + ")", _ => Go(Page.Requests), requests > 0);
                 add("Join a team (" + Count(roster.Teams) + ")", _ => Go(Page.Teams), Count(roster.Teams) > 0);
                 add("Create a team", _ => Go(Page.Create));
-                add("Boats (" + boats + ")", _ => Go(Page.Boats));
+                add(boats, _ => Go(Page.Boats));
                 if (SharesMoney(roster)) add("Money", _ => Go(Page.Money));
             }
             else
             {
                 if (LeadsTeam(roster)) add("Requests (" + requests + ")", _ => Go(Page.Requests), requests > 0);
-                add("Boats (" + boats + ")", _ => Go(Page.Boats));
+                add(boats, _ => Go(Page.Boats));
                 add("Members (" + Count(roster.Members) + ")", _ => Go(Page.Members));
                 if (SharesMoney(roster)) add("Money", _ => Go(Page.Money));
                 if (roster.CrewMode == 0) add("Team settings", _ => Go(Page.Settings));
@@ -419,7 +430,7 @@ namespace SailwindCoop.Runtime
             }
             if (CanInvite(roster, online))
                 add("Invite to your team", _ => Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = id },
-                    "Invited " + name));
+                    "Asked to invite " + name));
             uint item = _host.HeldItem(roster, out ItemAccessMode mode);
             if (item != 0 && online != null)
                 add("Give held item", _ => AskItem("Give the held item to " + name, item, mode, ItemAccessMode.Personal, id));
@@ -427,10 +438,10 @@ namespace SailwindCoop.Runtime
             {
                 add("Make team leader", now => Ask("Make " + name + " the team leader?\nYou will no longer manage the team.", "Yes, hand over",
                     new CrewActionRequestMsg { Action = CrewActionKind.PromoteLeader, TargetPlayerId = id },
-                    r => CanManageMember(r, id), name + " leads the team"));
+                    r => CanManageMember(r, id), "Asked to make " + name + " the leader"));
                 add("Remove from team", now => Ask("Remove " + name + " from the team?", "Yes, remove",
                     new CrewActionRequestMsg { Action = CrewActionKind.KickMember, TargetPlayerId = id },
-                    r => CanManageMember(r, id), "Removed " + name));
+                    r => CanManageMember(r, id), "Asked to remove " + name));
             }
         }
 
@@ -450,7 +461,7 @@ namespace SailwindCoop.Runtime
                 add("Rename", _ => Type(boat.VesselName, MaxBoatName, text => Send(new CrewActionRequestMsg
                 {
                     Action = CrewActionKind.RenameVessel, TargetVesselId = id, TargetBoatIndex = boat.BoatIndex, TextArg = text,
-                }, "Renaming the boat...")));
+                }, "Asked to rename the boat"), "\nLeave it empty to remove the name."));
             if (roster.CrewMode == 0 && boat.IsPersonalOwner)
                 add(boat.PrivateControls ? "Controls: only you" : "Controls: whole team", _ => Send(new CrewActionRequestMsg
                 {
@@ -462,7 +473,7 @@ namespace SailwindCoop.Runtime
                 int price = boat.SellRefundGold;
                 add("Sell for " + price + " gold", _ => Ask("Sell " + name + " #" + boat.BoatIndex + " for " + price + " gold?", "Yes, sell",
                     new CrewActionRequestMsg { Action = CrewActionKind.SellVessel, TargetVesselId = id, TargetBoatIndex = boat.BoatIndex },
-                    r => CanSell(r, Boat(r, id)) && Boat(r, id).SellRefundGold == price, "Selling " + name));
+                    r => CanSell(r, Boat(r, id)) && Boat(r, id).SellRefundGold == price, "Asked to sell " + name));
             }
         }
 
@@ -482,7 +493,7 @@ namespace SailwindCoop.Runtime
                         Action = CrewActionKind.TransferVesselToCrew, TargetVesselId = id, TargetBoatIndex = boat.BoatIndex,
                         TargetPlayerId = to, TextArg = crew.ToString("N"),
                     },
-                    r => CanGiveBoat(r, Boat(r, id)) && Online(r, to)?.CrewId == crew, "Giving " + name + " away", levels: 2));
+                    r => CanGiveBoat(r, Boat(r, id)) && Online(r, to)?.CrewId == crew, "Asked to give " + name + " away", levels: 2));
             }
             view.Text = view.Choices.Count == 0 ? "Nobody from another crew is online." : "Who should get " + name + "?";
         }
@@ -517,10 +528,10 @@ namespace SailwindCoop.Runtime
             view.Text = Short(invite.FromPlayerName) + " invites you to " + team + ".\nMoney: " +
                 (invite.UseSharedTreasury ? "shared treasury" : "personal wallets");
             add("Accept", now => Ask("Join " + team + "?" + SoloMissionWarning(now), "Yes, join",
-                new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = id }, r => CanAcceptInvite(r, id), "Joining " + team, levels: 2));
+                new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = id }, r => CanAcceptInvite(r, id), "Asked to join " + team, levels: 2));
             add("Decline", _ =>
             {
-                Send(new CrewActionRequestMsg { Action = CrewActionKind.DeclineInvite, InviteId = id }, "Invitation declined");
+                Send(new CrewActionRequestMsg { Action = CrewActionKind.DeclineInvite, InviteId = id }, "Asked to decline the invitation");
                 Leave(1);
             });
         }
@@ -541,7 +552,7 @@ namespace SailwindCoop.Runtime
                         : "Ask to join " + name + "?\nApproval cancels all solo missions and cargo,\nincluding missions taken while waiting.",
                     open ? "Yes, join" : "Yes, ask",
                     new CrewActionRequestMsg { Action = open ? CrewActionKind.JoinOpenTeam : CrewActionKind.RequestJoinTeam, TargetCrewId = id },
-                    r => TeamAccepts(r, id, open), open ? "Joining " + name : "Asked to join " + name), state == "open" || state == "by request");
+                    r => TeamAccepts(r, id, open), "Asked to join " + name), state == "open" || state == "by request");
             }
         }
 
@@ -569,7 +580,7 @@ namespace SailwindCoop.Runtime
                     byte region = (byte)i;
                     if (amount > 0)
                         add(verb + " " + amount + " " + _host.Currency(i), _ => Send(
-                            new CrewActionRequestMsg { Action = action, CurrencyRegion = region, Amount = amount }, verb + " " + amount + " " + _host.Currency(region)));
+                            new CrewActionRequestMsg { Action = action, CurrencyRegion = region, Amount = amount }, "Asked to " + verb.ToLowerInvariant() + " " + amount + " " + _host.Currency(region)));
                 }
             }
             Move("Deposit", roster.PersonalReserve, CrewActionKind.DepositToTreasury);

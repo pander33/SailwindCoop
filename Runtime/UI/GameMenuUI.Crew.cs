@@ -64,10 +64,19 @@ namespace SailwindCoop.Runtime
 
         private void AddCrewEntries(List<Entry> rows)
         {
+            KeepRosterFresh();
             CrewRosterStateMsg roster = _window.ViewCrewRoster;
             int news = CrewMenu.NewCount(roster);
             rows.Add(new Entry("Players (" + (roster?.OnlinePlayers?.Length ?? 0) + ")", OpenPlayersPage, roster != null));
             rows.Add(new Entry(news > 0 ? "Teams (" + news + " new)" : "Teams", OpenCrewSubPage, roster != null));
+        }
+
+        // The server sends ping and the online list only when asked or when a team changes.
+        private void KeepRosterFresh()
+        {
+            if (Time.unscaledTime < _rosterAt) return;
+            _rosterAt = Time.unscaledTime + RosterInterval;
+            _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.RefreshOnlineRoster });
         }
 
         private Entry TeleportEntry() =>
@@ -107,11 +116,7 @@ namespace SailwindCoop.Runtime
         private string BuildCrewSubPage(List<Entry> rows, out Entry primary)
         {
             primary = default(Entry);
-            if (Time.unscaledTime >= _rosterAt)
-            {
-                _rosterAt = Time.unscaledTime + RosterInterval;
-                _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.RefreshOnlineRoster });
-            }
+            KeepRosterFresh();
             CrewMenu.View view = _crew.Build();
             if (view == null) return "Crew state is not available yet.";
             _heading = view.Heading;
