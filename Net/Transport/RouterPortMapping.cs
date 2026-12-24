@@ -99,12 +99,13 @@ namespace SailwindCoop.Net
                 var location = Discover(search, gateway, local, token);
                 if (location == null) return Fail(RouterPortResult.NoRouter, "No IGD discovery reply.");
                 candidate = DescriptionAt(location, gateway, local, port, token);
-                string publicText = (string)SoapCall(candidate, "GetExternalIPAddress", token)
-                    .Elements().FirstOrDefault(e => e.Name.LocalName == "NewExternalIPAddress");
-                IPAddress.TryParse((publicText ?? "").Trim(), out var external);
+                var external = ReadExternalAddress(candidate, token);
+                // AddPortMapping may replace a same-client rule. A successful response is not proof
+                // that the external key was free, so require a genuine NoSuchEntry first.
+                RequireUnmapped(candidate, token);
                 candidate.Duration = _leaseSeconds;
                 try { Add(candidate, token); }
-                catch (Fault f) when (f.Code == 725) { candidate.Duration = 0; Add(candidate, token); }
+                catch (Fault f) when (f.Code == 725) { RequireUnmapped(candidate, token); candidate.Duration = 0; Add(candidate, token); }
                 if (!IsPublic(external))
                 {
                     // Removal is required, but a failed or lost Delete reply cannot change the IP classification.
@@ -152,14 +153,34 @@ namespace SailwindCoop.Net
                     await Task.Delay(TimeSpan.FromSeconds(lease.Duration / 2.0), _stop.Token).ConfigureAwait(false);
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
                     timeout.CancelAfter(4900);
+                    if (!CheckOwnership(lease, timeout.Token)) break;
+                    var external = ReadExternalAddress(lease, timeout.Token);
+                    if (!IsPublic(external))
+                    {
+                        lock (_gate) { _external = null; _sharedAddress = true; }
+                        try { DeleteIfStillOurs(lease, timeout.Token); }
+                        catch (Exception ex)
+                        {
+                            Log("External address is now shared; cleanup will retry: " + ex.Message);
+                            Cleanup(lease);
+                        }
+                        Log("Gateway no longer has a public IPv4 address.");
+                        break;
+                    }
+                    if (!CheckOwnership(lease, timeout.Token)) break;
                     Add(lease, timeout.Token);
+                    lock (_gate)
+                    {
+                        if (_disposed) return;
+                        _external = external;
+                    }
                 }
             }
             catch (Exception ex)
             {
                 if (!_stop.IsCancellationRequested) Log("Lease renewal stopped: " + ex.Message);
-                lock (_gate) _external = null;
             }
+            finally { lock (_gate) _external = null; }
         }
 
         public void Dispose()
@@ -317,19 +338,37 @@ namespace SailwindCoop.Net
             catch (Fault f) when (f.Code == 714) { lease.State = Ownership.None; } // Entry is already absent.
             catch (Exception ex) { Log("Mapping removal could not be confirmed; the mapping may remain: " + ex.Message); }
         }
-        private static void DeleteIfStillOurs(Lease lease, CancellationToken token)
+        private static void RequireUnmapped(Lease lease, CancellationToken token)
         {
-            // Even a confirmed lease may have been replaced. IGD has no conditional delete;
-            // verify all available ownership fields immediately before using the external key.
-            var known = SoapCall(lease, "GetSpecificPortMappingEntry", token, Key(lease));
+            try { SoapCall(lease, "GetSpecificPortMappingEntry", token, Key(lease)); }
+            catch (Fault f) when (f.Code == 714) { return; }
+            throw new InvalidOperationException("The requested external port is already mapped.");
+        }
+
+        private static bool CheckOwnership(Lease lease, CancellationToken token)
+        {
+            // IGD has no conditional update or delete. A fresh exact check avoids overwriting
+            // or removing a known replacement, including a different rule on this same PC.
+            XElement known;
+            try { known = SoapCall(lease, "GetSpecificPortMappingEntry", token, Key(lease)); }
+            catch (Fault f) when (f.Code == 714) { lease.State = Ownership.None; return false; }
             string Value(string key) => known.Elements().Single(e => e.Name.LocalName == key).Value;
-            if (Value("NewInternalPort") != lease.Port.ToString(CultureInfo.InvariantCulture) ||
+            string enabled = Value("NewEnabled");
+            if (!(enabled == "1" || string.Equals(enabled, "true", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(enabled, "yes", StringComparison.OrdinalIgnoreCase)) ||
+                Value("NewInternalPort") != lease.Port.ToString(CultureInfo.InvariantCulture) ||
                 Value("NewInternalClient") != lease.Local.ToString() || Value("NewPortMappingDescription") != Description)
             {
                 lease.State = Ownership.None;
                 Log("Gateway mapping no longer matches this lease; left untouched.");
-                return;
+                return false;
             }
+            return true;
+        }
+
+        private static void DeleteIfStillOurs(Lease lease, CancellationToken token)
+        {
+            if (!CheckOwnership(lease, token)) return;
             SoapCall(lease, "DeletePortMapping", token, Key(lease));
             lease.State = Ownership.None;
         }
@@ -405,6 +444,14 @@ namespace SailwindCoop.Net
                 return xml;
             }
         }
+        private static IPAddress ReadExternalAddress(Lease lease, CancellationToken token)
+        {
+            var value = (string)SoapCall(lease, "GetExternalIPAddress", token).Elements()
+                .SingleOrDefault(e => e.Name.LocalName == "NewExternalIPAddress");
+            IPAddress.TryParse((value ?? "").Trim(), out var external);
+            return external;
+        }
+
         private static bool IsPublic(IPAddress address)
         {
             if (address == null || address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(address)) return false;

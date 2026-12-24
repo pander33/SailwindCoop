@@ -43,6 +43,32 @@ internal static partial class Program
                 Assert(igd.Leases.Count == 1 && igd.Deletions == 0, "foreign mapping left intact");
             }
         });
+        Test("HostThisGame T14 existing external port must not be overwritten on first open", () =>
+        {
+            foreach (string change in new[] { "other-client", "other-port", "other-description", "disabled", "query-error", "missing-field", "duplicate-field" })
+            {
+                using var igd = new LoopbackIgd { Mapped = true, Mode = change };
+                using (var mapping = igd.Mapper())
+                    Assert(igd.Open(mapping) == RouterPortResult.Refused && mapping.ExternalAddress == null, "refuse existing/unknown entry: " + change);
+                Assert(igd.Reads > 0 && igd.Leases.Count == 0 && igd.DeleteAttempts == 0 && igd.Mapped,
+                    "no Add or Delete on a previously occupied or unproved key: " + change);
+            }
+        });
+        Test("HostThisGame T14 renewal never overwrites a replaced external port", () =>
+        {
+            foreach (string change in new[] { "other-client", "other-port", "other-description", "disabled", "query-error", "missing-field", "duplicate-field" })
+            {
+                using var igd = new LoopbackIgd();
+                using (var mapping = igd.Mapper(leaseSeconds: 2))
+                {
+                    Assert(igd.Open(mapping) == RouterPortResult.Opened, "open initial lease");
+                    igd.Mode = change;
+                    Assert(SpinWait.SpinUntil(() => mapping.ExternalAddress == null || igd.Leases.Count > 1, 2000), "renewal checked ownership");
+                    Assert(mapping.ExternalAddress == null && igd.Leases.Count == 1, "stop advertising without touching the replaced mapping: " + change);
+                }
+                Assert(igd.DeleteAttempts == 0 && igd.Mapped, "do not remove uncertain or foreign replacement: " + change);
+            }
+        });
         Test("HostThisGame T14 shared or missing external address cleans up", () =>
         {
             foreach (string address in new[] { "10.1.1.2", "172.16.0.1", "192.168.1.1", "100.127.255.255", "" })
@@ -61,7 +87,7 @@ internal static partial class Program
         });
         Test("HostThisGame T14 confirmed mapping is rechecked before closing", () =>
         {
-            foreach (string change in new[] { "other-client", "other-port", "other-description", "query-error", "missing-field", "duplicate-field" })
+            foreach (string change in new[] { "other-client", "other-port", "other-description", "disabled", "query-error", "missing-field", "duplicate-field" })
             {
                 using var igd = new LoopbackIgd();
                 using (var mapping = igd.Mapper())
@@ -89,6 +115,19 @@ internal static partial class Program
                 Assert(watch.ElapsedMilliseconds >= 650 && igd.Leases.All(x => x == "2"), "renew at half time");
             }
             Assert(!igd.Mapped && igd.Deletions == 1, "renewal stopped and mapping closed");
+        });
+        Test("HostThisGame T14 renewal updates the external address and closes a now-shared mapping", () =>
+        {
+            using var igd = new LoopbackIgd();
+            using var mapping = igd.Mapper(leaseSeconds: 2);
+            Assert(igd.Open(mapping) == RouterPortResult.Opened, "open initial public lease");
+            igd.Public = "93.184.216.35";
+            Assert(SpinWait.SpinUntil(() => mapping.ExternalAddress?.Equals(IPAddress.Parse(igd.Public)) == true, 2500),
+                "renewal observes the changed public address");
+            igd.Public = "100.64.1.1";
+            Assert(SpinWait.SpinUntil(() => mapping.ExternalAddress == null && !igd.Mapped, 2500),
+                "a shared address invalidates advertising and removes our mapping");
+            Assert(igd.Leases.Count == 2 && igd.Deletions == 1, "no more renewal of a now-shared rule");
         });
         Test("HostThisGame T14 silent discovery is bounded and returns NoRouter", () =>
         {
@@ -254,6 +293,7 @@ internal static partial class Program
                     else if (Mode == "query-error") error = 501;
                     else values = "<NewInternalClient>" + (Mode == "other-client" ? "127.0.0.2" : "127.0.0.1") + "</NewInternalClient>" +
                         "<NewInternalPort>" + (Mode == "other-port" ? "7778" : "7777") + "</NewInternalPort>" +
+                        "<NewEnabled>" + (Mode == "disabled" ? "0" : "1") + "</NewEnabled>" +
                         (Mode == "missing-field" ? "" : "<NewPortMappingDescription>" +
                         (Mode == "other-description" || Mode == "slow-foreign" ? "other" : "Sailwind co-op") + "</NewPortMappingDescription>") +
                         (Mode == "duplicate-field" ? "<NewInternalClient>127.0.0.2</NewInternalClient>" : "");
