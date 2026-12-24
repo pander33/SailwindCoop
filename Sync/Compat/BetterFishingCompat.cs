@@ -164,7 +164,7 @@ namespace SailwindCoop.Sync
                 var contents = __0.GetComponent<CrateInventory>()?.containedItems;
                 var nails = (ShipItem)_sealingNails.GetValue(__instance);
                 if (contents == null || contents.Count == 0 || contents[0] == null || nails == null) return false;
-                if (SealCrateWire.NativeProjectionQualified)
+                if (SealCrateWire.UseAtomicSealing(SealCrateWire.NativeProjectionQualified, ModApi.ModApiRuntime.IsSealCrateNegotiated()))
                 {
                     if (!BetterFishingSealCrateClient.TryRequest(__0, nails, hammer, contents))
                         CoopBehaviour.Instance?.ShowToast("Atomic crate sealing is not available in this session. Your items were not changed.");

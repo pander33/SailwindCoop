@@ -22,6 +22,13 @@ internal static partial class Program
                 return -1;
             }
 
+            var sealProjection = Find(plugin, "ItemSync", "ProjectNativeConsumption");
+            Assert(Call(sealProjection, "TryProjectNewerNailDebit") >= 0 && Call(sealProjection, "IsSealCrateNegotiated") >= 0,
+                "canonical sealing debit is wired into the live projection even after speculative placement revision advances");
+            var seal = Find(plugin, "BetterFishingCompat", "PreSealCrate");
+            Assert(Call(seal, "BlockNativeDuringTransition") >= 0 && Call(seal, "UseAtomicSealing") >= 0 &&
+                Call(seal, "IsSealCrateNegotiated") >= 0 && Call(seal, "TryRequest") >= 0 && Call(seal, "RequestSealFishCrate") >= 0,
+                "enabled sealing selects negotiated V1, retains old session path and vetoes borrowed scene transitions");
             var late = Find(game, "GoPointer", "LateUpdate");
             int primary = Call(late, "MainButtonDown"), click = Call(late, "OnItemClick", primary);
             int release = Call(late, "OnDrop"), clear = Call(late, "DropItem", release);

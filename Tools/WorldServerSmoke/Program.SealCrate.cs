@@ -33,7 +33,12 @@ internal static partial class Program
         Assert(Wire.TryRead(q.Encode(),out Wire.Request same)&&same.Encode().SequenceEqual(q.Encode()),"exact wire roundtrip");
         Assert(!Wire.TryRead(q.Encode().Concat(new byte[]{1}).ToArray(),out Wire.Request _),"trailing byte rejected");
         Assert(!new Wire.Request(q.Id,1,q.Crate,q.Nails,q.Hammer,new[]{new Wire.Ref(5,1),new Wire.Ref(5,1)}).Valid,"duplicate IDs rejected");
-        Assert(!Wire.NativeProjectionQualified,"production must remain closed");
+        Assert(Wire.TryProjectNewerNailDebit(Wire.NailsPrefab,false,2,1,1f,0f,out float debit)&&debit==0f,"canonical nail debit survives newer speculative movement");
+        Assert(!Wire.TryProjectNewerNailDebit(Wire.NailsPrefab,false,2,3,0f,1f,out _),"older nail debit never overwrites newer committed scalars");
+        Assert(Wire.TryProjectNewerNailDebit(Wire.NailsPrefab,false,2,1,0f,1f,out float retained)&&retained==0f,"delayed debit never restores unavailable nails");
+        Assert(!Wire.TryProjectNewerNailDebit(99,false,2,1,1f,0f,out _)&&!Wire.TryProjectNewerNailDebit(Wire.NailsPrefab,true,2,1,1f,0f,out _),"nails-only scalar path cannot revive or alter unrelated prefabs");
+        Assert(Wire.UseAtomicSealing(true,true)&&!Wire.UseAtomicSealing(true,false)&&!Wire.UseAtomicSealing(false,true),"legacy sessions preserve their existing path; negotiated sessions use atomic sealing");
+        Assert(Wire.NativeProjectionQualified,"explicitly enabled pending live acceptance");
         Assert(Wire.BlockNativeDuringTransition(true,true,true)&&!Wire.BlockNativeDuringTransition(true,true,false)&&!Wire.BlockNativeDuringTransition(false,true,true)&&!Wire.BlockNativeDuringTransition(true,false,true),"qualified borrowed bootstrap/teardown vetoes vendor mutation while Solo, legacy and mod-owned paths remain unchanged");
     }
     private static void TestSealCrateAtomic(string root)
@@ -84,7 +89,7 @@ internal static partial class Program
     {
         var cfg=NativeConsumeConfig("seal-route");var transport=new ModApiSmokeTransport();
         using var host=new WorldServerHost(Path.Combine(root,cfg.WorldId),transport,cfg);
-        Assert(!host.ModCompat.SealCrateNativeReady,"production closed");host.ModCompat.SealCrateNativeReady=true;
+        Assert(host.ModCompat.SealCrateNativeReady,"enabled for live acceptance");
         var mod=MakeModRec(Wire.ModGuid,ModRequirementPolicy.ClientOptional,Wire.Schema,0x21D1A590u,"1.7.2");mod.Flags|=Wire.Flag;
         var caps=new[]{new ModCapabilityEntry{Guid="com.raddude.betterfishing",Version="1.7.2",FeatureFlags=(ulong)ModFeatures.BetterFishing}};
         var a=IdentityCrypto.GenerateIdentity();var b=IdentityCrypto.GenerateIdentity();var pos=EconomyEngine.MerchantAnchor(0);
