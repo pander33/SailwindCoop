@@ -55,7 +55,7 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
 ### Voice Chat, Avatars & Deck Life
 - **3D proximity voice chat:** talk to nearby players on the same server using push-to-talk (**V**) or open mic
   with Opus 48 kHz audio, optional RNNoise noise filtering (**Noise filter** in **Co-op Settings ->
-  Audio** or **F8 -> Settings (show) -> VOICE CHAT**), extended shout range, underwater muffling,
+  Voice** or **F8 -> Settings (show) -> VOICE CHAT**), extended shout range, underwater muffling,
   structural hull/cabin/building sound occlusion,
   per-crewmate mute/volume controls and optional speaking visuals on avatars.
 - **Modular native NPC sailors:** customizable sailors built from native game NPC parts with a live
@@ -73,7 +73,8 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
   an inline **Passcode** prompt when needed. **Settings** opens **Co-op Settings**. **Escape**
   opens the native 3D pause menu with **Resume**, **Pause world** / **Resume world** (server
   operators only), **Co-op**, vanilla **Settings** and **Quit Game**. **Co-op -> Settings** opens
-  **Co-op Settings** (`General`, `Audio`, `Controls`). Press **F8** for the **Sailwind Co-op**
+  **Co-op Settings** (`General`, `Audio`, `Voice`, `Controls`). In a session the
+  page has **Players**, **Teams**, **Teleport to boat** and invitations. Press **F8** for the **Sailwind Co-op**
   window (join, reconnect, Teams, Teleport to boat, settings and diagnostics).
 - **Fast in-place reconnect & auto-reconnect:** resume a matching Dedicated world within
   5 minutes without reloading the scene (disconnected Dedicated players keep their character needs
@@ -152,8 +153,8 @@ before leaving.
 
 The **Teams** page (**Co-op -> Teams**, or **F8 -> Teams**) shows each crew member's state, ping
 and boat (`Boat #n` or `Shore`). A team leader can promote or kick team members; server operators
-can kick or ban players in **F8 -> SERVER ADMIN**. **Teleport to boat** (**F8**, or **Co-op ->
-Settings -> General**) puts you back on deck if you fell overboard.
+can kick or ban players in **F8 -> SERVER ADMIN**. **Teleport to boat** (**Escape -> Co-op**, or
+**F8**) puts you back on deck if you fell overboard.
 
 LAN servers are discovered automatically, and public servers that answer are listed from
 [`servers.txt`](https://github.com/pander33/SailwindCoop/blob/main/servers.txt). For any other remote
@@ -174,7 +175,7 @@ in the file. The ones most often changed:
 | `Audio.CrewSoundsVolume` | 0.7 | Volume for other players' footsteps, splashes and work sounds |
 | `Audio.SoundOcclusion` | true | Muffle crew actions, footsteps, ship gear and voice through decks, cabin walls and buildings |
 | `Voice.VoiceEnabled` | true | Enable 3D spatial proximity voice chat |
-| `Voice.VoiceNoiseSuppression` | false | Optional RNNoise neural noise filter (**Noise filter** in **Co-op Settings -> Audio** or **F8 -> VOICE CHAT**) |
+| `Voice.VoiceNoiseSuppression` | false | Optional RNNoise neural noise filter (**Noise filter** in **Co-op Settings -> Voice** or **F8 -> VOICE CHAT**) |
 | `Voice.PushToTalkKey` | V | Hold key to talk in push-to-talk voice mode |
 | `Network.AutoReconnect` | true | Automatically try to reconnect after an unexpected drop |
 | `Steam.UseSteam` | false | The **F8 Sailwind Co-op** window opens on **Steam friends** instead of **LAN** |

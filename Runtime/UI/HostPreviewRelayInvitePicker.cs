@@ -11,7 +11,7 @@ namespace SailwindCoop.Runtime
     // A row denotes a friend in the one list read when this picker was explicitly opened.
     internal sealed class HostPreviewRelayInvitePicker
     {
-        private const int PageSize = 3;
+        private const int PageSize = 5;
         internal readonly MainMenuExitApproval Scope;
         internal readonly EmbeddedHostController Owner;
         internal readonly EmbeddedRelayInviteOffers.Offer Offer;
@@ -132,11 +132,12 @@ namespace SailwindCoop.Runtime
                     int slot = i;
                     rows.Add(new Entry(picker.Label(slot), () => { _window.SelectPreviewRelayInvite(picker, slot); Refresh(); }));
                 }
-                if (picker.Page > 0) rows.Add(new Entry("< Previous page", () => { _window.MovePreviewRelayInvites(picker, -1); Refresh(); }));
-                if (picker.Page + 1 < picker.Pages) rows.Add(new Entry("Next page >", () => { _window.MovePreviewRelayInvites(picker, 1); Refresh(); }));
+                SetPager(picker.Page, picker.Pages, delta => { _window.MovePreviewRelayInvites(picker, delta); Refresh(); });
+                _rowsFromTop = true;
                 primary = new Entry("Back to host controls", () => { _window.ClosePreviewRelayInvites(picker); Refresh(); });
             }
-            return "Invite via Steam\n" + picker.Message;
+            _heading = "Invite";
+            return picker.Message;
         }
     }
 }

@@ -105,21 +105,11 @@ namespace SailwindCoop.Runtime
         private DedicatedClientSession _confirmEndClient;
         private long _confirmEndJoinTicket;
         private ulong _confirmEndSessionId;
-        private readonly TeamMenu _teams = new TeamMenu();
         private bool _serversSubPageOpen;
         private int _serversPageIndex;
         private SteamInvitePicker _steamInvites;
-        private bool _crewSubPageOpen;
-        private int _crewPageIndex;
-        private bool _crewCreateSharedTreasury;
         private int _spawnPageIndex;
         private SpawnOptionsMsg _activeSpawnOptions;
-        private ushort _crewTransferBoatIndex;
-        private ushort _crewRenameBoatIndex;
-        private Guid _crewRenameVesselId;
-        private bool _crewTypingRename;
-        private ushort _crewSellConfirmBoatIndex;
-        private float _crewSellConfirmUntil;
         // A join confirmed in a world goes on from the title screen; the page is opened there again.
         private bool _reopenTitle;
         private float _bindAt, _boundAt, _refreshAt;
@@ -133,7 +123,8 @@ namespace SailwindCoop.Runtime
             _coop = coop;
             _window = window;
             _togglePause = coop.ToggleWorldPause;
-            _settings = new GameCoopSettingsUI(coop, window, ReturnFromSettingsToCoopPage, TeleportFromSettings, RegisterScrollBackground);
+            _crew = new CrewMenu(new CrewHost(this));
+            _settings = new GameCoopSettingsUI(coop, window, ReturnFromSettingsToCoopPage, RegisterScrollBackground);
         }
 
         public bool Open => _place != Place.Closed;
@@ -231,7 +222,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        internal bool Typing => _place != Place.Closed && (_typing || _window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt || (_settings != null && _settings.TypingName));
+        internal bool Typing => _place != Place.Closed && (_typing || _crew.Editing || _window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt || (_settings != null && _settings.TypingName));
 
         // The game reads Escape here and, with none of its own pages open, would open its menu again
         // over the page. Escape closes the page and the menu together, as on the game's other pages.
@@ -457,9 +448,10 @@ namespace SailwindCoop.Runtime
 
                 if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
                     ReadPasscodeTyping();
-                else if (_place == Place.Title && !_typing && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
+                else if (_place == Place.Title && !_typing && !_crew.Editing && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
                     !CoopKeybinds.IsCaptureSuppressing && Input.GetKeyDown(KeyCode.Escape)) Back();
-                else if (_typing && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing) ReadTyping();
+                else if ((_typing || _crew.Editing) && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing) ReadTyping();
+                else if (!_coop.ModalOverlayOpen) ReadPageWheel();
                 if (_place != Place.Closed && Time.unscaledTime >= _refreshAt) Refresh();
             }
             catch (Exception e) { Fail(e); }
@@ -476,6 +468,9 @@ namespace SailwindCoop.Runtime
             _lastPauseRowCount = -1;
             _settings?.Destroy();
             _windowEntry = null;
+            _pageTitle = null;
+            _prevRow = _nextRow = null;
+            _pagerShown = false;
             _pauseTitle = null;
             _pauseBody = null;
             _settingsUI = null;
@@ -601,20 +596,11 @@ namespace SailwindCoop.Runtime
             _window?.CloseHostSetup();
             _hostControlsPageScope = null;
             _hostControlsPage = 0;
+            _hostControlsOpen = false;
 #endif
             _place = Place.Closed;
             _typing = false;
-            _crewTypingRename = false;
-            _teams.Cancel();
-            _steamInvites = null;
-            _serversSubPageOpen = false;
-            _serversPageIndex = 0;
-            _crewSubPageOpen = false;
-            _crewPageIndex = 0;
-            _crewTransferBoatIndex = 0;
-            _crewRenameBoatIndex = 0;
-            _crewRenameVesselId = Guid.Empty;
-            _crewSellConfirmBoatIndex = 0;
+            CloseSubPages();
             ClearEndSessionConfirm();
             _worldOpenedViaMenuPause = false;
             _window.PageWantsLanSearch = false;
@@ -793,6 +779,7 @@ namespace SailwindCoop.Runtime
             GameObject backObj = page.Find("button back").gameObject;
             Swap(backObj, Back);
             TextMesh pageTitle = page.Find("bg (1)").GetComponentInChildren<TextMesh>(true);
+            _pageTitle = pageTitle;
             if (pageTitle != null)
                 pageTitle.text = "Co-op";
 
@@ -828,6 +815,8 @@ namespace SailwindCoop.Runtime
             _windowEntry.Root.transform.localPosition = new Vector3(0.55f, BackY, FrontZ);
             SetWidth(_windowEntry.Root.transform, 0.56f);
             SetLabel(_windowEntry.Root, "More (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")");
+
+            BuildPager(rowSource, page);
 
             for (int i = 0; i < Rows; i++)
             {
@@ -1228,17 +1217,7 @@ namespace SailwindCoop.Runtime
             if (_settings != null && _settings.Open) _settings.ClosePage();
             _place = place;
             _typing = false;
-            _crewTypingRename = false;
-            _teams.Cancel();
-            _steamInvites = null;
-            _serversSubPageOpen = false;
-            _serversPageIndex = 0;
-            _crewSubPageOpen = false;
-            _crewPageIndex = 0;
-            _crewTransferBoatIndex = 0;
-            _crewRenameBoatIndex = 0;
-            _crewRenameVesselId = Guid.Empty;
-            _crewSellConfirmBoatIndex = 0;
+            CloseSubPages();
             ClearEndSessionConfirm();
             _window.ClearStatus();
             _page.SetActive(true);
@@ -1250,14 +1229,19 @@ namespace SailwindCoop.Runtime
         private void Back()
         {
             if (_steamInvites != null) { ShowSteamInvites(_steamInvites.Back()); return; }
-            if (_crewTypingRename) { _crewTypingRename = false; _typing = false; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; Refresh(); return; }
-            if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
-            if (_crewSubPageOpen) { _teams.Cancel(); _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
+            if (_crew.Open)
+            {
+                _crew.Back();
+                PlayUiSound(UISounds.buttonBack);
+                Refresh();
+                return;
+            }
 #if EMBEDDED_HOST
             if (CloseRelayJoinPreview()) { Refresh(); return; }
             if (_editingHost != null) { EndHostField(); Refresh(); return; }
             if (_lanOptions != null) { _lanOptions = null; Refresh(); return; }
             if (_window.CloseHostSetup()) { Refresh(); return; }
+            if (_hostControlsOpen) { _hostControlsOpen = false; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
 #endif
             if (_typing) { _typing = false; Refresh(); return; }
             if (_serversSubPageOpen) { _serversSubPageOpen = false; _serversPageIndex = 0; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
@@ -1292,17 +1276,7 @@ namespace SailwindCoop.Runtime
             _window.CloseHostSetup();
 #endif
             _typing = false;
-            _crewTypingRename = false;
-            _teams.Cancel();
-            _steamInvites = null;
-            _serversSubPageOpen = false;
-            _serversPageIndex = 0;
-            _crewSubPageOpen = false;
-            _crewPageIndex = 0;
-            _crewTransferBoatIndex = 0;
-            _crewRenameBoatIndex = 0;
-            _crewRenameVesselId = Guid.Empty;
-            _crewSellConfirmBoatIndex = 0;
+            CloseSubPages();
             ClearEndSessionConfirm();
             _window.PageWantsLanSearch = false;
             if (_page != null) _page.SetActive(false);
@@ -1320,9 +1294,9 @@ namespace SailwindCoop.Runtime
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
 
-        private void TeleportFromSettings()
+        private void TeleportToBoat()
         {
-            _settings?.ClosePage();
+            if (!_coop.Teleport.Available || GameState.inBed) return;
             ClosePage();
             if (GameState.playing) Invoke("SettingsToGame");
             _coop.Teleport.Request();
@@ -1407,20 +1381,13 @@ namespace SailwindCoop.Runtime
         {
             Action action = row?.Action;
             if (action == null) return;
-            if (action != StartTyping && action != JoinTyped && action != KeepCrewRenameTyping)
-            {
-                _typing = false;
-                _crewTypingRename = false;
-            }
+            if (action != StartTyping && action != JoinTyped) _typing = false;
             action();
             _refreshAt = 0f;
         }
 
         private void StartTyping()
         {
-            _crewTypingRename = false;
-            _crewRenameBoatIndex = 0;
-            _crewRenameVesselId = Guid.Empty;
             _typing = true;
             _typedText = _window.UniversalJoinField ?? "";
             if (string.Equals(_typedText, "127.0.0.1", StringComparison.Ordinal))
@@ -1556,11 +1523,7 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_HOST
             if (_editingHost != null) { ReadHostField(); return; }
 #endif
-            if (_crewTypingRename)
-            {
-                ReadCrewRenameTyping();
-                return;
-            }
+            if (_crew.Editing) { ReadCrewTyping(); return; }
             if (Input.GetKeyDown(KeyCode.Escape)) { _typing = false; _typingEndedFrame = Time.frameCount; _refreshAt = 0f; return; }
             string field = _typedText ?? "";
             string before = field;
@@ -1600,6 +1563,7 @@ namespace SailwindCoop.Runtime
             // without a session (a guest whose session ended stays in the host's copy and may join again).
             _window.PageWantsLanSearch = true;
 
+            BeginPage();
             var rows = new List<Entry>();
             SpawnOptionsMsg spawnOptions = CurrentSpawnOptions();
             if (!ReferenceEquals(_activeSpawnOptions, spawnOptions))
@@ -1623,18 +1587,7 @@ namespace SailwindCoop.Runtime
                 (mode == CoopMenuUI.Mode.Joined || (mode == CoopMenuUI.Mode.Hosting && _window.ViewIsBubbleHosting));
             if (!canOpenCrewPage)
             {
-                _teams.Cancel();
-                _crewSubPageOpen = false;
-                _crewPageIndex = 0;
-                _crewTransferBoatIndex = 0;
-                _crewRenameBoatIndex = 0;
-                _crewRenameVesselId = Guid.Empty;
-                _crewSellConfirmBoatIndex = 0;
-                if (_crewTypingRename)
-                {
-                    _crewTypingRename = false;
-                    _typing = false;
-                }
+                _crew.Close();
             }
 
 #if !THUNDERSTORE
@@ -1751,16 +1704,15 @@ namespace SailwindCoop.Runtime
                 {
                     body = BuildSteamInvites(rows, out primary);
                 }
-                else if (_window.ViewDedicatedPlaying && _crewSubPageOpen)
+                else if (_window.ViewDedicatedPlaying && _crew.Open)
                 {
                     body = BuildCrewSubPage(rows, out primary);
                 }
                 else
                 {
-                    body = "Connected to server " + HostName() + "." +
-                           (_window.ViewDedicatedSummary.Length > 0 ? "\n" + _window.ViewDedicatedSummary : "") +
-                           (_window.ViewSharedWallet ? "\nShared crew wallet." : "");
-                    rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
+                    body = "Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : "");
+                    AddCrewEntries(rows);
+                    rows.Add(TeleportEntry());
                     rows.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
                     rows.Add(SettingsEntry());
                     primary = new Entry("Disconnect", () => RequestEndSessionConfirm(embedded: false));
@@ -1810,10 +1762,9 @@ namespace SailwindCoop.Runtime
                         _coop.Dedicated.SelectSpawnOption(option);
                 }));
             }
-            PaginateEntries(all, rows, ref _spawnPageIndex, delta => { _spawnPageIndex += delta; Refresh(); }, out int pages);
+            PaginateEntries(all, rows, ref _spawnPageIndex, delta => { _spawnPageIndex += delta; Refresh(); });
             return "Choose your starting location\n" +
-                   (options.CrewMode == 1 ? "Mode: Single Server Crew" : "Mode: Solo / Dynamic Teams") +
-                   (pages > 1 ? "\nPage " + (_spawnPageIndex + 1) + "/" + pages : "");
+                   (options.CrewMode == 1 ? "One crew for the whole server" : "Sail alone or form teams");
         }
 
         private void ShowSteamInvites(SteamInvitePicker picker)
@@ -1834,441 +1785,23 @@ namespace SailwindCoop.Runtime
                     int slot = i;
                     rows.Add(new Entry(picker.Label(slot), () => ShowSteamInvites(picker.Select(slot))));
                 }
-                if (picker.Page > 0)
-                    rows.Add(new Entry("< Previous page", () => ShowSteamInvites(picker.Move(-1))));
-                if (picker.Page + 1 < picker.Pages)
-                    rows.Add(new Entry("Next page >", () => ShowSteamInvites(picker.Move(1))));
+                SetPager(picker.Page, picker.Pages, delta => ShowSteamInvites(picker.Move(delta)));
+                _rowsFromTop = true;
             }
             primary = new Entry(picker.Primary, () =>
             {
                 if (_steamInvites == picker)
                     ShowSteamInvites(picker.Activate(_coop.Dedicated));
             });
-            return picker.Title + "\n" + picker.Message;
-        }
-
-        private void OpenCrewSubPage()
-        {
-#if EMBEDDED_HOST
-            _window?.CloseHostSetup();
-#endif
-            PlayUiSound(UISounds.buttonClick);
-            _crewSubPageOpen = true;
-            _crewPageIndex = 0;
-            _crewCreateSharedTreasury = false;
-            _crewTransferBoatIndex = 0;
-            _crewRenameBoatIndex = 0;
-            _crewRenameVesselId = Guid.Empty;
-            _crewTypingRename = false;
-            _crewSellConfirmBoatIndex = 0;
-            _typing = false;
-            Refresh();
-        }
-
-        private void KeepCrewRenameTyping() { _typing = true; _crewTypingRename = true; }
-
-        private void StartCrewRenameTyping(Guid vesselId, ushort boatIndex, string currentName)
-        {
-            _crewRenameVesselId = vesselId;
-            _crewRenameBoatIndex = boatIndex;
-            _typedText = currentName ?? "";
-            _typing = true;
-            _crewTypingRename = true;
-            _refreshAt = 0f;
-        }
-
-        private void SubmitCrewRenameTyped()
-        {
-            string clean = _typedText ?? "";
-            ushort boatIdx = _crewRenameBoatIndex;
-            Guid vesselId = _crewRenameVesselId;
-            _crewTypingRename = false;
-            _typing = false;
-            _crewRenameBoatIndex = 0;
-            _crewRenameVesselId = Guid.Empty;
-            if (boatIdx > 0 || vesselId != Guid.Empty)
-            {
-                _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                {
-                    Action = CrewActionKind.RenameVessel,
-                    TargetVesselId = vesselId,
-                    TargetBoatIndex = boatIdx,
-                    TextArg = clean,
-                });
-                _window.Status = "Renamed vessel #" + boatIdx;
-            }
-            Refresh();
-        }
-
-        private void CancelCrewRenameTyped()
-        {
-            _crewTypingRename = false;
-            _typing = false;
-            _crewRenameBoatIndex = 0;
-            _crewRenameVesselId = Guid.Empty;
-            Refresh();
-        }
-
-        private void ReadCrewRenameTyping()
-        {
-            if (Input.GetKeyDown(KeyCode.Escape))
-            {
-                _crewTypingRename = false;
-                _typing = false;
-                _typingEndedFrame = Time.frameCount;
-                _refreshAt = 0f;
-                return;
-            }
-            string field = _typedText ?? "";
-            string before = field;
-            bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            if (control && Input.GetKeyDown(KeyCode.V))
-                field += (GUIUtility.systemCopyBuffer ?? "").Replace("\r", "").Replace("\n", "").Trim();
-            foreach (char c in Input.inputString)
-            {
-                if (c == '\b') { if (field.Length > 0) field = field.Substring(0, field.Length - 1); }
-                else if (c == '\n' || c == '\r')
-                {
-                    _typedText = field;
-                    SubmitCrewRenameTyped();
-                    return;
-                }
-                else if (!char.IsControl(c)) field += c;
-            }
-            if (field.Length > VesselManifestDto.MaxCustomNameChars)
-                field = field.Substring(0, VesselManifestDto.MaxCustomNameChars);
-            if (field == before) return;
-            _typedText = field;
-            _refreshAt = 0f;
-        }
-
-        private string BuildCrewSubPage(List<Entry> rows, out Entry primary)
-        {
-            CrewRosterStateMsg roster = _window.ViewCrewRoster;
-            if (roster == null)
-            {
-                _teams.Cancel();
-                _crewSubPageOpen = false;
-                primary = new Entry("Back", Back);
-                return "Crew state is not available yet.";
-            }
-
-            if (_crewTypingRename)
-            {
-                string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
-                rows.Add(new Entry("Name: " + Tail(_typedText ?? "", RowWidth - 8) + caret, KeepCrewRenameTyping));
-                rows.Add(new Entry("Save name", SubmitCrewRenameTyped));
-                rows.Add(new Entry("Cancel rename", CancelCrewRenameTyped));
-                primary = new Entry("Back", CancelCrewRenameTyped);
-                return "Rename boat #" + _crewRenameBoatIndex + "\nType new name and press Enter (blank clears).\nEsc cancels.";
-            }
-
-            BoatCrewOwnerDto[] ownedBoats = _window.ViewOwnedBoats ?? Array.Empty<BoatCrewOwnerDto>();
-            CrewMemberDto[] members = roster.Members ?? Array.Empty<CrewMemberDto>();
-            CrewInviteDto[] invites = roster.PendingInvites ?? Array.Empty<CrewInviteDto>();
-            OnlinePlayerEntryDto[] onlinePlayers = roster.OnlinePlayers ?? Array.Empty<OnlinePlayerEntryDto>();
-            bool isSingleMode = roster.CrewMode == 1;
-            bool isLeader = roster.LeaderPlayerId == Guid.Empty || roster.LeaderPlayerId == roster.LocalPlayerId;
-            bool sharedTreasuryActive = roster.UseSharedTreasury && (isSingleMode || !roster.IsSoloCrew || members.Length > 1);
-
-            if (_crewTransferBoatIndex != 0 && !isSingleMode)
-            {
-                BoatCrewOwnerDto transferBoat = null;
-                for (int i = 0; i < ownedBoats.Length; i++)
-                {
-                    if (ownedBoats[i] != null && ownedBoats[i].BoatIndex == _crewTransferBoatIndex)
-                    {
-                        transferBoat = ownedBoats[i];
-                        break;
-                    }
-                }
-                if (transferBoat == null || ownedBoats.Length < 2)
-                {
-                    _crewTransferBoatIndex = 0;
-                    _crewPageIndex = 0;
-                }
-                else
-                {
-                    var targets = new List<Entry>();
-                    for (int j = 0; j < onlinePlayers.Length; j++)
-                    {
-                        OnlinePlayerEntryDto tp = onlinePlayers[j];
-                        if (tp == null || tp.CrewId == roster.CrewId || tp.CrewId == Guid.Empty) continue;
-                        OnlinePlayerEntryDto picked = tp;
-                        targets.Add(new Entry("To: " + picked.Name + " (" + (picked.IsSolo ? "Solo" : picked.CrewName) + ")", () =>
-                        {
-                            _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                            {
-                                Action = CrewActionKind.TransferVesselToCrew,
-                                TargetVesselId = transferBoat.VesselId,
-                                TargetBoatIndex = transferBoat.BoatIndex,
-                                TargetPlayerId = picked.PlayerId,
-                                TextArg = picked.CrewId.ToString("N"),
-                            });
-                            _crewTransferBoatIndex = 0;
-                            _crewPageIndex = 0;
-                            Refresh();
-                        }));
-                    }
-                    if (targets.Count == 0)
-                        targets.Add(new Entry("No other online crews", () => { }, enabled: false));
-
-                    PaginateCrewEntries(targets, rows, out int tpCount);
-                    primary = new Entry("Cancel transfer", () => { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); });
-                    return "Transfer vessel #" + transferBoat.BoatIndex + " (p." + (_crewPageIndex + 1) + "/" + tpCount + ")\nPick a sailor's crew:";
-                }
-            }
-
-            var allEntries = new List<Entry>();
-            _teams.Sync(roster);
-            foreach (var choice in _teams.Options(roster))
-            {
-                allEntries.Add(new Entry(choice.Label, () =>
-                {
-                    _teams.Choose(_coop.Dedicated, roster, choice);
-                    _crewPageIndex = 0;
-                    Refresh();
-                }, choice.Request != null || _teams.Confirming));
-            }
-            if (_teams.Confirming)
-            {
-                rows.AddRange(allEntries);
-                primary = new Entry("Back", () => { _teams.Cancel(); Refresh(); });
-                return _teams.Prompt(roster);
-            }
-
-            if (!isSingleMode && roster.IsSoloCrew)
-            {
-                for (int i = 0; i < invites.Length; i++)
-                {
-                    CrewInviteDto inv = invites[i];
-                    if (inv == null) continue;
-                    uint invId = inv.InviteId;
-                    allEntries.Add(new Entry("Accept: " + inv.FromPlayerName + " -> " + inv.CrewName, () =>
-                    {
-                        _teams.Choose(_coop.Dedicated, roster, new TeamMenu.Choice("Join " + inv.CrewName,
-                            new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invId }));
-                        Refresh();
-                    }));
-                    allEntries.Add(new Entry("Decline: " + inv.CrewName, () =>
-                    {
-                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.DeclineInvite, InviteId = invId });
-                        Refresh();
-                    }));
-                }
-            }
-
-            if (roster.CanClaimStarterBoat)
-            {
-                allEntries.Add(new Entry("Claim Starter Boat (Starter Port)", () =>
-                {
-                    _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                    {
-                        Action = CrewActionKind.ClaimStarterBoat,
-                    });
-                    _window.Status = "Requesting starter boat...";
-                    Refresh();
-                }));
-            }
-
-            bool canManageFleet = isSingleMode || isLeader;
-            bool canMutateMultiBoat = canManageFleet && ownedBoats.Length >= 2;
-            for (int i = 0; i < ownedBoats.Length; i++)
-            {
-                BoatCrewOwnerDto boat = ownedBoats[i];
-                if (boat == null) continue;
-                string disp = !string.IsNullOrEmpty(boat.VesselName)
-                    ? boat.VesselName
-                    : WorldServer.WorldServerHost.DescribeBoatSceneIndex(boat.PrefabIndex);
-                BoatCrewOwnerDto b = boat;
-                if (roster.AllowCrewVesselTeleport && (isSingleMode || !b.PrivateControls || b.IsPersonalOwner))
-                {
-                    string hintSuffix = !string.IsNullOrEmpty(b.LocationHint) ? " (" + b.LocationHint + ")" : "";
-                    allEntries.Add(new Entry("Join #" + b.BoatIndex + " " + disp + hintSuffix, () =>
-                    {
-                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = b.VesselId });
-                        _window.Status = "Requested join to vessel #" + b.BoatIndex;
-                        ClosePage();
-                        Invoke("SettingsToGame");
-                    }));
-                }
-                if (canManageFleet)
-                {
-                    allEntries.Add(new Entry("Rename #" + b.BoatIndex + " (" + disp + ")", () => StartCrewRenameTyping(b.VesselId, b.BoatIndex, b.VesselName)));
-                    if (canMutateMultiBoat && !isSingleMode)
-                        allEntries.Add(new Entry("Transfer #" + b.BoatIndex + " (" + disp + ")", () => { _crewTransferBoatIndex = b.BoatIndex; _crewPageIndex = 0; Refresh(); }));
-                    if (canMutateMultiBoat && b.SellRefundGold > 0)
-                    {
-                        bool confirming = _crewSellConfirmBoatIndex == b.BoatIndex && Time.unscaledTime < _crewSellConfirmUntil;
-                        allEntries.Add(new Entry(
-                            confirming ? "Confirm Sell #" + b.BoatIndex + " (+" + b.SellRefundGold + "G)" : "Sell #" + b.BoatIndex + " (+" + b.SellRefundGold + "G)",
-                            () =>
-                            {
-                                if (_crewSellConfirmBoatIndex == b.BoatIndex && Time.unscaledTime < _crewSellConfirmUntil)
-                                {
-                                    _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                                    {
-                                        Action = CrewActionKind.SellVessel,
-                                        TargetVesselId = b.VesselId,
-                                        TargetBoatIndex = b.BoatIndex,
-                                    });
-                                    _crewSellConfirmBoatIndex = 0;
-                                    _window.Status = "Selling vessel #" + b.BoatIndex;
-                                }
-                                else
-                                {
-                                    _crewSellConfirmBoatIndex = b.BoatIndex;
-                                    _crewSellConfirmUntil = Time.unscaledTime + 5f;
-                                }
-                                Refresh();
-                            }));
-                    }
-                }
-            }
-
-            if (sharedTreasuryActive)
-            {
-                for (int c = 0; c < 4; c++)
-                {
-                    int rAmt = roster.PersonalReserve != null && c < roster.PersonalReserve.Length ? roster.PersonalReserve[c] : 0;
-                    if (rAmt <= 0) continue;
-                    int regIdx = c;
-                    int depAmt = rAmt;
-                    allEntries.Add(new Entry("Deposit +" + depAmt + " " + FormatCompactCurrencyLabel(regIdx), () =>
-                    {
-                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                        {
-                            Action = CrewActionKind.DepositToTreasury,
-                            CurrencyRegion = (byte)regIdx,
-                            Amount = depAmt,
-                        });
-                        Refresh();
-                    }));
-                }
-            }
-
-            if (!isSingleMode && sharedTreasuryActive && isLeader)
-            {
-                for (int c = 0; c < 4; c++)
-                {
-                    int tAmt = roster.Treasury != null && c < roster.Treasury.Length ? roster.Treasury[c] : 0;
-                    if (tAmt <= 0) continue;
-                    int regIdx = c;
-                    int wdAmt = tAmt;
-                    allEntries.Add(new Entry("Withdraw -" + wdAmt + " " + FormatCompactCurrencyLabel(regIdx), () =>
-                    {
-                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                        {
-                            Action = CrewActionKind.WithdrawFromTreasury,
-                            CurrencyRegion = (byte)regIdx,
-                            Amount = wdAmt,
-                        });
-                        Refresh();
-                    }));
-                }
-            }
-
-            if (!isSingleMode)
-            {
-                if (roster.IsSoloCrew)
-                {
-                    allEntries.Add(new Entry(_crewCreateSharedTreasury ? "New team: Shared treasury" : "New team: Personal wallets", () =>
-                    {
-                        _crewCreateSharedTreasury = !_crewCreateSharedTreasury;
-                        Refresh();
-                    }));
-                    allEntries.Add(new Entry("Create Team", () =>
-                    {
-                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                        {
-                            Action = CrewActionKind.CreateOrRename,
-                            TextArg = "",
-                            BoolArg = _crewCreateSharedTreasury,
-                        });
-                        Refresh();
-                    }));
-                }
-                else
-                {
-                    if (isLeader)
-                    {
-                        bool nextShared = !roster.UseSharedTreasury;
-                        allEntries.Add(new Entry(roster.UseSharedTreasury ? "Treasury: Shared (switch off)" : "Treasury: Personal (switch ON)", () =>
-                        {
-                            _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                            {
-                                Action = CrewActionKind.SetSharedTreasury,
-                                BoolArg = nextShared,
-                            });
-                            Refresh();
-                        }));
-                    }
-                    if (roster.LeaderPlayerId == roster.LocalPlayerId && roster.LocalPlayerId != Guid.Empty)
-                    {
-                        foreach (CrewMemberDto member in members)
-                        {
-                            if (member == null || member.PlayerId == Guid.Empty || member.PlayerId == roster.LocalPlayerId || member.IsLeader)
-                                continue;
-                            AddMemberAction(allEntries, roster, "Promote " + member.Name, CrewActionKind.PromoteLeader, member.PlayerId);
-                            AddMemberAction(allEntries, roster, "Remove " + member.Name, CrewActionKind.KickMember, member.PlayerId);
-                        }
-                    }
-                    allEntries.Add(new Entry("Leave Crew to Solo", () =>
-                    {
-                        _teams.Choose(_coop.Dedicated, roster, new TeamMenu.Choice("Leave team",
-                            new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo }));
-                        _crewPageIndex = 0;
-                        Refresh();
-                    }));
-                }
-
-                if (roster.IsSoloCrew || isLeader)
-                {
-                    for (int i = 0; i < onlinePlayers.Length; i++)
-                    {
-                        OnlinePlayerEntryDto p = onlinePlayers[i];
-                        if (p == null || !p.IsSolo || p.PlayerId == roster.LocalPlayerId || p.CrewId == roster.CrewId) continue;
-                        OnlinePlayerEntryDto invTarget = p;
-                        allEntries.Add(new Entry("Invite " + invTarget.Name + " (" + (invTarget.IsSolo ? "Solo" : invTarget.CrewName) + ")", () =>
-                        {
-                            _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                            {
-                                Action = CrewActionKind.InvitePlayer,
-                                TargetPlayerId = invTarget.PlayerId,
-                            });
-                            Refresh();
-                        }));
-                    }
-                }
-            }
-
-            PaginateCrewEntries(allEntries, rows, out int pageCount);
-            primary = new Entry("Back", Back);
-
-            string crewTitle = isSingleMode ? "Single Server Crew" : (roster.IsSoloCrew ? "Independent Sailor" : roster.CrewName);
-            string walletLine = sharedTreasuryActive
-                ? "Treasury: " + FormatCompactCurrencies(roster.Treasury)
-                : "Wallet: " + FormatCompactCurrencies(roster.PersonalCurrencies);
-            string thirdLine = HasPositiveCurrencies(roster.PersonalReserve)
-                ? "Reserve: " + FormatCompactCurrencies(roster.PersonalReserve)
-                : ("Members: " + members.Length + " | Fleet: " + ownedBoats.Length);
-            return crewTitle + " (p." + (_crewPageIndex + 1) + "/" + pageCount + ")\n" + walletLine + "\n" + thirdLine;
-        }
-
-        private void AddMemberAction(List<Entry> rows, CrewRosterStateMsg roster, string label, CrewActionKind action, Guid playerId)
-        {
-            rows.Add(new Entry(label, () =>
-            {
-                _teams.Choose(_coop.Dedicated, roster, new TeamMenu.Choice(label,
-                    new CrewActionRequestMsg { Action = action, TargetPlayerId = playerId }));
-                Refresh();
-            }));
+            _heading = "Invite";
+            return picker.Message;
         }
 
         private void OpenServersSubPage()
         {
             PlayUiSound(UISounds.buttonClick);
             _serversSubPageOpen = true;
+            _serverRows.Clear();
             _serversPageIndex = 0;
             _typing = false;
             Refresh();
@@ -2281,64 +1814,10 @@ namespace SailwindCoop.Runtime
             StartTyping();
         }
 
-        private void PaginateCrewEntries(List<Entry> allEntries, List<Entry> rows, out int pageCount)
-            => PaginateEntries(allEntries, rows, ref _crewPageIndex, delta => { _crewPageIndex += delta; Refresh(); }, out pageCount);
-
-        private void PaginateEntries(List<Entry> allEntries, List<Entry> rows, ref int pageIndex, Action<int> stepPage, out int pageCount)
-        {
-            if (allEntries.Count <= Rows)
-            {
-                pageCount = 1;
-                pageIndex = 0;
-                rows.AddRange(allEntries);
-                return;
-            }
-            const int pageSize = Rows - 2;
-            pageCount = Math.Max(1, (allEntries.Count + pageSize - 1) / pageSize);
-            if (pageIndex >= pageCount) pageIndex = pageCount - 1;
-            if (pageIndex < 0) pageIndex = 0;
-            int start = pageIndex * pageSize;
-            int end = Math.Min(allEntries.Count, start + pageSize);
-            for (int i = start; i < end; i++)
-                rows.Add(allEntries[i]);
-            if (pageIndex > 0)
-            {
-                int prevLabel = pageIndex;
-                int totalPages = pageCount;
-                rows.Add(new Entry("< Prev page (" + prevLabel + "/" + totalPages + ")", () => stepPage(-1)));
-            }
-            if (pageIndex + 1 < pageCount)
-            {
-                int nextLabel = pageIndex + 2;
-                int totalPages = pageCount;
-                rows.Add(new Entry("Next page > (" + nextLabel + "/" + totalPages + ")", () => stepPage(1)));
-            }
-        }
-
-        private static bool HasPositiveCurrencies(int[] values)
-        {
-            if (values == null) return false;
-            for (int i = 0; i < values.Length; i++)
-                if (values[i] > 0) return true;
-            return false;
-        }
-
         private static string FormatCompactCurrencyLabel(int index)
         {
             try { return PlayerGold.GetCurrencySymbol(index); }
             catch { return new[] { "AL", "EM", "AE", "FF" }[Math.Max(0, Math.Min(3, index))]; }
-        }
-
-        private static string FormatCompactCurrencies(int[] values)
-        {
-            if (values == null || values.Length == 0) return "0";
-            var sb = new StringBuilder();
-            for (int i = 0; i < Math.Min(4, values.Length); i++)
-            {
-                if (i > 0) sb.Append(" ");
-                sb.Append(FormatCompactCurrencyLabel(i)).Append(':').Append(values[i]);
-            }
-            return sb.ToString();
         }
 
         private string JoinList(List<Entry> rows, out Entry primary, bool world)
@@ -2363,73 +1842,51 @@ namespace SailwindCoop.Runtime
                 return "Co-op is unavailable: " + PatchHealth.Blocker;
             }
 
-            int unverifiedSavedCount = 0;
-            List<Entry> available = !_typing ? CollectAvailableServers(canJoin, out unverifiedSavedCount) : null;
-
-            if (!_typing && _serversSubPageOpen)
-            {
-                if (available == null || available.Count == 0)
-                {
-                    _serversSubPageOpen = false;
-                    _serversPageIndex = 0;
-                }
-                else
-                {
-                    PaginateEntries(available, rows, ref _serversPageIndex, delta => { _serversPageIndex += delta; Refresh(); }, out int pageCount);
-                    primary = new Entry("Join by address", StartTypingFromServers, canJoin);
-                    return ServerListHeading(available.Count, unverifiedSavedCount) +
-                           (pageCount > 1 ? " - page " + (_serversPageIndex + 1) + "/" + pageCount : "") + ":";
-                }
-            }
-
-            var fixedRows = new List<Entry>();
-#if EMBEDDED_HOST
-            if (!_typing && !world && _window.CanOfferHostPreview)
-                fixedRows.Add(new Entry("Host a world", () => { CloseRelayJoinPreview(); _window.OpenHostSetup(); Refresh(); }, canJoin));
-            if (!_typing && !world && canJoin && CanUseRelayJoinPreview())
-                fixedRows.Add(new Entry("Receive Steam invite...", OpenRelayJoinPreview));
-#endif
-            string field = _typing ? (_typedText ?? "") : (_window.UniversalJoinField ?? "");
-            string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
-            if (_typing) fixedRows.Add(new Entry("Address: " + Tail(field, RowWidth - 10) + caret, JoinTyped, canJoin));
-            if (!_typing) fixedRows.Add(SettingsEntry());
-
-            int room = Rows - fixedRows.Count;
-            if (!_typing && available != null && room > 0)
-            {
-                if (available.Count <= room)
-                {
-                    rows.AddRange(available);
-                }
-                else
-                {
-                    int direct = Math.Max(0, room - 1);
-                    for (int i = 0; i < direct && i < available.Count; i++)
-                        rows.Add(available[i]);
-                    rows.Add(new Entry("All servers (" + available.Count + ") >", OpenServersSubPage));
-                }
-            }
-
-            string body;
             if (_typing)
-                body = "Enter a server address (IP or domain, with optional port) or paste a Steam server invite. Leave blank for this PC.";
-            else if (available != null && available.Count > 0)
-                body = ServerListHeading(available.Count, unverifiedSavedCount) + ":";
+            {
+                string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
+                rows.Add(new Entry("Address: " + Tail(_typedText ?? "", RowWidth - 10) + caret, JoinTyped, canJoin));
+                return "Enter a server address (IP or domain, with optional port) or paste a Steam server invite. Leave blank for this PC.";
+            }
+
+            var keys = new List<string>();
+            List<Entry> available = CollectAvailableServers(canJoin, keys, out int unverifiedSavedCount);
+            if (_serversSubPageOpen)
+            {
+                _heading = "Servers";
+                _rowsFromTop = true;
+                List<Entry> shown = _serverRows.Arrange(keys, available, gone => new Entry(
+                    gone.Label.EndsWith(" (gone)", StringComparison.Ordinal) ? gone.Label : Clip(gone.Label, RowWidth - 7) + " (gone)", null, false));
+                PaginateEntries(shown, rows, ref _serversPageIndex, delta => { _serversPageIndex += delta; Refresh(); });
+                primary = new Entry("Join by address", StartTypingFromServers, canJoin);
+                return available.Count > 0 ? ServerListHeading(available.Count, unverifiedSavedCount)
+                    : "Looking for servers and friends... Use 'Join by address' to connect to a remote server.";
+            }
+
+            // Fixed places: an entry that appears later must not move the others under the pointer.
+            string last = _window.ViewSavedTarget.Replace(" (dedicated)", "");
+            rows.Add(last.Length > 0 ? new Entry("Join again: " + last, _window.JoinSaved, canJoin) : default(Entry));
+            rows.Add(new Entry("Servers (" + available.Count + ")", OpenServersSubPage));
+            if (world) rows.Add(TeleportEntry());
+#if EMBEDDED_HOST
             else
-                body = "Looking for servers and friends... Use 'Join by address' to connect to a remote server.";
-
-            if (!_typing && _window.ViewClientSlot > 0)
-                body = "[Client #" + (_window.ViewClientSlot + 1) + ": " + _coop.LocalPlayerName + "] " + body;
-
-            rows.AddRange(fixedRows);
-            return body;
+            {
+                rows.Add(new Entry("Host a world", () => { CloseRelayJoinPreview(); _window.OpenHostSetup(); Refresh(); },
+                    canJoin && _window.CanOfferHostPreview));
+                rows.Add(new Entry("Receive Steam invite...", OpenRelayJoinPreview, canJoin && CanUseRelayJoinPreview()));
+            }
+#endif
+            rows.Add(SettingsEntry());
+            string body = world ? "Choose a server to join." : "Join a server or host your own world.";
+            return _window.ViewClientSlot > 0
+                ? "[Client #" + (_window.ViewClientSlot + 1) + ": " + _coop.LocalPlayerName + "] " + body : body;
         }
 
         private static string ServerListHeading(int total, int unverifiedSavedCount)
             => (unverifiedSavedCount == 0 ? "Available servers" :
                 unverifiedSavedCount == total ? "Saved servers" : "Servers and friends") + " (" + total + ")";
 
-        private List<Entry> CollectAvailableServers(bool canJoin, out int unverifiedSavedCount)
+        private List<Entry> CollectAvailableServers(bool canJoin, List<string> keys, out int unverifiedSavedCount)
         {
             var list = new List<Entry>();
             unverifiedSavedCount = 0;
@@ -2442,6 +1899,7 @@ namespace SailwindCoop.Runtime
                 LanHost host = hosts[i];
                 bool sameProtocol = Protocol.CanJoinAdvertised(host.ProtocolVersion, host.IsDedicated);
                 bool full = host.Players >= host.MaxPlayers;
+                keys.Add(LiveHostKey(host));
                 list.Add(new Entry(FormatLanHostRow(host),
                                    () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full));
             }
@@ -2453,6 +1911,7 @@ namespace SailwindCoop.Runtime
                 foreach (SteamFriendInfo friend in liveFriends)
                 {
                     if (!friend.Hosting) continue;
+                    string rowKey = "steam:" + friend.Id;
                     if (friend.IsDedicated && !string.IsNullOrEmpty(friend.DedicatedHost) && friend.DedicatedPort > 0)
                     {
                         if (IsEndpointLive(friend.DedicatedHost, friend.DedicatedPort, hosts, _coop.LanSearch))
@@ -2460,8 +1919,10 @@ namespace SailwindCoop.Runtime
                         string key = friend.DedicatedHost.Trim() + ":" + friend.DedicatedPort;
                         if (!seenDedicatedFriends.Add(key))
                             continue;
+                        rowKey = key;
                     }
                     SteamFriendInfo chosen = friend;
+                    keys.Add(rowKey);
                     list.Add(new Entry(FormatSteamFriendRow(chosen),
                                        () => _window.JoinFriend(chosen), canJoin && CoopMenuUI.CanJoinSteamFriend(chosen)));
                 }
@@ -2486,11 +1947,24 @@ namespace SailwindCoop.Runtime
                 if (name.Length > RowWidth - prefix.Length - suffix.Length)
                     name = name.Substring(0, RowWidth - prefix.Length - suffix.Length - 1) + ".";
                 SavedHostEntry selected = entry;
+                keys.Add(EndpointKey(entry.Address, entry.Port));
                 list.Add(new Entry(prefix + name + suffix, () => _window.JoinBookmark(selected), canJoin));
                 unverifiedSavedCount++;
             }
 
             return list;
+        }
+
+        private static string EndpointKey(string address, int port) => (address ?? "").Trim() + ":" + port;
+
+        // A saved server that starts to answer stays in its row, also when it was saved by name.
+        private string LiveHostKey(LanHost host)
+        {
+            foreach (SavedHostEntry saved in _window.ViewBookmarks ?? Array.Empty<SavedHostEntry>())
+                if (saved != null && _coop.LanSearch != null && _coop.LanSearch.TryGetLiveHost(saved.Address, saved.Port, out LanHost live) &&
+                    live.SessionId == host.SessionId)
+                    return EndpointKey(saved.Address, saved.Port);
+            return EndpointKey(host.Address, host.Port);
         }
 
         private static bool IsEndpointLive(string address, int port, LanHost[] liveHosts, LanSearch lanSearch)
@@ -2539,23 +2013,25 @@ namespace SailwindCoop.Runtime
         private string Hosting(List<Entry> rows, out Entry primary)
         {
 #if EMBEDDED_HOST
-            if (_window.PreviewHosting && !_crewSubPageOpen) return HostControls(rows, out primary);
+            if (_window.PreviewHosting && !_crew.Open) return HostControls(rows, out primary);
 #endif
             if (!_window.ViewIsBubbleHosting)
             {
                 primary = default;
                 return "No local WorldServer is running.";
             }
-            if (_crewSubPageOpen)
+            if (_crew.Open)
                 return BuildCrewSubPage(rows, out primary);
-            rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
+            var actions = new List<Entry>();
+            AddCrewEntries(actions);
             bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
-            rows.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
-            rows.Add(new Entry(_window.ViewBubbleAcceptingClients ? "Access: Open" : "Access: Locked", _window.ToggleAccepting));
-            rows.Add(_window.ViewBubbleHasSourceSave
+            actions.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
+            actions.Add(new Entry(_window.ViewBubbleAcceptingClients ? "Access: Open" : "Access: Locked", _window.ToggleAccepting));
+            actions.Add(_window.ViewBubbleHasSourceSave
                 ? new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave())
                 : new Entry("Save checkpoint", () => _coop.SaveEmbeddedBubbleWorldCheckpoint()));
-            rows.Add(SettingsEntry());
+            actions.Add(SettingsEntry());
+            PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); });
             primary = new Entry("Stop server", () => RequestEndSessionConfirm(embedded: true));
             string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
                 ? ("Steam: steam:" + _window.ViewBubbleSteamId)
@@ -2582,21 +2058,26 @@ namespace SailwindCoop.Runtime
 
         private void Show(string body, List<Entry> rows, Entry primary)
         {
-            _body.text = Wrap(body, BodyWidth, BodyLines);
-            // The list is anchored at the bottom: what is always offered stays in one place.
-            int first = Rows - Mathf.Min(rows.Count, Rows);
+            if (_pageTitle != null) _pageTitle.text = _heading;
+            _body.text = Wrap(WithPageNumber(body), BodyWidth, BodyLines);
+            // What is always offered stays at the bottom; an open list grows downwards instead.
+            int first = _rowsFromTop ? 0 : Rows - Mathf.Min(rows.Count, Rows);
+            _layoutChanged = false;
             for (int i = 0; i < Rows; i++)
             {
                 int index = i - first;
                 Fill(_rows[i], index >= 0 && index < rows.Count ? rows[index] : default(Entry));
             }
             Fill(_primary, primary);
+            ShowPager();
+            // Colliders of a paused world do not follow by themselves.
+            if (_layoutChanged && !Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
 
-        private static void Fill(Row row, Entry entry)
+        private void Fill(Row row, Entry entry)
         {
             bool shown = entry.Label != null;
-            if (row.Root.activeSelf != shown) row.Root.SetActive(shown);
+            if (row.Root.activeSelf != shown) { row.Root.SetActive(shown); _layoutChanged = true; }
             row.Action = entry.Enabled ? entry.Action : null;
             if (!shown) return;
             row.Text.text = Clip(entry.Label, RowWidth);

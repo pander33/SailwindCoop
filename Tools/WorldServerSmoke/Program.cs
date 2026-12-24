@@ -896,6 +896,10 @@ internal static partial class Program
                 () => TestIteration2Regressions(tempRoot));
             Test("Dedicated Full-edition mod sharing: panel/flat discovery, PE metadata, live UDP chunk download, PinFirst guard, reload-mods, and legacy compat",
                 () => TestDedicatedModSharingAndLiveUdpDownload(tempRoot));
+            Test("3D crew menu: boats and money by object, questions with a safe default, one team page", TestCrewMenuPages);
+            Test("3D crew menu: players keep their rows; voice, items and removal act on the chosen player only", TestCrewMenuPlayers);
+            Test("3D crew menu: invitations, applications, naming and pages of a former crew", TestCrewMenuTeams);
+            Test("3D menu lists keep their rows while open", TestStableList);
             Test("Starter boat plan (Items 1, 4, 5): SoloTeams guest join, ClaimStarterBoat at starter port, 1-per-player limit, idle storage with cargo + berth reuse + auto-restore, and WST4/PRO4 persistence",
                 () => TestStarterBoatGuestJoinClaimLimitAndIdleStorage(tempRoot));
             Test("Vessel deck item coordinate contract: hull-local wire <-> body-local DB/SavePrefabData/SettledItems/DeckItems round-trip without +1.55m/270-deg drift",

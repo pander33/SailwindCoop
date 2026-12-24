@@ -472,23 +472,7 @@ namespace SailwindCoop.Runtime
 
         private void CycleMicDevice(int delta)
         {
-            string[] devices = _viewVoiceDevices;
-            int total = 1 + (devices != null ? devices.Length : 0);
-            int curIdx = 0;
-            if (!string.IsNullOrEmpty(_viewVoiceDevice) && devices != null)
-            {
-                for (int i = 0; i < devices.Length; i++)
-                {
-                    if (string.Equals(devices[i], _viewVoiceDevice, StringComparison.Ordinal))
-                    {
-                        curIdx = i + 1;
-                        break;
-                    }
-                }
-            }
-            int nextIdx = (curIdx + delta) % total;
-            if (nextIdx < 0) nextIdx += total;
-            Plugin.Cfg.VoiceInputDevice.Value = nextIdx == 0 ? "" : devices[nextIdx - 1];
+            Plugin.Cfg.VoiceInputDevice.Value = CoopSettingsLogic.NextInputDevice(_viewVoiceDevices, _viewVoiceDevice, delta);
         }
 
         private void DrawControlsSettings()

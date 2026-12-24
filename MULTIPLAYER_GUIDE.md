@@ -58,7 +58,9 @@ updatable mods from the server. The title of the status overlay shows the editio
   repository; only those that answer are shown. To turn the list off, set
   `Network.PublicServers = false` in `BepInEx/config/com.sailwind.coop.cfg`.
 - Select **Settings** on the Co-op page to open **Co-op Settings** (**General**, **Audio**,
-  **Controls**). These settings are also available in the pause menu under **Co-op -> Settings**.
+  **Voice**, **Controls**). These settings are also available in the pause menu under **Co-op -> Settings**.
+- The Co-op page keeps your last server on top as **Join again**; all other servers and friends are
+  under **Servers**. Turn the pages of a long list with **< Prev** / **Next >** or the mouse wheel.
 - Press **F8** (the **Co-op menu** key) to open the **Sailwind Co-op** window for joining again,
   the **Teams** page, **Teleport to boat**, settings and diagnostics. The Co-op page shows
   **More (F8)** for the same window.
@@ -86,10 +88,11 @@ Hosting is new and still being tested. Keep backups of worlds you care about.
    - **LAN / VPN**: players who can reach your address. Choose the UDP port, the player limit and
      whether the world is shown in the LAN search. Allow the port in your firewall.
    - **Steam friends**: friends you invite with **Invite via Steam**. A friend first opens **Receive
-     Steam invite...** in the **F8** window. Steam must be running for both of you.
+     Steam invite...** on the **Co-op** page or in the **F8** window. Steam must be running for both of you.
 4. Set a **Passcode** if you want one, then choose **Host new world** or **Continue**.
-5. While you host, the **Co-op** page of the pause menu has **Lock session**, **Pause world**,
-   **Save checkpoint** and **Save and stop...**.
+5. While you host, the **Co-op** page of the pause menu has **Save and stop...**, and
+   **Invite, lock, save...** has **Invite via Steam**, **Lock session**, **Pause world** and
+   **Save checkpoint**.
 
 Finish with **Save and stop...**: it saves the world and disconnects everyone. Next time choose the
 same world and **Continue**.
@@ -107,9 +110,9 @@ same world and **Continue**.
 ## Economy
 
 New Dedicated worlds start with personal wallets. When creating a team in **Teams**, choose
-**New team: Personal wallets** or **New team: Shared treasury**. In the F8 window, use
+**Money: personal wallets** or **Money: shared treasury**. In the F8 window, use
 **Shared Treasury: ON/off** with **Form Crew**. A team leader can change the choice later in
-**Teams**. The F8 **SESSION** card has no wallet toggle.
+**Teams -> Team settings**. The F8 **SESSION** card has no wallet toggle.
 
 **Shared treasury.** The server keeps team funds separately from each player's personal reserves.
 Actions paid from that treasury affect the team balance, not another player's personal wallet.
@@ -319,7 +322,7 @@ Player position is synchronized in either boat-local or world-real coordinates.
 
 - Walking on the same boat is the best-supported case.
 - Disembarking to land is supported through player pose sync.
-- **Teleport to boat** (**F8**, or **Co-op -> Settings -> General**) puts you back on a deck if you
+- **Teleport to boat** (**Escape -> Co-op**, or **F8**) puts you back on a deck if you
   fell overboard or the boat left without you. It picks the boat you last stood on, otherwise the
   bubble leader's boat, then another nearby eligible crew boat, and places you where you last
   stood, next to the crew, or amidships. A rope end, anchor or winch in your hand is released
@@ -377,8 +380,9 @@ Spatial voice travels with your Co-op session. You do not need a separate Steam 
   voice activity detection (`Voice.VoiceOpenMic`), or **Mic Off**. Switch modes, pick a
   microphone, toggle the optional **Noise filter** (RNNoise neural noise suppression,
   `Voice.VoiceNoiseSuppression`, off by default), adjust **Mic gain** and **Open-mic gate**, or
-  verify your input locally with **Test Mic** under **F8 -> Settings (show) -> VOICE CHAT** (key
-  sliders and toggles are also in **Co-op -> Settings -> Audio** and **Controls**).
+  verify your input locally with **Test Mic** under **F8 -> Settings (show) -> VOICE CHAT**. The
+  same is in **Co-op -> Settings -> Voice**, where the test is **Test microphone**; the keys are in
+  **Controls**.
 - **3D range & acoustics:** normal voice carries up to ~55 m; holding the optional **Shout** key
   (`Voice.VoiceShoutKey`) extends range up to ~120 m with a focused shout tone and a free-hand
   cupping gesture. Diving underwater muffles speech on both the speaker and listener sides. With
@@ -387,7 +391,8 @@ Spatial voice travels with your Co-op session. You do not need a separate Steam 
   gear, and voice chat are muffled smoothly through ship decks, cabin walls, closed hatches/doors,
   and island buildings.
 - **Per-crewmate controls:** mute or scale any crewmate from `0%` to `200%` in the **CREW** list
-  under **F8 -> Teams**; preferences persist in
+  under **F8 -> Teams**, or choose any player in **Co-op -> Players** and use **Mute** and **Voice
+  volume** (`50%` to `200%`); preferences persist in
   `BepInEx/config/SailwindCoop/voice_peers.txt`.
 - **Speaking visuals:** speaking crewmates show subtle head micro-nods, cold-weather speech vapor,
   underwater air bubbles when speaking submerged, and optional mouth sound-wave rings
@@ -505,7 +510,21 @@ from the shared treasury belong to the team. Hold an item and open **Teams** to 
 online player, share it with your team, or make it public. Public goods can be sold by anyone. The
 last member leaving inherits the remaining team goods.
 
-Team leaders can also set **Share controls** or **Private controls** for the crew's ships, promote
+In the 3D Co-op page you choose the thing first, then what to do with it:
+
+- **Players**: everybody online with ping. Choose a player to mute, change the volume, invite, give the
+  held item, make team leader or remove from the team.
+- **Teams -> Boats**: choose a boat to join it, rename it, give it to another crew or sell it.
+- **Teams -> Requests** (or **Invitations** when you sail alone): the **Teams** button shows how many
+  are new.
+- **Teams -> Money**: move money between your reserve and the shared treasury.
+- **Teams -> Team settings**: who can join, the team name, how money works, **Leave team**.
+- **Teams -> Held item**: share the item in your hand or make it public.
+
+Selling, giving away, removing and leaving always ask first, and the main button is **Cancel**.
+
+The personal owner of a boat can also set **Share controls** or **Private controls** for it (**Controls** on the
+boat's page in 3D). Team leaders can promote
 or kick team members, and leave the crew.
 
 ## Server Operators

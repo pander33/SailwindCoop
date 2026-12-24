@@ -45,9 +45,12 @@ internal static partial class Program
             var spawn = Find("GameMenuUI", "BuildSpawnSelection");
             Assert(Calls(Find("GameMenuUI", "Refresh"), "GameMenuUI", "BuildSpawnSelection") &&
                 Calls(spawn, "GameMenuUI", "PaginateEntries"), "3D spawn must use accessible menu paging");
-            Assert(Calls(Find("GameMenuUI", "BuildCrewSubPage"), "GameMenuUI", "AddMemberAction") &&
-                Calls(Find("TeamMenu", "Choose"), "TeamMenu", "CanManageMember"),
-                "3D team actions must check current team authority before sending");
+            Assert(Calls(Find("GameMenuUI", "BuildCrewSubPage"), "CrewMenu", "Build") &&
+                Calls(Find("TeamMenu", "Choose"), "TeamMenu", "CanManageMember") &&
+                Calls(Find("TeamMenu", "CanManageMember"), "CrewMenu", "CanManageMember"),
+                "both team menus must share one check of the current team authority");
+            foreach (string entry in new[] { "Refresh", "HostControls", "Hosting" })
+                Assert(Calls(Find("GameMenuUI", entry), "GameMenuUI", "AddCrewEntries"), "players and teams must be one click away: " + entry);
         }
     }
 }

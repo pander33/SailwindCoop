@@ -9,7 +9,7 @@ namespace SailwindCoop.Runtime
     // reorder the friends under the pointer. The session revalidates the token at send.
     internal sealed class SteamInvitePicker
     {
-        private const int PageSize = 3; // five scroll rows, including previous and next
+        private const int PageSize = 5; // the rows of the scroll
         private readonly DedicatedSteamInviteSnapshot _snapshot;
         private readonly SteamInviteFriend[] _friends;
         private readonly int _selected;

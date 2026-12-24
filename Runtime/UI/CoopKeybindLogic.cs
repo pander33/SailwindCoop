@@ -345,6 +345,22 @@ namespace SailwindCoop.Runtime
     /// </summary>
     public static class CoopSettingsLogic
     {
+        /// <summary>The next microphone in the list; "" is the system default and stands before the first.</summary>
+        internal static string NextInputDevice(string[] devices, string current, int delta)
+        {
+            int total = 1 + (devices?.Length ?? 0);
+            int index = string.IsNullOrEmpty(current) || devices == null ? 0 : Array.IndexOf(devices, current) + 1;
+            index = ((index + delta) % total + total) % total;
+            return index == 0 ? "" : devices[index - 1];
+        }
+
+        internal static string FormatLevel(float level)
+        {
+            const int width = 20;
+            int filled = float.IsNaN(level) ? 0 : (int)Math.Round(Math.Max(0f, Math.Min(1f, level)) * width);
+            return "[" + new string('|', filled) + new string('.', width - filled) + "]";
+        }
+
         internal static string FormatNoiseFilter(bool enabled, bool nativeReady) =>
             !enabled ? "OFF" : nativeReady ? "ON (RNNoise)" : "ON (Gate)";
 

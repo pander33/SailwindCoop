@@ -584,10 +584,18 @@ internal static partial class Program
         Assert(CoopSettingsLogic.FormatNoiseFilter(true, false) == "ON (Gate)" &&
                CoopSettingsLogic.FormatNoiseFilter(true, true) == "ON (RNNoise)" &&
                CoopSettingsLogic.FormatNoiseFilter(false, true) == "OFF", "report the available filter, not an assumed native one");
+        var mics = new[] { "Desk", "Headset" };
+        Assert(CoopSettingsLogic.NextInputDevice(mics, "", 1) == "Desk" && CoopSettingsLogic.NextInputDevice(mics, "Headset", 1) == "" &&
+               CoopSettingsLogic.NextInputDevice(mics, "", -1) == "Headset" && CoopSettingsLogic.NextInputDevice(mics, "Unplugged", 1) == "Desk" &&
+               CoopSettingsLogic.NextInputDevice(null, "Desk", 1) == "", "both menus walk through the default and every microphone");
+        Assert(CoopSettingsLogic.FormatLevel(0.5f) == "[||||||||||..........]" && CoopSettingsLogic.FormatLevel(float.NaN).Length == 22 &&
+               CoopSettingsLogic.FormatLevel(9f).IndexOf('.') < 0, "the microphone level keeps its width");
         using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         var settings = assembly.MainModule.Types.Single(t => t.Name == "GameCoopSettingsUI");
         var destroy = settings.Methods.Single(m => m.Name == "Destroy").Body.Instructions;
-        foreach (var name in new[] { "_voiceNoiseBtn", "_voiceNoiseText" })
+        Assert(Calls(settings.Methods.Single(m => m.Name == "ClosePage"), "SetMicTest") &&
+            Calls(settings.Methods.Single(m => m.Name == "SelectTab"), "SetMicTest"), "the microphone test ends with its page");
+        foreach (var name in new[] { "_voiceNoiseBtn", "_voiceNoiseText", "_voiceDeviceBtn", "_voiceRows" })
             Assert(destroy.Any(i => i.OpCode == OpCodes.Stfld && i.Previous.OpCode == OpCodes.Ldnull &&
                 i.Operand is FieldReference field && field.Name == name), "release native noise row on teardown: " + name);
         var overlay = assembly.MainModule.Types.Single(t => t.Name == "CoopMenuUI");

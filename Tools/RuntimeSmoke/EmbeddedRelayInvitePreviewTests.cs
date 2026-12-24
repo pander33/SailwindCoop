@@ -225,18 +225,18 @@ internal static class EmbeddedRelayInvitePreviewTests
             var type = asm.GetType("SailwindCoop.Runtime.HostPreviewRelayInvitePicker");
             if (type == null) return; // Covered by the exact distribution test above.
             var friend = asm.GetType("SailwindCoop.Net.SteamInviteFriend", true);
-            var rows = Array.CreateInstance(friend, 4);
+            var rows = Array.CreateInstance(friend, 6);
             for (int i = 0; i < rows.Length; ++i)
                 rows.SetValue(Activator.CreateInstance(friend, Instance, null,
                     new object[] { 76561198000001000UL + (ulong)i, "<Mate>\n\u202e" + i }, null), i);
             var view = Activator.CreateInstance(type, Instance, null, new object[] { null, null, null, rows, 0, -1 }, null);
             object Call(object item, string name, int argument) => type.GetMethod(name, Instance).Invoke(item, new object[] { argument });
-            Check(ReferenceEquals(view, Call(view, "Select", 3)) && ReferenceEquals(view, Call(view, "Move", -1)),
+            Check(ReferenceEquals(view, Call(view, "Select", 5)) && ReferenceEquals(view, Call(view, "Move", -1)),
                 "an unseen row and out-of-range page cannot be selected");
             var secondPage = Call(view, "Move", 1);
-            var selected = Call(secondPage, "Select", 3);
+            var selected = Call(secondPage, "Select", 5);
             string msg = (string)type.GetProperty("Message", Instance).GetValue(selected);
-            Check(msg.Contains("Mate3") && msg.Contains("76561198000001003") && !msg.Contains("<") && !msg.Contains("\u202e") &&
+            Check(msg.Contains("Mate5") && msg.Contains("76561198000001005") && !msg.Contains("<") && !msg.Contains("\u202e") &&
                 ReferenceEquals(selected, Call(selected, "Move", -1)), "the confirmation retains its exact recipient independent of redraw");
         });
     }

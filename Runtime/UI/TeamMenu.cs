@@ -35,23 +35,9 @@ namespace SailwindCoop.Runtime
         private static bool IsMemberAction(CrewActionRequestMsg request) =>
             request?.Action == CrewActionKind.PromoteLeader || request?.Action == CrewActionKind.KickMember;
 
-        private static bool CanManageMember(CrewRosterStateMsg roster, Guid playerId)
-        {
-            if (roster.CrewMode != 0 || roster.IsSoloCrew || roster.LocalPlayerId == Guid.Empty ||
-                roster.LeaderPlayerId != roster.LocalPlayerId || playerId == Guid.Empty || playerId == roster.LocalPlayerId)
-                return false;
-            foreach (CrewMemberDto member in roster.Members ?? Array.Empty<CrewMemberDto>())
-                if (member != null && member.PlayerId == playerId && !member.IsLeader) return true;
-            return false;
-        }
+        private static bool CanManageMember(CrewRosterStateMsg roster, Guid playerId) => CrewMenu.CanManageMember(roster, playerId);
 
-        private static bool CanAcceptInvite(CrewRosterStateMsg roster, uint inviteId)
-        {
-            if (!roster.IsSoloCrew || roster.CrewMode != 0 || roster.PendingInvites == null) return false;
-            foreach (var invite in roster.PendingInvites)
-                if (invite != null && invite.InviteId == inviteId) return true;
-            return false;
-        }
+        private static bool CanAcceptInvite(CrewRosterStateMsg roster, uint inviteId) => CrewMenu.CanAcceptInvite(roster, inviteId);
 
         internal void Choose(DedicatedClientSession session, CrewRosterStateMsg roster, Choice choice)
         {
