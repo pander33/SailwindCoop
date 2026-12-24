@@ -772,7 +772,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso)
+        private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso, bool durableFormerLeader = false)
         {
             if (dso == null)
                 return false;
@@ -795,9 +795,13 @@ namespace SailwindCoop.WorldServer
                     _sessionsByNetId.TryGetValue(stateBubble.LeaderNetId, out var leader) && IsManagedConsumablePrefab(leader, rec.PrefabIndex))
                     return false;
                 ForgetPublicHandSample(rec.HolderPlayerId, iid);
-                rec.Placement = ItemPlacementKind.Tombstone;
-                rec.TombstoneReason = "BubbleDespawn";
-                rec.LifecycleRevision++;
+                if (durableFormerLeader) Economy.CommitFormerLeaderDespawn(rec, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                else
+                {
+                    rec.Placement = ItemPlacementKind.Tombstone;
+                    rec.TombstoneReason = "BubbleDespawn";
+                    rec.LifecycleRevision++;
+                }
                 ModCompat?.RemoveCompatItemDetails(iid);
                 Events?.Publish(new SailwindCoop.Server.Contracts.ItemDespawnedEvent
                 {

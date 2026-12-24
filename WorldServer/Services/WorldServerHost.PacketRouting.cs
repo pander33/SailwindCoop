@@ -107,6 +107,7 @@ namespace SailwindCoop.WorldServer
             if (type == MsgType.SpawnObject && TryReceiveFormerLeaderSpawn(session, payload)) return;
             if (_formerLeaderSpawns.Count != 0 && (type == MsgType.ItemRequest || type == MsgType.DespawnObject))
                 ForgetRemovedFormerLeaderSpawn(session, type, payload);
+            if (TryReceiveFormerLeaderMutation(session, channel, method, type, payload)) return;
             bool operatorDebugSpawn = handshaked && type == MsgType.SpawnObject &&
                 session.Stage == PeerJoinStage.Playing && !session.Routing.IsBubbleLeader &&
                 IsOperatorDebugSession(session);
@@ -735,6 +736,8 @@ namespace SailwindCoop.WorldServer
                             bool fenced = FenceCaulkStackObservation(session, spMsg);
                             if (!HandleBubbleLeaderSpawnObject(stateBubble, session, spMsg, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                                 return;
+                            if (!spMsg.IsSnapshot && spMsg.Kind == (byte)NetObjKind.Item && spMsg.InstanceId > 0)
+                                MarkFormerLeaderItemChanged((uint)spMsg.InstanceId);
                             if (spMsg.Kind == (byte)NetObjKind.Item && spMsg.InstanceId > 0 &&
                                 (spMsg.IsSnapshot && spMsg.IsBaselineItem || PublicHandSnapshot.IsSnapshot(spMsg)))
                             {
@@ -765,6 +768,8 @@ namespace SailwindCoop.WorldServer
                             if (!(Protocol.ReadBody(MsgType.DespawnObject, dsoReader) is DespawnObjectMsg dsoMsg) ||
                                 !HandleBubbleLeaderDespawnObject(stateBubble, dsoMsg))
                                 return;
+                            if (dsoMsg.Kind == (byte)NetObjKind.Item && dsoMsg.InstanceId > 0)
+                                MarkFormerLeaderItemChanged((uint)dsoMsg.InstanceId);
                         }
                         else if (type == MsgType.ItemState)
                         {
@@ -784,6 +789,7 @@ namespace SailwindCoop.WorldServer
                                 isMsg.Serialize(corrected);
                                 payload = new ArraySegment<byte>(corrected.CopyData());
                             }
+                            if (isMsg.Sold) MarkFormerLeaderItemChanged((uint)isMsg.InstanceId);
                             ObserveHorizonLamp(stateBubble, session, isMsg);
                         }
                         else if (type == MsgType.ItemExtra)
@@ -792,6 +798,7 @@ namespace SailwindCoop.WorldServer
                             if (!(Protocol.ReadBody(MsgType.ItemExtra, ieReader) is ItemExtraStateMsg ieMsg) ||
                                 !HandleBubbleLeaderItemExtra(stateBubble, ieMsg))
                                 return;
+                            MarkFormerLeaderItemChanged((uint)ieMsg.InstanceId);
                         }
                     }
                     if (CrestWaveRouting.IsLegacyStream(type))

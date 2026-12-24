@@ -275,6 +275,7 @@ namespace SailwindCoop.WorldServer
 
             if (!Handovers.CommitScoped(s.NetId, ready)) return;
             _scopedLeases[ready.Boat] = ready;
+            RecordFormerLeaderQueueBarrier(s, ready);
             _pendingPaidShipyardPose.Remove(ready.Boat);
             ResetVesselPoseHead(ready.Boat); // Stamped near/far/checkpoint now belong to a new producer scope.
             SendScopedLeaseGrant(s, ready);

@@ -1496,6 +1496,9 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.PluginItemMutation:
                     ApplyPluginMutationWal(subOp, br);
                     break;
+                case CrewMutationSubOp.FormerLeaderDespawn:
+                    ApplyFormerLeaderDespawn(WorldDatabase.ReadItem(br, 7));
+                    break;
                 case CrewMutationSubOp.AdminItemMove:
                     ApplyAdminItemMove(br);
                     break;
@@ -1524,6 +1527,30 @@ namespace SailwindCoop.WorldServer
             AdvanceOp(opId);
         }
 
+
+        internal void CommitFormerLeaderDespawn(ItemRecord item, long nowUtcMs)
+        {
+            lock (_txLock)
+            {
+                var next = item.Clone();
+                next.Placement = ItemPlacementKind.Tombstone;
+                next.TombstoneReason = "BubbleDespawn";
+                next.LifecycleRevision++;
+                next.LastTickUtcMs = nowUtcMs;
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.FormerLeaderDespawn, nowUtcMs,
+                    w => WorldDatabase.WriteItem(w, next, 7), () => ApplyFormerLeaderDespawn(next));
+            }
+        }
+
+        private void ApplyFormerLeaderDespawn(ItemRecord item)
+        {
+            if (item.ItemId == 0 || item.Placement != ItemPlacementKind.Tombstone || item.TombstoneReason != "BubbleDespawn")
+                throw new InvalidDataException("Invalid former-leader tombstone.");
+            // A late spawn might not have reached a checkpoint yet. Persist its
+            // tombstone as well so an ID never becomes live again after replay.
+            _db.Items[item.ItemId] = item;
+            if (item.ItemId < 0x80000000u && item.ItemId >= _db.NextItemId) _db.NextItemId = item.ItemId + 1u;
+        }
 
         private void ApplyDemoteGlobalSingleCrew(Guid globalCrewId)
         {

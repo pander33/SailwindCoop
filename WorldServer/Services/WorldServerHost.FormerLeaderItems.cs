@@ -1,4 +1,7 @@
 using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
+using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
 
@@ -21,6 +24,278 @@ namespace SailwindCoop.WorldServer
         }
 
         private readonly List<FormerLeaderSpawn> _formerLeaderSpawns = new List<FormerLeaderSpawn>();
+
+        // A departure is a server-side cut, not a permission to write whatever
+        // happens to be in the merged bubble afterwards. Retain the old scope
+        // only for a demoted session and only while late work may remain.
+        private sealed class FormerLeaderCut
+        {
+            public WorldClientSession Former;
+            public long LostAtMs;
+            public uint BubbleId, Epoch;
+            public bool Repeated;
+            public readonly HashSet<ushort> ReadyBoats = new HashSet<ushort>();
+            public readonly Dictionary<ushort, FormerLeaderBoatCut> Boats = new Dictionary<ushort, FormerLeaderBoatCut>();
+            public readonly Dictionary<uint, FormerLeaderItemCut> Items = new Dictionary<uint, FormerLeaderItemCut>();
+        }
+
+        private struct FormerLeaderBoatCut
+        {
+            public System.Guid Vessel;
+            public uint Generation;
+        }
+
+        private sealed class FormerLeaderItemCut
+        {
+            public ItemRecord Row;
+            public bool MoveSeen, RemovalSeen, Changed;
+        }
+
+        private struct FormerLeaderMutation
+        {
+            public FormerLeaderCut Cut;
+            public FormerLeaderItemCut Item;
+            public uint Id;
+            public ItemStateMsg State; // null for removal
+            public long DeadlineMs;
+        }
+
+        private struct FormerLeaderQueueBarrier
+        {
+            public ScopedLease Lease;
+            public long LastDemotion;
+        }
+
+        // Readiness is a proof about this reliable ordered transport session,
+        // never the player's durable identity. A disconnected session is not
+        // kept alive by the table; a reconnect cannot inherit a proof.
+        private readonly ConditionalWeakTable<WorldClientSession, Dictionary<ushort, FormerLeaderQueueBarrier>> _formerLeaderQueueBarriers =
+            new ConditionalWeakTable<WorldClientSession, Dictionary<ushort, FormerLeaderQueueBarrier>>();
+
+        /// <summary>Called only for a newly committed, exact LeaseReady on Interactive/ReliableOrdered.</summary>
+        private void RecordFormerLeaderQueueBarrier(WorldClientSession holder, ScopedLease ready)
+        {
+            if (holder.LostLeaderAtMs == 0) return; // the first tenure needs no additional barrier
+            _formerLeaderQueueBarriers.GetOrCreateValue(holder)[ready.Boat] =
+                new FormerLeaderQueueBarrier { Lease = ready, LastDemotion = holder.LostLeaderAtMs };
+        }
+
+        private bool HasFormerLeaderQueueBarrier(WorldClientSession former, ActiveBubble old, VesselRecord vessel)
+        {
+            return RequiresScopedAuthorityV1 &&
+                _formerLeaderQueueBarriers.TryGetValue(former, out var byBoat) &&
+                byBoat.TryGetValue(vessel.BoatIndex, out var proof) && proof.LastDemotion == former.LostLeaderAtMs &&
+                _scopedLeases.TryGetValue(vessel.BoatIndex, out var current) && proof.Lease.Equals(current) &&
+                !Handovers.HasActiveHandover(vessel.BoatIndex) && ScopedLeaseStillOwns(vessel, old);
+        }
+
+        private bool HasFormerLeaderItemBarrier(FormerLeaderCut cut, ItemRecord row)
+        {
+            if (!cut.Repeated) return true;
+            // Raw ItemState and DespawnObject have no producer epoch. On a
+            // second/later demotion, a packet may still be from the first
+            // tenure. Only a new matched Ready on the same ordered lane drains
+            // that ambiguity. Shore and unscoped items have no such proof.
+            for (int depth = 0; row != null && depth < 8; depth++)
+            {
+                if (row.ParentItemId == 0)
+                    return row.VesselId != System.Guid.Empty && Database.Vessels.TryGetValue(row.VesselId, out var root) &&
+                        cut.ReadyBoats.Contains(root.BoatIndex) && IsCurrentFormerLeaderBoat(cut, root.BoatIndex) &&
+                        (row.Placement == ItemPlacementKind.VesselDeck || row.Placement == ItemPlacementKind.Container ||
+                         row.Placement == ItemPlacementKind.Fixture);
+                Database.Items.TryGetValue(row.ParentItemId, out row);
+            }
+            return false;
+        }
+
+        private readonly Dictionary<WorldClientSession, FormerLeaderCut> _formerLeaderCuts =
+            new Dictionary<WorldClientSession, FormerLeaderCut>();
+        private readonly List<FormerLeaderMutation> _formerLeaderMutations = new List<FormerLeaderMutation>();
+
+        private void CaptureFormerLeaderCuts(List<ActiveBubble> previous, ClusterStepResult step, long nowMs)
+        {
+            foreach (var old in previous)
+            {
+                if (old.LeaderNetId == 0 || !_sessionsByNetId.TryGetValue(old.LeaderNetId, out var former) ||
+                    !former.Routing.IsBubbleLeader) continue;
+                if (!step.PlayerToBubbleId.TryGetValue(former.NetId, out uint nextId)) continue;
+                var next = step.Bubbles.Find(b => b.BubbleId == nextId);
+                if (next == null || next.LeaderNetId == former.NetId) continue;
+                var cut = new FormerLeaderCut { Former = former, LostAtMs = System.Math.Max(1L, nowMs),
+                    BubbleId = old.BubbleId, Epoch = old.BubbleEpoch, Repeated = former.LostLeaderAtMs != 0 };
+                foreach (ushort boat in old.SimulatedBoatIndices)
+                    if (Database.TryGetVesselByBoatIndex(boat, out var vessel))
+                    {
+                        cut.Boats[boat] = new FormerLeaderBoatCut { Vessel = vessel.VesselId, Generation = vessel.Generation };
+                        if (cut.Repeated && HasFormerLeaderQueueBarrier(former, old, vessel)) cut.ReadyBoats.Add(boat);
+                    }
+                foreach (var row in Database.Items.Values)
+                    if (row != null && IsUnheldFormerLeaderItem(row) && IsItemInBubbleScope(row, old) &&
+                        HasFormerLeaderItemBarrier(cut, row))
+                        cut.Items[row.ItemId] = new FormerLeaderItemCut { Row = row.Clone() };
+                _formerLeaderCuts[former] = cut;
+            }
+        }
+
+        private bool IsUnheldFormerLeaderItem(ItemRecord row)
+        {
+            // A crate in somebody's hand/belt has player custody even when the
+            // child row itself still has ordinary container placement.
+            uint id = row.ItemId;
+            for (int depth = 0; id != 0 && depth < 8; depth++)
+            {
+                if (!Database.Items.TryGetValue(id, out var current) || current == null ||
+                    current.Placement == ItemPlacementKind.Tombstone ||
+                    current.Placement == ItemPlacementKind.PlayerHand || current.Placement == ItemPlacementKind.PlayerBelt ||
+                    current.HolderPlayerId != System.Guid.Empty) return false;
+                id = current.ParentItemId;
+            }
+            return id == 0;
+        }
+
+        private static bool SameFormerLeaderRow(ItemRecord a, ItemRecord b)
+        {
+            if (a == null || b == null || a.NativeSocket != b.NativeSocket || !a.NativeWall.Equals(b.NativeWall) ||
+                a.NativeSocketReleaseRevision != b.NativeSocketReleaseRevision || a.NativeConsumeRevision != b.NativeConsumeRevision ||
+                a.CargoStorageStayRevision != b.CargoStorageStayRevision || !a.LastLoosePose.Equals(b.LastLoosePose) ||
+                a.AtomicMissionFenceLifecycle != b.AtomicMissionFenceLifecycle || a.AtomicMissionFenceRevision != b.AtomicMissionFenceRevision ||
+                a.AtomicMissionRecoveryFence != b.AtomicMissionRecoveryFence ||
+                a.OwnerPlayerId != b.OwnerPlayerId || a.OwnerCrewId != b.OwnerCrewId ||
+                a.ExtraValues.Length != b.ExtraValues.Length) return false;
+            for (int i = 0; i < a.ExtraValues.Length; i++)
+                if (!a.ExtraValues[i].Equals(b.ExtraValues[i])) return false;
+            using var left = new MemoryStream(); using var right = new MemoryStream();
+            using (var w = new BinaryWriter(left, System.Text.Encoding.UTF8, true)) WorldDatabase.WriteItem(w, a, 7);
+            using (var w = new BinaryWriter(right, System.Text.Encoding.UTF8, true)) WorldDatabase.WriteItem(w, b, 7);
+            // The persisted projection includes geometry, lifecycle and accepted
+            // scalar changes, including same-revision pose updates.
+            if (left.Length != right.Length) return false;
+            for (int i = 0; i < left.Length; i++)
+                if (left.GetBuffer()[i] != right.GetBuffer()[i]) return false;
+            return true;
+        }
+
+        private void MarkFormerLeaderItemChanged(uint id, FormerLeaderCut except = null)
+        {
+            foreach (var cut in _formerLeaderCuts.Values)
+                if (cut != except && cut.Items.TryGetValue(id, out var entry)) entry.Changed = true;
+        }
+
+        private bool IsCurrentFormerLeaderBoat(FormerLeaderCut cut, ushort boat)
+        {
+            return cut.Boats.TryGetValue(boat, out var previous) && Database.TryGetVesselByBoatIndex(boat, out var vessel) &&
+                !vessel.IsStored && previous.Vessel == vessel.VesselId && previous.Generation == vessel.Generation;
+        }
+
+        private bool IsCurrentFormerLeaderItem(FormerLeaderCut cut, ItemRecord row)
+        {
+            for (int depth = 0; row != null && depth < 8; depth++)
+            {
+                if (!cut.Items.TryGetValue(row.ItemId, out var entry) || entry.Changed ||
+                    !SameFormerLeaderRow(entry.Row, row)) return false;
+                if (row.VesselId != System.Guid.Empty && (!Database.Vessels.TryGetValue(row.VesselId, out var anchor) ||
+                    !IsCurrentFormerLeaderBoat(cut, anchor.BoatIndex))) return false;
+                if (row.ParentItemId == 0) return true;
+                Database.Items.TryGetValue(row.ParentItemId, out row);
+            }
+            return false;
+        }
+
+        private bool TryReceiveFormerLeaderMutation(WorldClientSession session, byte channel, DeliveryMethod method,
+            MsgType type, System.ArraySegment<byte> payload)
+        {
+            if (type != MsgType.ItemState && type != MsgType.DespawnObject || session.Stage != PeerJoinStage.Playing ||
+                session.Routing.IsBubbleLeader || !_formerLeaderCuts.TryGetValue(session, out var cut)) return false;
+            // No late member packet may enter the ordinary state path. Only the
+            // exact last demotion can be used, and only within its grace time.
+            long nowMs = CurrentLogicMs();
+            if (cut.LostAtMs != session.LostLeaderAtMs || nowMs - cut.LostAtMs > FormerLeaderGraceMs) return false;
+            if (channel != PeerExt.InteractiveChannel || method != DeliveryMethod.ReliableOrdered) return true;
+            var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+            INetMessage message = Protocol.ReadBody(type, reader);
+            var state = message as ItemStateMsg;
+            int id = state != null ? state.InstanceId : message is DespawnObjectMsg despawn &&
+                despawn.Kind == (byte)NetObjKind.Item ? despawn.InstanceId : 0;
+            if (id <= 0 || !reader.EndOfData || !cut.Items.TryGetValue((uint)id, out var entry) || entry.Changed) return true;
+            if (state != null)
+            {
+                uint revision = System.Math.Max(1u, state.Revision);
+                var previousPose = entry.Row.LastLoosePose;
+                if (entry.MoveSeen || entry.RemovalSeen || state.HolderNetId != 0 || state.InventorySlot >= 0 ||
+                    state.PrefabIndex != entry.Row.PrefabIndex || revision < entry.Row.ItemRevision ||
+                    !IsFinite(state.Pos) || !IsFinite(state.Rot) || !IsFinite(state.Vel) ||
+                    previousPose.Matches(cut.BubbleId, cut.Epoch, session.NetId, revision) && state.SampleTick < previousPose.SampleTick ||
+                    !state.Sold || (state.Frame != CoordFrame.World && state.Frame != CoordFrame.Boat) ||
+                    ((state.Frame == CoordFrame.Boat || state.BoatIndex != 0 && state.BoatIndex != ushort.MaxValue) &&
+                     !IsCurrentFormerLeaderBoat(cut, state.BoatIndex))) return true;
+                if (state.CrateId > 0 && (!cut.Items.TryGetValue((uint)state.CrateId, out var parent) || parent.Changed)) return true;
+                entry.MoveSeen = true;
+            }
+            else
+            {
+                if (entry.RemovalSeen) return true;
+                entry.RemovalSeen = true;
+            }
+            var late = new FormerLeaderMutation { Cut = cut, Item = entry, Id = (uint)id, State = state,
+                DeadlineMs = nowMs + FormerLeaderDeckWaitMs };
+            if ((_formerLeaderMutations.Exists(m => m.Cut == cut) || !TryApplyFormerLeaderMutation(late)) &&
+                _formerLeaderMutations.Count < MaxFormerLeaderSpawns)
+                _formerLeaderMutations.Add(late);
+            return true;
+        }
+
+        private bool TryApplyFormerLeaderMutation(FormerLeaderMutation late)
+        {
+            var cut = late.Cut;
+            // A queued operation survives disconnect, but not a subsequent
+            // leadership lease or a newer accepted item observation.
+            if (late.Item.Changed || cut.Former.Routing.IsBubbleLeader || cut.Former.LostLeaderAtMs != cut.LostAtMs ||
+                !_formerLeaderCuts.TryGetValue(cut.Former, out var currentCut) || currentCut != cut ||
+                !Database.Items.TryGetValue(late.Id, out var row) || !IsUnheldFormerLeaderItem(row) ||
+                !IsCurrentFormerLeaderItem(cut, row)) return true;
+            var st = late.State;
+            if (st != null && IsHandoverItemState(st) || IsDeckAuthorityPending(itemId: late.Id)) return false;
+            ActiveBubble bubble = null;
+            // Prefer the current authority for this item, not the former
+            // player's possibly new group. A split can leave the deck behind.
+            if (Clusterer.CurrentBubbles.TryGetValue(cut.Former.Routing.BubbleId, out var memberBubble) &&
+                memberBubble.LeaderNetId != cut.Former.NetId && IsItemInBubbleScope(row, memberBubble)) bubble = memberBubble;
+            else foreach (var current in Clusterer.CurrentBubbles.Values)
+                if (current.LeaderNetId != cut.Former.NetId && IsItemInBubbleScope(row, current))
+                {
+                    if (bubble != null) return true; // Ambiguous shore authority.
+                    bubble = current;
+                }
+            if (bubble == null || bubble.LeaderNetId == 0 || !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader)) return true;
+            if (st == null)
+            {
+                var remove = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)late.Id };
+                if (!HandleBubbleLeaderDespawnObject(bubble, remove, durableFormerLeader: true)) return true;
+                MarkFormerLeaderItemChanged(late.Id);
+                foreach (uint netId in bubble.MemberNetIds)
+                    if (_sessionsByNetId.TryGetValue(netId, out var peer)) SendItemMessageToPeer(peer, remove, null);
+                return true;
+            }
+            if (st.Frame == CoordFrame.Boat && !IsCurrentFormerLeaderBoat(cut, st.BoatIndex)) return true;
+            if (st.CrateId > 0 && (!Database.Items.TryGetValue((uint)st.CrateId, out var parent) ||
+                !IsUnheldFormerLeaderItem(parent) || !IsCurrentFormerLeaderItem(cut, parent))) return true;
+            if (IsManagedConsumablePrefab(leader, row.PrefabIndex) &&
+                (st.PrefabIndex != row.PrefabIndex || row.Amount != st.Amount || st.Details?.RecipeKind > 0)) return true;
+            st.Requester = st.RequestId = 0;
+            FenceCaulkStackObservation(cut.Former, st);
+            if (!HandleBubbleLeaderItemState(bubble, cut.Former, st, DeliveryMethod.ReliableOrdered,
+                PeerExt.InteractiveChannel, System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out _)) return true;
+            ObserveHorizonLamp(bubble, leader, st);
+            late.Item.Row = row.Clone();
+            MarkFormerLeaderItemChanged(late.Id, cut);
+            foreach (uint netId in bubble.MemberNetIds)
+                if (_sessionsByNetId.TryGetValue(netId, out var peer))
+                {
+                    if (netId == bubble.LeaderNetId) SendFormerLeaderItem(peer, bubble, row);
+                    else SendItemMessageToPeer(peer, st, null);
+                }
+            return true;
+        }
 
         /// <summary>True when the packet belongs to the change of leader and needs no other handling.</summary>
         private bool TryReceiveFormerLeaderSpawn(WorldClientSession session, System.ArraySegment<byte> payload)
@@ -58,6 +333,30 @@ namespace SailwindCoop.WorldServer
                 if (!TryApplyFormerLeaderSpawn(late) && nowMs < late.DeadlineMs) continue;
                 _formerLeaderSpawns.RemoveAt(i--);
             }
+            if (_formerLeaderMutations.Count != 0)
+            {
+                // Keep ordering within each departed lease; an unrelated boat
+                // waiting for its own handover must not delay other deletions.
+                var blocked = new HashSet<FormerLeaderCut>();
+                for (int i = 0; i < _formerLeaderMutations.Count; i++)
+                {
+                    var late = _formerLeaderMutations[i];
+                    if (nowMs < late.DeadlineMs && (blocked.Contains(late.Cut) || !TryApplyFormerLeaderMutation(late)))
+                    {
+                        blocked.Add(late.Cut);
+                        continue;
+                    }
+                    _formerLeaderMutations.RemoveAt(i--);
+                }
+            }
+            if (_formerLeaderCuts.Count != 0)
+            {
+                var expired = new List<WorldClientSession>();
+                foreach (var pair in _formerLeaderCuts)
+                    if (nowMs - pair.Value.LostAtMs > FormerLeaderGraceMs &&
+                        !_formerLeaderMutations.Exists(m => m.Cut == pair.Value)) expired.Add(pair.Key);
+                foreach (var former in expired) _formerLeaderCuts.Remove(former);
+            }
         }
 
         /// <summary>False while the item has to wait for its crate or for its deck to finish changing hands.</summary>
@@ -85,6 +384,9 @@ namespace SailwindCoop.WorldServer
                 if (item.FreightId != System.Guid.Empty) TakeBackFormerLeaderItem(creator, item);
                 return true;
             }
+            if (_formerLeaderCuts.TryGetValue(creator, out var cut) && cut.LostAtMs == creator.LostLeaderAtMs &&
+                IsUnheldFormerLeaderItem(row) && HasFormerLeaderItemBarrier(cut, row))
+                cut.Items[id] = new FormerLeaderItemCut { Row = row.Clone() };
             item.FreightId = System.Guid.Empty; // the mission tag is private to its creator
 
             foreach (uint netId in bubble.MemberNetIds)

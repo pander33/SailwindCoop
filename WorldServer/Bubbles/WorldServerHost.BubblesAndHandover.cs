@@ -420,6 +420,7 @@ namespace SailwindCoop.WorldServer
 
         public ClusterStepResult StepClustering(long nowMs, bool forceRun = false)
         {
+            var previousItemBubbles = new List<ActiveBubble>(Clusterer.CurrentBubbles.Values);
             var prevLeaders = new Dictionary<ushort, uint>();
             var prevScoped = RequiresScopedAuthorityV1 ? new Dictionary<ushort, ScopedLease>() : null;
             var prevBubblesByNetId = new Dictionary<uint, uint>(_sessionsByNetId.Count);
@@ -508,6 +509,7 @@ namespace SailwindCoop.WorldServer
             }
 
             ClusterStepResult step = Clusterer.Step(nowMs, playerInputs, vesselInputs, hardEdges);
+            CaptureFormerLeaderCuts(previousItemBubbles, step, nowMs);
             PruneNpcPoseCaches();
 
             long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
