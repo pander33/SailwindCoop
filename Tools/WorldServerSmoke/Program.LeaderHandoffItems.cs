@@ -263,9 +263,9 @@ internal static partial class Program
             !leader.ReceivedAll.OfType<DespawnObjectMsg>().Any(x => x.InstanceId == foreignId),
             "merging cannot grant the former leader write access to another deck; queued own deletion survives disconnect");
     }
-    private static void TestFormerLeaderRepeatedLease(string root, bool confirmed)
+    private static void TestFormerLeaderRepeatedLease(string root, bool confirmed, bool finalTestOnly = false)
     {
-        var cfg = new ServerConfig { WorldId = "t16-repeat-" + confirmed, Port = 0, UseRealStarterWorld = false,
+        var cfg = new ServerConfig { WorldId = finalTestOnly ? "t16-exact-final" : "t16-repeat-" + confirmed, Port = 0, UseRealStarterWorld = false,
             RequireScopedAuthorityV1 = true, PauseWhenEmpty = false };
         var wire = new CapturingTransport();
         using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
@@ -291,7 +291,7 @@ internal static partial class Program
             host.StepClustering(host.CurrentLogicMsExternal(), forceRun: true);
             Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == next.NetId, "forced eligible leader " + next.NetId);
         }
-        ScopedLease Prepare(WorldClientSession next, bool grant)
+        ScopedLease Prepare(WorldClientSession next, bool grant, DeckItemPoseDto[] finalItems = null, Action afterFinal = null)
         {
             Assert(host.Handovers.TryGetActive(ship.BoatIndex, out var pending), "real scoped handover pending");
             if (pending.Stage == HandoverStage.FreezeSent && pending.OldLeaderNetId != 0)
@@ -300,13 +300,15 @@ internal static partial class Program
                 ScopedSend(host, source.SessionId, new VesselHandoverSnapshotMsg { HandoverId = pending.HandoverId,
                     NewEpoch = pending.NewEpoch, BoatIndex = ship.BoatIndex, Generation = ship.Generation,
                     Tick = sample += 1000, RealPos = ship.RealPos, Rot = ship.Rot,
-                    RopeLengths = ship.RopeLengths, Moorings = ship.Moorings.ToArray() });
+                    RopeLengths = ship.RopeLengths, Moorings = ship.Moorings.ToArray(),
+                    LiveItems = finalItems ?? Array.Empty<DeckItemPoseDto>() });
             }
             if (pending.Stage == HandoverStage.FreezeSent && pending.OldLeaderNetId == 0)
                 host.Tick(host.ClockMs + cfg.HandoverTimeoutMs + 1);
             var prepare = ScopedSent(wire, next.SessionId, ScopedAuthorityOp.LeasePrepare).Last(e =>
                 ScopedAuthorityWire.TryLease(e, out var l) && l.Boat == ship.BoatIndex && l.Epoch == next.Routing.BubbleEpoch);
             Assert(ScopedAuthorityWire.TryLease(prepare, out var lease), "real current LeasePrepare");
+            afterFinal?.Invoke();
             if (grant)
             {
                 ScopedSend(host, next.SessionId, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
@@ -325,8 +327,47 @@ internal static partial class Program
         var shore = Deck(4404); shore.Placement = ItemPlacementKind.WorldShore; shore.VesselId = Guid.Empty;
         shore.LocalPos = ship.RealPos; host.Database.Items[4404] = shore;
         var shoreMove = shore.Clone(); shoreMove.ItemId = 4405; host.Database.Items[4405] = shoreMove;
+        if (finalTestOnly)
+            for (int id = 4420; id <= 4424; id++) host.Database.Items[(uint)id] = Deck(id);
         Elect(a); var aFirst = Prepare(a, true);
-        Elect(b); Prepare(b, true);
+        Elect(b);
+        if (finalTestOnly)
+        {
+            // A's exact final overlay moves the same deck rows before B receives
+            // authority. It is not a newer observation from B. Keep a removal
+            // received while frozen and a move received after Final, but not a
+            // stale move which would undo a later Final pose or B's write.
+            var deckIds = Enumerable.Range(4420, 5).Select(id => new DeckItemPoseDto { ItemId = (uint)id,
+                PrefabIndex = 55, ItemRevision = 1, LocalPos = new Vector3(25, 2, 0), LocalRot = Quaternion.identity }).ToArray();
+            ScopedSend(host, a.SessionId, Remove(4420));
+            ScopedSend(host, a.SessionId, Move(4422, 66));
+            ScopedSend(host, a.SessionId, Remove(4423));
+            var tiedOlder = Move(4424, 67); tiedOlder.Tick = sample + 1000;
+            ScopedSend(host, a.SessionId, tiedOlder);
+            Assert(host.Database.Items[4420].Placement == ItemPlacementKind.VesselDeck && host.Handovers.HasActiveHandover(ship.BoatIndex),
+                "awaiting handover before applying queued changes");
+            Prepare(b, true, deckIds, () =>
+            {
+                var tiedNewer = Move(4421, 26); tiedNewer.Tick = sample - 1;
+                ScopedSend(host, a.SessionId, tiedNewer);
+            });
+            Assert(host.Database.Items[4420].LocalPos.Equals(deckIds[0].LocalPos) &&
+                host.Database.Items[4421].LocalPos.Equals(deckIds[1].LocalPos), "real Final committed to canonical deck before late queue settles");
+            ScopedSend(host, b.SessionId, Move(4423, 27));
+            host.Tick(host.ClockMs + 1);
+            WorldPortCatalog.ConvertHullLocalToBodyLocal(ship.PrefabIndex, new Vector3(26, 2, 0), Quaternion.identity, out var latestFormer, out _);
+            WorldPortCatalog.ConvertHullLocalToBodyLocal(ship.PrefabIndex, new Vector3(27, 2, 0), Quaternion.identity, out var latestNew, out _);
+            Assert(host.Database.Items[4420].Placement == ItemPlacementKind.Tombstone,
+                "the old leader's own committed Final may not discard an otherwise valid late removal");
+            Assert(host.Database.Items[4421].LocalPos.Equals(latestFormer), "a newer late move after Final survives pending handover");
+            Assert(host.Database.Items[4422].LocalPos.Equals(deckIds[2].LocalPos) &&
+                host.Database.Items[4424].LocalPos.Equals(deckIds[4].LocalPos),
+                "an older late move, even at the same tick before Final, may not undo the exact Final");
+            Assert(host.Database.Items[4423].Placement == ItemPlacementKind.VesselDeck && host.Database.Items[4423].LocalPos.Equals(latestNew),
+                "the new leader still wins after its first accepted same-revision movement");
+            return;
+        }
+        Prepare(b, true);
         ScopedSend(host, b.SessionId, Move(4400, 11)); ScopedSend(host, b.SessionId, Move(4401, 12));
         ScopedSend(host, b.SessionId, Move(4402, 13)); ScopedSend(host, b.SessionId, Move(4403, 14));
         var changed = host.Database.Items[4401].LocalPos;

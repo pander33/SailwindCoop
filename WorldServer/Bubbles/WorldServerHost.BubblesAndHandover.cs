@@ -283,8 +283,12 @@ namespace SailwindCoop.WorldServer
                     live.ItemRevision < ir.ItemRevision || !IsItemInBubbleScope(ir, bubble))
                     continue;
 
-                if (commit) ApplyDeckPose(ir, vr.VesselId, live.LocalPos, live.LocalRot, live.ItemRevision);
-                else accepted.Add(live);
+                if (commit) CommitFormerLeaderFinalPose(ir, vr, live, snap, producer);
+                else
+                {
+                    ObserveFormerLeaderFinalOffer(ir, snap, producer);
+                    accepted.Add(live);
+                }
             }
             if (!commit) snap.LiveItems = accepted.ToArray();
             return true;
