@@ -3,11 +3,30 @@ using System.Collections.Generic;
 using System.Linq;
 using Mono.Cecil;
 using SailwindCoop.Sync;
+using SailwindCoop.Net;
 
 internal static partial class Program
 {
     private static void RunConsumableBridgeTests()
     {
+        Test("WorldContent: same-slot item purchase only, distinct crate and unit unchanged", () =>
+        {
+            int id = 24640, box = 24641, unit = 24642;
+            Assert(WorldContentSlotPolicy.TryResolve(1, id, id, 1, true, 1, out int grant) && grant == id,
+                "same-slot item purchase");
+            Assert(!WorldContentSlotPolicy.TryResolve(2, id, id, 1, true, 1, out _) &&
+                   !WorldContentSlotPolicy.TryResolve(3, id, id, 1, true, 1, out _) &&
+                   !WorldContentSlotPolicy.TryResolve(1, id, id, 1, true, 2, out _),
+                "same-slot items cannot be split or consumed or over-granted");
+            Assert(WorldContentSlotPolicy.TryResolve(1, box, unit, 8, true, 8, out grant) && grant == box &&
+                   WorldContentSlotPolicy.TryResolve(2, box, unit, 8, true, 4, out grant) && grant == unit &&
+                   WorldContentSlotPolicy.TryResolve(3, unit, unit, 8, false, 1, out grant) && grant == unit,
+                "distinct crate buy/take/use");
+            Assert(!WorldContentSlotPolicy.TryResolve(1, unit, unit, 8, false, 8, out _) &&
+                   !WorldContentSlotPolicy.TryResolve(2, unit, unit, 8, false, 1, out _) &&
+                   !WorldContentSlotPolicy.TryResolve(3, box, unit, 8, true, 1, out _),
+                "distinct slot operation confusion");
+        });
         Test("Classic supply: guest payment survives disconnect and reconciles exactly once", () =>
         {
             var journal = new ConsumableEscrow();
@@ -111,6 +130,7 @@ internal static partial class Program
                        Calls("DedicatedClientSession", "HandleHelloExtAck", route, "OnWorldContentHandshake") &&
                        Calls(route, "IsConsumableSessionReady", route, "IsWorldContentReady") &&
                        Calls(route, "TryRequestConsumable", route, "ResolveWorldContent") &&
+                       Calls(route, "ResolveWorldContent", "WorldContentSlotPolicy", "TryResolve") &&
                        Calls(route, "HandleConsumablePacket", "ModConsumable", "TryReadWorldContent") &&
                        Calls("ItemSync", "IsConsumableItem", route, "IsWorldContentItem"),
                     "world content needs an authorized layout, per-mod negotiation and a real item projection");

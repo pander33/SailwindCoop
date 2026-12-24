@@ -52,6 +52,36 @@ namespace SailwindCoop.WorldServer
             EmitLog("[Mods] Pinned World Content v" + catalog.SchemaVersion + " catalog loaded.");
         }
 
+        private void GrantWorldContentStarterBeltBeforeBootstrap(WorldClientSession session)
+        {
+            if (_worldContent == null || session == null || session.PlayerId == Guid.Empty ||
+                !Database.Players.TryGetValue(session.PlayerId, out var player)) return;
+            // Normal initial-spawn-capable clients have already completed their
+            // spawn here. Legacy admitted clients can keep that flag false, but
+            // a confirmed baseline still owns its canonical belt. Do not occupy
+            // a pending private imported owner's slot before its restore can run.
+            if (!player.HasCompletedInitialSpawn && VanillaOwnerImport.HasPending(Database) &&
+                MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex)) return;
+            // Deterministic order when more than one mod defines a starter item.
+            var starter = new System.Collections.Generic.List<WorldContentCatalog.Product>();
+            foreach (var product in _worldContent.Prefabs.Values)
+                if (product.StarterBelt && UsesWorldContentCatalog(session, product.Mod.Registration.ModId))
+                    starter.Add(product);
+            starter.Sort((a, b) => a.Box.CompareTo(b.Box));
+            foreach (var product in starter)
+            {
+                string key = WorldContentStarterBeltLedger.Key(product.Mod.Registration.ModId, product.Key, session.PlayerId);
+                if (Database.Sidecars.ContainsKey(key)) continue;
+                if (!WorldContentStarterBeltLedger.HasRoom(Database))
+                {
+                    EmitLog("[Mods] Starter belt grant deferred: world checkpoint sidecar capacity is exhausted.");
+                    break;
+                }
+                Economy.GrantWorldContentStarterBelt(session.PlayerId, _worldContent, product, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            }
+            // A full belt is intentionally unchanged. The next authenticated
+            // bootstrap retries before its closed snapshot, never by client mint.
+        }
         internal bool IsWorldContentPrefab(int prefab) =>
             _worldContent != null && _worldContent.Prefabs.ContainsKey(prefab);
 

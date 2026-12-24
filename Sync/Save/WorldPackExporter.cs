@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization.Formatters.Binary;
 using SailwindCoop.Net;
@@ -223,6 +224,9 @@ namespace SailwindCoop.Sync
 
         private static VanillaSaveImporter.FleetLayout RequireFleetIdentity(SaveContainer source)
         {
+            string starterError = WorldContentStarterBeltLedger.SoloImportError(source.modData,
+                source.savedPrefabs?.Where(p => p != null).Select(p => p.prefabIndex));
+            if (starterError != null) throw new InvalidDataException(starterError);
             string error = VanillaSaveImporter.ReadFleet(source.savedObjects,
                 o => new VanillaSaveImporter.FleetScene(o.sceneIndex, o.position, o.extraSetting, o.customization != null,
                     VanillaSaveImporter.HasTexture(o.texture, o.textures), o.extraValue, o.extraValue1), source.savedPrefabs,

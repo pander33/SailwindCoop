@@ -190,11 +190,10 @@ namespace SailwindCoop.ModApi
             grantPrefab = 0;
             if (!ModConsumable.ValidWorldContentRequest(request) ||
                 !ContentSlots.TryGetValue(request.PrefabIndex, out var slot) || !slot.Owner.Negotiated ||
-                slot.Owner.Handle.ModId != modId || (request.Op == 3) != (request.PrefabIndex == slot.Unit) ||
-                request.ExpectedAmount > slot.Capacity || (request.Op == 1 && request.ExpectedAmount != slot.Capacity))
+                slot.Owner.Handle.ModId != modId)
                 return false;
-            grantPrefab = request.Op == 1 ? request.PrefabIndex : slot.Unit;
-            return true;
+            return WorldContentSlotPolicy.TryResolve(request.Op, request.PrefabIndex, slot.Unit,
+                slot.Capacity, slot.IsBox, request.ExpectedAmount, out grantPrefab);
         }
     }
 }

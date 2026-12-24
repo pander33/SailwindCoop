@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using SailwindCoop.Net;
@@ -33,6 +34,7 @@ namespace SailwindCoop.WorldServer
             internal ProductKind Kind;
             internal int Box, Unit, Capacity;
             internal float Weight;
+            internal bool StarterBelt;
             internal string Category = "misc";
         }
 
@@ -217,6 +219,14 @@ namespace SailwindCoop.WorldServer
                     int capacity = kind == ProductKind.SingleItem && !desc.ContainsKey("capacity")
                         ? 1
                         : Integer(desc, "capacity", 1, ModConsumable.MaxWorldContentCapacity);
+                    bool starterBelt = false;
+                    if (desc.TryGetValue("starterBelt", out var rawStarter))
+                    {
+                        Require(schema >= 3 && rawStarter is bool, "starterBelt requires a boolean in schema 3");
+                        starterBelt = (bool)rawStarter;
+                        Require(!starterBelt || kind == ProductKind.SingleItem && box == unit && capacity == 1,
+                            "starterBelt requires one durable single-item prefab");
+                    }
                     float weight = desc.ContainsKey("weight") ? Math.Max(0f, Number(desc, "weight")) : 0f;
                     string category = SimpleJson.GetString(desc, "category", kind == ProductKind.Cargo ? "cargo" : "misc");
                     if (category.Length > 32) category = category.Substring(0, 32);
@@ -230,6 +240,7 @@ namespace SailwindCoop.WorldServer
                         Capacity = capacity,
                         Weight = weight,
                         Category = category,
+                        StarterBelt = starterBelt,
                     };
                     products.Add(key, item);
                     result.Prefabs.Add(box, item);
@@ -267,11 +278,13 @@ namespace SailwindCoop.WorldServer
                     package.Offers.Add(key, offer);
                     result.Offers.Add(offer);
                 }
-                Require(package.Offers.Count > 0, "mod has no offers");
+                Require(package.Offers.Count > 0 || products.Values.Any(p => p.StarterBelt), "mod has no offers or starter belt items");
                 var offerRows = new List<string>(package.Offers.Count);
                 foreach (var offer in package.Offers.Values)
                     offerRows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}:{4}:{5}", offer.Key,
                         offer.Product.Key, offer.Port, offer.Currency, offer.Price, offer.RestockMs));
+                foreach (var product in products.Values)
+                    if (product.StarterBelt) offerRows.Add("starter-belt:" + product.Key);
                 if (package.Repair != null) offerRows.Add(package.Repair.FingerprintRow);
                 Require(package.Registration.ConfigFingerprint == ModConsumable.WorldContentFingerprint(offerRows),
                     "offer fingerprint disagrees with catalog for " + guid);

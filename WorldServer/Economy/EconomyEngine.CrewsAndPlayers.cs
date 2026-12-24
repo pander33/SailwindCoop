@@ -1246,6 +1246,9 @@ namespace SailwindCoop.WorldServer
                     ApplyCrewReputationInternal(cid, reg, delta);
                     break;
                 }
+                case CrewMutationSubOp.WorldContentStarterBelt:
+                    ReplayWorldContentStarterBelt(br);
+                    break;
                 case CrewMutationSubOp.GrantStarterItems:
                     ReplayStarterItems(br);
                     break;
