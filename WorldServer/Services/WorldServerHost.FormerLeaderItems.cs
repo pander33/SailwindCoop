@@ -49,6 +49,8 @@ namespace SailwindCoop.WorldServer
         {
             public ItemRecord Row;
             public bool MoveSeen, RemovalSeen, Changed;
+            public VesselHandoverSnapshotMsg OfferedFinal;
+            public long OfferedFinalOrder, CommittedFinalOrder, CommittedFinalTick;
         }
 
         private struct FormerLeaderMutation
@@ -57,7 +59,7 @@ namespace SailwindCoop.WorldServer
             public FormerLeaderItemCut Item;
             public uint Id;
             public ItemStateMsg State; // null for removal
-            public long DeadlineMs;
+            public long DeadlineMs, ReceiveOrder;
         }
 
         private struct FormerLeaderQueueBarrier
@@ -111,6 +113,7 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<WorldClientSession, FormerLeaderCut> _formerLeaderCuts =
             new Dictionary<WorldClientSession, FormerLeaderCut>();
         private readonly List<FormerLeaderMutation> _formerLeaderMutations = new List<FormerLeaderMutation>();
+        private long _formerLeaderReceiveOrder;
 
         private void CaptureFormerLeaderCuts(List<ActiveBubble> previous, ClusterStepResult step, long nowMs)
         {
@@ -201,6 +204,46 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        // Final is an observation from the departing simulator itself. When its
+        // exact overlay is committed by the replacement, update only that old
+        // cut's unchanged preimage: a queued removal still belongs to the old
+        // item, while an older pose must not undo the Final. Never rebase a cut
+        // after another producer or another item operation changed its row.
+        private FormerLeaderItemCut FormerLeaderFinalItem(ItemRecord row, VesselHandoverSnapshotMsg snapshot, uint producer)
+        {
+            if (!Handovers.TryGetActive(snapshot.BoatIndex, out var pending) ||
+                pending.Stage != HandoverStage.SnapshotForwarded || pending.OldLeaderNetId != producer ||
+                pending.NewLeaderNetId == producer || pending.HandoverId != snapshot.HandoverId ||
+                pending.NewEpoch != snapshot.NewEpoch || pending.VesselId != row.VesselId ||
+                !ReferenceEquals(pending.OfferedSnapshot, snapshot)) return null;
+            foreach (var cut in _formerLeaderCuts.Values)
+                if (cut.Former.NetId == producer && !cut.Former.Routing.IsBubbleLeader &&
+                    cut.Former.LostLeaderAtMs == cut.LostAtMs && pending.StartedAtMs >= cut.LostAtMs &&
+                    IsCurrentFormerLeaderBoat(cut, snapshot.BoatIndex) && IsCurrentFormerLeaderItem(cut, row))
+                    return cut.Items[row.ItemId];
+            return null;
+        }
+
+        private void ObserveFormerLeaderFinalOffer(ItemRecord row, VesselHandoverSnapshotMsg snapshot, uint producer)
+        {
+            var entry = FormerLeaderFinalItem(row, snapshot, producer);
+            if (entry == null) return;
+            entry.OfferedFinal = snapshot;
+            entry.OfferedFinalOrder = ++_formerLeaderReceiveOrder;
+        }
+
+        private void CommitFormerLeaderFinalPose(ItemRecord row, VesselRecord vessel, DeckItemPoseDto live,
+            VesselHandoverSnapshotMsg snapshot, uint producer)
+        {
+            var entry = FormerLeaderFinalItem(row, snapshot, producer);
+            ApplyDeckPose(row, vessel.VesselId, live.LocalPos, live.LocalRot, live.ItemRevision);
+            if (entry == null || !ReferenceEquals(entry.OfferedFinal, snapshot)) return;
+            entry.Row = row.Clone();
+            entry.CommittedFinalTick = snapshot.Tick;
+            entry.CommittedFinalOrder = entry.OfferedFinalOrder;
+            entry.OfferedFinal = null;
+        }
+
         private bool TryReceiveFormerLeaderMutation(WorldClientSession session, byte channel, DeliveryMethod method,
             MsgType type, System.ArraySegment<byte> payload)
         {
@@ -237,7 +280,7 @@ namespace SailwindCoop.WorldServer
                 entry.RemovalSeen = true;
             }
             var late = new FormerLeaderMutation { Cut = cut, Item = entry, Id = (uint)id, State = state,
-                DeadlineMs = nowMs + FormerLeaderDeckWaitMs };
+                DeadlineMs = nowMs + FormerLeaderDeckWaitMs, ReceiveOrder = ++_formerLeaderReceiveOrder };
             if ((_formerLeaderMutations.Exists(m => m.Cut == cut) || !TryApplyFormerLeaderMutation(late)) &&
                 _formerLeaderMutations.Count < MaxFormerLeaderSpawns)
                 _formerLeaderMutations.Add(late);
@@ -254,6 +297,9 @@ namespace SailwindCoop.WorldServer
                 !Database.Items.TryGetValue(late.Id, out var row) || !IsUnheldFormerLeaderItem(row) ||
                 !IsCurrentFormerLeaderItem(cut, row)) return true;
             var st = late.State;
+            if (st != null && late.Item.CommittedFinalOrder != 0 && System.Math.Max(1u, st.Revision) <= row.ItemRevision &&
+                (st.Tick < late.Item.CommittedFinalTick ||
+                 st.Tick == late.Item.CommittedFinalTick && late.ReceiveOrder < late.Item.CommittedFinalOrder)) return true;
             if (st != null && IsHandoverItemState(st) || IsDeckAuthorityPending(itemId: late.Id)) return false;
             ActiveBubble bubble = null;
             // Prefer the current authority for this item, not the former

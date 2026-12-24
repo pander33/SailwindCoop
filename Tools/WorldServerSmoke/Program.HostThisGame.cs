@@ -11,6 +11,7 @@ internal static partial class Program
         Test("HostThisGame T16: exact old deck scope and disconnect", () => TestFormerLeaderMergedScope(root));
         Test("HostThisGame T16: repeated leadership without a queue barrier", () => TestFormerLeaderRepeatedLease(root, false));
         Test("HostThisGame T16: repeated leadership with exact queue barrier", () => TestFormerLeaderRepeatedLease(root, true));
+        Test("HostThisGame T16: exact former Final versus pending mutations", () => TestFormerLeaderRepeatedLease(root, false, finalTestOnly: true));
         Test("HostThisGame T01: snapshot mutations leave the source world unchanged", TestHostSnapshotIsolation);
         Test("HostThisGame T19: atomic lure slot, refusal, retry and WAL replay", () => TestSwapLureWal(root));
         Test("HostThisGame T19: negotiated ModPacket route and baseline", () => TestSwapLureWireRoute(root));
