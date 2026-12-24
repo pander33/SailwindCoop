@@ -406,7 +406,7 @@ namespace SailwindCoop.WorldServer
         // Only the transaction request has an exact lane contract. Keep other Mod API routes
         // on their existing behavior and enforce this before the authoritative router/writer.
         internal static bool MatchesReliableModIngressLane(WorldClientSession session, uint mod, ushort messageId, byte channel, DeliveryMethod method) =>
-            messageId != ModWorldOperationWire.RequestId || !session.ReservesWorldOperation(mod, messageId) ||
+            (mod != SealCrateWire.ModId && (messageId != ModWorldOperationWire.RequestId || !session.ReservesWorldOperation(mod, messageId))) ||
             (channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered);
 
         private void HandleModPacketReliable(in PacketDispatchContext ctx)

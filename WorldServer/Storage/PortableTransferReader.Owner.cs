@@ -44,6 +44,7 @@ namespace SailwindCoop.WorldServer
                 "Invalid required world features.");
             Require((RequiredFeatures & DurableWorldFeatures.SwapLureV1) == 0,
                 "Portable JSON cannot preserve the atomic lure slot and receipt history; use a full WorldPack.");
+            Require((RequiredFeatures & DurableWorldFeatures.SealCrateV1) == 0, "Portable JSON cannot preserve atomic seal receipts; use a full WorldPack.");
             Next("world"); ReadPayload(true);
             bool durable = Bootstrap.SchemaVersion == WorldDatabase.DurableCommandSchemaVersion;
             Require(durable || RequiredFeatures == DurableWorldFeatures.None, "Unexpected required world features.");

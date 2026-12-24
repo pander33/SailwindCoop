@@ -305,6 +305,7 @@ namespace SailwindCoop.WorldServer
                 case WalOpKind.ModWorldOperationV1: return DurableWorldFeatures.ModWorldOperationsV1;
                 case WalOpKind.DiceMatchV1: return DurableWorldFeatures.DiceMatchesV1;
                 case WalOpKind.SwapLureV1: return DurableWorldFeatures.SwapLureV1;
+                case WalOpKind.SealCrateV1: return DurableWorldFeatures.SealCrateV1;
                 case WalOpKind.AtomicIntentV1: return DurableWorldFeatures.AtomicIntentV1;
                 case WalOpKind.HandTransferV1: return DurableWorldFeatures.HandTransfersV1;
                 case WalOpKind.NativeWallV1: return DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.NativeWallsV1;

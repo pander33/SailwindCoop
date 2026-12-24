@@ -504,6 +504,7 @@ namespace SailwindCoop.WorldServer
                 ModRouter = new ModApiRouter(_transport, PluginHost)
                 {
                     WorldOperationRequest = HandleModWorldOperation,
+                    SealCrateRequest = HandleSealCrate,
                     ConsumableRequest = HandleConsumableRequest,
                     SwapLureRequest = HandleSwapLurePacket,
                     IsWorldContentMod = modId => _worldContent != null && _worldContent.Mods.ContainsKey(modId),

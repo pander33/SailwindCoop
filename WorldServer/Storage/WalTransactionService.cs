@@ -77,6 +77,7 @@ namespace SailwindCoop.WorldServer
             var walTx = new WalTransactionService(db, wal, receipts, readOnlyMode);
             if (economy != null && modApi != null) walTx.RegisterReplayHandler(new ModWorldOperationReplay(economy, modApi));
             if (economy != null) walTx.RegisterReplayHandler(new DiceMatchReplay(economy));
+            walTx.RegisterReplayHandler(new SealCrateWal(walTx));
             walTx.RegisterReplayHandler(new OfficeWagesWal(walTx));
             walTx.RegisterReplayHandler(new RentalWal(walTx));
             walTx.RegisterReplayHandler(new PairedMarketWal(walTx));
@@ -219,7 +220,7 @@ namespace SailwindCoop.WorldServer
         private void RestoreReceiptIfMissing(WalRecord rec, uint domainRevision)
         {
             // These control/terminal frames have typed actor-stream outcomes, never legacy Applied receipts.
-            if (rec.OpKind == (ushort)WalOpKind.AtomicIntentV1 || rec.OpKind == (ushort)WalOpKind.ModWorldOperationV1 || rec.OpKind == (ushort)WalOpKind.SwapLureV1 ||
+            if (rec.OpKind == (ushort)WalOpKind.AtomicIntentV1 || rec.OpKind == (ushort)WalOpKind.ModWorldOperationV1 || rec.OpKind == (ushort)WalOpKind.SwapLureV1 || rec.OpKind == (ushort)WalOpKind.SealCrateV1 ||
                 rec.ClientRequestGuid == Guid.Empty || NativeConsumptionWal.IsInternalProgressRecord(rec) ||
                 _receipts.HasReceiptAtLeast(rec.PlayerId, rec.ClientRequestGuid, rec.OperationId)) return;
             _receipts.Add(new OperationReceiptRecord
@@ -366,7 +367,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("WAL apply advanced beyond its operation id.");
                 receiptRec.DomainRevision = _db.DomainRevision;
                 // Mod operations use the durable (actor, mod, request) history, not the shared (actor, request) cache.
-                if (kind != WalOpKind.ModWorldOperationV1 && kind != WalOpKind.SwapLureV1) _receipts.Add(receiptRec);
+                if (kind != WalOpKind.ModWorldOperationV1 && kind != WalOpKind.SwapLureV1 && kind != WalOpKind.SealCrateV1) _receipts.Add(receiptRec);
             });
 
             return new OperationReceiptMsg

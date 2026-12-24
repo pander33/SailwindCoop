@@ -34,9 +34,16 @@ namespace SailwindCoop.Sync
                 TryInstallLureSwapPatch(harmony, assembly);
                 BetterFishingSwapLureClient.Init(assembly, plugin.Metadata.Version);
                 var sealer = assembly.GetType("BetterFishing.HammerCrateSealer", throwOnError: true);
+                var sealCrate = AccessTools.DeclaredMethod(sealer, "SealCrate", new[] { typeof(ShipItemCrate) });
+                // The native guard must be installed before optional fish motion checks, so a
+                // borrowed bootstrap never falls into the vendor coroutine during teardown.
+                var preSeal = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreSealCrate));
+                if (sealCrate == null || sealCrate.IsStatic || sealCrate.ReturnType != typeof(void) || preSeal == null)
+                    throw new MissingMemberException("Better Fishing SealCrate signature");
+                if (Harmony.GetPatchInfo(sealCrate)?.Prefixes.Any(p => p.PatchMethod == preSeal) != true)
+                    harmony.Patch(sealCrate, prefix: new HarmonyMethod(preSeal));
                 var fishData = assembly.GetType("BetterFishing.FishData", throwOnError: true);
                 var movement = assembly.GetType("BetterFishing.FishMovement", throwOnError: true);
-                var sealCrate = AccessTools.DeclaredMethod(sealer, "SealCrate", new[] { typeof(ShipItemCrate) });
                 var movementUpdate = AccessTools.DeclaredMethod(movement, "Update", Type.EmptyTypes);
                 _sealingNails = AccessTools.DeclaredField(sealer, "closestNailsInRange");
                 _hammer = AccessTools.DeclaredField(sealer, "hammer");
@@ -50,14 +57,13 @@ namespace SailwindCoop.Sync
                     _fishCrateIndex?.PropertyType != typeof(int) || _movementFish?.PropertyType != typeof(FishingRodFish))
                     throw new MissingMemberException("Better Fishing crate sealing or fish movement");
 
-                var preSeal = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreSealCrate));
+
                 var preMove = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreFishMovement));
-                if (preSeal != null && Harmony.GetPatchInfo(sealCrate)?.Prefixes.Any(p => p.PatchMethod == preSeal) != true)
-                    harmony.Patch(sealCrate, prefix: new HarmonyMethod(preSeal));
                 if (preMove != null && Harmony.GetPatchInfo(movementUpdate)?.Prefixes.Any(p => p.PatchMethod == preMove) != true)
                     harmony.Patch(movementUpdate, prefix: new HarmonyMethod(preMove));
                 BetterFishingShopMeshPatch.TryInstall(harmony, plugin);
                 TryInstallLineTensionGuard(harmony, assembly);
+                BetterFishingSealCrateClient.Init(assembly, plugin.Metadata.Version);
                 _adapterReady = true;
                 Plugin.Logger.LogInfo("[BetterFishingCompat] Ready for Better Fishing " + plugin.Metadata.Version);
             }
@@ -177,7 +183,11 @@ namespace SailwindCoop.Sync
         private static bool PreSealCrate(Component __instance, ShipItemCrate __0)
         {
             var items = ItemSync.Instance;
-            if (!Ready || items?.IsSessionActive != true) return true;
+            var coop = CoopBehaviour.Instance;
+            bool veto = SealCrateWire.BlockNativeDuringTransition(SealCrateWire.NativeProjectionQualified,
+                ModApi.ModSyncOwnership.AdapterMayRun(Guid), coop?.HasDedicatedSceneOrTransition == true);
+            if (!veto && (!Ready || items?.IsSessionActive != true)) return true; // True Solo and existing unqualified sessions retain their prior path.
+            if (veto && (!Ready || items?.IsSessionActive != true || coop.Dedicated?.HasPublishedWorldSession != true)) return false;
             if (InteractionContext.Suppressed || __0 == null || __instance == null) return false;
             try
             {
@@ -186,6 +196,12 @@ namespace SailwindCoop.Sync
                 var contents = __0.GetComponent<CrateInventory>()?.containedItems;
                 var nails = (ShipItem)_sealingNails.GetValue(__instance);
                 if (contents == null || contents.Count == 0 || contents[0] == null || nails == null) return false;
+                if (SealCrateWire.NativeProjectionQualified)
+                {
+                    if (!BetterFishingSealCrateClient.TryRequest(__0, nails, hammer, contents))
+                        CoopBehaviour.Instance?.ShowToast("Atomic crate sealing is not available in this session. Your items were not changed.");
+                    return false;
+                }
                 object[] fish = { contents[0].GetPrefabIndex(), null };
                 // The native method consumes immediately and creates a new crate at end of frame.
                 // Send the whole conversion before either the old crate or the nails can change locally.

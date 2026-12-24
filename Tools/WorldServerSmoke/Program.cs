@@ -383,6 +383,7 @@ internal static partial class Program
             }
             finally { Directory.Delete(root, true); }
         }
+        if (args.Length == 1 && args[0] == "--seal-crate-only") return RunSealCrateOnly();
         if (args.Length == 1 && args[0] == "--canonical-mission-board-only")
             return RunCanonicalMissionBoardOnly();
         if (args.Length == 1 && args[0] == "--m4-ordinary-pair-only")

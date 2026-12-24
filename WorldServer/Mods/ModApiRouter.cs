@@ -51,6 +51,7 @@ namespace SailwindCoop.WorldServer
     public sealed class ModApiRouter
     {
         internal Action<WorldClientSession, uint, ModWorldOperationWire.Request> WorldOperationRequest;
+        internal Action<WorldClientSession, SealCrateWire.Request> SealCrateRequest;
         internal Action<WorldClientSession, ModConsumable.Request> ConsumableRequest;
         internal Action<WorldClientSession, ModPacketReliableMsg> SwapLureRequest;
         internal Func<uint, bool> IsWorldContentMod;
@@ -377,6 +378,17 @@ namespace SailwindCoop.WorldServer
                 if (v.IsDenied) return;
             }
 
+            if (msg.ModId == SealCrateWire.ModId)
+            {
+                if (msg.MessageId == SealCrateWire.RequestId && msg.RoutingTarget == ModRoutingTarget.ToWorldServer &&
+                    sender.Stage == PeerJoinStage.Playing && msg.PeerNetId==sender.NetId && msg.ScopeRef==0 && msg.Flags==ModPacketReliableMsg.FlagRequireSchemaMatch && msg.BubbleEpoch==sender.Routing.BubbleEpoch && Array.Exists(sender.EffectiveModApis ?? Array.Empty<NegotiatedModApiEntry>(),
+                        e => e != null && e.ModId == msg.ModId && (e.NegotiatedFlags & SealCrateWire.Flag) != 0) &&
+                    SealCrateRequest != null && SealCrateWire.TryRead(msg.Payload,out SealCrateWire.Request request))
+                    SealCrateRequest(sender,request);
+                else DroppedByAuthorityCount++;
+                return;
+            }
+
             if (sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
             {
                 if (msg.MessageId == ModWorldOperationWire.RequestId && msg.RoutingTarget == ModRoutingTarget.ToWorldServer &&
@@ -529,7 +541,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (msg.ModId == SwapLureWire.ModId || sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
+            if (msg.ModId == SwapLureWire.ModId || msg.ModId == SealCrateWire.ModId || sender.ReservesWorldOperation(msg.ModId, msg.MessageId))
             { DroppedByAuthorityCount++; return; }
 
             if ((msg.ModId == ModConsumable.ModId || IsWorldContentMod?.Invoke(msg.ModId) == true) &&

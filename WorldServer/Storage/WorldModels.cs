@@ -75,6 +75,7 @@ namespace SailwindCoop.WorldServer
         // kinds 10 and 22 keep their released facts and are never written with this content.
         DiceMatchV1 = 44,
         SwapLureV1 = 45,
+        SealCrateV1 = 46,
     }
 
     public sealed class VesselRecord

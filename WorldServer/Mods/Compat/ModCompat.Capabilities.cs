@@ -155,6 +155,14 @@ namespace SailwindCoop.WorldServer
                 validatedList.Add(clean);
             }
 
+            if (((_db?.RequiredDurableFeatures ?? DurableWorldFeatures.None) & DurableWorldFeatures.SealCrateV1) != 0 && HasBetterFishing(capabilities) &&
+                (!SealCrateNativeReady || !ExactBetterFishing(capabilities) || !incomingById.TryGetValue(SealCrateWire.ModId,out var seal) || !SealCrateWire.IsCompatible(seal)))
+            {
+                reason=RejectReason.ModVersionMismatch;
+                detail="This world uses atomic Better Fishing crate sealing. Update the co-op adapter before joining with Better Fishing.";
+                return false;
+            }
+
             var statuses = new ModWorldStatus[validatedList.Count];
             lock (_modApiLock)
             {
@@ -290,9 +298,11 @@ namespace SailwindCoop.WorldServer
                     if (SwapLureNativeReady && SwapLureWire.IsCompatible(c) && capabilities != null && Array.Exists(capabilities, row => row != null &&
                         row.Guid == "com.raddude.betterfishing" && row.Version == "1.7.2") && _db?.RequiresNativeConsumption == true &&
                         (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0) nFlags |= SwapLureWire.Flag;
+                    if (SealCrateNativeReady && SealCrateWire.IsCompatible(c) && ExactBetterFishing(capabilities) && _db?.RequiresNativeConsumption==true &&
+                        (_db.RequiredDurableFeatures&DurableWorldFeatures.AtomicIntentV1)==0) nFlags |= SealCrateWire.Flag;
                     if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
                     if ((c.Flags & ModScopeWire.ScopeAwareRegistration) != 0u) nFlags |= ModScopeWire.ScopesNegotiated;
-                    if (_db?.RequiresNativeConsumption == true &&
+                    if (c.ModId != SealCrateWire.ModId && _db?.RequiresNativeConsumption == true &&
                         (_db.RequiredDurableFeatures & DurableWorldFeatures.AtomicIntentV1) == 0 &&
                         (c.Flags & ModWorldOperationWire.RegistrationFlag) != 0u &&
                         (cfg?.RequireModWorldRecipes != true || HasModWorldRecipe?.Invoke(c.ModId, c.SchemaVersion) == true))
