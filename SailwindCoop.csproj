@@ -66,8 +66,7 @@
     <DefineConstants>$(DefineConstants);EMBEDDED_HOST</DefineConstants>
   </PropertyGroup>
 
-  <!-- Live acceptance build with features still closed to players (the Solo copy of a co-op world
-       on 1.0.6), never a distribution artifact. -->
+  <!-- Separate live acceptance build; never a distribution artifact. -->
   <PropertyGroup Condition="'$(Configuration)'=='HostPreview'">
     <DefineConstants>$(DefineConstants);EMBEDDED_HOST_PREVIEW</DefineConstants>
     <OutputPath>$(MSBuildProjectDirectory)\bin\HostPreview\$(Edition)\</OutputPath>

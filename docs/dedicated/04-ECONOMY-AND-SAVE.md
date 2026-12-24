@@ -111,10 +111,10 @@ This is a separate copy, not a World Pack: the world stays the original. Two exp
 `--export-transfer <new-file.json> --owner-copy <UUID>` ([PortableWorldTransferCli.Owner.cs](../../Server/Cli/PortableWorldTransferCli.Owner.cs))
 reads a stopped world. The game client then projects that file into a **new** `OwnerCopy-*.save` next to BepInEx
 ([PortableTransferAuthoring.cs](../../Sync/Save/PortableTransferAuthoring.cs)). Neither step writes to a game slot, and nothing
-is exported when a session stops. The second step accepts Sailwind 1.0.3. The closed HostPreview
-build also accepts exactly 1.0.6: every hull, rope, dock, item and port is matched against the loaded scene, and the finished
-bytes are read back before a file appears. Loading such a copy in a new slot has not been tried in the game yet, so the public
-editions refuse on every version after 1.0.3. Port supplies are copied exactly and prices follow from them. Local mission demand
+is exported when a session stops. The second step supports the verified Sailwind 1.0.3 and exact 1.0.6 builds in both editions.
+The client matches the hulls, ropes, docks, items and ports against the loaded scene, and checks the finished bytes
+before publishing the file. Loading a generated 1.0.6 save in a new slot has not been tried in the game yet.
+Port supplies are copied exactly and prices follow from them. Local mission demand
 is not copied: the scene creates it and draws it again every day.
 
 | Data of the selected player | In the copy |
@@ -124,7 +124,7 @@ is not copied: the scene creates it and draws it again every day.
 | Belt (five slots), own and unowned loose items, crates, amounts, health and extra values | Exact, with the same item ids |
 | Vanilla missions with their cargo, owned houses | Exact |
 | Owned vessels: pose, damage, water, oakum, sails, parts and hull colours | Exact on a vanilla hull |
-| Dock ropes | Pose only. The native bollard link is not restored |
+| Dock ropes | On 1.0.6, a supported rope requires a unique native dock and a verified length; unresolved links refuse the copy. Older verified builds copy pose only |
 | Market stock | Copied when a verified vanilla snapshot exists, otherwise left out and named in the preview |
 | Other players and crews, chart drawings, logs, weather, events, shelves, mod data | Left out. The file lists these domains and the counts of excluded vessels, items and links |
 

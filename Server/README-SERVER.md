@@ -184,11 +184,12 @@ The first finished or staked Deck Dice game marks the world as one with match
 history. Server builds before 0.20.0 refuse to open such a world, and the mark
 cannot be removed. Only a backup taken before that game works with them.
 
-### Offline copy for Sailwind 1.0.3 (experimental)
+### Offline copy for Sailwind 1.0.3 and 1.0.6 (experimental)
 
-**This does not work on Sailwind 1.0.6 yet.** The server can write the JSON file, but the released
-client turns it into a save only on Sailwind 1.0.3. On 1.0.6 the
-**Preview BepInEx/WorldTransfer.json** button is not shown.
+The client can create a separate save on the verified Sailwind 1.0.3 and exact 1.0.6 builds.
+On 1.0.6, the writer and its checks have been verified offline; loading the resulting copy in
+the game is still pending live acceptance. Keep the original world and try the result in an unused
+Solo slot before relying on it. No game slot is changed by the copy action.
 
 The offline `--export-transfer` action requires the normal world lock file and the effective server
 configuration. It verifies the current checkpoint, template checksum and complete contiguous WAL;
