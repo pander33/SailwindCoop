@@ -7,7 +7,7 @@ namespace SailwindCoop.Net
     // Negotiated Better Fishing application protocol, not a new game MsgType.
     internal static class SealCrateWire
     {
-        internal static readonly bool NativeProjectionQualified = false;
+        internal static readonly bool NativeProjectionQualified = true; // Enabled for live acceptance; Unity parity not yet verified.
         internal const string ModGuid = "com.pander33.sailwind.betterfishing.sealcrate";
         internal const ushort Schema = 1, RequestId = 0xFB18, ResponseId = 0xFB19;
         internal const uint Flag = 0x2000u;
@@ -30,6 +30,16 @@ namespace SailwindCoop.Net
             }
         }
         internal static bool BlockNativeDuringTransition(bool qualified,bool adapterOwns,bool borrowedScene)=>qualified&&adapterOwns&&borrowedScene;
+        internal static bool UseAtomicSealing(bool qualified,bool negotiated)=>qualified&&negotiated;
+        // A speculative local pose may advance the native item revision while the server is committing
+        // this debit. Stock nails only decrease in a promoted world; never let a late debit restore units.
+        internal static bool TryProjectNewerNailDebit(int prefab,bool retired,uint revision,uint appliedRevision,float current,float canonical,out float amount)
+        {
+            amount=current;
+            if(prefab!=NailsPrefab||retired||revision==0||revision<appliedRevision||float.IsNaN(canonical)||float.IsInfinity(canonical)||canonical<0f)return false;
+            amount=float.IsNaN(current)||float.IsInfinity(current)?canonical:Math.Min(current,canonical);
+            return true;
+        }
         internal static bool ValidId(uint id) => id>0 && id<int.MaxValue;
         internal readonly struct Ref
         {

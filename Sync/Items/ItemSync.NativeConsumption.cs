@@ -201,9 +201,43 @@ namespace SailwindCoop.Sync
         internal void ProjectNativeConsumption(NativeConsumptionWire.ItemProjection projection)
         {
             int id = (int)projection.Item;
-            if (_tombstones.Contains(id) || GetTrackedRevision(id) > projection.Revision) return;
+            if (_tombstones.Contains(id)) return;
             _byInstanceId.TryGetValue(id, out var entry);
             if (entry != null && entry.PrefabIndex != projection.Prefab) return;
+            if (GetTrackedRevision(id) > projection.Revision)
+            {
+                // The ordinary native projection intentionally fences on full item revision. A SealCrate
+                // debit is different: its scalar is server-owned, and a speculative newer local pose is
+                // not evidence of a newer debit. Preserve the pose/gate and apply only decreasing nails.
+                if (SealCrateWire.NativeProjectionQualified && ModApi.ModApiRuntime.IsSealCrateNegotiated())
+                {
+                    if (_pendingDedicatedBootstrapSpawns.TryGet(id, out var pendingNails) && pendingNails.Record.PrefabIndex == projection.Prefab &&
+                        SealCrateWire.TryProjectNewerNailDebit(projection.Prefab, projection.Retired, projection.Revision, pendingNails.Record.NativeConsumeRevision,
+                            pendingNails.Record.Amount, projection.Amount, out float pendingAmount))
+                    {
+                        pendingNails.Record.Amount = pendingAmount;
+                        pendingNails.Record.NativeConsumeRevision = Math.Max(pendingNails.Record.NativeConsumeRevision, projection.Revision);
+                    }
+                    if (_pendingSpawns.TryGetValue(id, out var spawnNails) && spawnNails.PrefabIndex == projection.Prefab &&
+                        SealCrateWire.TryProjectNewerNailDebit(projection.Prefab, projection.Retired, projection.Revision, spawnNails.NativeConsumeRevision,
+                            spawnNails.Amount, projection.Amount, out float spawnAmount))
+                    {
+                        spawnNails.Amount = spawnAmount;
+                        spawnNails.NativeConsumeRevision = Math.Max(spawnNails.NativeConsumeRevision, projection.Revision);
+                    }
+                    if (entry?.Item != null && SealCrateWire.TryProjectNewerNailDebit(projection.Prefab, projection.Retired, projection.Revision,
+                        entry.NativeConsumeRevision, entry.Item.amount, projection.Amount, out float amount))
+                    {
+                        using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                        {
+                            entry.NativeConsumeRevision = Math.Max(entry.NativeConsumeRevision, projection.Revision);
+                            entry.AppliedRemoteState = null;
+                            ApplyScalarState(entry.Item, amount, entry.Item.health, entry.Item.sold, entry.Item.nailed);
+                        }
+                    }
+                }
+                return;
+            }
             if (projection.Retired)
             {
                 RemoveConsumedProjection(id, entry); // No native EatFood/needs side effects are replayed.
