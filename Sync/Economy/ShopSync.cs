@@ -470,7 +470,8 @@ namespace SailwindCoop.Sync
         {
             bool leader = SessionGateway.IsBubbleLeader();
             WalletSync.Instance?.HoldPurchase(before, leader ? 2f : 15f,
-                () => leader || ItemSync.Instance?.AwaitsServerItem(item) == true);
+                () => Runtime.CoopBehaviour.Instance?.LeavingWorld != true &&
+                    (leader || ItemSync.Instance?.AwaitsServerItem(item) == true));
         }
 
         private sealed class Sale

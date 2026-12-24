@@ -713,9 +713,10 @@ namespace SailwindCoop.WorldServer
             SaveItemDetails(rec, sp.Details);
             ModCompat?.RecordCompatItemDetails(rec.ItemId, sp.Details);
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
-            // Before anyone hears of it: the buyer pays only after that.
-            if (isNew && sp.Sold && !sp.IsBaselineItem && !sp.StarterItem && !freight)
-                Economy.CommitNewItem(rec, wallNowMs);
+            // Mission cargo and what comes out of a crate are not bought.
+            if (isNew && sp.Sold && !sp.IsBaselineItem && !sp.StarterItem && rec.MissionIndex < 0 &&
+                rec.Placement != ItemPlacementKind.Container)
+                ObserveTradeItem(stateBubble, iid, sale: false, wallNowMs);
             if (rec.Placement != ItemPlacementKind.PlayerHand || rec.HolderPlayerId != previousHand)
                 ForgetPublicHandSample(previousHand, iid);
             if (rec.Placement == ItemPlacementKind.PlayerHand && sp.Sold)
@@ -779,7 +780,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso)
+        private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso, bool durableFormerLeader = false)
         {
             if (dso == null)
                 return false;
@@ -802,7 +803,17 @@ namespace SailwindCoop.WorldServer
                     _sessionsByNetId.TryGetValue(stateBubble.LeaderNetId, out var leader) && IsManagedConsumablePrefab(leader, rec.PrefabIndex))
                     return false;
                 ForgetPublicHandSample(rec.HolderPlayerId, iid);
-                Economy.CommitItemDespawn(rec, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (durableFormerLeader) Economy.CommitFormerLeaderDespawn(rec, wallNowMs);
+                else
+                {
+                    bool sellable = rec.MissionIndex < 0 && rec.Placement != ItemPlacementKind.Container &&
+                        rec.Placement != ItemPlacementKind.Tombstone;
+                    rec.Placement = ItemPlacementKind.Tombstone;
+                    rec.TombstoneReason = "BubbleDespawn";
+                    rec.LifecycleRevision++;
+                    if (sellable) ObserveTradeItem(stateBubble, iid, sale: true, wallNowMs);
+                }
                 ModCompat?.RemoveCompatItemDetails(iid);
                 Events?.Publish(new SailwindCoop.Server.Contracts.ItemDespawnedEvent
                 {

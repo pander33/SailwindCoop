@@ -1503,7 +1503,7 @@ namespace SailwindCoop.WorldServer
                     ApplyFormerLeaderDespawn(WorldDatabase.ReadItem(br, 7));
                     break;
                 case CrewMutationSubOp.ItemCommitted:
-                    ApplyNewItem(WorldDatabase.ReadItem(br, 7));
+                    ApplyItem(WorldDatabase.ReadItem(br, 7));
                     break;
                 case CrewMutationSubOp.AdminItemMove:
                     ApplyAdminItemMove(br);
@@ -1534,23 +1534,30 @@ namespace SailwindCoop.WorldServer
         }
 
 
-        // Money is journaled at once. An item that was bought, caught or sold must be too, or a crash
-        // before the next checkpoint keeps the payment without the item.
-        internal void CommitNewItem(ItemRecord item, long nowUtcMs)
+        /// <summary>Journals a bought or sold item as it is now, ahead of the next checkpoint.</summary>
+        internal void CommitItem(ItemRecord item, long nowUtcMs)
         {
             lock (_txLock)
                 CommitCrewMutation(Guid.Empty, CrewMutationSubOp.ItemCommitted, nowUtcMs,
-                    w => WorldDatabase.WriteItem(w, item, 7), () => ApplyNewItem(item));
+                    w => WorldDatabase.WriteItem(w, item, 7), () => ApplyItem(item));
         }
 
-        private void ApplyNewItem(ItemRecord item)
+        private void ApplyItem(ItemRecord item)
         {
             if (item.ItemId == 0) throw new InvalidDataException("Invalid journaled item.");
             _db.Items[item.ItemId] = item;
             if (item.ItemId < 0x80000000u && item.ItemId >= _db.NextItemId) _db.NextItemId = item.ItemId + 1u;
+            if (!_replayingWal) return;
+            // The row alone does not say which belt slot points at it.
+            foreach (var player in _db.Players.Values)
+                for (int i = 0; i < player.BeltItemIds.Length; i++)
+                    if (player.BeltItemIds[i] == item.ItemId) player.BeltItemIds[i] = 0u;
+            if (item.Placement == ItemPlacementKind.PlayerBelt && _db.Players.TryGetValue(item.HolderPlayerId, out var holder) &&
+                item.SlotKey < holder.BeltItemIds.Length)
+                holder.BeltItemIds[item.SlotKey] = item.ItemId;
         }
 
-        internal void CommitItemDespawn(ItemRecord item, long nowUtcMs)
+        internal void CommitFormerLeaderDespawn(ItemRecord item, long nowUtcMs)
         {
             lock (_txLock)
             {

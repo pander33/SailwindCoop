@@ -167,6 +167,14 @@ namespace SailwindCoop.WorldServer
             session.LastWalletDeltaSeq = rawSeq;
             bool rejectedUnverifiedCredit = false;
             int deltaCount = Math.Min(4, wDelta.Delta.Length);
+            bool spent = false, earned = false;
+            for (int c = 0; c < deltaCount; c++)
+            {
+                spent |= wDelta.Delta[c] < 0;
+                earned |= wDelta.Delta[c] > 0 && !_host.HasCanonicalCargoCredit;
+            }
+            if (spent) _host.ObserveTradePayment(session, sale: false, wallNowMs);
+            if (earned) _host.ObserveTradePayment(session, sale: true, wallNowMs);
             for (int c = 0; c < deltaCount; c++)
             {
                 if (wDelta.Delta[c] == 0) continue;
