@@ -408,6 +408,8 @@ namespace SailwindCoop.WorldServer
             db = null;
             if (!TryParse(rawSaveBytes, out parsed, out error))
                 return false;
+            error = WorldContentStarterBeltLedger.SoloImportError(parsed.ModData, parsed.Prefabs.Where(p => p != null).Select(p => p.PrefabIndex));
+            if (error != null) return false;
             error = ReadFleet(parsed, out FleetLayout fleet);
             if (error != null) return false;
 
