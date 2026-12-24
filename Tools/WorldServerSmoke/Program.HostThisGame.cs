@@ -5,6 +5,10 @@ internal static partial class Program
 {
     private static void RunHostThisGameTests(string root)
     {
+        Test("HostThisGame T16: late former-leader item operations", () => TestFormerLeaderItems(System.IO.Path.Combine(root, "host-t16")));
+        Test("HostThisGame T16: exact old deck scope and disconnect", () => TestFormerLeaderMergedScope(root));
+        Test("HostThisGame T16: repeated leadership without a queue barrier", () => TestFormerLeaderRepeatedLease(root, false));
+        Test("HostThisGame T16: repeated leadership with exact queue barrier", () => TestFormerLeaderRepeatedLease(root, true));
         Test("HostThisGame T01: snapshot mutations leave the source world unchanged", TestHostSnapshotIsolation);
     }
 

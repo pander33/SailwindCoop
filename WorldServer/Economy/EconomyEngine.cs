@@ -521,6 +521,7 @@ namespace SailwindCoop.WorldServer
             BoundMissionCargo = 51,
             OfflineMissionDays = 52,
             GrantStarterItems = 53,
+            FormerLeaderDespawn = 55,
         }
 
         private void AdvanceOp(ulong opId)
