@@ -31,8 +31,8 @@ namespace SailwindCoop.Sync
             {
                 var assembly = plugin.Instance.GetType().Assembly;
                 // The Dedicated veto must not depend on the unrelated crate or fish patches.
-                TryInstallLureSwapPatch(harmony, assembly);
-                BetterFishingSwapLureClient.Init(assembly, plugin.Metadata.Version);
+                if (TryInstallLureSwapPatch(harmony, assembly))
+                    BetterFishingSwapLureClient.Init(assembly, plugin.Metadata.Version);
                 var sealer = assembly.GetType("BetterFishing.HammerCrateSealer", throwOnError: true);
                 var fishData = assembly.GetType("BetterFishing.FishData", throwOnError: true);
                 var movement = assembly.GetType("BetterFishing.FishMovement", throwOnError: true);
@@ -64,8 +64,9 @@ namespace SailwindCoop.Sync
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
-        private static void TryInstallLureSwapPatch(Harmony harmony, Assembly assembly)
+        private static bool TryInstallLureSwapPatch(Harmony harmony, Assembly assembly)
         {
+            bool outerReady=false;
             try
             {
                 // Patch the vendor Harmony prefix itself, not just its iterator. It sets
@@ -79,6 +80,7 @@ namespace SailwindCoop.Sync
                     var outerGuard = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreAttachHookType));
                     if (Harmony.GetPatchInfo(outer)?.Prefixes.Any(p => p.PatchMethod == outerGuard) != true)
                         harmony.Patch(outer, prefix: new HarmonyMethod(outerGuard));
+                    outerReady=outerGuard!=null&&Harmony.GetPatchInfo(outer)?.Prefixes.Any(p=>p.PatchMethod==outerGuard)==true;
                 }
                 else
                     Plugin.Logger.LogWarning("[BetterFishingCompat] Outer lure guard was not installed: unsupported AttachHookType signature.");
@@ -89,14 +91,15 @@ namespace SailwindCoop.Sync
                 if (swapping == null || swapping.ReturnType != typeof(IEnumerator) || !swapping.IsStatic || swapping.IsGenericMethod)
                 {
                     Plugin.Logger.LogWarning("[BetterFishingCompat] Lure swap guard was not installed: expected BetterFishing.LurePatches.SwappingLures was not found.");
-                    return;
+                    return false;
                 }
                 var preSwap = AccessTools.DeclaredMethod(typeof(BetterFishingCompat), nameof(PreSwappingLures));
-                if (preSwap == null) return;
+                if (preSwap == null) return false;
                 if (Harmony.GetPatchInfo(swapping)?.Prefixes.Any(p => p.PatchMethod == preSwap) != true)
                     harmony.Patch(swapping, prefix: new HarmonyMethod(preSwap));
+                return outerReady;
             }
-            catch (Exception error) { PatchGuard.Fail(Report, error); }
+            catch (Exception error) { PatchGuard.Fail(Report, error); return false; }
         }
 
         private static bool PreAttachHookType(PickupableItem __0, ShipItemFishingRod __1, ref bool __3, ref bool __result)

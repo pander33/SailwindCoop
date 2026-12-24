@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
@@ -58,9 +59,9 @@ internal static partial class Program
         var a = IdentityCrypto.GenerateIdentity(); var b = IdentityCrypto.GenerateIdentity();
         var transport = new ModApiSmokeTransport();
         using var host = new WorldServerHost(Path.Combine(tempRoot,cfg.WorldId), transport, cfg);
-        Assert(!host.ModCompat.SwapLureNativeReady, "production adapter remains closed pending Unity acceptance");
-        host.ModCompat.SwapLureNativeReady=true;
+        Assert(host.ModCompat.SwapLureNativeReady, "product route enabled for live acceptance");
         var position = EconomyEngine.MerchantAnchor(0);
+        var vessel=host.Database.AddStarterVessel(10,position);
         var owner=host.Database.GetOrCreatePlayer(a.PlayerId,"A","");
         var guest=host.Database.GetOrCreatePlayer(b.PlayerId,"B","");
         owner.SupportPos=guest.SupportPos=position;
@@ -77,20 +78,72 @@ internal static partial class Program
         host.Database.Items[source]=HeldConsume(source,803,a.PlayerId,1,.8f);
         host.Database.NextItemId=source+1;
         var q=new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,1,source,1,0);
-        void Send(uint sid,ushort op,byte[] payload,ModRoutingTarget target=ModRoutingTarget.ToWorldServer) => SendModWireMsg(host,sid,new ModPacketReliableMsg{ModId=SwapLureWire.ModId,MessageId=op,RoutingTarget=target,Payload=payload});
+        ModPacketReliableMsg Packet(uint sid,ushort op,byte[] payload,ModRoutingTarget target=ModRoutingTarget.ToWorldServer)
+        {
+            var session=host.SessionsByNetIdInternal.Values.Single(x=>x.SessionId==sid);
+            return new ModPacketReliableMsg{ModId=SwapLureWire.ModId,MessageId=op,RoutingTarget=target,PeerNetId=session.NetId,
+                BubbleEpoch=session.Routing.BubbleEpoch,Payload=SwapLureWire.WrapIngress(session.Routing.BubbleId,session.Routing.BubbleEpoch,payload)};
+        }
+        bool Body(ModPacketReliableMsg packet,uint netId,out byte[] body)
+        {
+            body=null;if(packet==null||packet.Payload==null||packet.Payload.Length<8)return false;
+            var session=host.SessionsByNetIdInternal[netId];
+            return packet.BubbleEpoch==session.Routing.BubbleEpoch&&SwapLureWire.TryUnwrapIngress(packet.Payload,session.Routing.BubbleId,session.Routing.BubbleEpoch,packet.Payload.Length-8,out body);
+        }
+        void Send(uint sid,ushort op,byte[] payload,ModRoutingTarget target=ModRoutingTarget.ToWorldServer)=>SendModWireMsg(host,sid,Packet(sid,op,payload,target));
+        void RawSend(uint sid,ModPacketReliableMsg packet,byte channel,DeliveryMethod method)
+        {
+            var writer=new LiteNetLib.Utils.NetDataWriter();packet.Serialize(writer);
+            host.OnPacketReceived(sid,channel,method,packet.Type,new ArraySegment<byte>(writer.CopyData()));
+        }
+        var c=IdentityCrypto.GenerateIdentity();var legacy=host.Database.GetOrCreatePlayer(c.PlayerId,"Legacy","");legacy.SupportPos=position;
+        uint nc=AuthenticateModClient(host,transport,72,c,"Legacy",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!denied,"old v144 client can join before canonical slot exists");
+        SendModWireMsg(host,72,new PlayerStateMsg{NetId=nc,Frame=CoordFrame.World,Pos=position,Rot=Quaternion.identity});host.Tick(host.ClockMs+500L);
+        Send(70,SwapLureWire.RequestId,q.Encode());
+        Assert(host.Database.Items[source].Placement==ItemPlacementKind.PlayerHand,"already-admitted old peer prevents first promotion");
+        host.OnPeerDisconnected(72,"legacy leaves");host.Tick(host.ClockMs+500L);
+        q=new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,1,source,1,0);
+        transport.Sent.Clear();
+        var invalid=Packet(70,SwapLureWire.RequestId,q.Encode()); invalid.PeerNetId=nb;
+        RawSend(70,invalid,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);
+        invalid=Packet(70,SwapLureWire.RequestId,q.Encode());invalid.BubbleEpoch++;
+        RawSend(70,invalid,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);
+        invalid=Packet(70,SwapLureWire.RequestId,q.Encode());invalid.Flags=0;
+        RawSend(70,invalid,PeerExt.InteractiveChannel,DeliveryMethod.ReliableOrdered);
+        invalid=Packet(70,SwapLureWire.RequestId,q.Encode());
+        RawSend(70,invalid,PeerExt.MarketChannel,DeliveryMethod.ReliableOrdered);
+        Assert(host.Database.Items[source].Placement==ItemPlacementKind.PlayerHand&&!transport.Sent.Any(s=>s.Msg is ModPacketReliableMsg m&&m.ModId==SwapLureWire.ModId),"forged actor, stale bubble, flags and wrong ordered lane are rejected before writer");
         transport.Sent.Clear();
         Send(71,SwapLureWire.ProjectionId,new byte[36],ModRoutingTarget.ToSpecificPlayer);
         Assert(!transport.Sent.Any(s=>s.Msg is ModPacketReliableMsg m&&m.ModId==SwapLureWire.ModId),"client cannot forge projection");
         Send(70,SwapLureWire.RequestId,q.Encode());
         var receipt=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<ModPacketReliableMsg>().FirstOrDefault(m=>m.MessageId==SwapLureWire.ResponseId);
-        Assert(receipt!=null&&SwapLureWire.TryRead(receipt.Payload,out SwapLureWire.Reply answer)&&answer.Applied,"actual server route writes receipt");
+        Assert(Body(receipt,na,out var receiptBody)&&SwapLureWire.TryRead(receiptBody,out SwapLureWire.Reply answer)&&answer.Applied,"actual server route writes receipt");
         Assert(transport.Sent.Any(s=>s.SessionId==71&&s.Msg is ModPacketReliableMsg m&&m.MessageId==SwapLureWire.ProjectionId),"observer receives absolute slot");
+        var bubble=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(na));
+        uint leaderSid=host.SessionsByNetIdInternal[bubble.LeaderNetId].SessionId;
+        uint nonLeaderSid=leaderSid==70u?71u:70u;
+        float amount=host.Database.Items[rod].Amount, health=0;
+        host.PreserveSwapLureScalars(host.Database.Items[rod],bubble,3,ref amount,ref health);
+        Assert(health==1,"stale higher-revision ordinary pose before swap ack cannot consume new lure");
+        Send(nonLeaderSid,SwapLureWire.ProjectionAckId,SwapLureWire.EncodeProjectionAck(rod,1,2));
+        health=0;host.PreserveSwapLureScalars(host.Database.Items[rod],bubble,3,ref amount,ref health);
+        Assert(health==1,"nonleader cannot release scalar fence");
+        Send(leaderSid,SwapLureWire.ProjectionAckId,SwapLureWire.EncodeProjectionAck(rod,1,2));
+        health=0;host.PreserveSwapLureScalars(host.Database.Items[rod],bubble,2,ref amount,ref health);
+        Assert(health==1,"pre-ack observed revision remains fenced after ack");
+        health=.8f;host.PreserveSwapLureScalars(host.Database.Items[rod],bubble,3,ref amount,ref health);
+        Assert(health==.8f,"new ordinary rod wear is permitted after exact authority ack");
+        var newCut=new ActiveBubble{BubbleId=bubble.BubbleId,BubbleEpoch=bubble.BubbleEpoch+1,LeaderNetId=bubble.LeaderNetId};
+        health=0;host.PreserveSwapLureScalars(host.Database.Items[rod],newCut,4,ref amount,ref health);
+        Assert(health==1,"handover/new scope rearms canonical scalar fence");
         transport.Sent.Clear(); Send(70,SwapLureWire.RequestId,q.Encode());
         Assert(transport.Sent.Any(s=>s.SessionId==70&&s.Msg is ModPacketReliableMsg m&&m.MessageId==SwapLureWire.ResponseId)&&
             !transport.Sent.Any(s=>s.SessionId==71&&s.Msg is ModPacketReliableMsg m&&m.ModId==SwapLureWire.ModId),"retry sends only private receipt");
         transport.Sent.Clear();Send(71,SwapLureWire.QueryId,BitConverter.GetBytes(rod));
         Assert(transport.Sent.Any(s=>s.SessionId==71&&s.Msg is ModPacketReliableMsg m&&m.MessageId==SwapLureWire.ProjectionId&&
-            SwapLureWire.TryRead(m.Payload,out SwapLureWire.Projection p)&&p.SlotRevision==1&&p.LurePrefab==803&&p.Health==.8f),"baseline query reads current durable slot");
+            Body(m,nb,out var projectionBody)&&SwapLureWire.TryRead(projectionBody,out SwapLureWire.Projection p)&&p.SlotRevision==1&&p.LurePrefab==803&&p.Health==.8f),"baseline query reads current durable slot");
         host.Database.Items[source+1]=HeldConsume(source+1,804,a.PlayerId,1,.4f);host.Database.NextItemId=source+2;
         var secondRequest=new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,2,source+1,1,1);
         transport.Sent.Clear();Send(70,SwapLureWire.RequestId,secondRequest.Encode());
@@ -98,18 +151,36 @@ internal static partial class Program
         var publicGrant=transport.Sent.Where(s=>s.SessionId==71).Select(s=>s.Msg).OfType<SpawnObjectMsg>().Single(m=>m.InstanceId==privateGrant.InstanceId);
         Assert(privateGrant.IsBaselineItem&&privateGrant.AuthorRequester==na&&PublicHandSnapshot.IsSnapshot(publicGrant)&&!publicGrant.IsBaselineItem,
             "return owner sees private hand grant; observer sees one public held identity, never a loose baseline copy");
+        transport.Sent.Clear();Send(70,SwapLureWire.StatusId,q.Encode());
+        var historical=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<ModPacketReliableMsg>().Single(m=>m.MessageId==SwapLureWire.ResponseId);
+        var fresh=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<ModPacketReliableMsg>().Single(m=>m.MessageId==SwapLureWire.ProjectionId);
+        Assert(Body(historical,na,out var historicalBody)&&SwapLureWire.TryRead(historicalBody,out SwapLureWire.Reply oldOutcome)&&oldOutcome.Projection.SlotRevision==1&&
+            Body(fresh,na,out var freshBody)&&SwapLureWire.TryRead(freshBody,out SwapLureWire.Projection freshSlot)&&freshSlot.SlotRevision==2&&freshSlot.LurePrefab==804,
+            "historical receipt remains immutable while scope publishes only current canonical slot projection");
         var returnedRow=host.Database.Items[(uint)privateGrant.InstanceId];returnedRow.Placement=ItemPlacementKind.WorldShore;returnedRow.HolderPlayerId=Guid.Empty;returnedRow.ItemRevision++;
         transport.Sent.Clear();Send(70,SwapLureWire.RequestId,secondRequest.Encode());
         var late=transport.Sent.Where(s=>s.SessionId==70).Select(s=>s.Msg).OfType<ModPacketReliableMsg>().Single(m=>m.MessageId==SwapLureWire.ResponseId);
-        Assert(SwapLureWire.TryRead(late.Payload,out SwapLureWire.Reply lateReply)&&lateReply.Applied&&lateReply.Returned==(uint)privateGrant.InstanceId&&!lateReply.GrantAvailable&&
+        Assert(Body(late,na,out var lateBody)&&SwapLureWire.TryRead(lateBody,out SwapLureWire.Reply lateReply)&&lateReply.Applied&&lateReply.Returned==(uint)privateGrant.InstanceId&&!lateReply.GrantAvailable&&
             !transport.Sent.Any(s=>s.Msg is SpawnObjectMsg m&&m.InstanceId==privateGrant.InstanceId),"retained receipt terminates wait when current grant has left actor hand; never respawn it");
-        var c=IdentityCrypto.GenerateIdentity();var legacy=host.Database.GetOrCreatePlayer(c.PlayerId,"Legacy","");legacy.SupportPos=position;
-        uint nc=AuthenticateModClient(host,transport,72,c,"Legacy",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
-        Assert(!denied,"old v144 client can join without extension");
-        SendModWireMsg(host,72,new PlayerStateMsg{NetId=nc,Frame=CoordFrame.World,Pos=position,Rot=Quaternion.identity});host.Tick(host.ClockMs+500L);
+        AuthenticateModClient(host,transport,72,c,"Legacy",Array.Empty<ModRegistrationRecord>(),out denied,capabilities:caps,gameVersion:"1.0.4",coreFeatures:HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(denied,"old client is refused only after an authoritative lure slot exists");
         host.Database.Items[source+5]=HeldConsume(source+5,804,a.PlayerId,1,.4f);host.Database.NextItemId=source+6;
-        transport.Sent.Clear();Send(70,SwapLureWire.RequestId,new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,3,source+5,1,2).Encode());
-        Assert(host.Database.Items[source+5].Placement==ItemPlacementKind.PlayerHand&&host.Database.Items[rod].ItemRevision==3,"old observer prevents incompatible atomic effect, but admission remains compatible");
+        var abandoned=new SwapLureWire.Request(Guid.NewGuid(),host.Database.WorldEpoch,rod,3,source+5,1,2);
+        transport.Sent.Clear();Send(70,SwapLureWire.StatusId,abandoned.Encode());Send(70,SwapLureWire.RequestId,abandoned.Encode());
+        Assert(host.Database.Items[source+5].Placement==ItemPlacementKind.PlayerHand&&host.Database.Items[rod].ItemRevision==3,"status-only old operation cannot execute later in a new route");
+        // Unlike a pose packet, reliable checkpoints share the same reducer as the final Embedded capture.
+        var liveBubble=host.Clusterer.CurrentBubbles.Values.Single(x=>x.MemberNetIds.Contains(na));
+        Assert(liveBubble.SimulatedBoatIndices.Contains(vessel.BoatIndex),"fixture vessel is in exact settled checkpoint scope");
+        var deckRod=host.Database.Items[rod];deckRod.Placement=ItemPlacementKind.VesselDeck;deckRod.VesselId=vessel.VesselId;deckRod.LocalPos=Vector3.zero;deckRod.ItemRevision=4;
+        uint cpLeader=host.SessionsByNetIdInternal[liveBubble.LeaderNetId].SessionId;
+        void Checkpoint(long tick,uint revision,float rodHealth)=>SendModWireMsg(host,cpLeader,new BubbleCheckpointMsg{BubbleId=liveBubble.BubbleId,BubbleEpoch=liveBubble.BubbleEpoch,Tick=tick,
+            SettledItems=new[]{new SettledItemPoseDto{ItemId=rod,VesselId=vessel.VesselId,LocalPos=Vector3.zero,LocalRot=Quaternion.identity,ItemRevision=revision,Health=rodHealth,Amount=deckRod.Amount}}});
+        long checkpointTick=host.Database.ServerTick+100;
+        Checkpoint(checkpointTick,5,0);
+        Assert(deckRod.ItemRevision==5&&deckRod.Health==1,"real newer settled checkpoint cannot undo atomic lure before leader acknowledgement");
+        Send(cpLeader,SwapLureWire.ProjectionAckId,SwapLureWire.EncodeProjectionAck(rod,2,5));
+        Checkpoint(checkpointTick+1,6,.7f);
+        Assert(deckRod.ItemRevision==6&&deckRod.Health==.7f,"real subsequent settled checkpoint carries genuine wear after precise ack");
     }
 
     private static void TestSwapLurePolicy(string tempRoot)
@@ -139,6 +210,8 @@ internal static partial class Program
         Assert(SwapLureWire.IsNewProjection(p.Epoch,p,newer)&&!SwapLureWire.IsNewProjection(p.Epoch,newer,p)&&
             !SwapLureWire.IsNewProjection(p.Epoch,p,p)&&!SwapLureWire.IsNewProjection(p.Epoch+1,p,newer),"late duplicate and previous-session absolute projections cannot reapply");
         Assert(!SwapLureWire.TryRead(new byte[43],out SwapLureWire.Request _)&&!SwapLureWire.TryRead(new byte[35],out SwapLureWire.Projection _),"invalid typed payload lengths rejected");
+        byte[] outbound=SwapLureWire.WrapIngress(17,2,newer.Encode());
+        Assert(SwapLureWire.TryUnwrapIngress(outbound,17,2,36,out _)&&!SwapLureWire.TryUnwrapIngress(outbound,18,2,36,out _)&&!SwapLureWire.TryUnwrapIngress(outbound,17,3,36,out _),"delayed outbound projection with equal epoch but different bubble is rejected");
     }
     private static void TestSwapLureWorldPack(string root)
     {

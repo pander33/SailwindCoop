@@ -1009,6 +1009,8 @@ namespace SailwindCoop.Runtime
                     return;
                 }
                 // Keep the transaction result on the same ordered interactive lane as its writer.
+                if (msg is ModPacketReliableMsg lurePacket && lurePacket.ModId == SwapLureWire.ModId &&
+                    (!IsServerPeer(peer) || !IsModWorldOperationReceiptLane(channelNumber, deliveryMethod))) return;
                 if (msg is ModPacketReliableMsg operationPacket &&
                     operationPacket.MessageId == ModWorldOperationWire.ResponseId &&
                     SailwindCoop.ModApi.ModApiRuntime.IsWorldOperationMessage(operationPacket.ModId, operationPacket.MessageId) &&

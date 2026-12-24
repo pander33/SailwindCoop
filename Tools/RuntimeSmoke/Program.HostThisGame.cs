@@ -15,6 +15,7 @@ internal static partial class Program
         RunHostedSlotLinkTests(root);
         Test("HostThisGame T19: lure outer guard accepts only the native prefix signature", VerifyBetterFishingLureOuterContract);
         Test("HostThisGame T19: delayed hand grant cannot steal a newer item", VerifySwapLureGrantFence);
+        Test("HostThisGame T19: fair projection ACK pumping over 64 rods", VerifySwapLureAckFairness);
     }
 
     private static void TestUnpublishedHostSlot(string root)

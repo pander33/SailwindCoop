@@ -196,9 +196,13 @@ namespace SailwindCoop.WorldServer
             // revision, but it does not author a newer consumption scalar.
             if (!waterFence && (ir.NativeConsumeRevision == 0 || si.ItemRevision > ir.NativeConsumeRevision))
             {
-                ir.Health = si.Health;
+                float amount=si.Amount, health=si.Health;
+                Clusterer.CurrentBubbles.TryGetValue(cp.BubbleId,out var scope);
+                if(scope?.BubbleEpoch!=cp.BubbleEpoch)scope=null;
+                PreserveSwapLureScalars(ir,scope,si.ItemRevision,ref amount,ref health);
+                ir.Health = health;
                 if (!IsManagedConsumablePrefab(session, ir.PrefabIndex))
-                    ir.Amount = CaulkStackAmountObservation(session, si.ItemId, ir.PrefabIndex, cp.Tick, si.ItemRevision, si.Amount);
+                    ir.Amount = CaulkStackAmountObservation(session, si.ItemId, ir.PrefabIndex, cp.Tick, si.ItemRevision, amount);
             }
         }
 
