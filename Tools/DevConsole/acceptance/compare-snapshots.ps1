@@ -3,10 +3,14 @@
 param(
     [Parameter(Mandatory)] [string] $Left,
     [Parameter(Mandatory)] [string] $Right,
-    [ValidateSet('Peers','Continue','RecoverOwner','RecoverGuest')] [string] $Mode = 'Peers',
+    [ValidateSet('Peers','Continue','Rejoin','RecoverOwner','RecoverGuest')] [string] $Mode = 'Peers',
     [double] $PositionTolerance = 0.02,
     [double] $RotationToleranceDegrees = 1.0,
     [double] $LiterTolerance = 0.01,
+    # Boats rock at their moorings, so they get more room than items on a deck.
+    [double] $BoatPositionTolerance = 0.5,
+    [double] $BoatRotationToleranceDegrees = 5.0,
+    [double] $BoatStillSpeed = 0.3,
     [long] $ExpectedGeneration,
     [ValidateSet('None','Forward','Reverse')] [string] $A4 = 'None',
     [uint32] $BottleId,
@@ -14,7 +18,8 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-foreach ($t in $PositionTolerance, $RotationToleranceDegrees, $LiterTolerance) {
+foreach ($t in $PositionTolerance, $RotationToleranceDegrees, $LiterTolerance,
+        $BoatPositionTolerance, $BoatRotationToleranceDegrees, $BoatStillSpeed) {
     if (![double]::IsFinite($t) -or $t -lt 0) { throw 'Tolerances must be finite and nonnegative.' }
 }
 if ($A4 -ne 'None' -and (!$BottleId -or !$KettleId -or $BottleId -eq $KettleId)) {
@@ -28,7 +33,7 @@ function Snapshot([string] $File) {
     }
     $guid = [guid]::Empty
     $parsed = [uint64]0
-    if ($s.schema -ne 1 -or $s.client -cnotin 'A','B' -or
+    if ($s.schema -ne 1 -or $s.client -cnotin 'A','B','C','D','E' -or
         $s.slot -ne ([int][char]$s.client - [int][char]'A') -or !$s.connected -or !$s.published -or
         ![guid]::TryParse($s.world, [ref]$guid) -or $guid -eq [guid]::Empty -or
         ![guid]::TryParse($s.player, [ref]$guid) -or $guid -eq [guid]::Empty -or
@@ -81,7 +86,13 @@ if ($Mode -eq 'Peers') {
 } else {
     Equal $a.client $b.client 'client'
     Equal $a.player $b.player 'player'
-    if ($Mode -eq 'Continue') {
+    if ($Mode -eq 'Rejoin') {
+        # A guest leaves and returns, or the Dedicated server restarts. No generation is known here.
+        if (!$a.Contains('joinTicket') -or !$b.Contains('joinTicket')) { throw 'Rejoin requires snapshots with a joinTicket.' }
+        if ($a.process -eq $b.process -and [long]$b.joinTicket -le [long]$a.joinTicket) {
+            $diffs.Add('joinTicket: no later client join in this process')
+        }
+    } elseif ($Mode -eq 'Continue') {
         if (!$PSBoundParameters.ContainsKey('ExpectedGeneration') -or $ExpectedGeneration -le 0) {
             throw 'Continue requires the verified final checkpoint generation from A.'
         }
@@ -97,8 +108,7 @@ if ($Mode -eq 'Peers') {
         }
         if ($b.client -ceq 'A') { Equal ([long]$b.generation) $ExpectedGeneration 'generation' }
     } else {
-        $required = if ($Mode -eq 'RecoverOwner') { 'A' } else { 'B' }
-        Equal $a.client $required 'client'
+        if ($Mode -eq 'RecoverOwner') { Equal $a.client 'A' 'client' } else { Different $a.client 'A' 'client' }
         Equal $a.process $b.process 'process'
         if ($Mode -eq 'RecoverOwner') {
             Different $a.session $b.session 'session'
@@ -148,6 +158,69 @@ foreach ($id in @($a.map.Keys) + @($b.map.Keys) | Sort-Object -Unique) {
         $diffs.Add("item ${id}: not visible in either snapshot; scene parity not proven")
     }
 }
+
+# Snapshots made before these sections existed have none of them; one side alone is a difference.
+$skipped = [System.Collections.Generic.List[string]]::new()
+$sections = @{}
+foreach ($k in 'crew','boats','wallet','missions','belt','owned') {
+    $sections[$k] = $a.Contains($k) -and $b.Contains($k)
+    if ($a.Contains($k) -ne $b.Contains($k)) { $diffs.Add("${k}: missing in one snapshot") }
+}
+$peers = $Mode -eq 'Peers'
+$sameCrew = $sections.crew -and $a.crew -and $a.crew -ceq $b.crew
+function Close($x, $y, [double] $Tolerance, [string] $Key) {
+    if ($null -eq $x -or $null -eq $y) { Equal $x $y $Key }
+    elseif (!([math]::Abs([double]$x - [double]$y) -le $Tolerance)) { $diffs.Add("${Key}: '$x' != '$y'") }
+}
+function Numbers([string] $Csv) {
+    @($Csv -split ',' | Where-Object { $_ } | ForEach-Object { [double]::Parse($_, [cultureinfo]::InvariantCulture) })
+}
+$boatCount = 0
+if ($sections.boats) {
+    $boatsA = @{}; foreach ($boat in $a.boats) { $boatsA[[string]$boat.index] = $boat }
+    $boatsB = @{}; foreach ($boat in $b.boats) { $boatsB[[string]$boat.index] = $boat }
+    foreach ($id in @($boatsA.Keys) + @($boatsB.Keys) | Sort-Object -Unique) {
+        $l, $r = $boatsA[$id], $boatsB[$id]
+        if ($null -eq $l -or $null -eq $r) { $diffs.Add("boat ${id}: missing in one snapshot"); continue }
+        $boatCount++
+        foreach ($k in 'name','parts','colors','sails','modRig') { Equal $l[$k] $r[$k] "boat $id.$k" }
+        foreach ($s in $l,$r) { if ($s.refitError) { $diffs.Add("boat ${id}: parts could not be read: $($s.refitError)") } }
+        if ($peers) { Equal $l.generation $r.generation "boat $id.generation" }
+        # A copy knows the live state only of boats simulated in its own bubble.
+        if (!$l.live -or !$r.live) { $skipped.Add("boat ${id}: ropes, moorings, damage and pose are not live in both snapshots"); continue }
+        foreach ($k in 'wheelLocked','anchorSet','moorings') { Equal $l[$k] $r[$k] "boat $id.$k" }
+        foreach ($k in 'hullDamage','waterLevel','oakum') { Close $l[$k] $r[$k] .02 "boat $id.$k" }
+        $lr, $rr = @(Numbers $l.ropes), @(Numbers $r.ropes)
+        if ($lr.Count -ne $rr.Count) { $diffs.Add("boat ${id}: rope count $($lr.Count) != $($rr.Count)") }
+        else { for ($i = 0; $i -lt $lr.Count; $i++) { Close $lr[$i] $rr[$i] .02 "boat $id.rope $i" } }
+        # Two commands are seconds apart, and only the leader reports a speed.
+        if ([math]::Max([double]$l.speed, [double]$r.speed) -gt $BoatStillSpeed) {
+            $skipped.Add("boat ${id}: moving, pose not compared"); continue
+        }
+        $distance = [math]::Sqrt((@('x','y','z') | ForEach-Object { [math]::Pow([double]$l[$_] - [double]$r[$_], 2) } | Measure-Object -Sum).Sum)
+        if (!($distance -le $BoatPositionTolerance)) { $diffs.Add("boat ${id}: position differs by $([math]::Round($distance, 2)) m") }
+        $dot = (@('qx','qy','qz','qw') | ForEach-Object { [double]$l[$_] * [double]$r[$_] } | Measure-Object -Sum).Sum
+        $angle = 2 * [math]::Acos([math]::Min(1.0, [math]::Abs($dot))) * 180 / [math]::PI
+        if (!($angle -le $BoatRotationToleranceDegrees)) { $diffs.Add("boat ${id}: rotation differs by $([math]::Round($angle, 1)) degrees") }
+    }
+}
+if ($sections.wallet) {
+    foreach ($s in $a,$b) {
+        if (!$s.wallet.ready -or $s.wallet.pending) { $diffs.Add("wallet $($s.client): a payment is not settled yet; take the snapshot again") }
+    }
+    # Two players have the same money only when their crew shares it.
+    if (!$peers -or ($sameCrew -and $a.wallet.shared -and $b.wallet.shared)) { Equal $a.wallet.balances $b.wallet.balances 'wallet.balances' }
+    else { $skipped.Add('wallet: the players do not share one') }
+}
+if ($sections.missions) {
+    if (!$peers -or $sameCrew) { Equal (@($a.missions) -join '; ') (@($b.missions) -join '; ') 'missions' }
+    else { $skipped.Add('missions: different crews') }
+}
+if (!$peers) {
+    if ($sections.crew) { Equal $a.crew $b.crew 'crew' }
+    if ($sections.belt) { Equal (@($a.belt) -join '; ') (@($b.belt) -join '; ') 'belt' }
+    if ($sections.owned) { Equal $a.owned $b.owned 'owned items' }
+}
 if ($A4 -ne 'None') {
     foreach ($s in $a,$b) {
         $bottle, $kettle = $s.map[[string]$BottleId], $s.map[[string]$KettleId]
@@ -163,6 +236,7 @@ if ($A4 -ne 'None') {
     }
 }
 
-[ordered]@{ ok=($diffs.Count -eq 0); mode=$Mode; a4=$A4; items=$a.map.Count; differences=@($diffs.ToArray()) } |
+[ordered]@{ ok=($diffs.Count -eq 0); mode=$Mode; a4=$A4; items=$a.map.Count; boats=$boatCount
+    skipped=@($skipped.ToArray()); differences=@($diffs.ToArray()) } |
     ConvertTo-Json -Depth 4
 if ($diffs.Count -ne 0) { exit 1 }

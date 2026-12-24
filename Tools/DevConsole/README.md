@@ -102,6 +102,12 @@ Values are percentages from 0 to 100, with 100 meaning full, rested or hydrated.
 is optional. Changes apply once to the local player in the selected game instance. Normal
 consumption and debt mechanics continue, so setting water to 0 can trigger recovery.
 
+## Acceptance commands (`acceptance/`)
+
+Guarded commands for isolated copies: join, wait, take and buy items, snapshots of boats, money,
+missions and belts, a comparison of two snapshots, screenshots, and a ready Dedicated run with a report.
+Prefer them to hand-written snippets. See [acceptance/README.md](acceptance/README.md).
+
 ## Automated Co-op Smoke (`run-coop-smoke.ps1`)
 
 `Tools/DevConsole/run-coop-smoke.ps1` compiles C# probes with Roslyn `csc.dll` and executes them against running Host (`-HostPort 7778`) and optional Client (`-CheckClient -ClientPort 7779`) game instances:

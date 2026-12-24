@@ -31,7 +31,10 @@ function Fixture([string] $Client) {
 function Assert-Comparison([string] $Name, $A, $B, [string[]] $Arguments, [string] $ExpectedMismatch) {
     Save $A $aPath
     Save $B $bPath
-    $raw = & pwsh -NoProfile -File $compare -Left $aPath -Right $bPath @Arguments
+    $named = @{}
+    for ($i = 0; $i -lt $Arguments.Count; $i += 2) { $named[$Arguments[$i].TrimStart('-')] = $Arguments[$i + 1] }
+    $global:LASTEXITCODE = 0
+    $raw = & $compare -Left $aPath -Right $bPath @named
     $code = $LASTEXITCODE
     $result = ConvertFrom-Json ($raw -join [Environment]::NewLine)
     if ($ExpectedMismatch) {
@@ -78,6 +81,79 @@ try {
     Assert-Comparison 'guest keeps route during owner recovery' $b (Fixture B) @('-Mode','RecoverGuest') ''
     $bAfter = Fixture B; $bAfter.session = '18446744073709551600'
     Assert-Comparison 'deliberate guest session replacement' $b $bAfter @('-Mode','RecoverGuest') 'session'
+
+    # Boats, money, missions and belts.
+    function Full([string] $Client) {
+        $f = Fixture $Client
+        $f.crew = '00000000-0000-0000-0000-000000000031'
+        $f.boats = @(@{ index=10; name='dhow'; generation=1; leads=($Client -eq 'A'); live=$true; x=100.0; y=0.0; z=50.0
+            qx=0; qy=0; qz=0; qw=1; speed=0.0; ropes='0.100,1.000'; wheelLocked=$false; anchorSet=$true; moorings='0>dock7#2'
+            hullDamage=0.0; waterLevel=0.0; oakum=1.0; parts='0,1'; colors='1,2,3,4,5'; sails='3@0 color=1'; modRig=''; refitError=$null })
+        $f.wallet = @{ ready=$true; shared=$true; pending=0; balances='100,0,0,0' }
+        $f.missions = @('4: port 1>2 good 7 delivered 0/5 price 300 due 9')
+        $f.belt = @('0: id 17 prefab 17 amount 1.000'); $f.owned = '17,23'
+        $f
+    }
+    $b = Full B
+    $b.belt = @(); $b.owned = ''; $b.boats[0].x = 100.2
+    Assert-Comparison 'peers agree on boats, shared money and missions' (Full A) $b @() ''
+    foreach ($case in @(
+            @('ropes', '0.100,0.500', 'rope 1'), @('ropes', '0.100', 'rope count'), @('moorings', '', 'moorings'),
+            @('anchorSet', $false, 'anchorSet'), @('sails', '4@0 color=1', 'sails'), @('colors', '1,2,3,4,6', 'colors'),
+            @('x', 101.0, 'position differs'), @('waterLevel', 0.3, 'waterLevel'), @('refitError', 'broken', 'could not be read'))) {
+        $b = Full B; $b.boats[0][$case[0]] = $case[1]
+        Assert-Comparison "deliberate boat mismatch: $($case[2])" (Full A) $b @() $case[2]
+    }
+    $a = Full A; $b = Full B; $a.boats[0].speed = 4.0; $b.boats[0].x = 130.0
+    Assert-Comparison 'a moving boat is not judged by its pose' $a $b @() ''
+    $b = Full B; $b.boats[0].live = $false; $b.boats[0].ropes = ''
+    Assert-Comparison 'a boat of another bubble keeps only its parts' (Full A) $b @() ''
+    $b = Full B; $b.boats = @()
+    Assert-Comparison 'deliberate missing boat' (Full A) $b @() 'boat 10: missing'
+    $b = Full B; $b.wallet.balances = '90,0,0,0'
+    Assert-Comparison 'deliberate shared money mismatch' (Full A) $b @() 'wallet.balances'
+    $b.crew = '00000000-0000-0000-0000-000000000032'; $b.missions = @()
+    Assert-Comparison 'different crews have their own money and missions' (Full A) $b @() ''
+    Assert-Comparison 'one old snapshot is not a match' (Full A) (Fixture B) @() 'boats: missing'
+    $back = Full B; $back.joinTicket = 2; $back.session = '5'
+    Assert-Comparison 'guest returns with everything' (Full B) $back @('-Mode','Rejoin') ''
+    foreach ($case in @(@('belt', @(), 'belt'), @('owned', '17', 'owned items'), @('missions', @(), 'missions'))) {
+        $back = Full B; $back.joinTicket = 2; $back[$case[0]] = $case[1]
+        Assert-Comparison "deliberate loss after a rejoin: $($case[2])" (Full B) $back @('-Mode','Rejoin') $case[2]
+    }
+    $back = Full B; $back.joinTicket = 2; $back.wallet.pending = 1
+    Assert-Comparison 'unsettled payment is not a result' (Full B) $back @('-Mode','Rejoin') 'not settled'
+    Assert-Comparison 'the same session is not a rejoin' (Full B) (Full B) @('-Mode','Rejoin') 'joinTicket'
+    $c = Full B; $c.client = 'C'; $c.slot = 2; $c.process = 104; $c.netId = 3; $c.session = '9'
+    $c.player = '00000000-0000-0000-0000-000000000023'
+    Assert-Comparison 'a third copy is compared like the second' (Full A) $c @() ''
+
+    . (Join-Path $PSScriptRoot 'wait-conditions.ps1')
+    function Status([hashtable] $Change) {
+        $s = @{ title=$false; playing=$false; state='Connecting'; failure=''; reconnecting=$false; leading=$false; following=$false
+                joinTicket=3; keyPrompt=$false; passcodePrompt=$false; spawnOptions=@() }
+        foreach ($k in $Change.Keys) { $s[$k] = $Change[$k] }
+        [pscustomobject]$s
+    }
+    function Assert-Wait([string] $Name, [hashtable] $Change, [string] $Until, [bool] $Met, [string] $Problem = '', [long] $After = 0) {
+        $s = Status $Change
+        if ((Test-WaitCondition $s $Until $After) -ne $Met) { throw "$Name`: expected $Met" }
+        $got = Get-WaitProblem $s $Until $After
+        if ($Problem ? $got -notmatch $Problem : $got) { throw "$Name`: unexpected problem '$got'" }
+        "OK: wait, $Name"
+    }
+    Assert-Wait 'title' @{ title=$true; state='Idle' } Title $true
+    Assert-Wait 'still connecting' @{} Playing $false
+    Assert-Wait 'playing' @{ playing=$true } Playing $true
+    Assert-Wait 'the old session does not count' @{ playing=$true } Playing $false '' 3
+    Assert-Wait 'follower is not leading' @{ playing=$true; following=$true } Leading $false
+    Assert-Wait 'spawn choice' @{ spawnOptions=@('0: region') } SpawnOrPlaying $true
+    Assert-Wait 'spawn choice blocks playing' @{ spawnOptions=@('0: region') } Playing $false 'ChooseSpawn'
+    Assert-Wait 'changed key' @{ keyPrompt=$true } Playing $false 'TrustKey'
+    Assert-Wait 'refused join' @{ failure='The server is full.'; state='Failed' } Playing $false 'full'
+    Assert-Wait 'a retry is not a failure' @{ failure='Lost.'; reconnecting=$true } Playing $false
+    Assert-Wait 'an old failure is not the new join' @{ failure='Lost.' } Playing $false '' 3
+    Assert-Wait 'disconnected' @{ state='Failed' } Disconnected $true
 
     # This invalid fixture must fail before compiling or reaching any endpoint.
     $bad = @{ commit=('a' * 40); pluginSha256=('b' * 64); gameSha256=('c' * 64)

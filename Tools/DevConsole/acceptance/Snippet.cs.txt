@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using BepInEx;
+using SailwindCoop.DevConsole;
 using SailwindCoop.Runtime;
 using SailwindCoop.Sync;
 using UnityEngine;
@@ -22,6 +23,10 @@ public static class Snippet
     private static readonly uint[] Ids = { __ACCEPTANCE_ITEMS__ };
     private static readonly string Action = __ACCEPTANCE_ACTION__;
     private static readonly int Seconds = __ACCEPTANCE_SECONDS__;
+    // The meaning depends on the action: a port, a spawn option, a reach in metres.
+    private static readonly int Number = __ACCEPTANCE_NUMBER__;
+    private static readonly int ShopHandle = __ACCEPTANCE_HANDLE__;
+    private static readonly string Text = __ACCEPTANCE_TEXT__;
 
     private static string Canonical(string path) => Path.GetFullPath(path).TrimEnd('\\', '/');
     private static bool SamePath(string actual, string expected) =>
@@ -140,6 +145,196 @@ public static class Snippet
         return row;
     }
 
+    private static string F(float value) => value.ToString("F3", CultureInfo.InvariantCulture);
+    private static string Csv(IEnumerable<int> values) =>
+        string.Join(",", values.Select(v => v.ToString(CultureInfo.InvariantCulture)).ToArray());
+    private static string Csv(IEnumerable<float> values) => string.Join(",", values.Select(F).ToArray());
+
+    // Lists inside a row are text: the console does not expand a fourth level.
+    private static Dictionary<string, object> Boat(CoopBehaviour coop, Transform boat)
+    {
+        ushort index = BoatLocator.IndexOf(boat);
+        var pose = Dev.Call(Dev.Type("SailwindCoop.Sync.BubbleClientController") ?? Dev.Type("BubbleClientController"),
+            "CaptureVesselCheckpoint", index, boat, coop.Boats, Guid.Empty,
+            Activator.CreateInstance(Dev.Type("DockSpringLookup")));
+        var at = (Vector3)Read(pose, "RealPos");
+        var rot = (Quaternion)Read(pose, "Rot");
+        var damage = Read(pose, "Damage");
+        var moorings = ((IEnumerable)Read(pose, "Moorings")).Cast<object>().ToArray();
+        bool leads = (bool)Dev.Call(Dev.Type("SessionGateway"), "SimulatesBoat", index);
+        var row = new Dictionary<string, object> {
+            { "index", (int)index }, { "name", boat.name },
+            { "generation", Read(pose, "Generation") },
+            { "leads", leads }, { "live", leads || (bool)Dev.Call(Dev.Type("SessionGateway"), "DrivesRemoteBoat", index) },
+            { "x", at.x }, { "y", at.y }, { "z", at.z },
+            { "qx", rot.x }, { "qy", rot.y }, { "qz", rot.z }, { "qw", rot.w },
+            { "speed", ((Vector3)Read(pose, "LinearVel")).magnitude },
+            { "ropes", Csv((float[])Read(pose, "RopeLengths")) },
+            { "wheelLocked", Read(pose, "WheelLocked") }, { "anchorSet", Read(Read(pose, "Anchor"), "Set") },
+            { "moorings", string.Join(",", moorings.Select(m => Read(m, "MooringIndex") + ">" +
+                ((bool)Read(m, "IsVesselTarget") ? "boat" : "dock") + Read(m, "TargetBoatIndex") + "#" +
+                Read(m, "TargetCleatIndex")).ToArray()) },
+            { "hullDamage", Read(damage, "HullDamage") }, { "waterLevel", Read(damage, "WaterLevel") },
+            { "oakum", Read(damage, "Oakum") }
+        };
+        string parts = null, colors = null, sails = null, rig = null, error = null;
+        try
+        {
+            var custom = boat.GetComponent<SaveableBoatCustomization>() ??
+                boat.GetComponentInParent<SaveableBoatCustomization>() ??
+                boat.GetComponentInChildren<SaveableBoatCustomization>(true);
+            if (custom != null)
+            {
+                var data = custom.GetData();
+                parts = Csv(data.partActiveOptions ?? new List<int>());
+                var paint = data.GetType().GetField("customColors");
+                colors = Csv(paint?.GetValue(data) as int[] ?? new int[0]);
+                sails = string.Join(";", data.sails.Select(s => s.prefabIndex + "@" + s.mastIndex + " color=" + s.sailColor +
+                    " height=" + F(s.installHeight) + " scale=" + F(s.scaleY) + "/" + F(s.scaleZ) +
+                    " health=" + s.health.ToString("F1", CultureInfo.InvariantCulture)).ToArray());
+                rig = (string)Dev.Call(Dev.Type("ShipyardExpansionRig"), "Capture", custom);
+            }
+        }
+        catch (Exception e) { error = (e.InnerException ?? e).Message; }
+        row.Add("parts", parts); row.Add("colors", colors); row.Add("sails", sails);
+        row.Add("modRig", rig); row.Add("refitError", error);
+        return row;
+    }
+
+    private static Dictionary<string, object> Wallet(CoopBehaviour coop) => new Dictionary<string, object> {
+        { "ready", WalletSync.Ready }, { "shared", coop.Wallet.Shared },
+        { "pending", ((ICollection)Read(coop.Wallet, "_dedicatedPending")).Count },
+        { "balances", Csv(Enumerable.Range(0, WalletSync.CurrencyCount).Select(WalletSync.Balance)) }
+    };
+
+    private static string[] Missions() => (PlayerMissions.missions ?? new Mission[0]).Where(m => m != null)
+        .Select(m => m.PrepareSaveData())
+        .Select(m => m.missionIndex + ": port " + m.originPort + ">" + m.destinationPort + " good " + m.goodPrefabIndex +
+            " delivered " + m.deliveredGoods + "/" + m.goodCount + " price " + m.totalPrice + " due " + m.dueDay).ToArray();
+
+    private static string[] Belt() => (GPButtonInventorySlot.inventorySlots ?? new GPButtonInventorySlot[0])
+        .Where(s => s != null && s.currentItem != null).OrderBy(s => s.slotIndex)
+        .Select(s => { var saved = s.currentItem.GetComponent<SaveablePrefab>();
+            return s.slotIndex + ": id " + (saved == null ? 0 : saved.instanceId) + " prefab " +
+                (saved == null ? 0 : saved.prefabIndex) + " amount " + F(s.currentItem.amount); }).ToArray();
+
+    // Every live item the server records as belonging to this player, wherever it is.
+    private static string Owned(DedicatedClientSession ded)
+    {
+        var ids = new List<int>();
+        foreach (DictionaryEntry pair in (IDictionary)Read(ded.ItemLedger, "_entries"))
+        {
+            var entry = (ClientItemLedgerEntry)pair.Value;
+            if (!entry.IsTombstone && entry.OwnerId == ded.PlayerId) ids.Add((int)(uint)pair.Key);
+        }
+        ids.Sort();
+        return Csv(ids);
+    }
+
+    private static Dictionary<string, object> Status(CoopBehaviour coop)
+    {
+        var ded = coop.Dedicated;
+        var scope = coop.Authority;
+        bool active = ded != null && ded.IsActive;
+        bool published = ded != null && (bool)Read(ded, "HasPublishedWorldSession");
+        bool assigned = scope != null && published && (bool)Read(scope, "HasBubbleAssignment");
+        bool leads = assigned && (bool)Read(scope, "IsBubbleLeader");
+        bool loading = GameState.currentlyLoading || GameState.recovering;
+        var spawn = ded == null ? null : ded.PendingSpawnOptions;
+        return new Dictionary<string, object> {
+            { "utc", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
+            { "state", ded == null ? null : ded.State.ToString() }, { "progress", coop.JoinProgress },
+            { "failure", coop.JoinFailure }, { "reconnecting", (bool)Read(Read(coop, "Reconnect"), "Active") },
+            { "title", !GameState.playing && !loading && !active && !coop.LeavingWorld && !coop.SavingBeforeJoin },
+            { "loading", loading },
+            { "playing", GameState.playing && !loading && published && ded.IsConnected && coop.Items != null &&
+                (bool)Read(coop.Items, "BaselineReady") },
+            { "leading", leads }, { "following", assigned && !leads },
+            { "bubble", scope == null ? null : (object)scope.ActiveBubbleId },
+            { "joinTicket", ded == null ? 0L : Convert.ToInt64(Read(ded, "JoinTicket")) },
+            { "keyPrompt", coop.NeedsServerKeyPrompt }, { "passcodePrompt", coop.NeedsPasscodePrompt },
+            { "spawnOptions", spawn == null ? new string[0] : spawn.Options.Select(o => o.OptionId + ": " +
+                (o.Kind == 1 ? "crew boat " : "region ") + o.Title + " (" + o.HullName + ")").ToArray() },
+            // Without it a copy stops as soon as its window loses the focus.
+            { "runInBackground", Application.runInBackground }, { "timeScale", Time.timeScale }
+        };
+    }
+
+    private static object Session(CoopBehaviour coop)
+    {
+        var ded = coop.Dedicated;
+        if (Action == "Join")
+        {
+            if (!(bool)Status(coop)["title"])
+                throw new InvalidOperationException("Join starts from the title screen. Use Leave first.");
+            coop.StartDedicatedClientSession("127.0.0.1", Number, "");
+            return "Join started; wait for SpawnOrPlaying.";
+        }
+        if (Action == "ChooseSpawn")
+        {
+            var spawn = ded == null ? null : ded.PendingSpawnOptions;
+            var option = spawn == null ? null : Number < 0 ? spawn.Options.FirstOrDefault()
+                : spawn.Options.FirstOrDefault(o => o.OptionId == Number);
+            if (option == null || !(bool)Dev.Call(ded, "SelectSpawnOption", option))
+                throw new InvalidOperationException("No such starting location is offered now.");
+            return "Chosen " + option.OptionId + ": " + option.Title;
+        }
+        if (Action == "TrustKey")
+        {
+            if (!coop.NeedsServerKeyPrompt) throw new InvalidOperationException("The game does not ask about a changed server key.");
+            coop.TrustServerKeyAndRetry();
+            return "New server key accepted; the join is repeated.";
+        }
+        if (Action == "Disconnect")
+        {
+            string mode = Dev.Get(coop, "CurrentMainMenuExitMode").ToString();
+            if (mode == "EmbeddedHost") throw new InvalidOperationException("This copy hosts the world. Stop it from the Host menu.");
+            coop.DisconnectSession("acceptance");
+            return "Disconnected; the loaded scene stays until Leave.";
+        }
+        // Leave: only a borrowed world. A solo or hosted world would be saved on the way out.
+        if (Dev.Get(coop, "CurrentMainMenuExitMode").ToString() != "DedicatedGuest")
+            throw new InvalidOperationException("Leave is for a joined server world only.");
+        var exit = new object[] { Dev.Call(coop, "CaptureMainMenuExitApproval"), null };
+        if (!(bool)Dev.Call(coop, "TryReturnToMainMenu", exit)) throw new InvalidOperationException((string)exit[1]);
+        return "Returning to the title screen; wait for Title.";
+    }
+
+    private static ShipItem[] ForSale(GoPointer pointer, float reach) => UnityEngine.Object.FindObjectsOfType<ShipItem>()
+        .Where(i => !i.sold && Vector3.Distance(i.transform.position, pointer.transform.position) <= reach &&
+            Keeper(i) != null).ToArray();
+    private static Shopkeeper Keeper(ShipItem item)
+    {
+        var area = Read(item, "shopArea") as ShopArea;
+        return area == null ? null : area.GetShopkeeper();
+    }
+    private static int Currency(ShipItem item) => (int)((Region)Read(Keeper(item), "parentRegion")).portRegion;
+
+    private static Dictionary<string, object> Offer(GoPointer pointer, ShipItem item)
+    {
+        int price = Keeper(item).GetLocalPrice(item), currency = Currency(item);
+        return new Dictionary<string, object> {
+            { "shopHandle", item.GetInstanceID() }, { "name", item.name },
+            { "prefabIndex", item.GetComponent<SaveablePrefab>() == null ? 0 : item.GetComponent<SaveablePrefab>().prefabIndex },
+            { "price", price }, { "currency", currency }, { "affordable", price <= WalletSync.Balance(currency) },
+            { "meters", Vector3.Distance(item.transform.position, pointer.transform.position) }
+        };
+    }
+
+    private static object Buy(GoPointer pointer)
+    {
+        var item = ForSale(pointer, Number).SingleOrDefault(i => i.GetInstanceID() == ShopHandle);
+        if (item == null) throw new InvalidOperationException("That item is not for sale within reach. Run DiscoverShop again.");
+        var offer = Offer(pointer, item);
+        if (!(bool)offer["affordable"]) throw new InvalidOperationException("Not enough money in this currency.");
+        int currency = (int)offer["currency"];
+        offer.Add("balanceBefore", WalletSync.Balance(currency));
+        item.OnAltActivate(); // the game's own buy click on a shop item
+        offer.Add("balanceAfter", WalletSync.Balance(currency));
+        offer.Add("soldLocally", item.sold);
+        return offer;
+    }
+
     private static int ProcessId()
     {
         using (var process = Process.GetCurrentProcess()) return process.Id;
@@ -152,9 +347,23 @@ public static class Snippet
         if (coop == null) throw new InvalidOperationException("Co-op plugin unavailable.");
         var ded = coop.Dedicated;
         var scope = coop.Authority;
+        if (Action == "Status") return Status(coop);
+        if (Action == "Join" || Action == "ChooseSpawn" || Action == "TrustKey" || Action == "Disconnect" || Action == "Leave")
+            return Session(coop);
+        if (Action == "Screenshot")
+        {
+            string folder = Path.Combine(ExpectedCopy, "acceptance-shots");
+            Directory.CreateDirectory(folder);
+            string file = Path.Combine(folder, Text + ".png");
+            if (File.Exists(file)) throw new InvalidOperationException("A screenshot with this name exists.");
+            ScreenCapture.CaptureScreenshot(file); // written at the end of this frame
+            return file;
+        }
+
         var status = Call0(coop, "ReadEmbeddedHostStatus");
         if (Action == "Verify" || Action == "Snapshot")
-            return new Dictionary<string, object> {
+        {
+            var row = new Dictionary<string, object> {
                 { "schema", 1 }, { "client", Label }, { "slot", ExpectedSlot },
                 { "process", ProcessId() }, { "utc", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture) },
                 { "frame", Time.frameCount }, { "state", ded?.State.ToString() },
@@ -170,6 +379,14 @@ public static class Snippet
                 { "locked", Read(status, "Locked") }, { "playing", Read(status, "Playing") },
                 { "items", Action == "Verify" ? new object[0] : Ids.Select(id => Item(coop, id)).ToArray() }
             };
+            if (Action == "Verify" || ded == null || !(bool)row["published"]) return row;
+            row.Add("crew", ded.LatestCrewRoster == null ? null : ded.LatestCrewRoster.CrewId.ToString("D"));
+            row.Add("boats", BoatLocator.FindBoats().Where(b => b != null).Select(b => Boat(coop, b))
+                .OrderBy(b => (int)b["index"]).ToArray());
+            row.Add("wallet", Wallet(coop)); row.Add("missions", Missions());
+            row.Add("belt", Belt()); row.Add("owned", Owned(ded));
+            return row;
+        }
 
         if (Action == "CancelRecovery")
         {
@@ -215,6 +432,10 @@ public static class Snippet
             throw new InvalidOperationException("Gameplay probes require a stable published world.");
 
         var pointer = UnityEngine.Object.FindObjectsOfType<GoPointer>().Single();
+        if (Action == "DiscoverShop")
+            return ForSale(pointer, Number).Select(i => Offer(pointer, i))
+                .OrderBy(x => (int)x["price"]).ThenBy(x => (float)x["meters"]).Take(32).ToArray();
+        if (Action == "Buy") return Buy(pointer);
         if (Action == "Discover")
         {
             var entries = (IDictionary)Read(coop.Items, "_byInstanceId");
@@ -228,7 +449,9 @@ public static class Snippet
                 rows.Add(new Dictionary<string, object> {
                     { "id", id }, { "type", nearby.GetType().Name },
                     { "name", nearby.name }, { "meters", Mathf.Sqrt(squared) },
-                    { "heldHere", pointer.GetHeldItem() == nearby }
+                    { "heldHere", pointer.GetHeldItem() == nearby },
+                    { "holderNetId", Read(pair.Value, "HolderNetId") }, { "slot", Read(pair.Value, "InventorySlot") },
+                    { "sold", nearby.sold }, { "nailed", nearby.nailed }, { "big", nearby.big }
                 });
             }
             return rows.OrderBy(x => (float)x["meters"]).ThenBy(x => (int)x["id"]).Take(32).ToArray();
@@ -238,6 +461,20 @@ public static class Snippet
         if (slots == null) throw new InvalidOperationException("No local belt.");
         var selected = LiveItem(coop, Ids[0]);
         if (selected == null) throw new InvalidOperationException("Selected item is not materialized.");
+        if (Action == "Take")
+        {
+            var entry = Entry(coop, Ids[0]);
+            if (pointer.GetHeldItem() != null) throw new InvalidOperationException("The hand must be empty.");
+            if (!selected.sold || selected.nailed || selected.held != null || (uint)Read(entry, "HolderNetId") != 0 ||
+                (int)Read(entry, "InventorySlot") >= 0 || !selected.gameObject.activeInHierarchy)
+                throw new InvalidOperationException("Take needs a loose purchased item that nobody holds.");
+            if (Vector3.Distance(selected.transform.position, pointer.transform.position) > 3f)
+                throw new InvalidOperationException("The item is farther than 3 m.");
+            pointer.PickUpItem(selected);
+            if (pointer.GetHeldItem() != selected) throw new InvalidOperationException("The pickup was refused.");
+            return Item(coop, Ids[0]);
+        }
+
         if (Action == "Retrieve")
         {
             if (pointer.GetHeldItem() != null || slots.Count(s => s != null && s.currentItem == selected) != 1)
