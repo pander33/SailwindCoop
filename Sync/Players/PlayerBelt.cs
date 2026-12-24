@@ -56,6 +56,8 @@ namespace SailwindCoop.Sync
             public int Prefab;
             public GameObject Go;
             public Light Light;
+            public GameObject FlameRoot;
+            public ParticleSystem Flame;
             public Renderer Paper;
             public Material PaperOn, PaperOff;
             public bool CompactSpyglass;
@@ -292,7 +294,7 @@ namespace SailwindCoop.Sync
             var copy = view.Slots[slot];
             if (copy != null && copy.Prefab != prefab)
             {
-                if (copy.Go != null) UnityEngine.Object.Destroy(copy.Go);
+                if (copy.Go != null) { copy.Go.SetActive(false); UnityEngine.Object.Destroy(copy.Go); }
                 view.Slots[slot] = copy = null;
             }
             if (copy == null && prefab > 0)
@@ -324,6 +326,7 @@ namespace SailwindCoop.Sync
             if (copy == null) return;
             bool lit = (view.Lit & (1 << slot)) != 0;
             if (copy.Light != null) copy.Light.enabled = enableLights && lit;
+            SetFlameLit(copy, lit);
             if (copy.Paper != null && copy.PaperOn != null && copy.PaperOff != null)
                 copy.Paper.sharedMaterial = lit ? copy.PaperOn : copy.PaperOff;
         }
@@ -331,6 +334,7 @@ namespace SailwindCoop.Sync
         private static AccessTools.FieldRef<ShipItemLight, Light> _lampLight;
         private static AccessTools.FieldRef<ShipItemLight, Renderer> _lampPaper;
         private static AccessTools.FieldRef<ShipItemLight, Material> _lampPaperOff;
+        private static AccessTools.FieldRef<ShipItemLight, ParticleSystem> _lampParticles;
         private static bool _lampFieldsTried;
 
         /// <summary>The lamp's private light and paper fields, looked up once; null when the game
@@ -345,6 +349,8 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] ShipItemLight.paperRenderer: " + e.Message); }
             try { _lampPaperOff = AccessTools.FieldRefAccess<ShipItemLight, Material>("paperOffMat"); }
             catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] ShipItemLight.paperOffMat: " + e.Message); }
+            try { _lampParticles = AccessTools.FieldRefAccess<ShipItemLight, ParticleSystem>("particles"); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] ShipItemLight.particles: " + e.Message); }
         }
 
         /// <summary>A visual copy of a prefab: its visible meshes with their materials, and the light
@@ -447,7 +453,117 @@ namespace SailwindCoop.Sync
                 light.enabled = false;
                 copy.Light = light;
             }
+            if (lamp != null) BuildFlame(copy, lamp, origin, layer);
             return copy;
+        }
+
+        // The native lamp drives its serialized ParticleSystem independently of its light and
+        // paper renderer. Clone only that pure visual effect, not the item or a gameplay subtree.
+        private static void BuildFlame(Copy copy, ShipItemLight lamp, Transform origin, int layer)
+        {
+            GameObject stage = null;
+            try
+            {
+                var source = _lampParticles != null ? _lampParticles(lamp) : null;
+                if (source == null) return; // Some lamps use only an emissive paper material.
+                if (source.transform == origin || !source.transform.IsChildOf(origin) ||
+                    !IsPureFlame(source))
+                {
+                    Plugin.Logger?.LogWarning("[PlayerBelt] Not copying non-visual lamp effect on " + lamp.name);
+                    return;
+                }
+                stage = new GameObject("flame");
+                stage.SetActive(false); // No playback before stripping interaction modules.
+                stage.layer = layer;
+                stage.transform.SetParent(copy.Go.transform, false);
+                var visual = UnityEngine.Object.Instantiate(source.gameObject, stage.transform, false);
+                PlaceLike(visual.transform, stage.transform, origin, source.transform);
+                foreach (var t in visual.GetComponentsInChildren<Transform>(true)) t.gameObject.layer = layer;
+                SuppressDuplicateFlamePresentation(visual);
+                foreach (var ps in visual.GetComponentsInChildren<ParticleSystem>(true))
+                {
+                    // A belt is only presentation. Never emit real light, interact with colliders,
+                    // or use a custom simulation-space transform belonging to the source item.
+                    var main = ps.main;
+                    // Only the root needs automatic restart when the local avatar returns. Preserve
+                    // children/subemitters' native triggering configuration.
+                    if (ps.transform == visual.transform) main.playOnAwake = true;
+                    if (main.simulationSpace == ParticleSystemSimulationSpace.Custom)
+                        main.simulationSpace = ParticleSystemSimulationSpace.Local;
+                    var lights = ps.lights; lights.enabled = false;
+                    var collision = ps.collision; collision.enabled = false;
+                    var trigger = ps.trigger; trigger.enabled = false;
+                    ps.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+                }
+                var flame = visual.GetComponent<ParticleSystem>();
+                var emission = flame.emission; emission.enabled = false;
+                visual.SetActive(true); // Parent remains inactive until the Lit bit is applied.
+                copy.FlameRoot = stage;
+                copy.Flame = flame;
+            }
+            catch (Exception e)
+            {
+                if (stage != null) UnityEngine.Object.Destroy(stage);
+                Plugin.Logger?.LogWarning("[PlayerBelt] lamp flame: " + e.Message);
+            }
+        }
+
+        private static void SuppressDuplicateFlamePresentation(GameObject visual)
+        {
+            // Build already owns the belt mesh and its one remote light. Preserve mesh/filter
+            // references for native particle shapes, but their duplicate renderers and every
+            // cloned Light must remain disabled even when the flame root becomes active.
+            foreach (var mesh in visual.GetComponentsInChildren<MeshRenderer>(true)) mesh.enabled = false;
+            foreach (var light in visual.GetComponentsInChildren<Light>(true)) light.enabled = false;
+        }
+        private static bool IsPureFlame(ParticleSystem source)
+        {
+            var root = source.transform;
+            foreach (var component in source.GetComponentsInChildren<Component>(true))
+            {
+                if (component == null) return false;
+                var type = component.GetType();
+                // Stock candle lamps put their particles on the same Cube as the mesh and light.
+                // All six exact types are passive; the cloned mesh/light are disabled before
+                // activation. No behaviours, physics, or saveable objects may enter this copy.
+                if (type != typeof(Transform) && type != typeof(ParticleSystem) &&
+                    type != typeof(ParticleSystemRenderer) && type != typeof(MeshFilter) &&
+                    type != typeof(MeshRenderer) && type != typeof(Light)) return false;
+            }
+            foreach (var ps in source.GetComponentsInChildren<ParticleSystem>(true))
+            {
+                var sub = ps.subEmitters;
+                for (int i = 0; i < sub.subEmittersCount; i++)
+                {
+                    var target = sub.GetSubEmitterSystem(i);
+                    if (target != null && target.transform != root &&
+                        !target.transform.IsChildOf(root)) return false;
+                }
+                var shape = ps.shape;
+                var mesh = shape.meshRenderer;
+                if (mesh != null && mesh.transform != root && !mesh.transform.IsChildOf(root)) return false;
+                var skinned = shape.skinnedMeshRenderer;
+                if (skinned != null && skinned.transform != root && !skinned.transform.IsChildOf(root)) return false;
+            }
+            return true;
+        }
+
+        private static void SetFlameLit(Copy copy, bool lit)
+        {
+            var root = copy.FlameRoot;
+            var flame = copy.Flame;
+            if (root == null || flame == null || root.activeSelf == lit) return;
+            var emission = flame.emission; emission.enabled = lit;
+            if (lit)
+            {
+                root.SetActive(true);
+                if (root.activeInHierarchy && !flame.isPlaying) flame.Play(false);
+            }
+            else
+            {
+                flame.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+                root.SetActive(false);
+            }
         }
 
         private static Vector3 SpyglassRetractionOffset(Transform origin, Transform renderer,
@@ -538,7 +654,7 @@ namespace SailwindCoop.Sync
 
         private static void Destroy(View view)
         {
-            if (view.Root != null) UnityEngine.Object.Destroy(view.Root);
+            if (view.Root != null) { view.Root.SetActive(false); UnityEngine.Object.Destroy(view.Root); }
             view.Root = null;
             view.Hips = null;
             for (int i = 0; i < view.Slots.Length; i++) view.Slots[i] = null;
