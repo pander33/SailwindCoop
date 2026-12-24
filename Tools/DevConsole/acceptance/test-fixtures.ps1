@@ -87,7 +87,7 @@ try {
         $f = Fixture $Client
         $f.crew = '00000000-0000-0000-0000-000000000031'
         $f.boats = @(@{ index=10; name='dhow'; generation=1; leads=($Client -eq 'A'); live=$true; x=100.0; y=0.0; z=50.0
-            qx=0; qy=0; qz=0; qw=1; speed=0.0; ropes='0.100,1.000'; wheelLocked=$false; anchorSet=$true; moorings='0>dock7#2'
+            qx=0; qy=0; qz=0; qw=1; speed=0.0; ropes='0.100,1.000'; wheelLocked=$false; anchorSet=$true; moorings='0>dock7#2'; mooringsAt='10.0,0.0,20.0'
             hullDamage=0.0; waterLevel=0.0; oakum=1.0; parts='0,1'; colors='1,2,3,4,5'; sails='3@0 color=1'; modRig=''; refitError=$null })
         $f.wallet = @{ ready=$true; shared=$true; pending=0; balances='100,0,0,0' }
         $f.missions = @('4: port 1>2 good 7 delivered 0/5 price 300 due 9')
@@ -104,6 +104,10 @@ try {
         $b = Full B; $b.boats[0][$case[0]] = $case[1]
         Assert-Comparison "deliberate boat mismatch: $($case[2])" (Full A) $b @() $case[2]
     }
+    $b = Full B; $b.boats[0].mooringsAt = '10.4,0.0,20.0'
+    Assert-Comparison 'the same dock measured on two copies' (Full A) $b @() ''
+    $b = Full B; $b.boats[0].mooringsAt = '14.0,0.0,20.0'
+    Assert-Comparison 'deliberate other dock with the same name' (Full A) $b @() 'mooring point'
     $a = Full A; $b = Full B; $a.boats[0].speed = 4.0; $b.boats[0].x = 130.0
     Assert-Comparison 'a moving boat is not judged by its pose' $a $b @() ''
     $b = Full B; $b.boats[0].live = $false; $b.boats[0].ropes = ''
@@ -130,7 +134,7 @@ try {
 
     . (Join-Path $PSScriptRoot 'wait-conditions.ps1')
     function Status([hashtable] $Change) {
-        $s = @{ title=$false; playing=$false; state='Connecting'; failure=''; reconnecting=$false; leading=$false; following=$false
+        $s = @{ title=$false; playing=$false; state='Connecting'; failure=''; reconnecting=$false; loading=$false; leading=$false; following=$false
                 joinTicket=3; keyPrompt=$false; passcodePrompt=$false; spawnOptions=@() }
         foreach ($k in $Change.Keys) { $s[$k] = $Change[$k] }
         [pscustomobject]$s
@@ -153,6 +157,12 @@ try {
     Assert-Wait 'refused join' @{ failure='The server is full.'; state='Failed' } Playing $false 'full'
     Assert-Wait 'a retry is not a failure' @{ failure='Lost.'; reconnecting=$true } Playing $false
     Assert-Wait 'an old failure is not the new join' @{ failure='Lost.' } Playing $false '' 3
+    foreach ($case in @(@('a stopped server is not retried', @{ state='Failed' }, $true), @('connecting', @{}, $false),
+            @('waiting for a retry', @{ state='Failed'; reconnecting=$true }, $false), @('loading', @{ state='Idle'; loading=$true }, $false))) {
+        if ((Test-WaitDropped (Status $case[1]) Playing) -ne $case[2]) { throw "$($case[0]): expected $($case[2])" }
+        "OK: wait, $($case[0])"
+    }
+    if (Test-WaitDropped (Status @{ state='Idle' }) Title) { throw 'Waiting for the title needs no session.' }
     Assert-Wait 'disconnected' @{ state='Failed' } Disconnected $true
 
     # This invalid fixture must fail before compiling or reaching any endpoint.

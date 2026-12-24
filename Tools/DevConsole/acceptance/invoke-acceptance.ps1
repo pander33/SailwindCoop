@@ -171,6 +171,7 @@ try {
         # Only this read is repeated. While a scene loads the game may not answer for a while.
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $last = $null
+        $droppedAt = $null
         while ($true) {
             $busy = ''
             try { $result = Invoke-RestMethod @request } catch { $result = $null; $busy = $_.Exception.Message }
@@ -180,6 +181,11 @@ try {
                 if (Test-WaitCondition $last $Until $AfterTicket) { break }
                 $problem = Get-WaitProblem $last $Until $AfterTicket
                 if ($problem) { throw "$Client will not reach ${Until}: $problem" }
+                if (!(Test-WaitDropped $last $Until)) { $droppedAt = $null }
+                elseif ($null -eq $droppedAt) { $droppedAt = $clock.Elapsed.TotalSeconds }
+                elseif ($clock.Elapsed.TotalSeconds - $droppedAt -ge 20) {
+                    throw "$Client will not reach ${Until}: it has no session and is not reconnecting. $($last.failure)"
+                }
             }
             if ($clock.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
                 throw "$Client did not reach $Until in $TimeoutSeconds s. $busy Last status: $($last | ConvertTo-Json -Compress -Depth 5)"

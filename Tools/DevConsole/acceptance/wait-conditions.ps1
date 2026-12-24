@@ -14,6 +14,12 @@ function Test-WaitCondition($Status, [string] $Until, [long] $AfterTicket = 0) {
     }
 }
 
+# No session and no retry. It is normal for a moment after Join, so the caller waits a little first.
+function Test-WaitDropped($Status, [string] $Until) {
+    $Until -in 'SpawnOrPlaying','Playing','Leading','Following' -and $Status.state -in $null,'Idle','Failed' -and
+        !$Status.reconnecting -and !$Status.loading -and !$Status.playing
+}
+
 # A state in which waiting longer changes nothing, because the game waits for the player.
 function Get-WaitProblem($Status, [string] $Until, [long] $AfterTicket = 0) {
     if ($Until -notin 'SpawnOrPlaying','Playing','Leading','Following') { return '' }

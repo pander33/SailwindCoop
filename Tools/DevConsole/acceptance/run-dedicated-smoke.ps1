@@ -112,7 +112,12 @@ function Exit-World([string] $Client) {
     Game $Client WaitFor @{ Until='Title'; TimeoutSeconds=120 } | Out-Null
 }
 
-# After a restart the game should come back by itself. When it does not, say so and join by hand.
+# "stop" tells the games that the server is closing, and they do not reconnect by design.
+function Exit-StoppedWorld([string] $Client) {
+    if (!(Game $Client WaitFor @{ Until='Disconnected'; TimeoutSeconds=60 }).title) { Exit-World $Client }
+}
+
+# After a crash the game should come back by itself. When it does not, say so and join by hand.
 function Wait-Return([string] $Client, [long] $Ticket, [System.Collections.Generic.List[string]] $Problems) {
     try { Game $Client WaitFor @{ Until='Playing'; TimeoutSeconds=$JoinTimeoutSeconds; AfterTicket=$Ticket } | Out-Null }
     catch {
@@ -170,8 +175,13 @@ function Scenario([string] $Id, [string] $Title, [scriptblock] $Body) {
 }
 
 function Buy-AndKill([System.Collections.Generic.List[string]] $Problems, [string] $Name, [int] $DelaySeconds) {
-    $offer = @(Game B DiscoverShop @{ Reach=200 }) | Where-Object affordable | Select-Object -First 1
-    if (!$offer) { $script:notes.Add('B sees nothing it can afford within 200 m. Bring B to a shop and repeat.'); return 'NOT RUN' }
+    $offers = @(Game B DiscoverShop @{ Reach=200 })
+    $offer = $offers | Where-Object affordable | Select-Object -First 1
+    if (!$offer) {
+        $script:notes.Add($offers.Count ? "B cannot afford any of the $($offers.Count) cheapest goods nearby." :
+            'No goods for sale within 200 m of B.')
+        return 'NOT RUN'
+    }
     $a, $b = (Save-Snapshot A "$Name-before"), (Save-Snapshot B "$Name-before")
     $bought = Game B Buy @{ Reach=200; ShopHandle=$offer.shopHandle }
     if ($DelaySeconds) { Start-Sleep -Seconds $DelaySeconds }
@@ -180,10 +190,15 @@ function Buy-AndKill([System.Collections.Generic.List[string]] $Problems, [strin
     Wait-Return A $a.Value.joinTicket $Problems
     Wait-Return B $b.Value.joinTicket $Problems
     Start-Sleep -Seconds $SettleSeconds
-    $after = Save-Snapshot B "$Name-after"
-    $paid = [int]($b.Value.wallet.balances -split ',')[$offer.currency] - [int]($after.Value.wallet.balances -split ',')[$offer.currency]
-    $new = @($after.Value.owned -split ',' | Where-Object { $_ -and $_ -notin ($b.Value.owned -split ',') })
-    $lost = @($b.Value.owned -split ',' | Where-Object { $_ -and $_ -notin ($after.Value.owned -split ',') })
+    # The item and the money arrive separately. Only a mismatch that stays is a failure.
+    for ($try = 0; $try -lt 5; $try++) {
+        if ($try) { Start-Sleep -Seconds 3 }
+        $after = Save-Snapshot B "$Name-after"
+        $paid = [int]($b.Value.wallet.balances -split ',')[$offer.currency] - [int]($after.Value.wallet.balances -split ',')[$offer.currency]
+        $new = @($after.Value.owned -split ',' | Where-Object { $_ -and $_ -notin ($b.Value.owned -split ',') })
+        $lost = @($b.Value.owned -split ',' | Where-Object { $_ -and $_ -notin ($after.Value.owned -split ',') })
+        if (!$lost.Count -and (($paid -eq $offer.price -and $new.Count -eq 1) -or ($paid -eq 0 -and $new.Count -eq 0))) { break }
+    }
     $script:notes.Add("$($offer.name), price $($offer.price): paid $paid, new items $($new.Count) [$($new -join ',')], sold locally: $($bought.soldLocally).")
     if ($lost.Count) { $Problems.Add("Items lost after the restart: $($lost -join ',').") }
     if (!(($paid -eq $offer.price -and $new.Count -eq 1) -or ($paid -eq 0 -and $new.Count -eq 0))) {
@@ -240,9 +255,9 @@ try {
             $a, $b = (Save-Snapshot A 's2-before' $ids), (Save-Snapshot B 's2-before' $ids)
             $script:notes.Add((Send-Server 'save' '\[Admin\] .*'))
             Stop-Server
+            foreach ($client in 'A','B') { Exit-StoppedWorld $client }
             Start-Server
-            Wait-Return A $a.Value.joinTicket $problems
-            Wait-Return B $b.Value.joinTicket $problems
+            foreach ($client in 'A','B') { Enter-World $client }
             Start-Sleep -Seconds $SettleSeconds
             $a2, $b2 = (Save-Snapshot A 's2-after' $ids), (Save-Snapshot B 's2-after' $ids)
             # A cannot see into B's belt, so items are judged by B and the rest by both.

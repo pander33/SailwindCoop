@@ -173,7 +173,9 @@ public static class Snippet
             { "wheelLocked", Read(pose, "WheelLocked") }, { "anchorSet", Read(Read(pose, "Anchor"), "Set") },
             { "moorings", string.Join(",", moorings.Select(m => Read(m, "MooringIndex") + ">" +
                 ((bool)Read(m, "IsVesselTarget") ? "boat" : "dock") + Read(m, "TargetBoatIndex") + "#" +
-                Read(m, "TargetCleatIndex")).ToArray()) },
+                Read(m, "TargetCleatIndex") + ((bool)Read(m, "IsVesselTarget") ? "/" + Read(m, "TargetDockId") : "")).ToArray()) },
+            { "mooringsAt", Csv(moorings.Where(m => !(bool)Read(m, "IsVesselTarget")).Select(m => (Vector3)Read(m, "TargetRealPos"))
+                .SelectMany(p => new[] { p.x, p.y, p.z })) },
             { "hullDamage", Read(damage, "HullDamage") }, { "waterLevel", Read(damage, "WaterLevel") },
             { "oakum", Read(damage, "Oakum") }
         };
@@ -192,7 +194,17 @@ public static class Snippet
                 sails = string.Join(";", data.sails.Select(s => s.prefabIndex + "@" + s.mastIndex + " color=" + s.sailColor +
                     " height=" + F(s.installHeight) + " scale=" + F(s.scaleY) + "/" + F(s.scaleZ) +
                     " health=" + s.health.ToString("F1", CultureInfo.InvariantCulture)).ToArray());
-                rig = (string)Dev.Call(Dev.Type("ShipyardExpansionRig"), "Capture", custom);
+                // The mod refreshes its stored entry here; a snapshot must leave the save data as it was.
+                var stored = GameState.modData == null ? null : new Dictionary<string, string>(GameState.modData);
+                try { rig = (string)Dev.Call(Dev.Type("ShipyardExpansionRig"), "Capture", custom); }
+                finally
+                {
+                    if (stored != null)
+                    {
+                        GameState.modData.Clear();
+                        foreach (var pair in stored) GameState.modData[pair.Key] = pair.Value;
+                    }
+                }
             }
         }
         catch (Exception e) { error = (e.InnerException ?? e).Message; }
@@ -218,14 +230,16 @@ public static class Snippet
             return s.slotIndex + ": id " + (saved == null ? 0 : saved.instanceId) + " prefab " +
                 (saved == null ? 0 : saved.prefabIndex) + " amount " + F(s.currentItem.amount); }).ToArray();
 
-    // Every live item the server records as belonging to this player, wherever it is.
+    // Live items the server records as belonging to this player or crew. A shared wallet buys for the crew.
     private static string Owned(DedicatedClientSession ded)
     {
         var ids = new List<int>();
+        var crew = ded.LatestCrewRoster == null ? Guid.Empty : ded.LatestCrewRoster.CrewId;
         foreach (DictionaryEntry pair in (IDictionary)Read(ded.ItemLedger, "_entries"))
         {
             var entry = (ClientItemLedgerEntry)pair.Value;
-            if (!entry.IsTombstone && entry.OwnerId == ded.PlayerId) ids.Add((int)(uint)pair.Key);
+            if (!entry.IsTombstone && entry.OwnerId != Guid.Empty &&
+                (entry.OwnerId == ded.PlayerId || entry.OwnerId == crew)) ids.Add((int)(uint)pair.Key);
         }
         ids.Sort();
         return Csv(ids);

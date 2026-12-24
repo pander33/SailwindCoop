@@ -190,6 +190,13 @@ if ($sections.boats) {
         if (!$l.live -or !$r.live) { $skipped.Add("boat ${id}: ropes, moorings, damage and pose are not live in both snapshots"); continue }
         foreach ($k in 'wheelLocked','anchorSet','moorings') { Equal $l[$k] $r[$k] "boat $id.$k" }
         foreach ($k in 'hullDamage','waterLevel','oakum') { Close $l[$k] $r[$k] .02 "boat $id.$k" }
+        # A dock is told apart by its place; its name repeats along the pier.
+        $lm, $rm = @(Numbers $l.mooringsAt), @(Numbers $r.mooringsAt)
+        for ($i = 0; $i -lt [math]::Max($lm.Count, $rm.Count); $i++) {
+            if ($i -ge $lm.Count -or $i -ge $rm.Count -or [math]::Abs($lm[$i] - $rm[$i]) -gt 1) {
+                $diffs.Add("boat ${id}: mooring point differs"); break
+            }
+        }
         $lr, $rr = @(Numbers $l.ropes), @(Numbers $r.ropes)
         if ($lr.Count -ne $rr.Count) { $diffs.Add("boat ${id}: rope count $($lr.Count) != $($rr.Count)") }
         else { for ($i = 0; $i -lt $lr.Count; $i++) { Close $lr[$i] $rr[$i] .02 "boat $id.rope $i" } }
