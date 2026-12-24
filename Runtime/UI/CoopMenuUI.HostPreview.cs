@@ -17,18 +17,19 @@ namespace SailwindCoop.Runtime
         internal LocalInstanceSlot.Lease Lease => _lease;
         internal HostPreviewSoloImport Import;
         internal Audience Audience { get; private set; }
-        internal bool Lan => Audience == Audience.LanGuests;
-        internal bool Steam => Audience == Audience.SteamRelayOnly;
+        internal bool Lan => Audience == Audience.LanGuests || Audience == Audience.DirectAndSteamFriends;
+        internal bool Steam => Audience == Audience.SteamRelayOnly || Audience == Audience.DirectAndSteamFriends;
         internal bool Advertise;
         internal string Port;
         internal string Passcode = "";
         internal int Limit = 4;
         internal EmbeddedOwnedWorldSummary World => _index == 0 ? null : _worlds[_index - 1];
-        internal string Access => Lan ? "LAN / VPN" : Steam ? "Steam friends" : Audience == Audience.LocalGuests ? "This PC" : "Owner only";
+        internal string Access => Lan && Steam ? "LAN + Steam friends" : Lan ? "LAN / VPN" : Steam ? "Steam friends" : Audience == Audience.LocalGuests ? "This PC" : "Owner only";
         internal string Choice => World == null ? "New world" :
             World.WorldName + " · Day " + World.GameDay + " · " + World.WorldId.Substring(0, 8);
         internal string StartLabel => World == null ? "Host new world" : "Continue";
         internal string Details => World?.CanContinue == false ? World.RefusalReason :
+            Lan && Steam ? "Join by IP or by Steam invitation. World access rules still apply." :
             Lan ? "Listens on all interfaces. World access rules still apply." :
             Steam ? "Friends join by your Steam invitation. Steam must be running." :
             Audience == Audience.LocalGuests ? "Only clients on this PC can join." : "No guest connections.";
@@ -63,7 +64,8 @@ namespace SailwindCoop.Runtime
         {
             Audience = Audience == Audience.OwnerOnly ? Audience.LocalGuests :
                 Audience == Audience.LocalGuests ? Audience.LanGuests :
-                Audience == Audience.LanGuests ? Audience.SteamRelayOnly : Audience.OwnerOnly;
+                Audience == Audience.LanGuests ? Audience.SteamRelayOnly :
+                Audience == Audience.SteamRelayOnly ? Audience.DirectAndSteamFriends : Audience.OwnerOnly;
             Advertise = false;
         }
 
@@ -222,7 +224,7 @@ namespace SailwindCoop.Runtime
                     ? gateway.TryStartNew(setup.Audience, config, passcode)
                     : gateway.TryStartContinue(setup.World, setup.Audience, config, passcode);
                 _status = started ? "Connecting to your world..." :
-                    setup.Steam ? "Could not start this world. Check that Steam is running and signed in, then reopen Host." :
+                    setup.Steam && !setup.Lan ? "Could not start this world. Check that Steam is running and signed in, then reopen Host." :
                     "Could not start this world. Check the profile, saved world and port, then reopen Host.";
             }
             catch (Exception e)

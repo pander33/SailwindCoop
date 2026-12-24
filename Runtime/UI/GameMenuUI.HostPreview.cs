@@ -96,7 +96,7 @@ namespace SailwindCoop.Runtime
                 rows.Add(new Entry("Show on LAN: " + (setup.Advertise ? "On" : "Off"),
                     () => Change(() => setup.Advertise = !setup.Advertise)));
                 primary = new Entry("Done", () => Change(() => _lanOptions = null));
-                return "LAN / VPN · Includes the owner. The world's player limit still applies.";
+                return setup.Access + " · Includes the owner. The world's player limit still applies.";
             }
             rows.Add(new Entry("World: " + Clip(setup.Choice, RowWidth - 7), () => Change(setup.NextWorld)));
             rows.Add(new Entry("From Solo...", () => Change(() => _window.OpenSoloImport(setup))));
