@@ -68,7 +68,7 @@ namespace SailwindCoop.Runtime
                 var sources = new EmbeddedRelayGuestSources(_relayLifetime, attempt,
                     () => ReferenceEquals(_relayAttempt, attempt),
                     () => !relayOnly && !_relayOnly && !_steamFriendsOnly,
-                    ResolveRelayGuestPolicy(relayOnly, guestPolicy));
+                    ResolveRelayGuestPolicy(relayOnly, guestPolicy), relayOnly ? null : StartDirectGuestScope(ticket));
                 bool ClassifyGuest(IPAddress address, int port, out EmbeddedGuestAdmission.GuestTransportLease lease)
                 {
 #if EMBEDDED_HOST

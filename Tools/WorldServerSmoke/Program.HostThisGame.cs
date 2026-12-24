@@ -6,6 +6,7 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         RunHostCrewTests(root);
+        RunDirectGuestScope(root);
         Test("HostThisGame T01: snapshot mutations leave the source world unchanged", TestHostSnapshotIsolation);
     }
 

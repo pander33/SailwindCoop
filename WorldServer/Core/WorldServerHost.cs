@@ -682,6 +682,9 @@ namespace SailwindCoop.WorldServer
                 _logicOffsetMs = nowMs - clockNow;
             long logicNowMs = Math.Max(1L, clockNow + _logicOffsetMs);
 
+            // A direct guest's network scope can change independently of the owner's route.
+            // Revalidate already Playing peers on the normal server tick, even while paused.
+            RetirePreviousEmbeddedGuestJoins(_embeddedGuestAdmission, playingOnly: true);
             PollNetwork();
             if (RequiresStorageRecovery) return;
             FlushScheduledDisconnects(logicNowMs);

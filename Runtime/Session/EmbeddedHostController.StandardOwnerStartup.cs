@@ -8,6 +8,25 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class EmbeddedHostController
     {
+        private EmbeddedDirectGuestSources _directGuestSources;
+        private EmbeddedStartCandidates.Ticket _directGuestTicket;
+        internal bool InternetOpen
+        {
+            get => _directGuestSources?.InternetOpen == true && _startCandidates.OwnsCandidate(_directGuestTicket);
+            set { if (_directGuestSources != null && _startCandidates.OwnsCandidate(_directGuestTicket)) _directGuestSources.InternetOpen = value; }
+        }
+
+        private EmbeddedDirectGuestSources StartDirectGuestScope(EmbeddedStartCandidates.Ticket ticket)
+        {
+            if (_directGuestSources == null || !ReferenceEquals(_directGuestTicket, ticket))
+            {
+                _directGuestTicket = ticket;
+                _directGuestSources = EmbeddedDirectGuestSources.Create(note => Plugin.Logger?.LogInfo("[EmbeddedHost] " + note));
+                _directGuestSources.Refresh();
+            }
+            return _directGuestSources;
+        }
+
         internal readonly struct EmbeddedLanBindConfig
         {
             internal readonly int ListenPort;
@@ -65,6 +84,8 @@ namespace SailwindCoop.Runtime
                 if (!host.CanAdvanceOwnerAttempt(this, attempt) ||
                     !host._startCandidates.HasLiveSelectedOwnerAccess(Candidate, Profile.PlayerId, Profile.PublicKey))
                     return false;
+                host._directGuestSources = null;
+                host._directGuestTicket = null;
                 var audience = _audience;
 #if EMBEDDED_HOST
                 // Do not initialize Steam for LAN, solo or a menu repaint.
@@ -85,7 +106,7 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_HOST
                         host.SteamRelayNote = note;
 #endif
-                        return true;
+                        return _guestAdmission.TryInstallGuestSourceClassifier(Candidate, host.StartDirectGuestScope(Candidate).Classify);
                     }
                 }
                 else
@@ -148,6 +169,7 @@ namespace SailwindCoop.Runtime
             protected override bool PollCore(EmbeddedHostController host)
             {
                 if (!IsCurrent(host)) return false;
+                if (ReferenceEquals(host._directGuestTicket, Owner.Candidate)) host._directGuestSources.Refresh();
                 host.PumpSteamRelayToWorld(this);
                 bool ok = host._startCandidates.TryPollOwner(Owner.Candidate,
                     () => host.CanAdvanceOwnerAttempt(Owner, Attempt) && IsCurrent(host),
