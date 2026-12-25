@@ -175,6 +175,17 @@ internal static partial class Program
                 "the optional view must use the tracked post-pickup revision, exact Herald template, and current non-retired object");
             Assert(Calls(bridge,"TryGetHeraldMirrorRoute","get_HasPublishedWorldSession") && Calls(bridge,"TryGetHeraldMirrorRoute","get_HasBubbleAssignment") &&
                 Calls(bridge,"TryGetHeraldMirrorItem","TryGetHeraldMirrorItem"),"optional reflection helpers bind only to a published live scoped replica");
+            bool ChecksUnityInstance(TypeDefinition t,string method)
+            {
+                var instructions=t.Methods.Single(m=>m.Name==method).Body.Instructions.ToList();
+                int instance=instructions.FindIndex(i=>i.Operand is MethodReference c&&c.Name=="get_Instance"&&
+                    c.DeclaringType.FullName=="SailwindCoop.Runtime.CoopBehaviour");
+                int dedicated=instructions.FindIndex(i=>i.Operand is MethodReference c&&c.Name=="get_Dedicated");
+                return instance>=0 && dedicated>instance && instructions.Skip(instance+1).Take(dedicated-instance-1).Any(i=>
+                    i.Operand is MethodReference c&&c.DeclaringType.FullName=="UnityEngine.Object"&&c.Name=="op_Equality");
+            }
+            Assert(ChecksUnityInstance(bridge,"TryGetHeraldMirrorRoute") && ChecksUnityInstance(sync,"TryGetHeraldMirrorItem"),
+                "both reflection witnesses must reject a destroyed Unity singleton before dereferencing dedicated state");
             Assert(Calls(bridge,"TryGetHeraldMirrorCustody","TryGetHeraldMirrorCustody") &&
                 Calls(sync,"TryGetHeraldMirrorCustody","TryGetHeraldMirrorItem") &&
                 Calls(sync,"TryGetHeraldMirrorCustody","PublicScrollIsFreeNative") &&

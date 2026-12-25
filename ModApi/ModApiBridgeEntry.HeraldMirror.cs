@@ -15,7 +15,9 @@ namespace SailwindCoop.ModApi
             worldEpoch=0; bubbleId=bubbleEpoch=0;
             try
             {
-                var coop=CoopBehaviour.Instance; var client=coop?.Dedicated; var a=coop?.Authority;
+                var coop=CoopBehaviour.Instance;
+                if(coop==null) return false; // Unity fake-null, not a CLR null-conditional
+                var client=coop.Dedicated; var a=coop.Authority;
                 if (client==null || !client.HasPublishedWorldSession || !client.SupportsWorldContentScrollPresentation ||
                     !SessionGateway.IsGameplayConnected() || !GameState.playing || GameState.currentlyLoading ||
                     a?.HasBubbleAssignment!=true || client.WorldEpoch==0 || a.ActiveBubbleId==0 || a.ActiveBubbleEpoch==0) return false;
@@ -69,7 +71,9 @@ namespace SailwindCoop.Sync
         internal bool TryGetHeraldMirrorItem(ShipItem item,out uint itemId,out int prefab,out uint revision)
         {
             itemId=revision=0; prefab=0;
-            var client=CoopBehaviour.Instance?.Dedicated;
+            var coop=CoopBehaviour.Instance;
+            if(coop==null) return false;
+            var client=coop.Dedicated;
             if (client==null || !client.SupportsWorldContentScrollPresentation || !SessionGateway.IsGameplayConnected() ||
                 item==null || !(item is ShipItemScroll) || !_byItem.TryGetValue(item,out var entry) ||
                 !IsCurrentItemEntry(entry) || entry.InstanceId<=0 ||
