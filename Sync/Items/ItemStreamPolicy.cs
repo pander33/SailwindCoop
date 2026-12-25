@@ -115,7 +115,8 @@ namespace SailwindCoop.Sync
             float rotDeltaDeg,
             float velSq,
             out bool nextWasActive,
-            out bool nextDeferredFar)
+            out bool nextDeferredFar,
+            bool checkRestingDrift = false)
         {
             // Remote-held or remote-slot items are driven by OnItemRequest, never by Host's free/local-hand loop.
             if (!hostHeld && (remoteHolderNetId != 0 || inInventorySlot))
@@ -199,13 +200,14 @@ namespace SailwindCoop.Sync
                 return HostItemStreamAction.SeedRestingBaseline;
             }
 
+            bool frameChanged = !hasHostSentPose ||
+                holder != sentHolder ||
+                frame != sentFrame ||
+                boatIndex != sentBoatIndex;
+
             bool activeMove = false;
             if (isPhysicsMoving)
             {
-                bool frameChanged = !hasHostSentPose ||
-                    holder != sentHolder ||
-                    frame != sentFrame ||
-                    boatIndex != sentBoatIndex;
                 if (frameChanged)
                 {
                     activeMove = true;
@@ -271,6 +273,25 @@ namespace SailwindCoop.Sync
                 nextWasActive = false;
                 nextDeferredFar = false;
                 return HostItemStreamAction.SendReliableSettle;
+            }
+
+            if (checkRestingDrift && hasHostSentPose && !isPhysicsMoving)
+            {
+                bool drifted = frameChanged ||
+                    posDeltaSq > FreeWakePosEpsSq ||
+                    rotDeltaDeg > FreeWakeRotEpsDeg;
+                if (drifted)
+                {
+                    if (isFar)
+                    {
+                        nextWasActive = false;
+                        nextDeferredFar = true;
+                        return HostItemStreamAction.DeferFar;
+                    }
+                    nextWasActive = false;
+                    nextDeferredFar = false;
+                    return HostItemStreamAction.SendReliableSettle;
+                }
             }
 
             if (deferredFarSync && !isPhysicsMoving && farQuietDurationSec >= FarSettleQuietSec)

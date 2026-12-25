@@ -471,6 +471,13 @@ namespace SailwindCoop.Sync
                 if (target.nailed) e.WasActive = false;
                 var state = BuildState(e, tick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
+                if (!target.nailed && !InCrate(target) && !ItemComponents.InStove(target) && !IsHanging(target))
+                {
+                    e.WasActive = true;
+                    e.HostMoving = true;
+                    e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.35f);
+                    InvalidateLooseCache();
+                }
                 SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("nail(host) #" + e.Index + "=" + target.nailed);
             }

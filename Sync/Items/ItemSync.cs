@@ -1779,6 +1779,7 @@ namespace SailwindCoop.Sync
         private readonly HashSet<ushort> _aoiOccupiedBoats = new HashSet<ushort>();
         private static readonly RaycastHit[] _floatSupportHits = new RaycastHit[8];
         private int _oceanDriftTick;
+        private int _restDriftTick;
         private float _nextPendingSpawnCheck;
 
         internal void TickHeldProbeFixed()
@@ -1871,6 +1872,7 @@ namespace SailwindCoop.Sync
 
             RefreshHostAoi();
             int driftSlice = ++_oceanDriftTick;
+            int restDriftSlice = ++_restDriftTick;
             float hostTime = Time.time;
             float unscaledNow = Time.unscaledTime;
             long tick = _clock.ServerTick;
@@ -1899,7 +1901,10 @@ namespace SailwindCoop.Sync
                 bool floaterInWater = false;
                 bool isMoving = !hostHeld && SampleFreePhysics(e, out _, out physVel, out floaterInWater);
                 bool checkSlowOceanDrift = floaterInWater && e.Item.currentActualBoat == null && ((i + driftSlice) & 31) == 0;
-                if (!hostHeld && !isMoving && !checkSlowOceanDrift && !e.WasActive && !e.DeferredFarSync &&
+                bool checkRestingDrift = !hostHeld && !isMoving && !floaterInWater &&
+                    ((i + restDriftSlice) & 15) == 0 &&
+                    IsRestingDriftCandidate(e);
+                if (!hostHeld && !isMoving && !checkSlowOceanDrift && !checkRestingDrift && !e.WasActive && !e.DeferredFarSync &&
                     e.HasHostSentPose && e.HostSentHolder == 0)
                 {
                     if (e.HostMoving) { e.HostMoving = false; InvalidateLooseCache(); }
@@ -1964,7 +1969,8 @@ namespace SailwindCoop.Sync
                     rotDeltaDeg: rotDeltaDeg,
                     velSq: physVel.sqrMagnitude,
                     out bool nextWasActive,
-                    out bool nextDeferredFar);
+                    out bool nextDeferredFar,
+                    checkRestingDrift: checkRestingDrift);
 
                 e.WasActive = nextWasActive;
                 e.DeferredFarSync = nextDeferredFar;
@@ -2050,6 +2056,30 @@ namespace SailwindCoop.Sync
                 if (dSq < best) best = dSq;
             }
             return best;
+        }
+
+        private bool IsRestingDriftCandidate(ItemEntry e)
+        {
+            var item = e?.Item;
+            if (item == null) return false;
+            try
+            {
+                if (!item.gameObject.activeInHierarchy || item.nailed ||
+                    InStove(e) || IsHanging(item) ||
+                    CrateIdOf(e) != 0 || CargoPortOf(item) >= 0)
+                    return false;
+                var irb = item.itemRigidbodyC;
+                if (irb == null || !irb.enabled || irb.attached || irb.inStove ||
+                    irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null)
+                    return false;
+                var body = irb.GetBody();
+                if (body == null) return false;
+                CoordFrame curFrame = item.currentActualBoat != null ? CoordFrame.Boat : CoordFrame.World;
+                if (body.isKinematic && (!e.HasHostSentPose || e.HostSentFrame == curFrame))
+                    return false;
+                return true;
+            }
+            catch { return false; }
         }
 
         private static bool SampleFreePhysics(ItemEntry e, out ItemRigidbody irb, out Vector3 vel, out bool floaterInWater)
@@ -3134,6 +3164,7 @@ namespace SailwindCoop.Sync
             _aoiPlayerPos.Clear();
             _aoiOccupiedBoats.Clear();
             Array.Clear(_floatSupportHits, 0, _floatSupportHits.Length);
+            _restDriftTick = 0;
             _nextPendingSpawnCheck = 0f;
             _extraScratch = null;
             _spawnWait.Clear();

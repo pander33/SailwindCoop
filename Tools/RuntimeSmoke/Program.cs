@@ -2788,7 +2788,92 @@ internal static partial class Program
                 Assert(dropLandedInWater == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
                     "dropped item landing vertically into water failed to emit reliable settle");
 
-                // 10. ClientItemLedger.IsLive protects live Dedicated ledger items and rejects tombstones/unknowns
+                // 10. Resting-pose drift reconciliation sweep
+                // 10a. Drifted resting item (>= FreeWakePosEpsSq) reconciles reliably on sweep tick
+                var restDriftPos = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 9f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0.62f * 0.62f, horizPosDeltaSq: 0.62f * 0.62f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: true);
+                Assert(restDriftPos == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "resting-pose drift sweep did not emit reliable settle on large displacement");
+
+                // 10b. Small sub-threshold deck-rocking delta stays silent during sweep
+                var restDriftSmall = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 9f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0.01f * 0.01f, horizPosDeltaSq: 0.01f * 0.01f, rotDeltaDeg: 2f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: true);
+                Assert(restDriftSmall == HostItemStreamAction.None && !wasActive && !deferredFar,
+                    "resting-pose drift sweep spammed on sub-threshold micro-drift");
+
+                // 10c. Coordinate frame change (Boat <-> World) at rest reconciles reliably on sweep
+                var restDriftFrame = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 12f * 12f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: true);
+                Assert(restDriftFrame == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "resting-pose drift sweep missed Boat <-> World frame transition at rest");
+
+                // 10d. Far AOI drifted resting item defers instead of sending immediately
+                var restDriftFar = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 150f * 150f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0.62f * 0.62f, horizPosDeltaSq: 0.62f * 0.62f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: true);
+                Assert(restDriftFar == HostItemStreamAction.DeferFar && !wasActive && deferredFar,
+                    "resting-pose drift sweep did not defer far AOI item");
+
+                // 10e. Placid ocean-floating item with vertical bobbing and small horiz drift stays silent even when checkRestingDrift is true
+                var restDriftOcean = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: true,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 15f * 15f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 1.5f * 1.5f, horizPosDeltaSq: 0.10f * 0.10f, rotDeltaDeg: 25f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: true);
+                Assert(restDriftOcean == HostItemStreamAction.None && !wasActive && !deferredFar,
+                    "resting-pose drift sweep broke Crest ocean bobbing");
+
+                // 10f. Non-sweep tick (checkRestingDrift = false) preserves silent fast-path
+                var restDriftOff = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 9f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0.62f * 0.62f, horizPosDeltaSq: 0.62f * 0.62f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: false);
+                Assert(restDriftOff == HostItemStreamAction.None && !wasActive && !deferredFar,
+                    "non-sweep tick (checkRestingDrift=false) did not preserve silent fast-path");
+
+                // 11. ClientItemLedger.IsLive protects live Dedicated ledger items and rejects tombstones/unknowns
                 var pruneLedger = new ClientItemLedger();
                 pruneLedger.TryAcceptSnapshot(101u, 1u, 0, 0u, isBaseline: true, explicitRestore: true);
                 pruneLedger.TryAcceptSnapshot(102u, 2u, 0, 0u, isBaseline: true, explicitRestore: true);
