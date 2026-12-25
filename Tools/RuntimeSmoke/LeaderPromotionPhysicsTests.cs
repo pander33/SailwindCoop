@@ -162,8 +162,9 @@ internal static class LeaderPromotionPhysicsTests
                 m.Parameters[2].ParameterType.Name == "Boolean");
 
             Require(Calls(setPuppet3, "ReleasePuppetToVanilla") &&
-                    Calls(setPuppet3, "CanEnableCollidersOnRelease"),
-                "3-arg SetPuppet must delegate releaseToVanilla to ReleasePuppetToVanilla and guard collider restoration");
+                    Calls(setPuppet3, "CanEnableCollidersOnRelease") &&
+                    Calls(setPuppet3, "CanUnlockDynamicBody"),
+                "3-arg SetPuppet must delegate releaseToVanilla to ReleasePuppetToVanilla, guard colliders, and guard dynamic unlock");
 
             Require(Calls(release, "NeedsPuppetRelease") &&
                     Calls(release, "CanEnableCollidersOnRelease") &&
@@ -174,12 +175,22 @@ internal static class LeaderPromotionPhysicsTests
                 "ReleasePuppetToVanilla must skip non-puppets, guard colliders, restore enabled/detectCollisions, and leave isKinematic untouched");
 
             Require(Calls(releaseHeld, "NeedsPuppetRelease") &&
+                    Calls(releaseHeld, "CanEnableCollidersOnRelease") &&
+                    Calls(releaseHeld, "ToggleCollider") &&
+                    Calls(releaseHeld, "set_isTrigger") &&
                     Calls(releaseHeld, "set_enabled") &&
                     Calls(releaseHeld, "set_detectCollisions") &&
                     !Calls(releaseHeld, "SetKinematic") &&
-                    !Calls(releaseHeld, "set_isKinematic") &&
-                    !Calls(releaseHeld, "ToggleCollider"),
-                "ReleaseLocallyHeldPuppetToVanilla must only restore ItemRigidbody.enabled/detectCollisions on puppeted held items without touching colliders or isKinematic");
+                    !Calls(releaseHeld, "set_isKinematic"),
+                "ReleaseLocallyHeldPuppetToVanilla must restore ItemRigidbody.enabled, trigger colliders (including subcolliders), and detectCollisions on puppeted held items without touching isKinematic");
+
+            var moveProxy = sync.Methods.Single(m => m.Name == "MoveProxyToItem");
+            var canUnlockDynamic = sync.Methods.Single(m => m.Name == "CanUnlockDynamicBody");
+            Require(Calls(moveProxy, "CanUnlockDynamicBody") &&
+                    Calls(moveProxy, "EnsureDynamicColTimer") &&
+                    Calls(canUnlockDynamic, "ReadItemRigidbodyKinematicGuards") &&
+                    Calls(canUnlockDynamic, "CanMakeDynamicForHandoverVelocity"),
+                "MoveProxyToItem must enforce vanilla kinematic guards via CanUnlockDynamicBody before unlocking kinematic bodies");
         });
 
         test("leader promotion IL: handover, bootstrap finish, attach, and teardown use safe release and selective velocity unlock", () =>
@@ -210,8 +221,14 @@ internal static class LeaderPromotionPhysicsTests
                 "EnterAttachedStatic must release to vanilla without transiently flipping kinematic off");
 
             var teardown = sync.Methods.Single(m => m.Name == "RestoreTeardownItem");
-            Require(HasReleaseToVanillaSetPuppetCall(teardown),
-                "RestoreTeardownItem must release to vanilla so unsold/nailed/sleeping items obey vanilla FixedUpdate");
+            Require(HasReleaseToVanillaSetPuppetCall(teardown) &&
+                    Calls(teardown, "EnsureDynamicColTimer"),
+                "RestoreTeardownItem must release to vanilla and wake formerly remote-held mesh items");
+
+            var releaseActor = sync.Methods.Single(m => m.Name == "ReleaseRemoteActorItem");
+            Require(HasReleaseToVanillaSetPuppetCall(releaseActor) &&
+                    Calls(releaseActor, "EnsureDynamicColTimer"),
+                "ReleaseRemoteActorItem must release to vanilla and lift dynamicColTimer so dropped mesh items fall");
         });
 
         test("leader promotion IL: PostItemRigidbodyFixedUpdate restores ContinuousDynamic CCD on formerly-puppeted MeshCollider bodies", () =>

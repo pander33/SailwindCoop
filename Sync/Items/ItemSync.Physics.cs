@@ -455,10 +455,10 @@ namespace SailwindCoop.Sync
 
         /// <summary>
         /// If the local player was carrying an item in hand while a Bubble Member (so its proxy
-        /// was puppeted with ItemRigidbody disabled) and is promoted to Bubble Leader, re-enable
-        /// ItemRigidbody and collision detection without touching colliders or body.isKinematic:
-        /// vanilla ItemRigidbody.FixedUpdate() keeps held items kinematic with trigger colliders.
-        /// Non-puppet held items are left completely untouched.
+        /// was puppeted with ItemRigidbody disabled or colliders disabled under keepWallAttachDriver)
+        /// and is promoted to Bubble Leader, re-enable ItemRigidbody, trigger colliders (including
+        /// child subcolliders that vanilla ToggleCollider never re-enables), and collision detection
+        /// without touching body.isKinematic. Non-puppet held items are left completely untouched.
         /// </summary>
         private static void ReleaseLocallyHeldPuppetToVanilla(ItemEntry e, ItemRigidbody preloadedIrb = null)
         {
@@ -481,10 +481,60 @@ namespace SailwindCoop.Sync
                 e.PuppetApplied = false;
                 e.PuppetSettled = false;
                 e.PuppetSettledWorld = false;
-                if (irb != null && !irb.enabled) irb.enabled = true;
-                if (body != null && !body.detectCollisions) body.detectCollisions = true;
+                if (irb == null) return;
+                if (!irb.enabled) irb.enabled = true;
+                if (body != null)
+                {
+                    if (LeaderPromotionPhysicsPolicy.CanEnableCollidersOnRelease(
+                        disableCol: irb.disableCol,
+                        inStove: irb.inStove || ItemComponents.InStove(item),
+                        hasCurrentBox: irb.GetCurrentBox() != null,
+                        hasInventorySlot: irb.GetCurrentInventorySlot() != null,
+                        inPersonalInventory: InPersonalInventory(item)))
+                    {
+                        irb.ToggleCollider(true);
+                        irb.GetComponentsInChildren(true, PuppetColliders);
+                        try
+                        {
+                            foreach (var col in PuppetColliders)
+                            {
+                                if (col == null) continue;
+                                if (!col.isTrigger) col.isTrigger = true;
+                                if (!col.enabled) col.enabled = true;
+                            }
+                        }
+                        finally { PuppetColliders.Clear(); }
+                    }
+                    if (!body.detectCollisions) body.detectCollisions = true;
+                }
             }
             catch { }
+        }
+
+        private static bool CanUnlockDynamicBody(ShipItem item, ItemRigidbody proxy)
+        {
+            if (item == null || proxy == null || !proxy.enabled) return false;
+            if (proxy.debugForceKinematic || Debugger.debugForceKinematicBoat) return false;
+            if (proxy.GetComponentInChildren<Collider>() == null) return false;
+            ReadItemRigidbodyKinematicGuards(proxy, out bool outOfRange, out _);
+            return LeaderPromotionPhysicsPolicy.CanMakeDynamicForHandoverVelocity(
+                sold: item.sold,
+                nailed: item.nailed,
+                held: item.held != null || LocalHand(item),
+                attached: proxy.attached,
+                inStove: proxy.inStove || ItemComponents.InStove(item),
+                hasCurrentBox: proxy.GetCurrentBox() != null,
+                hasInventorySlot: proxy.GetCurrentInventorySlot() != null,
+                inPersonalInventory: InPersonalInventory(item),
+                holdsSleepingCargo: HoldsSleepingCargo(item),
+                playing: GameState.playing,
+                currentlyLoading: GameState.currentlyLoading,
+                recovering: GameState.recovering,
+                sleeping: GameState.sleeping,
+                inBed: GameState.inBed != null,
+                inShipyard: GameState.currentShipyard != null,
+                kinematicItemsTimer: Debugger.kinematicItemsTimer,
+                outOfRange: outOfRange);
         }
 
         /// <summary>
@@ -629,8 +679,7 @@ namespace SailwindCoop.Sync
                 if (body != null)
                 {
                     if (!puppet && HoldsSleepingCargo(item)) FreezeCargoBody(body);
-                    else if (!puppet && irb != null && (irb.inStove || irb.GetCurrentBox() != null ||
-                             irb.GetCurrentInventorySlot() != null || InPersonalInventory(item)))
+                    else if (!puppet && !CanUnlockDynamicBody(item, irb))
                     {
                         if (!body.isKinematic) SetKinematic(body, true);
                     }
@@ -1288,6 +1337,9 @@ namespace SailwindCoop.Sync
                 if (item is ShipItemBroom) PrepareForRemotePose(item, false);
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
+                // Lift dynamicColTimer so a MeshCollider item dropped from a disconnected player's
+                // hand does not stay frozen mid-air under vanilla's sleeping-mesh idle guard.
+                EnsureDynamicColTimer(SafeItemRigidbody(item), SupportWakePolicy.WakeDynamicTimerMin);
                 SetPuppet(item, false, releaseToVanilla: true);
                 WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero, preserveCollisionMode: true);
@@ -1375,6 +1427,8 @@ namespace SailwindCoop.Sync
                 if (item is ShipItemBroom) PrepareForRemotePose(item, false);
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
+                if (entry.HolderNetId != 0)
+                    EnsureDynamicColTimer(irb, SupportWakePolicy.WakeDynamicTimerMin);
                 SetPuppet(item, false, releaseToVanilla: true);
                 WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero, preserveCollisionMode: true);
@@ -2044,12 +2098,26 @@ namespace SailwindCoop.Sync
                 // then cost the physics/transform scene nothing each frame.
                 bool sleepingCargo = !kinematic && HoldsSleepingCargo(item);
                 bool wasKinematic = body.isKinematic;
-                // Vanilla ItemRigidbody.Start() spawns kinematic and adds its Collider in a
-                // coroutine after 3 FixedUpdates (staying kinematic until fixedFramesSinceSpawn>=6).
-                // Never flip a colliderless proxy dynamic early or it drops straight through the deck.
-                bool waitingForVanillaCollider = !kinematic && wasKinematic && proxy.GetComponentInChildren<Collider>() == null;
+                // Enforce vanilla kinematic guards (including recovery, sleep/load/shipyard,
+                // unsold/nailed/held/attached/container, and colliderless newly-spawned proxies)
+                // so forced drops or remote drops never flip a guarded body dynamic prematurely.
+                bool holdKinematicForGuards = !kinematic && !sleepingCargo && !CanUnlockDynamicBody(item, proxy);
                 if (sleepingCargo) FreezeCargoBody(body, deferRelease: true);
-                else if (wasKinematic != kinematic && !waitingForVanillaCollider) SetKinematic(body, kinematic);
+                else if (holdKinematicForGuards)
+                {
+                    if (!wasKinematic)
+                    {
+                        body.velocity = Vector3.zero;
+                        body.angularVelocity = Vector3.zero;
+                        SetKinematic(body, true);
+                    }
+                    if (item.sold && !item.nailed && item.held == null && !proxy.attached &&
+                        !proxy.inStove && !ItemComponents.InStove(item) &&
+                        proxy.GetCurrentBox() == null && proxy.GetCurrentInventorySlot() == null &&
+                        !InPersonalInventory(item))
+                        EnsureDynamicColTimer(proxy, SupportWakePolicy.WakeDynamicTimerMin);
+                }
+                else if (wasKinematic != kinematic) SetKinematic(body, kinematic);
                 // While an item is in a hand (kinematic puppet) it must not push or collide with other
                 // items on this machine — a kinematic body still shoves dynamic ones, so turn collision
                 // detection off entirely; restore it when the item is freed to local physics. Free
@@ -2058,8 +2126,8 @@ namespace SailwindCoop.Sync
                 if (!preserveCollisionMode && body.detectCollisions != wantDetect) body.detectCollisions = wantDetect;
                 // The drop pose can overlap the pile. Keep the correction speed capped even
                 // when the body will only become dynamic after someone gets out of bed.
-                if (!kinematic && !waitingForVanillaCollider) body.maxDepenetrationVelocity = SettleDepenetration;
-                if (sleepingCargo || waitingForVanillaCollider) return;
+                if (!kinematic && !holdKinematicForGuards) body.maxDepenetrationVelocity = SettleDepenetration;
+                if (sleepingCargo || holdKinematicForGuards) return;
                 if (kinematic)
                 {
                     if (!wasKinematic)
