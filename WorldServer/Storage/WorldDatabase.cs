@@ -72,7 +72,7 @@ namespace SailwindCoop.WorldServer
 
         public readonly Dictionary<Guid, VesselRecord> Vessels = new Dictionary<Guid, VesselRecord>();
         public readonly Dictionary<ushort, Guid> VesselByBoatIndex = new Dictionary<ushort, Guid>();
-        public readonly Dictionary<uint, ItemRecord> Items = new Dictionary<uint, ItemRecord>();
+        public readonly Dictionary<uint, ItemRecord> Items;
         public readonly Dictionary<Guid, PlayerRecord> Players = new Dictionary<Guid, PlayerRecord>();
         public readonly Dictionary<Guid, CrewRecord> Crews = new Dictionary<Guid, CrewRecord>();
         public readonly Dictionary<int, PortMarketRecord> Markets = new Dictionary<int, PortMarketRecord>();
@@ -721,9 +721,16 @@ namespace SailwindCoop.WorldServer
                     cur.Placement == ItemPlacementKind.Fixture);
         }
 
+        public WorldDatabase() : this(0) { }
+
+        private WorldDatabase(int itemCapacity)
+        {
+            Items = new Dictionary<uint, ItemRecord>(itemCapacity);
+        }
+
         public WorldDatabase CloneSnapshot()
         {
-            var copy = new WorldDatabase
+            var copy = new WorldDatabase(Items.Count)
             {
                 WorldId = WorldId,
                 SchemaVersion = SchemaVersion,

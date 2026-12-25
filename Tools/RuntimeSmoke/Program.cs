@@ -3845,6 +3845,10 @@ internal static partial class Program
             Assert(heldItemOf.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_heldEntries") &&
                    !heldItemOf.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_byItem"),
                 "ItemSync.HeldItemOf must scan _heldEntries rather than all _byItem");
+            var applyHeld = items.Methods.Single(m => m.Name == "ApplyClientHeldOnHost");
+            Assert(applyHeld.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_heldEntries") &&
+                   !applyHeld.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_items"),
+                "ItemSync.ApplyClientHeldOnHost must only scan the held registry");
             var tickInstruments = items.Methods.Single(m => m.Name == "TickInstruments");
             Assert(tickInstruments.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_instrumentEntries") &&
                    !tickInstruments.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_items"),
