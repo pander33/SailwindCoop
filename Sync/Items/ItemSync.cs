@@ -136,6 +136,7 @@ namespace SailwindCoop.Sync
             public uint HostSentHolder;
             public bool DeferredFarSync;
             public float FarQuietSeconds;
+            public float ActiveQuietSeconds;
             public float LastUnreliableSendAt = -999f;
             public bool HostMoving;  // host: recently moving or dropped (watched by PlayerKnockdown)
             public float HostMovingUntil; // host: keeps knockdown watch alive across ThrowItemAfterDelay / release
@@ -502,6 +503,7 @@ namespace SailwindCoop.Sync
                     e.HaveLast = false;
                     e.DeferredFarSync = false;
                     e.FarQuietSeconds = 0f;
+                    e.ActiveQuietSeconds = 0f;
                     if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId) &&
                         !IsBeltProjectionPending(e.InstanceId) && !PreserveStoredItemOnPromotion(e))
                     {
@@ -1922,15 +1924,18 @@ namespace SailwindCoop.Sync
                     e.WasActive = false;
                     e.DeferredFarSync = false;
                     e.FarQuietSeconds = 0f;
+                    e.ActiveQuietSeconds = 0f;
                     if (e.HostMoving) { e.HostMoving = false; InvalidateLooseCache(); }
                     continue;
                 }
 
                 Vector3 physVel = Vector3.zero;
                 bool floaterInWater = false;
-                bool isMoving = !hostHeld && SampleFreePhysics(e, out _, out physVel, out floaterInWater);
+                bool outsidePlacidWaterBand = false;
+                bool isMoving = !hostHeld && SampleFreePhysics(e, out _, out physVel, out floaterInWater, out outsidePlacidWaterBand);
                 bool checkSlowOceanDrift = floaterInWater && e.Item.currentActualBoat == null && ((i + driftSlice) & 31) == 0;
                 bool oceanFloatingCandidate = floaterInWater && e.Item.currentActualBoat == null &&
+                    !outsidePlacidWaterBand &&
                     e.HasHostSentPose && e.HostSentFrame == CoordFrame.World;
                 bool checkRestingDrift = allowRestingDriftSweep && !hostHeld && !isMoving && !oceanFloatingCandidate &&
                     ((i + restDriftSlice) & 15) == 0 &&
@@ -1948,6 +1953,10 @@ namespace SailwindCoop.Sync
                     e.FarQuietSeconds = isMoving ? 0f : (e.FarQuietSeconds + stepDt);
                 else
                     e.FarQuietSeconds = 0f;
+                if (e.WasActive && !hostHeld)
+                    e.ActiveQuietSeconds += stepDt;
+                else
+                    e.ActiveQuietSeconds = 0f;
 
                 PeekWirePose(e, e.Item, hostHeld, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot);
                 uint holder = hostHeld ? SessionGateway.LocalNetId() : 0u;
@@ -1973,7 +1982,8 @@ namespace SailwindCoop.Sync
                     hasHostSentPose: e.HasHostSentPose,
                     sentWorldFrame: e.HostSentFrame == CoordFrame.World,
                     sentHolder: e.HostSentHolder,
-                    velX: physVel.x, velY: physVel.y, velZ: physVel.z);
+                    velX: physVel.x, velY: physVel.y, velZ: physVel.z,
+                    outsidePlacidWaterBand: outsidePlacidWaterBand);
 
                 var action = ItemStreamPolicy.EvaluateHostTick(
                     hostHeld: hostHeld,
@@ -2001,11 +2011,13 @@ namespace SailwindCoop.Sync
                     velSq: physVel.sqrMagnitude,
                     out bool nextWasActive,
                     out bool nextDeferredFar,
-                    checkRestingDrift: checkRestingDrift);
+                    checkRestingDrift: checkRestingDrift,
+                    activeQuietDurationSec: e.ActiveQuietSeconds);
 
                 e.WasActive = nextWasActive;
                 e.DeferredFarSync = nextDeferredFar;
                 if (!nextDeferredFar) e.FarQuietSeconds = 0f;
+                if (!nextWasActive || action == HostItemStreamAction.SendUnreliable) e.ActiveQuietSeconds = 0f;
                 bool nextHostMoving = hostHeld || action == HostItemStreamAction.SendUnreliable || nextWasActive;
                 if (e.HostMoving != nextHostMoving) { e.HostMoving = nextHostMoving; InvalidateLooseCache(); }
 
@@ -2022,8 +2034,15 @@ namespace SailwindCoop.Sync
                     {
                         bool hadLast = e.HaveLast;
                         var state = BuildStateReusable(e, tick);
-                        if (!hadLast && state.Vel.sqrMagnitude <= 1e-8f && physVel.sqrMagnitude > 0.0001f)
+                        if (!hostHeld && !isMoving)
+                        {
+                            state.Vel = Vector3.zero;
+                            e.HaveLast = false;
+                        }
+                        else if (!hadLast && state.Vel.sqrMagnitude <= 1e-8f && physVel.sqrMagnitude > 0.0001f)
+                        {
                             state.Vel = ProxyToWireAxes(e.Item, state.Frame, physVel);
+                        }
                         RecordHostSentPose(e, state);
                         e.LastUnreliableSendAt = unscaledNow;
                         SessionGateway.Send(state, LiteNetLib.DeliveryMethod.Unreliable);
@@ -2132,11 +2151,13 @@ namespace SailwindCoop.Sync
             catch { return false; }
         }
 
-        private static bool SampleFreePhysics(ItemEntry e, out ItemRigidbody irb, out Vector3 vel, out bool floaterInWater)
+        private static bool SampleFreePhysics(ItemEntry e, out ItemRigidbody irb, out Vector3 vel,
+            out bool floaterInWater, out bool outsidePlacidWaterBand)
         {
             irb = null;
             vel = Vector3.zero;
             floaterInWater = false;
+            outsidePlacidWaterBand = false;
             var item = e?.Item;
             if (item == null || item.nailed || !item.gameObject.activeInHierarchy) return false;
             try
@@ -2158,7 +2179,16 @@ namespace SailwindCoop.Sync
                     e.Floater._buoyancyCoeff > 0f &&
                     ocean != null &&
                     Mathf.Abs(item.transform.position.y - ocean.SeaLevel) <= 6f;
-                return vel.sqrMagnitude > ItemStreamPolicy.MinMoveSpeedSq;
+                if (floaterInWater && item.currentActualBoat == null &&
+                    TryReadFloaterWaterY(e.Floater, ocean, out float waterY))
+                {
+                    float offsetY = item.transform.position.y - waterY;
+                    outsidePlacidWaterBand =
+                        offsetY < ItemStreamPolicy.HostPlacidMinSurfaceOffset ||
+                        offsetY > ItemStreamPolicy.HostPlacidMaxSurfaceOffset;
+                }
+                return vel.sqrMagnitude > ItemStreamPolicy.MinMoveSpeedSq ||
+                    body.angularVelocity.sqrMagnitude > ItemStreamPolicy.MinAngularSpeedSq;
             }
             catch { return false; }
         }
@@ -2274,6 +2304,8 @@ namespace SailwindCoop.Sync
             bool hasCamPos = cam != null;
             Vector3 camPos = hasCamPos ? cam.transform.position : Vector3.zero;
             Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
+            bool checkedUnsyncedBoatHulls = false;
+            bool hasUnsyncedBoatHulls = false;
             uint myNetId = SessionGateway.LocalNetId();
             bool looseStateChanged = false;
             for (int i = 0; i < _items.Count; i++)
@@ -2288,6 +2320,7 @@ namespace SailwindCoop.Sync
                 if (e.HolderNetId == myNetId)
                 {
                     e.PuppetSettled = false;
+                    e.PuppetSettledWorld = false;
                     e.ClientFloatingOnCrest = false;
                     if (e.PendingDrop && e.Item != null && e.Item.held == null)
                     {
@@ -2318,18 +2351,31 @@ namespace SailwindCoop.Sync
                     continue;
                 // Settled boat-local puppets ride their boat via Unity's parent hierarchy; settled world
                 // puppets stay fixed until FloatingOriginManager shifts (_originEpoch). Revalidate 1/64th
-                // per frame (~once per 0.6s) as a safety net against external edits or destroyed items.
+                // per frame (~once per 0.6s) as a safety net against external edits or destroyed items,
+                // except when an unsynced dynamic boat hull (e.g. showroom boat) overlaps a solid shore crate.
                 if (e.PuppetSettled &&
                     !e.ClientFloatingOnCrest &&
                     (!e.PuppetSettledWorld || e.SettledOriginEpoch == _originEpoch) &&
                     ((i + frame) & 63) != 0 &&
                     ReferenceEquals(e.Item.held, null))
-                    continue;
+                {
+                    if (!e.PuppetSettledWorld || !_solidCargo.Contains(e.Item))
+                        continue;
+                    if (!checkedUnsyncedBoatHulls)
+                    {
+                        EnsureActiveBoatHullsUpdated();
+                        hasUnsyncedBoatHulls = HasActiveUnsyncedBoatHulls();
+                        checkedUnsyncedBoatHulls = true;
+                    }
+                    if (!hasUnsyncedBoatHulls || !BlocksUnsyncedBoatHull(e))
+                        continue;
+                }
                 // Newly instantiated prefabs bind their physics proxy during Start.
                 if (e.Item.itemRigidbodyC == null) continue;
                 if (PreserveNativeContainerPose(e))
                 {
                     e.PuppetSettled = false;
+                    e.PuppetSettledWorld = false;
                     e.ClientFloatingOnCrest = false;
                     if (wasSettled || wasFloating) looseStateChanged = true;
                     continue;   // native storage or stove owns the pose
@@ -2337,6 +2383,7 @@ namespace SailwindCoop.Sync
                 if (InPersonalInventory(e.Item))
                 {
                     e.PuppetSettled = false;
+                    e.PuppetSettledWorld = false;
                     e.ClientFloatingOnCrest = false;
                     if (wasSettled || wasFloating) looseStateChanged = true;
                     continue;   // in local player's belt → the game drives it locally
@@ -2358,6 +2405,7 @@ namespace SailwindCoop.Sync
                 if (e.ClientFloatingOnCrest)
                 {
                     e.PuppetSettled = false;
+                    e.PuppetSettledWorld = false;
                     e.SettledOriginEpoch = _originEpoch;
                 }
                 else if (!held && poseSettled && e.PuppetApplied && settledBoat != null && e.Item.transform.parent == settledBoat)
@@ -2374,6 +2422,7 @@ namespace SailwindCoop.Sync
                 else
                 {
                     e.PuppetSettled = false;
+                    e.PuppetSettledWorld = false;
                 }
                 if (e.PuppetSettled != wasSettled || e.ClientFloatingOnCrest != wasFloating)
                     looseStateChanged = true;
@@ -2683,7 +2732,8 @@ namespace SailwindCoop.Sync
             }
 
             float offsetY = wireWorldPos.y - waterY;
-            if (Mathf.Abs(offsetY) > ItemStreamPolicy.ClientCrestRevalidateBand ||
+            if (offsetY < ItemStreamPolicy.HostPlacidMinSurfaceOffset ||
+                offsetY > ItemStreamPolicy.ClientCrestRevalidateBand ||
                 HasSolidSupportBelow(e.Item, irb, wireWorldPos, out bool pendingItemSupport))
             {
                 e.ClientFloatProbeTries = 0;
@@ -2849,7 +2899,7 @@ namespace SailwindCoop.Sync
             {
                 Transform boat = BoatLocator.FindByIndex(e.PendingDropBoatIndex);
                 if (boat == null) return;
-                if (target.parent != boat)
+                if (target.parent != boat || e.Item.currentActualBoat != boat || e.Item.currentWalkCol == null)
                     EnsureBoatParentState(e.Item, e.PendingDropBoatIndex);
                 if (dt > 0f)
                 {
@@ -2857,10 +2907,37 @@ namespace SailwindCoop.Sync
                     Vector3 prevWorld = boat.TransformPoint(e.PendingDropPos);
                     Vector3 nextPos = e.PendingDropPos + e.PendingDropVel * dt;
                     Vector3 nextWorld = boat.TransformPoint(nextPos);
-                    if (TryClampPendingDropRay(e, prevWorld, nextWorld, boat.rotation * e.PendingDropRot, out Vector3 hitWorld, out Vector3 hitNormalWorld))
+                    Quaternion rotWorld = boat.rotation * e.PendingDropRot;
+                    bool hasBoatHit = TryClampPendingDropRay(e, prevWorld, nextWorld, rotWorld,
+                        out Vector3 hitWorld, out Vector3 hitNormalWorld, out float boatFraction, out float boatHitDist);
+                    Transform walkCol = e.Item.currentActualBoat == boat ? e.Item.currentWalkCol : null;
+                    bool hasWalkHit = false;
+                    Vector3 hitWalk = default;
+                    Vector3 hitNormalWalk = Vector3.up;
+                    float walkFraction = float.MaxValue;
+                    float walkHitDist = float.MaxValue;
+                    if (walkCol != null)
+                    {
+                        Vector3 prevWalk = walkCol.TransformPoint(e.PendingDropPos);
+                        Vector3 nextWalk = walkCol.TransformPoint(nextPos);
+                        Quaternion rotWalk = walkCol.rotation * e.PendingDropRot;
+                        hasWalkHit = TryClampPendingDropRay(e, prevWalk, nextWalk, rotWalk,
+                            out hitWalk, out hitNormalWalk, out walkFraction, out walkHitDist, requiredWalkCol: walkCol);
+                    }
+                    int chosen = PendingDropContact.SelectNearestContact(
+                        hasBoatHit, boatFraction, boatHitDist,
+                        hasWalkHit, walkFraction, walkHitDist);
+                    if (chosen == 1)
                     {
                         e.PendingDropPos = boat.InverseTransformPoint(hitWorld);
                         Vector3 nLocal = boat.InverseTransformDirection(hitNormalWorld);
+                        float vn = Vector3.Dot(e.PendingDropVel, nLocal);
+                        if (vn < 0f) e.PendingDropVel -= nLocal * vn;
+                    }
+                    else if (chosen == 2)
+                    {
+                        e.PendingDropPos = walkCol.InverseTransformPoint(hitWalk);
+                        Vector3 nLocal = walkCol.InverseTransformDirection(hitNormalWalk);
                         float vn = Vector3.Dot(e.PendingDropVel, nLocal);
                         if (vn < 0f) e.PendingDropVel -= nLocal * vn;
                     }
@@ -2882,7 +2959,7 @@ namespace SailwindCoop.Sync
                 Vector3 prevWorld = CoordSpace.Ready ? CoordSpace.RealToLocal(e.PendingDropPos) : e.PendingDropPos;
                 Vector3 step = e.PendingDropVel * dt;
                 Vector3 nextWorld = prevWorld + step;
-                if (TryClampPendingDropRay(e, prevWorld, nextWorld, e.PendingDropRot, out Vector3 hitWorld, out Vector3 hitNormalWorld))
+                if (TryClampPendingDropRay(e, prevWorld, nextWorld, e.PendingDropRot, out Vector3 hitWorld, out Vector3 hitNormalWorld, out _, out _))
                 {
                     Vector3 clamped = hitWorld;
                     e.PendingDropPos = CoordSpace.Ready ? CoordSpace.LocalToReal(clamped) : clamped;
@@ -2899,10 +2976,13 @@ namespace SailwindCoop.Sync
         }
 
         private static bool TryClampPendingDropRay(ItemEntry e, Vector3 fromWorld, Vector3 toWorld, Quaternion rotation,
-            out Vector3 hitPoint, out Vector3 hitNormal)
+            out Vector3 hitPoint, out Vector3 hitNormal, out float bestFraction, out float bestHitDist,
+            Transform requiredWalkCol = null)
         {
             hitPoint = toWorld;
             hitNormal = Vector3.up;
+            bestFraction = float.MaxValue;
+            bestHitDist = float.MaxValue;
             Vector3 delta = toWorld - fromWorld;
             float dist = delta.magnitude;
             if (dist <= 1e-4f) return false;
@@ -2920,7 +3000,6 @@ namespace SailwindCoop.Sync
             Transform itemRoot = e.Item.transform;
             ItemRigidbody itemRb = e.Item.itemRigidbodyC;
             Transform proxyRoot = itemRb != null ? itemRb.transform : null;
-            float bestFraction = float.MaxValue;
             bool found = false;
             for (int i = 0; i < hits; i++)
             {
@@ -2930,7 +3009,22 @@ namespace SailwindCoop.Sync
                 if (ct == itemRoot || ct.IsChildOf(itemRoot)) continue;
                 if (proxyRoot != null && (ct == proxyRoot || ct.IsChildOf(proxyRoot))) continue;
                 if (col.GetComponentInParent<CharacterController>() != null || IsAvatarCollider(ct)) continue;
-                if (col.gameObject.layer == 2)
+                if (requiredWalkCol != null)
+                {
+                    if (ct != requiredWalkCol && !ct.IsChildOf(requiredWalkCol)) continue;
+                    var hitIrb = col.GetComponentInParent<ItemRigidbody>();
+                    bool isSolidCargo = hitIrb != null && SolidCargo(hitIrb.GetShipItem());
+                    if (hitIrb != null && !isSolidCargo) continue;
+                    if (col.gameObject.layer == 2 && !PendingDropContact.SupportsIgnoreRaycastHit(
+                        Physics.GetIgnoreLayerCollision(e.DropShape?.Layer ?? 2, 2),
+                        hitIrb != null,
+                        col.GetComponentInParent<PickupableItem>() != null,
+                        solidCargoSupport: isSolidCargo))
+                        continue;
+                    if (col.gameObject.layer != 2 && col.GetComponentInParent<PickupableItem>() != null)
+                        continue;
+                }
+                else if (col.gameObject.layer == 2)
                 {
                     var hitIrb = col.GetComponentInParent<ItemRigidbody>();
                     bool isSolidCargo = hitIrb != null && SolidCargo(hitIrb.GetShipItem());
@@ -2947,8 +3041,9 @@ namespace SailwindCoop.Sync
                 float clearance = e.DropShape?.SurfaceClearance(hit.normal, rotation) ?? PendingDropContact.Skin;
                 float above = Vector3.Dot(fromWorld - hit.point, hit.normal);
                 if (!PendingDropContact.TryContact(above, approach, clearance, out float fraction) ||
-                    fraction >= bestFraction) continue;
+                    !PendingDropContact.IsCloserContact(fraction, hit.distance, bestFraction, bestHitDist)) continue;
                 bestFraction = fraction;
+                bestHitDist = hit.distance;
                 Vector3 contact = fromWorld + fraction * delta;
                 hitPoint = contact + hit.normal * Mathf.Max(0f, clearance - Vector3.Dot(contact - hit.point, hit.normal));
                 hitNormal = hit.normal;
@@ -3001,6 +3096,7 @@ namespace SailwindCoop.Sync
         private static void ResetItemPose(ItemEntry e)
         {
             e.PuppetSettled = false;
+            e.PuppetSettledWorld = false;
             e.ClientFloatingOnCrest = false;
             e.ClientFloatChecked = false;
             e.ClientFloatProbeTries = 0;
@@ -3271,6 +3367,7 @@ namespace SailwindCoop.Sync
             Array.Clear(_floatSupportHits, 0, _floatSupportHits.Length);
             _recentSupportWakeObjectId = 0;
             _recentSupportWakeFrame = -1;
+            _oceanDriftTick = 0;
             _restDriftTick = 0;
             _nextPendingSpawnCheck = 0f;
             _extraScratch = null;

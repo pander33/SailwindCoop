@@ -18,7 +18,7 @@ namespace SailwindCoop.Sync
                 entry.FreePlayback = null;
                 entry.PendingDrop = entry.PendingDropHandover = false;
                 entry.DropBlendRemaining = 0f;
-                entry.ClientFloatingOnCrest = entry.PuppetSettled = false;
+                entry.ClientFloatingOnCrest = entry.PuppetSettled = entry.PuppetSettledWorld = false;
                 InvalidateLooseCache();
             }
             // The native cart hides the item at zero scale; a crate gives it inventory scale

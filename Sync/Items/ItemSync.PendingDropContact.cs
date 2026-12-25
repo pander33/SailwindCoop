@@ -47,6 +47,24 @@ namespace SailwindCoop.Sync
             fraction = Math.Max(0f, Math.Min(1f, (above - clearance) / approach));
             return true;
         }
+
+        // Orders valid sweep hits by clamped contact fraction first, then by physical ray distance
+        // along the motion vector when both hits clamp to fraction == 0f (avoids dividing by cosTheta
+        // on grazing side faces while still preferring higher stacked cargo over a deck below).
+        internal static bool IsCloserContact(float fraction, float hitDistance, float bestFraction, float bestHitDistance)
+            => fraction < bestFraction || (fraction == bestFraction && hitDistance < bestHitDistance);
+
+        // Selects the earliest sweep contact between a hull-world ray (1) and a boat walkCol
+        // ray (2), breaking exact ties in favor of walkCol (2) and returning 0 if neither hit.
+        internal static int SelectNearestContact(
+            bool hasPrimary, float primaryFraction, float primaryHitDistance,
+            bool hasSecondary, float secondaryFraction, float secondaryHitDistance)
+        {
+            if (hasPrimary && (!hasSecondary || IsCloserContact(primaryFraction, primaryHitDistance, secondaryFraction, secondaryHitDistance)))
+                return 1;
+            if (hasSecondary) return 2;
+            return 0;
+        }
     }
 
     public sealed partial class ItemSync

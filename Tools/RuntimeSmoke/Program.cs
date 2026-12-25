@@ -2970,6 +2970,114 @@ internal static partial class Program
                 Assert(unseededMidStopped == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
                     "unseeded active item stopping outside drop grace silently dropped reliable settle");
 
+                // 10l. F0: Active bounce apex / corner-tipping pause keeps WasActive armed for ActiveSettleQuietSec,
+                //      flushes an abrupt landing pose immediately without waiting for debounce, and settles after >= 0.25s quiet
+                var bounceApex = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.066f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 4f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 0.001f * 0.001f, horizPosDeltaSq: 0.001f * 0.001f, rotDeltaDeg: 0.4f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: false, activeQuietDurationSec: 0.10f);
+                Assert(bounceApex == HostItemStreamAction.None && wasActive && !deferredFar,
+                    "F0: brief quiet pause (< ActiveSettleQuietSec) prematurely disarmed WasActive");
+
+                var abruptImpact = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.066f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 4f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 0.18f * 0.18f, horizPosDeltaSq: 0.02f * 0.02f, rotDeltaDeg: 12f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: false, activeQuietDurationSec: 0.066f);
+                Assert(abruptImpact == HostItemStreamAction.SendUnreliable && wasActive && !deferredFar,
+                    "F0: abrupt stop with unsent delta must flush immediately while keeping WasActive armed");
+
+                var abruptImpactFar = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.066f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 150f * 150f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 0.18f * 0.18f, horizPosDeltaSq: 0.02f * 0.02f, rotDeltaDeg: 12f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: false, activeQuietDurationSec: 0.066f);
+                Assert(abruptImpactFar == HostItemStreamAction.DeferFar && !wasActive && deferredFar,
+                    "F0: far abrupt stop must defer instead of sending unreliable");
+
+                var finalQuietSettle = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.26f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 4f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: false, activeQuietDurationSec: ItemStreamPolicy.ActiveSettleQuietSec);
+                Assert(finalQuietSettle == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "F0: quiet active item did not emit SendReliableSettle once ActiveSettleQuietSec elapsed");
+
+                // 10l2. F0 jitter cap: PhysX micro-jitter (isPhysicsMoving=true inside 5mm/1.5deg deadband) holds through
+                //       slow-tipping window (< ActiveStallSettleSec) and terminates cleanly at >= ActiveStallSettleSec
+                var jitterHold = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.35f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 4f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 0.001f * 0.001f, horizPosDeltaSq: 0.001f * 0.001f, rotDeltaDeg: 0.4f, velSq: 0.004f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: false, activeQuietDurationSec: 0.35f);
+                Assert(jitterHold == HostItemStreamAction.None && wasActive && !deferredFar,
+                    "F0: slow tipping inside ActiveStallSettleSec must stay armed");
+
+                var jitterTerminate = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.55f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 4f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 0.001f * 0.001f, horizPosDeltaSq: 0.001f * 0.001f, rotDeltaDeg: 0.4f, velSq: 0.004f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: false, activeQuietDurationSec: ItemStreamPolicy.ActiveStallSettleSec);
+                Assert(jitterTerminate == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "F0: bounded PhysX micro-jitter inside deadband must terminate at ActiveStallSettleSec");
+
+                // 10l3. F0 mid-AOI pendingDelta respects MidSendIntervalSec while keeping WasActive armed
+                var midPendingThrottle = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.08f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 50f * 50f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0.05f * 0.05f, horizPosDeltaSq: 0.05f * 0.05f, rotDeltaDeg: 5f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: false, activeQuietDurationSec: 0.08f);
+                Assert(midPendingThrottle == HostItemStreamAction.None && wasActive && !deferredFar,
+                    "F0: mid-AOI pendingDelta must respect MidSendIntervalSec before settleWait");
+
+                // 10m. F2: Out-of-band floating item (deeply submerged or elevated on low pier) exits placid ocean float
+                Assert(!ItemStreamPolicy.IsPlacidOceanFloat(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false, inDropGrace: false,
+                    onWorldFrame: true, floaterInWater: true, hasHostSentPose: true, sentWorldFrame: true, sentHolder: 0,
+                    velX: 0.02f, velY: -0.2f, velZ: 0.01f, outsidePlacidWaterBand: true),
+                    "F2: out-of-band floating item must exit placid ocean float");
+                Assert(ItemStreamPolicy.IsPlacidOceanFloat(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false, inDropGrace: false,
+                    onWorldFrame: true, floaterInWater: true, hasHostSentPose: true, sentWorldFrame: true, sentHolder: 0,
+                    velX: 0.02f, velY: -0.2f, velZ: 0.01f, outsidePlacidWaterBand: false),
+                    "F2: surface-riding buoyant item must remain placid");
+
                 // 11. ClientItemLedger.IsLive protects live Dedicated ledger items and rejects tombstones/unknowns
                 var pruneLedger = new ClientItemLedger();
                 pruneLedger.TryAcceptSnapshot(101u, 1u, 0, 0u, isBaseline: true, explicitRestore: true);
@@ -3775,6 +3883,35 @@ internal static partial class Program
                    isRestingDrift.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
                        gim.Name == "GetComponent" && gim.GenericArguments.Any(a => a.Name == "MeshCollider")),
                 "ItemSync.IsRestingDriftCandidate must guard unresolved/hidden/mod-attached/outOfRange/new-spawn items, avoid lazy GetItemRigidbody, and cover sleeping MeshCollider bodies");
+
+            var sampleFreeMethod = items.Methods.Single(m => m.Name == "SampleFreePhysics");
+            Assert(sampleFreeMethod.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_angularVelocity") &&
+                   sampleFreeMethod.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryReadFloaterWaterY"),
+                "F0/F2: ItemSync.SampleFreePhysics must check Rigidbody.angularVelocity and read floater's warm Crest height via TryReadFloaterWaterY");
+            Assert(itemTick.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "ActiveQuietSeconds"),
+                "F0: ItemSync.Tick must track ActiveQuietSeconds debounce");
+            var pushPose = items.Methods.Single(m => m.Name == "PushRemoteItemPose");
+            Assert(pushPose.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ObserveIdle"),
+                "F0: ItemSync.PushRemoteItemPose must call FreePlayback.ObserveIdle on zero-velocity settle samples");
+            var applyRemoteMethod = items.Methods.Single(m => m.Name == "ApplyRemote");
+            var applyOps = applyRemoteMethod.Body.Instructions.ToList();
+            int ensureHullsIdx = applyOps.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "EnsureActiveBoatHullsUpdated");
+            int settledGuardLdfldIdx = ensureHullsIdx > 0
+                ? applyOps.FindLastIndex(ensureHullsIdx - 1, i => i.OpCode == Mono.Cecil.Cil.OpCodes.Ldfld &&
+                    i.Operand is FieldReference fr && fr.Name == "PuppetSettledWorld")
+                : -1;
+            int solidCargoIdx = ensureHullsIdx > 0
+                ? applyOps.FindLastIndex(ensureHullsIdx - 1, i => i.Operand is FieldReference fr && fr.Name == "_solidCargo")
+                : -1;
+            int hasHullsIdx = ensureHullsIdx >= 0
+                ? applyOps.FindIndex(ensureHullsIdx + 1, i => i.Operand is MethodReference mr && mr.Name == "HasActiveUnsyncedBoatHulls")
+                : -1;
+            int blocksHullIdx = hasHullsIdx >= 0
+                ? applyOps.FindIndex(hasHullsIdx + 1, i => i.Operand is MethodReference mr && mr.Name == "BlocksUnsyncedBoatHull")
+                : -1;
+            Assert(settledGuardLdfldIdx >= 0 && solidCargoIdx > settledGuardLdfldIdx &&
+                   ensureHullsIdx > solidCargoIdx && hasHullsIdx > ensureHullsIdx && blocksHullIdx > hasHullsIdx,
+                "F3: ItemSync.ApplyRemote must guard EnsureActiveBoatHullsUpdated/BlocksUnsyncedBoatHull behind PuppetSettledWorld ldfld and _solidCargo check");
 
             var onItemReq = items.Methods.Single(m => m.Name == "OnItemRequest");
             var applyAccepted = items.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest");

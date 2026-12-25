@@ -477,6 +477,7 @@ namespace SailwindCoop.Sync
                     if (!InCrate(target) && !ItemComponents.InStove(target) && !IsHanging(target))
                     {
                         e.WasActive = true;
+                        e.ActiveQuietSeconds = 0f;
                         e.HostMoving = true;
                         e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.35f);
                         InvalidateLooseCache();

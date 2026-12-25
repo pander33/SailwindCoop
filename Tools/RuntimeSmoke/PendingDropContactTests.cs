@@ -22,8 +22,12 @@ internal static class PendingDropContactTests
             Require(surface > 1f && (mask & (1 << 4)) == 0 && (mask & 1) != 0,
                 "dock at Y=1.144 was skipped for seabed at -4.358 (physics mask " + mask + ")");
             var step = sync.Methods.Single(m => m.Name == "StepPendingDropPose");
-            Require(step.Body.Instructions.Count(i => (i.Operand as MethodReference)?.Name == clamp.Name) == 2,
-                "world and boat-frame member prediction must use the same checked contact");
+            Require(step.Body.Instructions.Count(i => (i.Operand as MethodReference)?.Name == clamp.Name) == 3 &&
+                step.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "currentWalkCol") &&
+                step.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "SelectNearestContact") &&
+                clamp.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "IsCloserContact") &&
+                clamp.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "IsChildOf"),
+                "world, boat-hull, and boat walkCol prediction must use IsCloserContact, walkCol containment, and nearest selection");
         });
         test("pending drop contact: skip ignore-raycast hand geometry while accepting physical and solid cargo supports", () =>
             Program.WithRuntimeAssembly(asm =>
@@ -199,6 +203,32 @@ internal static class PendingDropContactTests
                 Require(Offset(0, 0, 0.085f, 0) >= 0.085f && Offset(0.10f, 0, -0.5f, 0) >= 0.40f &&
                     Offset(0.10f, 0, -0.5f, 0) <= 0.421f && Offset(0, 0, 0, 0) == 0.02f,
                     "both starter scroll and offset stock cargo must stop above the pier without lifting thin items excessively");
+            }));
+        test("pending drop contact: nearest contact selects boat walkCol cargo above deck without grazing-normal blowup", () =>
+            Program.WithRuntimeAssembly(asm =>
+            {
+                var policy = asm.GetType("SailwindCoop.Sync.PendingDropContact");
+                var select = policy?.GetMethod("SelectNearestContact", BindingFlags.Static | BindingFlags.NonPublic);
+                var closer = policy?.GetMethod("IsCloserContact", BindingFlags.Static | BindingFlags.NonPublic);
+                Require(select != null && closer != null, "PendingDropContact.SelectNearestContact / IsCloserContact missing");
+                int Pick(bool hasA, float fracA, float distA, bool hasB, float fracB, float distB) =>
+                    (int)select.Invoke(null, new object[] {hasA, fracA, distA, hasB, fracB, distB});
+                bool Closer(float f, float d, float bf, float bd) =>
+                    (bool)closer.Invoke(null, new object[] {f, d, bf, bd});
+                Require(Pick(false, 1f, 1f, false, 1f, 1f) == 0 &&
+                    Pick(true, 0.6f, 0.5f, false, 1f, 1f) == 1 &&
+                    Pick(false, 1f, 1f, true, 0.4f, 0.2f) == 2 &&
+                    Pick(true, 0.8f, 0.5f, true, 0.3f, 0.2f) == 2 &&
+                    Pick(true, 0.2f, 0.2f, true, 0.7f, 0.5f) == 1 &&
+                    Pick(true, 0.5f, 0.3f, true, 0.5f, 0.3f) == 2,
+                    "nearest contact selection must pick earliest clamped fraction and prefer walkCol on exact ties");
+                // Overlapping deck (dist 0.28) vs higher stacked cargo (dist 0.13) -> cargo wins despite both clamping to 0f.
+                Require(Pick(true, 0f, 0.28f, true, 0f, 0.13f) == 2,
+                    "overlapping stacked cargo (shorter ray distance) must beat boat deck below");
+                // Flat cargo top (dist 0.13) vs grazing steep bulkhead below (dist 0.29) -> flat cargo top wins (no cosTheta blowup).
+                Require(Closer(0f, 0.13f, 0f, 0.29f) && !Closer(0f, 0.29f, 0f, 0.13f) &&
+                    Pick(true, 0f, 0.29f, true, 0f, 0.13f) == 2,
+                    "closer flat cargo top must beat deeper grazing bulkhead when both clamp to 0f");
             }));
     }
 

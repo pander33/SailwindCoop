@@ -99,48 +99,95 @@ namespace SailwindCoop.Sync
         private static readonly List<ActiveBoatHullVolume> _activeBoatHulls = new List<ActiveBoatHullVolume>(8);
         private static int _activeBoatHullsFrame = -1;
 
-        private static bool IsNearUnsyncedBoatHull(Vector3 worldPos)
+        private static AccessTools.FieldRef<Crest.SimpleFloatingObject, Crest.SampleHeightHelper> _floaterHelperRef;
+        private static AccessTools.FieldRef<Crest.SampleHeightHelper, Vector3[]> _helperQueryResultRef;
+        private static FieldInfo _fFloaterHelper;
+        private static FieldInfo _fHelperQueryResult;
+        private static bool _floaterWaveRefTried;
+
+        private static bool TryReadFloaterWaterY(Crest.SimpleFloatingObject floater, Crest.OceanRenderer ocean, out float waterY)
+        {
+            waterY = 0f;
+            if (floater == null || ocean == null) return false;
+            try
+            {
+                if (!_floaterWaveRefTried)
+                {
+                    _floaterWaveRefTried = true;
+                    try { _floaterHelperRef = AccessTools.FieldRefAccess<Crest.SimpleFloatingObject, Crest.SampleHeightHelper>("_sampleHeightHelper"); }
+                    catch { _floaterHelperRef = null; }
+                    try { _helperQueryResultRef = AccessTools.FieldRefAccess<Crest.SampleHeightHelper, Vector3[]>("_queryResult"); }
+                    catch { _helperQueryResultRef = null; }
+                    if (_floaterHelperRef == null)
+                        _fFloaterHelper = typeof(Crest.SimpleFloatingObject).GetField("_sampleHeightHelper", BindingFlags.NonPublic | BindingFlags.Instance);
+                    if (_helperQueryResultRef == null)
+                        _fHelperQueryResult = typeof(Crest.SampleHeightHelper).GetField("_queryResult", BindingFlags.NonPublic | BindingFlags.Instance);
+                }
+                Crest.SampleHeightHelper helper = _floaterHelperRef != null
+                    ? _floaterHelperRef(floater)
+                    : _fFloaterHelper?.GetValue(floater) as Crest.SampleHeightHelper;
+                if (helper == null) return false;
+                Vector3[] result = _helperQueryResultRef != null
+                    ? _helperQueryResultRef(helper)
+                    : _fHelperQueryResult?.GetValue(helper) as Vector3[];
+                if (result == null || result.Length == 0) return false;
+                waterY = ocean.SeaLevel + result[0].y;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static void EnsureActiveBoatHullsUpdated()
         {
             try
             {
                 int frame = Time.frameCount;
-                if (_activeBoatHullsFrame != frame)
+                if (_activeBoatHullsFrame == frame) return;
+                _activeBoatHullsFrame = frame;
+                _activeBoatHulls.Clear();
+                var boats = BoatLocator.FindAllBoats();
+                for (int i = 0; i < boats.Count; i++)
                 {
-                    _activeBoatHullsFrame = frame;
-                    _activeBoatHulls.Clear();
-                    var boats = BoatLocator.FindAllBoats();
-                    for (int i = 0; i < boats.Count; i++)
+                    Transform hull = boats[i];
+                    if (hull == null || !hull.gameObject.activeInHierarchy) continue;
+                    Transform body = hull.parent;
+                    if (body == null) continue;
+                    // Owned/bubble-slaved boats are kept kinematic by BoatSync on Bubble Members,
+                    // so a dockside solid cargo puppet cannot shove them. Unpurchased showroom
+                    // hulls (SaveableObject.extraSetting == false) are never slaved by BoatSync
+                    // in either Dedicated or legacy P2P and simulate dynamically locally, so they
+                    // must always stay protected (even during brief BoatHorizon kinematic windows).
+                    SaveableObject so = body.GetComponent<SaveableObject>();
+                    bool owned = so == null || so.extraSetting;
+                    ushort boatIdx = BoatLocator.IndexOf(hull);
+                    if (owned && boatIdx != BoatLocator.NoBoat && SessionGateway.DrivesRemoteBoat(boatIdx))
+                        continue;
+                    var col = body.GetComponent<Collider>();
+                    bool hasBounds = col != null && col.enabled;
+                    Bounds bounds = default;
+                    if (hasBounds)
                     {
-                        Transform hull = boats[i];
-                        if (hull == null || !hull.gameObject.activeInHierarchy) continue;
-                        Transform body = hull.parent;
-                        if (body == null) continue;
-                        // Owned/bubble-slaved boats are kept kinematic by BoatSync on Bubble Members,
-                        // so a dockside solid cargo puppet cannot shove them. Unpurchased showroom
-                        // hulls (SaveableObject.extraSetting == false) are never slaved by BoatSync
-                        // in either Dedicated or legacy P2P and simulate dynamically locally, so they
-                        // must always stay protected (even during brief BoatHorizon kinematic windows).
-                        SaveableObject so = body.GetComponent<SaveableObject>();
-                        bool owned = so == null || so.extraSetting;
-                        ushort boatIdx = BoatLocator.IndexOf(hull);
-                        if (owned && boatIdx != BoatLocator.NoBoat && SessionGateway.DrivesRemoteBoat(boatIdx))
-                            continue;
-                        var col = body.GetComponent<Collider>();
-                        bool hasBounds = col != null && col.enabled;
-                        Bounds bounds = default;
-                        if (hasBounds)
-                        {
-                            bounds = col.bounds;
-                            bounds.Expand(0.75f);
-                        }
-                        _activeBoatHulls.Add(new ActiveBoatHullVolume
-                        {
-                            Center = body.position,
-                            Bounds = bounds,
-                            HasBounds = hasBounds,
-                        });
+                        bounds = col.bounds;
+                        bounds.Expand(0.75f);
                     }
+                    _activeBoatHulls.Add(new ActiveBoatHullVolume
+                    {
+                        Center = body.position,
+                        Bounds = bounds,
+                        HasBounds = hasBounds,
+                    });
                 }
+            }
+            catch { }
+        }
+
+        private static bool HasActiveUnsyncedBoatHulls() => _activeBoatHulls.Count > 0;
+
+        private static bool IsNearUnsyncedBoatHull(Vector3 worldPos)
+        {
+            try
+            {
+                EnsureActiveBoatHullsUpdated();
                 for (int i = 0; i < _activeBoatHulls.Count; i++)
                 {
                     var h = _activeBoatHulls[i];
@@ -164,10 +211,14 @@ namespace SailwindCoop.Sync
         {
             if (e == null || e.Item == null) return false;
             if (e.RemotePose != null && e.RemotePose.Frame == CoordFrame.Boat) return false;
-            if (IsNearUnsyncedBoatHull(e.Item.transform.position)) return true;
-            if (e.RemotePose != null && e.RemotePose.Frame == CoordFrame.World && CoordSpace.Ready &&
-                IsNearUnsyncedBoatHull(CoordSpace.RealToLocal(e.RemotePose.Pos)))
-                return true;
+            Vector3 itemPos = e.Item.transform.position;
+            if (IsNearUnsyncedBoatHull(itemPos)) return true;
+            if (e.RemotePose != null && e.RemotePose.Frame == CoordFrame.World && CoordSpace.Ready)
+            {
+                Vector3 realLocal = CoordSpace.RealToLocal(e.RemotePose.Pos);
+                if ((realLocal - itemPos).sqrMagnitude > 0.01f && IsNearUnsyncedBoatHull(realLocal))
+                    return true;
+            }
             return false;
         }
 
@@ -267,6 +318,7 @@ namespace SailwindCoop.Sync
             {
                 entry.PuppetApplied = false;
                 entry.PuppetSettled = false;
+                entry.PuppetSettledWorld = false;
             }
         }
 
@@ -726,8 +778,9 @@ namespace SailwindCoop.Sync
             if (Instance != null && Instance._byItem.TryGetValue(item, out var entry))
             {
                 entry.WasActive = true;
+                entry.ActiveQuietSeconds = 0f;
                 entry.HostMoving = true;
-                entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + 0.25f);
+                entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + 0.50f);
                 Instance.InvalidateLooseCache();
             }
             LogItemTransition("after free " + reason, item);
@@ -925,8 +978,9 @@ namespace SailwindCoop.Sync
                 if (_byItem.TryGetValue(item, out var entry))
                 {
                     entry.WasActive = true;
+                    entry.ActiveQuietSeconds = 0f;
                     entry.HostMoving = true;
-                    entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + 0.40f);
+                    entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + 0.65f);
                     InvalidateLooseCache();
                 }
             }
@@ -1037,8 +1091,9 @@ namespace SailwindCoop.Sync
                 MoveProxyToItem(item, kinematic: false, Vector3.zero);
                 if (Instance != null && Instance._byItem.TryGetValue(item, out var entry))
                 {
+                    entry.ActiveQuietSeconds = 0f;
                     entry.HostMoving = true;
-                    entry.HostMovingUntil = Time.time + 0.25f;
+                    entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + 0.50f);
                     Instance.InvalidateLooseCache();
                 }
             }
@@ -1710,6 +1765,7 @@ namespace SailwindCoop.Sync
             if (entry != null)
             {
                 entry.WasActive = true;
+                entry.ActiveQuietSeconds = 0f;
                 entry.HostMoving = true;
                 entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + SupportWakePolicy.WakeHostMovingWindow);
                 InvalidateLooseCache();
@@ -1728,6 +1784,7 @@ namespace SailwindCoop.Sync
                 if (item != null && inst._byItem.TryGetValue(item, out var entry))
                 {
                     entry.WasActive = true;
+                    entry.ActiveQuietSeconds = 0f;
                     entry.HostMoving = true;
                     entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + SupportWakePolicy.WakeHostMovingWindow);
                     inst.InvalidateLooseCache();

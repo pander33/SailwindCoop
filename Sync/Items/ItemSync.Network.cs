@@ -247,8 +247,9 @@ namespace SailwindCoop.Sync
             }
             else if (SessionGateway.IsBubbleLeader())
             {
+                e.ActiveQuietSeconds = 0f;
                 e.HostMoving = true;
-                e.HostMovingUntil = Time.time + 0.25f;
+                e.HostMovingUntil = Time.time + 0.50f;
                 InvalidateLooseCache();
                 // Host dropped: send exactly one reliable free-state so clients stop following the hand,
                 // place the item at the release point and resume local physics with the throw impulse.
@@ -539,6 +540,7 @@ namespace SailwindCoop.Sync
                         if (!InCrate(ne.Item) && !ItemComponents.InStove(ne.Item) && !IsHanging(ne.Item))
                         {
                             ne.WasActive = true;
+                            ne.ActiveQuietSeconds = 0f;
                             ne.HostMoving = true;
                             ne.HostMovingUntil = Mathf.Max(ne.HostMovingUntil, Time.time + 0.35f);
                             InvalidateLooseCache();
@@ -940,6 +942,7 @@ namespace SailwindCoop.Sync
             {
                 e.WasActive = !attachedDrop && !InCrate(e.Item) && !e.Item.nailed &&
                     !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
+                e.ActiveQuietSeconds = 0f;
                 e.ReleasedCargoRevision = memberReleased && state.HolderNetId == 0 && state.CrateId == 0 &&
                     state.CargoPort < 0 && state.InventorySlot < 0 && !state.Attached && !state.Nailed
                     ? state.Revision : 0;
@@ -1052,6 +1055,7 @@ namespace SailwindCoop.Sync
             // The writes below can partially succeed before a container or binding fails.
             e.AppliedRemoteState = null;
             e.PuppetSettled = false;
+            e.PuppetSettledWorld = false;
             // Exit old containers before applying a new stove or container binding. Their
             // vanilla exits reset scale and colliders, which would undo a new native placement.
             if (!locallyHeld)
@@ -1171,6 +1175,7 @@ namespace SailwindCoop.Sync
         private void PushRemoteItemPose(ItemEntry e, ItemStateMsg msg)
         {
             e.PuppetSettled = false;
+            e.PuppetSettledWorld = false;
             InvalidateLooseCache();
             var previous = e.RemotePose;
             if (previous != null && msg.SampleTick < previous.SampleTick && SameHeldAttachment(previous, msg))
@@ -1221,7 +1226,10 @@ namespace SailwindCoop.Sync
             {
                 e.FreePlayback ??= new PlayerPlaybackClock();
                 double localNow = _clock.LocalTimeMs;
-                e.FreePlayback.Observe(msg.SampleTick, localNow + _clock.OffsetMs, localNow);
+                if (msg.Vel.sqrMagnitude <= 1e-8f)
+                    e.FreePlayback.ObserveIdle(msg.SampleTick, localNow + _clock.OffsetMs, localNow);
+                else
+                    e.FreePlayback.Observe(msg.SampleTick, localNow + _clock.OffsetMs, localNow);
             }
             e.RemotePose = msg;
             if (freeWorld)

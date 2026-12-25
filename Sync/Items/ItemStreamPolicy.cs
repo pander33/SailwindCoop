@@ -25,6 +25,9 @@ namespace SailwindCoop.Sync
 
         // Free item physics & hysteresis thresholds.
         internal const float MinMoveSpeedSq = 0.0025f;              // 0.05 m/s
+        internal const float MinAngularSpeedSq = 0.08f * 0.08f;     // ~4.6 deg/s: keeps tipping/rolling items streaming
+        internal const float ActiveSettleQuietSec = 0.25f;          // quiet debounce before disarming active drop/roll stream
+        internal const float ActiveStallSettleSec = 0.50f;          // bounded cap when PhysX micro-jitter stays inside deadband
         internal const float FreeImpactWakeSpeedSq = 0.0625f;       // 0.25 m/s: wake immediately on real drop/bump/fall
         internal const float FreeActivePosEpsSq = 2.5e-5f;          // 5 mm while actively rolling/sliding or in drop grace
         internal const float FreeActiveRotEpsDeg = 1.5f;            // 1.5 deg while actively rolling/sliding
@@ -42,6 +45,8 @@ namespace SailwindCoop.Sync
         internal const float OceanCheckpointIntervalSec = 2.5f;     // <= 0.4 Hz horizontal drift checkpoints
         internal const float OceanMaxVertSpeed = 2.2f;              // above this |vy| the item is falling/splashing, not floating
         internal const float OceanMaxHorizSpeedSq = 1.0f;           // above 1 m/s horizontal speed stream normally
+        internal const float HostPlacidMinSurfaceOffset = -2.0f;    // below -2 m under local wave surface exit placid float (0.5 m below client cutoff)
+        internal const float HostPlacidMaxSurfaceOffset = 1.2f;     // above +1.2 m over local wave surface (e.g. low pier with large _raiseObject) exit placid float
 
         // Client-side local Crest wave follower bounds.
         internal const float ClientCrestMaxCameraDistSq = 180f * 180f;
@@ -70,10 +75,11 @@ namespace SailwindCoop.Sync
             uint sentHolder,
             float velX,
             float velY,
-            float velZ)
+            float velZ,
+            bool outsidePlacidWaterBand = false)
         {
             if (hostHeld || remoteHolderNetId != 0 || inInventorySlot || inDropGrace) return false;
-            if (!onWorldFrame || !floaterInWater) return false;
+            if (!onWorldFrame || !floaterInWater || outsidePlacidWaterBand) return false;
             if (!hasHostSentPose || !sentWorldFrame || sentHolder != 0) return false;
             if (Math.Abs(velY) >= OceanMaxVertSpeed) return false;
             float horizVelSq = velX * velX + velZ * velZ;
@@ -125,7 +131,8 @@ namespace SailwindCoop.Sync
             float velSq,
             out bool nextWasActive,
             out bool nextDeferredFar,
-            bool checkRestingDrift = false)
+            bool checkRestingDrift = false,
+            float activeQuietDurationSec = ActiveSettleQuietSec)
         {
             // Remote-held or remote-slot items are driven by OnItemRequest, never by Host's free/local-hand loop.
             if (!hostHeld && (remoteHolderNetId != 0 || inInventorySlot))
@@ -200,7 +207,7 @@ namespace SailwindCoop.Sync
             {
                 if (wasActive)
                 {
-                    if (inDropGrace)
+                    if (inDropGrace || activeQuietDurationSec < ActiveSettleQuietSec)
                     {
                         nextWasActive = true;
                         nextDeferredFar = deferredFarSync;
@@ -280,16 +287,48 @@ namespace SailwindCoop.Sync
 
             if (wasActive || holderReleased)
             {
-                // Keep WasActive armed while still in the initial drop-grace window with sub-5 mm
-                // displacement (whether velocity is still zero pre-FixedUpdate or just starting to
-                // accelerate on frame 1), so a freshly dropped item never disarms at its mid-air
-                // release pose before falling and later missing its ocean/ground SendReliableSettle.
-                if (wasActive && !holderReleased && inDropGrace &&
-                    posDeltaSq <= FreeActivePosEpsSq && rotDeltaDeg <= 0.5f)
+                // Keep WasActive armed through brief bounce apexes, corner-tipping pauses, and
+                // initial drop grace. If the item moved meaningfully since the last sent pose before
+                // pausing/stopping (e.g. abrupt floor impact between 15 Hz ticks), flush that pose
+                // immediately instead of holding it behind the quiet debounce window. When PhysX
+                // micro-jitter keeps isPhysicsMoving true inside the 5 mm / 1.5 deg deadband, cap
+                // silent active time at ActiveStallSettleSec so WasActive always terminates cleanly.
+                if (wasActive && !holderReleased)
                 {
-                    nextWasActive = true;
-                    nextDeferredFar = false;
-                    return HostItemStreamAction.None;
+                    float settleWait = isPhysicsMoving ? ActiveStallSettleSec : ActiveSettleQuietSec;
+                    bool pendingDelta = frameChanged ||
+                        posDeltaSq > FreeActivePosEpsSq ||
+                        rotDeltaDeg > FreeActiveRotEpsDeg;
+                    if (pendingDelta)
+                    {
+                        if (isFar)
+                        {
+                            nextWasActive = false;
+                            nextDeferredFar = true;
+                            return HostItemStreamAction.DeferFar;
+                        }
+                        if (isMid && sinceLastUnreliableSec < MidSendIntervalSec)
+                        {
+                            if (!inDropGrace && activeQuietDurationSec >= settleWait)
+                            {
+                                nextWasActive = false;
+                                nextDeferredFar = false;
+                                return HostItemStreamAction.SendReliableSettle;
+                            }
+                            nextWasActive = true;
+                            nextDeferredFar = false;
+                            return HostItemStreamAction.None;
+                        }
+                        nextWasActive = true;
+                        nextDeferredFar = false;
+                        return HostItemStreamAction.SendUnreliable;
+                    }
+                    if (inDropGrace || activeQuietDurationSec < settleWait)
+                    {
+                        nextWasActive = true;
+                        nextDeferredFar = false;
+                        return HostItemStreamAction.None;
+                    }
                 }
                 nextWasActive = false;
                 nextDeferredFar = false;
