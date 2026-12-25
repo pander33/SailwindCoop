@@ -1415,6 +1415,9 @@ namespace SailwindCoop.Sync
                         diskFallback = new BinaryFormatter().Deserialize(ms) as SaveContainer;
                 }
                 catch { }
+                // The hosted stop replaces this very save: without it the owner's journals would be gone.
+                if (hostedOwner && diskFallback == null)
+                    throw new InvalidDataException("Your current save could not be read. It was not overwritten.");
             }
             LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
             ApplyVanillaMarketExport(container, market);

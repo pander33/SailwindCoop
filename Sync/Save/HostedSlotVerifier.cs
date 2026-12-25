@@ -110,16 +110,21 @@ namespace SailwindCoop.Sync
                 if (rows.ContainsKey(id)) return "item " + id + " is saved twice";
                 rows.Add(id, row);
             }
+            var items = new Dictionary<uint, ItemRecord>();
             foreach (ItemRecord record in db.Items.Values)
             {
                 if (record == null || record.Placement == ItemPlacementKind.Tombstone) continue;
                 ItemRecord item = record;
                 if (item.Placement == ItemPlacementKind.PlayerHand)
                 {
-                    // Vanilla keeps no hands; the export puts the item back where it was picked up.
+                    // Vanilla keeps no hands; the export puts the item, with its contents, back where it was picked up.
                     item = record.Clone();
                     db.RestoreHandPlacement(item);
                 }
+                items[item.ItemId] = item;
+            }
+            foreach (ItemRecord item in items.Values)
+            {
                 string name = "item " + item.ItemId;
                 if (!rows.TryGetValue(item.ItemId, out ParsedSavePrefab row)) return name + " is missing";
                 rows.Remove(item.ItemId);
@@ -129,14 +134,14 @@ namespace SailwindCoop.Sync
                 if (row.CrateId != unchecked((int)item.ParentItemId)) return name + " container";
                 ClientBootstrapSynthesizer.DecodeItemMetadataKey(item.SceneKey, out _, out int shelf);
                 if (row.InventorySlot != (item.Placement == ItemPlacementKind.PlayerBelt ? item.SlotKey : shelf)) return name + " belt slot";
-                if (row.ItemParentObject != ParentOf(item, db)) return name + " place";
+                if (row.ItemParentObject != ParentOf(item, items, db)) return name + " place";
                 if (row.ItemMissionIndex != LegacyMissionCargoFence.ProjectSlot(db, item)) return name + " mission";
             }
             return rows.Count == 0 ? null : "item " + rows.Keys.First() + " is not the owner's";
         }
 
         // The boat or building an item stands in. Something in a crate stands where the crate does.
-        private static int ParentOf(ItemRecord item, WorldDatabase db)
+        private static int ParentOf(ItemRecord item, Dictionary<uint, ItemRecord> items, WorldDatabase db)
         {
             bool nested = item.Placement == ItemPlacementKind.Container || item.Placement == ItemPlacementKind.Fixture;
             for (int depth = 0; item != null && depth <= 8; depth++)
@@ -145,7 +150,7 @@ namespace SailwindCoop.Sync
                     db.Vessels.TryGetValue(item.VesselId, out VesselRecord boat)) return SceneOf(boat);
                 ClientBootstrapSynthesizer.DecodeItemMetadataKey(item.SceneKey, out int parent, out _);
                 if (parent > 0) return parent;
-                if (!nested || item.ParentItemId == 0u || !db.Items.TryGetValue(item.ParentItemId, out item)) break;
+                if (!nested || item.ParentItemId == 0u || !items.TryGetValue(item.ParentItemId, out item)) break;
             }
             return 0;
         }

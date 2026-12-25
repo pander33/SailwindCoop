@@ -137,6 +137,49 @@ internal static partial class Program
             Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original), "the slot is unchanged");
         });
 
+        Case("a lost acknowledgement while returning to the live world keeps the game going", f =>
+        {
+            int writes = 0;
+            f.Checkpoint(() =>
+            {
+                if (++writes != 3) return; // live world, stop, live world again
+                string newest = Directory.GetDirectories(Path.Combine(f.World, "generations")).OrderBy(d => d).Last();
+                byte[] staged = File.ReadAllBytes(Path.Combine(newest, "manifest.json"));
+                AtomicSaveFile.Write(Path.Combine(f.World, "current.manifest"), s => s.Write(staged, 0, staged.Length));
+                throw new IOException("injected lost acknowledgement");
+            });
+            f.Publishing = _ => throw new IOException("injected link failure");
+            Assert(!f.Stop(out string error) && writes == 3 && f.Running && !f.Recovery, "the game goes on: " + error);
+            Assert(File.ReadAllBytes(f.Slot).SequenceEqual(f.Original) && !f.HasLeftBehind(f.ReadWorld()), "the slot is unchanged, the world is the live one");
+            f.Publishing = null;
+            Assert(f.Stop(out error) && f.HasLeftBehind(f.ReadWorld()), "second attempt: " + error);
+        });
+
+        Case("an unreadable old save is not replaced by one without its journals", f =>
+        {
+            byte[] damaged = f.Original.Take(f.Original.Length / 2).ToArray();
+            File.WriteAllBytes(f.Slot, damaged);
+            f.SourceDigest = HostedSlotFixture.Digest(damaged);
+            Assert(!f.Stop(out string error) && error.Contains("could not be read") && f.Running && f.Backups().Length == 0 &&
+                File.ReadAllBytes(f.Slot).SequenceEqual(damaged), "refused: " + error);
+        });
+
+        Case("a full crate in the owner's hands goes back on deck with its contents", f =>
+        {
+            object crate = f.Item(f.Database, 702u), inside = f.Item(f.Database, 703u);
+            f.Set(crate, "Placement", "PlayerHand");
+            f.Set(crate, "HolderPlayerId", f.Owner);
+            f.Set(crate, "VesselId", Guid.Empty);
+            f.Set(crate, "LastConfirmedKind", "Vessel");
+            f.Set(crate, "LastConfirmedVesselId", f.OwnerBoat);
+            f.Set(crate, "LastConfirmedPos", f.Vector(1f, 2f, 3f));
+            f.Set(inside, "VesselId", Guid.Empty);
+            Assert(f.Stop(out string error), "stop: " + error);
+            var items = ((IEnumerable)f.Get(f.ReadSlot(), "savedPrefabs")).Cast<object>().ToDictionary(p => (int)f.Get(p, "instanceId"));
+            Assert((int)f.Get(items[702], "itemParentObject") == 20 && (int)f.Get(items[703], "itemParentObject") == 20 &&
+                (int)f.Get(items[703], "crateId") == 702, "crate and contents are on the boat");
+        });
+
         Case("failures after the replacement are only logged", f =>
         {
             f.AfterPublish = () => throw new IOException("injected link failure after publication");
@@ -271,7 +314,7 @@ internal static partial class Program
     {
         internal readonly string Slot, World, Config;
         internal readonly byte[] Original;
-        internal readonly string SourceDigest;
+        internal string SourceDigest;
         internal readonly Guid Owner, Guest = Guid.NewGuid();
         private static readonly string OwnerKey = string.Concat(Enumerable.Repeat("ab", 32));
         private object _target;

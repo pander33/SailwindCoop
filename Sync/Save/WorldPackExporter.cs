@@ -607,8 +607,8 @@ namespace SailwindCoop.Sync
         }
 
         // The owner's own save after hosting. The caller made the view once and also verifies and records it.
-        // Used lure and crate-seal operations do not refuse here: their receipts protect the hosted world only,
-        // that world is kept, and the resulting items are ordinary rows.
+        // Used lure and crate-seal operations do not refuse here, or such a host could never save and stop. The
+        // hosted world keeps their receipts; the one thing a vanilla save loses is which lure is on a rod.
         internal static byte[] BuildHostedSave(OwnerExportView view, Guid owner, byte[] templateBytes, byte[] currentSlot,
             LiveSceneExportOverlay liveOverlay)
         {
