@@ -2670,6 +2670,7 @@ namespace SailwindCoop.Sync
             {
                 if (++e.ClientFloatProbeTries >= 12)
                 {
+                    e.ClientFloatProbeTries = 0;
                     e.ClientFloatChecked = true;
                     e.ClientFloatingOnCrest = false;
                 }
@@ -2685,8 +2686,16 @@ namespace SailwindCoop.Sync
                 e.ClientFloatingOnCrest = false;
                 return;
             }
-            if (pendingItemSupport && ++e.ClientFloatProbeTries < 12)
+            if (pendingItemSupport)
+            {
+                if (++e.ClientFloatProbeTries >= 12)
+                {
+                    e.ClientFloatProbeTries = 0;
+                    e.ClientFloatChecked = true;
+                    e.ClientFloatingOnCrest = false;
+                }
                 return;
+            }
 
             e.ClientFloatProbeTries = 0;
             e.ClientFloatChecked = true;
@@ -2731,6 +2740,7 @@ namespace SailwindCoop.Sync
             {
                 if (++e.ClientFloatProbeTries >= 12)
                 {
+                    e.ClientFloatProbeTries = 0;
                     e.ClientFloatChecked = true;
                     e.ClientFloatingOnCrest = false;
                 }
@@ -2742,8 +2752,16 @@ namespace SailwindCoop.Sync
                           offsetY <= ItemStreamPolicy.ClientCrestMaxSurfaceOffset;
             bool pendingItemSupport = false;
             bool solidBelow = inBand && HasSolidSupportBelow(e.Item, irb, pos, out pendingItemSupport);
-            if (!solidBelow && pendingItemSupport && ++e.ClientFloatProbeTries < 12)
+            if (!solidBelow && pendingItemSupport)
+            {
+                if (++e.ClientFloatProbeTries >= 12)
+                {
+                    e.ClientFloatProbeTries = 0;
+                    e.ClientFloatChecked = true;
+                    e.ClientFloatingOnCrest = false;
+                }
                 return;
+            }
 
             e.ClientFloatProbeTries = 0;
             bool canFloat = ItemStreamPolicy.IsClientCrestFloatCandidate(

@@ -134,8 +134,15 @@ internal static class PendingDropContactTests
                 int supportIdx = mOps.FindIndex(i => (i.Operand as MethodReference)?.Name == "HasSolidSupportBelow");
                 int deferTriesIdx = mOps.FindIndex(supportIdx + 1, i =>
                     i.OpCode.Code == Code.Ldfld && i.Operand is FieldReference f && f.Name == "ClientFloatProbeTries");
-                Require(supportIdx >= 0 && deferTriesIdx > supportIdx,
-                    floatMethodName + " must defer via ClientFloatProbeTries when HasSolidSupportBelow sees an unchecked item below");
+                int failClosedFloatIdx = mOps.FindIndex(deferTriesIdx + 1, i =>
+                    i.OpCode.Code == Code.Stfld && i.Operand is FieldReference f && f.Name == "ClientFloatingOnCrest" &&
+                    i.Previous != null && i.Previous.OpCode.Code == Code.Ldc_I4_0);
+                int failClosedReturnIdx = failClosedFloatIdx >= 0
+                    ? mOps.FindIndex(failClosedFloatIdx + 1, i => i.OpCode.Code == Code.Ret)
+                    : -1;
+                Require(supportIdx >= 0 && deferTriesIdx > supportIdx &&
+                    failClosedFloatIdx > deferTriesIdx && failClosedReturnIdx > failClosedFloatIdx,
+                    floatMethodName + " must defer via ClientFloatProbeTries and fail closed (ClientFloatingOnCrest = false) at retry cap");
             }
         });
         test("pending drop contact: ordinary owner and guest releases use the same pier without false water or early contact", () =>
