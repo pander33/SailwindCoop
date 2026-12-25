@@ -1890,6 +1890,13 @@ namespace SailwindCoop.Sync
             RefreshHostAoi();
             int driftSlice = ++_oceanDriftTick;
             int restDriftSlice = ++_restDriftTick;
+            bool allowRestingDriftSweep = ItemStreamPolicy.CanRunRestingDriftSweep(
+                playing: GameState.playing,
+                currentlyLoading: GameState.currentlyLoading,
+                recovering: GameState.recovering,
+                sleeping: GameState.inBed != null || GameState.sleeping,
+                inShipyard: GameState.currentShipyard != null,
+                kinematicItemsTimer: Debugger.kinematicItemsTimer);
             float hostTime = Time.time;
             float unscaledNow = Time.unscaledTime;
             long tick = _clock.ServerTick;
@@ -1920,7 +1927,7 @@ namespace SailwindCoop.Sync
                 bool checkSlowOceanDrift = floaterInWater && e.Item.currentActualBoat == null && ((i + driftSlice) & 31) == 0;
                 bool oceanFloatingCandidate = floaterInWater && e.Item.currentActualBoat == null &&
                     e.HasHostSentPose && e.HostSentFrame == CoordFrame.World;
-                bool checkRestingDrift = !hostHeld && !isMoving && !oceanFloatingCandidate &&
+                bool checkRestingDrift = allowRestingDriftSweep && !hostHeld && !isMoving && !oceanFloatingCandidate &&
                     ((i + restDriftSlice) & 15) == 0 &&
                     IsRestingDriftCandidate(e);
                 if (!hostHeld && !isMoving && !checkSlowOceanDrift && !checkRestingDrift && !e.WasActive && !e.DeferredFarSync &&
@@ -2100,6 +2107,9 @@ namespace SailwindCoop.Sync
                 if (body == null) return false;
                 if (body.isKinematic)
                 {
+                    ReadItemRigidbodyKinematicGuards(irb, out bool outOfRange, out float fixedFramesSinceSpawn);
+                    if (outOfRange || fixedFramesSinceSpawn < SupportWakePolicy.MinFixedFramesSinceSpawn)
+                        return false;
                     bool sleepingMesh = body.GetComponent<MeshCollider>() != null;
                     if (!sleepingMesh)
                     {

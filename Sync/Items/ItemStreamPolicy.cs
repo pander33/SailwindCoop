@@ -49,6 +49,15 @@ namespace SailwindCoop.Sync
         internal const float ClientCrestMaxSurfaceOffset = 1.0f;
         internal const float ClientCrestRevalidateBand = 3.5f;
 
+        internal static bool CanRunRestingDriftSweep(
+            bool playing,
+            bool currentlyLoading,
+            bool recovering,
+            bool sleeping,
+            bool inShipyard,
+            float kinematicItemsTimer)
+            => playing && !currentlyLoading && !recovering && !sleeping && !inShipyard && kinematicItemsTimer <= 0f;
+
         internal static bool IsPlacidOceanFloat(
             bool hostHeld,
             uint remoteHolderNetId,
@@ -189,6 +198,18 @@ namespace SailwindCoop.Sync
             // Ordinary free item (on deck, in cabin, falling in air, or on shore).
             if (!hasHostSentPose && !isPhysicsMoving)
             {
+                if (wasActive)
+                {
+                    if (inDropGrace)
+                    {
+                        nextWasActive = true;
+                        nextDeferredFar = deferredFarSync;
+                        return HostItemStreamAction.SeedRestingBaseline;
+                    }
+                    nextWasActive = false;
+                    nextDeferredFar = false;
+                    return HostItemStreamAction.SendReliableSettle;
+                }
                 if (deferredFarSync && (!isFar || farQuietDurationSec >= FarSettleQuietSec))
                 {
                     nextWasActive = false;

@@ -2928,6 +2928,48 @@ internal static partial class Program
                 Assert(restDriftBoatSwitch == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
                     "resting-pose drift sweep missed Boat A -> Boat B transition at rest");
 
+                // 10j. Resting drift sweep gate blocks non-playing, loading, recovering, sleeping, shipyard, and teleport-freeze states
+                Assert(ItemStreamPolicy.CanRunRestingDriftSweep(true, false, false, false, false, 0f),
+                    "normal gameplay must allow resting drift sweep");
+                Assert(!ItemStreamPolicy.CanRunRestingDriftSweep(false, false, false, false, false, 0f),
+                    "non-playing state must block resting drift sweep");
+                Assert(!ItemStreamPolicy.CanRunRestingDriftSweep(true, true, false, false, false, 0f),
+                    "loading state must block resting drift sweep");
+                Assert(!ItemStreamPolicy.CanRunRestingDriftSweep(true, false, true, false, false, 0f),
+                    "recovering state must block resting drift sweep");
+                Assert(!ItemStreamPolicy.CanRunRestingDriftSweep(true, false, false, true, false, 0f),
+                    "sleeping state must block resting drift sweep");
+                Assert(!ItemStreamPolicy.CanRunRestingDriftSweep(true, false, false, false, true, 0f),
+                    "shipyard preview must block resting drift sweep");
+                Assert(!ItemStreamPolicy.CanRunRestingDriftSweep(true, false, false, false, false, 0.25f),
+                    "kinematicItemsTimer freeze must block resting drift sweep");
+
+                // 10k. Unseeded item armed by support wake right after leader promotion preserves WasActive through drop grace,
+                //      and an unseeded active item that stops outside drop grace emits reliable settle instead of silently disarming
+                var unseededWakeGrace = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: true, isOceanFloating: false,
+                    hasHostSentPose: false, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 4f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 0, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(unseededWakeGrace == HostItemStreamAction.SeedRestingBaseline && wasActive && !deferredFar,
+                    "unseeded item armed during drop grace lost WasActive on seed tick");
+
+                var unseededMidStopped = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: false, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.1f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 50f * 50f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 0, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(unseededMidStopped == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "unseeded active item stopping outside drop grace silently dropped reliable settle");
+
                 // 11. ClientItemLedger.IsLive protects live Dedicated ledger items and rejects tombstones/unknowns
                 var pruneLedger = new ClientItemLedger();
                 pruneLedger.TryAcceptSnapshot(101u, 1u, 0, 0u, isBaseline: true, explicitRestore: true);
@@ -3715,6 +3757,8 @@ internal static partial class Program
                    itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose") &&
                    itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsRestingDriftCandidate") &&
                    itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                       mr.DeclaringType.Name == "ItemStreamPolicy" && mr.Name == "CanRunRestingDriftSweep") &&
+                   itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                        mr.DeclaringType.Name == "ItemStreamPolicy" && mr.Name == "EvaluateHostTick") &&
                    itemTick.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
                        i.Operand is FieldReference fr && fr.DeclaringType.Name == "ItemStateMsg" && fr.Name == "Vel"),
@@ -3727,9 +3771,10 @@ internal static partial class Program
                    isRestingDrift.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "NativeContainerReplica") &&
                    isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsAttached") &&
                    isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsHung") &&
+                   isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ReadItemRigidbodyKinematicGuards") &&
                    isRestingDrift.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
                        gim.Name == "GetComponent" && gim.GenericArguments.Any(a => a.Name == "MeshCollider")),
-                "ItemSync.IsRestingDriftCandidate must guard unresolved/hidden/mod-attached items, avoid lazy GetItemRigidbody, and cover sleeping MeshCollider bodies");
+                "ItemSync.IsRestingDriftCandidate must guard unresolved/hidden/mod-attached/outOfRange/new-spawn items, avoid lazy GetItemRigidbody, and cover sleeping MeshCollider bodies");
 
             var onItemReq = items.Methods.Single(m => m.Name == "OnItemRequest");
             var applyAccepted = items.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest");
