@@ -71,6 +71,68 @@ namespace SailwindCoop.Sync
             => hasDeferredRelease && !isKinematic;
     }
 
+    internal static class LeaderPromotionPhysicsPolicy
+    {
+        internal const float HandoverVelocitySqrThreshold = 1e-4f;
+
+        /// <summary>
+        /// Items in personal belt slots, locally held in hand, inside boxes, or inside stoves
+        /// are owned by native container/hand physics and must skip puppet promotion transitions.
+        /// </summary>
+        internal static bool ShouldSkipPromotionPhysics(
+            bool inPersonalInventory, bool hasInventorySlot,
+            bool locallyHeld, bool hasHeldPointer,
+            bool hasCurrentBox, bool inStove)
+            => inPersonalInventory || hasInventorySlot || locallyHeld || hasHeldPointer || hasCurrentBox || inStove;
+
+        /// <summary>
+        /// Decides whether an item actually had puppet state applied and needs release restoration
+        /// on leader promotion. Items that were never puppeted (such as an embedded host's own
+        /// scene items during initial Epoch 1 -> Epoch 2 failover) return false so their colliders
+        /// and rigidbodies stay completely untouched.
+        /// </summary>
+        internal static bool NeedsPuppetRelease(
+            bool irbEnabled, bool puppetApplied, bool awaitingStart,
+            bool hasBody, bool detectCollisions)
+            => !irbEnabled || puppetApplied || awaitingStart || (hasBody && !detectCollisions);
+
+        /// <summary>
+        /// Decides whether proxy colliders may be re-enabled when releasing a formerly-puppeted
+        /// item back to vanilla ItemRigidbody.FixedUpdate().
+        /// </summary>
+        internal static bool CanEnableCollidersOnRelease(
+            bool disableCol, bool inStove, bool hasCurrentBox,
+            bool hasInventorySlot, bool inPersonalInventory)
+            => !disableCol && !inStove && !hasCurrentBox && !hasInventorySlot && !inPersonalInventory;
+
+        /// <summary>
+        /// True when a handover pose carries non-trivial linear or angular velocity that should
+        /// be restored immediately onto an eligible rigidbody.
+        /// </summary>
+        internal static bool HasHandoverVelocity(float linearVelSqrMagnitude, float angularVelSqrMagnitude)
+            => linearVelSqrMagnitude > HandoverVelocitySqrThreshold ||
+               angularVelSqrMagnitude > HandoverVelocitySqrThreshold;
+
+        /// <summary>
+        /// Decides whether a handover item with non-zero velocity may be unlocked from kinematic
+        /// immediately in ApplyHandoverDeckItems(..., restoreVelocity: true). Resting items stay
+        /// kinematic so vanilla ItemRigidbody.FixedUpdate() enforces all vanilla guards.
+        /// </summary>
+        internal static bool CanMakeDynamicForHandoverVelocity(
+            bool sold, bool nailed, bool held, bool attached,
+            bool inStove, bool hasCurrentBox, bool hasInventorySlot, bool inPersonalInventory,
+            bool holdsSleepingCargo,
+            bool playing, bool currentlyLoading, bool recovering,
+            bool sleeping, bool inBed, bool inShipyard,
+            float kinematicItemsTimer, bool outOfRange)
+            => sold && !nailed && !held && !attached &&
+               !inStove && !hasCurrentBox && !hasInventorySlot && !inPersonalInventory &&
+               !holdsSleepingCargo &&
+               playing && !currentlyLoading && !recovering &&
+               !sleeping && !inBed && !inShipyard &&
+               kinematicItemsTimer <= 0f && !outOfRange;
+    }
+
     public sealed partial class ItemSync
     {
         private static readonly List<Collider> PuppetColliders = new List<Collider>();
@@ -372,14 +434,144 @@ namespace SailwindCoop.Sync
             SetPuppet(item, true);
         }
 
+        private static ItemRigidbody SafeItemRigidbody(ShipItem item)
+        {
+            if (item == null) return null;
+            if (item.itemRigidbodyC != null) return item.itemRigidbodyC;
+            try { return item.GetItemRigidbody(); } catch { return null; }
+        }
+
+        private static bool ShouldSkipPromotionPhysics(ShipItem item, ItemRigidbody irb)
+        {
+            if (item == null) return true;
+            return LeaderPromotionPhysicsPolicy.ShouldSkipPromotionPhysics(
+                inPersonalInventory: InPersonalInventory(item),
+                hasInventorySlot: irb != null && irb.GetCurrentInventorySlot() != null,
+                locallyHeld: LocalHand(item),
+                hasHeldPointer: item.held != null,
+                hasCurrentBox: irb != null && irb.GetCurrentBox() != null,
+                inStove: (irb != null && irb.inStove) || ItemComponents.InStove(item));
+        }
+
+        /// <summary>
+        /// If the local player was carrying an item in hand while a Bubble Member (so its proxy
+        /// was puppeted with ItemRigidbody disabled) and is promoted to Bubble Leader, re-enable
+        /// ItemRigidbody and collision detection without touching colliders or body.isKinematic:
+        /// vanilla ItemRigidbody.FixedUpdate() keeps held items kinematic with trigger colliders.
+        /// Non-puppet held items are left completely untouched.
+        /// </summary>
+        private static void ReleaseLocallyHeldPuppetToVanilla(ItemEntry e, ItemRigidbody preloadedIrb = null)
+        {
+            if (e?.Item == null) return;
+            try
+            {
+                var item = e.Item;
+                var irb = preloadedIrb != null ? preloadedIrb : SafeItemRigidbody(item);
+                var body = irb != null ? irb.GetBody() : null;
+                bool awaitingStart = _puppetAwaitingStart.Contains(item);
+                if (!LeaderPromotionPhysicsPolicy.NeedsPuppetRelease(
+                    irbEnabled: irb == null || irb.enabled,
+                    puppetApplied: e.PuppetApplied,
+                    awaitingStart: awaitingStart,
+                    hasBody: body != null,
+                    detectCollisions: body != null && body.detectCollisions))
+                    return;
+
+                _puppetAwaitingStart.Remove(item);
+                e.PuppetApplied = false;
+                e.PuppetSettled = false;
+                e.PuppetSettledWorld = false;
+                if (irb != null && !irb.enabled) irb.enabled = true;
+                if (body != null && !body.detectCollisions) body.detectCollisions = true;
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Safely hands a formerly-puppeted item back to vanilla <c>ItemRigidbody.FixedUpdate()</c>
+        /// without forcing <c>body.isKinematic = false</c> or disturbing items that were never puppeted.
+        /// Vanilla's next FixedUpdate applies all kinematic/collider guards, and
+        /// <see cref="RestoreCargoCollisionMode"/> restores ContinuousDynamic CCD when vanilla flips
+        /// a formerly-puppeted MeshCollider body from kinematic to dynamic.
+        /// </summary>
+        private static void ReleasePuppetToVanilla(ShipItem item, ItemEntry entry = null, ItemRigidbody preloadedIrb = null)
+        {
+            try
+            {
+                if (item == null || Instance?.DeckAuthorityHeld(item) == true) return;
+                if (entry == null && Instance != null) Instance._byItem.TryGetValue(item, out entry);
+                var irb = preloadedIrb != null ? preloadedIrb : SafeItemRigidbody(item);
+                var body = irb != null ? irb.GetBody() : null;
+                bool awaitingStart = _puppetAwaitingStart.Contains(item);
+                bool puppetApplied = entry != null && entry.PuppetApplied;
+                if (!LeaderPromotionPhysicsPolicy.NeedsPuppetRelease(
+                    irbEnabled: irb == null || irb.enabled,
+                    puppetApplied: puppetApplied,
+                    awaitingStart: awaitingStart,
+                    hasBody: body != null,
+                    detectCollisions: body != null && body.detectCollisions))
+                    return;
+
+                _puppetAwaitingStart.Remove(item);
+                if (entry != null)
+                {
+                    entry.PuppetApplied = false;
+                    entry.PuppetSettled = false;
+                    entry.PuppetSettledWorld = false;
+                }
+                else
+                {
+                    InvalidatePuppetState(item);
+                }
+
+                if (irb == null) return;
+                if (!irb.enabled) irb.enabled = true;
+
+                bool probed = HeldProbe.Holds(item);
+                if (!probed && body != null)
+                {
+                    bool canEnableColliders = LeaderPromotionPhysicsPolicy.CanEnableCollidersOnRelease(
+                        disableCol: irb.disableCol,
+                        inStove: irb.inStove || ItemComponents.InStove(item),
+                        hasCurrentBox: irb.GetCurrentBox() != null,
+                        hasInventorySlot: irb.GetCurrentInventorySlot() != null,
+                        inPersonalInventory: InPersonalInventory(item));
+                    if (canEnableColliders)
+                    {
+                        irb.ToggleCollider(true);
+                        irb.GetComponentsInChildren(true, PuppetColliders);
+                        try
+                        {
+                            foreach (var col in PuppetColliders)
+                            {
+                                if (col == null) continue;
+                                if (!col.enabled) col.enabled = true;
+                            }
+                        }
+                        finally { PuppetColliders.Clear(); }
+                    }
+                    if (!body.detectCollisions) body.detectCollisions = true;
+                }
+            }
+            catch { }
+        }
+
         /// <summary>
         /// Turn the game's own physics for an item on/off. As a puppet (true) its ItemRigidbody is
         /// disabled, its body is kinematic, and collision detection is off. This is used for remote
         /// network puppets and for items carried by a client: GoPointer still moves item.transform
         /// locally, but the item cannot push the client-side kinematic boat or local props.
+        /// When <paramref name="puppet"/> is false and <paramref name="releaseToVanilla"/> is true,
+        /// delegates to <see cref="ReleasePuppetToVanilla"/> so non-puppets are untouched and
+        /// formerly-puppeted bodies stay kinematic for vanilla <c>ItemRigidbody.FixedUpdate()</c>.
         /// </summary>
-        private static void SetPuppet(ShipItem item, bool puppet, bool preserveAttachment = false)
+        private static void SetPuppet(ShipItem item, bool puppet, bool releaseToVanilla = false)
         {
+            if (!puppet && releaseToVanilla)
+            {
+                ReleasePuppetToVanilla(item);
+                return;
+            }
             try
             {
                 if (!puppet && Instance?.DeckAuthorityHeld(item) == true) return;
@@ -410,28 +602,38 @@ namespace SailwindCoop.Sync
                 if (irb != null && !probed)
                 {
                     bool on = !puppet || solid;
-                    irb.ToggleCollider(on);
-                    // Components can change without a transform hierarchy notification.
-                    irb.GetComponentsInChildren(true, PuppetColliders);
-                    try
+                    bool allowColliderChange = puppet || LeaderPromotionPhysicsPolicy.CanEnableCollidersOnRelease(
+                        disableCol: irb.disableCol,
+                        inStove: irb.inStove || ItemComponents.InStove(item),
+                        hasCurrentBox: irb.GetCurrentBox() != null,
+                        hasInventorySlot: irb.GetCurrentInventorySlot() != null,
+                        inPersonalInventory: InPersonalInventory(item));
+                    if (allowColliderChange)
                     {
-                        foreach (var col in PuppetColliders)
+                        irb.ToggleCollider(on);
+                        // Components can change without a transform hierarchy notification.
+                        irb.GetComponentsInChildren(true, PuppetColliders);
+                        try
                         {
-                            if (col == null) continue;
-                            if (solid && col.isTrigger) col.isTrigger = false;
-                            if (col.enabled != on) col.enabled = on;
+                            foreach (var col in PuppetColliders)
+                            {
+                                if (col == null) continue;
+                                if (solid && col.isTrigger) col.isTrigger = false;
+                                if (col.enabled != on) col.enabled = on;
+                            }
                         }
+                        finally { PuppetColliders.Clear(); }
                     }
-                    finally { PuppetColliders.Clear(); }
                 }
                 var body = irb != null ? irb.GetBody() : null;
                 if (body != null)
                 {
-                    if (!puppet && preserveAttachment && irb.attached)
+                    if (!puppet && HoldsSleepingCargo(item)) FreezeCargoBody(body);
+                    else if (!puppet && irb != null && (irb.inStove || irb.GetCurrentBox() != null ||
+                             irb.GetCurrentInventorySlot() != null || InPersonalInventory(item)))
                     {
                         if (!body.isKinematic) SetKinematic(body, true);
                     }
-                    else if (!puppet && HoldsSleepingCargo(item)) FreezeCargoBody(body);
                     else if (body.isKinematic != puppet)
                     {
                         SetKinematic(body, puppet);
@@ -917,7 +1119,7 @@ namespace SailwindCoop.Sync
                 RestoreInteractableLayer(item);
                 if (item is ShipItemBroom) PrepareForRemotePose(item, false);
                 SetRootCollider(item, true);
-                SetPuppet(item, false);
+                SetPuppet(item, false, releaseToVanilla: true);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
                 SetProxyAttached(item, true);
                 WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: true);
@@ -1086,9 +1288,9 @@ namespace SailwindCoop.Sync
                 if (item is ShipItemBroom) PrepareForRemotePose(item, false);
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
-                SetPuppet(item, false);
+                SetPuppet(item, false, releaseToVanilla: true);
                 WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
-                MoveProxyToItem(item, kinematic: false, Vector3.zero);
+                MoveProxyToItem(item, kinematic: true, Vector3.zero, preserveCollisionMode: true);
                 if (Instance != null && Instance._byItem.TryGetValue(item, out var entry))
                 {
                     entry.ActiveQuietSeconds = 0f;
@@ -1173,9 +1375,9 @@ namespace SailwindCoop.Sync
                 if (item is ShipItemBroom) PrepareForRemotePose(item, false);
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
-                SetPuppet(item, false);
+                SetPuppet(item, false, releaseToVanilla: true);
                 WindicatorsCompat.SyncVisual(item, remoteHeld: false, inInventory: false, attached: false);
-                MoveProxyToItem(item, kinematic: false, Vector3.zero);
+                MoveProxyToItem(item, kinematic: true, Vector3.zero, preserveCollisionMode: true);
             }
             catch { }
         }
@@ -1461,9 +1663,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             body.isKinematic = false;
-            if (RestoreCargoCollisionMode(body)) return;
-            if (UsesSpeculativeMesh(body))
-                body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            RestoreCargoCollisionMode(body);
         }
 
         private static bool UsesSpeculativeMesh(Rigidbody body)
@@ -1516,13 +1716,24 @@ namespace SailwindCoop.Sync
             => SleepingCargoModes.TryGetValue(body, out var pending) && pending.DeferredMeshRelease;
 
         // Vanilla decides when an item can move again. Restore CCD only after it is dynamic.
+        // Handles both sleeping cargo (saved in SleepingCargoModes) and formerly-puppeted
+        // MeshCollider bodies downgraded to ContinuousSpeculative by SetKinematic(true).
         internal static bool RestoreCargoCollisionMode(Rigidbody body)
         {
-            if (body == null || body.isKinematic || !SleepingCargoModes.TryGetValue(body, out var original)) return false;
-            SleepingCargoModes.Remove(body);
-            if (body.collisionDetectionMode == CollisionDetectionMode.ContinuousSpeculative)
-                body.collisionDetectionMode = original.Value;
-            return true;
+            if (body == null || body.isKinematic) return false;
+            if (SleepingCargoModes.TryGetValue(body, out var original))
+            {
+                SleepingCargoModes.Remove(body);
+                if (body.collisionDetectionMode == CollisionDetectionMode.ContinuousSpeculative)
+                    body.collisionDetectionMode = original.Value;
+                return true;
+            }
+            if (UsesSpeculativeMesh(body))
+            {
+                body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+                return true;
+            }
+            return false;
         }
 
         private static AccessTools.FieldRef<ItemRigidbody, float> _refDynamicColTimer;

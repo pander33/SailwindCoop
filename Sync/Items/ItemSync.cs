@@ -486,6 +486,7 @@ namespace SailwindCoop.Sync
                 _pendingSpawns.Clear();
                 _spawnWait.Clear();
                 _solidCargo.Clear();
+                HeldProbe.Release();
                 uint myNetId = SessionGateway.LocalNetId();
                 for (int i = 0; i < _items.Count; i++)
                 {
@@ -507,13 +508,16 @@ namespace SailwindCoop.Sync
                     if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId) &&
                         !IsBeltProjectionPending(e.InstanceId) && !PreserveStoredItemOnPromotion(e))
                     {
-                        if (DeckAuthorityHeld(e))
-                            SetPuppet(e, true, e.Item.itemRigidbodyC);
-                        else
+                        var irb = SafeItemRigidbody(e.Item);
+                        if (ShouldSkipPromotionPhysics(e.Item, irb))
                         {
-                            e.PuppetApplied = false;
-                            SetPuppet(e.Item, false, preserveAttachment: true);
+                            if (LocalHand(e.Item))
+                                ReleaseLocallyHeldPuppetToVanilla(e, irb);
                         }
+                        else if (DeckAuthorityHeld(e))
+                            SetPuppet(e, true, irb);
+                        else
+                            SetPuppet(e.Item, false, releaseToVanilla: true);
                     }
                 }
                 PublishUnansweredItems();
@@ -1570,7 +1574,10 @@ namespace SailwindCoop.Sync
             SetRemoteInventoryVisual(item, hidden: false);
             // If membership resolved to loose instead of stored, restore the right
             // physics for the current role, not the role when retry began.
-            SetPuppet(item, !SessionGateway.IsBubbleLeader());
+            if (SessionGateway.IsBubbleLeader())
+                SetPuppet(item, false, releaseToVanilla: true);
+            else
+                SetPuppet(item, true);
         }
 
         private void RetryPendingBootstrapMemberships()

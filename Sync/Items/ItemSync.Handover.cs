@@ -302,13 +302,49 @@ namespace SailwindCoop.Sync
                     ComputeProxyPoseForItem(item, out Vector3 pos, out Quaternion rot);
                     proxy.transform.SetPositionAndRotation(pos, rot);
                     var rb = proxy.GetBody();
-                    if (!restoreVelocity || rb == null || rb.isKinematic) continue;
+                    if (!restoreVelocity || rb == null) continue;
+                    if (rb.isKinematic)
+                    {
+                        if (!LeaderPromotionPhysicsPolicy.HasHandoverVelocity(
+                                pose.LinearVel.sqrMagnitude, pose.AngularVel.sqrMagnitude))
+                            continue;
+                        if (!CanUnlockHandoverVelocityBody(item, proxy))
+                            continue;
+                        SetKinematic(rb, false);
+                    }
+                    if (rb.isKinematic) continue;
                     Transform frame = item.currentWalkCol != null ? item.currentWalkCol : body;
                     rb.velocity = Vector3.ClampMagnitude(frame.TransformDirection(pose.LinearVel), MaxDropSpeed);
                     rb.angularVelocity = Vector3.ClampMagnitude(frame.TransformDirection(pose.AngularVel), rb.maxAngularVelocity);
                 }
             }
             return true;
+        }
+
+        private static bool CanUnlockHandoverVelocityBody(ShipItem item, ItemRigidbody proxy)
+        {
+            if (item == null || proxy == null || !proxy.enabled) return false;
+            if (proxy.debugForceKinematic || Debugger.debugForceKinematicBoat) return false;
+            if (proxy.GetComponentInChildren<Collider>() == null) return false;
+            ReadItemRigidbodyKinematicGuards(proxy, out bool outOfRange, out _);
+            return LeaderPromotionPhysicsPolicy.CanMakeDynamicForHandoverVelocity(
+                sold: item.sold,
+                nailed: item.nailed,
+                held: item.held != null || LocalHand(item),
+                attached: proxy.attached,
+                inStove: proxy.inStove || ItemComponents.InStove(item),
+                hasCurrentBox: proxy.GetCurrentBox() != null,
+                hasInventorySlot: proxy.GetCurrentInventorySlot() != null,
+                inPersonalInventory: InPersonalInventory(item),
+                holdsSleepingCargo: HoldsSleepingCargo(item),
+                playing: GameState.playing,
+                currentlyLoading: GameState.currentlyLoading,
+                recovering: GameState.recovering,
+                sleeping: GameState.sleeping,
+                inBed: GameState.inBed != null,
+                inShipyard: GameState.currentShipyard != null,
+                kinematicItemsTimer: Debugger.kinematicItemsTimer,
+                outOfRange: outOfRange);
         }
 
         internal void ReleaseHandoverDeckItems(Transform boat, DeckItemPoseDto[] poses)
@@ -319,10 +355,13 @@ namespace SailwindCoop.Sync
                 var item = entry.Item;
                 if (item == null || item.currentActualBoat != boat || LocalHand(item) || entry.HolderNetId != 0 ||
                     PreserveStoredItemOnPromotion(entry)) continue;
-                // Restore native interaction only after commit. A wall-mounted
-                // proxy stays kinematic: no transient drop or loose velocity.
-                SetPuppet(item, false, preserveAttachment: true);
                 entry.HasHostSentPose = false;
+                var irb = SafeItemRigidbody(item);
+                if (ShouldSkipPromotionPhysics(item, irb)) continue;
+                // Restore native interaction only after commit. Leave rigidbody kinematic
+                // so vanilla ItemRigidbody.FixedUpdate() enforces all vanilla guards;
+                // moving handover items are selectively unlocked in ApplyHandoverDeckItems below.
+                SetPuppet(item, false, releaseToVanilla: true);
             }
             ApplyHandoverDeckItems(boat, poses, restoreVelocity: true);
             QueueDeferredManifest();
