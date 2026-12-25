@@ -29,6 +29,39 @@ public static class OrphanHandWatchdogTests
                 Require(!Check(true, true, false, 0u), "zero localNetId must pause watchdog");
             }));
 
+        test("orphan hand watchdog: leader drop kinematic safety policy respects recovery, sleep, shipyard, and item guards", () =>
+            Program.WithRuntimeAssembly(asm =>
+            {
+                var policy = asm.GetType("SailwindCoop.Sync.OrphanHandWatchdogPolicy");
+                var check = policy?.GetMethod("ShouldReleaseLeaderDropToVanilla", BindingFlags.Static | BindingFlags.NonPublic);
+                Require(check != null, "OrphanHandWatchdogPolicy.ShouldReleaseLeaderDropToVanilla missing");
+                bool ReleaseToVanilla(
+                    bool ignoreSuppressed = false,
+                    bool sold = true, bool nailed = false, bool attached = false, bool holdsSleepingCargo = false,
+                    bool playing = true, bool currentlyLoading = false, bool recovering = false,
+                    bool sleeping = false, bool inBed = false, bool inShipyard = false,
+                    float kinematicItemsTimer = 0f) =>
+                    (bool)check.Invoke(null, new object[]
+                    {
+                        ignoreSuppressed, sold, nailed, attached, holdsSleepingCargo,
+                        playing, currentlyLoading, recovering, sleeping, inBed, inShipyard, kinematicItemsTimer
+                    });
+
+                Require(!ReleaseToVanilla(), "ordinary playing leader drop of a free sold item may unlock physics");
+                Require(ReleaseToVanilla(ignoreSuppressed: true), "forced/suppressed leader drop must release to vanilla kinematic");
+                Require(ReleaseToVanilla(recovering: true), "leader drop during GameState.recovering must stay kinematic");
+                Require(ReleaseToVanilla(playing: false), "leader drop when !playing must stay kinematic");
+                Require(ReleaseToVanilla(currentlyLoading: true), "leader drop during loading must stay kinematic");
+                Require(ReleaseToVanilla(sleeping: true), "leader drop while sleeping must stay kinematic");
+                Require(ReleaseToVanilla(inBed: true), "leader drop while inBed must stay kinematic");
+                Require(ReleaseToVanilla(inShipyard: true), "leader drop in shipyard must stay kinematic");
+                Require(ReleaseToVanilla(kinematicItemsTimer: 0.25f), "leader drop during kinematicItemsTimer must stay kinematic");
+                Require(ReleaseToVanilla(sold: false), "leader drop of unsold item must stay kinematic");
+                Require(ReleaseToVanilla(nailed: true), "leader drop of nailed item must stay kinematic");
+                Require(ReleaseToVanilla(attached: true), "leader drop of attached item must stay kinematic");
+                Require(ReleaseToVanilla(holdsSleepingCargo: true), "leader drop of sleeping cargo must stay kinematic");
+            }));
+
         test("orphan hand watchdog: strike threshold, min duration, and reset when held again", () =>
             Program.WithRuntimeAssembly(asm =>
             {
@@ -213,14 +246,16 @@ public static class OrphanHandWatchdogTests
             var stepWatchdog = sync.Methods.Single(m => m.Name == "StepOrphanHandWatchdog");
             var clearWatchdog = sync.Methods.Single(m => m.Name == "ClearOrphanHandWatchdog");
 
-            // 1. NotifyDrop checks InteractionContext.Suppressed and ItemOperationCapture.Absorb BEFORE calling NotifyDropCore(..., ignoreSuppressed: false).
+            // 1. NotifyDrop checks InteractionContext.Suppressed and ItemOperationCapture.Absorb, releases HeldProbe,
+            //    and calls NotifyDropCore(..., ignoreSuppressed: false).
             var dropOps = notifyDrop.Body.Instructions.ToList();
             int suppressedIdx = dropOps.FindIndex(i => (i.Operand as MethodReference)?.Name == "get_Suppressed");
             int absorbIdx = dropOps.FindIndex(i => (i.Operand as MethodReference)?.Name == "Absorb");
+            int releaseInDrop = dropOps.FindIndex(i => (i.Operand as MethodReference)?.Name == "ReleaseIfHolding");
             int coreCallInDrop = dropOps.FindIndex(i => (i.Operand as MethodReference)?.Name == "NotifyDropCore");
-            Require(suppressedIdx >= 0 && absorbIdx > suppressedIdx && coreCallInDrop > absorbIdx &&
+            Require(suppressedIdx >= 0 && absorbIdx > suppressedIdx && releaseInDrop > absorbIdx && coreCallInDrop > releaseInDrop &&
                 dropOps[coreCallInDrop - 1].OpCode.Code == Code.Ldc_I4_0,
-                "NotifyDrop must preserve InteractionContext.Suppressed and ItemOperationCapture.Absorb guards and call NotifyDropCore(..., ignoreSuppressed: false)");
+                "NotifyDrop must preserve InteractionContext.Suppressed and ItemOperationCapture.Absorb guards, release HeldProbe, and call NotifyDropCore(..., ignoreSuppressed: false)");
 
             // 2. NotifyForcedLocalDrop does NOT check Suppressed or Absorb, releases HeldProbe, forgets watchdog entry,
             //    and calls NotifyDropCore(..., ignoreSuppressed: true).
@@ -235,15 +270,22 @@ public static class OrphanHandWatchdogTests
                 forcedOps[coreCallInForced - 1].OpCode.Code == Code.Ldc_I4_1,
                 "NotifyForcedLocalDrop must release HeldProbe before calling NotifyDropCore(..., ignoreSuppressed: true)");
 
-            // 3. NotifyDropCore handles both member (MoveProxyToItem + Drop) and leader (IsBubbleLeader + SetHolder + SetPuppet + BuildState).
+            // 3. NotifyDropCore handles both member (MoveProxyToItem + Drop + GameState.recovering vel guard)
+            //    and leader (ShouldReleaseLeaderDropToVanilla + SetPuppet(..., releaseToVanilla) + kinematic MoveProxyToItem).
             var coreOps = notifyCore.Body.Instructions.ToList();
+            var leaderMoveCalls = coreOps.Where(i =>
+                i.Operand is MethodReference mr && mr.Name == "MoveProxyToItem" &&
+                i.Previous != null && i.Previous.OpCode.Code == Code.Ldc_I4_1).ToList();
             Require(coreOps.Any(i => (i.Operand as MethodReference)?.Name == "IsBubbleMember") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "MoveProxyToItem") &&
+                coreOps.Any(i => (i.Operand as FieldReference)?.Name == "recovering") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "IsBubbleLeader") &&
+                coreOps.Any(i => (i.Operand as MethodReference)?.Name == "ShouldReleaseLeaderDropToVanilla") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "SetHolder") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "SetPuppet") &&
-                coreOps.Any(i => (i.Operand as MethodReference)?.Name == "BuildState"),
-                "NotifyDropCore must support both member and bubble-leader drop paths");
+                coreOps.Any(i => (i.Operand as MethodReference)?.Name == "BuildState") &&
+                leaderMoveCalls.Count >= 1,
+                "NotifyDropCore must support both member and bubble-leader drop paths with kinematic safety and recovery guards");
 
             // 4. SendLocalHeldPose invokes StepOrphanHandWatchdog.
             Require(sendPose.Body.Instructions.Any(i => (i.Operand as MethodReference)?.Name == "StepOrphanHandWatchdog"),

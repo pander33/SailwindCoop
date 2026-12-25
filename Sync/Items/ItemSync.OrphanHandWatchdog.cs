@@ -31,6 +31,31 @@ namespace SailwindCoop.Sync
         internal static bool CanRun(bool isConnectedSession, bool isPlaying, bool currentlyLoading, uint localNetId)
             => isConnectedSession && isPlaying && !currentlyLoading && localNetId != 0u;
 
+        /// <summary>
+        /// Decides whether a bubble-leader drop must hand the item back to vanilla kinematic physics
+        /// (<c>SetPuppet(item, false, releaseToVanilla: true)</c>) instead of forcing
+        /// <c>body.isKinematic = false</c> immediately. Prevents forced/recovery/unsafe-state drops
+        /// from violating vanilla and WS1 kinematic safety guards.
+        /// </summary>
+        internal static bool ShouldReleaseLeaderDropToVanilla(
+            bool ignoreSuppressed,
+            bool sold,
+            bool nailed,
+            bool attached,
+            bool holdsSleepingCargo,
+            bool playing,
+            bool currentlyLoading,
+            bool recovering,
+            bool sleeping,
+            bool inBed,
+            bool inShipyard,
+            float kinematicItemsTimer)
+            => ignoreSuppressed ||
+               !sold || nailed || attached || holdsSleepingCargo ||
+               !playing || currentlyLoading || recovering ||
+               sleeping || inBed || inShipyard ||
+               kinematicItemsTimer > 0f;
+
         internal static OrphanHandDecision ClassifyCandidate(
             bool itemDestroyed,
             bool isPointerHeld,
@@ -271,7 +296,9 @@ namespace SailwindCoop.Sync
                 }
 
                 bool hasEntry = _byItem.TryGetValue(item, out var e) && IsCurrentItemEntry(e);
-                bool inPersonalInventory = InPersonalInventory(item);
+                bool isPointerHeld = ReferenceEquals(item, currentPointerHeld);
+                bool hasHeldPointer = item.held != null;
+                bool inPersonalInventory = !isPointerHeld && !hasHeldPointer && InPersonalInventory(item);
                 bool isPendingTransition =
                     !hasEntry ||
                     IsBeltProjectionPending(e.InstanceId) ||
@@ -281,7 +308,7 @@ namespace SailwindCoop.Sync
                     _pendingClientItems.Contains(item);
 
                 bool inContainerOrStove = false;
-                if (hasEntry && !inPersonalInventory)
+                if (hasEntry && !isPointerHeld && !hasHeldPointer && !inPersonalInventory && !isPendingTransition)
                 {
                     ResolveComponents(e);
                     inContainerOrStove =
@@ -296,8 +323,8 @@ namespace SailwindCoop.Sync
                     key: item,
                     dtSeconds: dt,
                     itemDestroyed: false,
-                    isPointerHeld: ReferenceEquals(item, currentPointerHeld),
-                    hasHeldPointer: item.held != null,
+                    isPointerHeld: isPointerHeld,
+                    hasHeldPointer: hasHeldPointer,
                     inPersonalInventory: inPersonalInventory,
                     isPendingTransition: isPendingTransition,
                     pendingDrop: hasEntry && e.PendingDrop,
@@ -317,8 +344,12 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _orphanPrune.Count; i++)
             {
                 var pruned = _orphanPrune[i];
-                if (!ReferenceEquals(pruned, null))
+                if (!ReferenceEquals(pruned, null) &&
+                    _localHeld.TryGetValue(pruned, out uint trackedHolder) &&
+                    trackedHolder == myNetId)
+                {
                     _localHeld.Remove(pruned);
+                }
                 if (isLeader && pruned != null && _byItem.TryGetValue(pruned, out var pe) &&
                     IsCurrentItemEntry(pe) && pe.HolderNetId == myNetId && pe.InventorySlot < 0)
                 {
