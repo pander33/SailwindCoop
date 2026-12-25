@@ -553,6 +553,7 @@ namespace SailwindCoop.WorldServer
         // Opt in before startup; all clients on this world must negotiate it.
         public bool RequireScopedAuthorityV1;
         public bool AllowSteamFriendJoin = true;
+        public bool AllowOldCharacters = true;
         public bool AllowAllOnlineSleepFastForward = true;
         public bool NativeOnsenPurchases;
         public bool AtomicNativeWater;
@@ -800,6 +801,7 @@ namespace SailwindCoop.WorldServer
             if (!string.IsNullOrWhiteSpace(ClientModsDirectory)) dict["ClientModsDirectory"] = ClientModsDirectory.Trim();
 #endif
             if (AllowAllOnlineSleepFastForward != defaults.AllowAllOnlineSleepFastForward) dict["AllowAllOnlineSleepFastForward"] = AllowAllOnlineSleepFastForward;
+            if (AllowOldCharacters != defaults.AllowOldCharacters) dict["AllowOldCharacters"] = AllowOldCharacters;
             if (StoreIdleStarterBoatAfterDays != defaults.StoreIdleStarterBoatAfterDays) dict["StoreIdleStarterBoatAfterDays"] = StoreIdleStarterBoatAfterDays;
             if (CheckpointIntervalSeconds != defaults.CheckpointIntervalSeconds) dict["CheckpointIntervalSeconds"] = CheckpointIntervalSeconds;
             if (CheckpointKeepGenerations != defaults.CheckpointKeepGenerations) dict["CheckpointKeepGenerations"] = CheckpointKeepGenerations;
@@ -904,6 +906,7 @@ namespace SailwindCoop.WorldServer
             cfg.CatchUpMaxLoadSeconds = Math.Max(5, SimpleJson.GetInt(map, "CatchUpMaxLoadSeconds", cfg.CatchUpMaxLoadSeconds));
             cfg.RequireScopedAuthorityV1 = SimpleJson.GetBool(map, "RequireScopedAuthorityV1", false);
             cfg.AllowSteamFriendJoin = SimpleJson.GetBool(map, "AllowSteamFriendJoin", cfg.AllowSteamFriendJoin);
+            cfg.AllowOldCharacters = SimpleJson.GetBool(map, "AllowOldCharacters", cfg.AllowOldCharacters);
             cfg.AllowAllOnlineSleepFastForward = SimpleJson.GetBool(map, "AllowAllOnlineSleepFastForward", cfg.AllowAllOnlineSleepFastForward);
             bool legacyShared = SimpleJson.GetBool(map, "SharedCrewWalletDefault", false);
             if (map.TryGetValue("CrewMode", out object rawCrewMode) && rawCrewMode is string rawCrewStr && !string.IsNullOrWhiteSpace(rawCrewStr))

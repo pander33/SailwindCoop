@@ -6,6 +6,7 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         RunHostCrewTests(root);
+        RunLegacyCharacterImportTests(root);
         RunDirectGuestScope(root);
         Test("HostThisGame T17: bound freight over repeated leadership and beyond grace", () => TestLongBoundFreightHandoff(root));
         Test("HostThisGame T16: late former-leader item operations", () => TestFormerLeaderItems(System.IO.Path.Combine(root, "host-t16")));

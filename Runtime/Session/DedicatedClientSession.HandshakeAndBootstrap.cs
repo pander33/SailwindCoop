@@ -320,7 +320,23 @@ namespace SailwindCoop.Runtime
                             DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
                         break;
                     }
+                    Bootstrap.ClearLegacyGuestPersonalSource();
                     PendingSpawnOptions = spawnOpts;
+                    if (spawnOpts.AllowOldCharacters)
+                    {
+                        PendingLegacyProfile = LegacyGuestCharacter.ReadDefault(
+                            prefab => LegacyGuestCharacter.IsKnownWorldPrefab(spawnOpts, prefab),
+                            LegacyGuestCharacter.ResolveUnityItemName);
+                        PendingLegacyDecision = PendingLegacyProfile != null &&
+                            PendingLegacyProfile.Status != LegacyGuestProfileStatus.Missing
+                            ? LegacyProfileDecision.Undecided
+                            : LegacyProfileDecision.NotApplicable;
+                    }
+                    else
+                    {
+                        PendingLegacyProfile = null;
+                        PendingLegacyDecision = LegacyProfileDecision.NotApplicable;
+                    }
                     State = DedicatedClientState.WaitingSpawnSelection;
                     break;
 

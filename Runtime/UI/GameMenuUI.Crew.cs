@@ -192,6 +192,7 @@ namespace SailwindCoop.Runtime
             _rowsFromTop = false;
             _hostSetupLayout = false;
             _helpLayout = false;
+            _legacyPromptLayout = false;
             SetPager(0, 1, null);
         }
 

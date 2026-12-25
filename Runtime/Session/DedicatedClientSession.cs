@@ -220,6 +220,12 @@ namespace SailwindCoop.Runtime
         internal bool IsLocalEmbeddedOwner { get; set; }
         public SpawnGrantMsg PendingSpawnGrant { get; private set; }
         public SpawnOptionsMsg PendingSpawnOptions { get; private set; }
+        public LegacyGuestReadResult PendingLegacyProfile { get; private set; }
+        public LegacyProfileDecision PendingLegacyDecision { get; private set; }
+        public bool NeedsLegacyProfileDecision =>
+            State == DedicatedClientState.WaitingSpawnSelection &&
+            PendingSpawnOptions != null &&
+            PendingLegacyDecision == LegacyProfileDecision.Undecided;
         public CrewRosterStateMsg LatestCrewRoster { get; private set; }
         private float _nextVesselRosterRequestAt;
         public event Action<CrewRosterStateMsg> OnCrewRosterUpdated;
@@ -782,6 +788,8 @@ namespace SailwindCoop.Runtime
                 ServerTick = 0L;
                 PendingSpawnGrant = null;
                 PendingSpawnOptions = null;
+                PendingLegacyProfile = null;
+                PendingLegacyDecision = LegacyProfileDecision.NotApplicable;
                 LatestCrewRoster = null;
                 ItemOwnership.Clear();
                 IsEconomyAuthority = false;
@@ -853,6 +861,8 @@ namespace SailwindCoop.Runtime
             AllowSteamFriendJoin = false;
             PendingSpawnGrant = null;
             PendingSpawnOptions = null;
+            PendingLegacyProfile = null;
+            PendingLegacyDecision = LegacyProfileDecision.NotApplicable;
             LatestCrewRoster = null;
             _nextVesselRosterRequestAt = 0f;
             ItemOwnership.Clear();

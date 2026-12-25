@@ -7,6 +7,7 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         RunOwnerPersonalOverlayTests();
+        RunLegacyGuestCharacterTests(root);
         M4OwnerControlsTests.RunHostThisGame(Test);
         EmbeddedRelayGuestRouteTests.RunScope(Test);
         RunRouterPortTests();

@@ -526,6 +526,7 @@ namespace SailwindCoop.WorldServer
             WorldContentStarterBelt = 56,
             ItemCommitted = 57,
             GrantCoopGuideBelt = 58,
+            CompleteInitialSpawnWithLegacyCharacter = 59,
         }
 
         private void AdvanceOp(ulong opId)

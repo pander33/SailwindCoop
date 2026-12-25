@@ -1415,7 +1415,7 @@ namespace SailwindCoop.WorldServer
                 {
                     session.Stage = PeerJoinStage.WaitingSpawnChoice;
                     session.SpawnChoiceStartedMs = Math.Max(1L, logicNowMs);
-                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildSpawnOptionsMsg(pr));
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildSpawnOptionsMsgForSession(session, pr));
                     return;
                 }
 
@@ -1524,7 +1524,76 @@ namespace SailwindCoop.WorldServer
             EmitLog("[StarterStorage] Restored " + restored.Count + " stored starter boat(s) for \"" + SanitizeForLog(session.PlayerName) + "\".");
         }
 
+        private bool CanOfferOldCharacterImport(WorldClientSession session, PlayerRecord joiner)
+        {
+            if (joiner == null || joiner.PlayerId == Guid.Empty || joiner.HasCompletedInitialSpawn)
+                return false;
+            if (LegacyCharacterImport.HasImported(Database, joiner.PlayerId))
+                return false;
+            if (!WorldContentStarterBeltLedger.HasRoom(Database))
+                return false;
+
+            EmbeddedWorldOrigin embeddedOrigin = null;
+            bool isEmbedded = Database.Sidecars.TryGetValue(EmbeddedWorldOrigin.SidecarKey, out byte[] originBytes) &&
+                EmbeddedWorldOrigin.TryDecode(originBytes, out embeddedOrigin) &&
+                embeddedOrigin.Epoch == Database.WorldEpoch &&
+                string.Equals(embeddedOrigin.WorldId.ToString("N"), Database.WorldId, StringComparison.Ordinal);
+            if (!isEmbedded && !Config.AllowOldCharacters)
+                return false;
+
+            // Never offered to the owner of a world made from their own save.
+            if (!Database.IsNewWorld)
+            {
+                if (MayClaimPrivateImport(joiner.PlayerId, session?.IdentityPubKeyHex))
+                    return false;
+                if (HostCrewRecord.Read(Database) is HostCrewRecord hostCrew && hostCrew.OwnerPlayerId == joiner.PlayerId)
+                    return false;
+                if (isEmbedded && embeddedOrigin.OwnerPlayerId == joiner.PlayerId)
+                    return false;
+            }
+            return true;
+        }
+
+        private int[] CollectExtraKnownBeltPrefabs(WorldClientSession session)
+        {
+            var seen = new HashSet<int>();
+            var extra = new List<int>();
+            void AddExtra(int prefab)
+            {
+                if (prefab <= 0) return;
+                if (LegacyCharacterImport.IsKnownVanillaPrefab(prefab)) return;
+                if (ItemCatalogService.Default.TryGetItem(prefab, out _)) return;
+                if (seen.Add(prefab))
+                    extra.Add(prefab);
+            }
+
+            if (ItemCatalog != null)
+            {
+                int[] catalogIds = ItemCatalog.GetKnownPrefabIndices();
+                for (int i = 0; i < catalogIds.Length; i++)
+                    AddExtra(catalogIds[i]);
+            }
+            if (_worldContent != null)
+            {
+                foreach (int prefab in _worldContent.Prefabs.Keys)
+                    AddExtra(prefab);
+            }
+            if (UsesConsumableCatalog(session))
+            {
+                for (int prefab = ModConsumable.FirstBox; prefab < ModConsumable.FirstUnit + 4; prefab++)
+                    AddExtra(prefab);
+            }
+            if (extra.Count == 0) return Array.Empty<int>();
+            extra.Sort();
+            if (extra.Count > SpawnOptionsMsg.MaxExtraKnownPrefabs)
+                extra.RemoveRange(SpawnOptionsMsg.MaxExtraKnownPrefabs, extra.Count - SpawnOptionsMsg.MaxExtraKnownPrefabs);
+            return extra.ToArray();
+        }
+
         private SpawnOptionsMsg BuildSpawnOptionsMsg(PlayerRecord joiner)
+            => BuildSpawnOptionsMsgForSession(null, joiner);
+
+        private SpawnOptionsMsg BuildSpawnOptionsMsgForSession(WorldClientSession session, PlayerRecord joiner)
         {
             var options = new List<SpawnOptionDto>();
             bool isSingle = Config.IsSingleCrewMode;
@@ -1681,11 +1750,14 @@ namespace SailwindCoop.WorldServer
                 });
             }
 
+            bool allowOld = CanOfferOldCharacterImport(session, joiner);
             return new SpawnOptionsMsg
             {
                 CrewMode = (byte)(isSingle ? 1 : 0),
                 DefaultRegion = (byte)Math.Max(0, Math.Min(2, Database.StartRegion)),
                 Options = options.ToArray(),
+                AllowOldCharacters = allowOld,
+                ExtraKnownPrefabs = allowOld ? CollectExtraKnownBeltPrefabs(session) : Array.Empty<int>(),
             };
         }
 
@@ -1714,7 +1786,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retryPr))
                     {
-                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildSpawnOptionsMsg(retryPr));
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildSpawnOptionsMsgForSession(session, retryPr));
                     }
                     return;
                 }
@@ -1735,6 +1807,21 @@ namespace SailwindCoop.WorldServer
             {
                 region = Math.Max(0, Math.Min(2, (int)msg.Region));
             }
+            LegacyCharacterImportDto legacyCharacter = msg.LegacyCharacter;
+            if (legacyCharacter != null)
+            {
+                if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord checkPr) ||
+                    !CanOfferOldCharacterImport(session, checkPr) ||
+                    !LegacyCharacterImport.Validate(legacyCharacter, out _))
+                {
+                    if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retryPr) &&
+                        !retryPr.HasCompletedInitialSpawn)
+                    {
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildSpawnOptionsMsgForSession(session, retryPr));
+                    }
+                    return;
+                }
+            }
             if (!CompletePlayerSpawnAndNotify(
                 session,
                 kind,
@@ -1742,7 +1829,8 @@ namespace SailwindCoop.WorldServer
                 msg.VesselId,
                 logicNowMs,
                 wallNowMs,
-                preserveExistingWorldSpawn: ShouldPreserveImportedSpawn(session.PlayerId, kind, region))) return;
+                preserveExistingWorldSpawn: legacyCharacter == null && ShouldPreserveImportedSpawn(session.PlayerId, kind, region),
+                legacyCharacter: legacyCharacter)) return;
             BeginBootstrapForSession(session, logicNowMs);
         }
 
@@ -1774,7 +1862,8 @@ namespace SailwindCoop.WorldServer
             long logicNowMs,
             long wallNowMs,
             bool preserveExistingWorldSpawn = false,
-            bool automatic = false)
+            bool automatic = false,
+            LegacyCharacterImportDto legacyCharacter = null)
         {
             if (!ContinueEmbeddedReadyJoin(session)) return false;
             if (!Economy.CompleteInitialPlayerSpawn(
@@ -1786,12 +1875,15 @@ namespace SailwindCoop.WorldServer
                 out bool createdNewVessel,
                 out VesselRecord affectedVessel,
                 preserveExistingWorldSpawn: preserveExistingWorldSpawn,
-                claimPrivateImport: MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex)))
+                claimPrivateImport: legacyCharacter == null && MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex),
+                legacyCharacter: legacyCharacter,
+                itemCatalog: ItemCatalog,
+                isExtraKnownPrefab: prefab => IsWorldContentPrefab(prefab) || IsManagedConsumablePrefab(session, prefab)))
             {
                 if (!automatic && session.Stage == PeerJoinStage.WaitingSpawnChoice &&
                     Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retry))
                 {
-                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildSpawnOptionsMsg(retry));
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildSpawnOptionsMsgForSession(session, retry));
                 }
                 else
                 {

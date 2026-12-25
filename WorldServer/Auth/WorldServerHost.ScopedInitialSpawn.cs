@@ -12,6 +12,7 @@ namespace SailwindCoop.WorldServer
             Selection = selection == null ? null : new SpawnSelectMsg
             {
                 OptionId = selection.OptionId, Kind = selection.Kind, Region = selection.Region, VesselId = selection.VesselId,
+                LegacyCharacter = selection.LegacyCharacter?.Clone(),
             };
             Order = order;
         }
