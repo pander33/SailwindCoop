@@ -626,16 +626,20 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            byte[] bootstrapRaw = db.BuildJoinBootstrapRaw(player, db.ServerTick, fullWorldExport: true);
+            WorldDatabase exportDb = targetPlayerId != Guid.Empty && db.Players.ContainsKey(targetPlayerId)
+                ? OwnerExportView.Create(db, targetPlayerId).Database
+                : db;
+
+            byte[] bootstrapRaw = exportDb.BuildJoinBootstrapRaw(player, exportDb.ServerTick, fullWorldExport: true);
             JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(bootstrapRaw);
             List<MissionEntry> journal = null;
-            if (bootstrap.Player != null && db.Crews.TryGetValue(bootstrap.Player.CrewId, out CrewRecord crew) &&
+            if (bootstrap.Player != null && exportDb.Crews.TryGetValue(bootstrap.Player.CrewId, out CrewRecord crew) &&
                 crew.SavedMissions != null && crew.SavedMissions.Count > 0)
                 journal = crew.SavedMissions;
             return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExportFromDatabase(templateBytes, bootstrap,
-                preservePersonalBytes, liveOverlay, VanillaExportState.ReadModData(db), db.CurrencyRates,
-                VanillaExportState.HasImportedCurrencyRates(db), journal,
-                ServerModCompatCoordinator.ReadVanillaMarketForExport(db));
+                preservePersonalBytes, liveOverlay, VanillaExportState.ReadModData(exportDb), exportDb.CurrencyRates,
+                VanillaExportState.HasImportedCurrencyRates(exportDb), journal,
+                ServerModCompatCoordinator.ReadVanillaMarketForExport(exportDb));
         }
 
         private static string ResolveTargetSavePath(string targetSavePath)
