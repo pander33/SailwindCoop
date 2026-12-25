@@ -40,6 +40,15 @@ namespace SailwindCoop.Sync
         /// <summary>This item's proxy is the probe now: it is still in the hand it was probed in.</summary>
         internal bool Holds(ShipItem item) => item != null && item == _item && item.held != null;
 
+        /// <summary>Release immediately if this probe is currently tracking <paramref name="item"/>,
+        /// including after a forced drop that already cleared <c>item.held</c>.</summary>
+        internal bool ReleaseIfHolding(ShipItem item)
+        {
+            if (item == null || item != _item) return false;
+            Release();
+            return true;
+        }
+
         internal void Tick(ShipItem held)
         {
             if (_failed) return;
@@ -116,6 +125,14 @@ namespace SailwindCoop.Sync
                 if (body != null) body.detectCollisions = false;
                 // A disabled collider sends no OnTriggerExit: the checker would keep the walls.
                 ItemSync.ClearCollisionChecker(item);
+                // Re-align a dropped puppet proxy to the visual's current pose so forced drops
+                // that bypass NotifyDrop never leave the IRB stranded at the old pickup/faint spot.
+                if (item.held == null && item.gameObject.activeInHierarchy &&
+                    !irb.attached && !irb.inStove && !ItemComponents.InStove(item) &&
+                    irb.GetCurrentInventorySlot() == null && irb.GetCurrentBox() == null)
+                {
+                    Place(item, irb.transform);
+                }
             }
             catch (Exception e)
             {
