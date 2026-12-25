@@ -136,17 +136,18 @@ internal static partial class Program
                 Calls("ApplyPublicScrollReply", "ApplyInstruments") &&
                 !Calls("ApplyPublicScrollReply", "ApplyWirePose") && !Calls("ApplyPublicScrollReply", "ApplyScalarState"),
                 "the server-originated presentation route may only apply native instruments");
-            Assert(Calls("RequestWorldContentScrollPresentation", "TryGetWorldContentScrollPresentation") &&
-                Calls("RequestWorldContentScrollPresentation", "Send") &&
-                Calls("RequestWorldContentScrollPresentation", "PublicScrollCurrentRevision") &&
-                !Calls("RequestWorldContentScrollPresentation", "BuildRequest"),
+            Assert(Calls("RequestWorldContentScrollPresentation", "RequestWorldContentScrollPresentationWithToken") &&
+                Calls("RequestWorldContentScrollPresentationWithToken", "TryGetWorldContentScrollPresentation") &&
+                Calls("RequestWorldContentScrollPresentationWithToken", "Send") &&
+                Calls("RequestWorldContentScrollPresentationWithToken", "PublicScrollCurrentRevision") &&
+                !Calls("RequestWorldContentScrollPresentationWithToken", "BuildRequest"),
                 "explicit free toggle sends only a visual request, not generic pose/scalars");
             Assert(Calls("ReceiveWorldContentScrollPresentation", "get_SupportsPublicScrollProtocol"),
                 "the reserved route-status packet is ignored without a negotiated protocol");
             Assert(Calls("TryGetWorldContentScrollPresentation", "get_SupportsPublicScrolls"),
                 "mixed old-leader routes stay local-only and never send new action");
             Assert(Calls("GetWorldContentScrollPresentationAvailability", "GroundScrollAvailability") &&
-                Calls("RequestWorldContentScrollPresentation", "GetWorldContentScrollPresentationAvailability") &&
+                Calls("RequestWorldContentScrollPresentationWithToken", "GetWorldContentScrollPresentationAvailability") &&
                 Calls("RetirePublicScrollPages", "PublicScrollIsFreeNative") &&
                 Calls("ObservePublicScrollRoute", "RetirePublicScrollPages") &&
                 Calls("TryGetWorldContentScrollPresentation", "PublicScrollIsFreeNative"),
@@ -162,6 +163,71 @@ internal static partial class Program
                 Calls("NotifyPickup", "ForgetPublicScrollPresentationForItem") &&
                 Calls("NotifyDrop", "ForgetPublicScrollPresentationForItem"),
                 "pickup/drop/remote custody edges retire the previous free visual state");
+        });
+        Test("WorldContent: public scroll composer waits for its own exact receipt token", () =>
+        {
+            const System.Reflection.BindingFlags f = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static;
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var sync = dll.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            var request = sync.Methods.SingleOrDefault(m => m.Name == "RequestWorldContentScrollPresentationWithToken");
+            var result = sync.Methods.SingleOrDefault(m => m.Name == "GetWorldContentScrollPresentationRequestResult");
+            Assert(request != null && request.IsPublic && request.ReturnType.Name == "UInt64" &&
+                request.Parameters.Select(p => p.ParameterType.Name).SequenceEqual(new[] { "ShipItem", "Boolean" }) &&
+                result != null && result.IsPublic && result.ReturnType.Name == "Int32" &&
+                result.Parameters.Select(p => p.ParameterType.Name).SequenceEqual(new[] { "ShipItem", "UInt64" }),
+                "without an own correlated result token a remote page-open bit can accidentally authorize a local composer");
+            var tracker = typeof(WorldContentSlotPolicy).GetNestedType("ScrollReceipt", f);
+            Assert(tracker != null, "exact local token lifecycle");
+            object book = Activator.CreateInstance(tracker);
+            object Call(string method, params object[] args) => tracker.GetMethod(method, f).Invoke(book, args);
+            void Start(ulong token, uint wire, bool desired) => Call("Begin", token, wire, desired);
+            int Result(ulong token, bool exact = true) => (int)Call("Result", token, exact);
+            void Reply(uint wire, bool exact, uint revision, uint live, long serial, long last, bool previous, bool actual)
+                => Call("Resolve", wire, exact, revision, live, serial, last, previous, actual);
+            Start(100, 9, true);
+            Assert(Result(0) == 0 && Result(99) == 0 && Result(100, false) == 0 && Result(100) == 1, "token belongs to exact current entry only");
+            Reply(0, true, 11, 11, 8, 7, false, true); // remote observer opens, no local ack
+            Reply(8, true, 11, 11, 8, 8, true, true); // old local request
+            Reply(9, false, 11, 11, 8, 8, true, true); // replaced object entry
+            Reply(9, true, 10, 11, 8, 8, true, true); // old item revision
+            Reply(9, true, 11, 11, 7, 8, true, true); // old serial
+            Reply(9, true, 11, 11, 8, 8, true, false); // contradicts same serial
+            Assert(Result(100) == 1, "remote desired bit, old or invalid receipts leave local composer pending");
+            Reply(9, true, 11, 11, 8, 8, true, true);
+            Assert(Result(100) == 2, "server exact same-state acknowledgement accepts a no-change local open");
+            Reply(0, true, 11, 11, 9, 8, true, false);
+            Reply(9, true, 11, 11, 10, 9, false, false);
+            Assert(Result(100) == 2, "terminal receipt cannot be changed by later public updates");
+            Start(101, 10, true);
+            Assert(Result(100) == 0 && Result(101) == 1, "new send cancels the previous token");
+            Reply(10, true, 11, 11, 10, 10, false, false);
+            Assert(Result(101) == 3, "own definitive opposite-bit rejection, not public open/close state");
+            Call("Clear");
+            Assert(Result(101) == 0, "custody/route/reset/retire clears rejection as well");
+            Start(102, 11, false);
+            Reply(11, true, 11, 11, 11, 10, true, false);
+            Assert(Result(102) == 2 && WorldContentSlotPolicy.AcceptScrollSnapshot(true, true, 11, 11, 11, 10, 11),
+                "higher closed serial after previous open at same item revision must apply");
+            Call("Clear");
+            Reply(11, true, 11, 11, 11, 11, false, false);
+            Assert(Result(102) == 0, "late exact acknowledgement cannot resurrect a retired composer");
+            bool Calls(string method, string target) => sync.Methods.Single(m => m.Name == method).Body.Instructions.Any(
+                i => i.Operand is MethodReference m && m.Name == target);
+            Assert(Calls("RequestWorldContentScrollPresentation", request.Name) &&
+                Calls(request.Name, "Begin") && Calls(request.Name, "Send") &&
+                Calls(result.Name, "Result") && Calls(result.Name, "PublicScrollIsFreeNative") &&
+                Calls("ReceiveWorldContentScrollPresentation", "Resolve") &&
+                Calls("ForgetPublicScrollPresentation", "CancelPublicScrollRequest") &&
+                Calls("RetirePublicScrollPages", "CancelPublicScrollRequest") &&
+                Calls("ClearPublicScrollPresentations", "CancelPublicScrollRequest") &&
+                Calls("CancelPublicScrollRequest", "Clear"),
+                "existing public API delegates; only receipt handler resolves; exact custody, reset and retire clear token");
+            var counter = sync.Fields.SingleOrDefault(x => x.Name == "_nextPublicScrollToken");
+            Assert(counter != null && counter.IsStatic &&
+                !sync.Methods.Single(m => m.Name == "ClearPublicScrollPresentations").Body.Instructions.Any(
+                    i => i.Operand is FieldReference fld && fld.Name == counter.Name),
+                "local token generation is not reset when a session or item instance is reused");
         });
         Test("Classic supply: guest payment survives disconnect and reconciles exactly once", () =>
         {

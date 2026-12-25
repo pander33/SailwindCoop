@@ -133,6 +133,11 @@ internal static partial class Program
         Assert(loaded>=0 && visual.Skip(loaded+1).OfType<ItemRequestMsg>().Any(m=>m.Action==action &&
             m.InstanceId==(int)item.ItemId && m.RequestId==0 && m.Details.ScrollOpen && m.KnownRevision==11),
             "authoritative late hydration of the same scroll is followed by its public bit");
+        uint captureBubble=bubble.BubbleId, captureEpoch=bubble.BubbleEpoch;
+        actor.Routing.RealPos=shore+new Vector3(205,0,0); // outside 120m hydration radius, still same bubble
+        now+=1000; host.StepClustering(now,true); bubble=host.Clusterer.CurrentBubbles[actor.Routing.BubbleId];
+        Assert(bubble.BubbleId==captureBubble && bubble.BubbleEpoch==captureEpoch,
+            "observer moves out of native hydration range without changing route");
         var closeMsg=Request(false); Send(leader,closeMsg);
         long closedAt=Bits(actor).Single().Tick;
         Assert(!Bits(actor).Single().Details.ScrollOpen && closedAt>ack.Tick && Bits(leader).Single().RequestId==closeMsg.RequestId,
@@ -143,6 +148,19 @@ internal static partial class Program
         var stale=Request(true); stale.KnownRevision--; Send(actor,stale);
         Assert(Bits(actor).Single().KnownRevision==11 && Bits(actor).Single().Tick==closedAt && !Bits(actor).Single().Details.ScrollOpen,
             "stale item revision cannot advance serial");
+        // An observer can miss applying Closed to a temporarily absent/retained Unity entry.
+        // An exact canonical shore spawn on reacquisition must restore CLOSED as well as OPEN,
+        // without relying on a bubble/epoch change clearing that observer's page cache.
+        tx.Sent.Clear(); now+=20000; uint reacquireBubble=bubble.BubbleId, reacquireEpoch=bubble.BubbleEpoch;
+        actor.Routing.RealPos=shore;
+        host.StepClustering(now,true); bubble=host.Clusterer.CurrentBubbles[actor.Routing.BubbleId];
+        Assert(bubble.BubbleId==reacquireBubble && bubble.BubbleEpoch==reacquireEpoch,"closed hydration is tested within unchanged route");
+        var reentry=tx.Sent.Where(x=>x.SessionId==actor.SessionId).Select(x=>x.Msg).ToList();
+        int reloaded=reentry.FindIndex(x=>x is SpawnObjectMsg s && s.InstanceId==(int)item.ItemId && s.IsSnapshot);
+        Assert(reloaded>=0 && reentry.Skip(reloaded+1).OfType<ItemRequestMsg>().Any(m=>m.Action==action &&
+            m.InstanceId==(int)item.ItemId && m.RequestId==0 && !m.Details.ScrollOpen && m.KnownRevision==11 &&
+            m.Tick>closedAt && m.Tick>ack.Tick && m.CrateId==(int)reacquireBubble && m.CargoIndex==(int)reacquireEpoch),
+            "authoritative reacquisition must replay current CLOSED with fresh serial instead of retaining a previous OPEN");
         var invalid=Request(true); invalid.PrefabIndex--; Send(actor,invalid); NoOpen();
         invalid=Request(true); invalid.InstanceId++; Send(actor,invalid); NoOpen();
         invalid=Request(true); invalid.Details.HasScroll=false; Send(actor,invalid); NoOpen();
@@ -210,9 +228,22 @@ internal static partial class Program
         Assert(!Bits(actor).Single().Details.ScrollOpen && Bits(actor).Single().Tick>deckOpen.Tick && Bits(leader).Length==1,
             "same-scope deck click does not wait for the next unreliable local support pose");
         deck.AssignedBubbleId++; Send(actor,Request(true)); NoOpen(); deck.AssignedBubbleId--;
-        Send(actor,Request(true)); Assert(Bits(actor).Single().Details.ScrollOpen,"setup reopens on exact vessel scope");
+        Send(actor,Request(true)); var previousOpen=Bits(actor).Single();
+        Assert(previousOpen.Details.ScrollOpen,"setup reopens on exact vessel scope");
         player.SupportPos=hull; item.LifecycleRevision++;
         var obsolete=Request(true); obsolete.KnownRevision--; Send(actor,obsolete);
-        Assert(!Bits(actor).Single().Details.ScrollOpen,"new item incarnation does not inherit old visual state");
+        var closed=Bits(actor).Single(); var closedAtLeader=Bits(leader).SingleOrDefault();
+        Assert(!closed.Details.ScrollOpen && closed.Tick>previousOpen.Tick && closed.RequestId==obsolete.RequestId &&
+            closedAtLeader!=null && closedAtLeader.Tick==closed.Tick && !closedAtLeader.Details.ScrollOpen &&
+            closedAtLeader.RequestId==0 && closed.KnownRevision==item.ItemRevision &&
+            closedAtLeader.KnownRevision==item.ItemRevision,
+            "incarnation rollover must publish a NEWER closed serial to everyone; an old open cannot survive stale intent");
+        Send(actor,obsolete);
+        Assert(!Bits(actor).Single().Details.ScrollOpen && Bits(actor).Single().Tick==closed.Tick && Bits(leader).Length==0,
+            "duplicate rejected old intent cannot advance the invalidation or broadcast again");
+        var nextOpen=Request(true); Send(actor,nextOpen);
+        Assert(Bits(actor).Single().Details.ScrollOpen && Bits(actor).Single().Tick>closed.Tick &&
+            Bits(actor).Single().RequestId==nextOpen.RequestId && Bits(leader).Single().Details.ScrollOpen,
+            "the new incarnation can open through a fresh canonical intent");
     }
 }

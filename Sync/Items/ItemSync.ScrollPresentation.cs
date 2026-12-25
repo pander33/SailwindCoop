@@ -29,8 +29,9 @@ namespace SailwindCoop.Sync
         private bool _publicScrollRouteEnabled;
         private long _publicScrollRouteSequence;
         private float _nextPublicScrollCheck;
-        private ItemEntry _publicScrollPendingIntent;
-        private uint _publicScrollPendingRequest;
+        private ItemEntry _publicScrollRequestEntry;
+        private WorldContentSlotPolicy.ScrollReceipt _publicScrollReceipt;
+        private static ulong _nextPublicScrollToken; // local UI correlation, never reset with a session/item
         private const int PendingPublicScrollLimit = 512;
 
         // Trusted server presentation replay can arrive after LiveGranted,
@@ -77,24 +78,40 @@ namespace SailwindCoop.Sync
         }
 
         public bool HasPendingWorldContentScrollPresentationRequest(ShipItem item)
-            => _publicScrollPendingRequest != 0 && item != null && _byItem.TryGetValue(item, out var e) &&
-               ReferenceEquals(e, _publicScrollPendingIntent);
+            => GetWorldContentScrollPresentationRequestResult(item, _publicScrollReceipt.Token) == 1;
 
         public bool RequestWorldContentScrollPresentation(ShipItem item, bool open)
+            => RequestWorldContentScrollPresentationWithToken(item, open) != 0;
+
+        // Local-only token; no change to the protocol's per-session request ID.
+        // Terminal result is retained until custody, route, object or request
+        // changes, so the mod never infers ACK from someone else's public bit.
+        public int GetWorldContentScrollPresentationRequestResult(ShipItem item, ulong token)
+        {
+            if (token == 0 || !SupportsPublicScrolls || item == null || !_byItem.TryGetValue(item, out var e) ||
+                !PublicScrollIsFreeNative(e) || PublicScrollRetired(e.InstanceId)) return 0;
+            var a = Runtime.CoopBehaviour.Instance?.Authority;
+            if (a == null || !a.HasBubbleAssignment || a.ActiveBubbleId != _publicScrollBubble ||
+                a.ActiveBubbleEpoch != _publicScrollEpoch || a.LeaderNetId != _publicScrollLeader) return 0;
+            return _publicScrollReceipt.Result(token, ReferenceEquals(e, _publicScrollRequestEntry));
+        }
+
+        public ulong RequestWorldContentScrollPresentationWithToken(ShipItem item, bool open)
         {
             if (GetWorldContentScrollPresentationAvailability(item) != 2 ||
                 !TryGetWorldContentScrollPresentation(item, out _) ||
-                !_byItem.TryGetValue(item, out var e)) return false;
+                !_byItem.TryGetValue(item, out var e)) return 0;
             var coop = Runtime.CoopBehaviour.Instance;
             uint epoch = coop.Authority.ActiveBubbleEpoch;
-            if (epoch == 0 || !coop.Authority.HasBubbleAssignment) return false;
+            if (epoch == 0 || !coop.Authority.HasBubbleAssignment || _nextPublicScrollToken == ulong.MaxValue) return 0;
             var ledger = coop.Dedicated.ItemLedger;
             // Do not guess the server revision (including locally built but
             // not yet accepted revisions on the leader).
-            if (!ledger.TryGet((uint)e.InstanceId, out var row) || row.IsTombstone || row.Revision == 0) return false;
+            if (!ledger.TryGet((uint)e.InstanceId, out var row) || row.IsTombstone || row.Revision == 0) return 0;
             if (++_nextPublicScrollRequest == 0) ++_nextPublicScrollRequest;
-            _publicScrollPendingIntent = e;
-            _publicScrollPendingRequest = _nextPublicScrollRequest;
+            ulong token = ++_nextPublicScrollToken;
+            _publicScrollRequestEntry = e;
+            _publicScrollReceipt.Begin(token, _nextPublicScrollRequest, open);
             SessionGateway.Send(new ItemRequestMsg
             {
                 Action = ItemAction.ScrollPresentation, IsInteraction = true,
@@ -103,7 +120,7 @@ namespace SailwindCoop.Sync
                 CrateId = unchecked((int)coop.Authority.ActiveBubbleId),
                 Details = new ItemDetails { HasScroll = true, ScrollOpen = open, ScrollPage = 0 }
             }, DeliveryMethod.ReliableOrdered);
-            return true;
+            return token;
         }
 
         private bool PublicScrollReplyInCurrentRoute(ItemRequestMsg msg)
@@ -173,13 +190,9 @@ namespace SailwindCoop.Sync
             // requires no new projection. Other requests never clear it.
             uint currentRevision = PublicScrollCurrentRevision(id);
             if (_byInstanceId.TryGetValue(id, out var requested) && requested.PrefabIndex == msg.PrefabIndex &&
-                SupportsPublicScrolls && !PublicScrollRetired(id) && WorldContentSlotPolicy.AcknowledgesScrollRequest(
-                    _publicScrollPendingRequest, msg.RequestId, ReferenceEquals(requested, _publicScrollPendingIntent),
-                    msg.KnownRevision, currentRevision, msg.Tick, seen, previousOpen == msg.Details.ScrollOpen))
-            {
-                _publicScrollPendingIntent = null;
-                _publicScrollPendingRequest = 0;
-            }
+                SupportsPublicScrolls && !PublicScrollRetired(id) && PublicScrollIsFreeNative(requested))
+                _publicScrollReceipt.Resolve(msg.RequestId, ReferenceEquals(requested, _publicScrollRequestEntry),
+                    msg.KnownRevision, Math.Max(currentRevision, proof), msg.Tick, seen, previousOpen, msg.Details.ScrollOpen);
             // Same serial may acknowledge a higher physical revision without
             // changing the presentation. It may never change the bit itself.
             if (msg.Tick == seen && previousOpen != msg.Details.ScrollOpen ||
@@ -235,14 +248,17 @@ namespace SailwindCoop.Sync
             _publicScrollRetry.Clear();
         }
 
+        private void CancelPublicScrollRequest()
+        {
+            _publicScrollRequestEntry = null;
+            _publicScrollReceipt.Clear();
+        }
+
         private void ForgetPublicScrollPresentation(int id, bool preserveCurrentFreeReply = false)
         {
             _publicScrollPages.Remove(id);
-            if (_publicScrollPendingIntent != null && _publicScrollPendingIntent.InstanceId == id)
-            {
-                _publicScrollPendingIntent = null;
-                _publicScrollPendingRequest = 0;
-            }
+            if (_publicScrollRequestEntry != null && _publicScrollRequestEntry.InstanceId == id)
+                CancelPublicScrollRequest();
             if (_pendingPublicScrolls.TryGetValue(id, out var pending))
             {
                 uint current = PublicScrollCurrentRevision(id);
@@ -275,8 +291,7 @@ namespace SailwindCoop.Sync
 
         private void RetirePublicScrollPages()
         {
-            _publicScrollPendingIntent = null;
-            _publicScrollPendingRequest = 0;
+            CancelPublicScrollRequest();
             _pendingPublicScrolls.Clear();
             if (_publicScrollPages.Count == 0) return;
             // Close old visible free pages, never alter held geometry.
@@ -290,8 +305,7 @@ namespace SailwindCoop.Sync
 
         private void ClearPublicScrollPresentations()
         {
-            _publicScrollPendingIntent = null;
-            _publicScrollPendingRequest = 0;
+            CancelPublicScrollRequest();
             _publicScrollPages.Clear();
             _pendingPublicScrolls.Clear();
             _publicScrollRetry.Clear();

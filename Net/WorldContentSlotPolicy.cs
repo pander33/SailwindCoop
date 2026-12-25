@@ -28,6 +28,41 @@ namespace SailwindCoop.Net
             => sent != 0 && sent == received && exactEntry && revision != 0 && revision >= current &&
                serial > 0 && (serial > last || serial == last && sameBit);
 
+        // Local UI correlation is deliberately separate from the public item bit.
+        // Another player's broadcast has RequestId=0; an old own request may
+        // also arrive after a new local request. Neither can resolve this token.
+        internal struct ScrollReceipt
+        {
+            private ulong _token;
+            private uint _wire;
+            private bool _desired;
+            private int _result; // 0 canceled/unknown, 1 awaiting, 2 accepted, 3 rejected.
+
+            internal ulong Token => _token;
+
+            internal void Begin(ulong token, uint wire, bool desired)
+            {
+                if (token == 0 || wire == 0) { Clear(); return; }
+                _token = token;
+                _wire = wire;
+                _desired = desired;
+                _result = 1;
+            }
+
+            internal int Result(ulong token, bool exactEntry)
+                => token != 0 && token == _token && exactEntry ? _result : 0;
+
+            internal void Resolve(uint request, bool exactEntry, uint revision, uint current,
+                long serial, long last, bool previousBit, bool actualBit)
+            {
+                if (_result == 1 && AcknowledgesScrollRequest(_wire, request, exactEntry,
+                    revision, current, serial, last, previousBit == actualBit))
+                    _result = actualBit == _desired ? 2 : 3;
+            }
+
+            internal void Clear() => this = default;
+        }
+
         internal static bool MatchesScrollRoute(uint bubble, uint epoch, int stampedBubble, int stampedEpoch)
             => bubble != 0 && epoch != 0 && unchecked((uint)stampedBubble) == bubble && unchecked((uint)stampedEpoch) == epoch;
 

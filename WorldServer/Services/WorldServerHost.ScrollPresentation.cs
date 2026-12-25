@@ -73,10 +73,11 @@ namespace SailwindCoop.WorldServer
                 row.PrefabIndex != m.PrefabIndex || !IsItemInBubbleScope(row, bubble) ||
                 IsDeckAuthorityPending(itemId: row.ItemId)) return;
             bool open = _openGroundScrolls.TryGetValue(row.ItemId, out var state) && state.Matches(row);
-            if (!open && state != null) _openGroundScrolls.Remove(row.ItemId);
+            bool invalidated = !open && state != null && _openGroundScrolls.Remove(row.ItemId);
 
             // Never use the request's pose, frame, holder, amount, health or other instrument fields.
-            // Rejection acknowledges only existing public state; it cannot advance its serial or change the item.
+            // Rejection alone acknowledges unchanged state. An invalidated open lease, however, has
+            // canonically CLOSED and must advance the sequence for all viewers, even on a rejected intent.
             bool fresh = actor.LastScrollPresentationRequest == 0 ||
                 unchecked((int)(m.RequestId - actor.LastScrollPresentationRequest)) > 0;
             if (fresh) actor.LastScrollPresentationRequest = m.RequestId;
@@ -86,7 +87,12 @@ namespace SailwindCoop.WorldServer
             if (!fresh || unchecked((uint)m.CrateId) != bubble.BubbleId || m.CargoIndex != -1 ||
                 m.Tick != bubble.BubbleEpoch || m.KnownRevision != row.ItemRevision || open == m.Details.ScrollOpen)
             {
-                SendGroundScroll(actor, bubble, row, open, m.RequestId);
+                if (invalidated)
+                {
+                    ++_scrollPresentationSerial;
+                    PublishGroundScroll(bubble, modId, row, false, actor, m.RequestId);
+                }
+                else SendGroundScroll(actor, bubble, row, open, m.RequestId);
                 return;
             }
             if (m.Details.ScrollOpen)
@@ -133,18 +139,25 @@ namespace SailwindCoop.WorldServer
         // Follow only the authoritative spawn of THIS loose row, without modifying its snapshot or its pose.
         private void ReplayMaterializedGroundScroll(WorldClientSession peer, SpawnObjectMsg snapshot)
         {
-            if (_openGroundScrolls.Count == 0 || !peer.SupportsWorldContentScrollPresentation ||
+            if (!peer.SupportsWorldContentScrollPresentation ||
                 !snapshot.IsSnapshot || snapshot.Kind != (byte)NetObjKind.Item || snapshot.InstanceId <= 0 ||
                 snapshot.HolderNetId != 0 || snapshot.InventorySlot >= 0 || snapshot.CrateId != 0 ||
                 snapshot.CargoPort >= 0 || snapshot.Nailed || !snapshot.Sold ||
-                !_openGroundScrolls.TryGetValue((uint)snapshot.InstanceId, out var state) ||
-                !Database.Items.TryGetValue((uint)snapshot.InstanceId, out var row) || !state.Matches(row) ||
+                !TryGroundScrollProduct(snapshot.PrefabIndex, out var product) ||
+                !Database.Items.TryGetValue((uint)snapshot.InstanceId, out var row) ||
                 row.PrefabIndex != snapshot.PrefabIndex || row.ItemRevision != snapshot.Revision ||
-                !IsFreeGroundScroll(row) || !TryGroundScrollProduct(row.PrefabIndex, out var product) ||
+                !IsFreeGroundScroll(row) ||
                 !Clusterer.CurrentBubbles.TryGetValue(peer.Routing.BubbleId, out var bubble)) return;
             uint modId = product.Mod.Registration.ModId;
-            if (IsScrollPeer(peer, bubble, modId) && CanProjectScroll(bubble, modId) && IsItemInBubbleScope(row, bubble))
-                SendGroundScroll(peer, bubble, row, true, 0u);
+            if (!IsScrollPeer(peer, bubble, modId) || !CanProjectScroll(bubble, modId) || !IsItemInBubbleScope(row, bubble)) return;
+
+            // Reacquiring an exact free replica is a new presentation observation even on the same
+            // route. Reassert CLOSED as well as OPEN; a retained native entry may have missed a close.
+            bool open = _openGroundScrolls.TryGetValue(row.ItemId, out var state) && state.Matches(row);
+            ++_scrollPresentationSerial;
+            if (!open && state != null && _openGroundScrolls.Remove(row.ItemId))
+                PublishGroundScroll(bubble, modId, row, false);
+            else SendGroundScroll(peer, bubble, row, open, 0u);
         }
 
         // Re-seed after every changed assignment, including an epoch change in the same bubble, and on Playing.
