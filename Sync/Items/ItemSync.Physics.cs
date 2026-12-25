@@ -17,6 +17,7 @@ namespace SailwindCoop.Sync
         internal const float WakeDynamicTimerMin = 1.0f;
         internal const float DeferredReleaseDynamicTimerMin = 0.5f;
         internal const float WakeHostMovingWindow = 0.45f;
+        internal const float MinFixedFramesSinceSpawn = 6f;
 
         internal static void ComputeQueryBox(
             float minX, float minY, float minZ,
@@ -55,8 +56,19 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        internal static bool ShouldKeepDeferredDynamicTimer(bool hasSavedTimer, bool isKinematic)
-            => hasSavedTimer && !isKinematic;
+        internal static bool ShouldDeferWakeForSleep(bool gameSleeping, bool holdsSleepingCargo)
+            => gameSleeping || holdsSleepingCargo;
+
+        internal static bool CanUnlockKinematicBody(
+            bool playing, bool recovering, bool inShipyard, float kinematicItemsTimer,
+            bool debugForceKinematicBoat, bool debugForceKinematic, bool outOfRange,
+            float fixedFramesSinceSpawn, bool hasCollider)
+            => playing && !recovering && !inShipyard && kinematicItemsTimer <= 0f &&
+               !debugForceKinematicBoat && !debugForceKinematic && !outOfRange &&
+               fixedFramesSinceSpawn >= MinFixedFramesSinceSpawn && hasCollider;
+
+        internal static bool ShouldKeepDeferredDynamicTimer(bool hasDeferredRelease, bool isKinematic)
+            => hasDeferredRelease && !isKinematic;
     }
 
     public sealed partial class ItemSync
@@ -1424,21 +1436,20 @@ namespace SailwindCoop.Sync
         private static void FreezeCargoBody(Rigidbody body, bool deferRelease = false)
         {
             // A puppet is already kinematic. A deferred release still owes it the same
-            // dynamic mesh collision mode that SetKinematic(false) would restore.
+            // dynamic mesh collision mode that SetKinematic(false) would restore, and any
+            // deferred body (including Discrete/BoxCollider cargo) needs wake-up after sleep.
             bool speculativeMesh = UsesSpeculativeMesh(body);
-            bool hasMesh = speculativeMesh || (deferRelease && body.GetComponent<MeshCollider>() != null);
-            bool deferredMesh = deferRelease && hasMesh;
             var mode = speculativeMesh
                 ? CollisionDetectionMode.ContinuousDynamic
                 : body.collisionDetectionMode;
-            if (mode == CollisionDetectionMode.Continuous || mode == CollisionDetectionMode.ContinuousDynamic || deferredMesh)
+            if (mode == CollisionDetectionMode.Continuous || mode == CollisionDetectionMode.ContinuousDynamic || deferRelease)
             {
                 if (!SleepingCargoModes.TryGetValue(body, out var pending))
                 {
                     pending = new CargoCollisionMode { Value = mode };
                     SleepingCargoModes.Add(body, pending);
                 }
-                pending.DeferredMeshRelease |= deferredMesh;
+                pending.DeferredMeshRelease |= deferRelease;
             }
             if (body.isKinematic) return;
             body.velocity = Vector3.zero;
@@ -1463,8 +1474,16 @@ namespace SailwindCoop.Sync
         private static FieldInfo _fDynamicColTimer;
         private static bool _dynamicColTimerRefTried;
 
-        private static readonly Collider[] _wakeOverlapHits = new Collider[48];
+        private static AccessTools.FieldRef<ItemRigidbody, bool> _refOutOfRange;
+        private static FieldInfo _fOutOfRange;
+        private static AccessTools.FieldRef<ItemRigidbody, float> _refFixedFramesSinceSpawn;
+        private static FieldInfo _fFixedFramesSinceSpawn;
+        private static bool _irbKinematicGuardRefsTried;
+
+        private static readonly Collider[] _wakeOverlapHits = new Collider[96];
         private static readonly HashSet<ShipItem> _wakeVisited = new HashSet<ShipItem>();
+        private int _recentSupportWakeObjectId;
+        private int _recentSupportWakeFrame = -1;
 
         private static void EnsureDynamicColTimer(ItemRigidbody irb, float minSeconds)
         {
@@ -1496,13 +1515,55 @@ namespace SailwindCoop.Sync
             catch { }
         }
 
+        private static void ReadItemRigidbodyKinematicGuards(ItemRigidbody irb, out bool outOfRange, out float fixedFramesSinceSpawn)
+        {
+            outOfRange = false;
+            fixedFramesSinceSpawn = SupportWakePolicy.MinFixedFramesSinceSpawn;
+            if (irb == null) return;
+            try
+            {
+                if (!_irbKinematicGuardRefsTried)
+                {
+                    _irbKinematicGuardRefsTried = true;
+                    try { _refOutOfRange = AccessTools.FieldRefAccess<ItemRigidbody, bool>("outOfRange"); }
+                    catch { _refOutOfRange = null; }
+                    if (_refOutOfRange == null)
+                    {
+                        try { _fOutOfRange = typeof(ItemRigidbody).GetField("outOfRange", BindingFlags.NonPublic | BindingFlags.Instance); }
+                        catch { _fOutOfRange = null; }
+                    }
+                    try { _refFixedFramesSinceSpawn = AccessTools.FieldRefAccess<ItemRigidbody, float>("fixedFramesSinceSpawn"); }
+                    catch { _refFixedFramesSinceSpawn = null; }
+                    if (_refFixedFramesSinceSpawn == null)
+                    {
+                        try { _fFixedFramesSinceSpawn = typeof(ItemRigidbody).GetField("fixedFramesSinceSpawn", BindingFlags.NonPublic | BindingFlags.Instance); }
+                        catch { _fFixedFramesSinceSpawn = null; }
+                    }
+                }
+                if (_refOutOfRange != null) outOfRange = _refOutOfRange(irb);
+                else if (_fOutOfRange != null) outOfRange = (bool)_fOutOfRange.GetValue(irb);
+
+                if (_refFixedFramesSinceSpawn != null) fixedFramesSinceSpawn = _refFixedFramesSinceSpawn(irb);
+                else if (_fFixedFramesSinceSpawn != null) fixedFramesSinceSpawn = (float)_fFixedFramesSinceSpawn.GetValue(irb);
+            }
+            catch { }
+        }
+
         internal void WakeSupportedItems(ShipItem support, bool includeSelf = false)
         {
             if (support == null || !SessionGateway.IsBubbleLeader()) return;
             try
             {
+                int supportObjId = support.GetInstanceID();
+                int frame = Time.frameCount;
+                if (!includeSelf && _recentSupportWakeObjectId == supportObjId && _recentSupportWakeFrame == frame)
+                    return;
+
                 var supportIrb = support.itemRigidbodyC;
                 if (supportIrb == null) return;
+
+                _recentSupportWakeObjectId = supportObjId;
+                _recentSupportWakeFrame = frame;
 
                 Bounds bounds = default;
                 bool hasBounds = false;
@@ -1547,17 +1608,29 @@ namespace SailwindCoop.Sync
                 var center = new Vector3(cx, cy, cz);
                 var halfExtents = new Vector3(hx, hy, hz);
 
+                Collider[] hits = _wakeOverlapHits;
                 int count = Physics.OverlapBoxNonAlloc(center, halfExtents, _wakeOverlapHits,
                     Quaternion.identity, ~0, QueryTriggerInteraction.Ignore);
+                bool usedScratch = true;
+                if (count >= _wakeOverlapHits.Length)
+                {
+                    var overflow = Physics.OverlapBox(center, halfExtents, Quaternion.identity, ~0, QueryTriggerInteraction.Ignore);
+                    if (overflow != null)
+                    {
+                        hits = overflow;
+                        count = overflow.Length;
+                        usedScratch = false;
+                    }
+                }
                 try
                 {
                     if (includeSelf && _wakeVisited.Add(support))
                         WakeSupportedCandidate(support, support.currentActualBoat, isSelf: true);
 
-                    int hitCount = Math.Min(count, _wakeOverlapHits.Length);
+                    int hitCount = Math.Min(count, hits.Length);
                     for (int i = 0; i < hitCount; i++)
                     {
-                        var col = _wakeOverlapHits[i];
+                        var col = hits[i];
                         if (col == null) continue;
                         var upperIrb = col.GetComponentInParent<ItemRigidbody>();
                         if (upperIrb == null) continue;
@@ -1570,7 +1643,7 @@ namespace SailwindCoop.Sync
                 finally
                 {
                     _wakeVisited.Clear();
-                    if (count > 0) Array.Clear(_wakeOverlapHits, 0, Math.Min(count, _wakeOverlapHits.Length));
+                    Array.Clear(_wakeOverlapHits, 0, usedScratch ? Math.Min(count, _wakeOverlapHits.Length) : _wakeOverlapHits.Length);
                 }
             }
             catch { }
@@ -1607,7 +1680,8 @@ namespace SailwindCoop.Sync
                 cargoPort: hasEntry ? CargoPortOf(upper) : -1))
                 return;
 
-            if (HoldsSleepingCargo(upper))
+            bool gameSleeping = GameState.inBed != null || GameState.sleeping;
+            if (SupportWakePolicy.ShouldDeferWakeForSleep(gameSleeping, HoldsSleepingCargo(upper)))
             {
                 FreezeCargoBody(body, deferRelease: true);
                 return;
@@ -1616,8 +1690,18 @@ namespace SailwindCoop.Sync
             EnsureDynamicColTimer(irb, SupportWakePolicy.WakeDynamicTimerMin);
             if (body.isKinematic)
             {
-                bool waitingForVanillaCollider = irb.GetComponentInChildren<Collider>() == null;
-                if (!waitingForVanillaCollider)
+                ReadItemRigidbodyKinematicGuards(irb, out bool outOfRange, out float fixedFramesSinceSpawn);
+                bool canUnlock = SupportWakePolicy.CanUnlockKinematicBody(
+                    playing: GameState.playing,
+                    recovering: GameState.recovering,
+                    inShipyard: GameState.currentShipyard != null,
+                    kinematicItemsTimer: Debugger.kinematicItemsTimer,
+                    debugForceKinematicBoat: Debugger.debugForceKinematicBoat,
+                    debugForceKinematic: irb.debugForceKinematic,
+                    outOfRange: outOfRange,
+                    fixedFramesSinceSpawn: fixedFramesSinceSpawn,
+                    hasCollider: irb.GetComponentInChildren<Collider>() != null);
+                if (canUnlock)
                     SetKinematic(body, false);
             }
             if (!body.isKinematic)

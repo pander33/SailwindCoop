@@ -32,6 +32,7 @@ namespace SailwindCoop.Sync
             bool pickupFence = TryPatch(harmony, hooks, typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, prefixName: nameof(PrePickup), postfixName: nameof(PostPickup));
             bool dropFence = TryPatch(harmony, hooks, typeof(GoPointer), "DropItem", Type.EmptyTypes, prefixName: nameof(PreDrop), postfixName: nameof(PostDrop));
             TryPatch(harmony, hooks, typeof(ItemRigidbody), "Start", Type.EmptyTypes, postfixName: nameof(PostItemRigidbodyStart));
+            TryPatch(harmony, hooks, typeof(ItemRigidbody), "EnterInventorySlot", new[] { typeof(Transform) }, prefixName: nameof(PreEnterInventorySlot));
             if (!TryPatch(harmony, hooks, typeof(ItemRigidbody), "FixedUpdate", Type.EmptyTypes,
                 prefixName: nameof(PreItemRigidbodyFixedUpdate), postfixName: nameof(PostItemRigidbodyFixedUpdate),
                 transpilerName: nameof(BindNativeItemRangeEviction)))
@@ -306,10 +307,24 @@ namespace SailwindCoop.Sync
             catch (Exception e) { WarnPatch("[ItemPatches] PostItemRigidbodyStart: " + e.Message); }
         }
 
+        private static void PreEnterInventorySlot(ItemRigidbody __instance)
+        {
+            try
+            {
+                if (InteractionContext.Suppressed || ItemSync.ApplyingCargo || __instance == null ||
+                    !GameState.playing || GameState.currentlyLoading || !SessionGateway.IsBubbleLeader())
+                    return;
+                var item = __instance.GetShipItem();
+                if (item != null) ItemSync.Instance?.WakeSupportedItems(item);
+            }
+            catch (Exception e) { WarnPatch("[ItemPatches] PreEnterInventorySlot: " + e.Message); }
+        }
+
         private struct CargoStepState
         {
             internal Rigidbody Body;
             internal float? SavedDynamicTimer;
+            internal bool HadDeferredRelease;
         }
 
         private static void PreItemRigidbodyFixedUpdate(ItemRigidbody __instance, ref float ___dynamicColTimer,
@@ -324,9 +339,11 @@ namespace SailwindCoop.Sync
                 if (sleeping) ItemSync.FreezeSleepingCargo(__instance, body);
                 if (!body.isKinematic) return;
                 __state.Body = body;
+                bool deferredRelease = !sleeping && ItemSync.HasDeferredMeshRelease(body);
+                __state.HadDeferredRelease = deferredRelease;
                 // The deferred network drop still needs its first dynamic step. Ignore the
                 // mesh idle shortcut for this step and leave the other vanilla checks in place.
-                if (!sleeping && ___dynamicColTimer <= 0f && ItemSync.HasDeferredMeshRelease(body))
+                if (deferredRelease && ___dynamicColTimer <= 0f)
                 {
                     __state.SavedDynamicTimer = ___dynamicColTimer;
                     ___dynamicColTimer = Time.fixedDeltaTime;
@@ -341,7 +358,7 @@ namespace SailwindCoop.Sync
             try
             {
                 ItemSync.RestoreCargoCollisionMode(__state.Body);
-                if (SupportWakePolicy.ShouldKeepDeferredDynamicTimer(__state.SavedDynamicTimer.HasValue, __state.Body.isKinematic))
+                if (SupportWakePolicy.ShouldKeepDeferredDynamicTimer(__state.HadDeferredRelease, __state.Body.isKinematic))
                 {
                     ___dynamicColTimer = Mathf.Max(___dynamicColTimer, SupportWakePolicy.DeferredReleaseDynamicTimerMin);
                     ItemSync.OnDeferredMeshReleaseAwake(__instance, __state.Body);
@@ -521,6 +538,9 @@ namespace SailwindCoop.Sync
             try
             {
                 var sync = ItemSync.Instance;
+                if (!InteractionContext.Suppressed && !ReferenceEquals(__instance, _nativeRangeEvictionItem) &&
+                    GameState.playing && !GameState.currentlyLoading && SessionGateway.IsBubbleLeader())
+                    sync?.WakeSupportedItems(__instance);
                 if (__instance is ShipItemStove stove && !ReferenceEquals(__instance, _nativeRangeEvictionItem) &&
                     (_nativeItemRangeEvictionBound || InteractionContext.HasInput || _warehouseSale != null))
                     __state = sync?.CaptureStoveFuelDestruction(stove);

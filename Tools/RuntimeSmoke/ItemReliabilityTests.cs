@@ -1083,25 +1083,38 @@ internal static class ItemReliabilityTests
 
             var wakeItems = Method(items, "WakeSupportedItems");
             Assert(Calls(wakeItems, "IsBubbleLeader") && Calls(wakeItems, "OverlapBoxNonAlloc") &&
+                   Calls(wakeItems, "OverlapBox") &&
                    Calls(wakeItems, "ComputeQueryBox") && Calls(wakeItems, "WakeSupportedCandidate"),
-                "WakeSupportedItems must guard leader, use zero-alloc OverlapBoxNonAlloc, and dispatch candidates");
+                "WakeSupportedItems must guard leader, use zero-alloc OverlapBoxNonAlloc with overflow fallback, and dispatch candidates");
 
             var wakeCandidate = Method(items, "WakeSupportedCandidate");
             Assert(Calls(wakeCandidate, "ShouldWakeCandidate") &&
+                   Calls(wakeCandidate, "ShouldDeferWakeForSleep") &&
                    Calls(wakeCandidate, "HoldsSleepingCargo") &&
                    Calls(wakeCandidate, "FreezeCargoBody") &&
                    Calls(wakeCandidate, "EnsureDynamicColTimer") &&
+                   Calls(wakeCandidate, "ReadItemRigidbodyKinematicGuards") &&
+                   Calls(wakeCandidate, "CanUnlockKinematicBody") &&
                    Calls(wakeCandidate, "SetKinematic") &&
                    Calls(wakeCandidate, "WakeUp") &&
                    Calls(wakeCandidate, "InvalidateLooseCache"),
-                "WakeSupportedCandidate must handle sleeping deferral, dynamicColTimer lift, kinematic unlock, WakeUp, and loose cache invalidation");
+                "WakeSupportedCandidate must handle sleep deferral, dynamicColTimer lift, vanilla kinematic guards, kinematic unlock, WakeUp, and loose cache invalidation");
+
+            Assert(Calls(Method(patches, "PreEnterInventorySlot"), "WakeSupportedItems") &&
+                   Calls(Method(patches, "PreDestroy"), "WakeSupportedItems"),
+                "PreEnterInventorySlot and PreDestroy must wake stacked items before vanilla ExitBoat or destruction mutates the support");
+
+            var preFixed = Method(patches, "PreItemRigidbodyFixedUpdate");
+            Assert(preFixed.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "HadDeferredRelease"),
+                "PreItemRigidbodyFixedUpdate must record HadDeferredRelease even when dynamicColTimer > 0");
 
             var postFixed = Method(patches, "PostItemRigidbodyFixedUpdate");
             Assert(postFixed.Parameters.Any(p => p.Name == "__instance" && p.ParameterType.Name == "ItemRigidbody") &&
+                   postFixed.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "HadDeferredRelease") &&
                    Calls(postFixed, "ShouldKeepDeferredDynamicTimer") &&
                    Calls(postFixed, "OnDeferredMeshReleaseAwake") &&
                    Calls(postFixed, "RestoreCargoCollisionMode"),
-                "PostItemRigidbodyFixedUpdate must wake deferred MeshCollider releases instead of immediately re-locking them kinematic");
+                "PostItemRigidbodyFixedUpdate must wake deferred releases (even when dynamicColTimer > 0) instead of immediately re-locking them kinematic");
 
             var onAwake = Method(items, "OnDeferredMeshReleaseAwake");
             Assert(Calls(onAwake, "WakeUp") && Calls(onAwake, "InvalidateLooseCache"),
@@ -1173,11 +1186,40 @@ internal static class ItemReliabilityTests
             Assert(!Candidate(crateId: 12), "crated item must not wake");
             Assert(!Candidate(cargoPort: 0), "cargo-carrier item must not wake");
 
+            var deferSleepMethod = policy.GetMethod("ShouldDeferWakeForSleep", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert(deferSleepMethod != null, "SupportWakePolicy.ShouldDeferWakeForSleep missing");
+            bool DeferSleep(bool gameSleeping, bool holdsSleepingCargo) =>
+                (bool)deferSleepMethod.Invoke(null, new object[] { gameSleeping, holdsSleepingCargo });
+            Assert(DeferSleep(true, false) && DeferSleep(false, true) && DeferSleep(true, true) && !DeferSleep(false, false),
+                "shore or non-cargo items must also defer wake while the leader is sleeping");
+
+            var canUnlockMethod = policy.GetMethod("CanUnlockKinematicBody", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert(canUnlockMethod != null, "SupportWakePolicy.CanUnlockKinematicBody missing");
+            bool CanUnlock(
+                bool playing = true, bool recovering = false, bool inShipyard = false, float kinematicItemsTimer = 0f,
+                bool debugForceBoat = false, bool debugForceItem = false, bool outOfRange = false,
+                float fixedFrames = 6f, bool hasCollider = true)
+                => (bool)canUnlockMethod.Invoke(null, new object[]
+                {
+                    playing, recovering, inShipyard, kinematicItemsTimer, debugForceBoat, debugForceItem,
+                    outOfRange, fixedFrames, hasCollider
+                });
+            Assert(CanUnlock(), "eligible resting kinematic item must unlock");
+            Assert(!CanUnlock(playing: false), "must not unlock when not playing");
+            Assert(!CanUnlock(recovering: true), "must not unlock while recovering");
+            Assert(!CanUnlock(inShipyard: true), "must not unlock in shipyard");
+            Assert(!CanUnlock(kinematicItemsTimer: 0.1f), "must not unlock while kinematicItemsTimer > 0");
+            Assert(!CanUnlock(debugForceBoat: true), "must not unlock while debugForceKinematicBoat");
+            Assert(!CanUnlock(debugForceItem: true), "must not unlock while debugForceKinematic");
+            Assert(!CanUnlock(outOfRange: true), "must not unlock while outOfRange");
+            Assert(!CanUnlock(fixedFrames: 5.9f), "must not unlock before vanilla fixedFramesSinceSpawn >= 6");
+            Assert(!CanUnlock(hasCollider: false), "must not unlock while waiting for vanilla collider");
+
             var keepMethod = policy.GetMethod("ShouldKeepDeferredDynamicTimer", BindingFlags.Static | BindingFlags.NonPublic);
             Assert(keepMethod != null, "SupportWakePolicy.ShouldKeepDeferredDynamicTimer missing");
-            bool Keep(bool saved, bool kin) => (bool)keepMethod.Invoke(null, new object[] { saved, kin });
+            bool Keep(bool deferred, bool kin) => (bool)keepMethod.Invoke(null, new object[] { deferred, kin });
             Assert(Keep(true, false) && !Keep(true, true) && !Keep(false, false) && !Keep(false, true),
-                "deferred dynamic timer should only stay lifted when a saved deferred release became dynamic");
+                "deferred dynamic timer should only stay lifted when a deferred release became dynamic");
         });
     }
 
