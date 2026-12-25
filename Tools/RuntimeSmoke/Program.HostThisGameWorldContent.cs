@@ -81,14 +81,51 @@ internal static partial class Program
                 M5SoloRefuses(() => Pose(20), "ambiguous");
                 rows.RemoveAt(2);
                 var prepare = plugin.GetType("SailwindCoop.Sync.PreparedSoloWorldImport", true).GetMethod("PrepareHostThisGame", M5SoloStatic);
-                IDisposable Prepare(object approval) => (IDisposable)prepare.Invoke(null, new object[] {
+                Assert(prepare.GetParameters().Length == 13, "A confirmed fresh retry must carry its own world-attempt nonce, separate from the unchanged save digest.");
+                Guid attempt = Guid.NewGuid();
+                IDisposable Prepare(object approval, Guid? nonce = null, byte[] catalog = null) => (IDisposable)prepare.Invoke(null, new object[] {
                     Path.GetDirectoryName(f.Primary), f.Primary, M5SoloFixture.Slot, f.ConfigPath,
                     M5SoloFixture.ProfileSlot, f.Owner, f.StageRoot, "Exact host pose", ownerRoot,
-                    (Func<bool>)(() => true), null, approval });
+                    (Func<bool>)(() => true), catalog, approval, nonce ?? attempt });
                 M5SoloRefuses(() => Prepare(Pose(20, new string('A', 64))), "slot changed");
                 Assert(!Directory.EnumerateFileSystemEntries(f.StageRoot).Any(), "invalid pose approval reserved a stage");
-                object state;
-                using (var approved = Prepare(pose)) state = f.Read(f.Stage(approved))[1];
+                M5SoloDeliveryFixture Stage(Guid nonce, byte[] catalog = null)
+                {
+                    using var approved = Prepare(pose, nonce, catalog);
+                    var preview = f.Preview(approved);
+                    return new M5SoloDeliveryFixture(f.Stage(approved), ownerRoot,
+                        (Guid)M5SoloField(preview, "WorldId"), (string)M5SoloField(preview, "SourceDigest"),
+                        (string)M5SoloField(preview, "SourcePathPin"));
+                }
+                void Activate(M5SoloDeliveryFixture cut)
+                {
+                    using (var delivery = M5SoloPrepareActivation(f, cut)) Assert(f.Deliver(delivery) == "Delivered", "fresh attempt delivery");
+                    using (var activation = M5SoloPrepareActivation(f, cut)) Assert(M5SoloActivate(f, activation) == "Activated", "fresh attempt activation");
+                }
+                var first = Stage(attempt, T08CatalogStorageJson); Activate(first);
+                var firstImage = M5SoloSnapshot(first.Destination);
+                Guid retry = Guid.NewGuid(); var second = Stage(retry, T08CatalogStorageJson);
+                Assert(first.World != second.World && first.Digest == second.Digest && string.Equals(first.Digest, digest, StringComparison.OrdinalIgnoreCase) &&
+                    first.Destination != second.Destination, "same digest silently continued the old imported world");
+                string receiptPath = Path.Combine(second.Stage, ".world-pack-solo-import");
+                byte[] receipt = File.ReadAllBytes(receiptPath);
+                var fields = Encoding.ASCII.GetString(receipt).Split('\n');
+                Assert(fields.Length == 16 && fields[0] == "SWSO4" && fields[14] == retry.ToString("N") &&
+                    fields[13] == BitConverter.ToString(M5HashBytes(T08CatalogStorageJson)).Replace("-", ""), "fresh attempt identity or catalog absent from exact receipt");
+                fields[14] = attempt.ToString("N"); File.WriteAllText(receiptPath, string.Join("\n", fields), Encoding.ASCII);
+                M5SoloRefuses(() => { using var denied = M5SoloPrepareActivation(f, second); }, "not bound to this exact slot");
+                File.WriteAllBytes(receiptPath, receipt); Activate(second);
+                Assert(M5SoloSameFiles(first.Destination, firstImage), "second attempt modified the previous activated world");
+                f.Core("EmbeddedOwnedWorld").GetMethod("SelectCurrent", M5SoloStatic).Invoke(null, new object[] { ownerRoot, first.World, f.Key });
+                f.Core("EmbeddedOwnedWorld").GetMethod("SelectCurrent", M5SoloStatic).Invoke(null, new object[] { ownerRoot, second.World, f.Key });
+                var scan = plugin.GetType("SailwindCoop.Runtime.HostPreviewSoloImport", true).GetMethod("RequireNoPendingReceipt", M5SoloStatic);
+                var interrupted = Stage(Guid.NewGuid()); // no catalog; deliberately do not deliver or activate
+                var interruptedImage = M5SoloSnapshot(interrupted.Stage);
+                var noCatalog = File.ReadAllText(Path.Combine(interrupted.Stage, ".world-pack-solo-import"), Encoding.ASCII).Split('\n');
+                Assert(noCatalog[0] == "SWSO4" && noCatalog[13] == "-", "canonical missing catalog sentinel");
+                scan.Invoke(null, new object[] { f.StageRoot, ownerRoot, f.Primary, f.Key, M5SoloFixture.Slot, M5SoloFixture.ProfileSlot, f.Owner });
+                Assert(M5SoloSameFiles(interrupted.Stage, interruptedImage), "new confirmation rewrote interrupted T08 evidence");
+                object state = f.Read(second.Stage)[1];
                 var readResume = f.Core("VanillaOwnerImport").GetMethod("TryReadHostResume", M5SoloStatic);
                 var args = new object[] { state, f.Owner, null };
                 Assert((bool)readResume.Invoke(null, args), "staged owner-only support was not recovered");

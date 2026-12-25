@@ -44,17 +44,18 @@ namespace SailwindCoop.Sync
         private readonly byte[] _catalogBytes;
         private readonly bool _catalogAware;
         private readonly HostThisGameSourcePose _sourcePose;
+        private readonly Guid _hostAttempt;
         private FileStream _primary, _identity;
         private bool _operationActive;
         internal Intent Preview { get; }
 
         private PreparedSoloWorldImport(FileStream primary, FileStream identity, EmbeddedLocalOwnerPin owner,
             Func<bool> stillSelected, int saveSlot, int profileSlot, string root, string title, string sourceDigest,
-            string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware, HostThisGameSourcePose sourcePose = null)
+            string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware, HostThisGameSourcePose sourcePose = null, Guid hostAttempt = default)
         {
-            _catalogBytes = catalogBytes; _catalogAware = catalogAware; _sourcePose = sourcePose;
+            _catalogBytes = catalogBytes; _catalogAware = catalogAware; _sourcePose = sourcePose; _hostAttempt = hostAttempt;
             _primary = primary; _identity = identity; _owner = owner; _stillSelected = stillSelected;
-            Guid worldId = StageWorldId(saveSlot, owner.PlayerId, sourceDigest);
+            Guid worldId = StageWorldId(saveSlot, owner.PlayerId, sourceDigest, hostAttempt);
             if (trustedEmbeddedWorldsRoot != null)
                 _destination = SoloImportDestination.Select(trustedEmbeddedWorldsRoot, worldId, primary.Name, identity.Name);
             Preview = new Intent(saveSlot, profileSlot, owner.PlayerId, worldId, sourceDigest,
@@ -105,19 +106,19 @@ namespace SailwindCoop.Sync
         internal static PreparedSoloWorldImport PrepareHostThisGame(string trustedVanillaSlotDirectory,
             string selectedSlotPrimary, int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot,
             Guid confirmedRecipient, string stagingRoot, string worldName, string trustedEmbeddedWorldsRoot,
-            Func<bool> selectedSoloStillCurrent, byte[] catalogBytes, HostThisGameSourcePose sourcePose)
+            Func<bool> selectedSoloStillCurrent, byte[] catalogBytes, HostThisGameSourcePose sourcePose, Guid hostAttempt)
         {
-            if (string.IsNullOrWhiteSpace(trustedEmbeddedWorldsRoot) || sourcePose == null)
+            if (string.IsNullOrWhiteSpace(trustedEmbeddedWorldsRoot) || sourcePose == null || hostAttempt == Guid.Empty)
                 throw new InvalidDataException("A verified host destination and source pose are required.");
             if (catalogBytes != null) { SoloContentCatalogPin.Hash(catalogBytes); catalogBytes = (byte[])catalogBytes.Clone(); }
             return PrepareCore(trustedVanillaSlotDirectory, selectedSlotPrimary, selectedSaveSlot, selectedConfigRoot,
                 selectedProfileSlot, confirmedRecipient, stagingRoot, worldName, selectedSoloStillCurrent,
-                trustedEmbeddedWorldsRoot, catalogBytes, true, sourcePose);
+                trustedEmbeddedWorldsRoot, catalogBytes, true, sourcePose, hostAttempt);
         }
 
         private static PreparedSoloWorldImport PrepareCore(string trustedVanillaSlotDirectory, string selectedSlotPrimary,
             int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot, Guid confirmedRecipient, string stagingRoot,
-            string worldName, Func<bool> selectedSoloStillCurrent, string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware, HostThisGameSourcePose sourcePose = null)
+            string worldName, Func<bool> selectedSoloStillCurrent, string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware, HostThisGameSourcePose sourcePose = null, Guid hostAttempt = default)
         {
             if (selectedSaveSlot < CoopSettingsLogic.MinSaveSlot || selectedSaveSlot > CoopSettingsLogic.MaxVanillaSaveSlot ||
                 CoopSettingsLogic.IsDedicatedCoopSlot(selectedSaveSlot) || !LocalInstanceSlot.IsValidSlot(selectedProfileSlot) ||
@@ -165,7 +166,7 @@ namespace SailwindCoop.Sync
                 if (sourcePose != null && !string.Equals(sourcePose.SourceDigest, digest, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("The selected slot changed after the owner's pose was saved.");
                 var preparation = new PreparedSoloWorldImport(primary, identity, owner, selectedSoloStillCurrent,
-                    selectedSaveSlot, selectedProfileSlot, root, title, digest, trustedEmbeddedWorldsRoot, catalogBytes, catalogAware, sourcePose);
+                    selectedSaveSlot, selectedProfileSlot, root, title, digest, trustedEmbeddedWorldsRoot, catalogBytes, catalogAware, sourcePose, hostAttempt);
                 preparation.RecheckSelection();
                 return preparation;
             }
@@ -299,7 +300,7 @@ namespace SailwindCoop.Sync
 
         private byte[] Receipt(string fingerprint, string configDigest) =>
             _destination != null ? _destination.EncodeStagedProof(Preview.SaveSlot, Preview.ProfileSlot, Preview.Recipient,
-                _primary.Name, _identity.Name, Preview.StageDirectory, Preview.SourceDigest, fingerprint, configDigest, Preview.CatalogDigest) :
+                _primary.Name, _identity.Name, Preview.StageDirectory, Preview.SourceDigest, fingerprint, configDigest, Preview.CatalogDigest, _hostAttempt) :
             Encoding.ASCII.GetBytes(ReceiptTag + "\n" + Preview.SaveSlot.ToString(CultureInfo.InvariantCulture) + "\n" +
                 Preview.ProfileSlot.ToString(CultureInfo.InvariantCulture) + "\n" + Preview.Recipient.ToString("N") + "\n" + Preview.WorldId.ToString("N") + "\n" +
                 Preview.SourceDigest + "\n" + fingerprint + "\n" + configDigest + "\n");
@@ -433,8 +434,9 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static Guid StageWorldId(int slot, Guid owner, string digest) =>
-            SoloActiveProof.DeriveStageWorldId(slot, owner, digest);
+        internal static Guid StageWorldId(int slot, Guid owner, string digest, Guid hostAttempt = default) =>
+            hostAttempt == Guid.Empty ? SoloActiveProof.DeriveStageWorldId(slot, owner, digest) :
+                SoloActiveProof.DeriveHostAttemptWorldId(slot, owner, digest, hostAttempt);
 
         private void RequireIdle()
         {

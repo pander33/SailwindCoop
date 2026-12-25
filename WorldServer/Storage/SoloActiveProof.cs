@@ -39,6 +39,27 @@ namespace SailwindCoop.WorldServer
             return new Guid(id);
         }
 
+        // Fresh, explicitly confirmed native hosting is not the deterministic
+        // From Solo recovery operation. Keep the exact source digest as an
+        // independent receipt field and domain-separate the world identity.
+        internal static Guid DeriveHostAttemptWorldId(int slot, Guid owner, string digest, Guid attempt)
+        {
+            if (attempt == Guid.Empty) throw new ArgumentException("A fresh host attempt is required.", nameof(attempt));
+            string choice = "SailwindCoop/HostThisGame/v1\n" + slot.ToString(CultureInfo.InvariantCulture) +
+                "\n" + owner.ToString("N") + "\n" + digest + "\n" + attempt.ToString("N");
+            using var sha = SHA256.Create();
+            byte[] hash = sha.ComputeHash(Encoding.ASCII.GetBytes(choice));
+            var id = new byte[16];
+            Buffer.BlockCopy(hash, 0, id, 0, id.Length);
+            return new Guid(id);
+        }
+
+        internal static Guid DeriveReceiptWorldId(int slot, Guid owner, string digest, string[] fields)
+        {
+            Guid attempt = SoloContentCatalogPin.ReceiptAttempt(fields);
+            return attempt == Guid.Empty ? DeriveStageWorldId(slot, owner, digest) : DeriveHostAttemptWorldId(slot, owner, digest, attempt);
+        }
+
         internal static SoloActiveProof ReadIfCompleted(string path) => ReadActivePair(path, retiredTransferSource: false);
 
         // Only a stopped transfer may inspect an already-retired Solo origin. Ordinary
@@ -135,7 +156,7 @@ namespace SailwindCoop.WorldServer
                 fields[4] != world.ToString("N") || Path.GetFileName(path) != fields[4] ||
                 fields[8] != StoppedWorldPackProof.PathPin(Path.GetDirectoryName(path)) ||
                 fields[9] != StoppedWorldPackProof.PathPin(path) ||
-                world != DeriveStageWorldId(slot, owner, fields[10].ToLowerInvariant()))
+                world != DeriveReceiptWorldId(slot, owner, fields[10].ToLowerInvariant(), fields))
                 throw new InvalidDataException(Refusal);
             for (int i = 5; i <= 12; ++i)
                 if (StoppedWorldPackProof.Digest(fields[i]) != fields[i])

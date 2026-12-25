@@ -73,6 +73,28 @@ namespace SailwindCoop.Runtime
 
         internal void Abandon() => State = HostedSlotState.Abandoned;
 
+        // Rollback a synchronous failed fresh launch only. Persist with the same
+        // predecessor CAS as Begin; never forget the ID of either imported world.
+        internal sealed class Unpublished
+        {
+            internal Guid World;
+            internal HostedSlotState State;
+            internal string Source, Published;
+        }
+
+        internal Unpublished CaptureUnpublished() => WorldId != Guid.Empty &&
+            (State == HostedSlotState.Open || State == HostedSlotState.Publishing)
+                ? new Unpublished { World = WorldId, State = State, Source = SourceDigest, Published = PublishedDigest }
+                : null;
+
+        internal void RestoreUnpublished(Unpublished prior)
+        {
+            if (prior == null || !CreatedWorlds.Contains(prior.World) || prior.World == WorldId)
+                throw new InvalidOperationException("Invalid prior hosted slot link.");
+            WorldId = prior.World; State = prior.State; SourceDigest = prior.Source; PublishedDigest = prior.Published;
+            _canRetryPublication = false;
+        }
+
         private static bool IsDigest(string value) =>
             value != null && value.Length == 64 && value.All(Uri.IsHexDigit);
 

@@ -391,6 +391,52 @@ internal static partial class Program
                 Assert(refused, "silently continued a world in CreatedWorlds");
             }
         });
+        Case("stale active retry preserves the prior world, publication, and CAS history", (asm, f, b, api) =>
+        {
+            Guid first = Guid.NewGuid(), second = Guid.NewGuid(), third = Guid.NewGuid();
+            Assert((bool)Call(b, "Start", first, f.SourceDigest, (Func<bool>)(() => true)), "initial host marker");
+            // No actual gateway was started by the fixture's marker callback. Keep its old imported world evidence.
+            string previousWorld = Path.Combine(f.Config, "SailwindCoop", "embedded-worlds", first.ToString("N"));
+            Directory.CreateDirectory(previousWorld);
+            string progress = Path.Combine(previousWorld, "saved-progress.bin"); File.WriteAllBytes(progress, new byte[] { 4, 9 });
+            string marker = Path.Combine(f.Config, "SailwindCoop", "host-links", "slot3-p0.json");
+            var originalMarker = File.ReadAllBytes(marker);
+            object Reader() => Activator.CreateInstance(b.GetType(), AnyMember, null, new object[] { f.Config, 3, 0, f.Slot }, null);
+            var nextRun = Reader(); var stale = Reader();
+            Call(nextRun, "CheckNoPendingLink"); Call(nextRun, "CheckNewWorld", second);
+            Assert(File.ReadAllBytes(marker).SequenceEqual(originalMarker), "preflight/cancel changed the old active record");
+            bool started = (bool)Call(nextRun, "Start", second, f.SourceDigest, (Func<bool>)(() => false));
+            var afterFailure = api.Read(f.Config, 3, 0);
+            Assert(!started && api.Field<Guid>(afterFailure, "WorldId") == first && api.Field<object>(afterFailure, "State").ToString() == "Open" &&
+                api.Field<System.Collections.Generic.List<Guid>>(afterFailure, "CreatedWorlds").SequenceEqual(new[] { first, second }),
+                "a refused fresh attempt must preserve the prior active link and remember the imported attempt");
+            bool called = false, conflict = false;
+            try { Call(stale, "Start", Guid.NewGuid(), f.SourceDigest, (Func<bool>)(() => called = true)); }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is IOException) { conflict = true; }
+            Assert(conflict && !called, "a stale marker reader started a server or overwrote history");
+            var latest = Reader();
+            Assert((bool)Call(latest, "Start", third, f.SourceDigest, (Func<bool>)(() => true)), "same-digest fresh attempt blocked by old Open");
+            var done = api.Read(f.Config, 3, 0);
+            Assert(api.Field<Guid>(done, "WorldId") == third && api.Field<object>(done, "State").ToString() == "Open" &&
+                api.Field<System.Collections.Generic.List<Guid>>(done, "CreatedWorlds").SequenceEqual(new[] { first, second, third }) &&
+                File.ReadAllBytes(progress).SequenceEqual(new byte[] { 4, 9 }) && File.ReadAllBytes(f.Slot).SequenceEqual(f.Original),
+                "retry lost the previous copy, history or native source");
+        });
+        Case("stale active retry never starts over a live embedded owner", (asm, f, b, api) =>
+        {
+            Guid previous = Guid.NewGuid();
+            Assert((bool)Call(b, "Start", previous, f.SourceDigest, (Func<bool>)(() => true)), "initial host marker");
+            string marker = Path.Combine(f.Config, "SailwindCoop", "host-links", "slot3-p0.json");
+            var old = File.ReadAllBytes(marker);
+            object nextRun = Activator.CreateInstance(b.GetType(), AnyMember, null, new object[] { f.Config, 3, 0, f.Slot }, null);
+            object source = f.ReadSlot(); bool called = false;
+            var startOwner = nextRun.GetType().GetMethod("StartOwner", AnyMember);
+            var box = Activator.CreateInstance(typeof(T08Continue<>).MakeGenericType(source.GetType()),
+                new object[] { (Func<object, int, bool>)((sc, n) => called = true) });
+            var gateway = Delegate.CreateDelegate(startOwner.GetParameters()[4].ParameterType, box, "Invoke");
+            Assert(!(bool)startOwner.Invoke(nextRun, new object[] { Guid.NewGuid(), f.SourceDigest, source, 7, gateway, f.Get(f, "_controller") }) && !called &&
+                File.ReadAllBytes(marker).SequenceEqual(old), "a live owner permitted marker replacement and launch");
+        });
         Case("a failed Begin write cannot call the start gateway", (asm, f, b, api) =>
         {
             Directory.CreateDirectory(Path.Combine(f.Config, "SailwindCoop"));

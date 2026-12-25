@@ -57,12 +57,19 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        // Format SWSO2 is unchanged. SWSO3 requires a canonical extra digest field.
+        // SWSO2/3 are unchanged. SWSO4 binds one fresh T08 attempt independently
+        // of the exact native digest and optional World Content catalog digest.
         internal static bool IsCanonicalReceipt(string[] fields) =>
             fields.Length == 14 && fields[0] == "SWSO2" && fields[13].Length == 0 ||
-            fields.Length == 15 && fields[0] == "SWSO3" && fields[14].Length == 0 && CanonicalDigest(fields[13]);
+            fields.Length == 15 && fields[0] == "SWSO3" && fields[14].Length == 0 && CanonicalDigest(fields[13]) ||
+            fields.Length == 16 && fields[0] == "SWSO4" && fields[15].Length == 0 &&
+            (fields[13] == "-" || CanonicalDigest(fields[13])) && Guid.TryParseExact(fields[14], "N", out var attempt) &&
+            attempt != Guid.Empty && fields[14] == attempt.ToString("N");
 
-        internal static string ReceiptDigest(string[] fields) => fields[0] == "SWSO3" ? fields[13] : null;
+        internal static string ReceiptDigest(string[] fields) => fields[0] == "SWSO3" ||
+            (fields[0] == "SWSO4" && fields[13] != "-") ? fields[13] : null;
+
+        internal static Guid ReceiptAttempt(string[] fields) => fields[0] == "SWSO4" ? Guid.ParseExact(fields[14], "N") : Guid.Empty;
 
         private static bool CanonicalDigest(string text) => text.Length == 64 &&
             text.All(c => c >= '0' && c <= '9' || c >= 'A' && c <= 'F');

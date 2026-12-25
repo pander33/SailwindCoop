@@ -82,14 +82,15 @@ namespace SailwindCoop.WorldServer
         // exported: pins bind the exact held inputs, stage, owner root and
         // selected canonical destination, not arbitrary future copies.
         internal byte[] EncodeStagedProof(int saveSlot, int profileSlot, Guid owner, string nativePath, string identityPath,
-            string stageDirectory, string sourceDigest, string fingerprint, string configDigest, string catalogDigest = null) =>
-            Encoding.ASCII.GetBytes((catalogDigest == null ? "SWSO2\n" : "SWSO3\n") + saveSlot.ToString(CultureInfo.InvariantCulture) + "\n" +
+            string stageDirectory, string sourceDigest, string fingerprint, string configDigest, string catalogDigest = null, Guid attempt = default) =>
+            Encoding.ASCII.GetBytes((attempt != Guid.Empty ? "SWSO4\n" : catalogDigest == null ? "SWSO2\n" : "SWSO3\n") + saveSlot.ToString(CultureInfo.InvariantCulture) + "\n" +
                 profileSlot.ToString(CultureInfo.InvariantCulture) + "\n" + owner.ToString("N") + "\n" +
                 WorldId.ToString("N") + "\n" + StoppedWorldPackProof.PathPin(nativePath) + "\n" +
                 StoppedWorldPackProof.PathPin(identityPath) + "\n" + StoppedWorldPackProof.PathPin(stageDirectory) + "\n" +
                 StoppedWorldPackProof.PathPin(OwnerRoot) + "\n" + StoppedWorldPackProof.PathPin(WorldDirectory) + "\n" +
                 StoppedWorldPackProof.Digest(sourceDigest) + "\n" + StoppedWorldPackProof.Digest(fingerprint) + "\n" +
                 StoppedWorldPackProof.Digest(configDigest) + "\n" +
-                (catalogDigest == null ? "" : StoppedWorldPackProof.Digest(catalogDigest) + "\n"));
+                (attempt != Guid.Empty ? (catalogDigest == null ? "-" : StoppedWorldPackProof.Digest(catalogDigest)) + "\n" + attempt.ToString("N") + "\n" :
+                    catalogDigest == null ? "" : StoppedWorldPackProof.Digest(catalogDigest) + "\n"));
     }
 }

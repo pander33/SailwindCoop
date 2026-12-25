@@ -138,12 +138,11 @@ namespace SailwindCoop.Runtime
 
         internal void CheckNoPendingLink()
         {
-            // A successful replace can outlive its final marker write. This is a digest
-            // reconciliation, not T10: never restore a world, load a slot, or ask on title.
+            // A successful replace can outlive its final marker write. Reconcile the
+            // exact digest, but never block a new explicit Solo host solely because a
+            // stopped world left an Open/Publishing marker. The old world stays on disk.
             if (_link.State == HostedSlotState.Publishing && _link.CompleteIfPublished(CurrentDigest()))
                 _link.Write(_config);
-            if (_link.WorldId != Guid.Empty && (_link.State == HostedSlotState.Open || _link.State == HostedSlotState.Publishing))
-                throw new InvalidOperationException("The last hosted game has not been written back to this save. Resolve it before hosting again.");
         }
 
         internal void CheckNewWorld(Guid world)
@@ -153,7 +152,9 @@ namespace SailwindCoop.Runtime
             CheckNoPendingLink();
         }
 
-        internal bool Start(Guid world, string digest, Func<bool> start)
+        internal bool Start(Guid world, string digest, Func<bool> start) => StartFresh(world, digest, start, null);
+
+        private bool StartFresh(Guid world, string digest, Func<bool> start, Func<bool> retainsNewWorld)
         {
             // Delivery deliberately detaches from the original slot, but this operation will
             // write back to that exact slot. Verify its digest one more time and hold the regular
@@ -163,6 +164,7 @@ namespace SailwindCoop.Runtime
             if (!string.Equals(PreparedSoloWorldImport.ReadSourceDigest(primary), digest, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(EmbeddedHostController.ChangedSlotMessage);
             CheckNewWorld(world);
+            var prior = _link.CaptureUnpublished();
             _link.Begin(world, digest);
             _link.Write(_config); // No listener or owner connection without a durable Open.
             try
@@ -171,10 +173,11 @@ namespace SailwindCoop.Runtime
             }
             catch
             {
-                Abandon();
+                if (retainsNewWorld?.Invoke() != true) Abandon(prior);
                 throw;
             }
-            Abandon(); return false;
+            if (retainsNewWorld?.Invoke() != true) Abandon(prior);
+            return false;
         }
 
         // Couple the owner's personal data and write-back target to this exact accepted start.
@@ -183,15 +186,21 @@ namespace SailwindCoop.Runtime
             Func<SaveContainer, int, bool> continueWorld, EmbeddedHostController host)
         {
             if (source == null || nativeQuestCount < 0 || (source.quests?.Length > 0 && nativeQuestCount == 0) ||
-                continueWorld == null || host == null) return false;
+                continueWorld == null || host == null || host.RetainsHostedWorld || host.RecoveryRequired) return false;
             var target = new HostedSlotTarget { Slot = _slot, Path = _path, ConfigRoot = _config,
                 SourceDigest = digest, Publishing = Publishing, Published = Published };
-            if (!Start(world, digest, () => continueWorld(source, nativeQuestCount))) return false;
+            if (!StartFresh(world, digest, () => continueWorld(source, nativeQuestCount),
+                () => host.RetainsHostedWorld || host.RecoveryRequired)) return false;
             host.SlotTarget = target;
             return true;
         }
 
-        private void Abandon() { _link.Abandon(); _link.Write(_config); }
+        private void Abandon(HostedSlotLink.Unpublished prior)
+        {
+            if (prior == null) _link.Abandon();
+            else _link.RestoreUnpublished(prior); // preserve the previous recovery marker and both world IDs
+            _link.Write(_config);
+        }
 
         internal void Publishing(string digest)
         {

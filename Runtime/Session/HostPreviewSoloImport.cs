@@ -44,16 +44,17 @@ namespace SailwindCoop.Runtime
             private readonly byte[] _catalogBytes;
             private readonly bool _catalogAware;
             private readonly HostThisGameSourcePose _sourcePose;
+            private readonly Guid _hostAttempt;
 
             private Source(int slot, int profile, string nativeRoot, string nativeSlot, string config,
                 string ownerKey, Guid owner, string publicKey, string ownedRoot)
                 : this(slot, profile, nativeRoot, nativeSlot, config, ownerKey, owner, publicKey, ownedRoot, false, null) { }
 
             private Source(int slot, int profile, string nativeRoot, string nativeSlot, string config,
-                string ownerKey, Guid owner, string publicKey, string ownedRoot, bool catalogAware, byte[] catalogBytes, HostThisGameSourcePose sourcePose = null)
+                string ownerKey, Guid owner, string publicKey, string ownedRoot, bool catalogAware, byte[] catalogBytes, HostThisGameSourcePose sourcePose = null, Guid hostAttempt = default)
             {
                 _catalogAware = catalogAware;
-                _sourcePose = sourcePose;
+                _sourcePose = sourcePose; _hostAttempt = hostAttempt;
                 _catalogBytes = (byte[])catalogBytes?.Clone();
                 if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot ||
                     !LocalInstanceSlot.IsValidSlot(profile) || owner == Guid.Empty)
@@ -68,7 +69,7 @@ namespace SailwindCoop.Runtime
                     throw new InvalidDataException("The selected Solo slot or co-op profile does not match the game.");
             }
 
-            internal static Source FromMenu(int slot, LocalInstanceSlot.Lease lease, out FirstProfile setup, bool allowSetup = true, bool catalogAware = false, byte[] catalogBytes = null, HostThisGameOwnerPin ownerPin = null, HostThisGameSourcePose sourcePose = null)
+            internal static Source FromMenu(int slot, LocalInstanceSlot.Lease lease, out FirstProfile setup, bool allowSetup = true, bool catalogAware = false, byte[] catalogBytes = null, HostThisGameOwnerPin ownerPin = null, HostThisGameSourcePose sourcePose = null, Guid hostAttempt = default)
             {
                 setup = null;
                 if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot ||
@@ -86,7 +87,7 @@ namespace SailwindCoop.Runtime
                 }
                 if (owner == null || !owner.IsHeld(config)) throw new InvalidDataException("The selected co-op profile changed. Reopen From Solo.");
                 return new Source(slot, lease.Slot, UnityEngine.Application.persistentDataPath, SaveSlots.GetSlotSavePath(slot),
-                    config, owner.KeyPath, owner.PlayerId, owner.PublicKey, owner.WorldRoot, catalogAware, catalogBytes, sourcePose);
+                    config, owner.KeyPath, owner.PlayerId, owner.PublicKey, owner.WorldRoot, catalogAware, catalogBytes, sourcePose, hostAttempt);
             }
 
             private static string Number(int n) => n.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -151,7 +152,7 @@ namespace SailwindCoop.Runtime
                 Require(current); CheckInputs();
                 using var owner = HoldOwner();
                 string digest = SourceDigest();
-                Guid id = PreparedSoloWorldImport.StageWorldId(_slot, _owner, digest);
+                Guid id = PreparedSoloWorldImport.StageWorldId(_slot, _owner, digest, _hostAttempt);
                 var a = new Approval(this, id, digest, StoppedWorldPackProof.PathPin(_primary));
                 string stage = PreparedSoloWorldImport.ReservedStagePath(_stageRoot, id);
                 string target = Path.Combine(_ownedRoot, id.ToString("N"));
@@ -162,6 +163,8 @@ namespace SailwindCoop.Runtime
                 // independently verifies the exact receipt and image before writing.
                 bool staged = StoppedWorldPackProof.MarkerExists(_stageRoot, Path.GetFileName(stage));
                 bool delivered = StoppedWorldPackProof.MarkerExists(_ownedRoot, Path.GetFileName(target));
+                if (_hostAttempt != Guid.Empty && (staged || delivered))
+                    throw new InvalidDataException("This fresh host attempt is already occupied. Nothing was replaced.");
                 Require(current);
                 string details = CoopSettingsLogic.FormatSaveSlot(_slot) + " to local co-op profile " + Number(_profile + 1) +
                     ". World " + id.ToString("N").Substring(0, 8) + ". ";
@@ -190,7 +193,7 @@ namespace SailwindCoop.Runtime
                     string name = "Solo " + CoopSettingsLogic.FormatSaveSlot(_slot);
                     using var planned = _sourcePose != null
                         ? PreparedSoloWorldImport.PrepareHostThisGame(_nativeRoot, _primary, _slot, _configRoot,
-                            _profile, _owner, _stageRoot, name, _ownedRoot, current, _catalogBytes, _sourcePose)
+                            _profile, _owner, _stageRoot, name, _ownedRoot, current, _catalogBytes, _sourcePose, _hostAttempt)
                         : !_catalogAware
                         ? PreparedSoloWorldImport.PrepareForEmbedded(_nativeRoot, _primary, _slot, _configRoot,
                             _profile, _owner, _stageRoot, name, _ownedRoot, current)
@@ -249,6 +252,7 @@ namespace SailwindCoop.Runtime
         private readonly bool _catalogAware;
         private readonly HostThisGameOwnerPin _ownerPin;
         private readonly HostThisGameSourcePose _sourcePose;
+        private readonly Guid _hostAttempt;
         private volatile bool _closed;
         private static int _workerInUse;
         private Task<Page> _pending;
@@ -277,6 +281,7 @@ namespace SailwindCoop.Runtime
             _lease = lease; _selectionCurrent = selectionCurrent;
             _ownerPin = ownerPin;
             _sourcePose = sourcePose;
+            _hostAttempt = sourcePose != null ? Guid.NewGuid() : Guid.Empty;
             _catalogAware = catalogAware;
             _catalogBytes = (byte[])catalogBytes?.Clone();
             Slot = initialSlot >= CoopSettingsLogic.MinSaveSlot && initialSlot <= CoopSettingsLogic.MaxVanillaSaveSlot
@@ -326,7 +331,7 @@ namespace SailwindCoop.Runtime
                 bool prepareKey = shown.Next == Step.SetUpProfile;
                 if (prepareKey && shown.NewProfile == null) throw new InvalidDataException("Reopen the selected profile setup.");
                 FirstProfile setup = null;
-                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup, allowSetup: recover == null, catalogAware: _catalogAware, catalogBytes: _catalogBytes, ownerPin: _ownerPin, sourcePose: _sourcePose) : shown.Import?.Selected;
+                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup, allowSetup: recover == null, catalogAware: _catalogAware, catalogBytes: _catalogBytes, ownerPin: _ownerPin, sourcePose: _sourcePose, hostAttempt: _hostAttempt) : shown.Import?.Selected;
                 _pending = Task.Run(() =>
                 {
                     try

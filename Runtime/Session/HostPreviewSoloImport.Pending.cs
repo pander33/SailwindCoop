@@ -1,6 +1,7 @@
 #if EMBEDDED_HOST
 using System;
 using System.Globalization;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -27,8 +28,9 @@ namespace SailwindCoop.Runtime
             {
                 if (owner == null || !owner.IsHeld(chosen.ConfigRoot))
                     throw new InvalidDataException("The selected local co-op profile changed.");
-                RequireNoPendingReceipt(stageRoot, owner.WorldRoot, chosen.SlotPath, owner.KeyPath,
-                    chosen.Slot, chosen.Lease.Slot, owner.PlayerId);
+                var link = HostedSlotLink.Read(chosen.ConfigRoot, HostThisGameFlow.NumberedSlot(chosen.Slot), chosen.Lease.Slot);
+                RequireNoPendingReceiptCore(stageRoot, owner.WorldRoot, chosen.SlotPath, owner.KeyPath,
+                    chosen.Slot, chosen.Lease.Slot, owner.PlayerId, link?.CreatedWorlds);
             }
             if (!LocalInstanceSlot.IsActiveOwnerLease(chosen.Lease))
                 throw new InvalidDataException("The selected local co-op profile changed.");
@@ -38,7 +40,11 @@ namespace SailwindCoop.Runtime
         // and a fixed fence. No current slot bytes, world images, stopped
         // leases, or paths obtained from a receipt. A receipt can *refuse*, never grant a start.
         internal static void RequireNoPendingReceipt(string stageRoot, string worldRoot, string nativePath,
-            string keyPath, int slot, int profile, Guid owner)
+            string keyPath, int slot, int profile, Guid owner) =>
+            RequireNoPendingReceiptCore(stageRoot, worldRoot, nativePath, keyPath, slot, profile, owner, null);
+
+        private static void RequireNoPendingReceiptCore(string stageRoot, string worldRoot, string nativePath,
+            string keyPath, int slot, int profile, Guid owner, List<Guid> createdWorlds)
         {
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(stageRoot, allowMissing: true);
             if (!Directory.Exists(stageRoot)) return;
@@ -62,15 +68,27 @@ namespace SailwindCoop.Runtime
                 // A foreign record or an interrupted write with no identifiable owner/slot does
                 // not belong to this selection. Once *both* independent path pins and the owner
                 // match, damaged evidence is not permission to start another import.
-                if (f.Length < 7 || (f[0] != "SWSO2" && f[0] != "SWSO3") || f[1] != slotText || f[2] != profileText ||
+                if (f.Length < 7 || (f[0] != "SWSO2" && f[0] != "SWSO3" && f[0] != "SWSO4") || f[1] != slotText || f[2] != profileText ||
                     f[3] != owner.ToString("N") || f[5] != sourcePin || f[6] != keyPin) continue;
                 string destination = Path.Combine(worldRoot, world.ToString("N"));
                 if (oversized || !SoloContentCatalogPin.IsCanonicalReceipt(f) || f[4] != world.ToString("N") ||
                     f[7] != StoppedWorldPackProof.PathPin(stage) || f[8] != StoppedWorldPackProof.PathPin(worldRoot) ||
                     f[9] != StoppedWorldPackProof.PathPin(destination) ||
                     !CanonicalPendingDigest(f[10]) || !CanonicalPendingDigest(f[11]) || !CanonicalPendingDigest(f[12]) ||
-                    world != PreparedSoloWorldImport.StageWorldId(slot, owner, f[10].ToLowerInvariant()))
+                    world != SoloActiveProof.DeriveReceiptWorldId(slot, owner, f[10].ToLowerInvariant(), f))
                     throw new InvalidDataException("The unfinished Solo import for this slot and profile has a damaged record. Hosting was not started.");
+
+                // A verified, previously attempted T08 copy is distinct from manual From Solo.
+                // Leave it fenced exactly as found, even if its activation never finished.
+                // A new nonce can never select, resume or overwrite these files. Earlier T08
+                // receipts are indistinguishable from manual copies unless the exact slot's
+                // own marker already records their world ID.
+                if (f[0] == "SWSO4" || createdWorlds?.Contains(world) == true)
+                {
+                    StoppedWorldPackCopy.RequireKnownFence(stage, CheckpointWriter.WorldPackStageMarker);
+                    using var catalog = SoloContentCatalogPin.Hold(stage, SoloContentCatalogPin.ReceiptDigest(f), fresh: false);
+                    continue;
+                }
 
                 // Stage is retained after completion. The exact proof was renamed only on
                 // activation at the destination. A later ordinary transfer/retirement of that

@@ -52,6 +52,20 @@ internal static partial class Program
             });
         }
 
+        WithMenuIL("version label stays immediately left of Teleport to boat without overlapping its button", (module, window, game) =>
+        {
+            float Constant(string name) => (float)game.Fields.Single(f => f.Name == name).Constant;
+            float buttonX = Constant("TeleportFooterX"), buttonWidth = Constant("TeleportFooterWidth");
+            float versionRight = Constant("VersionFooterRightX"), gap = Constant("VersionFooterGap");
+            Assert(gap >= 0.02f && Math.Abs(versionRight + gap - (buttonX - buttonWidth / 2f)) < 0.001f &&
+                   buttonX + buttonWidth / 2f <= 0.91f && versionRight > 0.3f,
+                "the compact pair must fit on the right of centered Back, with version's right edge before Teleport's left edge");
+            var layout = UiMethod(game, "LayoutVersionFooter");
+            Assert(UiCalls(UiMethod(game, "Show"), layout.Name) && UiCalls(layout, "set_anchor") &&
+                   UiCalls(layout, "set_localPosition") && UiCalls(layout, "set_localScale"),
+                "the actual menu refresh must right-anchor the text when Teleport is present and restore its normal position when absent");
+        });
+
         WithMenuIL("both menu buttons are inside the shared visibility gate", (module, window, game) =>
         {
             var coop = module.GetType("SailwindCoop.Runtime.CoopBehaviour");

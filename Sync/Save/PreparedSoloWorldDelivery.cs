@@ -54,7 +54,7 @@ namespace SailwindCoop.Sync
                     !CanonicalSlot(fields[2], out int profileSlot) || !LocalInstanceSlot.IsValidSlot(profileSlot) ||
                     Path.GetFileName(identity) != LocalInstanceSlot.FormatSlotFileName("coop_identity.key", profileSlot) ||
                     fields[3] != selectedOwner.ToString("N") || fields[4] != target.WorldId.ToString("N") ||
-                    target.WorldId != PreparedSoloWorldImport.StageWorldId(soloSlot, selectedOwner, selectedSourceDigest.ToLowerInvariant()) ||
+                    target.WorldId != SoloActiveProof.DeriveReceiptWorldId(soloSlot, selectedOwner, selectedSourceDigest.ToLowerInvariant(), fields) ||
                     fields[5] != selectedSourcePathPin || fields[6] != StoppedWorldPackProof.PathPin(identity) ||
                     fields[7] != StoppedWorldPackProof.PathPin(stage) ||
                     fields[8] != StoppedWorldPackProof.PathPin(target.OwnerRoot) ||

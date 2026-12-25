@@ -59,6 +59,12 @@ namespace SailwindCoop.Runtime
         // The page is a copy of the game's recovery page; these places on it were tried in game 0.39.
         private const float BodyY = 1.25f, FirstRowY = 0.82f, RowStep = 0.255f, PrimaryY = -0.48f, BackY = -0.82f, FrontZ = -0.10f;
         private const float LabelZ = -0.06f, VersionX = -0.84f, VersionY = -0.88f, VersionScale = 0.0095f;
+        // A compact pair on the right of native Back keeps the version out
+        // of the middle of the footer. Text is anchored by its right edge,
+        // so a wider version string grows away from the teleport button.
+        private const float TeleportFooterX = 0.69f, TeleportFooterWidth = 0.42f, VersionFooterGap = 0.04f;
+        private const float VersionFooterRightX = TeleportFooterX - TeleportFooterWidth * 0.5f - VersionFooterGap;
+        private const float VersionFooterScale = 0.0085f;
         private const float BodyScale = 0.013f;
         // Host setup always has five rows. Its compact, top-anchored caption must fit above row zero.
         private const int HostSetupBodyLines = 3;
@@ -894,9 +900,9 @@ namespace SailwindCoop.Runtime
             _teleportFooter = Copy(rowSource, page, () => Press(_teleportFooter));
             _teleportFooter.Root.name = "button teleport footer";
             _teleportFooter.Root.transform.localScale = Vector3.one;
-            Arrange(_teleportFooter.Root.transform, BackY, 0.18f, 0.009f);
-            _teleportFooter.Root.transform.localPosition = new Vector3(-0.65f, BackY, FrontZ);
-            SetWidth(_teleportFooter.Root.transform, 0.50f);
+            Arrange(_teleportFooter.Root.transform, BackY, 0.18f, 0.0076f);
+            _teleportFooter.Root.transform.localPosition = new Vector3(TeleportFooterX, BackY, FrontZ);
+            SetWidth(_teleportFooter.Root.transform, TeleportFooterWidth);
             _teleportFooter.Root.SetActive(false);
 
             BuildPager(rowSource, page);
@@ -2272,7 +2278,7 @@ namespace SailwindCoop.Runtime
             Entry teleport = teleportIndex < 0 ? default(Entry) : rows[teleportIndex];
             if (teleportIndex >= 0) rows.RemoveAt(teleportIndex);
             Fill(_teleportFooter, teleport);
-            _versionLabel.localPosition = new Vector3(teleportIndex < 0 ? VersionX : -0.37f, VersionY, LabelZ);
+            LayoutVersionFooter(teleportIndex >= 0);
 
             // What is always offered stays at the bottom; an open list grows downwards instead.
             int first = _rowsFromTop ? 0 : Rows - Mathf.Min(rows.Count, Rows);
@@ -2298,6 +2304,19 @@ namespace SailwindCoop.Runtime
             ShowPager();
             // Colliders of a paused world do not follow by themselves.
             if (_layoutChanged && !Physics.autoSyncTransforms) Physics.SyncTransforms();
+        }
+
+        private void LayoutVersionFooter(bool hasTeleport)
+        {
+            var label = _versionLabel.GetComponent<TextMesh>();
+            if (label != null)
+            {
+                label.anchor = hasTeleport ? TextAnchor.MiddleRight : TextAnchor.LowerLeft;
+                label.alignment = hasTeleport ? TextAlignment.Right : TextAlignment.Left;
+            }
+            _versionLabel.localPosition = new Vector3(hasTeleport ? VersionFooterRightX : VersionX,
+                hasTeleport ? BackY : VersionY, LabelZ);
+            _versionLabel.localScale = Vector3.one * (hasTeleport ? VersionFooterScale : VersionScale);
         }
 
         private void Fill(Row row, Entry entry)
