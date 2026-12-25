@@ -38,7 +38,7 @@ namespace SailwindCoop.Sync
         /// from violating vanilla and WS1 kinematic safety guards.
         /// </summary>
         internal static bool ShouldReleaseLeaderDropToVanilla(
-            bool ignoreSuppressed,
+            bool forcedDrop,
             bool sold,
             bool nailed,
             bool attached,
@@ -50,7 +50,7 @@ namespace SailwindCoop.Sync
             bool inBed,
             bool inShipyard,
             float kinematicItemsTimer)
-            => ignoreSuppressed ||
+            => forcedDrop ||
                !sold || nailed || attached || holdsSleepingCargo ||
                !playing || currentlyLoading || recovering ||
                sleeping || inBed || inShipyard ||
@@ -311,11 +311,14 @@ namespace SailwindCoop.Sync
                 if (hasEntry && !isPointerHeld && !hasHeldPointer && !inPersonalInventory && !isPendingTransition)
                 {
                     ResolveComponents(e);
+                    var irb = item.itemRigidbodyC;
                     inContainerOrStove =
                         CrateIdOf(e) > 0 ||
                         CargoPortOf(item) >= 0 ||
                         InStove(e) ||
+                        (irb != null && (irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null || irb.inStove)) ||
                         IsHanging(item) ||
+                        HangingHammocksCompat.IsHung(item) ||
                         HooksHangMoreCompat.IsAttached(item);
                 }
 

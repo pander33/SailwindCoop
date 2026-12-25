@@ -209,8 +209,9 @@ namespace SailwindCoop.Sync
         private void NotifyDropCore(GoPointer pointer, ShipItem item, ItemEntry e, Vector3 throwVelocity, bool surfacePlaced, bool ignoreSuppressed)
         {
             bool isMember = SessionGateway.IsBubbleMember();
+            bool forcedDrop = ignoreSuppressed || ForcedHandDrop.InProgress;
             var stagedDedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
-            if (!ignoreSuppressed &&
+            if (!forcedDrop &&
                 stagedDedicated?.CanCaptureStagedLeaderFreightPickup == true &&
                 !Runtime.AtomicMissionHandInClient.IsOwnFreightNativeRelease(pointer != null,
                     pointer != null && pointer.GetHeldItem() == item, LocalHand(item)) &&
@@ -248,7 +249,7 @@ namespace SailwindCoop.Sync
                 {
                     msg.Vel = Vector3.zero;   // BuildPose saw the hand→wall teleport as a velocity spike
                 }
-                else if (ignoreSuppressed || GameState.recovering)
+                else if (forcedDrop || GameState.recovering)
                 {
                     // Forced drop / recovery / orphan hand recovery: avoid leaking a stale hand-motion or
                     // teleport-delta velocity spike from BuildPose/RealItemVelocity.
@@ -304,11 +305,13 @@ namespace SailwindCoop.Sync
                     if (!PublishLegacyHookAttachment(e, nativeHook)) _pendingLegacyLampHooks[item] = nativeHook;
                     return;
                 }
-                var preProxy = item.GetItemRigidbody();
-                bool wasPuppet = preProxy != null && !preProxy.enabled;
+                var preProxy = item.itemRigidbodyC;
+                var preBody = preProxy != null ? preProxy.GetBody() : null;
+                bool wasPuppet = e.PuppetApplied ||
+                    (preProxy != null && (!preProxy.enabled || (preBody != null && !preBody.detectCollisions)));
                 bool placedAttach = IsProxyAttached(item);
                 bool releaseToVanilla = OrphanHandWatchdogPolicy.ShouldReleaseLeaderDropToVanilla(
-                    ignoreSuppressed: ignoreSuppressed,
+                    forcedDrop: forcedDrop,
                     sold: item.sold,
                     nailed: item.nailed,
                     attached: placedAttach,
@@ -326,13 +329,15 @@ namespace SailwindCoop.Sync
                 // staying kinematic for vanilla ItemRigidbody.FixedUpdate() on forced/recovery/guarded drops.
                 bool enteredCrate = EnterCrateContents(item, "host drop");
                 if (!enteredCrate) SetPuppet(item, false, releaseToVanilla: releaseToVanilla);
+                if (releaseToVanilla && !placedAttach && !enteredCrate)
+                    EnsureDynamicColTimer(preProxy, SupportWakePolicy.WakeDynamicTimerMin);
                 // F-place: only the proxy is at the attach pose yet — adopt it so the broadcast carries
                 // the wall pose instead of the hand pose (vanilla would sync the visual next FixedUpdate).
                 if (placedAttach) MoveItemToProxy(item);
-                // A forced drop of a formerly-puppeted item (e.g., promoted from member) has a stale
-                // proxy pose; sync the proxy to the item while keeping it kinematic with collisions
-                // preserved so vanilla ItemRigidbody.FixedUpdate() enforces all kinematic guards.
-                else if (ignoreSuppressed && wasPuppet && !enteredCrate)
+                // A forced drop of a formerly-puppeted item (e.g., promoted from member or wallAttachment
+                // puppet) has a stale proxy pose; sync the proxy to the item while keeping it kinematic with
+                // collisions preserved so vanilla ItemRigidbody.FixedUpdate() enforces all kinematic guards.
+                else if (forcedDrop && wasPuppet && !enteredCrate)
                     MoveProxyToItem(item, kinematic: true, Vector3.zero, preserveCollisionMode: true);
                 // The same tilt the client's drop puts back (see above): the release happens right after
                 // the item was turned to the camera's pitch. The host's own game goes on from the proxy,
@@ -343,7 +348,7 @@ namespace SailwindCoop.Sync
                 e.WasActive = false;
                 var state = BuildState(e, _clock.ServerTick);
                 state.HolderNetId = 0;
-                if (placedAttach || ignoreSuppressed || GameState.recovering)
+                if (placedAttach || forcedDrop || GameState.recovering)
                 {
                     state.Vel = Vector3.zero;
                 }
