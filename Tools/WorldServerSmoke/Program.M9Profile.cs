@@ -99,10 +99,10 @@ internal static partial class Program
             AuthenticateLoadClient(host, transport, (uint)(100 + i), ids[i], "player-" + i);
         Assert(host.PlayingCount == players, "profile clients");
         string path = Path.Combine(dir, "server.status.json"), temp = path + ".tmp";
+        // LoadPerfTransport has no socket. Measure real poll gaps with --m9-udp-load.
         var utf8 = new System.Text.UTF8Encoding(false);
         for (int i = -10; i < 150; i++)
         {
-            host.PollNetwork();
             long b = GC.GetAllocatedBytesForCurrentThread();
             long a = Stopwatch.GetTimestamp();
             var payload = host.BuildPanelStatusObject("running", 7777, 42, "profile");
@@ -113,14 +113,11 @@ internal static partial class Program
             File.Move(temp, path, overwrite: true);
             long e = Stopwatch.GetTimestamp();
             b = GC.GetAllocatedBytesForCurrentThread() - b;
-            host.PollNetwork();
-            long f = Stopwatch.GetTimestamp();
             if (i < 0) continue;
             Console.WriteLine($"collect,{players},{i},{Stopwatch.GetElapsedTime(a,c).TotalMilliseconds},,");
             Console.WriteLine($"json,{players},{i},{Stopwatch.GetElapsedTime(c,d).TotalMilliseconds},,");
             Console.WriteLine($"disk,{players},{i},{Stopwatch.GetElapsedTime(d,e).TotalMilliseconds},,");
             Console.WriteLine($"status,{players},{i},{Stopwatch.GetElapsedTime(a,e).TotalMilliseconds},{b},{json.Length}");
-            Console.WriteLine($"poll,{players},{i},{Stopwatch.GetElapsedTime(e,f).TotalMilliseconds},,");
         }
     }
 
