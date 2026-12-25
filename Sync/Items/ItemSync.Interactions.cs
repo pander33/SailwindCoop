@@ -469,15 +469,18 @@ namespace SailwindCoop.Sync
             else
             {
                 if (target.nailed) e.WasActive = false;
-                else WakeSupportedItems(target, includeSelf: true);
                 var state = BuildState(e, tick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
-                if (!target.nailed && !InCrate(target) && !ItemComponents.InStove(target) && !IsHanging(target))
+                if (!target.nailed)
                 {
-                    e.WasActive = true;
-                    e.HostMoving = true;
-                    e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.35f);
-                    InvalidateLooseCache();
+                    WakeSupportedItems(target, includeSelf: true);
+                    if (!InCrate(target) && !ItemComponents.InStove(target) && !IsHanging(target))
+                    {
+                        e.WasActive = true;
+                        e.HostMoving = true;
+                        e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.35f);
+                        InvalidateLooseCache();
+                    }
                 }
                 SessionGateway.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("nail(host) #" + e.Index + "=" + target.nailed);
