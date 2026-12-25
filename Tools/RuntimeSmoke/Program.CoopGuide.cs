@@ -68,7 +68,7 @@ internal static partial class Program
                 "Co-op Guide must never contain Thunderstore-forbidden download/upload terms: " + text);
         }
 
-        // Compact two-line toast guarantee for CoopNotifications (380x120 px).
+        // Keep guide hints compact even when notifications grow with text.
         Assert(CoopGuideContent.BeltNoticeText.Split('\n').Length <= 2 &&
                CoopGuideContent.FullBeltNoticeText.Split('\n').Length <= 2,
             "Co-op Guide toasts stay within 2 short lines");
@@ -98,6 +98,13 @@ internal static partial class Program
             bool Calls(Mono.Cecil.MethodDefinition m, string name) =>
                 m.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference call && call.Name == name);
 
+            // Notification boxes must measure every wrapped label individually rather than
+            // lay up to three notices into a fixed-height 120 px area.
+            var notice = Find("CoopNotifications", "Draw");
+            Assert(Calls(notice, "CalcHeight") && Calls(notice, "NoticeWidth") &&
+                   Calls(notice, "NoticeHeight") && Calls(notice, "NextNoticeY") &&
+                   !Calls(notice, "BeginArea"),
+                "Notification boxes grow with measured wrapped text and do not clip in a fixed-height area");
             Assert(Calls(Find("ClientBootstrapSynthesizer", "FilterBootstrapWithoutDynamicClones"), "IsGuide"),
                 "Solo export bootstrap filter strips Co-op Guide items");
             Assert(plugin.MainModule.Types.Single(t => t.Name == "ClientBootstrapSynthesizer")

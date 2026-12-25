@@ -581,6 +581,7 @@ namespace SailwindCoop.Runtime
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
                 _offeredScopedItemStreams = ack.ScopedItemStreamsV1;
+                _offeredWorldContentScrollPresentation = ack.OffersWorldContentScrollPresentation;
                 if (ack.AtomicStarterSetV1) coreFeatures |= HelloExtClientFeatures.AtomicStarterSetV1;
                 if (_offeredScopedItemStreams) coreFeatures |= HelloExtClientFeatures.ScopedItemStreamsV1;
                 string caulkCatalog = ack.DedicatedCaulkV1 && BoatDamagePatches.DedicatedCaulkReady ? NativeSailwindBuild.CaulkCatalogIdentity : "";
@@ -755,6 +756,7 @@ namespace SailwindCoop.Runtime
                     DeckCharts = DeckCharts,
                     CompleteNativeConsumption = _offeredCompleteNativeConsumption,
                     NativeWaterReceiptV3 = RequiresAtomicNativeWater,
+                    WorldContentScrollPresentation = _offeredWorldContentScrollPresentation,
                     NativeDomains = ack.NativeDomainContracts ?
                         ((_offeredCompleteNativeConsumption ? NativeDomainContract.Meals : 0) |
                         (RequiresAtomicNativeWater ? NativeDomainContract.Water : 0) |
@@ -791,6 +793,11 @@ namespace SailwindCoop.Runtime
                 !ack.HandTransfersV1 || !ack.ScopedItemStreamsV1 || !HasRequiredDedicatedProfileFlags(ack.ServerFlags))
             {
                 EndLink("dedicated-world-grant-mismatch", "The server did not grant the required Dedicated gameplay capabilities.");
+                return;
+            }
+            if (!ack.MatchesScrollPresentationGrant(_offeredWorldContentScrollPresentation))
+            {
+                EndLink("scroll-presentation-grant-mismatch", "Scroll presentation support changed during join.");
                 return;
             }
             if (ack.NativeDomainContracts != _offeredNativeDomains) { EndLink("native-contract-grant-mismatch", "Native adapter negotiation changed during join."); return; }
@@ -840,6 +847,7 @@ namespace SailwindCoop.Runtime
             SupportsExactMoneyOffers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
             SupportsHandTransfers = _offeredHandTransfers && SupportsExactMoneyOffers && ack.HandTransfersV1;
             SupportsScopedItemStreams = _offeredScopedItemStreams && ack.ScopedItemStreamsV1;
+            SupportsWorldContentScrollPresentation = _offeredWorldContentScrollPresentation && ack.WorldContentScrollPresentation;
             SupportsAtomicStarterSet = ack.AtomicStarterSetV1;
             if (ack.NativeConsumptionV1 != _offeredNativeConsumption)
             {

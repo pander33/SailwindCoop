@@ -560,6 +560,7 @@ namespace ProtocolSmoke
             TestMissionPortPolicyAcknowledgement(failures);
             TestDedicatedRiskCapabilities(failures);
             TestNativeWaterReceiptCapability(failures);
+            TestScrollPresentationCapability(failures);
             TestCargoAgeReplica(failures);
             TestCargoAgeRetirement(failures);
             if (args.Contains("--dedicated-parity-only"))

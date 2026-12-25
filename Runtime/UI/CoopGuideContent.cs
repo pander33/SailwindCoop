@@ -15,7 +15,7 @@ namespace SailwindCoop.Runtime
         internal const string GuideUrl = "https://sailwind-mp.online/guide";
         internal const string Footer = "RMB: roll up  |  Middle-click: full guide";
 
-        // Kept compact (<= 2 short lines) for CoopNotifications' 380x120 px box.
+        // Kept compact (<= 2 short lines) for the responsive Co-op notification boxes.
         internal const string BeltNoticeText = "Co-op Guide is on your belt.\nTake it in your hand to read it.";
         internal const string FullBeltNoticeText = "Belt full: free a slot and rejoin\nfor the Guide, or Escape -> Co-op -> Help.";
 

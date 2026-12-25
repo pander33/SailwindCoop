@@ -21,6 +21,7 @@ namespace SailwindCoop.WorldServer
     public sealed class WorldClientSession
     {
         public uint SessionId;
+        internal uint LastScrollPresentationRequest; // per authenticated connection; not a durable item revision
         public uint NetId;
         public Guid PlayerId;
         public string IdentityPubKeyHex = "";
@@ -142,6 +143,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsPreparedMissionDelivery;
         internal bool SupportsCrewPreparedMissionDelivery;
         internal bool SupportsReleasedMissionDelivery;
+        internal bool OfferedWorldContentScrollPresentation, SupportsWorldContentScrollPresentation;
         internal Dictionary<uint, WorldServerHost.ReleasedMissionObserverReceipt> ReleasedMissionObserverReceipts;
         internal bool SupportsPreparedMissionHistory;
         internal bool SurveyedVanillaMissionScene;

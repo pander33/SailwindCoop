@@ -14,6 +14,20 @@ namespace SailwindCoop.Sync
             item.GetType().FullName == "SailwindSignalFlares.FlareSupply") ||
             ModApiRuntime.IsWorldContentItem(prefab, item)) && PrefabIndexOf(item) == prefab;
 
+        // Same-slot WorldContent items (e.g. standalone scrolls) still need
+        // server-authoritative rendering when a member rolls/releases them.
+        // Their purchase/amount/health remain behind the existing receipt fence.
+        private static void TryApplyWorldContentScrollPresentation(ItemEntry entry, ItemDetails details,
+            bool freshHolderState)
+        {
+            if (details?.HasScroll == true &&
+                ModApiRuntime.CanMirrorWorldContentScroll(entry.PrefabIndex, entry.Item, freshHolderState))
+                ItemComponents.ApplyInstruments(entry.Item, new ItemDetails
+                {
+                    HasScroll = true, ScrollOpen = details.ScrollOpen, ScrollPage = details.ScrollPage
+                });
+        }
+
         private static int ConsumableBoxCapacity(int prefab) =>
             ModConsumable.IsPrefab(prefab) && prefab < ModConsumable.FirstUnit
                 ? ModConsumable.Capacity : ModApiRuntime.WorldContentBoxCapacity(prefab);

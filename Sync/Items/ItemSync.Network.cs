@@ -18,6 +18,7 @@ namespace SailwindCoop.Sync
             if (!IsConnectedSession) return;
             var item = pickup as ShipItem;
             if (item == null || PaidCartNativeHooks.InProgress(item)) return;
+            ForgetPublicScrollPresentationForItem(item);
             if (pointer != null && pointer.GetHeldItem() == item)
                 HooksHangMoreCompat.OnLocalPickup(item);
             if (item is ShipItemOar pickupOar) RecordRemoteOarAmount(pickupOar, -1f);
@@ -130,6 +131,7 @@ namespace SailwindCoop.Sync
             if (!IsConnectedSession) return;
             var item = pickup as ShipItem;
             if (item == null || PaidCartNativeHooks.InProgress(item)) return;
+            ForgetPublicScrollPresentationForItem(item);
             bool isMember = SessionGateway.IsBubbleMember();
             if (_pendingHeldItem == item) _pendingHeldItem = null;
             if (_rowingOar?.Item == item) FlushOarStroke();
@@ -305,6 +307,11 @@ namespace SailwindCoop.Sync
 
         public void OnItemRequest(ItemRequestMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            if (msg.Action == ItemAction.ScrollPresentation)
+            {
+                ReceiveWorldContentScrollPresentation(msg, fromPeer);
+                return;
+            }
             if (SessionGateway.IsBubbleMember())
             {
                 if (msg.Action == ItemAction.AltActivate)
@@ -839,9 +846,10 @@ namespace SailwindCoop.Sync
                 if (e.HolderNetId == actor) SetPuppet(e.Item, true);                    // keep it a clean puppet while held
             }
 
-            bool acceptClientScalars = (msg.Action == ItemAction.State || msg.Action == ItemAction.Drop) &&
+            bool freshHolderState = (msg.Action == ItemAction.State || msg.Action == ItemAction.Drop) &&
                 NativeConsumptionWire.CanApplyHolderScalars(e.NativeConsumeRevision, msg.KnownRevision) &&
-                !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision) && !IsConsumableItem(e.Item, e.PrefabIndex);
+                !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision);
+            bool acceptClientScalars = freshHolderState && !IsConsumableItem(e.Item, e.PrefabIndex);
             // A vanilla lamp burns/refuels only on the authority. Old clients send a
             // generic State immediately after LoadFuel; it must not bypass the paired commit.
             if (e.Item is ShipItemLight) msg.Health = e.Item.health;
@@ -879,6 +887,8 @@ namespace SailwindCoop.Sync
                               preserveNailedState: msg.Action == ItemAction.State);
             if (acceptClientScalars)
                 ItemComponents.Apply(e.Item, msg.Details);
+            else if (freshHolderState)
+                TryApplyWorldContentScrollPresentation(e, msg.Details, freshHolderState);
             if (msg.Action == ItemAction.Pickup)
                 EnterRemoteHeldVisual(e.Item, "host pickup #" + e.Index);
             else if (msg.Action == ItemAction.Drop)
