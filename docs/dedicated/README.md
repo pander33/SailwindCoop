@@ -1,6 +1,6 @@
 # SailwindCoop dedicated worlds and unified multiplayer: technical design
 
-This is a technical overview of the shared Dedicated and Embedded architecture. For installation, configuration, and current operating guidance, see the [dedicated server guide](../../Server/README-SERVER.md). For setup and joining as a player, use the [Player Guide](../../MULTIPLAYER_GUIDE.md). Sailwind 1.0.6 and matching protocol 144 builds are required. The public client can join Dedicated servers and host a world itself (**Co-op -> Host a world**, over LAN, VPN or Steam Relay); hosting is new and still being tested. Classic P2P is removed. Some implementation details below are historical; verify current protocol and schema values against the source.
+This is a technical overview of the shared Dedicated and Embedded architecture. For installation, configuration, and current operating guidance, see the [dedicated server guide](../../Server/README-SERVER.md). For setup and joining as a player, use the [Player Guide](../../MULTIPLAYER_GUIDE.md). Sailwind 1.0.7 and matching protocol 144 builds are required. The public client can join Dedicated servers and host a world itself (**Co-op -> Host a world**, over LAN, VPN or Steam Relay); hosting is new and still being tested. Classic P2P is removed. Some implementation details below are historical; verify current protocol and schema values against the source.
 
 ## Design documents
 

@@ -125,7 +125,7 @@ is not copied: the scene creates it and draws it again every day.
 | Belt (five slots), own and unowned loose items, crates, amounts, health and extra values | Exact, with the same item ids |
 | Vanilla missions with their cargo, owned houses | Exact |
 | Owned vessels: pose, damage, water, oakum, sails, parts and hull colours | Exact on a vanilla hull |
-| Dock ropes | On 1.0.6 and 1.0.7, a supported rope requires a unique native dock and a verified length; unresolved links refuse the copy. Older verified builds copy pose only |
+| Dock ropes | On 1.0.6+, a supported rope requires a unique native dock and a verified length; unresolved links refuse the copy. Older verified builds copy pose only |
 | Market stock | Copied when a verified vanilla snapshot exists, otherwise left out and named in the preview |
 | Other players and crews, chart drawings, logs, weather, events, shelves, mod data | Left out. The file lists these domains and the counts of excluded vessels, items and links |
 
@@ -136,8 +136,7 @@ The copy is refused, with nothing published, for:
 - an owned vessel or item without a vanilla equivalent, borrowed or inconsistent belt items, a set anchor;
 - a world that is running, changed since the checkpoint or not verifiable, a wrong player, an occupied destination or a destination inside the world.
 
-Enabling this for the current game version first needs a survey of its live scene (hulls, attachments, ports, bollards) and a load
-of the produced save in an isolated copy of the game.
+Future 1.0.x builds qualify automatically when their save/rig IL, `SavedLength` mooring layout, and semantic `level24` port/dock/hull checks match the verified contract; live acceptance still requires loading a produced save in an isolated copy of the game.
 
 ## Crash recovery acceptance tests
 
