@@ -174,10 +174,10 @@ namespace SailwindCoop.Sync
 
         private static bool SameStarterBerth(float dx, float dz) => dx * dx + dz * dz < 7f * 7f;
 
-        private static void HideForStarterConflict(ushort index, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
+        private static void HideForStarterConflict(ushort index, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard, bool notifyNetwork = true)
         {
             if (_hiddenStoredVanillaBoats.ContainsKey(index)) return;
-            HideStoredVanillaVessel(index, so, pb, shipyard);
+            HideStoredVanillaVessel(index, so, pb, shipyard, notifyNetwork);
             _conflictHiddenStarters.Add(index);
         }
 
@@ -205,7 +205,7 @@ namespace SailwindCoop.Sync
                 if (pb != null && pb.isHouse) continue;
                 bool conflict = HasActiveStarterConflict(sceneIdx, so, vessels);
                 if (conflict && so.gameObject.activeSelf)
-                    HideForStarterConflict(sceneIdx, so, pb, shipyard);
+                    HideForStarterConflict(sceneIdx, so, pb, shipyard, notifyNetwork: false);
                 else if (!conflict && _conflictHiddenStarters.Contains(sceneIdx) && UnhideStoredVanillaVessel(sceneIdx, so))
                     ShipyardSync.SetPurchaseUiVisible(pb, true);
             }
@@ -214,12 +214,12 @@ namespace SailwindCoop.Sync
         internal static bool IsHiddenStoredVanillaBoat(int sceneIndex)
             => sceneIndex > 0 && sceneIndex < FirstClonedSceneIndex && _hiddenStoredVanillaBoats.ContainsKey((ushort)sceneIndex);
 
-        internal static void HideStoredVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
+        internal static void HideStoredVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard, bool notifyNetwork = true)
         {
             if (so == null || boatIndex == 0 || boatIndex >= FirstClonedSceneIndex)
                 return;
             _conflictHiddenStarters.Remove(boatIndex);
-            UnownAndResetVanillaVessel(boatIndex, so, pb, shipyard);
+            UnownAndResetVanillaVessel(boatIndex, so, pb, shipyard, notifyNetwork: notifyNetwork);
             ShipyardSync.SetPurchaseUiVisible(pb, false);
             Rigidbody rb = so.GetComponent<Rigidbody>();
             bool prevKinematic = rb != null && rb.isKinematic;
