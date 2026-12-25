@@ -15,8 +15,7 @@ namespace SailwindCoop.Runtime
         private int _helpPageIndex;
         private int _joinedPageIndex;
 
-        private Entry HelpEntry() => new Entry("Help", OpenHelpSubPage)
-            .WithHint("Read the Co-op Guide pages and key controls");
+        private Entry HelpEntry() => new Entry("Help", OpenHelpSubPage);
 
         private void OpenHelpSubPage()
         {
@@ -48,7 +47,6 @@ namespace SailwindCoop.Runtime
             CoopGuideContent.GuidePage page = pages[_helpPageIndex];
 
             _heading = "Help";
-            _breadcrumb = "Co-op › Help";
             _helpLayout = true;
             _rowsFromTop = false;
             SetPager(_helpPageIndex, pages.Length, delta =>

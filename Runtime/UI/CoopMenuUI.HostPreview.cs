@@ -58,18 +58,9 @@ namespace SailwindCoop.Runtime
         internal bool IsCurrent(CoopBehaviour coop) =>
             _revision == coop.ClientProfileRevision && LocalInstanceSlot.IsActiveOwnerLease(_lease);
 
-        internal int WorldCount => _worlds.Length + 1;
-        internal int WorldIndex => _index;
-
         internal void NextWorld()
         {
             _index = (_index + 1) % (_worlds.Length + 1);
-            Passcode = "";
-        }
-
-        internal void PrevWorld()
-        {
-            _index = (_index + _worlds.Length) % (_worlds.Length + 1);
             Passcode = "";
         }
 
@@ -90,17 +81,7 @@ namespace SailwindCoop.Runtime
             Advertise = false;
         }
 
-        internal void PrevAccess()
-        {
-            Audience = Audience == Audience.OwnerOnly ? Audience.DirectAndSteamFriends :
-                Audience == Audience.DirectAndSteamFriends ? Audience.SteamRelayOnly :
-                Audience == Audience.SteamRelayOnly ? Audience.LanGuests :
-                Audience == Audience.LanGuests ? Audience.LocalGuests : Audience.OwnerOnly;
-            Advertise = false;
-        }
-
         internal void NextLimit() => Limit = Limit == 16 ? 2 : Limit * 2;
-        internal void PrevLimit() => Limit = Limit == 2 ? 16 : Limit / 2;
 
         internal bool TryOptions(out EmbeddedHostController.EmbeddedLanBindConfig config)
         {
