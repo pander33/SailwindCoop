@@ -510,6 +510,12 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            if (args.Contains("--hosted-slot-only"))
+            {
+                RunHostedSlotWriteBackTests(dir);
+                Console.WriteLine("Runtime hosted slot: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 && _passed > 0 ? 0 : 1;
+            }
             if (args.Contains("--host-this-game-only"))
             {
                 RunHostThisGameTests(dir);

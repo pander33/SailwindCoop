@@ -183,6 +183,9 @@ namespace SailwindCoop.WorldServer
         internal static bool IsStockMooringScene(int hull, int rope, int scene) =>
             StockAttachmentSlot(scene, out int parent, out int slot) && parent == hull && slot != 9 && slot - 1 == rope;
 
+        internal static bool IsStockAnchorScene(int hull, int scene) =>
+            StockAttachmentSlot(scene, out int parent, out int slot) && parent == hull && slot == 9;
+
         private static bool TryStockAttachment(FleetScene row, Dictionary<int, FleetScene> hulls, out Attachment link)
         {
             link = default;

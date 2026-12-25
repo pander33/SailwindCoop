@@ -195,6 +195,10 @@ namespace SailwindCoop.Sync
             private readonly byte[] _cargoPredecessor;
             private readonly byte[] _projection;
             internal string TargetPath { get; }
+            // Publishing gets the new SHA-256 after the last check and before the replacement; a throw
+            // keeps the slot. Published follows the replacement and must not throw.
+            internal Action<string> Publishing;
+            internal Action Published;
             internal const string StaleSlotMessage = "The vanilla save slot changed while preparing the export; it was not overwritten.";
 
             internal static PreparedSlot Stage(string target, bool keepPersonalBytes,
@@ -256,6 +260,18 @@ namespace SailwindCoop.Sync
                 if (_temp == null) throw new InvalidOperationException("The prepared slot is no longer available.");
                 using (AcquireVanillaSlotWriter(TargetPath))
                 {
+                    if (Publishing != null)
+                    {
+                        bool stale = false;
+                        RetryIo(() =>
+                        {
+                            byte[] current = ReadSlotFingerprint(TargetPath, keepBytes: false, out _);
+                            stale = !SameFingerprint(_predecessor, current) ||
+                                !SameFingerprint(_cargoPredecessor, ReadCargoFingerprint(TargetPath, current));
+                        });
+                        if (stale) throw new IOException(StaleSlotMessage);
+                        Publishing(BitConverter.ToString(_projection).Replace("-", "").ToLowerInvariant());
+                    }
                     string checkpoint = VanillaCargoCheckpointPath(TargetPath, _projection);
                     string retired = null;
                     bool changed = false;
@@ -300,6 +316,7 @@ namespace SailwindCoop.Sync
                     if (retired != null) DeleteTemporary(retired);
                     PruneVanillaCargoCheckpoints(TargetPath);
                 }
+                Published?.Invoke();
             }
 
             private bool RestoreCargoOrConfirmPublication(string checkpoint, string retired,

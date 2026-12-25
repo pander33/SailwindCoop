@@ -1382,7 +1382,8 @@ namespace SailwindCoop.Sync
             CurrencyRatesDto authoritativeRates,
             bool importedCurrencyRates,
             IReadOnlyList<MissionEntry> crewJournal,
-            EconomyStateMsg market)
+            EconomyStateMsg market,
+            bool hostedOwner = false)
         {
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
             SaveContainer container = SynthesizeSaveContainer(templateBytes, filtered);
@@ -1419,13 +1420,21 @@ namespace SailwindCoop.Sync
             ApplyVanillaMarketExport(container, market);
             // The server crew journal represents this player. A current in-game
             // capture takes precedence; an old empty checkpoint does not erase
-            // the owner's existing disk journal.
-            if (crewJournal != null && liveOverlay?.SavedMissions == null)
+            // the owner's existing disk journal. After hosting, the crew journal is
+            // the only truth: finished missions of the old slot must not return.
+            if (crewJournal != null && (hostedOwner || liveOverlay?.SavedMissions == null))
             {
                 var missions = new SaveMissionData[5];
                 foreach (MissionEntry m in crewJournal)
                 {
-                    if (m.MissionIndex >= missions.Length || m.PostalKind != 0) continue;
+                    if (m.MissionIndex >= missions.Length) continue;
+                    if (m.PostalKind != 0)
+                    {
+                        // The journal cannot express a Postal Expansion mission; the owner's scene can.
+                        if (hostedOwner && liveOverlay?.SavedMissions?.Length > m.MissionIndex)
+                            missions[m.MissionIndex] = liveOverlay.SavedMissions[m.MissionIndex];
+                        continue;
+                    }
                     missions[m.MissionIndex] = new SaveMissionData(m.MissionIndex, m.OriginPort, m.DestinationPort,
                         m.GoodPrefabIndex, m.GoodCount, m.TotalPrice, m.InsuranceLevel, m.Distance,
                         m.DeliveredGoods, m.DueDay);
@@ -1438,7 +1447,29 @@ namespace SailwindCoop.Sync
             EnsureLoadSafeFields(container);
             StripDynamicClonesFromSaveContainer(container);
             TryRestoreVanillaBoatAttachments(container, filtered);
+            if (hostedOwner) AddMissingStockAttachments(container, filtered);
             return SerializeContainer(container);
+        }
+
+        // The scene can have no usable gear for a boat far from the owner. The importer's stock
+        // numbering still names its anchor and ropes, so an anchored boat does not drift off in solo.
+        private static void AddMissingStockAttachments(SaveContainer container, JoinBootstrapData bootstrap)
+        {
+            if (bootstrap?.Vessels == null) return;
+            foreach (VesselRecord vessel in bootstrap.Vessels)
+            {
+                if (vessel == null || vessel.IsStored) continue;
+                int scene = vessel.PrefabIndex > 0 ? vessel.PrefabIndex : vessel.BoatIndex;
+                if (!HasVanillaHullRecord(container, scene)) continue;
+                if (vessel.AnchorSet && VanillaSaveImporter.IsStockAnchorScene(scene, scene + 9))
+                    TryAddVanillaBoatAttachment(container, vessel, scene, scene + 9, vessel.RealPos, vessel.Rot, true);
+                if (vessel.Moorings == null) continue;
+                foreach (MooringLinkDto link in vessel.Moorings)
+                    if (link != null && link.IsActive && !link.IsVesselTarget &&
+                        VanillaSaveImporter.IsStockMooringScene(scene, link.MooringIndex, scene + 1 + link.MooringIndex))
+                        TryAddVanillaBoatAttachment(container, vessel, scene, scene + 1 + link.MooringIndex,
+                            link.TargetRealPos, vessel.Rot, false);
+            }
         }
 
         private static void TryRestoreVanillaBoatAttachments(SaveContainer container, JoinBootstrapData bootstrap)

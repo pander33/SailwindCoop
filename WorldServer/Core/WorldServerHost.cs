@@ -862,6 +862,11 @@ namespace SailwindCoop.WorldServer
             => TrySaveAndDrainForMenu(EmbeddedOwnerPlayerId != Guid.Empty, stageVanilla, out error);
 
         private bool TrySaveAndDrainForMenu(bool hasOwner, Func<AtomicSaveFile.PreparedSlot> stageVanilla, out string error)
+            => TrySaveRecordAndDrain(hasOwner, stageVanilla, null, out error);
+
+        // recordStop writes into the final stop generation only; the live database never sees it.
+        private bool TrySaveRecordAndDrain(bool hasOwner, Func<AtomicSaveFile.PreparedSlot> stageVanilla,
+            Action<WorldDatabase> recordStop, out string error)
         {
             if (!hasOwner || _disposed || _finalDrainPhase != FinalDrainPhase.NotStarted)
             {
@@ -884,8 +889,13 @@ namespace SailwindCoop.WorldServer
                         return false;
                     }
                     // Keep the continuing session's checkpoint usable even if vanilla export fails.
-                    if (WriteAndPruneCheckpoint() == null)
-                        throw new IOException("The hosted world checkpoint was not written.");
+                    // It holds the live world, so publishing it is not the stop generation below.
+                    try
+                    {
+                        if (WriteAndPruneCheckpoint() == null)
+                            throw new IOException("The hosted world checkpoint was not written.");
+                    }
+                    finally { initialGeneration = Checkpoints.CurrentGeneration; }
                 }
 
                 using (var slot = stageVanilla == null ? null : stageVanilla() ??
@@ -893,10 +903,13 @@ namespace SailwindCoop.WorldServer
                 {
                     stopUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     GenerationManifest parked = null;
-                    if (slot == null || HasVesselsToPark())
+                    if (slot == null || recordStop != null || HasVesselsToPark())
                     {
-                        parked = WriteAndPruneCheckpoint(prepareSnapshot: db => PrepareMenuParkedSnapshot(db, stopUtcMs),
-                            verifyEmbeddedStop: stageVanilla == null) ??
+                        parked = WriteAndPruneCheckpoint(prepareSnapshot: db =>
+                            {
+                                PrepareMenuParkedSnapshot(db, stopUtcMs);
+                                recordStop?.Invoke(db);
+                            }, verifyEmbeddedStop: true) ??
                             throw new IOException("The hosted world stop checkpoint was not written.");
                     }
 
@@ -918,6 +931,8 @@ namespace SailwindCoop.WorldServer
                                 error += " The session is still running, but hosted stop checkpoint generation " +
                                     parked.Generation + " was already published and the continuing checkpoint could not be written: " +
                                     restoreError.Message;
+                                // A known failure leaves the writer usable. An uncertain pointer does not.
+                                if (RequiresStorageRecovery) LatchFailedMenuStop(restoreError);
                             }
                         }
                         return false;
@@ -929,12 +944,7 @@ namespace SailwindCoop.WorldServer
                 // A notification or retention hook can fail after the stop
                 // generation has become current. Never resume that live world
                 // or replace the published generation during disposal.
-                if (stageVanilla == null && (RequiresStorageRecovery || Checkpoints.CurrentGeneration != initialGeneration))
-                {
-                    _shutdownResultHandled = _draining = true;
-                    _finalDrainCleanupError = e;
-                    _finalDrainPhase = FinalDrainPhase.CleanupFailed;
-                }
+                if (RequiresStorageRecovery || Checkpoints.CurrentGeneration != initialGeneration) LatchFailedMenuStop(e);
                 error = e.Message;
                 return false;
             }
@@ -958,6 +968,13 @@ namespace SailwindCoop.WorldServer
             _finalDrainPhase = FinalDrainPhase.Saved;
             error = "";
             return true;
+        }
+
+        private void LatchFailedMenuStop(Exception e)
+        {
+            _shutdownResultHandled = _draining = true;
+            _finalDrainCleanupError = e;
+            _finalDrainPhase = FinalDrainPhase.CleanupFailed;
         }
 
         internal bool TryFinalizeShutdown(out string error)

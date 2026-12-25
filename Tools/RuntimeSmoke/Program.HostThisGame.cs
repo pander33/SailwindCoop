@@ -15,6 +15,7 @@ internal static partial class Program
         Test("HostThisGame T01: disposing an unpublished slot preserves the original bytes", () => TestUnpublishedHostSlot(root));
         RunHostedSlotBackupTests(root);
         RunHostedSlotLinkTests(root);
+        RunHostedSlotWriteBackTests(root);
         Test("HostThisGame T17: original native freight stays tracked and published after demotion", VerifyNativeFreightContinuation);
         Test("HostThisGame T17: two native issues survive journal rebuilds, dedup and partial manifests", VerifyNativeFreightIssueState);
         Test("HostThisGame T19: lure outer guard accepts only the native prefix signature", VerifyBetterFishingLureOuterContract);
