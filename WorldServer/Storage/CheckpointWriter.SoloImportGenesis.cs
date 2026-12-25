@@ -37,17 +37,24 @@ namespace SailwindCoop.WorldServer
             foreach (string name in new[] { "world-state.bin", "profiles.bin", "markets.bin", "manifest.json" })
                 CheckFile(Path.Combine(generation, name));
             CheckFile(Path.Combine(sidecars, "sidecars.pack"));
-            foreach (string name in new[] { "server.config.json", "current.manifest", StoppedWorldPackProof.SoloImportReceipt })
+            foreach (string name in new[] { "server.config.json", "current.manifest", StoppedWorldPackProof.SoloImportReceipt, WorldContentCatalog.FileName })
                 CheckFile(Path.Combine(directory, name) + AtomicStageSuffix);
             foreach (string key in WorldDatabase.PossibleCheckpointMaterializationKeys())
                 CheckFile(Path.Combine(sidecars, SanitizeFileName(key) + ".bin"));
             if (genesis != null)
+            {
+                RequireUniqueStarterProjectionNames(genesis.Sidecars.Keys);
                 foreach (string key in genesis.Sidecars.Keys)
                     CheckFile(Path.Combine(sidecars, SanitizeFileName(key) + ".bin"));
+            }
         }
 
         internal static GenerationManifest WriteFreshSoloImportGenesis(string stagedDirectory,
-            WorldDatabase genesis, ServerConfig config, byte[] neutralTemplate, out string generatedConfigDigest)
+            WorldDatabase genesis, ServerConfig config, byte[] neutralTemplate, out string generatedConfigDigest) =>
+            WriteFreshSoloImportGenesisWithCatalog(stagedDirectory, genesis, config, neutralTemplate, null, out generatedConfigDigest);
+
+        internal static GenerationManifest WriteFreshSoloImportGenesisWithCatalog(string stagedDirectory,
+            WorldDatabase genesis, ServerConfig config, byte[] neutralTemplate, byte[] catalogBytes, out string generatedConfigDigest)
         {
             string directory = Path.GetFullPath(stagedDirectory);
             if (genesis == null || config == null || genesis.WorldId != config.WorldId ||
@@ -63,6 +70,8 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("A fresh, fenced and exactly owner-bound Solo import genesis is required.");
 
             DedicatedWorldProfile.RejectRawImport(config);
+            string catalogDigest = catalogBytes == null ? null : SoloContentCatalogPin.Hash(catalogBytes);
+            SoloContentCatalogPin.RequireDatabase(genesis, catalogDigest, fresh: true);
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(directory, allowMissing: false);
             StoppedWorldPackCopy.RequireKnownFence(directory, WorldPackStageMarker);
             string prefix = Path.Combine(directory, WorldPackStageMarker);
@@ -84,6 +93,10 @@ namespace SailwindCoop.WorldServer
                 stream => stream.Write(configBytes, 0, configBytes.Length));
             writer.CreateFreshDurableCommandLayout(DedicatedWorldProfile.RequiredFeatures);
             writer.EnsureTemplate(neutralTemplate);
+            if (catalogBytes != null)
+                AtomicSaveFile.WriteNew(Path.Combine(directory, WorldContentCatalog.FileName),
+                    stream => stream.Write(catalogBytes, 0, catalogBytes.Length));
+            using var heldCatalog = SoloContentCatalogPin.Hold(directory, catalogDigest, fresh: true);
             return writer.WriteCheckpoint(genesis, Array.Empty<OperationReceiptRecord>());
         }
 
@@ -97,6 +110,7 @@ namespace SailwindCoop.WorldServer
 
         internal static string[] RequireSoloGenesisFiles(string directory, WorldDatabase state)
         {
+            RequireUniqueStarterProjectionNames(state.Sidecars.Keys);
             string generation = Path.Combine(directory, "generations", "000001");
             string sidecars = Path.Combine(generation, "sidecars");
             EmbeddedOwnedWorld.RequireUnlinkedDirectory(sidecars, allowMissing: false);

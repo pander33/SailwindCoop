@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
+using System.Linq;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using SailwindCoop.Sync;
@@ -30,6 +32,9 @@ namespace SailwindCoop.ModApi
             internal ModHandle Handle;
             internal uint Fingerprint;
             internal bool Negotiated;
+            // Preserve product keys and exact declarations: the prefab-index registry
+            // alone cannot establish the registered configuration policy later.
+            internal HostThisGameContentCatalog.Product[] Products;
             internal readonly Dictionary<int, ContentSlot> Slots = new Dictionary<int, ContentSlot>();
         }
 
@@ -76,7 +81,9 @@ namespace SailwindCoop.ModApi
                 keys.Length > 128 - ContentSlots.Count / 2 || boxes?.Length != keys.Length ||
                 units?.Length != keys.Length || capacities?.Length != keys.Length) return false;
 
-            var package = new ContentPackage { Handle = handle, Fingerprint = fingerprint };
+            var package = new ContentPackage {
+                Handle = handle, Fingerprint = fingerprint, Products = new HostThisGameContentCatalog.Product[keys.Length]
+            };
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var rows = new List<string>(keys.Length);
             for (int i = 0; i < keys.Length; i++)
@@ -95,6 +102,7 @@ namespace SailwindCoop.ModApi
                     if (ContentSlots.ContainsKey(unitId) || package.Slots.ContainsKey(unitId)) return false;
                     package.Slots.Add(unitId, new ContentSlot { Owner = package, Unit = unitId, Capacity = capacities[i], IsBox = false });
                 }
+                package.Products[i] = new HostThisGameContentCatalog.Product(keys[i], boxId, unitId, capacities[i]);
                 rows.Add(string.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}",
                     keys[i], boxes[i], units[i], capacities[i]));
             }
@@ -139,6 +147,148 @@ namespace SailwindCoop.ModApi
             UpdatePrefabFingerprint(mod.ModId, package.Fingerprint);
             return true;
         }
+
+        // Explicit consent/confirmation on the Unity main thread, never a worker or render tick.
+        internal static byte[] CaptureHostThisGameCatalog()
+        {
+            lock (Sync)
+            {
+                var registrations = BuildHandshakeRecords();
+                HostThisGameContentCatalog.RequireAnnouncedPackages(registrations, ContentMods.Keys.ToArray());
+                var packages = new HostThisGameContentCatalog.Package[ContentMods.Count];
+                int next = 0, slots = 0;
+                foreach (var package in ContentMods.Values)
+                {
+                    packages[next++] = RequireBoundHostContentPackage(package, registrations, requireDirectory: true);
+                    slots += package.Slots.Count;
+                }
+                if (slots != ContentSlots.Count) throw HostContentChanged();
+                return HostThisGameContentCatalog.Build(packages);
+            }
+        }
+
+        // The native directory may have been reconstructed with the title scene, but the
+        // actual content registration, owned templates and authored policy must still match.
+        internal static void RequireHostThisGameCatalogCurrent(byte[] captured)
+        {
+            lock (Sync)
+            {
+                var registrations = BuildHandshakeRecords();
+                HostThisGameContentCatalog.RequireAnnouncedPackages(registrations, ContentMods.Keys.ToArray());
+                var packages = new HostThisGameContentCatalog.Package[ContentMods.Count];
+                int next = 0, slots = 0;
+                foreach (var package in ContentMods.Values)
+                {
+                    packages[next++] = RequireBoundHostContentPackage(package, registrations, requireDirectory: false);
+                    slots += package.Slots.Count;
+                }
+                if (slots != ContentSlots.Count) throw HostContentChanged();
+                byte[] current = HostThisGameContentCatalog.Build(packages);
+                if (captured == null ? current != null : current == null || !captured.SequenceEqual(current))
+                    throw HostContentChanged();
+            }
+        }
+
+        private static HostThisGameContentCatalog.Package RequireBoundHostContentPackage(ContentPackage package, ModRegistrationRecord[] registrations, bool requireDirectory)
+        {
+            var handle = package?.Handle;
+            if (handle == null || package.Products == null || package.Products.Length == 0 ||
+                !HandlesById.TryGetValue(handle.ModId, out var registered) || !ReferenceEquals(registered, handle) ||
+                !ContentMods.TryGetValue(handle.ModId, out var selected) || !ReferenceEquals(selected, package))
+                throw HostContentChanged();
+            ModRegistrationRecord row = registrations.SingleOrDefault(record => record.ModId == handle.ModId);
+            if (row == null || row.ModGuid != handle.ModGuid || row.ModVersion != handle.Spec.ModVersion ||
+                row.SchemaVersion != handle.SchemaVersion || row.Requirement != ModRequirementPolicy.WorldCritical ||
+                row.ConfigFingerprint != handle.Spec.ConfigFingerprint || row.ConfigFingerprint == 0 ||
+                row.PrefabFingerprint == 0 || row.PrefabFingerprint != package.Fingerprint ||
+                (row.Flags & ModConsumable.WorldContentRegistrationFlag) == 0)
+                throw HostContentChanged();
+
+            var directory = PrefabsDirectory.instance;
+            if (requireDirectory && (directory == null || directory.directory == null || directory.shipItems == null))
+                throw HostContentChanged();
+            var expected = new HashSet<int>();
+            foreach (var product in package.Products)
+            {
+                if (product == null || !expected.Add(product.Box) ||
+                    (product.Unit != product.Box && !expected.Add(product.Unit))) throw HostContentChanged();
+            }
+            if (expected.Count != package.Slots.Count) throw HostContentChanged();
+            foreach (var id in expected)
+            {
+                if (!package.Slots.TryGetValue(id, out var slot) || !ReferenceEquals(slot.Owner, package) ||
+                    !ContentSlots.TryGetValue(id, out var bound) || !ReferenceEquals(slot, bound) ||
+                    slot.Template == null || string.IsNullOrWhiteSpace(slot.Template.name)) throw HostContentChanged();
+                var saved = slot.Template.GetComponent<SaveablePrefab>();
+                var item = slot.Template.GetComponent<ShipItem>();
+                if (saved == null || saved.prefabIndex != id || item == null || item.GetType() != slot.ItemType ||
+                    item.amount != (slot.IsBox ? slot.Capacity : 1)) throw HostContentChanged();
+                // On title, tolerate an as-yet-empty recreated registry, not a conflicting prefab.
+                GameObject native = directory != null && directory.directory != null && id < directory.directory.Length
+                    ? directory.directory[id] : null;
+                ShipItem nativeItem = directory != null && directory.shipItems != null && id < directory.shipItems.Length
+                    ? directory.shipItems[id] : null;
+                if ((requireDirectory || native != null) && native != slot.Template ||
+                    (requireDirectory || nativeItem != null) && nativeItem != item) throw HostContentChanged();
+            }
+            return new HostThisGameContentCatalog.Package(row.ModGuid, row.ModVersion, row.SchemaVersion,
+                row.ConfigFingerprint, row.PrefabFingerprint, package.Products);
+        }
+
+        // Called with the exact native SaveContainer while the Solo scene is still
+        // loaded, and again before starting its hosted copy. Lower/ordinary mod IDs
+        // are legal: the actual native binding, not the World Content catalog range,
+        // proves whether the owner can load the retained item.
+        internal static void RequireHostThisGameNativePrefabs(SaveContainer source, bool requireDirectory)
+        {
+            if (source == null || source.savedPrefabs == null)
+                throw new InvalidDataException("The native save has no verified item list.");
+            var directory = PrefabsDirectory.instance;
+            if (requireDirectory && (directory == null || directory.directory == null))
+                throw new InvalidDataException("The native item directory is unavailable. Reload the exact mods before hosting.");
+            HostThisGameContentCatalog.RequireNativePrefabBindings(source.savedPrefabs.Select(row =>
+                row == null ? (int?)null : row.prefabIndex), id => ResolveHostThisGameNativePrefab(directory, id));
+        }
+
+        private static int? ResolveHostThisGameNativePrefab(PrefabsDirectory directory, int id)
+        {
+            if (directory == null || directory.directory == null || id <= 0 || id >= directory.directory.Length)
+                return null;
+            GameObject template = directory.directory[id];
+            if (template == null) return null;
+            var saved = template.GetComponent<SaveablePrefab>();
+            var item = template.GetComponent<ShipItem>();
+            if (saved == null || saved.prefabIndex != id || item == null) return null;
+            // Old ordinary prefab registration may only populate directory. Native
+            // SaveLoadManager and ItemSync instantiate that object directly; absence
+            // from the auxiliary ShipItems lookup alone does not lose the saved item.
+            // A *different* binding there, however, is not permission to load it.
+            var cached = directory.shipItems != null && id < directory.shipItems.Length ? directory.shipItems[id] : null;
+            if (cached != null && cached != item) return null;
+            return saved.prefabIndex;
+        }
+
+        internal static SharedPrefabRegistry.HostThisGamePrefabApproval CaptureHostThisGamePrefabApproval(SaveContainer source)
+        {
+            RequireHostThisGameNativePrefabs(source, requireDirectory: true);
+            lock (Sync)
+            {
+                // Include every approved content slot, not just existing save items: a
+                // fresh starter grant (e.g. Herald Scroll) needs its projection too.
+                var expected = ContentSlots.ToDictionary(p => p.Key, p => p.Value.Owner.Handle.ModGuid);
+                return SharedPrefabRegistry.CaptureHostThisGamePrefabApproval(PrefabsDirectory.instance,
+                    source.savedPrefabs.Select(row => row.prefabIndex), expected);
+            }
+        }
+
+        internal static void ReapplyHostThisGamePrefabApproval(SharedPrefabRegistry.HostThisGamePrefabApproval approval)
+        {
+            lock (Sync)
+                SharedPrefabRegistry.ReapplyHostThisGamePrefabApproval(approval, PrefabsDirectory.instance);
+        }
+
+        private static InvalidDataException HostContentChanged() => new InvalidDataException(
+            "The local World Content registration or its item templates are missing or changed. Reload the exact mods before hosting.");
 
         internal static bool RequiresWorldContent => ContentMods.Count != 0;
 

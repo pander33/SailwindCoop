@@ -53,6 +53,7 @@ namespace SailwindCoop.Runtime
         internal bool TryStartNew(EmbeddedHostController.StandardOwnerAudience audience,
             EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "")
         {
+            _coop.EmbeddedHost?.ClearSlotTargetBeforeOrdinaryStart();
             return _coop.TryStartNewStandardEmbeddedOwnerWithAudience(audience, lanConfig, passcode);
         }
 
@@ -60,6 +61,7 @@ namespace SailwindCoop.Runtime
             EmbeddedHostController.EmbeddedLanBindConfig lanConfig = default, string passcode = "",
             SaveContainer ownerPersonalSource = null, int nativeQuestCount = 0)
         {
+            _coop.EmbeddedHost?.ClearSlotTargetBeforeOrdinaryStart();
             if (displayed?.CanContinue != true) return false;
             return _coop.TryStartContinueStandardEmbeddedOwnerWithAudience(displayed, audience, lanConfig, passcode, ownerPersonalSource, nativeQuestCount);
         }

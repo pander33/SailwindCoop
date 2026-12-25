@@ -284,7 +284,7 @@ internal static partial class Program
         M5SoloRefuses(() => f.Core("EmbeddedOwnedWorld").GetMethod("SelectCurrent", M5SoloStatic)
             .Invoke(null, new object[] { root, world, f.Key }), "staged offline");
         M5SoloRefuses(() => f.Core("PlayableWorldStartup").GetMethod("PrepareDedicated", M5SoloStatic)
-            .Invoke(null, new object[] { Path.Combine(directory, "server.config.json"), directory, directory, true }), "staged offline");
+            .Invoke(null, new object[] { Path.Combine(directory, "server.config.json"), directory, directory, true, null }), "staged offline");
     }
 
     private static void M5SoloDeliversFenced(M5SoloFixture f)
@@ -506,7 +506,7 @@ internal static partial class Program
             // This canonical active target still cannot use the Dedicated or
             // direct writer path, or a duplicate key from another slot.
             M5SoloRefuses(() => f.Core("PlayableWorldStartup").GetMethod("PrepareDedicated", M5SoloStatic)
-                .Invoke(null, new object[] { Path.Combine(cut.Destination, "server.config.json"), cut.Destination, cut.Destination, true }), "staged offline");
+                .Invoke(null, new object[] { Path.Combine(cut.Destination, "server.config.json"), cut.Destination, cut.Destination, true, null }), "staged offline");
             M5SoloRefuses(() => { using var other = (IDisposable)Activator.CreateInstance(f.Core("CheckpointWriter"), cut.Destination); },
                 "staged offline");
             string duplicateKey = Path.Combine(Path.GetDirectoryName(f.Key), "coop_identity.8.key");
@@ -601,7 +601,7 @@ internal static partial class Program
         // 1. Offline boundaries: DedicatedWorldProfile.Preflight and StoppedWorldCopyCut.Capture refuse Solo worlds.
         object cfgObj = Activator.CreateInstance(f.Core("ServerConfig"));
         M5SoloRefuses(() => f.Core("DedicatedWorldProfile").GetMethod("Preflight", M5SoloStatic)
-            .Invoke(null, new object[] { cut.Destination, cfgObj, null }), "staged offline");
+            .Invoke(null, new object[] { cut.Destination, cfgObj, null, false }), "staged offline");
         using (var stopped = (IDisposable)f.Core("CheckpointWriter").GetMethod("OpenExistingStoppedWorld", M5SoloStatic)
             .Invoke(null, new object[] { cut.Destination }))
         {
@@ -1130,7 +1130,7 @@ internal static partial class Program
             m.Body.Instructions.Any(i => i.Operand is MethodReference call && predicate(call));
         var callers = methods.Where(m => Calls(m, c =>
             (c.DeclaringType.FullName == prepared.FullName &&
-                (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded")) ||
+                (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded" || c.Name == "PrepareForEmbeddedWithCatalog")) ||
             (c.DeclaringType.FullName == delivery.FullName &&
                 (c.Name == "Prepare" || c.Name == "Deliver" || c.Name == "Activate")))).ToArray();
         const string flow = "SailwindCoop.Runtime.HostPreviewSoloImport";
@@ -1157,9 +1157,19 @@ internal static partial class Program
             "Only the explicit recovery selection reads a staged copy; no native save read or world mutation from it.");
         var pollOwners = methods.Where(m => Calls(m, c => c.DeclaringType.FullName == flow && c.Name == "Poll"))
             .Select(m => m.DeclaringType.FullName + ":" + m.Name).ToArray();
-        Assert(pollOwners.SequenceEqual(new[] { "SailwindCoop.Runtime.CoopMenuUI:TickSoloImport" }) &&
-            methods.Where(m => Calls(m, c => c.Name == "TickSoloImport")).Select(m => m.DeclaringType.FullName + ":" + m.Name)
-                .SequenceEqual(new[] { "SailwindCoop.Runtime.CoopBehaviour:Update" }), "Confirmed profile writes never run in OnGUI/Layout.");
+        const string hostFlow = "SailwindCoop.Runtime.HostThisGameFlow";
+        const string behaviour = "SailwindCoop.Runtime.CoopBehaviour";
+        string[] CallersOf(string type, string name) => methods.Where(m => Calls(m, c => c.DeclaringType.FullName == type && c.Name == name))
+            .Select(m => m.DeclaringType.FullName + ":" + m.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        // Two separate owners: a manually confirmed From Solo menu and one confirmed T08 operation.
+        // Neither first-profile commit can be reached from OnGUI/Layout or a general background worker.
+        Assert(pollOwners.OrderBy(n => n, StringComparer.Ordinal).SequenceEqual(new[] {
+                behaviour + "/HostingImport:Poll", "SailwindCoop.Runtime.CoopMenuUI:TickSoloImport" }) &&
+            CallersOf("SailwindCoop.Runtime.CoopMenuUI", "TickSoloImport").SequenceEqual(new[] { behaviour + ":Update" }) &&
+            CallersOf(hostFlow + "/IImport", "Poll").SequenceEqual(new[] { hostFlow + ":Tick" }) &&
+            CallersOf(hostFlow, "Tick").SequenceEqual(new[] { behaviour + ":TickHostThisGame" }) &&
+            CallersOf(behaviour, "TickHostThisGame").SequenceEqual(new[] { behaviour + ":Update" }),
+            "The two exact import owners may poll only their own import from the main-thread Update.");
         var twoMenus = new[] { "SailwindCoop.Runtime.CoopMenuUI", "SailwindCoop.Runtime.GameMenuUI" };
         foreach (var menu in twoMenus)
             Assert(new[] { "OpenSoloImport", "ConfirmSoloImport", "CopyRecovery", "PasteRecovery" }.All(name => methods.Any(m =>

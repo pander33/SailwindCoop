@@ -33,13 +33,14 @@ namespace SailwindCoop.Sync
         private sealed class StagedReceipt
         {
             internal readonly byte[] Bytes;
-            internal readonly string SourceDigest, Fingerprint, ConfigDigest;
+            internal readonly string SourceDigest, Fingerprint, ConfigDigest, CatalogDigest;
             internal readonly Guid World, Owner;
 
             private StagedReceipt(byte[] bytes, string[] fields, Guid world, Guid owner)
             {
                 Bytes = bytes; World = world; Owner = owner;
                 SourceDigest = fields[10]; Fingerprint = fields[11]; ConfigDigest = fields[12];
+                CatalogDigest = SoloContentCatalogPin.ReceiptDigest(fields);
             }
 
             internal static StagedReceipt Read(string stage, string identity, SoloImportDestination target,
@@ -69,7 +70,7 @@ namespace SailwindCoop.Sync
             private static string[] Fields(byte[] bytes)
             {
                 var fields = Encoding.ASCII.GetString(bytes).Split('\n');
-                if (fields.Length != 14 || fields[0] != "SWSO2" || fields[13].Length != 0)
+                if (!SoloContentCatalogPin.IsCanonicalReceipt(fields))
                     throw new InvalidDataException("The selected Solo receipt is not bound to this exact slot, stage, source and Embedded destination.");
                 return fields;
             }
@@ -267,6 +268,7 @@ namespace SailwindCoop.Sync
                     // is the only transition recognized by Owned Continue.
                     _image.RequireSame(ReadExactImage(target, _target.WorldDirectory));
                     Recheck();
+                    using var heldCatalog = SoloContentCatalogPin.Hold(_target.WorldDirectory, _receipt.CatalogDigest, fresh: true);
                     StoppedWorldPackProof.CommitSoloActivation(target, _target, _receipt.Bytes, () =>
                     {
                         _image.RequireSame(ReadExactImage(target, _target.WorldDirectory, verifyReceiptFile: false));
@@ -349,8 +351,9 @@ namespace SailwindCoop.Sync
                 _receipt.RequireSame(receiptFile);
             }
             var files = PreparedSoloWorldImport.VerifyStoppedGenesis(stopped, path, _receipt.World, _receipt.Owner,
-                _owner, _receipt.Fingerprint, _receipt.ConfigDigest, out _, out _);
-            return StoppedWorldPackCopy.FencedSoloImage.Capture(stopped, files);
+                _owner, _receipt.Fingerprint, _receipt.ConfigDigest, out _, out _, catalogDigest: _receipt.CatalogDigest);
+            using var heldCatalog = SoloContentCatalogPin.Hold(path, _receipt.CatalogDigest, fresh: true);
+            return StoppedWorldPackCopy.FencedSoloImage.Capture(stopped, files, _receipt.CatalogDigest);
         }
 
         private void Recheck()

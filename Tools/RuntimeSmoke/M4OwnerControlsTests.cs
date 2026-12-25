@@ -214,14 +214,19 @@ internal static class M4OwnerControlsTests
             object Read(string name) => type.GetProperty(name, hidden).GetValue(model);
             void Next() => type.GetMethod("NextAccess", hidden).Invoke(model, null);
             bool Valid() => (bool)type.GetMethod("TryOptions", hidden).Invoke(model, new object[] { null });
-            Assert(Read("Access").Equals("Owner only") && Valid(), "a new host defaults to no guest access");
+            Assert(Read("Access").Equals("LAN + Steam friends") && Valid() &&
+                (bool)type.GetField("Advertise", hidden).GetValue(model), "a new host defaults to LAN discovery and Steam friends");
             Assert(Read("StartLabel").Equals("Host new world"), "starts on New");
             type.GetMethod("NextWorld", hidden).Invoke(model, null);
-            Assert(Read("StartLabel").Equals("Continue") && Read("Access").Equals("Owner only"), "Continue keeps the default");
+            Assert(Read("StartLabel").Equals("Continue") && Read("Access").Equals("LAN + Steam friends") &&
+                (bool)type.GetField("Advertise", hidden).GetValue(model), "Continue keeps the discovery and friends default");
             type.GetMethod("NextWorld", hidden).Invoke(model, null);
             Assert((bool)type.GetMethod("SelectImported", hidden).Invoke(model, new object[] { worldId }) &&
-                Read("Access").Equals("Owner only"), "From Solo keeps the default");
+                Read("Access").Equals("LAN + Steam friends"), "From Solo keeps the default");
             type.GetField("Passcode", hidden).SetValue(model, "crew");
+            Next();
+            Assert(Read("Access").Equals("Owner only") && !(bool)Read("Lan") && !(bool)Read("Steam") &&
+                !(bool)type.GetField("Advertise", hidden).GetValue(model), "the owner may still explicitly close guest access");
             Next();
             Assert(Read("Access").Equals("This PC") && Valid(), "local guests must not open LAN");
             Next();
@@ -302,6 +307,12 @@ internal static class M4OwnerControlsTests
             int lanOpens = 0;
             Action noop = () => { };
             Action<Action> change = action => action();
+            Assert(Read("Access").Equals("LAN + Steam friends") && Valid() &&
+                (bool)setupType.GetField("Advertise", inst).GetValue(setup), "mixed guest access and LAN discovery are the approved default");
+            string defaultBody = Text(true);
+            Assert(Wrap(defaultBody) == defaultBody && defaultBody.Contains("LAN list on"),
+                "the new default caption fits without truncation");
+            next.Invoke(setup, null); // Explicitly select Owner only before exercising the complete existing cycle.
             string[] modes = { "Owner only", "This PC", "LAN / VPN", "Steam friends", "LAN + Steam friends" };
             for (int i = 0; i < modes.Length; i++)
             {

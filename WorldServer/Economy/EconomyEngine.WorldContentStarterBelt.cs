@@ -24,6 +24,104 @@ namespace SailwindCoop.WorldServer
                         "). Catalog-aware Solo transfer is not supported. The original save is unchanged.";
             return null;
         }
+        // A migrated native entitlement names a product, not the original issued instance.
+        // The zero value means already issued, instance unknown. All grant readers test key presence,
+        // so an absent, traded or ambiguous original item must never trigger another mint.
+        private static string SoloKey(WorldContentCatalog.Product product) =>
+            SoloMarkerPrefix + product.Mod.Registration.ModGuid + "." + product.Key;
+
+        private static Dictionary<string, WorldContentCatalog.Product> StarterMarkers(WorldContentCatalog catalog)
+        {
+            var result = new Dictionary<string, WorldContentCatalog.Product>(StringComparer.Ordinal);
+            if (catalog != null)
+                foreach (var product in catalog.Prefabs.Values)
+                {
+                    if (!product.StarterBelt) continue;
+                    string key = SoloKey(product);
+                    if (result.ContainsKey(key))
+                        throw new InvalidDataException("World Content starter marker names conflict.");
+                    result.Add(key, product);
+                }
+            return result;
+        }
+
+        internal static void ValidateSoloContent(WorldContentCatalog catalog, IDictionary<string, string> modData,
+            IEnumerable<int> prefabs)
+        {
+            var markers = StarterMarkers(catalog);
+            if (modData != null)
+                foreach (var mark in modData)
+                {
+                    if (!mark.Key.StartsWith(SoloMarkerPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!markers.TryGetValue(mark.Key, out var product) ||
+                        !int.TryParse(mark.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int prefab) ||
+                        prefab != product.Box)
+                        throw new InvalidDataException("A Solo World Content starter marker does not match the verified catalog.");
+                }
+            if (prefabs == null) return;
+            foreach (int prefab in prefabs)
+                if (prefab >= ModConsumable.FirstWorldContentPrefab && prefab <= short.MaxValue &&
+                    (catalog == null || !catalog.Prefabs.ContainsKey(prefab)))
+                    throw new InvalidDataException("A Solo World Content item (prefab " + prefab + ") is missing from the verified catalog.");
+        }
+
+        // Genesis only, never on a live world. The native slot is a single player's game,
+        // so any retained catalog starter or persisted marker proves that player's entitlement
+        // has already been fulfilled, regardless of belt, dropped, contained or missing item.
+        // Do not guess its issued instance id or change any custody fields.
+        internal static void CaptureSoloEntitlements(WorldDatabase db, Guid recipient, WorldContentCatalog catalog,
+            IDictionary<string, string> modData)
+        {
+            if (db == null || recipient == Guid.Empty || !VanillaOwnerImport.IsFreshBoundPrivateTransfer(db, recipient))
+                throw new InvalidDataException("World Content requires the exact private Solo import owner.");
+            var prefabs = new HashSet<int>(db.Items.Values.Where(item => item != null).Select(item => item.PrefabIndex));
+            ValidateSoloContent(catalog, modData, prefabs);
+            if (catalog == null) return;
+            if (!HasRoom(db)) throw new InvalidDataException("No checkpoint room for the Solo World Content catalog.");
+            db.Sidecars.Add(WorldContentCatalog.PinKey, (byte[])catalog.Digest.Clone());
+            foreach (var marker in StarterMarkers(catalog))
+            {
+                var product = marker.Value;
+                if ((modData == null || !modData.ContainsKey(marker.Key)) && !prefabs.Contains(product.Box)) continue;
+                if (!HasRoom(db)) throw new InvalidDataException("No checkpoint room for the Solo World Content entitlement.");
+                db.Sidecars.Add(Key(product.Mod.Registration.ModId, product.Key, recipient), BitConverter.GetBytes(0u));
+            }
+        }
+
+        internal static bool MatchesPin(WorldDatabase db, WorldContentCatalog catalog) =>
+            catalog?.Digest?.Length == 32 && db != null &&
+            db.Sidecars.TryGetValue(WorldContentCatalog.PinKey, out byte[] pin) && pin != null &&
+            pin.SequenceEqual(catalog.Digest);
+
+        // Write the authoritative per-owner entitlement after the native/personal/live overlays,
+        // even when the item did not follow its original owner into this export.
+        internal static void StampSoloExport(WorldDatabase db, Guid owner, WorldContentCatalog catalog,
+            IDictionary<string, string> modData, IEnumerable<int> savedPrefabs)
+        {
+            if (owner == Guid.Empty || !MatchesPin(db, catalog) || modData == null)
+                throw new InvalidDataException("The hosted World Content catalog is not verified for export.");
+            var prefabs = new HashSet<int>(savedPrefabs ?? Array.Empty<int>());
+            ValidateSoloContent(catalog, modData, prefabs);
+            var markers = StarterMarkers(catalog);
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var marker in markers)
+            {
+                var product = marker.Value;
+                string key = Key(product.Mod.Registration.ModId, product.Key, owner);
+                keys.Add(key);
+                bool issued = db.Sidecars.TryGetValue(key, out byte[] receipt);
+                if (issued && (receipt == null || receipt.Length != sizeof(uint)))
+                    throw new InvalidDataException("The hosted World Content entitlement is invalid.");
+                if (issued || prefabs.Contains(product.Box))
+                    modData[marker.Key] = product.Box.ToString(CultureInfo.InvariantCulture);
+            }
+            // Never silently forget a previously issued product if the expected mapping is missing.
+            string ownerSuffix = "." + owner.ToString("N");
+            foreach (string key in db.Sidecars.Keys)
+                if (IsReserved(key) && key.EndsWith(ownerSuffix, StringComparison.OrdinalIgnoreCase) && !keys.Contains(key))
+                    throw new InvalidDataException("The hosted World Content entitlement is not present in the pinned catalog.");
+        }
+
         internal static bool HasRoom(WorldDatabase db) => db.Sidecars.Count < WorldDatabase.MaxInlineSidecarEntries && CheckpointWriter.HasSidecarRoom(db, 1);
         internal static string Key(uint modId, string product, Guid playerId) =>
             Prefix + modId.ToString("x8", CultureInfo.InvariantCulture) + "." + product + "." + playerId.ToString("N");
@@ -53,7 +151,7 @@ namespace SailwindCoop.WorldServer
                 string marker = WorldContentStarterBeltLedger.Key(modId, product.Key, playerId);
                 if (_db.Sidecars.ContainsKey(marker)) return null;
                 if (!WorldContentStarterBeltLedger.HasRoom(_db)) return null;
-                int slot = FindEmptyStarterBeltSlot(player);
+                int slot = FindEmptyWorldContentStarterSlot(player);
                 if (slot < 0) return null;
                 uint id = PeekNextItemId();
                 if (id == 0 || id > int.MaxValue || _db.Items.ContainsKey(id)) return null;
@@ -94,7 +192,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (catalog == null || usesMod == null || playerId == Guid.Empty ||
                     !_db.Players.TryGetValue(playerId, out var player) || player == null ||
-                    !WorldContentStarterBeltLedger.HasRoom(_db) || FindEmptyStarterBeltSlot(player) < 0)
+                    !WorldContentStarterBeltLedger.HasRoom(_db) || FindEmptyWorldContentStarterSlot(player) < 0)
                     return false;
                 foreach (var product in catalog.Prefabs.Values)
                 {
@@ -111,6 +209,23 @@ namespace SailwindCoop.WorldServer
         {
             for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
             return true;
+        }
+
+        private int FindEmptyWorldContentStarterSlot(PlayerRecord player)
+        {
+            if (player.BeltItemIds == null || player.BeltItemIds.Length != 5) return -1;
+            // Guide first, then prefer the first truly empty physical slot after it. An
+            // existing/moved/dropped Guide or filled tail must never strand a free earlier slot.
+            for (int i = 0; i < player.BeltItemIds.Length; i++)
+            {
+                if (!_db.Items.TryGetValue(player.BeltItemIds[i], out var guide) || guide == null ||
+                    guide.Placement != ItemPlacementKind.PlayerBelt || guide.HolderPlayerId != player.PlayerId ||
+                    guide.SlotKey != i || !CoopGuideScrollPolicy.IsGuide(guide.PrefabIndex, guide.Amount)) continue;
+                for (int next = i + 1; next < player.BeltItemIds.Length; next++)
+                    if (IsFreeStarterBeltSlot(player, next)) return next;
+                break;
+            }
+            return FindEmptyStarterBeltSlot(player);
         }
 
         private int FindEmptyStarterBeltSlot(PlayerRecord player)

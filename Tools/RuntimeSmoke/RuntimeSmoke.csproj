@@ -152,6 +152,7 @@
     <Compile Include="..\..\Runtime\Session\ConnectionHints.cs" Link="ConnectionHints.cs" />
     <Compile Include="..\..\Runtime\Session\UpdateVersionCheck.cs" Link="UpdateVersionCheck.cs" />
     <Compile Include="..\..\Runtime\Session\PublicServerListFormat.cs" Link="PublicServerListFormat.cs" />
+    <Compile Include="..\..\Runtime\Session\HostThisGameFlow.cs" Link="HostThisGameFlow.cs" />
     <Compile Include="..\..\Runtime\Session\ClientProfileSelection.cs" Link="ClientProfileSelection.cs" />
     <Compile Include="..\..\Runtime\Session\LocalInstanceSlot.cs" Link="LocalInstanceSlot.cs" />
     <Compile Include="..\..\WorldServer\Storage\EmbeddedLocalProfilePaths.cs" Link="EmbeddedLocalProfilePaths.cs" />

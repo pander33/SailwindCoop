@@ -62,12 +62,18 @@ namespace SailwindCoop.WorldServer
             // a pending private imported owner's slot before its restore can run.
             if (!player.HasCompletedInitialSpawn && VanillaOwnerImport.HasPending(Database) &&
                 MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex)) return;
-            // Deterministic order when more than one mod defines a starter item.
+            // Herald's scroll is preferred immediately after the built-in Guide, even when
+            // another installed starter uses a smaller prefab number. Keep deterministic
+            // numeric order for the other approved products; existing grants are never moved.
             var starter = new System.Collections.Generic.List<WorldContentCatalog.Product>();
             foreach (var product in _worldContent.Prefabs.Values)
                 if (product.StarterBelt && UsesWorldContentCatalog(session, product.Mod.Registration.ModId))
                     starter.Add(product);
-            starter.Sort((a, b) => a.Box.CompareTo(b.Box));
+            starter.Sort((a, b) =>
+            {
+                int preferred = IsPreferredHeraldStarter(b).CompareTo(IsPreferredHeraldStarter(a));
+                return preferred != 0 ? preferred : a.Box.CompareTo(b.Box);
+            });
             foreach (var product in starter)
             {
                 string key = WorldContentStarterBeltLedger.Key(product.Mod.Registration.ModId, product.Key, session.PlayerId);
@@ -82,6 +88,10 @@ namespace SailwindCoop.WorldServer
             // A full belt is intentionally unchanged. The next authenticated
             // bootstrap retries before its closed snapshot, never by client mint.
         }
+
+        private static bool IsPreferredHeraldStarter(WorldContentCatalog.Product product) =>
+            string.Equals(product.Mod.Registration.ModGuid, "com.pander33.sailwind.heraldchat.content", StringComparison.Ordinal) &&
+            string.Equals(product.Key, "herald-scroll", StringComparison.Ordinal);
 
         private bool NeedsWorldContentStarterBeltGrant(WorldClientSession session)
         {

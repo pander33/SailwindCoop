@@ -1503,9 +1503,9 @@ namespace SailwindCoop.Runtime
             StartCoroutine(LeaveWorld(join));
         }
 
-        private IEnumerator LeaveWorld(System.Action join, MainMenuExitApproval approved = null)
+        private IEnumerator LeaveWorld(System.Action join, MainMenuExitApproval approved = null, SoloHostDeparture hosting = null)
         {
-            bool returningToMenu = join == null;
+            bool returningToMenu = join == null && hosting == null;
             bool stoppedEmbedded = approved?.Mode == MainMenuExitMode.EmbeddedHost;
             bool borrowedScene = stoppedEmbedded || (approved?.Mode ?? CurrentMainMenuExitMode) == MainMenuExitMode.DedicatedGuest;
             object borrowedTitle = null;
@@ -1513,6 +1513,7 @@ namespace SailwindCoop.Runtime
             long stoppedTicket = stoppedClient?.JoinTicket ?? 0L;
             void DepartureFailed(string message)
             {
+                hosting?.Fail(message);
                 if (borrowedTitle != null)
                 {
                     if (IsExpectedBorrowedTitle(borrowedTitle)) HoldFailedBorrowedTitle();
@@ -1521,6 +1522,13 @@ namespace SailwindCoop.Runtime
                 else if (OwnsMainMenuExit(approved) && _mainMenuExitCommitted && EmbeddedHost?.RetainsHostedWorld == false &&
                     ReferenceEquals(Dedicated, stoppedClient) && (Dedicated?.JoinTicket ?? 0L) == stoppedTicket)
                     HoldFailedBorrowedTitle();
+            }
+            if (hosting != null && (!GameState.playing || GameState.currentlyLoading || CurrentMainMenuExitMode != MainMenuExitMode.Solo))
+            {
+                // The old consent no longer owns this scene. Report only T08's result;
+                // do not abort an unrelated native load, session or reconnect.
+                hosting.Fail("The single-player game is no longer open. Hosting stopped.");
+                yield break;
             }
             StartMenu previousMenu = UnityEngine.Object.FindObjectOfType<StartMenu>();
             // Never destroy a native save iterator. A stopped Embedded world
@@ -1534,6 +1542,9 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
 
+            // The save may have finished several frames ago. Never unload a replacement
+            // scene, slot or profile just because the previously selected game was saved.
+            if (hosting != null && !hosting.CanUnload()) yield break;
             if (approved != null) CommitBoundMainMenuDeparture();
             if (borrowedScene) borrowedTitle = BeginBorrowedTitleReturn();
 
@@ -1543,6 +1554,8 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
 
+            Notice(hosting != null ? "Returning to the title..." :
+                _returningToMainMenu ? "Returning to the main menu..." : "Leaving this world to join...");
             if (borrowedScene)
             {
                 if (!TryRunBorrowedTitleReload(borrowedTitle, ReloadGameScenes)) yield break;
@@ -1554,7 +1567,24 @@ namespace SailwindCoop.Runtime
             }
 
             bool title = false;
-            yield return WaitForFreshNativeTitle(previousMenu, returningToMenu || borrowedScene, ready => title = ready);
+            var wait = WaitForFreshNativeTitle(previousMenu, returningToMenu || borrowedScene || hosting != null, ready => title = ready);
+            if (hosting == null) yield return wait;
+            else
+            {
+                using (wait as System.IDisposable)
+                {
+                    while (true)
+                    {
+                        if (AnotherActionAtFreshTitle(previousMenu))
+                        {
+                            hosting.Fail("Another game or server was selected. Hosting stopped.");
+                            yield break; // Do not cancel or alter the player's incoming game.
+                        }
+                        if (!wait.MoveNext()) break;
+                        yield return wait.Current;
+                    }
+                }
+            }
             if (borrowedScene && !IsExpectedBorrowedTitle(borrowedTitle)) yield break;
             if (!title)
             {
@@ -1569,13 +1599,107 @@ namespace SailwindCoop.Runtime
             if (approved != null) ForgetSteamJoinRequests();
             Plugin.Logger.LogInfo("[Coop] Back on the title screen");
             ClearNotice();
-            if (join != null) Guarded("Join after leaving the world", join);
+            if (hosting != null) hosting.Arrive();
+            else if (join != null) Guarded("Join after leaving the world", join);
         }
 
-        private void SaveOwnWorldBeforeJoin(System.Action join)
+        private bool AnotherActionAtFreshTitle(StartMenu previousMenu)
+        {
+            if (!GameState.currentlyLoading && !GameState.playing && _pendingWorldJoin == null &&
+                _activeJoinTarget == null && _sessionJoinTarget == null && _ownerJoin == null &&
+                !IsDedicatedActive && EmbeddedHost?.RetainsHostedWorld != true) return false;
+            // Do not mistake the outgoing scene's remaining flags for a title action.
+            var current = UnityEngine.Object.FindObjectOfType<StartMenu>();
+            return current != null && !ReferenceEquals(current, previousMenu);
+        }
+
+        // A confirmed solo departure has two handoffs: after the native save and on a fresh,
+        // ready title. Cancelling or unwinding a coroutine must also resolve this request.
+        private sealed class SoloHostDeparture
+        {
+            private readonly System.Func<bool> _afterSaved, _beforeUnload;
+            private readonly System.Action _atTitle;
+            private readonly System.Action<string> _failed;
+            private bool _ended, _saved, _unloadChecked;
+
+            internal SoloHostDeparture(System.Func<bool> afterSaved, System.Func<bool> beforeUnload, System.Action atTitle, System.Action<string> failed)
+            {
+                _afterSaved = afterSaved;
+                _beforeUnload = beforeUnload;
+                _atTitle = atTitle;
+                _failed = failed;
+            }
+
+            internal bool AcceptSave()
+            {
+                if (_ended || _saved) return false;
+                if (_afterSaved()) return _saved = true;
+                _ended = true; // The operation has already refused this slot/profile.
+                return false;
+            }
+
+            internal bool CanUnload()
+            {
+                if (_ended || _unloadChecked) return false;
+                _unloadChecked = true;
+                if (_saved && _beforeUnload()) return true;
+                Fail("The loaded slot or local profile changed before leaving. Hosting stopped.");
+                return false;
+            }
+
+            internal void Arrive()
+            {
+                if (_ended) return;
+                _atTitle();
+                _ended = true;
+            }
+
+            internal void Fail(string reason)
+            {
+                if (_ended) return;
+                _ended = true;
+                _failed(reason);
+            }
+
+            // Unity schedules nested enumerators separately. Observe each one so a native
+            // title check that throws cannot strand the outer request waiting for its callback.
+            internal IEnumerator Observe(IEnumerator steps, bool outermost = true)
+            {
+                try
+                {
+                    while (!_ended)
+                    {
+                        object current;
+                        try
+                        {
+                            if (!steps.MoveNext()) break;
+                            current = steps.Current;
+                        }
+                        catch (System.Exception e) { Fail("Could not finish hosting this game: " + e.Message); break; }
+                        yield return current is IEnumerator inner ? Observe(inner, false) : current;
+                    }
+                }
+                finally
+                {
+                    try { (steps as System.IDisposable)?.Dispose(); }
+                    finally { if (outermost) Fail("Hosting stopped before the title screen was ready."); }
+                }
+            }
+        }
+
+        private void SaveOwnWorldForHosting(System.Func<bool> afterSaved, System.Func<bool> beforeUnload,
+            System.Action atFreshTitle, System.Action<string> failed)
+        {
+            var hosting = new SoloHostDeparture(afterSaved, beforeUnload, atFreshTitle, failed);
+            try { SaveOwnWorldBeforeJoin(null, hosting); }
+            catch (System.Exception e) { hosting.Fail("Could not start hosting this game: " + e.Message); }
+        }
+
+        private void SaveOwnWorldBeforeJoin(System.Action join, SoloHostDeparture hosting = null)
         {
             if (SaveLoadManager.instance == null || !SaveLoadManager.readyToSave || GameState.inBed != null || GameState.currentShipyard || GameState.recovering)
             {
+                if (hosting != null) { hosting.Fail("Cannot save this world now. Your game has not been closed."); return; }
                 CancelWorldJoin();
                 Notice("Cannot save this world now. Leave bed/shipyard and try again; your world is unchanged.");
                 return;
@@ -1588,6 +1712,7 @@ namespace SailwindCoop.Runtime
             {
                 if (LocalSaveState.HostSaveBusy())
                 {
+                    if (hosting != null) { hosting.Fail("A save is in progress. Wait for it to finish before hosting."); return; }
                     CancelWorldJoin();
                     Notice("A save is already in progress. Wait for it to finish, then try joining again.");
                     return;
@@ -1595,18 +1720,32 @@ namespace SailwindCoop.Runtime
                 path = SaveSlots.GetCurrentSavePath();
                 before = System.IO.File.Exists(path) ? System.IO.File.GetLastWriteTimeUtc(path) : System.DateTime.MinValue;
                 oldLength = System.IO.File.Exists(path) ? new System.IO.FileInfo(path).Length : -1;
-                GameMenuPause.BeginOwnSaveHold();
+                if (!GameMenuPause.BeginOwnSaveHold(hosting) && hosting != null)
+                {
+                    hosting.Fail("A save is in progress. Wait for it to finish before hosting.");
+                    return;
+                }
                 SaveLoadManager.instance.SaveGame(compressed: true);
             }
             catch (System.Exception e)
             {
-                GameMenuPause.EndOwnSaveHold(restorePause: true);
+                GameMenuPause.EndOwnSaveHold(restorePause: true, owner: hosting);
+                if (hosting != null) { hosting.Fail("Could not start saving your game: " + e.Message); return; }
                 CancelWorldJoin();
                 Notice("Could not start saving your world: " + e.Message + ". Your world was not left.");
                 return;
             }
             _waitingForOwnSave = true;
-            StartCoroutine(CompleteOwnSave(path, before, oldLength, prevEmbeddedSaveSeq, join));
+            var steps = CompleteOwnSave(path, before, oldLength, prevEmbeddedSaveSeq, join, hosting);
+            if (hosting == null) { StartCoroutine(steps); return; }
+            try
+            {
+                if (StartCoroutine(hosting.Observe(steps)) != null) return;
+            }
+            catch (System.Exception e) { hosting.Fail("Could not wait for your save: " + e.Message); }
+            _waitingForOwnSave = false;
+            GameMenuPause.EndOwnSaveHold(restorePause: true, owner: hosting);
+            hosting.Fail("Could not wait for your save. Hosting stopped.");
         }
 
         internal static bool ConfirmEmbeddedFallbackSave(string path, int previousSequence, int currentSequence, bool saveFailed)
@@ -1617,9 +1756,10 @@ namespace SailwindCoop.Runtime
             return AtomicSaveFile.LooksLikeValidSaveFile(path);
         }
 
-        private IEnumerator CompleteOwnSave(string path, System.DateTime before, long oldLength, int prevEmbeddedSaveSeq, System.Action join)
+        private IEnumerator CompleteOwnSave(string path, System.DateTime before, long oldLength, int prevEmbeddedSaveSeq,
+            System.Action join, SoloHostDeparture hosting = null)
         {
-            bool written = false;
+            bool written = false, mayLeave = false;
             try
             {
                 written = ConfirmEmbeddedFallbackSave(path, prevEmbeddedSaveSeq, SavePatches.EmbeddedFallbackSaveSeq,
@@ -1649,21 +1789,34 @@ namespace SailwindCoop.Runtime
                         catch (System.Exception e) { written = false; Plugin.Logger.LogError("[Coop] Save verification failed: " + e); }
                     }
                 }
+                mayLeave = written && (hosting == null || hosting.AcceptSave());
             }
             finally
             {
                 _waitingForOwnSave = false;
-                GameMenuPause.EndOwnSaveHold(restorePause: !written);
+                GameMenuPause.EndOwnSaveHold(restorePause: !mayLeave, owner: hosting);
             }
-            if (!written)
+            if (!mayLeave)
             {
                 _leavingWorld = false;
+                if (hosting != null)
+                {
+                    hosting.Fail("Your game could not be confirmed saved. Hosting stopped and your game remains open.");
+                    yield break;
+                }
                 CancelWorldJoin();
                 Notice("Your world could not be confirmed saved. The join stopped and the current world remains open.");
                 yield break;
             }
             _leavingWorld = true;
-            StartCoroutine(LeaveWorld(join));
+            if (hosting == null) StartCoroutine(LeaveWorld(join));
+            else
+            {
+                // Keep both operations under the same observed coroutine. Release only this
+                // departure's fence if Unity interrupts it before the title handoff.
+                try { yield return LeaveWorld(null, hosting: hosting); }
+                finally { _leavingWorld = false; }
+            }
         }
 
         private static bool Guarded(string what, System.Action action)
@@ -1686,7 +1839,6 @@ namespace SailwindCoop.Runtime
             _loadedDedicatedWorldCopy = false;
             InvalidateLoadedHostWorld();
             RestoreDedicatedSlotState();
-            Notice(_returningToMainMenu ? "Returning to the main menu..." : "Leaving this world to join...");
         }
 
         // The game sets these while a world runs and never clears them, because it never leaves a world.

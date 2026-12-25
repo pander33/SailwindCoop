@@ -25,6 +25,39 @@ namespace SailwindCoop.Runtime
         // Null: a world without a slot of its own. No slot is ever written then.
         internal HostedSlotTarget SlotTarget { get; set; }
 
+        internal void ClearSlotTargetBeforeOrdinaryStart()
+        {
+            // A rejected start must not detach the target of a game that is still running.
+            if (!RetainsHostedWorld) SlotTarget = null;
+        }
+
+        // Called only when the confirmation opens, on the main thread. The final stop will
+        // take a fresh snapshot after applying the owner's last state.
+        internal bool TryCountHostedSlotLeftBehind(out int boats, out int items)
+        {
+            boats = items = 0;
+            if (SlotTarget == null || RecoveryRequired || _menuStopInProgress || _releasing) return false;
+            try
+            {
+                var link = _activeOwnerLink;
+                return link?.Published == true && MatchesOwnerRoute(link.Owner, link.Ticket, out var scope) &&
+                    _publishedOwnerScope.Equals(scope) &&
+                    _startCandidates.TryCaptureOwnerPreview(link.Owner.Candidate, out var source) &&
+                    TryCountHostedSlotSnapshot(source, out boats, out items);
+            }
+            catch (Exception e) { LogHostedSlot("Could not read the hosted world for the stop preview: " + e.Message); return false; }
+        }
+
+        internal static bool TryCountHostedSlotSnapshot(OwnerExportSource source, out int boats, out int items)
+        {
+            boats = items = 0;
+            if (source?.World == null || source.Owner == Guid.Empty) return false;
+            var view = OwnerExportView.Create(source.World, source.Owner);
+            boats = view.LeftVessels.Count;
+            items = view.LeftItems.Count;
+            return true;
+        }
+
         private sealed class HostedSlotWrite
         {
             internal Func<AtomicSaveFile.PreparedSlot> Stage;
@@ -73,7 +106,7 @@ namespace SailwindCoop.Runtime
         {
             // These are the bytes Publish compares the slot with, so nothing can slip in between.
             if (!IsSource(target, current)) throw new IOException(ChangedSlotMessage);
-            byte[] save = WorldPackExporter.BuildHostedSave(view, source.Owner, source.TemplateBytes, current, scene);
+            byte[] save = WorldPackExporter.BuildHostedSaveWithCatalog(view, source.Owner, source.TemplateBytes, current, scene, source.Catalog);
             if (!HostedSlotVerifier.Matches(save, view, out string difference))
                 throw new InvalidDataException("The prepared save does not match the hosted game (" + difference +
                     "). Your save was not overwritten.");

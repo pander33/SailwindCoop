@@ -108,7 +108,7 @@ internal static partial class Program
         using (new FileStream(f.Key, FileMode.Open, FileAccess.Read, FileShare.None))
         {
             object standalone = f.Core("PlayableWorldStartup").GetMethod("PrepareDedicated", M5SoloStatic).Invoke(null,
-                new object[] { Path.Combine(destination, "server.config.json"), destination, destination, true });
+                new object[] { Path.Combine(destination, "server.config.json"), destination, destination, true, null });
             using var running = M5SoloOpenOrdinaryOwner(f, standalone);
             object db = running.GetType().GetProperty("Database", M5SoloInstance).GetValue(running, null);
             object remainder = f.Core("VanillaOwnerImport").GetMethod("ReadPendingPrivateRecipientForTransfer", M5SoloStatic)

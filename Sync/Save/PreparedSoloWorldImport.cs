@@ -26,14 +26,14 @@ namespace SailwindCoop.Sync
         {
             internal readonly int SaveSlot, ProfileSlot;
             internal readonly Guid Recipient, WorldId;
-            internal readonly string SourceDigest, SourcePathPin, WorldName, StageDirectory, EmbeddedDestination;
+            internal readonly string SourceDigest, SourcePathPin, WorldName, StageDirectory, EmbeddedDestination, CatalogDigest;
 
             internal Intent(int saveSlot, int profileSlot, Guid recipient, Guid world, string digest, string sourcePathPin,
-                string title, string stage, SoloImportDestination destination)
+                string title, string stage, SoloImportDestination destination, string catalogDigest)
             {
                 SaveSlot = saveSlot; ProfileSlot = profileSlot; Recipient = recipient; WorldId = world;
                 SourceDigest = digest; SourcePathPin = sourcePathPin; WorldName = title; StageDirectory = stage;
-                EmbeddedDestination = destination?.WorldDirectory;
+                EmbeddedDestination = destination?.WorldDirectory; CatalogDigest = catalogDigest;
             }
         }
 
@@ -41,20 +41,23 @@ namespace SailwindCoop.Sync
         private readonly EmbeddedLocalOwnerPin _owner;
         private readonly Func<bool> _stillSelected;
         private readonly SoloImportDestination _destination;
+        private readonly byte[] _catalogBytes;
+        private readonly bool _catalogAware;
         private FileStream _primary, _identity;
         private bool _operationActive;
         internal Intent Preview { get; }
 
         private PreparedSoloWorldImport(FileStream primary, FileStream identity, EmbeddedLocalOwnerPin owner,
             Func<bool> stillSelected, int saveSlot, int profileSlot, string root, string title, string sourceDigest,
-            string trustedEmbeddedWorldsRoot)
+            string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware)
         {
+            _catalogBytes = catalogBytes; _catalogAware = catalogAware;
             _primary = primary; _identity = identity; _owner = owner; _stillSelected = stillSelected;
             Guid worldId = StageWorldId(saveSlot, owner.PlayerId, sourceDigest);
             if (trustedEmbeddedWorldsRoot != null)
                 _destination = SoloImportDestination.Select(trustedEmbeddedWorldsRoot, worldId, primary.Name, identity.Name);
             Preview = new Intent(saveSlot, profileSlot, owner.PlayerId, worldId, sourceDigest,
-                StoppedWorldPackProof.PathPin(primary.Name), title, ReservedStagePath(root, worldId), _destination);
+                StoppedWorldPackProof.PathPin(primary.Name), title, ReservedStagePath(root, worldId), _destination, catalogBytes == null ? null : SoloContentCatalogPin.Hash(catalogBytes));
         }
 
         // The future owner controller must obtain the trusted directory from
@@ -67,7 +70,7 @@ namespace SailwindCoop.Sync
             int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot, Guid confirmedRecipient, string stagingRoot,
             string worldName, Func<bool> selectedSoloStillCurrent) =>
             PrepareCore(trustedVanillaSlotDirectory, selectedSlotPrimary, selectedSaveSlot, selectedConfigRoot,
-                selectedProfileSlot, confirmedRecipient, stagingRoot, worldName, selectedSoloStillCurrent, null);
+                selectedProfileSlot, confirmedRecipient, stagingRoot, worldName, selectedSoloStillCurrent, null, null, false);
 
         // A distinct explicit selection of the eventual ordinary Embedded
         // destination. It still only stages; the source and staged genesis
@@ -81,12 +84,26 @@ namespace SailwindCoop.Sync
                 throw new InvalidDataException("Select the independently verified Embedded worlds root.");
             return PrepareCore(trustedVanillaSlotDirectory, selectedSlotPrimary, selectedSaveSlot, selectedConfigRoot,
                 selectedProfileSlot, confirmedRecipient, stagingRoot, worldName, selectedSoloStillCurrent,
-                trustedEmbeddedWorldsRoot);
+                trustedEmbeddedWorldsRoot, null, false);
+        }
+
+        internal static PreparedSoloWorldImport PrepareForEmbeddedWithCatalog(string trustedVanillaSlotDirectory,
+            string selectedSlotPrimary, int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot,
+            Guid confirmedRecipient, string stagingRoot, string worldName, string trustedEmbeddedWorldsRoot,
+            Func<bool> selectedSoloStillCurrent, byte[] catalogBytes)
+        {
+            if (string.IsNullOrWhiteSpace(trustedEmbeddedWorldsRoot))
+                throw new InvalidDataException("Select the independently verified Embedded worlds root.");
+            // Detach from caller-owned memory before preview or worker handoff. No external file input.
+            if (catalogBytes != null) { SoloContentCatalogPin.Hash(catalogBytes); catalogBytes = (byte[])catalogBytes.Clone(); }
+            return PrepareCore(trustedVanillaSlotDirectory, selectedSlotPrimary, selectedSaveSlot, selectedConfigRoot,
+                selectedProfileSlot, confirmedRecipient, stagingRoot, worldName, selectedSoloStillCurrent,
+                trustedEmbeddedWorldsRoot, catalogBytes, true);
         }
 
         private static PreparedSoloWorldImport PrepareCore(string trustedVanillaSlotDirectory, string selectedSlotPrimary,
             int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot, Guid confirmedRecipient, string stagingRoot,
-            string worldName, Func<bool> selectedSoloStillCurrent, string trustedEmbeddedWorldsRoot)
+            string worldName, Func<bool> selectedSoloStillCurrent, string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware)
         {
             if (selectedSaveSlot < CoopSettingsLogic.MinSaveSlot || selectedSaveSlot > CoopSettingsLogic.MaxVanillaSaveSlot ||
                 CoopSettingsLogic.IsDedicatedCoopSlot(selectedSaveSlot) || !LocalInstanceSlot.IsValidSlot(selectedProfileSlot) ||
@@ -132,7 +149,7 @@ namespace SailwindCoop.Sync
                     throw new InvalidDataException("The selected existing local identity does not match the confirmed recipient.");
                 var digest = ReadSourceDigest(primary);
                 var preparation = new PreparedSoloWorldImport(primary, identity, owner, selectedSoloStillCurrent,
-                    selectedSaveSlot, selectedProfileSlot, root, title, digest, trustedEmbeddedWorldsRoot);
+                    selectedSaveSlot, selectedProfileSlot, root, title, digest, trustedEmbeddedWorldsRoot, catalogBytes, catalogAware);
                 preparation.RecheckSelection();
                 return preparation;
             }
@@ -165,12 +182,13 @@ namespace SailwindCoop.Sync
 
                     byte[] bytes = ReadApprovedBytes();
                     var trustedLocal = WorldPackExporter.ReadTrustedLocalSave(bytes);
-                    var written = WorldPackExporter.StageVerifiedPrivateSolo(trustedLocal, bytes, path,
-                        Preview.WorldId, Preview.WorldName, _owner, () =>
-                        {
-                            RecheckSelection();
-                            CreateFencedStage(path);
-                        }, out string expectedConfig);
+                    void Reserve() { RecheckSelection(); CreateFencedStage(path); }
+                    string expectedConfig;
+                    var written = _catalogAware
+                        ? WorldPackExporter.StageVerifiedPrivateSoloWithCatalog(trustedLocal, bytes, path,
+                            Preview.WorldId, Preview.WorldName, _owner, Reserve, _catalogBytes, out expectedConfig)
+                        : WorldPackExporter.StageVerifiedPrivateSolo(trustedLocal, bytes, path,
+                            Preview.WorldId, Preview.WorldName, _owner, Reserve, out expectedConfig);
                     using var stage = CheckpointWriter.OpenExistingStoppedWorld(path);
                     string fingerprint = written.DurableFingerprint();
                     VerifyGenesis(stage, fingerprint, expectedConfig, out _, out _);
@@ -209,17 +227,18 @@ namespace SailwindCoop.Sync
         private void VerifyGenesis(CheckpointWriter stage, string expectedFingerprint, string expectedConfig,
             out string fingerprint, out string digest, string temporaryReceipt = null) =>
             VerifyStoppedGenesis(stage, Preview.StageDirectory, Preview.WorldId, Preview.Recipient, _owner,
-                expectedFingerprint, expectedConfig, out fingerprint, out digest, Preview.WorldName, temporaryReceipt);
+                expectedFingerprint, expectedConfig, out fingerprint, out digest, Preview.WorldName, temporaryReceipt, Preview.CatalogDigest);
 
         internal static string[] VerifyStoppedGenesis(CheckpointWriter stage, string expectedPath, Guid world, Guid recipient,
             EmbeddedLocalOwnerPin owner, string expectedFingerprint, string expectedConfig, out string fingerprint,
-            out string digest, string expectedTitle = null, string temporaryReceipt = null)
+            out string digest, string expectedTitle = null, string temporaryReceipt = null, string catalogDigest = null)
         {
             string path = stage.RequireSoloImportStoppedLease();
             if (!string.Equals(path, expectedPath, EmbeddedLocalOwnerPin.PathComparison) ||
                 !DedicatedWorldProfile.HasCurrentMarker(path))
                 throw new InvalidDataException("Select the checked private Solo import stage.");
-            RequireStageEntries(path, temporaryReceipt);
+            RequireStageEntries(path, temporaryReceipt, catalogDigest != null);
+            using var catalog = SoloContentCatalogPin.Hold(path, catalogDigest, fresh: true);
             // Pin these exact critical root files while the common readers
             // verify their bytes. Matching bytes through an alias are not
             // custody of a new self-contained stage.
@@ -249,6 +268,7 @@ namespace SailwindCoop.Sync
                 throw new InvalidDataException("The new Solo import has no verified current genesis for the selected recipient.");
             DedicatedWorldProfile.RequirePlayableCheckpoint(db, current);
             owner.RequireExistingOrigin(db);
+            SoloContentCatalogPin.RequireDatabase(db, catalogDigest, fresh: true);
             var files = CheckpointWriter.RequireSoloGenesisFiles(path, db);
             CheckpointWriter.ReadCheckpointTemplate(path, current, out _);
             fingerprint = current.DurableFingerprint();
@@ -259,17 +279,18 @@ namespace SailwindCoop.Sync
 
         private byte[] Receipt(string fingerprint, string configDigest) =>
             _destination != null ? _destination.EncodeStagedProof(Preview.SaveSlot, Preview.ProfileSlot, Preview.Recipient,
-                _primary.Name, _identity.Name, Preview.StageDirectory, Preview.SourceDigest, fingerprint, configDigest) :
+                _primary.Name, _identity.Name, Preview.StageDirectory, Preview.SourceDigest, fingerprint, configDigest, Preview.CatalogDigest) :
             Encoding.ASCII.GetBytes(ReceiptTag + "\n" + Preview.SaveSlot.ToString(CultureInfo.InvariantCulture) + "\n" +
                 Preview.ProfileSlot.ToString(CultureInfo.InvariantCulture) + "\n" + Preview.Recipient.ToString("N") + "\n" + Preview.WorldId.ToString("N") + "\n" +
                 Preview.SourceDigest + "\n" + fingerprint + "\n" + configDigest + "\n");
 
-        private static void RequireStageEntries(string path, string temporaryReceipt)
+        private static void RequireStageEntries(string path, string temporaryReceipt, bool hasCatalog)
         {
             foreach (string entry in Directory.EnumerateFileSystemEntries(path))
             {
                 string name = Path.GetFileName(entry);
                 if (!GenesisFiles.Contains(name, StringComparer.Ordinal) &&
+                    !(hasCatalog && name == WorldContentCatalog.FileName) &&
                     !string.Equals(entry, temporaryReceipt, EmbeddedLocalOwnerPin.PathComparison))
                     throw new InvalidDataException("The stopped Solo import contains an unexpected root entry.");
                 if (name != "generations" && !CheckpointWriter.IsRegularCheckpointEntry(entry))

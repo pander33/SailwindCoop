@@ -6,6 +6,7 @@ internal static partial class Program
 {
     private static void RunHostThisGameTests(string root)
     {
+        RunHostThisGameFlowTests(root);
         RunOwnerPersonalOverlayTests();
         RunLegacyGuestCharacterTests(root);
         M4OwnerControlsTests.RunHostThisGame(Test);

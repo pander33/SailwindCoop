@@ -879,6 +879,10 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger.ReportError("[Coop] Avatar catalog tick failed", e, ref _avatarFailures);
             }
 
+#if EMBEDDED_HOST
+            // A broken or closed menu must not strand a confirmed operation.
+            TickHostThisGame();
+#endif
             try
             {
                 _gameMenu?.Tick();
@@ -1259,6 +1263,9 @@ namespace SailwindCoop.Runtime
 
         private void OnDestroy()
         {
+#if EMBEDDED_HOST
+            CancelHostThisGameOnShutdown();
+#endif
             CoopKeybinds.Changed -= OnCoopGuideSettingsChanged;
             if (Plugin.Cfg?.VoiceOpenMic != null)
                 Plugin.Cfg.VoiceOpenMic.SettingChanged -= OnCoopGuideSettingEvent;
@@ -1284,6 +1291,9 @@ namespace SailwindCoop.Runtime
 
         private void OnApplicationQuit()
         {
+#if EMBEDDED_HOST
+            CancelHostThisGameOnShutdown();
+#endif
             AvatarCatalog.FlushPending();
             RadioCompat.Shutdown();
             Voice?.Dispose();

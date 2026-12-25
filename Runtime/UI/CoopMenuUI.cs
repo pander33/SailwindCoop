@@ -879,6 +879,18 @@ namespace SailwindCoop.Runtime
         {
             GUILayout.BeginVertical(_card);
 #if EMBEDDED_HOST
+            if (ViewHostThisGameConfirmation != null)
+            {
+                DrawHostThisGameConfirmation(ViewHostThisGameConfirmation);
+                GUILayout.EndVertical();
+                return;
+            }
+            if (ViewHostThisGameBusy && _mode == Mode.Connecting)
+            {
+                GUILayout.Label(ViewHostThisGameStatus, _text);
+                GUILayout.EndVertical();
+                return;
+            }
             if (RecoveryScope != null)
             {
                 GUILayout.Label(RecoveryText, _text);
@@ -939,6 +951,16 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_HOST
             if (_previewSetup != null) { DrawHostSetup(); return; }
             if (_relayJoinWindow != null) { DrawRelayJoin(); return; }
+            if (ViewHostThisGameStatus.Length != 0) GUILayout.Label(ViewHostThisGameStatus, _text);
+            if (ViewHostThisGameVisible)
+            {
+                bool wasEnabled = GUI.enabled;
+                GUI.enabled = wasEnabled && ViewCanHostThisGame;
+                if (GUILayout.Button(HostThisGameLabel, _primaryButton, GUILayout.Height(ButtonHeight)))
+                    OpenHostThisGameConfirmation();
+                GUI.enabled = wasEnabled;
+                if (!ViewCanHostThisGame && ViewHostThisGameReason.Length != 0) GUILayout.Label(ViewHostThisGameReason, _muted);
+            }
             if (canJoin && CanOfferHostPreview &&
                 GUILayout.Button("Host a world", _primaryButton, GUILayout.Height(ButtonHeight))) OpenHostSetup();
             if (canJoin && CanReceiveRelayInvite && GUILayout.Button("Receive Steam invite...", _smallButton))
