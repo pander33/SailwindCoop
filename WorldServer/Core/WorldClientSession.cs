@@ -178,7 +178,7 @@ namespace SailwindCoop.WorldServer
         internal bool UnderstandsExactMissionCargo, SupportsCanonicalMissionAcceptV1;
         internal struct FreightSpawnLease
         {
-            internal Guid Id;
+            internal Guid Id, Crew;
             internal uint Subscription, Bubble, Epoch;
             internal long WaitUntilTick;
 
@@ -187,10 +187,11 @@ namespace SailwindCoop.WorldServer
                 author.Stage == PeerJoinStage.Playing && author.Routing.IsBubbleLeader &&
                 author.Routing.BubbleId == Bubble && author.Routing.BubbleEpoch == Epoch;
 
-            /// <summary>The same spawn after its author was replaced as leader. The journal still counts the crates.</summary>
-            internal bool ContinuesAfterDemotion(WorldClientSession author, Guid id) =>
+            /// <summary>The accepting session owns the issue, not any subsequent bubble lease.
+            /// The journal still checks the exact mission generation and counts its crates.</summary>
+            internal bool OwnsIssue(WorldClientSession author, Guid id) =>
                 Id == id && id != Guid.Empty && Subscription == author.SubscriptionId &&
-                author.Stage == PeerJoinStage.Playing && !author.Routing.IsBubbleLeader && author.LostLeaderAtMs != 0;
+                author.Stage == PeerJoinStage.Playing;
         }
         internal readonly FreightSpawnLease[] SpawningFreight = new FreightSpawnLease[CrewMissionStateMsg.MaxMissions];
         internal ulong RequiredReputationGeneration;

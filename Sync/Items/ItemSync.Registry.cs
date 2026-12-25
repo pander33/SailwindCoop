@@ -121,13 +121,15 @@ namespace SailwindCoop.Sync
                 SendCrateBeforeContents(state.CrateId);
             CoordFrame frame = state.Frame; ushort boatIndex = state.BoatIndex;
             Vector3 pos = state.Pos, vel = state.Vel; Quaternion rot = state.Rot;
+            Guid nativeFreight = MissionSync.Instance?.FreightFor(e.Item) ?? Guid.Empty;
+            Guid freightId = !snapshot && peer == null ? nativeFreight : Guid.Empty;
             var msg = new SpawnObjectMsg
             {
                 AuthorRequester = e.AuthorRequester,
                 AuthorRequestId = e.AuthorRequestId,
                 Purchased = ItemOwnership.Purchased(e.Item),
                 StarterItem = ItemOwnership.Starter(e.Item),
-                IsBaselineItem = _baselineItems.Contains(e.Item),
+                IsBaselineItem = NativeFreightBaseline.Includes(_baselineItems.Contains(e.Item), nativeFreight),
                 FarLod = FarLodFlag?.GetValue(e.Item) is true,
                 Kind = (byte)NetObjKind.Item,
                 Revision = state.Revision, Tick = state.Tick,
@@ -149,10 +151,16 @@ namespace SailwindCoop.Sync
                 CargoPort = state.CargoPort,
                 InventorySlot = state.InventorySlot,
                 IsSnapshot = snapshot,
-                MissionIndex = MissionIndexOf(e.Item),
-                FreightId = !snapshot && peer == null ? MissionSync.Instance?.FreightFor(e.Item) ?? Guid.Empty : Guid.Empty,
+                MissionIndex = freightId != Guid.Empty ? MissionSync.Instance.FreightSlotFor(e.Item) : MissionIndexOf(e.Item),
+                FreightId = freightId,
             };
-            SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            if (freightId != Guid.Empty)
+            {
+                if (!SessionGateway.IsGameplayConnected() ||
+                    Runtime.CoopBehaviour.Instance.Dedicated.TrySendBoundFreightSpawn(msg) != true) return;
+                MissionSync.Instance.MarkFreightSent(e.Item);
+            }
+            else SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             if (!snapshot && peer == null) _blockedDeckSpawns.Remove(e.InstanceId);
             if (peer == null || !e.HasHostSentPose || (!e.WasActive && e.HostSentFrame != state.Frame))
                 RecordHostSentPose(e, state, clearDeferredFar: peer == null);
@@ -580,6 +588,8 @@ namespace SailwindCoop.Sync
             foreach (var e in _items)
             {
                 if (e.Item == null || _hostIds.Contains(e.InstanceId)) continue;
+                if (MissionSync.Instance?.ProtectNativeFreight(e.Item, KnownServerItem(e.InstanceId),
+                    _tombstones.Contains(e.InstanceId)) == true) continue;
                 // Still on its way to a host id: a spawn that could not be resolved yet, an item we are
                 // authoring, or one in our hand.
                 if (_pendingSpawns.ContainsKey(e.InstanceId) || _pendingStates.ContainsKey(e.InstanceId) ||
@@ -1025,7 +1035,9 @@ namespace SailwindCoop.Sync
             {
                 _baselineReady = true;
                 foreach (var item in alive.Values)
-                    if (!_pendingClientItems.Contains(item) && !IsOperationCreated(item)) _baselineItems.Add(item);
+                    if (!_pendingClientItems.Contains(item) && !IsOperationCreated(item) &&
+                        NativeFreightBaseline.Includes(true, MissionSync.Instance?.FreightFor(item) ?? Guid.Empty))
+                        _baselineItems.Add(item);
                 // Client just finished loading its own world — ask the host for its full item set so we
                 // can match/remap our copies to host ids (and spawn whatever we're missing).
                 if (isMember) SendReadyPing();
@@ -1118,6 +1130,7 @@ namespace SailwindCoop.Sync
                 _items.Add(e);
                 _byItem[item] = e;
                 _byInstanceId[instanceId] = e;
+                MissionSync.Instance?.ProtectNativeFreight(item, KnownServerItem(instanceId), _tombstones.Contains(instanceId));
                 // Ownership/journal may have arrived while this object was still a cached boat item.
                 // Don't erase a newly authored vanilla good before its native spawn is published.
                 if (materialized && SessionGateway.IsDedicatedActive &&
@@ -1128,7 +1141,8 @@ namespace SailwindCoop.Sync
                 {
                     if (instanceId > 0 && item != null)
                         ModApi.ModApiRuntime.NotifyItemRegistered((uint)instanceId, e.PrefabIndex, item.gameObject);
-                    if (isLeader && _baselineReady && !InPersonalInventory(item)) newlyAdded.Add(e);
+                    if ((isLeader || isMember && MissionSync.Instance?.HasUnpublishedFreight(item) == true) &&
+                        _baselineReady && !InPersonalInventory(item)) newlyAdded.Add(e);
                     else if (isMember && _baselineReady && _debugSpawnItems.Contains(item) && !InPersonalInventory(item))
                     {
                         _debugSpawnItems.Remove(item);
@@ -1136,6 +1150,9 @@ namespace SailwindCoop.Sync
                     }
                     if (isMember) _nextPendingStateRetry = 0f;
                 }
+                else if ((isMember || isLeader) && _baselineReady && MissionSync.Instance?.HasUnpublishedFreight(item) == true &&
+                    !KnownServerItem(e.InstanceId) && !_tombstones.Contains(e.InstanceId) && !InPersonalInventory(item))
+                    newlyAdded.Add(e);
                 else if (isMember && _baselineReady && _debugSpawnItems.Contains(item) && !InPersonalInventory(item))
                 {
                     // The item was first seen while the baseline was still settling; publish it now.

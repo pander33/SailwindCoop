@@ -7,6 +7,7 @@ internal static partial class Program
     {
         RunHostCrewTests(root);
         RunDirectGuestScope(root);
+        Test("HostThisGame T17: bound freight over repeated leadership and beyond grace", () => TestLongBoundFreightHandoff(root));
         Test("HostThisGame T16: late former-leader item operations", () => TestFormerLeaderItems(System.IO.Path.Combine(root, "host-t16")));
         Test("HostThisGame T16: exact old deck scope and disconnect", () => TestFormerLeaderMergedScope(root));
         Test("HostThisGame T16: repeated leadership without a queue barrier", () => TestFormerLeaderRepeatedLease(root, false));

@@ -26,7 +26,10 @@ internal static partial class Program
             int holderFence = handIn.FindIndex(i => i.Operand is MethodReference r && r.Name == "TryDedicatedLeaderHandInIdentity");
             int routeGate = handIn.FindIndex(i => i.Operand is MethodReference r && r.Name == "CanPrepareFreightRoute");
             Assert(Calls(beginFreight, "CanPrepareFreightRoute") && Calls(classify, "TryMissionSlot") &&
-                Calls(classify, "TryGetValue") && Calls(Find("MissionPatches", "PreCreditCargoDelivery"), "BlocksNativeFreightDelivery") &&
+                Calls(classify, "FindGood") &&
+                Calls(Find("NativeFreightIssuance`2", "FindGood"), "TryGetValue") &&
+                Calls(Find("NativeFreightIssuance`2", "FindGood"), "op_Equality") &&
+                Calls(Find("MissionPatches", "PreCreditCargoDelivery"), "BlocksNativeFreightDelivery") &&
                 Calls(Find("MissionSync", "OnMissionDeliverResult"), "IsBoundFreightSlot") && holderFence >= 0 && routeGate > holderFence,
                 "client preflights accept, resolves ownership rather than only slot, and keeps holder/receipt/native guards");
             var warehouse = Find("AuthoritativeCargoTradePatches", "CanUseVanillaCheckout");

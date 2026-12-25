@@ -24,6 +24,51 @@ namespace SailwindCoop.WorldServer
         }
 
         private readonly List<FormerLeaderSpawn> _formerLeaderSpawns = new List<FormerLeaderSpawn>();
+        // Separate from the bounded, expiring T16 queue. The original issue's
+        // outstanding GoodCount bounds these reservations, even during a frozen deck.
+        private readonly List<FormerLeaderSpawn> _pendingFreightSpawns = new List<FormerLeaderSpawn>();
+
+        // Same immutable shape restrictions as the actual item registration.
+        // A malformed container spawn cannot reserve a place in a mission forever.
+        private bool ValidBoundFreightSpawnShape(WorldClientSession session, SpawnObjectMsg item) =>
+            session.SupportsBoundMissionCargo && item.Kind == (byte)NetObjKind.Item && item.InstanceId > 0 &&
+            item.PrefabIndex > 0 && !item.IsSnapshot && !item.IsBaselineItem && !item.StarterItem &&
+            item.AuthorRequester == 0 && item.CrateId == 0 && item.InventorySlot < 0 && item.CargoPort < 0 &&
+            item.MissionIndex >= 0 && item.MissionIndex < session.SpawningFreight.Length &&
+            !IsManagedConsumablePrefab(session, item.PrefabIndex);
+
+        private int RemainingFreightIssue(WorldClientSession session, SpawnObjectMsg item)
+        {
+            if (session == null || !session.SupportsBoundMissionCargo || item.FreightId == System.Guid.Empty ||
+                item.MissionIndex < 0 || item.MissionIndex >= session.SpawningFreight.Length ||
+                !_sessionsById.TryGetValue(session.SessionId, out var current) || !ReferenceEquals(current, session) ||
+                !session.SpawningFreight[item.MissionIndex].OwnsIssue(session, item.FreightId) ||
+                !Database.Players.TryGetValue(session.PlayerId, out var actor) ||
+                session.SpawningFreight[item.MissionIndex].Crew != actor.CrewId) return 0;
+            return Economy.RemainingFreight(actor.CrewId, item.MissionIndex, item.FreightId, item.PrefabIndex);
+        }
+
+        private void ReceiveBoundFreightSpawn(WorldClientSession session, SpawnObjectMsg item)
+        {
+            // A repeated committed identity is not extra cargo. Never despawn it.
+            if (Database.Items.ContainsKey((uint)item.InstanceId)) return;
+            if (_pendingFreightSpawns.Exists(p => ReferenceEquals(p.Creator, session) &&
+                p.Item.InstanceId == item.InstanceId)) return;
+            int remaining = ValidBoundFreightSpawnShape(session, item) ? RemainingFreightIssue(session, item) : 0;
+            int reserved = 0;
+            foreach (var p in _pendingFreightSpawns)
+                if (ReferenceEquals(p.Creator, session) && p.Item.MissionIndex == item.MissionIndex &&
+                    p.Item.FreightId == item.FreightId) reserved++;
+            if (remaining <= reserved)
+            {
+                TakeBackFormerLeaderItem(session, item);
+                return;
+            }
+            var pending = new FormerLeaderSpawn { Creator = session, Item = item };
+            // Do not reorder later crates ahead of a still waiting crate of this issue.
+            if (reserved > 0 || !TryApplyFormerLeaderSpawn(pending, boundFreight: true))
+                _pendingFreightSpawns.Add(pending);
+        }
 
         // A departure is a server-side cut, not a permission to write whatever
         // happens to be in the merged bubble afterwards. Retain the old scope
@@ -347,12 +392,20 @@ namespace SailwindCoop.WorldServer
         private bool TryReceiveFormerLeaderSpawn(WorldClientSession session, System.ArraySegment<byte> payload)
         {
             long nowMs = CurrentLogicMs();
-            if (session.LostLeaderAtMs == 0 || nowMs - session.LostLeaderAtMs > FormerLeaderGraceMs ||
-                session.Stage != PeerJoinStage.Playing || session.Routing.IsBubbleLeader) return false;
+            if (session.Stage != PeerJoinStage.Playing) return false;
+            bool formerWithinGrace = session.LostLeaderAtMs != 0 && !session.Routing.IsBubbleLeader &&
+                nowMs - session.LostLeaderAtMs <= FormerLeaderGraceMs;
+            if (!formerWithinGrace && !session.SupportsBoundMissionCargo) return false;
             var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
             if (!(Protocol.ReadBody(MsgType.SpawnObject, reader) is SpawnObjectMsg item) || item.IsSnapshot ||
                 item.Kind != (byte)NetObjKind.Item || item.InstanceId <= 0) return false;
 
+            if (session.SupportsBoundMissionCargo && item.FreightId != System.Guid.Empty)
+            {
+                ReceiveBoundFreightSpawn(session, item);
+                return true;
+            }
+            if (!formerWithinGrace) return false;
             var late = new FormerLeaderSpawn { Creator = session, Item = item, DeadlineMs = nowMs + FormerLeaderDeckWaitMs };
             // Keep the order in which the creator sent them.
             if ((_formerLeaderSpawns.Count > 0 || !TryApplyFormerLeaderSpawn(late)) &&
@@ -362,17 +415,48 @@ namespace SailwindCoop.WorldServer
         }
 
         /// <summary>The creator removed an item that still waits here: it must not appear afterwards.</summary>
-        private void ForgetRemovedFormerLeaderSpawn(WorldClientSession session, MsgType type, System.ArraySegment<byte> payload)
+        private bool ForgetRemovedFormerLeaderSpawn(WorldClientSession session, MsgType type, System.ArraySegment<byte> payload)
         {
             var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
             INetMessage message = Protocol.ReadBody(type, reader);
             int id = message is ItemRequestMsg request && request.Action == ItemAction.Consume ? request.InstanceId
                 : message is DespawnObjectMsg despawn && despawn.Kind == (byte)NetObjKind.Item ? despawn.InstanceId : 0;
-            if (id > 0) _formerLeaderSpawns.RemoveAll(late => ReferenceEquals(late.Creator, session) && late.Item.InstanceId == id);
+            if (id > 0)
+            {
+                _formerLeaderSpawns.RemoveAll(late => ReferenceEquals(late.Creator, session) && late.Item.InstanceId == id);
+                // No authoritative item exists yet. The creator may retire its
+                // reservation, but a peer leader cannot relay an unknown-item
+                // despawn back to the original coroutine and destroy its cargo.
+                if (!Database.Items.ContainsKey((uint)id) && _pendingFreightSpawns.Exists(late => late.Item.InstanceId == id))
+                {
+                    _pendingFreightSpawns.RemoveAll(late => ReferenceEquals(late.Creator, session) && late.Item.InstanceId == id);
+                    return true;
+                }
+            }
+            return false;
         }
 
         private void FlushFormerLeaderSpawns(long nowMs)
         {
+            var blockedIssues = new HashSet<System.Tuple<WorldClientSession, int, System.Guid>>();
+            for (int i = 0; i < _pendingFreightSpawns.Count; i++)
+            {
+                var late = _pendingFreightSpawns[i];
+                var key = System.Tuple.Create(late.Creator, late.Item.MissionIndex, late.Item.FreightId);
+                if (RemainingFreightIssue(late.Creator, late.Item) <= 0)
+                {
+                    if (_sessionsById.TryGetValue(late.Creator.SessionId, out var current) &&
+                        ReferenceEquals(current, late.Creator) && current.Stage == PeerJoinStage.Playing &&
+                        !Database.Items.ContainsKey((uint)late.Item.InstanceId))
+                        TakeBackFormerLeaderItem(late.Creator, late.Item);
+                }
+                else if (blockedIssues.Contains(key) || !TryApplyFormerLeaderSpawn(late, boundFreight: true))
+                {
+                    blockedIssues.Add(key);
+                    continue;
+                }
+                _pendingFreightSpawns.RemoveAt(i--);
+            }
             for (int i = 0; i < _formerLeaderSpawns.Count; i++)
             {
                 var late = _formerLeaderSpawns[i];
@@ -406,13 +490,14 @@ namespace SailwindCoop.WorldServer
         }
 
         /// <summary>False while the item has to wait for its crate or for its deck to finish changing hands.</summary>
-        private bool TryApplyFormerLeaderSpawn(FormerLeaderSpawn late)
+        private bool TryApplyFormerLeaderSpawn(FormerLeaderSpawn late, bool boundFreight = false)
         {
             var creator = late.Creator;
             var item = late.Item;
             uint id = (uint)item.InstanceId;
-            if (Database.Items.ContainsKey(id) ||
-                !Clusterer.CurrentBubbles.TryGetValue(creator.Routing.BubbleId, out ActiveBubble bubble)) return true;
+            if (Database.Items.ContainsKey(id)) return true;
+            if (!Clusterer.CurrentBubbles.TryGetValue(creator.Routing.BubbleId, out ActiveBubble bubble))
+                return !boundFreight;
 
             // The player it was made for leads now and publishes the original: only this copy has to go.
             if (item.AuthorRequester != 0 && item.AuthorRequester != creator.NetId && item.AuthorRequester == bubble.LeaderNetId)

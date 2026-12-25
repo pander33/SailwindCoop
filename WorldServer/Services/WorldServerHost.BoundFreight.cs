@@ -103,7 +103,7 @@ namespace SailwindCoop.WorldServer
                 int tps = Math.Max(1, Math.Min(60, Config.TicksPerSecond));
                 session.SpawningFreight[req.Slot] = new WorldClientSession.FreightSpawnLease
                 {
-                    Id = req.FreightId, Subscription = session.SubscriptionId, Bubble = session.Routing.BubbleId,
+                    Id = req.FreightId, Crew = crew.CrewId, Subscription = session.SubscriptionId, Bubble = session.Routing.BubbleId,
                     Epoch = session.Routing.BubbleEpoch,
                     WaitUntilTick = Database.ServerTick + tps * (30L + (target.GoodCount * 2 + 4) / 5),
                 };

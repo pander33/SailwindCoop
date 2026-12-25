@@ -605,6 +605,18 @@ namespace SailwindCoop.Runtime
                 _linkProbes.RecordQueued(JoinTicket, SessionId, _periodicTimeSync.ClientSendTick);
         }
 
+        // A queued native cargo spawn is not an authoritative acknowledgement.
+        // Report whether this exact reliable packet was dispatched, rather than
+        // marking it sent when the ordinary void Send skipped a blocked deck.
+        internal bool TrySendBoundFreightSpawn(SpawnObjectMsg msg)
+        {
+            if (msg == null || msg.FreightId == Guid.Empty || !SupportsBoundMissionCargo ||
+                !HasPublishedWorldSession || !IsConnected || !CanSendScopedMessage(msg) ||
+                ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return false;
+            PeerExt.Send(_serverPeer, msg, DeliveryMethod.ReliableOrdered);
+            return true;
+        }
+
         internal bool SendWalletTransfer(MoneyTransferMsg msg) => msg != null &&
             HasPublishedWorldSession && IsConnected && CanSendScopedMessage(msg) &&
             _serverPeer.SendDedicatedWalletTransfer(msg);
