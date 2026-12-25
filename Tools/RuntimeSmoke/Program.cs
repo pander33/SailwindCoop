@@ -2873,6 +2873,61 @@ internal static partial class Program
                 Assert(restDriftOff == HostItemStreamAction.None && !wasActive && !deferredFar,
                     "non-sweep tick (checkRestingDrift=false) did not preserve silent fast-path");
 
+                // 10g. Far AOI drifted item that has already been quiet >= FarSettleQuietSec flushes reliably even on a sweep tick
+                var restDriftFarQuietStillWaiting = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: true,
+                    farQuietDurationSec: 0.8f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 150f * 150f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0.62f * 0.62f, horizPosDeltaSq: 0.62f * 0.62f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: true);
+                Assert(restDriftFarQuietStillWaiting == HostItemStreamAction.DeferFar && !wasActive && deferredFar,
+                    "far deferred resting drift flushed before FarSettleQuietSec");
+
+                var restDriftFarQuietFlush = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: true,
+                    farQuietDurationSec: 1.6f, sinceLastUnreliableSec: 6.6f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 150f * 150f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0.62f * 0.62f, horizPosDeltaSq: 0.62f * 0.62f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: true);
+                Assert(restDriftFarQuietFlush == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "far deferred resting drift failed to flush after FarSettleQuietSec on a sweep tick");
+
+                // 10h. Player approaching <=90 m flushes a far-deferred resting item even on a sweep tick
+                var restDriftApproachFlush = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: true,
+                    farQuietDurationSec: 0.2f, sinceLastUnreliableSec: 5.2f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 80f * 80f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0.62f * 0.62f, horizPosDeltaSq: 0.62f * 0.62f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: true);
+                Assert(restDriftApproachFlush == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "approaching <=90 m did not flush far-deferred resting item on a sweep tick");
+
+                // 10i. Boat A -> Boat B change at rest with zero local delta reconciles reliably on sweep
+                var restDriftBoatSwitch = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 4f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 1, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar,
+                    checkRestingDrift: true);
+                Assert(restDriftBoatSwitch == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "resting-pose drift sweep missed Boat A -> Boat B transition at rest");
+
                 // 11. ClientItemLedger.IsLive protects live Dedicated ledger items and rejects tombstones/unknowns
                 var pruneLedger = new ClientItemLedger();
                 pruneLedger.TryAcceptSnapshot(101u, 1u, 0, 0u, isBaseline: true, explicitRestore: true);
@@ -3658,11 +3713,23 @@ internal static partial class Program
                 "ItemSync.Tick must flush deferred manifests once leader baseline settles");
             Assert(itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "PeekWirePose") &&
                    itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose") &&
+                   itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsRestingDriftCandidate") &&
                    itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                        mr.DeclaringType.Name == "ItemStreamPolicy" && mr.Name == "EvaluateHostTick") &&
                    itemTick.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
                        i.Operand is FieldReference fr && fr.DeclaringType.Name == "ItemStateMsg" && fr.Name == "Vel"),
                 "ItemSync.Tick must drive ItemStreamPolicy.EvaluateHostTick and zero ItemStateMsg.Vel on reliable settle");
+
+            var isRestingDrift = items.Methods.Single(m => m.Name == "IsRestingDriftCandidate");
+            Assert(isRestingDrift.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "itemRigidbodyC") &&
+                   !isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetItemRigidbody") &&
+                   isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "HasResolvedSharedDeckPlacement") &&
+                   isRestingDrift.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "NativeContainerReplica") &&
+                   isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsAttached") &&
+                   isRestingDrift.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsHung") &&
+                   isRestingDrift.Body.Instructions.Any(i => i.Operand is GenericInstanceMethod gim &&
+                       gim.Name == "GetComponent" && gim.GenericArguments.Any(a => a.Name == "MeshCollider")),
+                "ItemSync.IsRestingDriftCandidate must guard unresolved/hidden/mod-attached items, avoid lazy GetItemRigidbody, and cover sleeping MeshCollider bodies");
 
             var onItemReq = items.Methods.Single(m => m.Name == "OnItemRequest");
             var applyAccepted = items.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest");

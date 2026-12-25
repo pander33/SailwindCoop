@@ -1913,7 +1913,9 @@ namespace SailwindCoop.Sync
                 bool floaterInWater = false;
                 bool isMoving = !hostHeld && SampleFreePhysics(e, out _, out physVel, out floaterInWater);
                 bool checkSlowOceanDrift = floaterInWater && e.Item.currentActualBoat == null && ((i + driftSlice) & 31) == 0;
-                bool checkRestingDrift = !hostHeld && !isMoving && !floaterInWater &&
+                bool oceanFloatingCandidate = floaterInWater && e.Item.currentActualBoat == null &&
+                    e.HasHostSentPose && e.HostSentFrame == CoordFrame.World;
+                bool checkRestingDrift = !hostHeld && !isMoving && !oceanFloatingCandidate &&
                     ((i + restDriftSlice) & 15) == 0 &&
                     IsRestingDriftCandidate(e);
                 if (!hostHeld && !isMoving && !checkSlowOceanDrift && !checkRestingDrift && !e.WasActive && !e.DeferredFarSync &&
@@ -2073,11 +2075,16 @@ namespace SailwindCoop.Sync
         private bool IsRestingDriftCandidate(ItemEntry e)
         {
             var item = e?.Item;
-            if (item == null) return false;
+            if (item == null || !e.HasHostSentPose) return false;
             try
             {
-                if (!item.gameObject.activeInHierarchy || item.nailed ||
+                if (!item.sold || !ReferenceEquals(item.held, null) || item.nailed ||
+                    !item.gameObject.activeInHierarchy || item.gameObject.layer == 26 ||
+                    e.NativeContainerReplica || !HasResolvedSharedDeckPlacement(item, e.InstanceId) ||
+                    _hiddenVisuals.ContainsKey(item) || _destroyingItems.Contains(item) ||
+                    _pendingCargoRequests.ContainsKey(e.InstanceId) || _pendingCrateRequests.ContainsKey(e.InstanceId) ||
                     InStove(e) || IsHanging(item) ||
+                    HooksHangMoreCompat.IsAttached(item) || HangingHammocksCompat.IsHung(item) ||
                     CrateIdOf(e) != 0 || CargoPortOf(item) >= 0)
                     return false;
                 var irb = item.itemRigidbodyC;
@@ -2086,9 +2093,20 @@ namespace SailwindCoop.Sync
                     return false;
                 var body = irb.GetBody();
                 if (body == null) return false;
-                CoordFrame curFrame = item.currentActualBoat != null ? CoordFrame.Boat : CoordFrame.World;
-                if (body.isKinematic && (!e.HasHostSentPose || e.HostSentFrame == curFrame))
-                    return false;
+                if (body.isKinematic)
+                {
+                    bool sleepingMesh = body.GetComponent<MeshCollider>() != null;
+                    if (!sleepingMesh)
+                    {
+                        Transform boat = ItemSupportBoat(item);
+                        ushort curBoat = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+                        if (curBoat != BoatLocator.NoBoat && !SessionGateway.IsDedicatedBubbleBoat(curBoat))
+                            curBoat = BoatLocator.NoBoat;
+                        CoordFrame curFrame = curBoat != BoatLocator.NoBoat ? CoordFrame.Boat : CoordFrame.World;
+                        if (e.HostSentFrame == curFrame && e.HostSentBoatIndex == curBoat)
+                            return false;
+                    }
+                }
                 return true;
             }
             catch { return false; }

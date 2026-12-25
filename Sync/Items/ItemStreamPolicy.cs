@@ -275,6 +275,13 @@ namespace SailwindCoop.Sync
                 return HostItemStreamAction.SendReliableSettle;
             }
 
+            if (deferredFarSync && !isPhysicsMoving && farQuietDurationSec >= FarSettleQuietSec)
+            {
+                nextWasActive = false;
+                nextDeferredFar = false;
+                return HostItemStreamAction.SendReliableSettle;
+            }
+
             if (checkRestingDrift && hasHostSentPose && !isPhysicsMoving)
             {
                 bool drifted = frameChanged ||
@@ -292,13 +299,6 @@ namespace SailwindCoop.Sync
                     nextDeferredFar = false;
                     return HostItemStreamAction.SendReliableSettle;
                 }
-            }
-
-            if (deferredFarSync && !isPhysicsMoving && farQuietDurationSec >= FarSettleQuietSec)
-            {
-                nextWasActive = false;
-                nextDeferredFar = false;
-                return HostItemStreamAction.SendReliableSettle;
             }
 
             nextWasActive = false;
