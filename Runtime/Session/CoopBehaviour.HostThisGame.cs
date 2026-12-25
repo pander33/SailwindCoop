@@ -239,13 +239,16 @@ namespace SailwindCoop.Runtime
         private HostThisGameFlow _hostThisGame;
         private string _hostThisGameToast;
         private bool _startingHostThisGameOwner;
+        private HostThisGameSourcePose _startingHostThisGamePose;
         private void ReportHostThisGameStatus(string text)
         {
             Notice(text);
             Plugin.Logger?.LogInfo("[HostThisGame] " + text);
             _notifications?.Remove(_hostThisGameToast);
-            _hostThisGameToast = text;
-            ShowToast(text, 8f); // also visible after the pause menu closes; never opens or changes a title page
+            // Active progress has a dedicated native-style caption; avoid a second toast
+            // over the same scene. Terminal errors still surface even if the native UI is unavailable.
+            _hostThisGameToast = HostThisGameStage == HostThisGameStage.Failed ? text : null;
+            if (_hostThisGameToast != null) ShowToast(_hostThisGameToast, 8f);
         }
         private void CancelHostThisGameOnShutdown() => _hostThisGame?.Shutdown();
 
@@ -319,6 +322,15 @@ namespace SailwindCoop.Runtime
         internal HostThisGameStage HostThisGameStage => _hostThisGame?.Stage ?? HostThisGameStage.Idle;
         internal string HostThisGameStatus => _hostThisGame?.Status ?? "";
         private void TickHostThisGame() => _hostThisGame?.Tick();
+        internal bool TryCancelHostThisGamePresentation()
+        {
+            // Before the listener starts we can cancel the import; after accepting the
+            // owner route, its normal terminal join/teardown owns scene and server cleanup.
+            if (_hostThisGame?.Stage != HostThisGameStage.Importing &&
+                _hostThisGame?.Stage != HostThisGameStage.Starting) return false;
+            _hostThisGame.Cancel("Hosting was cancelled. Your solo save was not replaced.");
+            return true;
+        }
         internal void CancelHostThisGameForTitleAction()
         {
             if (!GameState.playing) HandleOtherTitleAction();
@@ -326,7 +338,7 @@ namespace SailwindCoop.Runtime
 
         private void HandleOtherTitleAction()
         {
-            if (_hostThisGame == null) return;
+            if (_hostThisGame == null || _hostThisGame.Stage == HostThisGameStage.JoiningOwner) return;
             if (_hostThisGame.Stage == HostThisGameStage.Failed)
             {
                 if (LastNotice == _hostThisGame.Status) ClearNotice();
@@ -336,12 +348,34 @@ namespace SailwindCoop.Runtime
             else _hostThisGame.Cancel("Another title action was selected. Hosting was cancelled.");
         }
 
+        internal bool AllowHostThisGameNativeLoad(bool isContinue, int backupIndex)
+        {
+            var stage = HostThisGameStage;
+            var client = Dedicated;
+            var link = _ownerJoin;
+            // LoadDedicatedBootstrapWorld records the reserved slot before calling
+            // ButtonClick(slot, 0), including the older direct-disk fallback.
+            // A foreign load must not be mistaken for this owner's scene by the
+            // observing coroutine, even if it is invoked by another mod.
+            bool ownsLoad = stage == HostThisGameStage.JoiningOwner && isContinue && backupIndex == 0 &&
+                client != null && link?.Target != null && ReferenceEquals(link.Owner.Client, client) &&
+                OwnsDedicatedAttempt(client, link.Target, link.Ticket) && client.IsCurrentJoin(link.Ticket) &&
+                client.PendingSpawnGrant != null && _dedicatedSlotSaved &&
+                _dedicatedSavedTargetSlot == CoopSettingsLogic.DedicatedCoopSaveSlot &&
+                SaveSlots.currentSlot == CoopSettingsLogic.DedicatedCoopSaveSlot;
+            return HostThisGameFlow.AllowsNativeLoad(stage, isContinue, backupIndex, ownsLoad);
+        }
+
         // Native New starts a camera animation before setting GameState.playing. Cancel on
         // the accepted load itself, not just an eventually visible frame flag. Never
         // intercept the native load started by our own canonical owner connection.
         internal void CancelHostThisGameForNativeLoad()
         {
-            if (!_startingHostThisGameOwner) HandleOtherTitleAction();
+            // The actual StartMenu.LoadGame is later than TryStartContinue. Do not
+            // mistake our own staged native reload for a competing Solo selection.
+            if (!_startingHostThisGameOwner &&
+                !(_hostThisGame?.Stage == HostThisGameStage.JoiningOwner && _loadingDedicatedStagedWorld))
+                HandleOtherTitleAction();
         }
 
         private sealed class SoloHostRun : HostThisGameFlow.IRun
@@ -352,7 +386,11 @@ namespace SailwindCoop.Runtime
             private readonly EmbeddedHostController.EmbeddedLanBindConfig _lan;
             private readonly string _passcode;
             private readonly HostThisGameLink _link;
+            private EmbeddedHostController.OwnerLink _acceptedOwner;
             private SaveContainer _personal;
+            private HostThisGameSourcePose _sourcePose;
+            private HostThisGameSourcePose.NativeFrame _beforeSaveFrame;
+            private string _sourceDigest;
             private SharedPrefabRegistry.HostThisGamePrefabApproval _prefabApproval;
 
             internal SoloHostRun(CoopBehaviour coop, HostThisGameSelection scope, HostThisGameOptions options)
@@ -417,8 +455,11 @@ namespace SailwindCoop.Runtime
             public bool TitleIdle => _coop.IsOwnerAtIdleTitle() && _coop._menuUI?.PreviewSetup == null &&
                 !_coop.EmbeddedHost.RetainsHostedWorld && !_coop.EmbeddedHost.RecoveryRequired;
 
-            public void Save(Func<bool> saved, Action title, Action<string> failed) =>
+            public void Save(Func<bool> saved, Action title, Action<string> failed)
+            {
+                _beforeSaveFrame = HostThisGameSourcePose.CaptureNativeFrame();
                 _coop.SaveOwnWorldForHosting(saved, BeforeUnload, title, failed);
+            }
 
             private bool BeforeUnload()
             {
@@ -427,6 +468,11 @@ namespace SailwindCoop.Runtime
                 // templates while the Solo scene still owns its prefab directory, not on the worker.
                 if (_personal != null)
                 {
+                    OwnerPersonalOverlay.RequireColdHostChartConservation(_personal);
+                    var frame = HostThisGameSourcePose.CaptureNativeFrame();
+                    if (!_beforeSaveFrame.Matches(frame))
+                        throw new InvalidDataException("Your support vessel changed while saving. Hosting stopped without leaving the world.");
+                    _sourcePose = HostThisGameSourcePose.FromSavedPose(_personal, _sourceDigest, frame.Scene, frame.Offset, frame.Rotation);
                     ModApiRuntime.RequireHostThisGameNativePrefabs(_personal, requireDirectory: true);
                     _prefabApproval = ModApiRuntime.CaptureHostThisGamePrefabApproval(_personal);
                 }
@@ -445,9 +491,13 @@ namespace SailwindCoop.Runtime
                 return bytes;
             }
 
-            public void SetSource(byte[] bytes) => _personal = WorldPackExporter.ReadTrustedLocalSave(bytes);
+            public void SetSource(byte[] bytes)
+            {
+                _personal = WorldPackExporter.ReadTrustedLocalSave(bytes);
+                _sourceDigest = HostThisGameFlow.Digest(bytes);
+            }
             public HostThisGameFlow.IImport OpenImport() =>
-                new HostingImport(new HostPreviewSoloImport(_scope.Lease, TitleProfileCurrent, _scope.Slot, _scope.OwnerPin, _scope.CatalogBytes));
+                new HostingImport(new HostPreviewSoloImport(_scope.Lease, TitleProfileCurrent, _scope.Slot, _scope.OwnerPin, _scope.CatalogBytes, _sourcePose));
 
             public void CheckNewWorld(Guid world) => _link.CheckNewWorld(world);
 
@@ -466,10 +516,50 @@ namespace SailwindCoop.Runtime
                 {
                     _scope.OwnerPin.RequireCurrent();
                     _coop._startingHostThisGameOwner = true;
+                    _coop._startingHostThisGamePose = _sourcePose;
                     try { return _coop.HostActions.TryStartContinue(selected, _audience, _lan, _passcode, source, count); }
-                    finally { _coop._startingHostThisGameOwner = false; }
+                    finally { _coop._startingHostThisGamePose = null; _coop._startingHostThisGameOwner = false; }
                 }
-                return _link.StartOwner(world, digest, _personal, _scope.QuestCount, Continue, _coop.EmbeddedHost);
+                if (!_link.StartOwner(world, digest, _personal, _scope.QuestCount, Continue, _coop.EmbeddedHost))
+                    return false;
+                // The gateway accepts exactly one canonical loopback connection,
+                // not an already Playing owner or a future reconnect.
+                _acceptedOwner = _coop._ownerJoin;
+                return true;
+            }
+
+            public bool? PollOwner(out string failure)
+            {
+                var client = _acceptedOwner?.Owner.Client;
+                if (_acceptedOwner != null && ReferenceEquals(_coop._ownerJoin, _acceptedOwner) &&
+                    ReferenceEquals(_coop.Dedicated, client) && client.JoinTicket == _acceptedOwner.Ticket)
+                {
+                    if (_coop.EmbeddedOwnerPlaying)
+                    {
+                        failure = null;
+                        return true;
+                    }
+                    // T08 must not show or conceal an interactive newcomer picker:
+                    // a verified owner resume must already have an authoritative pose.
+                    // Ordinary guests keep their normal spawn-choice workflow.
+                    if (client.State == DedicatedClientState.WaitingSpawnSelection)
+                    {
+                        failure = "The imported owner could not resume at the saved position. Your solo save was not replaced.";
+                        _coop.HandleDedicatedDisconnected(failure);
+                        return false;
+                    }
+                    if (client.IsCurrentJoin(_acceptedOwner.Ticket))
+                    {
+                        failure = null;
+                        return null;
+                    }
+                }
+                // A failed connection may already have durably claimed the imported owner.
+                // Keep the link Open for explicit recovery, not an unsafe silent reimport.
+                failure = string.IsNullOrEmpty(_coop.JoinFailure)
+                    ? "Could not join your hosted world. Your solo save was not replaced."
+                    : _coop.JoinFailure;
+                return false;
             }
         }
 

@@ -1778,7 +1778,11 @@ namespace SailwindCoop.Runtime
             return _pillIdle;
         }
 
-        private void SetVisible(bool visible)
+        // Unlike an explicit close/back, an intentional handoff must preserve the very
+        // same pending confirmation for the native page to render and consume.
+        internal void HideForNativeJoinPresentation() => SetVisible(false, transferringJoinPresentation: true);
+
+        private void SetVisible(bool visible, bool transferringJoinPresentation = false)
         {
             if (_visible == visible) return;
 #if EMBEDDED_HOST
@@ -1800,7 +1804,7 @@ namespace SailwindCoop.Runtime
                 _coop.Voice?.SetMicTest(false);
                 CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);
             }
-            if (!visible && ConfirmWorldJoin) _coop.CancelWorldJoin();
+            if (!visible && ConfirmWorldJoin && !transferringJoinPresentation) _coop.CancelWorldJoin();
             if (!visible)
                 _coop.CloseCompanionMenus();
             _visible = visible;
@@ -1819,6 +1823,12 @@ namespace SailwindCoop.Runtime
             _previousMouseLookEnabled = false;
             _previousInCursorMenu = true;
         }
+
+        // If a manually requested F8 window sits above an unrelated native inventory/market UI,
+        // closing it cannot make the pause page ready. Keep the deliberate fallback usable.
+        internal bool ManualFallbackOverOtherWorldCursor => _visible && _cursorCaptured && _openedInWorld &&
+            !_openedOverWorldMenu && (_previousInCursorMenu ||
+            (!_previousMouseLookEnabled && (_previousCursorVisible || _previousLockState == CursorLockMode.None)));
 
         private void ApplyCursorState()
         {

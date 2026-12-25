@@ -30,6 +30,7 @@ namespace SailwindCoop.Sync
             internal ulong Epoch;
             internal int NativeQuestLength;
             internal Func<bool> Current;
+            internal HostThisGameSourcePose HostResume;
         }
         private CanonicalPersonalSource _canonicalPersonalSource;
 
@@ -41,6 +42,13 @@ namespace SailwindCoop.Sync
             OwnerPersonalSource = source;
             _canonicalPersonalSource = new CanonicalPersonalSource { Save = source, WorldId = worldId,
                 Epoch = epoch, NativeQuestLength = nativeQuestLength, Current = current };
+        }
+
+        internal void BindHostThisGameResumePose(SaveContainer source, HostThisGameSourcePose pose)
+        {
+            if (pose == null || _canonicalPersonalSource == null || !ReferenceEquals(source, _canonicalPersonalSource.Save))
+                throw new InvalidOperationException("The host resume does not belong to this canonical owner source.");
+            _canonicalPersonalSource.HostResume = pose;
         }
 
         private CanonicalPersonalSource TakeCanonicalOwnerPersonalSource(string worldId, ulong epoch)
@@ -722,7 +730,10 @@ namespace SailwindCoop.Sync
                     var deferred = new List<ItemRecord>();
                     synthesizedContainer = SynthesizeSaveContainer(_cachedTemplateBytes, decoded, deferred);
                     if (canonical != null)
+                    {
+                        canonical.HostResume?.ApplyToSynthesized(synthesizedContainer, decoded);
                         synthesizedContainer.quests = OwnerPersonalOverlay.CopyQuests(ownerSource.quests, synthesizedContainer.quests, canonical.NativeQuestLength);
+                    }
                     else if (legacyGuestSource != null)
                         legacyGuestSource.Snapshot.ApplyTo(synthesizedContainer);
                     synthesized = CompleteJoinSaveBytes(synthesizedContainer, deferred, ownerSource);

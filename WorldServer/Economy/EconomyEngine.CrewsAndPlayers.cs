@@ -273,6 +273,22 @@ namespace SailwindCoop.WorldServer
                     }
                     claimPrivateImport = false;
                 }
+                else if (claimPrivateImport && VanillaOwnerImport.HasHostResume(_db))
+                {
+                    // A T08 save is a continuation, not a new character or regional starter.
+                    // The pinned owner support is read from the server's private genesis, never from a network choice.
+                    if (!VanillaOwnerImport.TryReadHostResume(_db, playerId, out PlayerRecord resume) || isSingle)
+                        return false;
+                    spawnAboardVessel = resume.SupportKind == SupportAnchorKind.Vessel;
+                    spawnVesselId = resume.SupportVesselId;
+                    spawnBoatIdx = resume.SupportBoatIndex;
+                    spawnPos = resume.SupportPos;
+                    spawnRot = resume.SupportRot;
+                    sceneKey = resume.SupportSceneKey;
+                    if (spawnAboardVessel) _db.Vessels.TryGetValue(spawnVesselId, out affectedVessel);
+                    chosenCurrency = new int[4]; // Private wallet is restored by the same WAL operation, with no starter money.
+                    grantStarterBoat = true; // An existing character has no new starter grant.
+                }
                 else if (!_db.IsNewWorld && preserveExistingWorldSpawn && _db.Vessels.Count > 0)
                 {
                     bool reclaimingOrphanedImport = !isSingle && HasOrphanedImportedAssetsLocked();

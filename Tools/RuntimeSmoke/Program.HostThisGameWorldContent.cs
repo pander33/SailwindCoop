@@ -27,6 +27,97 @@ internal static partial class Program
     // A real native SaveContainer with the installed Herald starter contract, not the player's save.
     private static void RunHostThisGameWorldContentTests(string root)
     {
+        Test("HostThisGame: exact Solo pose maps imported hull and survives cold title synthesis", () =>
+            WithVanillaSaveTypes((plugin, save) =>
+            {
+                using var shortRoot = new ShortHostContentRoot();
+                var f = new M5SoloFixture(plugin, save, shortRoot.Path);
+                object source;
+                using (var stream = File.OpenRead(f.Primary)) source = new BinaryFormatter().Deserialize(stream);
+                var objects = save.GetField("savedObjects");
+                var rows = (IList)Activator.CreateInstance(objects.FieldType);
+                var rowType = objects.FieldType.GetGenericArguments()[0];
+                object Row(int scene, bool owned, float x, float y, float z, float qy, float qw)
+                {
+                    var row = FormatterServices.GetUninitializedObject(rowType);
+                    rowType.GetField("sceneIndex").SetValue(row, scene);
+                    rowType.GetField("extraSetting").SetValue(row, owned);
+                    rowType.GetField("position").SetValue(row, Activator.CreateInstance(rowType.GetField("position").FieldType, x, y, z));
+                    rowType.GetField("rotation").SetValue(row, Activator.CreateInstance(rowType.GetField("rotation").FieldType, 0f, qy, 0f, qw));
+                    if (owned)
+                    {
+                        var customization = rowType.GetField("customization");
+                        customization.SetValue(row, FormatterServices.GetUninitializedObject(customization.FieldType));
+                    }
+                    return row;
+                }
+                const float s = .70710678f;
+                rows.Add(Row(0, false, -12005f, 7f, 8000f, s, -s));
+                rows.Add(Row(20, true, -12000f, 4f, 8000f, 1f, 0f));
+                objects.SetValue(source, rows);
+                using (var output = File.Create(f.Primary)) new BinaryFormatter().Serialize(output, source);
+                f.Initial[f.Primary] = File.ReadAllBytes(f.Primary);
+                string ownerRoot = Path.Combine(f.ConfigPath, "SailwindCoop", "embedded-worlds");
+                Directory.CreateDirectory(ownerRoot);
+                string digest = BitConverter.ToString(M5HashBytes(f.Initial[f.Primary])).Replace("-", "");
+                var poseType = plugin.GetType("SailwindCoop.Sync.HostThisGameSourcePose", true);
+                var from = poseType.GetMethod("FromSavedPose", AnyMember);
+                var vt = from.GetParameters()[3].ParameterType;
+                var qt = from.GetParameters()[4].ParameterType;
+                object offset = Activator.CreateInstance(vt, 1f, 0f, 2f);
+                object rot = Activator.CreateInstance(qt, 0f, s, 0f, s);
+                object Pose(int vessel, string hash = null) => from.Invoke(null, new object[] { source, hash ?? digest, vessel, offset, rot });
+                void Near(object pos, float x, float y, float z)
+                {
+                    Assert(Math.Abs((float)M5SoloField(pos, "x") - x) < .02f &&
+                        Math.Abs((float)M5SoloField(pos, "y") - y) < .02f &&
+                        Math.Abs((float)M5SoloField(pos, "z") - z) < .02f, "owner pose component mismatch");
+                }
+                var shore = Pose(0);
+                Near(M5SoloField(shore, "Position"), -12005f, 7f, 8000f); // swimmer or pier near the same hull remains world-space
+                var pose = Pose(20);
+                Near(M5SoloField(pose, "Position"), 2f, 3f, 4f);
+                rows.Add(Row(20, true, -12001f, 4f, 8000f, 1f, 0f));
+                M5SoloRefuses(() => Pose(20), "ambiguous");
+                rows.RemoveAt(2);
+                var prepare = plugin.GetType("SailwindCoop.Sync.PreparedSoloWorldImport", true).GetMethod("PrepareHostThisGame", M5SoloStatic);
+                IDisposable Prepare(object approval) => (IDisposable)prepare.Invoke(null, new object[] {
+                    Path.GetDirectoryName(f.Primary), f.Primary, M5SoloFixture.Slot, f.ConfigPath,
+                    M5SoloFixture.ProfileSlot, f.Owner, f.StageRoot, "Exact host pose", ownerRoot,
+                    (Func<bool>)(() => true), null, approval });
+                M5SoloRefuses(() => Prepare(Pose(20, new string('A', 64))), "slot changed");
+                Assert(!Directory.EnumerateFileSystemEntries(f.StageRoot).Any(), "invalid pose approval reserved a stage");
+                object state;
+                using (var approved = Prepare(pose)) state = f.Read(f.Stage(approved))[1];
+                var readResume = f.Core("VanillaOwnerImport").GetMethod("TryReadHostResume", M5SoloStatic);
+                var args = new object[] { state, f.Owner, null };
+                Assert((bool)readResume.Invoke(null, args), "staged owner-only support was not recovered");
+                object owner = args[2];
+                Assert(!(bool)readResume.Invoke(null, new object[] { state, Guid.NewGuid(), null }), "guest obtained private host pose");
+                Near(M5SoloField(owner, "SupportPos"), 2f, 3f, 4f);
+                var vessels = (IDictionary)M5SoloField(state, "Vessels");
+                Guid vesselId = (Guid)M5SoloField(owner, "SupportVesselId");
+                Assert(vesselId != Guid.Empty && vessels.Contains(vesselId) &&
+                    (ushort)M5SoloField(owner, "SupportBoatIndex") == 20, "owner pose not bound to the exact imported GUID");
+                // Model the committed server bootstrap. No native scene, cache or registry exists here.
+                owner.GetType().GetField("HasCompletedInitialSpawn").SetValue(owner, true);
+                var boot = Activator.CreateInstance(f.Core("JoinBootstrapData"));
+                boot.GetType().GetField("Player").SetValue(boot, owner);
+                ((IList)boot.GetType().GetField("Vessels").GetValue(boot)).Add(vessels[vesselId]);
+                var target = FormatterServices.GetUninitializedObject(save);
+                var newRows = (IList)Activator.CreateInstance(objects.FieldType);
+                newRows.Add(Row(0, false, 1f, 2f, 3f, 0f, 1f));
+                objects.SetValue(target, newRows);
+                poseType.GetMethod("ApplyToSynthesized", AnyMember).Invoke(pose, new object[] { target, boot });
+                Near(rowType.GetField("position").GetValue(newRows[0]), -12005f, 7f, 8000f);
+                var writtenRotation = rowType.GetField("rotation").GetValue(newRows[0]);
+                float dot = (float)M5SoloField(writtenRotation, "y") * s - (float)M5SoloField(writtenRotation, "w") * s;
+                Assert(Math.Abs(dot) > .9999f, "cold title reconstruction did not preserve saved rotation");
+                owner.GetType().GetField("SupportPos").SetValue(owner, Activator.CreateInstance(vt, 2f, 8f, 4f));
+                M5SoloRefuses(() => poseType.GetMethod("ApplyToSynthesized", AnyMember).Invoke(pose, new object[] { target, boot }),
+                    "server did not commit");
+                f.AssertOriginals();
+            }));
         Test("HostThisGame: exact co-op owner actor cannot be silently replaced between consent and delayed import", () =>
             WithVanillaSaveTypes((plugin, save) =>
             {
@@ -122,7 +213,8 @@ internal static partial class Program
                 Calls(Find(run, "Start"), "ReapplyHostThisGamePrefabApproval") &&
                 Calls(Find(run, "Start"), "RequireHostThisGameNativePrefabs"),
                 "capture exact surviving native prefab templates before closing the Solo scene, rebind only those, and verify before the owner start");
-            Assert(Calls(Find(source, "Advance"), "PrepareForEmbeddedWithCatalog") &&
+            Assert(Calls(Find(source, "Advance"), "PrepareHostThisGame") &&
+                Calls(Find(source, "Advance"), "PrepareForEmbeddedWithCatalog") &&
                 Calls(Find(source, "Advance"), "PrepareForEmbedded") &&
                 !Calls(Find(importer, "Dispatch"), "CaptureHostThisGameCatalog"),
                 "only T08 selects catalog-aware import; workers cannot observe mutable Unity catalog declarations");

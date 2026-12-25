@@ -3,9 +3,113 @@ using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
+using UnityEngine;
 
 internal static partial class Program
 {
+    private static void TestHostExactResumeGate(string root)
+    {
+        using var a = new TestUdpClient { SupportsInteractiveSpawn = true };
+        using var b = new TestUdpClient { SupportsInteractiveSpawn = true };
+        string worldId = Guid.NewGuid().ToString("N"), path = Path.Combine(root, "resume-gate");
+        Directory.CreateDirectory(path);
+        var config = new ServerConfig { WorldId = worldId, Port = 0, ImportOwnerPlayerId = a.Identity.PlayerId,
+            CrewMode = ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice };
+        var db = WorldDatabase.CreateDefault(worldId);
+        db.IsNewWorld = false;
+        db.ImportedCurrencyClaimed = true;
+        db.PersistSpawnSidecar();
+        Guid escrow = Guid.NewGuid();
+        db.Crews[escrow] = new CrewRecord { CrewId = escrow, Name = "Pending import", IsExplicitTeam = true };
+        var saved = new PlayerRecord { PlayerId = a.Identity.PlayerId, SupportPos = new Vector3(-11822f, 3f, 4441f),
+            SupportRot = new Quaternion(0f, .6f, 0f, .8f), Food = 74f };
+        VanillaOwnerImport.Capture(db, saved, Array.Empty<MissionEntry>(), privateWallet: true,
+            pendingAssetCrewId: escrow, hostResume: true);
+        using (var checkpoint = new CheckpointWriter(path))
+        {
+            checkpoint.EnsureTemplate(System.Text.Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n"), overwrite: true);
+            checkpoint.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
+        }
+        using var udp = new LiteNetLibWorldTransport(10, 10000);
+        Assert(udp.Start("127.0.0.1", 0, 4), "resume gate bind");
+        using var host = new WorldServerHost(path, udp, config);
+        a.Connect(udp.BoundPort, worldId, "Owner");
+        b.Connect(udp.BoundPort, worldId, "Guest");
+        PumpUntilAll(() => a.Peer.ConnectionState == LiteNetLib.ConnectionState.Connected &&
+            b.Peer.ConnectionState == LiteNetLib.ConnectionState.Connected, 5000, host, a, b);
+        a.SendHello(worldId, "Owner", host.Checkpoints.TemplateSha256);
+        PumpUntilAll(() => a.BootstrapEnds == 1 || a.ReceivedSpawnOptions.Count > 0, 5000, host, a, b);
+        Assert(a.ReceivedSpawnOptions.Count == 0 && a.BootstrapEnds == 1,
+            "T08 owner must enter bootstrap without an interactive spawn request");
+        var owner = host.Database.Players[a.Identity.PlayerId];
+        Assert(owner.HasCompletedInitialSpawn && owner.SupportPos.Equals(saved.SupportPos) &&
+            owner.SupportRot.Equals(saved.SupportRot) && owner.Food == 74f, "owner bootstrap location/profile did not match private save");
+        b.SendHello(worldId, "Guest", host.Checkpoints.TemplateSha256);
+        PumpUntilAll(() => b.ReceivedSpawnOptions.Count == 1 || b.BootstrapBegins != 0, 5000, host, a, b);
+        Assert(b.ReceivedSpawnOptions.Count == 1 && b.BootstrapBegins == 0 &&
+            !host.Database.Players[b.Identity.PlayerId].HasCompletedInitialSpawn,
+            "guest must still choose and must not consume owner resume");
+    }
+
+    private static void TestHostExactResume(string root)
+    {
+        foreach (bool aboard in new[] { false, true })
+        {
+            string path = Path.Combine(root, aboard ? "exact-resume-v" : "exact-resume-s");
+            Directory.CreateDirectory(path);
+            var db = WorldDatabase.CreateDefault(Guid.NewGuid().ToString("N"));
+            db.IsNewWorld = false;
+            db.ImportedCurrencyClaimed = true;
+            db.Vessels.Clear();
+            db.VesselByBoatIndex.Clear();
+            Guid ownerId = Guid.NewGuid(), vesselId = Guid.NewGuid(), escrowId = Guid.NewGuid();
+            var escrow = new CrewRecord { CrewId = escrowId, Name = "Pending import", IsExplicitTeam = true };
+            db.Crews[escrowId] = escrow;
+            var vessel = new VesselRecord { VesselId = vesselId, BoatIndex = 5, OwnerCrewId = escrowId,
+                OriginalOwnerPlayerId = escrowId, RealPos = new Vector3(755f, 4f, -880f), Rot = Quaternion.identity };
+            db.Vessels[vesselId] = vessel;
+            db.VesselByBoatIndex[vessel.BoatIndex] = vesselId;
+            escrow.OwnedVesselIds.Add(vesselId);
+            var imported = new PlayerRecord { PlayerId = ownerId, SupportKind = aboard ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore,
+                SupportVesselId = aboard ? vesselId : Guid.Empty, SupportBoatIndex = aboard ? vessel.BoatIndex : (ushort)0,
+                SupportPos = aboard ? new Vector3(2f, 3f, -5f) : new Vector3(755f, 2f, -880f),
+                SupportRot = new Quaternion(0f, .6f, 0f, .8f), Food = 74f, Currencies = new[] { 777, 0, 0, 0 } };
+            VanillaOwnerImport.Capture(db, imported, Array.Empty<MissionEntry>(), privateWallet: true,
+                pendingAssetCrewId: escrowId, hostResume: true);
+            Assert(db.Sidecars["vanilla_owner"][0] == 5, "the bound-resume carrier must not be readable as an old ordinary private import");
+            var owner = db.GetOrCreatePlayerWithOptions(ownerId, "Owner", "", false, true);
+            using var checkpoints = new CheckpointWriter(path);
+            checkpoints.AcquireWorldLock();
+            checkpoints.WriteCheckpoint(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+            using (var wal = new WalJournal(path))
+            {
+                wal.OpenAndScan(0, out _);
+                var e = new EconomyEngine(db, wal, new ReceiptCache());
+                Assert(e.CompleteInitialPlayerSpawn(ownerId, 0, 0, Guid.Empty, 2, out bool created, out _,
+                    claimPrivateImport: true), "owner resume accepted");
+                Assert(!created && db.Vessels.Count == 1 && db.Vessels[vesselId].OwnerCrewId == owner.CrewId,
+                    "resume never creates a starter vessel or drops the imported vessel");
+                Assert(owner.HasCompletedInitialSpawn && owner.SupportKind == imported.SupportKind &&
+                    owner.SupportVesselId == imported.SupportVesselId && owner.SupportBoatIndex == imported.SupportBoatIndex &&
+                    owner.SupportPos.Equals(imported.SupportPos) && owner.SupportRot.Equals(imported.SupportRot) &&
+                    owner.Currencies[0] == 777 && owner.Food == 74f && !VanillaOwnerImport.HasPending(db),
+                    "exact imported owner support and profile restored in one spawn");
+                owner.SupportPos = new Vector3(1f, 2f, 3f);
+                Assert(e.CompleteInitialPlayerSpawn(ownerId, 0, 2, Guid.Empty, 3, out _, out _, claimPrivateImport: true) &&
+                    owner.SupportPos.Equals(new Vector3(1f, 2f, 3f)), "returning spawn must not reset newer support");
+            }
+            Assert(checkpoints.TryLoadLatestValid(out var reboot, out _, out var manifest), "resume fixture checkpoint");
+            using var replayWal = new WalJournal(path);
+            replayWal.OpenAndScan(manifest.LastOperationId, out var replay);
+            var recovered = new EconomyEngine(reboot, replayWal, new ReceiptCache());
+            foreach (var entry in replay) recovered.ApplyWalReplay(entry);
+            Assert(reboot.Players[ownerId].SupportKind == imported.SupportKind &&
+                reboot.Players[ownerId].SupportPos.Equals(imported.SupportPos) && reboot.Players[ownerId].SupportRot.Equals(imported.SupportRot) &&
+                reboot.Players[ownerId].SupportVesselId == imported.SupportVesselId &&
+                reboot.Vessels.Count == 1 && !VanillaOwnerImport.HasPending(reboot), "exact support survives WAL replay");
+        }
+    }
+
     private static void TestVanillaOwnerImportClaim(string tempRoot)
     {
         const string privateName = "owner-import-fixture";

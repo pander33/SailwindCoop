@@ -1130,7 +1130,7 @@ internal static partial class Program
             m.Body.Instructions.Any(i => i.Operand is MethodReference call && predicate(call));
         var callers = methods.Where(m => Calls(m, c =>
             (c.DeclaringType.FullName == prepared.FullName &&
-                (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded" || c.Name == "PrepareForEmbeddedWithCatalog")) ||
+                (c.Name == "Stage" || c.Name == "Prepare" || c.Name == "PrepareForEmbedded" || c.Name == "PrepareForEmbeddedWithCatalog" || c.Name == "PrepareHostThisGame")) ||
             (c.DeclaringType.FullName == delivery.FullName &&
                 (c.Name == "Prepare" || c.Name == "Deliver" || c.Name == "Activate")))).ToArray();
         const string flow = "SailwindCoop.Runtime.HostPreviewSoloImport";

@@ -6,6 +6,8 @@ internal static partial class Program
     private static void RunHostThisGameTests(string root)
     {
         RunHostCrewTests(root);
+        Test("HostThisGame: private resume restores exact support and consumes once", () => TestHostExactResume(root));
+        Test("HostThisGame: only the bound owner bypasses location choice on authentic join", () => TestHostExactResumeGate(root));
         RunOwnerExportViewTests(root);
         RunLegacyCharacterImportTests(root);
         RunDirectGuestScope(root);

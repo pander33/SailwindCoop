@@ -1410,6 +1410,14 @@ namespace SailwindCoop.WorldServer
             if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr) &&
                 !pr.HasCompletedInitialSpawn)
             {
+                // Only an already-authenticated, explicitly bound T08 owner can skip the usual
+                // spawn options. Keep guests, ordinary Host New and ordinary imports unchanged.
+                if (Config.ImportOwnerPlayerId == session.PlayerId && VanillaOwnerImport.HasHostResume(Database))
+                {
+                    if (DeferScopedInitialSpawn(session, selection: null, logicNowMs)) return;
+                    CompleteAutomaticInitialSpawn(session, logicNowMs, wallNowMs);
+                    return;
+                }
                 if (session.SupportsInteractiveSpawn &&
                     string.Equals(Config.NormalizedSpawnPolicy, ServerConfig.SpawnPolicyPlayerChoice, StringComparison.Ordinal))
                 {

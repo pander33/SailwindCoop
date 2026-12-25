@@ -29,7 +29,7 @@ namespace SailwindCoop.Runtime
             {
                 _autoOpenedSpawnMenu = true;
                 _clientProfileRevision++;
-                if (_menuUI != null) _menuUI.Visible = true;
+                RequestNativeJoinPresentation();
             }
             else if (!waitingSpawn)
             {
@@ -251,7 +251,7 @@ namespace SailwindCoop.Runtime
 #if !THUNDERSTORE
             if (!Mods.RestartRequired) return false;
             Plugin.Logger.LogWarning("[Coop] role=None join refused: mods were installed, the game must be restarted first");
-            if (_menuUI != null) _menuUI.Visible = true;
+            RequestNativeJoinPresentation();
             return true;
 #else
             return false;
@@ -476,6 +476,7 @@ namespace SailwindCoop.Runtime
                 _loadedDedicatedTemplateSha256 = ded.TemplateSha256;
                 if (ded.PlayerId != System.Guid.Empty) _loadedDedicatedPlayerId = ded.PlayerId;
             }
+            FinishNativeJoinPresentation();
             GameMenuPause.HandOffToSession();
             Sleep?.EndSoloSleepForRejoin();
             WindTotem?.Clear();
@@ -579,6 +580,7 @@ namespace SailwindCoop.Runtime
 
         internal void CancelReconnect()
         {
+            ClearNativeJoinPresentation();
             if (!Reconnect.Active && _activeJoinTarget == null && !_fastReconnectFallbackPending) return;
             Reconnect.Cancel();
             if (_activeJoinTarget != null || _fastReconnectFallbackPending) DisconnectSession("reconnect-cancelled");
@@ -648,7 +650,7 @@ namespace SailwindCoop.Runtime
             if (!Reconnect.OnAttemptFailed(Time.unscaledTime)) return false;
             JoinFailure = "";
             Notice("Reconnect attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + " failed. Retrying...");
-            if (_menuUI != null) _menuUI.Visible = true;
+            RequestNativeJoinPresentation();
             return true;
         }
 
@@ -659,7 +661,7 @@ namespace SailwindCoop.Runtime
             if (ReportFailedReconnectAttempt()) return;
             Reconnect.Cancel();
             JoinFailure = reason;
-            if (_menuUI != null) _menuUI.Visible = true;
+            RequestNativeJoinPresentation();
         }
 
         private void ForgetJoinAttempt()
@@ -745,7 +747,7 @@ namespace SailwindCoop.Runtime
                 if (BlocksDedicatedSteamJoinWhileHosting)
                 {
                     _steamDedicatedTarget = default(JoinLinkTarget);
-                    Notice("You are hosting. Stop the session (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ") before joining a dedicated server through Steam.");
+                    Notice("You are hosting. Stop the session in Co-op before joining a dedicated server through Steam.");
                     return;
                 }
                 if ((GameState.playing && !GameState.currentlyLoading && !_leavingWorld) || UnityEngine.Object.FindObjectOfType<StartMenu>() != null)
@@ -754,7 +756,7 @@ namespace SailwindCoop.Runtime
                     Plugin.Logger.LogInfo("[Coop] Joining dedicated server " + ded.Host + ":" + ded.Port + " on a request from Steam");
                     PrepareSteamRequest();
                     StartDedicatedClientSession(ded.Host, ded.Port);
-                    if (_menuUI != null) _menuUI.Visible = true;
+                    RequestNativeJoinPresentation();
                     return;
                 }
                 if (now - _steamJoinSince > SteamJoinPatience)
@@ -936,6 +938,7 @@ namespace SailwindCoop.Runtime
             JoinFailure = "";
             Reconnect.Cancel();
             _clientProfileRevision++;
+            FinishNativeJoinPresentation();
             if (_menuUI != null) _menuUI.Visible = false;
             // The one-use port must never become a bookmark or reconnect target.
             if (IsOwnerTarget(joinedDed))
@@ -1011,7 +1014,7 @@ namespace SailwindCoop.Runtime
                 string reconnectText = "Connection to " + lostTarget.Label + " lost. Reconnecting automatically...";
                 Notice(reconnectText);
                 _notifications?.Add(reconnectText, 8f);
-                if (_menuUI != null) _menuUI.Visible = true;
+                RequestNativeJoinPresentation();
                 return;
             }
             else if (_retryJoinTarget != null &&
@@ -1020,14 +1023,14 @@ namespace SailwindCoop.Runtime
                 Reconnect.Arm(_retryJoinTarget, AutoReconnectController.FreshJoinAttempts, 1f, Time.unscaledTime, AutoReconnectController.WorldChanged);
                 JoinFailure = "";
                 Notice(AutoReconnectController.WorldChanged + _retryJoinTarget.Label);
-                if (_menuUI != null) _menuUI.Visible = true;
+                RequestNativeJoinPresentation();
                 return;
             }
             if (NeedsServerKeyPrompt)
             {
                 JoinFailure = "";
                 ClearNotice();
-                if (_menuUI != null) _menuUI.Visible = true;
+                RequestNativeJoinPresentation();
                 return;
             }
             if (wasRejected && Dedicated != null && Dedicated.LastRejectReason == RejectReason.SessionLocked &&
@@ -1037,13 +1040,13 @@ namespace SailwindCoop.Runtime
                 PasscodePromptWrongAttempt = !string.IsNullOrEmpty(_dedicatedPasscode);
                 JoinFailure = "";
                 ClearNotice();
-                if (_menuUI != null) _menuUI.Visible = true;
+                RequestNativeJoinPresentation();
                 return;
             }
             if (hadActiveAttempt || !wasInWorld)
                 JoinFailure = msg;
             Notice(msg);
-            if (_menuUI != null) _menuUI.Visible = true;
+            RequestNativeJoinPresentation();
         }
 
         public void StartDedicatedClientSession(string host, int port, string passcode = "")
@@ -1062,6 +1065,7 @@ namespace SailwindCoop.Runtime
                     JoinFailure = detail;
                 }
                 Notice(detail);
+                RequestNativeJoinPresentation();
             }
 
             string trimmedHost = (host ?? "").Trim();
@@ -1200,6 +1204,7 @@ namespace SailwindCoop.Runtime
                     HandleDedicatedDisconnected("Could not start dedicated client connection.");
                 return;
             }
+            RequestNativeJoinPresentation();
             GameMenuPause.HandOffToSession();
             NoticeFaultedPatchSets();
         }
@@ -1439,6 +1444,7 @@ namespace SailwindCoop.Runtime
         /// <summary>Back on the failure screen: the attempt is over and nothing is repeated.</summary>
         public void DismissJoinFailure()
         {
+            ClearNativeJoinPresentation();
             ClearJoinPrompts();
             DisconnectSession("back");
             _retryJoinTarget = null;
@@ -1470,13 +1476,14 @@ namespace SailwindCoop.Runtime
             if (_menuUI != null)
             {
                 _menuUI.ConfirmWorldJoin = true;
-                _menuUI.Visible = true;
+                RequestNativeJoinPresentation();
             }
             return true;
         }
 
         public void CancelWorldJoin()
         {
+            ClearNativeJoinPresentation();
             _pendingWorldJoin = null;
             _pendingSlotReplacement = null;
             _pendingJoinTarget = null;
@@ -2013,6 +2020,7 @@ namespace SailwindCoop.Runtime
 
         public void DisconnectSession(string reason)
         {
+            ClearNativeJoinPresentation();
             if (OwnerReconnectActive)
             {
                 HostActions.TryCancelOwnerReconnectForStop();

@@ -168,6 +168,88 @@ internal static partial class Program
                 "Looking at the native menus alone must not cancel T08");
         });
 
+        WithMenuIL("automatic join attention is native, never an F8 window launch", (module, window, game) =>
+        {
+            var coop = module.GetType("SailwindCoop.Runtime.CoopBehaviour");
+            // Every top-level automatic route includes the old spawn-picker trigger, error,
+            // reconnect, Steam and mod attention paths. F8 remains an explicit key action.
+            foreach (string route in new[] { "TickJoinFlow", "ReportFailedReconnectAttempt",
+                "FailJoinAttempt", "HandleDedicatedDisconnected", "RequestWorldJoin", "TryRecoverLostOwner" })
+                Assert(UiCalls(UiMethod(coop, route), "RequestNativeJoinPresentation"), route + " must request native presentation");
+            // File transfer exists only in Full. Use the actual compiled edition constant,
+            // not which binary the smoke driver was told to load or whether the method happens to exist.
+            string edition = (string)module.GetType("SailwindCoop.Plugin").Fields.Single(f => f.Name == "Edition").Constant;
+            var restart = UiMethod(coop, "RestartPending");
+            if (edition == "Full")
+                Assert(UiCalls(restart, "get_RestartRequired") && UiCalls(restart, "RequestNativeJoinPresentation"),
+                    "Full mod restart refusal must request native presentation");
+            else
+                Assert(edition == "Thunderstore" && restart.Body.Instructions.Count == 2 &&
+                    restart.Body.Instructions[0].OpCode.Code == Code.Ldc_I4_0 &&
+                    restart.Body.Instructions[1].OpCode.Code == Code.Ret,
+                    "Thunderstore has no mod-file restart refusal or presentation path");
+            var methods = UiMethods(coop).Where(m => m.HasBody).ToArray();
+            Assert(!methods.Any(m => m.Body.Instructions.Any(i => UiIsCall(i, "set_Visible") &&
+                i.Operand is MethodReference called && called.DeclaringType.Name == "CoopMenuUI" &&
+                i.Previous?.OpCode.Code == Code.Ldc_I4_1)), "A runtime path still opens F8 automatically");
+            Assert(UiMethods(coop).Any(m => UiCalls(m, "Toggle")), "The explicit F8 toggle was lost");
+            Assert(UiCalls(UiMethod(coop, "RequestNativeJoinPresentation"), "RequestJoinPresentation") &&
+                UiCalls(UiMethod(game, "Tick"), "TickJoinPresentation"), "Native request must be consumed by the actual game menu tick");
+            var consume = UiMethod(game, "TickJoinPresentation");
+            Assert(UiCalls(consume, "IsNativeTitleReady") && UiCalls(consume, "OpenTitle") &&
+                UiCalls(consume, "OpenWorldFromPauseMenu") && UiCalls(consume, "ShowManualFallback"),
+                "Native attention must wait for actual title readiness, support world menus and have an explicit fallback hint");
+        });
+
+        WithMenuIL("hosting progress does not reuse F8 or invalidate the native title gate", (module, window, game) =>
+        {
+            var coop = module.GetType("SailwindCoop.Runtime.CoopBehaviour");
+            var draw = UiMethod(coop, "DrawHostThisGameTransition");
+            Assert(UiCalls(UiMethod(coop, "OnGUI"), draw.Name) && UiCalls(draw, "get_HostThisGameStage") &&
+                UiCalls(draw, "Label") && UiCalls(draw, "get_HostTransitionFont") &&
+                UiCalls(draw, "TryCancelHostThisGamePresentation"),
+                "The actual GUI must draw a native-font status caption and retain scoped safe cancellation");
+            Assert(!UiCalls(draw, "DrawTexture") && !UiCalls(draw, "Box"),
+                "The native title/loading scene is the backdrop: no custom opaque screen or panel may cover it");
+            Assert(!UiCalls(draw, "set_Visible") && !UiCalls(draw, "SetActive") && !UiCalls(draw, "DisableStartMenu"),
+                "Drawing progress must not open F8 or manipulate the underlying native scene");
+            Assert(UiCalls(UiMethod(game, "TickJoinPresentation"), "get_HostThisGameTransitionVisible"),
+                "Automated native Co-op page may not disable the idle title while T08 owns the transition");
+        });
+        WithMenuIL("native handoff preserves confirmations and leaves title recovery usable", (module, window, game) =>
+        {
+            var coop = module.GetType("SailwindCoop.Runtime.CoopBehaviour");
+            var tick = UiMethod(game, "TickJoinPresentation");
+            Assert(UiCallIndex(tick, "get_HostThisGameTransitionVisible") < UiCallIndex(tick, "OpenTitle") &&
+                UiCallIndex(tick, "get_JoinPresentationSceneStable") < UiCallIndex(tick, "OpenTitle") &&
+                UiCallIndex(tick, "IsNativeTitleReady") < UiCallIndex(tick, "OpenTitle"),
+                "Neither an internal host reload nor a borrowed-scene cleanup may open the native page prematurely");
+            Assert(UiField(tick, "_presentingJoinPage", Code.Stfld) &&
+                UiField(UiMethod(game, "ClosePage"), "_presentingJoinPage", Code.Ldfld) &&
+                UiCallIndex(tick, "get_ManualFallbackOverOtherWorldCursor") < UiCallIndex(tick, "OpenWorldFromPauseMenu"),
+                "A pending save-and-join confirmation must survive its native handoff, and an unrelated world UI retains manual fallback");
+            Assert(UiCalls(UiMethod(game, "Back"), "DismissHostThisGameFailurePresentation") &&
+                UiCalls(UiMethod(coop, "DismissHostThisGameFailurePresentation"), "CancelHostThisGameForTitleAction") &&
+                UiCalls(UiMethod(coop, "DismissHostThisGameFailurePresentation"), "ClearNativeJoinPresentation"),
+                "A terminal host failure must not trap the title's Co-op page on the error");
+            Assert(UiCalls(UiMethod(game, "TakeMenuKey"), "get_HostThisGameTransitionVisible") &&
+                UiCalls(UiMethod(game, "HandleMenuButtonClick"), "get_HostThisGameTransitionVisible") &&
+                UiCalls(UiMethod(game, "KeyPrefix"), "get_HostThisGameTransitionVisible") &&
+                UiCalls(UiMethod(game, "PrimaryVerticalPrefix"), "get_HostThisGameTransitionVisible"),
+                "Concealed native title/escape inputs must not activate behind the neutral loading screen");
+            var menuTick = UiMethod(game, "Tick");
+            Assert(menuTick.Body.Instructions.Count(i => UiIsCall(i, "get_HostThisGameTransitionVisible")) >= 2 &&
+                menuTick.Body.Instructions.Last(i => UiIsCall(i, "get_HostThisGameTransitionVisible")).Offset <
+                menuTick.Body.Instructions.First(i => UiIsCall(i, "ReadPasscodeTyping")).Offset,
+                "Raw page inputs must be gated after native lifecycle upkeep");
+            var hide = UiMethod(window, "HideForNativeJoinPresentation");
+            var setVisible = UiMethod(window, "SetVisible");
+            Assert(UiCalls(tick, hide.Name) && UiCalls(hide, setVisible.Name) && UiCalls(setVisible, "CancelWorldJoin") &&
+                setVisible.Parameters.Count == 2 && setVisible.Parameters[1].Name == "transferringJoinPresentation",
+                "Native transfer must not cancel the pending save-and-join confirmation when hiding a manual F8 window");
+            Assert(UiMethod(coop, "FinishNativeJoinPresentation").Body.ExceptionHandlers.Any(h => h.HandlerType == ExceptionHandlerType.Catch),
+                "A cosmetic native menu failure must not abort the canonical live publication or guest admission");
+        });
         WithMenuIL("left-behind notice is captured once per confirmation, never in repaint", (module, window, game) =>
         {
             var capture = UiMethod(window, "CaptureHostedSlotNotice");

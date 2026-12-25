@@ -18,7 +18,7 @@ namespace SailwindCoop.Runtime
         public override void OnActivate()
         {
             var coop = CoopBehaviour.Instance;
-            if (coop != null && (coop.ModalOverlayOpen || coop.ReturningToMainMenu)) return;
+            if (coop != null && (coop.ModalOverlayOpen || coop.ReturningToMainMenu || coop.HostThisGameTransitionVisible)) return;
             Action pressed = Pressed;
             if (pressed != null) PatchGuard.Run(pressed, e => Plugin.Logger.LogWarning("[GameMenu] " + e));
         }
@@ -104,7 +104,7 @@ namespace SailwindCoop.Runtime
         private Entry _hostPrimaryEntry;
         private float _singlePrimaryWidth;
 #endif
-        private Row _windowEntry;
+
         private Row _teleportFooter;
         private Transform _versionLabel;
 
@@ -171,10 +171,12 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_HOST
             // Bind the methods that actually begin a native title transition, not the
             // earlier menu/slot/region-selection clicks which the player may back out of.
-            Action<MethodInfo> notifyNativeLoad = method => harmony.Patch(method,
-                postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterNativeTitleLoad)));
-            hooks.Install(typeof(StartMenu), "LoadGame", new[] { typeof(int) }, notifyNativeLoad);
-            hooks.Install(typeof(StartMenu), "StartNewGame", Type.EmptyTypes, notifyNativeLoad);
+            hooks.Install(typeof(StartMenu), "LoadGame", new[] { typeof(int) }, method => harmony.Patch(method,
+                prefix: new HarmonyMethod(typeof(GameMenuUI), nameof(BeforeNativeContinue)),
+                postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterNativeTitleLoad))));
+            hooks.Install(typeof(StartMenu), "StartNewGame", Type.EmptyTypes, method => harmony.Patch(method,
+                prefix: new HarmonyMethod(typeof(GameMenuUI), nameof(BeforeNativeNew)),
+                postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterNativeTitleLoad))));
 #endif
             PatchHealth.Report("Game menu", hooks);
 
@@ -208,7 +210,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 var coop = CoopBehaviour.Instance;
-                bool modalOpen = coop != null && coop.ModalOverlayOpen;
+                bool modalOpen = coop != null && (coop.ModalOverlayOpen || coop.HostThisGameTransitionVisible);
                 bool gameMenuTyping = coop != null && coop.GameMenu != null && coop.GameMenu.Typing;
                 if (!CoopKeybinds.SuppressGameplayInput &&
                     !(coop?.ReturningToMainMenu ?? false) &&
@@ -225,7 +227,7 @@ namespace SailwindCoop.Runtime
         {
             try
             {
-                if (!GameMenuPause.HoldsMovement) return true;
+                if (!GameMenuPause.HoldsMovement && CoopBehaviour.Instance?.HostThisGameTransitionVisible != true) return true;
             }
             catch { return true; }
             __result = 0f;
@@ -297,12 +299,31 @@ namespace SailwindCoop.Runtime
         }
 
 #if EMBEDDED_HOST
+        private static bool BeforeNativeContinue(int __0)
+        {
+            var coop = CoopBehaviour.Instance;
+            try { return coop == null || coop.AllowHostThisGameNativeLoad(true, __0); }
+            catch (Exception error) { Report(error); return coop?.HostThisGameTransitionVisible != true; }
+        }
+
+        private static bool BeforeNativeNew()
+        {
+            var coop = CoopBehaviour.Instance;
+            try { return coop == null || coop.AllowHostThisGameNativeLoad(false, 0); }
+            catch (Exception error) { Report(error); return coop?.HostThisGameTransitionVisible != true; }
+        }
+
         // Both native methods return void after scheduling the accepted transition.
         // Leave the native operation in charge; a suppressed call is not a decision to load.
         private static void AfterNativeTitleLoad(bool __runOriginal)
         {
             if (!__runOriginal) return;
-            try { CoopBehaviour.Instance?.CancelHostThisGameForNativeLoad(); }
+            try
+            {
+                var coop = CoopBehaviour.Instance;
+                coop?.CancelHostThisGameForNativeLoad();
+                if (coop != null && !coop.ClientAwaitingWorldSync) coop.GameMenu?.ClearJoinPresentation();
+            }
             catch (Exception error) { Report(error); }
         }
 #endif
@@ -332,7 +353,7 @@ namespace SailwindCoop.Runtime
         {
             if (!Input.GetKeyDown("escape") && !Input.GetKeyDown("f10") && !Input.GetKeyDown(KeyCode.JoystickButton6)) return false;
             if (CoopKeybinds.SuppressGameplayInput || _coop.ModalOverlayOpen || _coop.AvatarConsumedEscapeThisFrame ||
-                _coop.ReturningToMainMenu) return true;
+                _coop.ReturningToMainMenu || _coop.HostThisGameTransitionVisible) return true;
             if (_pauseOpen && GameState.playing)
             {
                 if (_confirmMainMenuExit != null)
@@ -389,7 +410,7 @@ namespace SailwindCoop.Runtime
 
         private bool HandleMenuButtonClick(StartMenu menu, StartMenuButtonType button)
         {
-            if (_coop.ReturningToMainMenu) return false;
+            if (_coop.ReturningToMainMenu || _coop.HostThisGameTransitionVisible) return false;
             if (_broken || _menu == null || menu != _menu || !GameState.playing || GameState.currentlyLoading || _pausePage == null)
                 return true;
             if (IsMenuAnimating(menu) || !_showNativeSettings.Available || !_hideNativeSettings.Available) return true;
@@ -431,11 +452,11 @@ namespace SailwindCoop.Runtime
 
         public void Tick()
         {
-            if (_broken) return;
+            if (_broken) { TickJoinPresentation(); return; }
             try
             {
                 Bind();
-                if (_menu == null) { Forget(); return; }
+                if (_menu == null) { Forget(); TickJoinPresentation(); return; }
                 _settings?.Tick();
                 // Joined, or the confirmed join never left the world (its save failed): nothing to reopen for.
                 if (_coop.ClientJoined || (GameState.playing && !_coop.LeavingWorld && !_coop.SavingBeforeJoin &&
@@ -452,10 +473,12 @@ namespace SailwindCoop.Runtime
                     MouseLook.ToggleMouseLookAndCursor(newState: false);
                     MouseLook.ToggleMouseLook(newState: false);
                 }
+                TickJoinPresentation();
                 // Not in the frame the title scene came: StartMenu.Start has to measure its logo first.
                 if (_coop.ReturningToMainMenu) _reopenTitle = false;
-                if (_reopenTitle && _place == Place.Closed && (_settings == null || !_settings.Open) &&
-                    !GameState.playing && !GameState.currentlyLoading && Time.unscaledTime >= _boundAt + 1f)
+                if (_reopenTitle && !_coop.HostThisGameTransitionVisible && _coop.JoinPresentationSceneStable &&
+                    !_coop.LeavingWorld && !_coop.SavingBeforeJoin && _place == Place.Closed &&
+                    (_settings == null || !_settings.Open) && IsNativeTitleReady(_menu) && Time.unscaledTime >= _boundAt + 1f)
                 {
                     OpenTitle();
                     if (_place == Place.Title) _reopenTitle = false;
@@ -482,6 +505,9 @@ namespace SailwindCoop.Runtime
                 if (_pauseOpen || _place != Place.Closed || (_settings != null && _settings.Open))
                     UpdateScrollLighting();
                 if (_pauseOpen && Time.unscaledTime >= _pauseRefreshAt) RefreshPausePage();
+                // Native page upkeep above may run, but no raw Escape, typing or scroll input
+                // may affect the hidden page while the confirmed host transition owns the screen.
+                if (_coop.HostThisGameTransitionVisible) return;
                 if (_place == Place.Closed) return;
                 if (_settings != null && _settings.Open) return;
 
@@ -506,7 +532,7 @@ namespace SailwindCoop.Runtime
             _quitOpenedFromPause = false;
             _lastPauseRowCount = -1;
             _settings?.Destroy();
-            _windowEntry = _teleportFooter = null;
+            _teleportFooter = null;
 #if EMBEDDED_HOST
             _hostPrimary = null;
             _hostPrimaryEntry = default;
@@ -633,6 +659,7 @@ namespace SailwindCoop.Runtime
 
         private void ResetPageState()
         {
+            _automaticJoinPage = false;
 #if EMBEDDED_HOST
             CloseRelayJoinPreview();
             EndHostField();
@@ -863,14 +890,6 @@ namespace SailwindCoop.Runtime
             _hostPrimary.Root.SetActive(false);
 #endif
             backObj.transform.localPosition = new Vector3(0f, BackY, FrontZ);
-
-            _windowEntry = Copy(rowSource, page, _window.Show);
-            _windowEntry.Root.name = "button coop window";
-            _windowEntry.Root.transform.localScale = Vector3.one;
-            Arrange(_windowEntry.Root.transform, BackY, 0.22f, 0.0135f);
-            _windowEntry.Root.transform.localPosition = new Vector3(0.55f, BackY, FrontZ);
-            SetWidth(_windowEntry.Root.transform, 0.56f);
-            SetLabel(_windowEntry.Root, "More (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")");
 
             _teleportFooter = Copy(rowSource, page, () => Press(_teleportFooter));
             _teleportFooter.Root.name = "button teleport footer";
@@ -1303,6 +1322,10 @@ namespace SailwindCoop.Runtime
 
         private void Back()
         {
+#if EMBEDDED_HOST
+            if (_place == Place.Title && _coop.HostThisGameStage == HostThisGameStage.Failed)
+                _coop.DismissHostThisGameFailurePresentation();
+#endif
             if (_helpOpen) { CloseHelpSubPage(); return; }
             if (_steamInvites != null) { ShowSteamInvites(_steamInvites.Back()); return; }
             if (_crew.Open)
@@ -1336,7 +1359,7 @@ namespace SailwindCoop.Runtime
             _passcodeText = "";
             if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.IsDedicatedActive)
                 _coop.DismissJoinFailure();
-            if ((_window.ViewConfirmWorldJoin || _coop.HasPendingWorldJoin) && !_reopenTitle &&
+            if (!_presentingJoinPage && (_window.ViewConfirmWorldJoin || _coop.HasPendingWorldJoin) && !_reopenTitle &&
                 !_coop.SavingBeforeJoin && !_coop.LeavingWorld && !_window.JoinConfirmationAccepted)
                 _coop.CancelWorldJoin();
             ResetPageState();
@@ -1697,6 +1720,11 @@ namespace SailwindCoop.Runtime
             {
                 body = _window.ViewHostThisGameStatus;
             }
+            else if (_coop.HostThisGameStage == HostThisGameStage.Failed && _place == Place.Title && mode == CoopMenuUI.Mode.Offline)
+            {
+                body = _window.ViewHostThisGameStatus;
+                primary = new Entry("Back", Back);
+            }
             else if (_window.RecoveryScope != null)
             {
                 var scope = _window.RecoveryScope;
@@ -1822,9 +1850,6 @@ namespace SailwindCoop.Runtime
                 }
             }
             else body = JoinList(rows, out primary, _place == Place.World);
-
-            if (_windowEntry != null && _windowEntry.Text != null)
-                _windowEntry.Text.text = Clip("More (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")", 18);
 
             string message = _window.ViewMessage;
 #if EMBEDDED_HOST

@@ -201,7 +201,7 @@ namespace SailwindCoop.Runtime
                         string crewTitle = string.IsNullOrEmpty(inv.CrewName) ? "Crew" : inv.CrewName;
                         CoopBehaviour coop = CoopBehaviour.Instance;
                         if (coop != null)
-                            coop.ShowToast("Crew invite from " + fromName + " for \"" + crewTitle + "\". Check F8 -> Crew or Esc -> Co-op.", 7f);
+                            coop.ShowToast("Crew invite from " + fromName + " for \"" + crewTitle + "\". Open Esc -> Co-op -> Crew.", 7f);
                     }
                 }
             }

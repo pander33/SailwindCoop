@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 
 namespace SailwindCoop.Runtime
 {
-    internal enum HostThisGameStage { Idle, Saving, ReturningToTitle, Importing, Starting, Failed }
+    internal enum HostThisGameStage { Idle, Saving, ReturningToTitle, Importing, Starting, Failed, JoiningOwner }
 
     // One foreground operation. Only Update may poll an import; a stale save/title callback
     // must not take over a later operation. Neither Unity nor any global slot is needed here.
@@ -38,6 +38,13 @@ namespace SailwindCoop.Runtime
                 QuestCount < 0 ? "The game's quest list is not ready. Your game was not saved." : null;
         }
 
+        // A masked title is not an invitation to select another slot or start a
+        // new Solo world. Only the exact canonical owner Continue may run until
+        // the foreground transition ends. Normal Solo and guest actions are unchanged.
+        internal static bool AllowsNativeLoad(HostThisGameStage stage, bool isContinue, int backupIndex, bool ownsLoad) =>
+            stage == HostThisGameStage.Idle || stage == HostThisGameStage.Failed ||
+            stage == HostThisGameStage.JoiningOwner && isContinue && backupIndex == 0 && ownsLoad;
+
         internal enum ImportStep { Inspect, SetUpProfile, Stage, Deliver, Activate, Done }
         internal sealed class ImportPage
         {
@@ -65,6 +72,9 @@ namespace SailwindCoop.Runtime
             IImport OpenImport();
             void CheckNewWorld(Guid world);
             bool Start(Guid world, string digest);
+            // Null while the exact accepted owner attempt is loading/catching up.
+            // True only when this owner is Playing; false only after terminal teardown.
+            bool? PollOwner(out string failure);
         }
 
         internal HostThisGameStage Stage { get; private set; }
@@ -124,7 +134,11 @@ namespace SailwindCoop.Runtime
                     if (!run.TitleIdle || !run.Current(false)) { Fail("The title or the local co-op profile changed."); return; }
                     if (_snapshotError != null) { Fail(_snapshotError); return; }
                     Enter(HostThisGameStage.Importing, "Preparing the hosted world...");
-                }, reason => { if (_request == request) Fail(reason); });
+                }, reason =>
+                {
+                    if (_request == request && (Stage == HostThisGameStage.Saving ||
+                        Stage == HostThisGameStage.ReturningToTitle)) Fail(reason);
+                });
             }
             catch (Exception ex) { if (_request == request) Fail(ex.Message); }
             error = Stage == HostThisGameStage.Failed ? Status : "";
@@ -133,14 +147,24 @@ namespace SailwindCoop.Runtime
 
         internal void Tick()
         {
-            if (Stage != HostThisGameStage.Importing && Stage != HostThisGameStage.Starting) return;
+            if (Stage != HostThisGameStage.Importing && Stage != HostThisGameStage.Starting &&
+                Stage != HostThisGameStage.JoiningOwner) return;
             try
             {
+                if (Stage == HostThisGameStage.JoiningOwner)
+                {
+                    bool? playing = _run.PollOwner(out string failure);
+                    if (playing == true) { Finish(); Enter(HostThisGameStage.Idle, ""); }
+                    else if (playing == false) Fail(failure);
+                    return;
+                }
                 RequireTitle();
                 if (Stage == HostThisGameStage.Starting)
                 {
                     if (!_run.Start(_world, _digest)) throw new InvalidOperationException("The imported world could not be started.");
-                    Finish(); Enter(HostThisGameStage.Idle, ""); return;
+                    if (Stage == HostThisGameStage.Starting)
+                        Enter(HostThisGameStage.JoiningOwner, "Joining your hosted world...");
+                    return;
                 }
                 if (_import == null)
                 {

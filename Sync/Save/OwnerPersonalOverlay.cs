@@ -123,6 +123,27 @@ namespace SailwindCoop.Sync
             if (src.dayLogs != null) dst.dayLogs = CopyLegacy(src.dayLogs);
         }
 
+        // T08 must not unload a locally marked chart that the cold dedicated
+        // loader intentionally omits. Deferred native container/cart items are
+        // reconstructed from ItemRecord (which has no ChartData); T06 only
+        // restores charts in the synthesized native SavePrefabData list.
+        internal static void RequireColdHostChartConservation(SaveContainer source)
+        {
+            if (source?.savedPrefabs == null) return;
+            var marked = source.savedPrefabs.Where(p => p != null && HasContent(p.chartData)).ToArray();
+            if (marked.Length == 0) return;
+            var ids = source.savedPrefabs.Where(p => p != null).ToLookup(p => p.instanceId);
+            foreach (var chart in marked)
+            {
+                if (chart.crateId > 0 || chart.inventorySlot >= 100)
+                    throw new System.IO.InvalidDataException(
+                        "Remove marked charts from crates and cargo carts before hosting to keep your chart marks.");
+                if (chart.instanceId <= 0 || ids[chart.instanceId].Count() != 1)
+                    throw new System.IO.InvalidDataException(
+                        "A marked chart has no unique saved item identity. Your chart marks cannot be safely transferred.");
+            }
+        }
+
         internal static void CopyDiskCharts(SaveContainer dst, SaveContainer src)
         {
             if (dst.savedPrefabs == null || src.savedPrefabs == null) return;

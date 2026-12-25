@@ -215,9 +215,18 @@ namespace SailwindCoop.Sync
                 reserveApprovedStage, catalogBytes, catalogVerified: true, out configDigest);
         }
 
+        internal static GenerationManifest StageVerifiedHostThisGame(SaveContainer trustedLocal, byte[] sourceBytes,
+            string directory, Guid worldId, string worldName, EmbeddedLocalOwnerPin owner, Action reserveApprovedStage,
+            byte[] catalogBytes, HostThisGameSourcePose sourcePose, out string configDigest)
+        {
+            if (sourcePose == null) throw new ArgumentNullException(nameof(sourcePose));
+            return StageVerifiedPrivateSoloCore(trustedLocal, sourceBytes, directory, worldId, worldName, owner,
+                reserveApprovedStage, catalogBytes, catalogVerified: true, out configDigest, sourcePose);
+        }
+
         private static GenerationManifest StageVerifiedPrivateSoloCore(SaveContainer trustedLocal, byte[] sourceBytes,
             string directory, Guid worldId, string worldName, EmbeddedLocalOwnerPin owner, Action reserveApprovedStage,
-            byte[] catalogBytes, bool catalogVerified, out string configDigest)
+            byte[] catalogBytes, bool catalogVerified, out string configDigest, HostThisGameSourcePose sourcePose = null)
         {
             var catalog = catalogBytes == null ? null : WorldContentCatalog.Parse(catalogBytes, ItemCatalogService.Default);
             if (catalogVerified)
@@ -231,7 +240,7 @@ namespace SailwindCoop.Sync
             };
             DedicatedGameplayPolicy.Apply(cfg);
             var db = ConvertTrustedSolo(trustedLocal, sourceBytes, cfg.WorldId, Guid.Empty, 1UL,
-                fleet, privateOwnerTransfer: true, intendedPrivateRecipient: owner.PlayerId, out byte[] neutralTemplate);
+                fleet, privateOwnerTransfer: true, intendedPrivateRecipient: owner.PlayerId, out byte[] neutralTemplate, sourcePose: sourcePose);
             EmbeddedWorldOrigin.RecordNew(db, owner.PlayerId, owner.PublicKey);
             if (catalogVerified)
             {
@@ -369,7 +378,7 @@ namespace SailwindCoop.Sync
 
         private static WorldDatabase ConvertTrustedSolo(SaveContainer source, byte[] rawSourceBytes, string worldId,
             Guid ownerPlayerId, ulong worldEpoch, VanillaSaveImporter.FleetLayout fleet, bool privateOwnerTransfer, Guid intendedPrivateRecipient,
-            out byte[] neutralTemplate, Action afterTemplate = null)
+            out byte[] neutralTemplate, Action afterTemplate = null, HostThisGameSourcePose sourcePose = null)
         {
             var db = WorldDatabase.CreateDefault(worldId);
             db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
@@ -496,12 +505,12 @@ namespace SailwindCoop.Sync
             if (source.playerReputation != null)
                 Array.Copy(source.playerReputation, ownerState.Reputation, Math.Min(ownerState.Reputation.Length, source.playerReputation.Length));
             ownerState.Food = VanillaOwnerImport.FiniteOr(source.food, 100f);
-            ownerState.FoodDebt = source.foodDebt > 0f ? VanillaOwnerImport.FiniteOr(source.foodDebt, 100f) : 100f;
+            ownerState.FoodDebt = source.foodDebt > 0f || (sourcePose != null && source.foodDebt == 0f) ? VanillaOwnerImport.FiniteOr(source.foodDebt, 100f) : 100f;
             ownerState.Water = VanillaOwnerImport.FiniteOr(source.water, 100f);
             ownerState.Sleep = VanillaOwnerImport.FiniteOr(source.sleep, 100f);
-            ownerState.SleepDebt = source.sleepDebt > 0f ? VanillaOwnerImport.FiniteOr(source.sleepDebt, 100f) : 100f;
-            ownerState.Vitamins = source.vitamins > 0f ? VanillaOwnerImport.FiniteOr(source.vitamins, 100f) : 100f;
-            ownerState.Protein = source.protein > 0f ? VanillaOwnerImport.FiniteOr(source.protein, 100f) : 100f;
+            ownerState.SleepDebt = source.sleepDebt > 0f || (sourcePose != null && source.sleepDebt == 0f) ? VanillaOwnerImport.FiniteOr(source.sleepDebt, 100f) : 100f;
+            ownerState.Vitamins = source.vitamins > 0f || (sourcePose != null && source.vitamins == 0f) ? VanillaOwnerImport.FiniteOr(source.vitamins, 100f) : 100f;
+            ownerState.Protein = source.protein > 0f || (sourcePose != null && source.protein == 0f) ? VanillaOwnerImport.FiniteOr(source.protein, 100f) : 100f;
             ownerState.Alcohol = VanillaOwnerImport.FiniteOr(source.alcohol, 0f);
             ownerState.Tobacco = VanillaOwnerImport.FiniteOr(source.tobaccoWhite, 0f);
             ownerState.TobaccoGreen = VanillaOwnerImport.FiniteOr(source.tobaccoGreen, 0f);
@@ -642,10 +651,16 @@ namespace SailwindCoop.Sync
                 }
             }
 
+            if (sourcePose != null)
+            {
+                if (!privateOwnerTransfer || intendedPrivateRecipient == Guid.Empty || ownerRecord != null)
+                    throw new InvalidDataException("A host resume requires a fresh, private recipient-bound world.");
+                sourcePose.Apply(db, ownerState, HostThisGameFlow.Digest(rawSourceBytes));
+            }
             if (ownerRecord == null)
                 VanillaOwnerImport.Capture(db, ownerState, ownerJournal, privateWallet: privateOwnerTransfer,
                     pendingAssetCrewId: pendingAssetCrew?.CrewId ?? Guid.Empty,
-                    openOwner: privateOwnerTransfer && intendedPrivateRecipient == Guid.Empty);
+                    openOwner: privateOwnerTransfer && intendedPrivateRecipient == Guid.Empty, hostResume: sourcePose != null);
             return db;
         }
 

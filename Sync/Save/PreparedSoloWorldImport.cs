@@ -43,15 +43,16 @@ namespace SailwindCoop.Sync
         private readonly SoloImportDestination _destination;
         private readonly byte[] _catalogBytes;
         private readonly bool _catalogAware;
+        private readonly HostThisGameSourcePose _sourcePose;
         private FileStream _primary, _identity;
         private bool _operationActive;
         internal Intent Preview { get; }
 
         private PreparedSoloWorldImport(FileStream primary, FileStream identity, EmbeddedLocalOwnerPin owner,
             Func<bool> stillSelected, int saveSlot, int profileSlot, string root, string title, string sourceDigest,
-            string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware)
+            string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware, HostThisGameSourcePose sourcePose = null)
         {
-            _catalogBytes = catalogBytes; _catalogAware = catalogAware;
+            _catalogBytes = catalogBytes; _catalogAware = catalogAware; _sourcePose = sourcePose;
             _primary = primary; _identity = identity; _owner = owner; _stillSelected = stillSelected;
             Guid worldId = StageWorldId(saveSlot, owner.PlayerId, sourceDigest);
             if (trustedEmbeddedWorldsRoot != null)
@@ -101,9 +102,22 @@ namespace SailwindCoop.Sync
                 trustedEmbeddedWorldsRoot, catalogBytes, true);
         }
 
+        internal static PreparedSoloWorldImport PrepareHostThisGame(string trustedVanillaSlotDirectory,
+            string selectedSlotPrimary, int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot,
+            Guid confirmedRecipient, string stagingRoot, string worldName, string trustedEmbeddedWorldsRoot,
+            Func<bool> selectedSoloStillCurrent, byte[] catalogBytes, HostThisGameSourcePose sourcePose)
+        {
+            if (string.IsNullOrWhiteSpace(trustedEmbeddedWorldsRoot) || sourcePose == null)
+                throw new InvalidDataException("A verified host destination and source pose are required.");
+            if (catalogBytes != null) { SoloContentCatalogPin.Hash(catalogBytes); catalogBytes = (byte[])catalogBytes.Clone(); }
+            return PrepareCore(trustedVanillaSlotDirectory, selectedSlotPrimary, selectedSaveSlot, selectedConfigRoot,
+                selectedProfileSlot, confirmedRecipient, stagingRoot, worldName, selectedSoloStillCurrent,
+                trustedEmbeddedWorldsRoot, catalogBytes, true, sourcePose);
+        }
+
         private static PreparedSoloWorldImport PrepareCore(string trustedVanillaSlotDirectory, string selectedSlotPrimary,
             int selectedSaveSlot, string selectedConfigRoot, int selectedProfileSlot, Guid confirmedRecipient, string stagingRoot,
-            string worldName, Func<bool> selectedSoloStillCurrent, string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware)
+            string worldName, Func<bool> selectedSoloStillCurrent, string trustedEmbeddedWorldsRoot, byte[] catalogBytes, bool catalogAware, HostThisGameSourcePose sourcePose = null)
         {
             if (selectedSaveSlot < CoopSettingsLogic.MinSaveSlot || selectedSaveSlot > CoopSettingsLogic.MaxVanillaSaveSlot ||
                 CoopSettingsLogic.IsDedicatedCoopSlot(selectedSaveSlot) || !LocalInstanceSlot.IsValidSlot(selectedProfileSlot) ||
@@ -148,8 +162,10 @@ namespace SailwindCoop.Sync
                 if (owner.PlayerId != confirmedRecipient)
                     throw new InvalidDataException("The selected existing local identity does not match the confirmed recipient.");
                 var digest = ReadSourceDigest(primary);
+                if (sourcePose != null && !string.Equals(sourcePose.SourceDigest, digest, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("The selected slot changed after the owner's pose was saved.");
                 var preparation = new PreparedSoloWorldImport(primary, identity, owner, selectedSoloStillCurrent,
-                    selectedSaveSlot, selectedProfileSlot, root, title, digest, trustedEmbeddedWorldsRoot, catalogBytes, catalogAware);
+                    selectedSaveSlot, selectedProfileSlot, root, title, digest, trustedEmbeddedWorldsRoot, catalogBytes, catalogAware, sourcePose);
                 preparation.RecheckSelection();
                 return preparation;
             }
@@ -176,6 +192,7 @@ namespace SailwindCoop.Sync
                     string path = Preview.StageDirectory;
                     if (StoppedWorldPackProof.MarkerExists(Path.GetDirectoryName(path), Path.GetFileName(path)))
                     {
+                        if (_sourcePose != null) throw new InvalidDataException("The selected host import stage already exists. Recover it explicitly before hosting.");
                         ReadPreviouslyVerified(path);
                         return path;
                     }
@@ -184,7 +201,10 @@ namespace SailwindCoop.Sync
                     var trustedLocal = WorldPackExporter.ReadTrustedLocalSave(bytes);
                     void Reserve() { RecheckSelection(); CreateFencedStage(path); }
                     string expectedConfig;
-                    var written = _catalogAware
+                    var written = _sourcePose != null
+                        ? WorldPackExporter.StageVerifiedHostThisGame(trustedLocal, bytes, path,
+                            Preview.WorldId, Preview.WorldName, _owner, Reserve, _catalogBytes, _sourcePose, out expectedConfig)
+                        : _catalogAware
                         ? WorldPackExporter.StageVerifiedPrivateSoloWithCatalog(trustedLocal, bytes, path,
                             Preview.WorldId, Preview.WorldName, _owner, Reserve, _catalogBytes, out expectedConfig)
                         : WorldPackExporter.StageVerifiedPrivateSolo(trustedLocal, bytes, path,

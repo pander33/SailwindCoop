@@ -428,7 +428,7 @@ namespace SailwindCoop.Runtime
                 NeedsAttention = () =>
                 {
                     Reconnect?.Cancel();
-                    if (_menuUI != null) _menuUI.Visible = true;
+                    RequestNativeJoinPresentation();
                 },
             };
             Pause = new JoinPause();
@@ -856,7 +856,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 CoopKeybinds.Tick();
-                bool allowMenuKey = !_returningToMainMenu && !CoopKeybinds.IsCaptureSuppressing &&
+                bool allowMenuKey = !_returningToMainMenu && !HostThisGameTransitionVisible && !CoopKeybinds.IsCaptureSuppressing &&
                     ((!CoopKeybinds.SuppressGameplayInput && !MenuTypingText) ||
                      IsFunctionKey(Plugin.Cfg.MenuKey.Value) ||
                      CoopMenuOpen);
@@ -882,6 +882,7 @@ namespace SailwindCoop.Runtime
 #if EMBEDDED_HOST
             // A broken or closed menu must not strand a confirmed operation.
             TickHostThisGame();
+            TickHostThisGamePresentation();
 #endif
             try
             {
@@ -915,8 +916,7 @@ namespace SailwindCoop.Runtime
                 if (_mainMenuExitCommitted) return;
                 if (Mods?.HasDedicatedLocalModToast == true && IsDedicatedPlaying && Dedicated.IsConnected && PlayingCoop && _notifications != null)
                 {
-                    var key = Plugin.Cfg.MenuKey.Value;
-                    string menu = key == KeyCode.None ? "Open Co-op" : "Press " + CoopKeybinds.FormatKey(key);
+                    const string menu = "Open Co-op from the pause menu";
                     string toast = Mods?.TakeDedicatedLocalModToast(true, menu);
                     if (!string.IsNullOrEmpty(toast)) ShowToast(toast, 8f);
                 }
@@ -1180,6 +1180,9 @@ namespace SailwindCoop.Runtime
                 }
                 _debugPanel.Draw();
                 if (_avatarUI != null) _avatarUI.Draw();
+#if EMBEDDED_HOST
+                DrawHostThisGameTransition();
+#endif
             }
             catch (System.Exception e)
             {

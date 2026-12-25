@@ -31,6 +31,20 @@ internal static partial class Program
             }
             Assert(coop.Methods.Any(m => m.Name == "TryHostThisGame" && m.Parameters.Count == 2),
                 "No confirmed solo-to-host entry point");
+            var run = coop.NestedTypes.Single(t => t.Name == "SoloHostRun");
+            var beforeUnload = run.Methods.Single(m => m.Name == "BeforeUnload");
+            Assert(beforeUnload.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+                call.Name == "RequireColdHostChartConservation"),
+                "marked chart conservation is not checked before the native Solo scene unloads");
+            var poll = run.Methods.Single(m => m.Name == "PollOwner");
+            var pollCalls = poll.Body.Instructions.Where(i => i.Operand is MethodReference)
+                .Select(i => (MethodReference)i.Operand).ToArray();
+            Assert(pollCalls.Any(c => c.Name == "get_EmbeddedOwnerPlaying") &&
+                pollCalls.Any(c => c.Name == "IsCurrentJoin") && pollCalls.Any(c => c.Name == "get_JoinTicket"),
+                "pending connection is not bound to the exact canonical owner attempt through Playing");
+            Assert(pollCalls.Any(c => c.Name == "get_State") &&
+                pollCalls.Any(c => c.Name == "HandleDedicatedDisconnected"),
+                "unexpected owner spawn picker must fail the exact T08 attempt, not get stuck behind progress");
         });
     }
     // The test transport drives the real state machine. Only Unity, native I/O and the
@@ -42,7 +56,9 @@ internal static partial class Program
         internal readonly byte[] Original = { 7, 42, 19 };
         internal readonly string SlotPath;
         internal bool SlotMatches = true, ProfileMatches = true, IdleTitle = true, OnTitle, Started, Closed, SourceSet;
-        internal int Reads, Saves;
+        internal int Reads, Saves, OwnerPolls;
+        internal bool? OwnerReady = true;
+        internal string OwnerFailure;
         internal string At, OtherDigest;
         internal bool Existing, Recover, PrepareFirst = true;
         internal Func<bool> Saved;
@@ -85,6 +101,13 @@ internal static partial class Program
             Assert(id == World && SourceSet && digest == HostThisGameFlow.Digest(Original), "wrong world, source or digest");
             Fault("link"); Fault("start"); return Started = At != "refused";
         }
+        public bool? PollOwner(out string failure)
+        {
+            OwnerPolls++;
+            failure = OwnerFailure;
+            if (OwnerReady == false) Started = false; // model the session's terminal teardown
+            return OwnerReady;
+        }
         internal void GoTitle() { Assert(Saved(), "native save callback refused"); OnTitle = true; Title(); }
         internal void Pump() { for (int i = 0; i < 24 && Flow.Running; i++) Flow.Tick(); }
         internal void Intact() => Assert(File.ReadAllBytes(SlotPath).SequenceEqual(Original) && !Started, "slot modified or server started on failure");
@@ -103,8 +126,78 @@ internal static partial class Program
             for (int i = 0; i < 24 && h.Flow.Stage == HostThisGameStage.Importing; i++) h.Flow.Tick();
             Assert(h.Flow.Stage == HostThisGameStage.Starting && !h.Started, "missing observable Starting stage");
             h.Flow.Tick();
-            Assert(h.Flow.Stage == HostThisGameStage.Idle && h.Started && h.Reads == 1 && h.Closed, "wrong completion");
+            Assert(h.Flow.Stage.ToString() == "JoiningOwner" && h.Started && h.Reads == 1 && h.Closed,
+                "accepted connection must not be reported as completed gameplay");
+            h.Flow.Tick();
+            Assert(h.Flow.Stage == HostThisGameStage.Idle && h.OwnerPolls == 1, "wrong completion");
             Assert(string.Join(",", h.Steps) == "Inspect,SetUpProfile,Inspect,Stage,Deliver,Activate", "import steps skipped or duplicated");
+        });
+        Test("HostThisGame T08: accepted connection keeps hosting busy until owner Playing", () =>
+        {
+            var h = new FlowHarness(root) { OwnerReady = null };
+            Assert(h.Flow.Begin(h, out _), "begin");
+            h.GoTitle(); h.Pump();
+            Assert(h.Started && h.Flow.Running && h.Flow.Stage.ToString() == "JoiningOwner" &&
+                h.OwnerPolls > 0 && h.Reads == 1 && h.Closed, "hosting mask outlived neither start nor join");
+            h.IdleTitle = false; // The owner's automatic native scene load is now under way.
+            h.OnTitle = false;
+            h.Failed("late save coroutine result"); h.Title();
+            Assert(!h.Saved(), "old save callback consumed the join");
+            h.Pump();
+            Assert(h.Flow.Running && h.Flow.Stage.ToString() == "JoiningOwner" && h.Started,
+                "native scene transition or a stale save callback cancelled the owner's active join");
+            Assert(!h.Flow.Begin(h, out _) && h.Saves == 1, "accepted a duplicate Host before JoiningOwner finished");
+            h.OwnerReady = true; h.Pump();
+            Assert(h.Flow.Stage == HostThisGameStage.Idle && h.Reads == 1 && File.ReadAllBytes(h.SlotPath).SequenceEqual(h.Original),
+                "Playing did not release hosting state or source was rewritten");
+        });
+        Test("HostThisGame T08: accepted owner attempt fails terminally without a second import", () =>
+        {
+            var h = new FlowHarness(root) { OwnerReady = null };
+            Assert(h.Flow.Begin(h, out _), "begin");
+            h.GoTitle(); h.Pump();
+            Assert(h.Started && h.Flow.Running, "no pending owner attempt");
+            int steps = h.Steps.Count;
+            h.OwnerReady = false; h.OwnerFailure = "owner bootstrap refused";
+            h.Pump(); h.Intact();
+            Assert(h.Flow.Stage == HostThisGameStage.Failed && h.Flow.Status == h.OwnerFailure &&
+                h.Steps.Count == steps && h.Reads == 1, "terminal owner failure hidden, retried or consumed a second source");
+            h.OwnerReady = true; h.Pump();
+            Assert(h.Flow.Stage == HostThisGameStage.Failed && !h.Started, "a late success revived the failed attempt");
+        });
+        Test("HostThisGame T08: only the exact reserved owner Continue may run behind the transition", () =>
+        {
+            foreach (HostThisGameStage stage in Enum.GetValues(typeof(HostThisGameStage)))
+            foreach (bool isContinue in new[] { false, true })
+            foreach (int backup in new[] { 0, 1, -1 })
+            foreach (bool owns in new[] { false, true })
+            {
+                bool shouldAllow = stage == HostThisGameStage.Idle || stage == HostThisGameStage.Failed ||
+                    stage == HostThisGameStage.JoiningOwner && isContinue && backup == 0 && owns;
+                Assert(HostThisGameFlow.AllowsNativeLoad(stage, isContinue, backup, owns) == shouldAllow,
+                    "foreign native load behind host progress or blocked canonical Continue: " + stage);
+            }
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var main = plugin.MainModule;
+            var menu = main.Types.Single(t => t.Name == "GameMenuUI");
+            var coop = main.Types.Single(t => t.Name == "CoopBehaviour");
+            // Inspect the actual generated hook methods below.
+            // The Harmony hook delegates are generated nested methods; check their
+            // actual prefix method names are emitted by the compiled menu type.
+            var hookMethods = new[] { menu }.Concat(menu.NestedTypes).SelectMany(t => t.Methods)
+                .Where(m => m.HasBody).ToArray();
+            foreach (string prefix in new[] { "BeforeNativeContinue", "BeforeNativeNew" })
+            {
+                Assert(hookMethods.Any(m => m.Body.Instructions.Any(i => i.Operand as string == prefix)),
+                    "direct native method is not protected: " + prefix);
+                Assert(menu.Methods.Single(m => m.Name == prefix).Body.Instructions.Any(i =>
+                    i.Operand is MethodReference call && call.Name == "AllowHostThisGameNativeLoad"), "native guard bypassed " + prefix);
+            }
+            var guard = coop.Methods.Single(m => m.Name == "AllowHostThisGameNativeLoad");
+            var calls = guard.Body.Instructions.Where(i => i.Operand is MethodReference).Select(i => ((MethodReference)i.Operand).Name).ToArray();
+            Assert(calls.Contains("OwnsDedicatedAttempt") && calls.Contains("IsCurrentJoin") &&
+                calls.Contains("get_PendingSpawnGrant") && calls.Contains("AllowsNativeLoad"),
+                "native Continue bypasses exact active owner ticket or spawn grant");
         });
         Test("HostThisGame T08: stale completion cannot own a later run", () =>
         {

@@ -28,7 +28,7 @@ namespace SailwindCoop.Runtime
             // A missing server route can precede the local disconnect callback.
             if (Dedicated.IsActive) Dedicated.Stop("embedded-route-lost", preserveHouseScene: true);
             Notice("Owner connection lost. Reconnecting to the hosted world...");
-            if (_menuUI != null) _menuUI.Visible = true;
+            RequestNativeJoinPresentation();
             return true;
         }
 

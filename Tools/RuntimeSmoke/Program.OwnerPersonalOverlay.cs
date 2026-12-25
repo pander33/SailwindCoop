@@ -32,6 +32,37 @@ internal static partial class Program
             // Mutating every source collection after import cannot alter the load candidate.
             f.FillExisting(slot,19); f.Check(output,3,3);
         });
+        Case("T08 cold host refuses marked charts omitted from the native load, not ordinary nested items", f =>
+        {
+            var slot=f.Save(); f.Prefabs(slot,2,9);
+            var first=f.Prefab(slot,0); var ordinary=f.Prefab(slot,1);
+            f.Set(first,"inventorySlot",-1); f.Set(ordinary,"inventorySlot",-1);
+            f.Set(ordinary,"chartData",null);
+            var require=f.Asm.GetType("SailwindCoop.Sync.OwnerPersonalOverlay",true)
+                .GetMethod("RequireColdHostChartConservation",OverlayFixture.All);
+            Assert(require!=null,"missing marked chart preflight");
+            void Check(bool allowed)
+            {
+                var before=f.Bytes(slot); bool accepted=true;
+                try { require.Invoke(null,new[]{slot}); }
+                catch(TargetInvocationException ex) when(ex.InnerException is InvalidDataException)
+                {
+                    accepted=false;
+                    Assert(ex.InnerException.Message.Contains("chart"),"no useful chart refusal");
+                }
+                Assert(accepted==allowed && before.SequenceEqual(f.Bytes(slot)),"marked chart gate or input changed");
+            }
+            f.Set(ordinary,"crateId",4); Check(true); // ordinary nested item stays supported
+            f.Set(first,"crateId",4); Check(false); // marked chart would actually be deferred
+            f.Set(first,"chartData",f.MakeChart(false)); Check(true); // empty chart is safe
+            f.Set(first,"chartData",f.MakeChart(true));
+            f.Set(first,"crateId",0); f.Set(first,"inventorySlot",104); Check(false); // cart
+            f.Set(first,"inventorySlot",1); Check(true); // belt
+            f.Set(first,"inventorySlot",-1); Check(true); // deck or shore
+            f.Set(first,"instanceId",0); Check(false); // importer would remap its ID
+            f.Set(first,"instanceId",111); Check(false); // collision would remap one item
+            f.Set(first,"instanceId",110); Check(true);
+        });
         Case("empty live cannot erase slot, filled live wins without replacing legacy log", f =>
         {
             var slot=f.Save(); f.Fill(slot,4); var output=f.Save();

@@ -234,6 +234,8 @@ namespace SailwindCoop.Runtime
                         ReferenceEquals(Dedicated, client) && link.IsCurrent(host) && link.MatchesApproval(host) &&
                         client.IsExactOwnerConnect(link) && client.PlayerId == link.Owner.Profile.PlayerId &&
                         client.WorldId == world.WorldId && client.WorldEpoch == world.Epoch);
+                    if (_startingHostThisGamePose != null)
+                        client.Bootstrap.BindHostThisGameResumePose(ownerPersonalSource, _startingHostThisGamePose);
                 }
                 return started = true;
             }

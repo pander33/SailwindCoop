@@ -14,6 +14,8 @@ namespace SailwindCoop.WorldServer
         private const byte LegacyVersion = 2;
         private const byte PrivateWalletVersion = 3;
         private const byte OpenOwnerVersion = 4;
+        // T08 only: the exact private owner support anchor is the initial spawn.
+        private const byte HostResumeVersion = 5;
 
         private sealed class Pending
         {
@@ -22,6 +24,7 @@ namespace SailwindCoop.WorldServer
             public bool PrivateWallet;
             // A save import or a fresh World Pack without a named owner.
             public bool OpenOwner;
+            public bool HostResume;
             public Guid PendingAssetCrewId;
             public readonly List<MissionEntry> Journal = new List<MissionEntry>(5);
         }
@@ -29,8 +32,8 @@ namespace SailwindCoop.WorldServer
         internal static bool HasPending(WorldDatabase db) => db.Sidecars.ContainsKey(Key);
 
         internal static void Capture(WorldDatabase db, PlayerRecord imported, IReadOnlyList<MissionEntry> missions,
-            bool privateWallet = false, Guid pendingAssetCrewId = default, bool openOwner = false)
-            => Store(db, imported, restoreProfile: true, missions, privateWallet, pendingAssetCrewId, openOwner);
+            bool privateWallet = false, Guid pendingAssetCrewId = default, bool openOwner = false, bool hostResume = false)
+            => Store(db, imported, restoreProfile: true, missions, privateWallet, pendingAssetCrewId, openOwner, hostResume);
 
         internal static void OpenToFirstOwner(WorldDatabase db, Guid pendingAssetCrewId)
         {
@@ -51,12 +54,14 @@ namespace SailwindCoop.WorldServer
         }
 
         private static void Store(WorldDatabase db, PlayerRecord imported, bool restoreProfile,
-            IReadOnlyList<MissionEntry> missions, bool privateWallet, Guid pendingAssetCrewId, bool openOwner)
+            IReadOnlyList<MissionEntry> missions, bool privateWallet, Guid pendingAssetCrewId, bool openOwner, bool hostResume = false)
         {
+            if (hostResume && (!privateWallet || openOwner || !restoreProfile || imported.PlayerId == Guid.Empty))
+                throw new InvalidDataException("Hosting resume requires a fresh, bound private owner import.");
             using (var stream = new MemoryStream(512))
             using (var writer = new BinaryWriter(stream, Encoding.UTF8, true))
             {
-                writer.Write(openOwner ? OpenOwnerVersion : privateWallet ? PrivateWalletVersion : LegacyVersion);
+                writer.Write(hostResume ? HostResumeVersion : openOwner ? OpenOwnerVersion : privateWallet ? PrivateWalletVersion : LegacyVersion);
                 writer.Write(restoreProfile);
                 if (privateWallet) writer.Write(pendingAssetCrewId.ToByteArray());
                 WorldDatabase.WritePlayer(writer, imported, version: 5);
@@ -71,7 +76,8 @@ namespace SailwindCoop.WorldServer
         {
             if (recipient == Guid.Empty || db.Players.Count != 0) return false;
             var pending = Read(db);
-            return pending != null && pending.PrivateWallet && pending.RestoreProfile && pending.Profile.PlayerId == recipient;
+            return pending != null && pending.PrivateWallet && pending.RestoreProfile && pending.Profile.PlayerId == recipient &&
+                (!pending.HostResume || TryReadHostResume(db, recipient, out _));
         }
 
         // A transfer can preserve an already-recorded recipient, never choose
@@ -106,11 +112,12 @@ namespace SailwindCoop.WorldServer
                 {
                     byte version = reader.ReadByte();
                     if (version != 1 && version != LegacyVersion && version != PrivateWalletVersion &&
-                        version != OpenOwnerVersion) return null;
+                        version != OpenOwnerVersion && version != HostResumeVersion) return null;
                     var pending = new Pending
                     {
                         RestoreProfile = version == 1 || reader.ReadBoolean(),
-                        PrivateWallet = version == PrivateWalletVersion || version == OpenOwnerVersion,
+                        PrivateWallet = version == PrivateWalletVersion || version == OpenOwnerVersion || version == HostResumeVersion,
+                        HostResume = version == HostResumeVersion,
                         OpenOwner = version == OpenOwnerVersion,
                     };
                     if (pending.PrivateWallet) pending.PendingAssetCrewId = new Guid(reader.ReadBytes(16));
@@ -130,6 +137,38 @@ namespace SailwindCoop.WorldServer
             {
                 return null;
             }
+        }
+
+        // Recognize even a malformed v5 carrier so a failed read cannot silently spawn at a dock.
+        internal static bool HasHostResume(WorldDatabase db) =>
+            db.Sidecars.TryGetValue(Key, out var bytes) && bytes != null && bytes.Length > 0 && bytes[0] == HostResumeVersion;
+
+        internal static bool TryReadHostResume(WorldDatabase db, Guid playerId, out PlayerRecord profile)
+        {
+            profile = null;
+            var pending = Read(db);
+            if (pending == null || !pending.HostResume || !pending.RestoreProfile || db.IsNewWorld ||
+                playerId == Guid.Empty || pending.Profile.PlayerId != playerId || pending.OpenOwner ||
+                pending.PendingAssetCrewId == Guid.Empty || !db.Crews.TryGetValue(pending.PendingAssetCrewId, out var escrow) ||
+                escrow.MemberPlayerIds.Count != 0 || escrow.LeaderPlayerId != Guid.Empty || escrow.IsGlobalSingleCrew)
+                return false;
+            var p = pending.Profile;
+            float norm = p.SupportRot.x * p.SupportRot.x + p.SupportRot.y * p.SupportRot.y +
+                p.SupportRot.z * p.SupportRot.z + p.SupportRot.w * p.SupportRot.w;
+            if (!WorldServerHost.IsFinite(p.SupportRot) || !WorldServerHost.IsReasonablePos(p.SupportPos) ||
+                p.SupportPos == UnityEngine.Vector3.zero || norm < .5f || norm > 1.5f) return false;
+            if (p.SupportKind == SupportAnchorKind.Vessel)
+            {
+                if (p.SupportPos.sqrMagnitude >= 10000f || p.SupportVesselId == Guid.Empty ||
+                    !db.Vessels.TryGetValue(p.SupportVesselId, out var vessel) || vessel.IsStored ||
+                    vessel.BoatIndex != p.SupportBoatIndex || vessel.OwnerCrewId != pending.PendingAssetCrewId ||
+                    vessel.OriginalOwnerPlayerId != pending.PendingAssetCrewId)
+                    return false;
+            }
+            else if (p.SupportKind != SupportAnchorKind.Shore || p.SupportVesselId != Guid.Empty || p.SupportBoatIndex != 0)
+                return false;
+            profile = p;
+            return true;
         }
 
         private static bool CanRestoreJournal(PlayerRecord owner, CrewRecord crew)
