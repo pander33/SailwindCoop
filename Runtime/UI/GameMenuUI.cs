@@ -86,6 +86,8 @@ namespace SailwindCoop.Runtime
 
         private static readonly FieldInfo AnimsPlaying = AccessTools.Field(typeof(StartMenu), "animsPlaying");
         private static readonly MethodInfo MoveToPlayer = AccessTools.Method(typeof(StartMenu), "MoveMenuToPlayer");
+        private static FieldInfo NightLightField;
+        private static bool _nightLightPatched;
         private NativeSettingsPageToggle _showNativeSettings, _hideNativeSettings;
         private bool _nativeSettingsFailureReported;
 
@@ -112,6 +114,7 @@ namespace SailwindCoop.Runtime
 #endif
 
         private Row _teleportFooter;
+        private Entry _footerTeleport;
         private Transform _versionLabel;
 
         private Place _place = Place.Closed;
@@ -185,6 +188,24 @@ namespace SailwindCoop.Runtime
                 postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterNativeTitleLoad))));
 #endif
             PatchHealth.Report("Game menu", hooks);
+
+            // Keep Sailwind's native UINightLight white while any 3D co-op page is open at night,
+            // matching vanilla StartMenu.settingsUI instead of dimming buttons and text.
+            try
+            {
+                Type nightLightType = AccessTools.TypeByName("UINightLight");
+                MethodInfo nightUpdate = nightLightType != null ? AccessTools.Method(nightLightType, "Update", Type.EmptyTypes) : null;
+                NightLightField = nightLightType != null ? AccessTools.Field(nightLightType, "light") : null;
+                if (nightUpdate != null && NightLightField != null)
+                {
+                    harmony.Patch(nightUpdate, postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterUINightLightUpdate)));
+                    _nightLightPatched = true;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[GameMenu] UINightLight.Update not hooked: " + e.Message);
+            }
 
             // The game's key bindings (GameInput, in Oculus.VR) do not look
             // at its menus: F presses the button under the cursor, C switches the camera. While an
@@ -280,6 +301,18 @@ namespace SailwindCoop.Runtime
                 if (coop != null && coop.GameMenu != null) coop.GameMenu.RefreshWorldMenu();
             }
             catch (Exception error) { Report(error); }
+        }
+
+        private static void AfterUINightLightUpdate(object __instance)
+        {
+            try
+            {
+                var coop = CoopBehaviour.Instance;
+                if (coop?.GameMenu?.WorldMenuOpen != true || __instance == null) return;
+                if (NightLightField?.GetValue(__instance) is Light uiLight && uiLight != null)
+                    uiLight.color = Color.white;
+            }
+            catch { }
         }
 
         private static void AfterGameToSettings(StartMenu __instance, bool __runOriginal)
@@ -463,7 +496,7 @@ namespace SailwindCoop.Runtime
             {
                 Bind();
                 if (_menu == null) { Forget(); TickJoinPresentation(); return; }
-                _settings?.Tick();
+                if (!_coop.HostThisGameTransitionVisible) _settings?.Tick();
                 // Joined, or the confirmed join never left the world (its save failed): nothing to reopen for.
                 if (_coop.ClientJoined || (GameState.playing && !_coop.LeavingWorld && !_coop.SavingBeforeJoin &&
                                            !_coop.HasPendingWorldJoin && !_window.JoinConfirmationAccepted))
@@ -644,6 +677,7 @@ namespace SailwindCoop.Runtime
             }
             if (!force && Mathf.Abs(night - _lastScrollNight) < 0.01f) return;
             _lastScrollNight = night;
+            float effectiveNight = _nightLightPatched ? night * 0.25f : night;
             foreach (ScrollMatEntry entry in _scrollBgMats.Values)
             {
                 Material copy = entry.Copy;
@@ -659,7 +693,7 @@ namespace SailwindCoop.Runtime
                     Mathf.Max(c.g * 1.65f, 0.92f),
                     Mathf.Max(c.b * 1.62f, 0.78f),
                     c.a);
-                copy.color = Color.Lerp(dayColor, nightColor, night);
+                copy.color = Color.Lerp(dayColor, nightColor, effectiveNight);
             }
         }
 
@@ -1845,12 +1879,12 @@ namespace SailwindCoop.Runtime
                 else
                 {
                     body = "Connected to " + HostName() + CrewSummary() + (_window.ViewSharedWallet ? "\nShared crew wallet." : "");
-                    var actions = new List<Entry>(6);
+                    var actions = new List<Entry>(5);
                     AddCrewEntries(actions);
-                    actions.Add(TeleportEntry());
                     actions.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
                     actions.Add(SettingsEntry());
                     actions.Add(HelpEntry());
+                    _footerTeleport = TeleportEntry();
                     PaginateEntries(actions, rows, ref _joinedPageIndex, delta => { _joinedPageIndex += delta; Refresh(); });
                     primary = new Entry("Disconnect", () => RequestEndSessionConfirm(embedded: false));
                 }
@@ -2054,7 +2088,7 @@ namespace SailwindCoop.Runtime
             string last = _window.ViewSavedTarget.Replace(" (dedicated)", "");
             rows.Add(last.Length > 0 ? new Entry("Join again: " + last, _window.JoinSaved, canJoin) : default(Entry));
             rows.Add(new Entry("Servers (" + available.Count + ")", OpenServersSubPage));
-            if (world) rows.Add(TeleportEntry());
+            if (world) _footerTeleport = TeleportEntry();
 #if EMBEDDED_HOST
             else
             {
@@ -2232,6 +2266,7 @@ namespace SailwindCoop.Runtime
                 : new Entry("Save checkpoint", () => _coop.SaveEmbeddedBubbleWorldCheckpoint()));
             actions.Add(SettingsEntry());
             actions.Add(HelpEntry());
+            _footerTeleport = TeleportEntry();
             PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); });
             primary = new Entry("Stop server", () => RequestEndSessionConfirm(embedded: true));
             string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
@@ -2272,13 +2307,17 @@ namespace SailwindCoop.Runtime
             bodyTransform.localScale = Vector3.one * bodyScale;
             _body.text = Wrap(WithPageNumber(body), bodyWidth, bodyLines);
             _layoutChanged = false;
-            // Reuse the exact existing entry (including its enabled state); other pages
-            // keep their original footer and never acquire a new teleport action.
+            // Keep Teleport to boat outside PaginateEntries so it stays visible across pages
+            // without pushing a 5-action session menu onto a second page.
+            Entry teleport = _footerTeleport;
             int teleportIndex = rows.FindIndex(entry => entry.Action == (Action)TeleportToBoat);
-            Entry teleport = teleportIndex < 0 ? default(Entry) : rows[teleportIndex];
-            if (teleportIndex >= 0) rows.RemoveAt(teleportIndex);
+            if (teleportIndex >= 0)
+            {
+                if (teleport.Label == null) teleport = rows[teleportIndex];
+                rows.RemoveAt(teleportIndex);
+            }
             Fill(_teleportFooter, teleport);
-            LayoutVersionFooter(teleportIndex >= 0);
+            LayoutVersionFooter(teleport.Label != null);
 
             // What is always offered stays at the bottom; an open list grows downwards instead.
             int first = _rowsFromTop ? 0 : Rows - Mathf.Min(rows.Count, Rows);

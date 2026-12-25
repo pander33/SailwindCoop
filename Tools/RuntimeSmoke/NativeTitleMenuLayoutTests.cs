@@ -26,6 +26,7 @@ internal static partial class Program
         Test("Both audio menus report only a ready noise filter and use the worker mic defaults", VerifyVoiceMenuDefaults);
         Test("Main menu exit reloads a different initialized native menu", VerifyTitleReloadReadiness);
         Test("Native boot clears manual and transient flags without using a Continue distance sentinel", VerifyNativeBootTransients);
+        Test("3D Co-op menu fixes UINightLight, Teleport pagination, and Host field Ctrl+V", VerifyNative3DMenuBugFixes);
     }
 
     private static void VerifyOptionalReturnToMenuRow()
@@ -828,5 +829,28 @@ internal static partial class Program
         int tick = update.FindIndex(i => i.Operand is MethodReference call && call.Name == "Tick" &&
             call.DeclaringType.Name == "GameMenuUI");
         Assert(f8 >= 0 && tick > f8, "window hotkey must not depend on the title Co-op menu binding");
+    }
+
+    private static void VerifyNative3DMenuBugFixes()
+    {
+        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var menu = assembly.MainModule.Types.Single(t => t.Name == "GameMenuUI");
+        Assert(Calls(menu.Methods.Single(m => m.Name == "Apply"), "TypeByName") &&
+            menu.Methods.Any(m => m.Name == "AfterUINightLightUpdate"),
+            "GameMenuUI.Apply must hook native UINightLight.Update");
+        Assert(menu.Fields.Any(f => f.Name == "_footerTeleport") &&
+            menu.Methods.Single(m => m.Name == "Show").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_footerTeleport"),
+            "GameMenuUI must pass Teleport to boat through _footerTeleport outside PaginateEntries");
+        Assert(!menu.Fields.Any(f => f.Name == "_windowEntry") &&
+              !menu.Methods.Single(m => m.Name == "BuildPage").Body.Instructions.Any(i =>
+                  i.Operand is MethodReference call && call.Name == "Show" && call.DeclaringType.Name == "CoopMenuUI"),
+            "regular native play must not restore More/F8; the independent manual hotkey remains available");
+        Assert(!assembly.MainModule.Types.Any(t => t.Name == "GameMenuVisuals") &&
+              !menu.Methods.Any(m => m.Name == "BuildSidePanel"),
+            "the final deliberate visual rollback must not reintroduce the side panel or experimental visuals");
+
+        var readHost = menu.Methods.SingleOrDefault(m => m.Name == "ReadHostField");
+        if (readHost != null)
+            Assert(Calls(readHost, "get_systemCopyBuffer"), "ReadHostField must support Ctrl+V clipboard paste");
     }
 }

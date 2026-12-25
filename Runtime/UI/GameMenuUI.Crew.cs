@@ -193,6 +193,7 @@ namespace SailwindCoop.Runtime
             _hostSetupLayout = false;
             _helpLayout = false;
             _legacyPromptLayout = false;
+            _footerTeleport = default(Entry);
             SetPager(0, 1, null);
         }
 

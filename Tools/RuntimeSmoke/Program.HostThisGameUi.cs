@@ -61,7 +61,9 @@ internal static partial class Program
                    buttonX + buttonWidth / 2f <= 0.91f && versionRight > 0.3f,
                 "the compact pair must fit on the right of centered Back, with version's right edge before Teleport's left edge");
             var layout = UiMethod(game, "LayoutVersionFooter");
-            Assert(UiCalls(UiMethod(game, "Show"), layout.Name) && UiCalls(layout, "set_anchor") &&
+            var show = UiMethod(game, "Show");
+            Assert(UiCalls(show, layout.Name) && UiField(show, "_footerTeleport", Code.Ldfld) &&
+                   UiCalls(layout, "set_anchor") &&
                    UiCalls(layout, "set_localPosition") && UiCalls(layout, "set_localScale"),
                 "the actual menu refresh must right-anchor the text when Teleport is present and restore its normal position when absent");
         });

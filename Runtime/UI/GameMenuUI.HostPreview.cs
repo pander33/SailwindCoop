@@ -55,6 +55,21 @@ namespace SailwindCoop.Runtime
                 return;
             }
             string text = _editingHostPort ? setup.Port : setup.Passcode;
+            int maxLen = _editingHostPort ? 5 : 64;
+            bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+            if (control && (Input.GetKeyDown(KeyCode.A) || Input.GetKeyDown(KeyCode.Backspace)))
+            {
+                text = "";
+            }
+            else if (control && Input.GetKeyDown(KeyCode.V))
+            {
+                string clip = (GUIUtility.systemCopyBuffer ?? "").Replace("\r", "").Replace("\n", "").Trim();
+                foreach (char c in clip)
+                {
+                    if (text.Length >= maxLen) break;
+                    if (_editingHostPort ? c >= '0' && c <= '9' : !char.IsControl(c)) text += c;
+                }
+            }
             foreach (char c in Input.inputString)
             {
                 if (c == '\n' || c == '\r') { EndHostField(); break; }
@@ -62,8 +77,10 @@ namespace SailwindCoop.Runtime
                 {
                     if (text.Length > 0) text = text.Substring(0, text.Length - 1);
                 }
-                else if (_editingHostPort ? c >= '0' && c <= '9' && text.Length < 5 :
-                    !char.IsControl(c) && text.Length < 64) text += c;
+                else if (text.Length < maxLen && (_editingHostPort ? c >= '0' && c <= '9' : !char.IsControl(c)))
+                {
+                    text += c;
+                }
             }
             if (_editingHostPort) setup.Port = text;
             else setup.Passcode = text;
@@ -187,11 +204,11 @@ namespace SailwindCoop.Runtime
             else
             {
                 AddCrewEntries(actions);
-                actions.Add(TeleportEntry());
                 actions.Add(new Entry("Invite, lock, save...", () => { _hostControlsOpen = true; PlayUiSound(UISounds.buttonClick); Refresh(); }));
                 actions.Add(SettingsEntry());
                 actions.Add(HelpEntry());
             }
+            _footerTeleport = TeleportEntry();
             PaginateEntries(actions, rows, ref _hostControlsPage, delta => { _hostControlsPage += delta; Refresh(); });
             primary = Control("Save and stop...", HostPreviewCommand.ConfirmStop);
             return _hostControlsOpen && !string.IsNullOrEmpty(_window.PreviewInternetDetails)
