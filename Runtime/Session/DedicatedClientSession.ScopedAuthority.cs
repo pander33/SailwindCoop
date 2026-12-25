@@ -49,6 +49,7 @@ namespace SailwindCoop.Runtime
             _scopedBarriers.Clear();
             _scopedBefore.Clear();
             _scopedAfter.Clear();
+            ResetScopedRefresh();
             _scopedBufferedBytes = 0;
             _projectingScopedJoin = _scopedLiveReceived = false;
 #if EMBEDDED_OWNER_UNITY_QA
@@ -120,7 +121,15 @@ namespace SailwindCoop.Runtime
             if (msg is BubbleControlEnvelopeMsg paid && PaidVesselProofWire.IsSubtype(paid.SubType))
             {
                 if (IsServerPeer(peer) && channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered)
+                {
+                    if (SupportsScopedAuthorityV1 && !_joinCommitted && _joinAttempt.Pending &&
+                        State == DedicatedClientState.WaitingLiveGrant && _scopedRefreshGate.AfterBarrier(channel))
+                    {
+                        BufferScopedJoinPacket(type, msg, peer, channel, packetBytes);
+                        return true;
+                    }
                     ReceiveStagedPaidVesselOffer(paid);
+                }
                 return true; // Private fixture frames never fall through into mods or normal gameplay.
             }
 
@@ -136,7 +145,19 @@ namespace SailwindCoop.Runtime
             if (msg is BubbleControlEnvelopeMsg env && ScopedAuthorityWire.IsScoped(env.SubType))
             {
                 if (SupportsScopedAuthorityV1 && IsServerPeer(peer) && method == DeliveryMethod.ReliableOrdered)
+                {
+                    var op = (ScopedAuthorityOp)env.SubType;
+                    if (!_joinCommitted && _joinAttempt.Pending &&
+                        State == DedicatedClientState.WaitingLiveGrant &&
+                        channel == PeerExt.InteractiveChannel &&
+                        _scopedRefreshGate.AfterBarrier(channel) &&
+                        (op == ScopedAuthorityOp.LeasePrepare || op == ScopedAuthorityOp.LeaseGranted))
+                    {
+                        BufferScopedJoinPacket(type, msg, peer, channel, packetBytes);
+                        return true;
+                    }
                     HandleScopedControl(env, channel);
+                }
                 return true; // Core subtypes cannot fall through to gameplay or mods.
             }
 
@@ -144,10 +165,14 @@ namespace SailwindCoop.Runtime
                 return false;
             if (msg is CatchUpBarrierMsg marker)
             {
-                if (method == DeliveryMethod.ReliableOrdered &&
-                    (!_scopedJoin.IsValid || marker.SubscriptionId == _scopedJoin.Subscription) &&
-                    _scopedBarriers.Record(channel, marker.SubscriptionId, marker.ChannelIndex, marker.Seq))
-                    TryCompleteCatchUp();
+                if (method == DeliveryMethod.ReliableOrdered)
+                {
+                    if (State == DedicatedClientState.WaitingLiveGrant)
+                        HandleScopedRefreshBarrier(channel, marker);
+                    else if ((!_scopedJoin.IsValid || marker.SubscriptionId == _scopedJoin.Subscription) &&
+                        _scopedBarriers.Record(channel, marker.SubscriptionId, marker.ChannelIndex, marker.Seq))
+                        TryCompleteCatchUp();
+                }
                 return true;
             }
 
@@ -174,16 +199,29 @@ namespace SailwindCoop.Runtime
 
             // Optional realtime frames are not part of this reliable cut.
             if (method != DeliveryMethod.ReliableOrdered || channel >= PeerExt.FileTransferChannel) return true;
-            if (!ScopedAuthorityWire.WithinMailbox(_scopedBefore.Count + _scopedAfter.Count,
+            BufferScopedJoinPacket(type, msg, peer, channel, packetBytes);
+            return true;
+        }
+
+        private void BufferScopedJoinPacket(MsgType type, INetMessage msg, NetPeer peer, byte channel, int packetBytes)
+        {
+            int totalBuffered = _scopedBefore.Count + _scopedAfter.Count +
+                _scopedRefreshGate.BeforeBarriers.Count + _scopedRefreshGate.AfterBarriers.Count;
+            if (!ScopedAuthorityWire.WithinMailbox(totalBuffered,
                 _scopedBufferedBytes, packetBytes, ScopedAuthorityWire.MaxQueuedMessages))
             {
                 RequireFreshScopedBootstrap("scoped-join-overflow", "The world changed too much during load. Rejoin for a fresh snapshot.");
-                return true;
+                return;
             }
             _scopedBufferedBytes += packetBytes;
-            var queue = _scopedBarriers.AfterMarker(channel) ? _scopedAfter : _scopedBefore;
-            queue.Add(new PendingModBaseline { Type = type, Message = msg, Peer = peer });
-            return true;
+            var entry = new PendingModBaseline { Type = type, Message = msg, Peer = peer, Channel = channel };
+            if (State == DedicatedClientState.WaitingLiveGrant)
+                _scopedRefreshGate.BufferMessage(channel, entry);
+            else
+            {
+                var queue = _scopedBarriers.AfterMarker(channel) ? _scopedAfter : _scopedBefore;
+                queue.Add(entry);
+            }
         }
 
         private bool MatchesScopedSession(ScopedJoinKey key) => key.IsValid && key.Session == SessionId &&
@@ -221,11 +259,14 @@ namespace SailwindCoop.Runtime
                 TryCompleteCatchUp();
                 return;
             }
+            if (op == ScopedAuthorityOp.JoinRefresh)
+            {
+                HandleScopedJoinRefresh(env);
+                return;
+            }
             if (op == ScopedAuthorityOp.LiveGranted)
             {
-                if (State == DedicatedClientState.WaitingLiveGrant && _scopedFence.HasValue &&
-                    ScopedAuthorityWire.TryFence(env, out var fence) && _scopedFence.Value.Equals(fence))
-                    FinishScopedGrant();
+                HandleScopedLiveGranted(env);
                 return;
             }
             if (HasPublishedWorldSession && ScopedAuthorityWire.TryLease(env, out var lease) && lease.Holder.Equals(_scopedJoin))
@@ -261,6 +302,7 @@ namespace SailwindCoop.Runtime
                 Bubbles.ApplyBootstrapSailState();
                 if (!_joinAttempt.RequestLiveGrant(ticket)) return;
                 State = DedicatedClientState.WaitingLiveGrant;
+                ArmScopedRefreshGate(fence);
                 Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence), DeliveryMethod.ReliableOrdered);
             }
             catch (Exception ex) { FailScopedProjection(ticket, ex); }
@@ -282,12 +324,18 @@ namespace SailwindCoop.Runtime
             SailwindCoop.ModApi.ModApiRuntime.SeedDedicatedBootstrapVessels(Bootstrap.LastBootstrap);
         }
 
-        private bool ReplayScoped(long ticket, List<PendingModBaseline> queue)
+        private bool ReplayScoped(long ticket, List<PendingModBaseline> queue,
+            List<PendingModBaseline> deferredPostGrant = null)
         {
             for (int i = 0; i < queue.Count; i++)
             {
                 if (!IsCurrentJoin(ticket)) return false;
                 var entry = queue[i];
+                if (deferredPostGrant != null && IsPostGrantScopedPacket(entry))
+                {
+                    deferredPostGrant.Add(entry);
+                    continue;
+                }
                 if (entry.Message is BubbleControlEnvelopeMsg lamp && NativeLampSocketWire.IsEnvelope(lamp))
                 {
                     if (!HandleNativeLampDelivery(lamp))
@@ -295,6 +343,12 @@ namespace SailwindCoop.Runtime
                         RequireFreshScopedBootstrap("native-lamp-baseline-invalid", "Native fittings could not be loaded. Rejoin for a fresh view.", worldChanged: false);
                         return false;
                     }
+                    continue;
+                }
+                if (entry.Message is WorldAdminEnvelopeMsg chartMsg && chartMsg.SubType == DeckChartWire.Subtype)
+                {
+                    if (DeckCharts && DeckChartWire.Read(chartMsg, out var chart))
+                        ChartSync.Instance?.ReceiveDeckChart(chart);
                     continue;
                 }
                 if (entry.Message is WorldAdminEnvelopeMsg water && NativeWaterCommitWire.TryDetached(water, out var delta))
@@ -327,9 +381,12 @@ namespace SailwindCoop.Runtime
             {
                 _projectingScopedJoin = true;
                 State = DedicatedClientState.Playing;
-                if (!ReplayScoped(ticket, _scopedAfter)) return;
+                var deferredPostGrant = new List<PendingModBaseline>();
+                if (!ReplayScoped(ticket, _scopedRefreshGate.BeforeBarriers, deferredPostGrant)) return;
                 _scopedBufferedBytes = 0;
                 _joinCommitted = true; // The server grant is now matched and replay is complete.
+                _projectingScopedJoin = false;
+                if (!ReplayPostGrantScoped(ticket, deferredPostGrant)) return;
                 RestoreBootstrapMushroom();
                 if (!IsCurrentJoin(ticket)) return;
                 CoopBehaviour.Instance?.Items?.QueueColdBootstrapBeltRepair(this);
@@ -419,6 +476,7 @@ namespace SailwindCoop.Runtime
         private void FailScopedProjection(long ticket, Exception ex)
         {
             if (!IsCurrentJoin(ticket)) return;
+            if (InPlaceReconnectMode) CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
             Plugin.Logger?.LogWarning("[Dedicated] Scoped join projection failed: " + ex);
             EndLink("scoped-projection-failed", "Could not apply the dedicated world snapshot.",
                 preserveHouseScene: InPlaceReconnectMode);

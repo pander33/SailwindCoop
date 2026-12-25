@@ -785,11 +785,13 @@ namespace SailwindCoop.WorldServer
             BuildJoinBootstrapRaw(playerId, baselineTick, fullWorldExport, false);
 
         internal byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport, bool includeEoConditions,
-            HashSet<uint> visibleItems = null)
+            HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null)
         {
-            PlayerRecord player = Players.TryGetValue(playerId, out var pr)
-                ? pr
-                : new PlayerRecord
+            if (joinPlayer != null && joinPlayer.PlayerId != playerId)
+                throw new ArgumentException("Join player identity mismatch.", nameof(joinPlayer));
+            if (joinPlayer == null) Players.TryGetValue(playerId, out joinPlayer);
+            var pr = joinPlayer;
+            PlayerRecord player = pr ?? new PlayerRecord
                 {
                     PlayerId = playerId,
                     SupportPos = fullWorldExport ? DefaultSpawnPos : Vector3.zero,
@@ -960,9 +962,9 @@ namespace SailwindCoop.WorldServer
             BuildJoinBootstrapCompressed(playerId, baselineTick, out rawBytes, out rawCrc32, false);
 
         internal byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32,
-            bool includeEoConditions, HashSet<uint> visibleItems = null)
+            bool includeEoConditions, HashSet<uint> visibleItems = null, PlayerRecord joinPlayer = null)
         {
-            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick, false, includeEoConditions, visibleItems);
+            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick, false, includeEoConditions, visibleItems, joinPlayer);
             rawBytes = raw.Length;
             rawCrc32 = Crc32.Compute(raw);
             return SaveCompression.Pack(raw) ?? raw;

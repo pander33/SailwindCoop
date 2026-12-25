@@ -146,6 +146,7 @@
     <Compile Include="..\..\Runtime\Session\HostBookmarks.cs" Link="HostBookmarks.cs" />
     <Compile Include="..\..\Runtime\Session\AutoReconnect.cs" Link="AutoReconnect.cs" />
     <Compile Include="..\..\Runtime\Session\DedicatedJoinAttempt.cs" Link="DedicatedJoinAttempt.cs" />
+    <Compile Include="..\..\Runtime\Session\JoinRefreshPlan.cs" Link="JoinRefreshPlan.cs" />
     <Compile Include="..\..\Net\Messages\ScopedJoinTiming.cs" Link="Net\ScopedJoinTiming.cs" />
     <Compile Include="..\..\Runtime\Session\FastReconnectPolicy.cs" Link="FastReconnectPolicy.cs" />
     <Compile Include="..\..\Runtime\Session\ConnectionHints.cs" Link="ConnectionHints.cs" />

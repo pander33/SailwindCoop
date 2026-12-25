@@ -1341,12 +1341,12 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void SendCommittedJoinBootstrap(WorldClientSession session, long baselineTick)
+        private void SendCommittedJoinBootstrap(WorldClientSession session, long baselineTick, PlayerRecord joinPlayer = null)
         {
             if (RequiresScopedAuthorityV1) session.ScopedJoinItems = new HashSet<uint>();
             byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32,
                 includeEoConditions: (session.ModFeatures & ModFeatures.EconomyCargoCondition124) != 0,
-                visibleItems: session.ScopedJoinItems);
+                visibleItems: session.ScopedJoinItems, joinPlayer: joinPlayer);
             int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));
             int chunkCount = Math.Max(1, (packed.Length + chunkSize - 1) / chunkSize);
 
@@ -1458,15 +1458,21 @@ namespace SailwindCoop.WorldServer
 
         private void EnsurePlayerSupportNotStored(WorldClientSession session, PlayerRecord pr)
         {
-            if (session == null || pr == null || pr.SupportKind != SupportAnchorKind.Vessel)
-                return;
+            if (session == null || !TryFallbackToStarterPier(pr)) return;
+            session.AboardBoatIndex = 0;
+            session.Routing.RealPos = pr.SupportPos;
+        }
+
+        private bool TryFallbackToStarterPier(PlayerRecord pr)
+        {
+            if (pr == null || pr.SupportKind != SupportAnchorKind.Vessel) return false;
             VesselRecord supV = null;
             if (pr.SupportVesselId != Guid.Empty)
                 Database.Vessels.TryGetValue(pr.SupportVesselId, out supV);
             if (supV == null && pr.SupportBoatIndex != 0 && pr.SupportBoatIndex != ushort.MaxValue)
                 Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out supV);
             if (supV != null && !supV.IsStored)
-                return;
+                return false;
 
             int fallbackRegion = supV != null
                 ? Math.Max(0, Math.Min(2, (int)supV.StarterRegion))
@@ -1478,8 +1484,7 @@ namespace SailwindCoop.WorldServer
             pr.SupportSceneKey = sceneKey;
             pr.SupportPos = dockPos;
             pr.SupportRot = dockRot;
-            session.AboardBoatIndex = 0;
-            session.Routing.RealPos = dockPos;
+            return true;
         }
 
         private void RestoreStoredVesselsOnReconnect(WorldClientSession session, PlayerRecord pr, long logicNowMs, long wallNowMs)

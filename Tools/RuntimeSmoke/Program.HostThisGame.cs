@@ -20,6 +20,7 @@ internal static partial class Program
         Test("HostThisGame T19: delayed hand grant cannot steal a newer item", VerifySwapLureGrantFence);
         Test("HostThisGame T19: fair projection ACK pumping over 64 rods", VerifySwapLureAckFairness);
         Test("Better Fishing deferred patch initialization waits for all async assets", VerifyBetterFishingDeferredAssetReadiness);
+        RunJoinRefreshClientTests();
     }
 
     private static void VerifyNativeFreightContinuation()

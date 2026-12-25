@@ -86,44 +86,45 @@ namespace SailwindCoop.Sync
                 if (vr == null || vr.BoatIndex < FirstClonedSceneIndex || vr.PrefabIndex <= 0)
                     continue;
 
-                var manifest = new VesselManifestDto
-                {
-                    VesselId = vr.VesselId,
-                    BoatIndex = vr.BoatIndex,
-                    Generation = vr.Generation,
-                    PrefabIndex = vr.PrefabIndex,
-                    RealPos = vr.RealPos,
-                    Rot = vr.Rot,
-                    PartLayout = (int[])(vr.PartLayout ?? Array.Empty<int>()).Clone(),
-                    HullColors = (int[])(vr.HullColors ?? Array.Empty<int>()).Clone(),
-                    RopeLengths = (float[])(vr.RopeLengths ?? Array.Empty<float>()).Clone(),
-                    RudderInput = vr.RudderInput,
-                    WheelLocked = vr.WheelLocked,
-                    Anchor = new AnchorSnapshotDto
-                    {
-                        Set = vr.AnchorSet,
-                        Held = vr.AnchorHeld,
-                        CurrentLength = vr.AnchorLength,
-                    },
-                    Damage = new BoatDamageDto
-                    {
-                        HullDamage = vr.HullDamage,
-                        WaterLevel = vr.WaterLevel,
-                        Oakum = vr.Oakum,
-                    },
-                    Moorings = vr.Moorings != null ? vr.Moorings.ToArray() : Array.Empty<MooringLinkDto>(),
-                    NeedsInitialDockMooring = vr.NeedsInitialDockMooring,
-                    OwnerCrewId = vr.OwnerCrewId,
-                    CustomName = vr.CustomName ?? "",
-                    PurchasePriceGold = vr.PurchasePriceGold,
-                    StarterSetPending = vr.StarterSetPending,
-                    HasCustomRig = vr.HasCustomRig,
-                    Sails = VesselRecord.CloneSails(vr.Sails),
-                    ModRig = vr.ModRig ?? "",
-                };
-                EnsureVesselFromManifest(manifest, forcePoseUpdate: true, forceAppearanceReconcile: true);
+                EnsureVesselFromManifest(BuildManifestFromRecord(vr), forcePoseUpdate: true, forceAppearanceReconcile: true);
             }
         }
+
+        private static VesselManifestDto BuildManifestFromRecord(VesselRecord vr) => new VesselManifestDto
+        {
+            VesselId = vr.VesselId,
+            BoatIndex = vr.BoatIndex,
+            Generation = vr.Generation,
+            PrefabIndex = vr.PrefabIndex,
+            RealPos = vr.RealPos,
+            Rot = vr.Rot,
+            PartLayout = (int[])(vr.PartLayout ?? Array.Empty<int>()).Clone(),
+            HullColors = (int[])(vr.HullColors ?? Array.Empty<int>()).Clone(),
+            RopeLengths = (float[])(vr.RopeLengths ?? Array.Empty<float>()).Clone(),
+            RudderInput = vr.RudderInput,
+            WheelLocked = vr.WheelLocked,
+            Anchor = new AnchorSnapshotDto
+            {
+                Set = vr.AnchorSet,
+                Held = vr.AnchorHeld,
+                CurrentLength = vr.AnchorLength,
+            },
+            Damage = new BoatDamageDto
+            {
+                HullDamage = vr.HullDamage,
+                WaterLevel = vr.WaterLevel,
+                Oakum = vr.Oakum,
+            },
+            Moorings = vr.Moorings != null ? vr.Moorings.ToArray() : Array.Empty<MooringLinkDto>(),
+            NeedsInitialDockMooring = vr.NeedsInitialDockMooring,
+            OwnerCrewId = vr.OwnerCrewId,
+            CustomName = vr.CustomName ?? "",
+            PurchasePriceGold = vr.PurchasePriceGold,
+            StarterSetPending = vr.StarterSetPending,
+            HasCustomRig = vr.HasCustomRig,
+            Sails = VesselRecord.CloneSails(vr.Sails),
+            ModRig = vr.ModRig ?? "",
+        };
 
         public static void ReconcileVanillaVesselsInPlace(IList<VesselRecord> vessels)
         {
@@ -179,28 +180,9 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
-                    bool conflictWithActiveVessel = false;
-                    if ((sceneIdx == 10 || sceneIdx == 40 || sceneIdx == 80 || sceneIdx == 90) &&
-                        vessels != null && CoordSpace.Ready)
+                    if (HasActiveStarterConflict((ushort)sceneIdx, so, vessels))
                     {
-                        Vector3 vanillaReal = CoordSpace.LocalToReal(so.transform.position);
-                        for (int vi = 0; vi < vessels.Count; vi++)
-                        {
-                            VesselRecord other = vessels[vi];
-                            if (other == null || other.IsStored || other.BoatIndex == sceneIdx) continue;
-                            float dx = other.RealPos.x - vanillaReal.x;
-                            float dz = other.RealPos.z - vanillaReal.z;
-                            if (dx * dx + dz * dz < 18f * 18f)
-                            {
-                                conflictWithActiveVessel = true;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (conflictWithActiveVessel)
-                    {
-                        HideStoredVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
+                        HideForStarterConflict((ushort)sceneIdx, so, pb, shipyard);
                     }
                     else
                     {
@@ -218,6 +200,137 @@ namespace SailwindCoop.Sync
         {
             EnsureReflection();
             BoatCloneMooringAnchorBinder.ReconcileAllInPlace(vessels);
+        }
+
+        internal static void ReconcileJoinRefreshInPlace(IList<VesselRecord> vessels, Runtime.JoinRefreshPlan plan)
+        {
+            if (!plan.HasAnyBoatChange)
+                return;
+            if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
+                throw new InvalidOperationException("Cannot reconcile boats without a loaded scene.");
+
+            EnsureReflection();
+            SaveableObject[] objs = SaveLoadManager.instance.GetCurrentObjects();
+            var coopInst = Runtime.CoopBehaviour.Instance;
+            var shipyard = coopInst != null ? coopInst.Shipyard : null;
+
+            var byBoatIndex = new Dictionary<ushort, VesselRecord>();
+            if (vessels != null)
+            {
+                for (int i = 0; i < vessels.Count; i++)
+                {
+                    VesselRecord vr = vessels[i];
+                    if (vr != null && vr.BoatIndex != 0)
+                        byBoatIndex[vr.BoatIndex] = vr;
+                }
+            }
+
+            // 1. Removed boats: destroy clones or unown/hide vanilla hulls.
+            for (int i = 0; i < plan.Removed.Count; i++)
+            {
+                ushort idx = plan.Removed[i];
+                if (idx >= FirstClonedSceneIndex)
+                {
+                    if (!RemoveClone(idx) && SaveLoadManager.instance.GetObject(idx) != null)
+                        throw new InvalidOperationException("Failed to remove clone " + idx);
+                    continue;
+                }
+                SaveableObject so = objs != null && idx < objs.Length ? objs[idx] : null;
+                PurchasableBoat pb = so != null ? so.GetComponent<PurchasableBoat>() : null;
+                if (pb == null || pb.isHouse) throw new InvalidOperationException("Missing vanilla boat " + idx);
+                bool conflict = HasActiveStarterConflict(idx, so, vessels);
+                if (conflict)
+                {
+                    HideForStarterConflict(idx, so, pb, shipyard);
+                }
+                else
+                {
+                    bool wasHidden = UnhideStoredVanillaVessel(idx, so);
+                    if (so.extraSetting)
+                        UnownAndResetVanillaVessel(idx, so, pb, shipyard);
+                    else if (wasHidden)
+                        ShipyardSync.SetPurchaseUiVisible(pb, true);
+                }
+            }
+
+            // Hide conflicting unowned starter vanilla hulls before spawning newly added clones into those berths.
+            HideConflictingUnownedStarterVanillaVessels(vessels);
+
+            // 2. Added and Changed boats: full reconcile using existing clone/vanilla helpers.
+            ApplyJoinRefreshRebuildSet(plan.Added, byBoatIndex, objs);
+            ApplyJoinRefreshRebuildSet(plan.Changed, byBoatIndex, objs);
+
+            // 3. Moved-only boats: update pose without rebuilding appearance or rig.
+            for (int i = 0; i < plan.Moved.Count; i++)
+            {
+                ushort idx = plan.Moved[i];
+                VesselRecord vr = byBoatIndex[idx];
+                SaveableObject so = SaveLoadManager.instance.GetObject(idx);
+                if (so == null) throw new InvalidOperationException("Missing moved boat " + idx);
+                ApplyVesselPoseAndAnchor(so, vr.RealPos, vr.Rot, resetAnchorTransform: !vr.AnchorSet);
+            }
+        }
+
+        private static bool HasActiveStarterConflict(ushort sceneIdx, SaveableObject so, IList<VesselRecord> vessels)
+        {
+            if (Array.IndexOf(StarterIndices, sceneIdx) < 0 ||
+                vessels == null || !CoordSpace.Ready)
+                return false;
+            Vector3 vanillaReal = CoordSpace.LocalToReal(so.transform.position);
+            for (int vi = 0; vi < vessels.Count; vi++)
+            {
+                VesselRecord other = vessels[vi];
+                if (other == null || other.IsStored || other.BoatIndex == sceneIdx) continue;
+                float dx = other.RealPos.x - vanillaReal.x;
+                float dz = other.RealPos.z - vanillaReal.z;
+                if (SameStarterBerth(dx, dz))
+                    return true;
+            }
+            return false;
+        }
+
+        private static void ApplyJoinRefreshRebuildSet(IReadOnlyList<ushort> indices,
+            Dictionary<ushort, VesselRecord> byBoatIndex, SaveableObject[] objs)
+        {
+            for (int i = 0; i < indices.Count; i++)
+            {
+                ushort idx = indices[i];
+                VesselRecord vr = byBoatIndex[idx];
+                if (idx >= FirstClonedSceneIndex)
+                {
+                    if (vr.PrefabIndex <= 0 ||
+                        !EnsureVesselFromManifest(BuildManifestFromRecord(vr), forcePoseUpdate: true, forceAppearanceReconcile: true))
+                        throw new InvalidOperationException("Failed to create refresh clone " + idx);
+                    SaveableObject cloneSo = SaveLoadManager.instance.GetObject(idx);
+                    if (cloneSo == null) throw new InvalidOperationException("Missing refresh clone " + idx);
+                    BoatCloneMooringAnchorBinder.ReconcileVesselInPlace(idx, cloneSo, vr);
+                    continue;
+                }
+
+                SaveableObject so = objs != null && idx < objs.Length ? objs[idx] : null;
+                PurchasableBoat pb = so != null ? so.GetComponent<PurchasableBoat>() : null;
+                if (pb == null || pb.isHouse) throw new InvalidOperationException("Missing vanilla boat " + idx);
+                UnhideStoredVanillaVessel(idx, so);
+                ApplyVesselAppearanceAndDamage(
+                    so,
+                    vr.BoatIndex,
+                    vr.Generation,
+                    vr.PartLayout,
+                    vr.HullColors,
+                    vr.HasCustomRig,
+                    vr.Sails,
+                    vr.ModRig,
+                    vr.WaterLevel,
+                    vr.HullDamage,
+                    vr.Oakum,
+                    hasDamage: true,
+                    resetUnspecifiedToDefault: true,
+                    hidePurchaseUi: true,
+                    purchasable: pb,
+                    forceRebuild: true);
+                ApplyVesselPoseAndAnchor(so, vr.RealPos, vr.Rot, resetAnchorTransform: !vr.AnchorSet);
+                BoatCloneMooringAnchorBinder.ReconcileVesselInPlace(idx, so, vr);
+            }
         }
 
         internal static void UnownAndResetVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)

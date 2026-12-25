@@ -19,6 +19,7 @@ internal static partial class Program
         Test("HostThisGame T19: custody, unknown slot and late projection fences", () => TestSwapLurePolicy(root));
         Test("HostThisGame T19: full WorldPack retains slot/receipt in both directions and portable JSON refuses loss", () => TestSwapLureWorldPack(root));
         Test("HostThisGame BetterFishing: both atomic layouts coexist after WAL replay", () => TestBetterFishingCombined(root));
+        RunJoinRefreshTests(root);
     }
 
     private static void TestHostSnapshotIsolation()

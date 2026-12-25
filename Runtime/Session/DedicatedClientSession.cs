@@ -120,6 +120,7 @@ namespace SailwindCoop.Runtime
             public MsgType Type;
             public INetMessage Message;
             public NetPeer Peer;
+            public byte Channel;
         }
         private readonly List<PendingModBaseline> _pendingModBaselines = new List<PendingModBaseline>();
         private bool _economyAuthorityReceived;
@@ -1031,20 +1032,38 @@ namespace SailwindCoop.Runtime
                     !IsModWorldOperationReceiptLane(channelNumber, deliveryMethod)) return;
                 if (msg is OperationReceiptMsg opReceipt && opReceipt.ClientRequestGuid != Guid.Empty)
                     Telemetry.CompleteOperation(opReceipt.ClientRequestGuid, opReceipt.Status);
-                if (msg is WorldAdminEnvelopeMsg chartMsg && chartMsg.SubType == DeckChartWire.Subtype) { if (DeckCharts && State == DedicatedClientState.Playing && _joinCommitted && channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered && DeckChartWire.Read(chartMsg,out var chart)) ChartSync.Instance?.ReceiveDeckChart(chart); return; }
+                if (msg is WorldAdminEnvelopeMsg chartMsg && chartMsg.SubType == DeckChartWire.Subtype)
+                {
+                    if (DeckCharts && channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
+                    {
+                        if (State == DedicatedClientState.Playing && _joinCommitted)
+                        {
+                            if (DeckChartWire.Read(chartMsg, out var chart))
+                                ChartSync.Instance?.ReceiveDeckChart(chart);
+                        }
+                        else if (SupportsScopedAuthorityV1 && !_joinCommitted && _joinAttempt.Pending)
+                        {
+                            HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes);
+                        }
+                    }
+                    return;
+                }
                 if (msg is WorldAdminEnvelopeMsg water && water.SubType >= NativeWaterCommitWire.IntentSubtype &&
                     water.SubType <= NativeWaterCommitWire.DetachedSubtype)
                 {
                     byte lane = water.SubType == NativeWaterCommitWire.IntentSubtype ? PeerExt.InteractiveChannel : PeerExt.MarketChannel;
-                    if (!_joinCommitted && RequiresAtomicNativeWater && SupportsScopedAuthorityV1 &&
-                        water.SubType == NativeWaterCommitWire.DetachedSubtype && IsServerPeer(peer) &&
-                        channelNumber == PeerExt.InteractiveChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
+                    bool joinEndpoint = !_joinCommitted && water.SubType == NativeWaterCommitWire.DetachedSubtype &&
+                        channelNumber == PeerExt.InteractiveChannel;
+                    if (!RequiresAtomicNativeWater || deliveryMethod != DeliveryMethod.ReliableOrdered ||
+                        (channelNumber != lane && !joinEndpoint) || water.SubType == NativeWaterCommitWire.ProposalSubtype)
+                        return;
+                    if (!_joinCommitted && SupportsScopedAuthorityV1 && _joinAttempt.Pending)
                     {
+                        // A playing peer's water receipts can pass the bulk refresh on either live lane.
                         HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes);
                         return;
                     }
-                    if (channelNumber == lane && deliveryMethod == DeliveryMethod.ReliableOrdered)
-                        ReceiveNativeWater(water);
+                    if (!joinEndpoint) ReceiveNativeWater(water);
                     return;
                 }
                 if (msg is WorldAdminEnvelopeMsg yard && yard.SubType == ShipyardOrderWire.ReplySubtype)
