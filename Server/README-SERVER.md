@@ -361,6 +361,7 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `ImportSave` | string | `""` | Legacy import setting. Leave empty; use `--import-save <file>` instead. |
+| `AllowOldCharacters` | bool | `true` | Allows a guest to bring their character from a 0.14.x `coop_profile.dat` once on their first spawn in this world. Omitting the key means `true`. Set to `false` to disallow old characters (amounts come from the player's PC). |
 | `AdminToken` | string | `""` | Optional shared secret token for remote `WorldAdminEnvelope` commands (`token:<AdminToken>\n<command>`). |
 | `RequireVerifiedSteamIdentity` | bool | `false` | Reserved for hosts with an integrated trusted Steam verification provider. Stock Dedicated does not have one and refuses to start if this is enabled. |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |

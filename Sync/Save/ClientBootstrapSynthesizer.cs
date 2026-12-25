@@ -58,6 +58,40 @@ namespace SailwindCoop.Sync
             _canonicalPersonalSource = null;
         }
 
+        private sealed class LegacyGuestPersonalSource
+        {
+            internal SaveContainer Save;
+            internal string WorldId;
+            internal ulong Epoch;
+            internal int NativeQuestLength;
+        }
+        private LegacyGuestPersonalSource _legacyGuestPersonalSource;
+
+        internal void BindLegacyGuestPersonalSource(SaveContainer source, string worldId, ulong epoch, int nativeQuestLength = 0)
+        {
+            ClearLegacyGuestPersonalSource();
+            if (source == null || string.IsNullOrEmpty(worldId) || epoch == 0) return;
+            _legacyGuestPersonalSource = new LegacyGuestPersonalSource
+            {
+                Save = source,
+                WorldId = worldId,
+                Epoch = epoch,
+                NativeQuestLength = nativeQuestLength,
+            };
+        }
+
+        private LegacyGuestPersonalSource TakeLegacyGuestPersonalSource(string worldId, ulong epoch)
+        {
+            var source = _legacyGuestPersonalSource;
+            ClearLegacyGuestPersonalSource();
+            return source != null && source.WorldId == worldId && source.Epoch == epoch ? source : null;
+        }
+
+        internal void ClearLegacyGuestPersonalSource()
+        {
+            _legacyGuestPersonalSource = null;
+        }
+
         private const string NeutralTemplateMarker = "SW_NEUTRAL_TEMPLATE_V1";
 
         // Both streams are ReliableOrdered and start at chunk 0. Keep only actual
@@ -482,6 +516,7 @@ namespace SailwindCoop.Sync
                 return false;
             }
             var ownerSource = canonical?.Save;
+            var legacyGuestSource = TakeLegacyGuestPersonalSource(_expectedWorldId, _expectedWorldEpoch);
             if (msg == null || msg.SessionId != _bootstrapSessionId || msg.BaselineTick != _bootstrapBaselineTick || !msg.Ok)
             {
                 LastError = msg != null && !msg.Ok && !string.IsNullOrEmpty(msg.Error)
@@ -549,6 +584,8 @@ namespace SailwindCoop.Sync
                     synthesizedContainer = SynthesizeSaveContainer(_cachedTemplateBytes, decoded, deferred);
                     if (canonical != null)
                         synthesizedContainer.quests = OwnerPersonalOverlay.CopyQuests(ownerSource.quests, synthesizedContainer.quests, canonical.NativeQuestLength);
+                    else if (legacyGuestSource != null)
+                        LegacyGuestCharacter.ApplyPersonalFields(synthesizedContainer, legacyGuestSource.Save, legacyGuestSource.NativeQuestLength);
                     synthesized = CompleteJoinSaveBytes(synthesizedContainer, deferred, ownerSource);
                     _deferredSceneItems = deferred;
                 }
@@ -2070,6 +2107,7 @@ namespace SailwindCoop.Sync
         public void Reset()
         {
             ClearOwnerPersonalSource();
+            ClearLegacyGuestPersonalSource();
             _templateChunks.Clear();
             _bootstrapChunks.Clear();
             _expectedTemplateSha = "";

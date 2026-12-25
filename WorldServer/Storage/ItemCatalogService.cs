@@ -62,6 +62,19 @@ namespace SailwindCoop.WorldServer
             lock (_lock) return _entries.TryGetValue(prefabIndex, out entry);
         }
 
+        public int[] GetKnownPrefabIndices()
+        {
+            lock (_lock)
+            {
+                if (_entries.Count == 0) return Array.Empty<int>();
+                var ids = new int[_entries.Count];
+                int i = 0;
+                foreach (int id in _entries.Keys)
+                    ids[i++] = id;
+                return ids;
+            }
+        }
+
         public string DescribeItem(int prefabIndex)
         {
             lock (_lock)

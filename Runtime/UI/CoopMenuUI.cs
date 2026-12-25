@@ -1167,10 +1167,70 @@ namespace SailwindCoop.Runtime
         {
             if (_viewWaitingSpawn && _viewSpawnOptions != null)
             {
+                var ded = _coop.Dedicated;
+                if (ded != null && ded.NeedsLegacyProfileDecision && ded.PendingLegacyProfile != null)
+                {
+                    LegacyGuestReadResult legacy = ded.PendingLegacyProfile;
+                    if (legacy.Status == LegacyGuestProfileStatus.Readable && legacy.Payload != null)
+                    {
+                        GUILayout.Label("EARLIER CO-OP CHARACTER", _caption);
+                        GUILayout.Label(LegacyGuestCharacter.PromptQuestion, _text);
+                        GUILayout.Label("Money: " + LegacyGuestCharacter.FormatMoneySummary(legacy.Payload.Currencies), _muted);
+                        GUILayout.Label("Belt items: " + LegacyGuestCharacter.FormatBeltSummary(legacy) +
+                            (legacy.UsedBackup ? " (from backup)" : ""), _muted);
+                        string unknownWarning = LegacyGuestCharacter.FormatUnknownItemsWarning(legacy);
+                        if (!string.IsNullOrEmpty(unknownWarning))
+                            GUILayout.Label(unknownWarning, _error);
+                        GUILayout.Space(6f);
+                        GUILayout.BeginHorizontal();
+                        if (GUILayout.Button(LegacyGuestCharacter.AnswerBringIt, _primaryButton, GUILayout.Width(Split(3)), GUILayout.Height(ButtonHeight)))
+                        {
+                            ded.ChooseBringLegacyCharacter();
+                            _status = "Bringing earlier co-op character";
+                        }
+                        if (GUILayout.Button(LegacyGuestCharacter.AnswerStartNew, _button, GUILayout.Width(Split(3)), GUILayout.Height(ButtonHeight)))
+                        {
+                            ded.ChooseStartNewCharacter();
+                            _status = "Starting new character in this world";
+                        }
+                        GUI.enabled = _viewCanCancelConnect;
+                        if (GUILayout.Button(LegacyGuestCharacter.AnswerCancel, _dangerButton, GUILayout.Width(Split(3)), GUILayout.Height(ButtonHeight)))
+                        {
+                            _coop.DisconnectSession("menu");
+                            _status = "Connection cancelled";
+                        }
+                        GUI.enabled = true;
+                        GUILayout.EndHorizontal();
+                        return;
+                    }
+
+                    GUILayout.Label("EARLIER CO-OP CHARACTER", _caption);
+                    GUILayout.Label(LegacyGuestCharacter.FormatUnreadableMessage(legacy.Error), _error);
+                    GUILayout.Space(6f);
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button(LegacyGuestCharacter.AnswerStartNew, _button, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+                    {
+                        ded.ChooseStartNewCharacter();
+                        _status = "Starting new character in this world";
+                    }
+                    GUI.enabled = _viewCanCancelConnect;
+                    if (GUILayout.Button(LegacyGuestCharacter.AnswerCancel, _dangerButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+                    {
+                        _coop.DisconnectSession("menu");
+                        _status = "Connection cancelled";
+                    }
+                    GUI.enabled = true;
+                    GUILayout.EndHorizontal();
+                    return;
+                }
+
+                bool bringingOldCharacter = ded != null && ded.PendingLegacyDecision == LegacyProfileDecision.BringIt;
                 GUILayout.Label("CHOOSE STARTING LOCATION", _caption);
                 GUILayout.Label(_viewSpawnOptions.CrewMode == 1
                     ? "Mode: Single Server Crew (shared fleet & treasury)"
                     : "Mode: Solo by Default (form or join teams anytime)", _muted);
+                if (bringingOldCharacter)
+                    GUILayout.Label("Bringing your earlier co-op character (region starting money is not added).", _cellGood);
                 GUILayout.Space(4f);
                 SpawnOptionDto[] opts = _viewSpawnOptions.Options ?? Array.Empty<SpawnOptionDto>();
                 for (int i = 0; i < opts.Length; i++)
@@ -1184,7 +1244,7 @@ namespace SailwindCoop.Runtime
                     GUILayout.Label(header, _text);
                     if (!string.IsNullOrEmpty(opt.Subtitle))
                         GUILayout.Label(opt.Subtitle, _muted);
-                    if (opt.StarterAmount > 0)
+                    if (opt.StarterAmount > 0 && !bringingOldCharacter)
                     {
                         string currencyName = SafeCurrencyName(opt.CurrencyRegion);
                         GUILayout.Label("Starter funds: " + opt.StarterAmount + (string.IsNullOrEmpty(currencyName) ? "" : " " + currencyName), _cellGood);

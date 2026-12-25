@@ -159,7 +159,10 @@ namespace SailwindCoop.WorldServer
             out bool createdNewVessel,
             out VesselRecord affectedVessel,
             bool preserveExistingWorldSpawn = false,
-            bool claimPrivateImport = false)
+            bool claimPrivateImport = false,
+            LegacyCharacterImportDto legacyCharacter = null,
+            ItemCatalogService itemCatalog = null,
+            Func<int, bool> isExtraKnownPrefab = null)
         {
             createdNewVessel = false;
             affectedVessel = null;
@@ -173,6 +176,17 @@ namespace SailwindCoop.WorldServer
                     if (pr.SupportVesselId != Guid.Empty)
                         _db.Vessels.TryGetValue(pr.SupportVesselId, out affectedVessel);
                     return true;
+                }
+                if (legacyCharacter != null)
+                {
+                    if (LegacyCharacterImport.HasImported(_db, playerId))
+                        return false;
+                    if (!LegacyCharacterImport.Validate(legacyCharacter, out _))
+                        return false;
+                    if (!WorldContentStarterBeltLedger.HasRoom(_db))
+                        return false;
+                    claimPrivateImport = false;
+                    preserveExistingWorldSpawn = false;
                 }
 
                 int clampedRegion = Math.Max(0, Math.Min(2, region));
@@ -433,43 +447,112 @@ namespace SailwindCoop.WorldServer
                 string prevCrewName = _db.Crews.TryGetValue(prevCrewId, out CrewRecord prevCrewObj) ? (prevCrewObj?.Name ?? "") : "";
                 if ((_db.Vessels.TryGetValue(claimVesselId, out var held) && held.AdminStored) ||
                     (_db.Vessels.TryGetValue(removeUntouchedStarterId, out var removed) && removed.AdminStored)) return false;
-                CommitCrewMutation(playerId, CrewMutationSubOp.CompleteInitialSpawn, nowUtcMs, bw =>
+                if (legacyCharacter != null)
                 {
-                    bw.Write(playerId.ToByteArray());
-                    bw.Write(isSingle);
-                    bw.Write(clampedRegion);
-                    bw.Write(sceneKey);
-                    for (int i = 0; i < 4; i++) bw.Write(chosenCurrency[i]);
-                    bw.Write(removeUntouchedStarterId.ToByteArray());
-                    bw.Write(replaceUntouchedStarter);
-                    bw.Write(claimExistingUnowned);
-                    bw.Write(claimVesselId.ToByteArray());
-                    bw.Write(createVessel);
-                    bw.Write(allocatedVesselId.ToByteArray());
-                    bw.Write(allocatedBoatIndex);
-                    bw.Write(prefabIdx);
-                    bw.Write(vesselPos.x); bw.Write(vesselPos.y); bw.Write(vesselPos.z);
-                    bw.Write(vesselRot.x); bw.Write(vesselRot.y); bw.Write(vesselRot.z); bw.Write(vesselRot.w);
-                    bw.Write(anchorSet);
-                    bw.Write(anchorLength);
-                    bw.Write(needsInitialDockMooring);
-                    bw.Write(spawnAboardVessel);
-                    bw.Write(spawnVesselId.ToByteArray());
-                    bw.Write(spawnBoatIdx);
-                    bw.Write(spawnPos.x); bw.Write(spawnPos.y); bw.Write(spawnPos.z);
-                    bw.Write(spawnRot.x); bw.Write(spawnRot.y); bw.Write(spawnRot.z); bw.Write(spawnRot.w);
-                    bw.Write(claimAllUnowned);
-                    bw.Write(markImportedClaimed);
-                    for (int i = 0; i < 4; i++) bw.Write(starterRep[i]);
-                    bw.Write(grantStarterBoat);
-                    bw.Write(claimPrivateImport && !_db.IsNewWorld);
-                }, () => ApplyCompleteInitialSpawn(
-                    playerId, isSingle, clampedRegion, sceneKey, chosenCurrency,
-                    removeUntouchedStarterId, replaceUntouchedStarter, claimExistingUnowned, claimVesselId,
-                    createVessel, allocatedVesselId, allocatedBoatIndex, prefabIdx,
-                    vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring,
-                    spawnAboardVessel, spawnVesselId, spawnBoatIdx, spawnPos, spawnRot,
-                    claimAllUnowned, markImportedClaimed, starterRep, grantStarterBoat, claimPrivateImport && !_db.IsNewWorld));
+                    chosenCurrency = isSingle ? new int[4] : (int[])legacyCharacter.Currencies.Clone();
+                    if (!LegacyCharacterImport.TryPrepareBeltItems(
+                        _db,
+                        playerId,
+                        legacyCharacter,
+                        spawnPos,
+                        spawnRot,
+                        spawnAboardVessel ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore,
+                        spawnAboardVessel ? spawnVesselId : Guid.Empty,
+                        sceneKey ?? "",
+                        nowUtcMs,
+                        itemCatalog ?? ItemCatalogService.Default,
+                        isExtraKnownPrefab,
+                        out List<ItemRecord> preparedBeltItems))
+                    {
+                        createdNewVessel = false;
+                        return false;
+                    }
+                    byte[] markerBytes = LegacyCharacterImport.EncodeMarker(legacyCharacter.ProfileDigest, _db.WorldId);
+                    CommitCrewMutation(playerId, CrewMutationSubOp.CompleteInitialSpawnWithLegacyCharacter, nowUtcMs, bw =>
+                    {
+                        bw.Write(playerId.ToByteArray());
+                        bw.Write(isSingle);
+                        bw.Write(clampedRegion);
+                        bw.Write(sceneKey);
+                        for (int i = 0; i < 4; i++) bw.Write(chosenCurrency[i]);
+                        bw.Write(removeUntouchedStarterId.ToByteArray());
+                        bw.Write(replaceUntouchedStarter);
+                        bw.Write(claimExistingUnowned);
+                        bw.Write(claimVesselId.ToByteArray());
+                        bw.Write(createVessel);
+                        bw.Write(allocatedVesselId.ToByteArray());
+                        bw.Write(allocatedBoatIndex);
+                        bw.Write(prefabIdx);
+                        bw.Write(vesselPos.x); bw.Write(vesselPos.y); bw.Write(vesselPos.z);
+                        bw.Write(vesselRot.x); bw.Write(vesselRot.y); bw.Write(vesselRot.z); bw.Write(vesselRot.w);
+                        bw.Write(anchorSet);
+                        bw.Write(anchorLength);
+                        bw.Write(needsInitialDockMooring);
+                        bw.Write(spawnAboardVessel);
+                        bw.Write(spawnVesselId.ToByteArray());
+                        bw.Write(spawnBoatIdx);
+                        bw.Write(spawnPos.x); bw.Write(spawnPos.y); bw.Write(spawnPos.z);
+                        bw.Write(spawnRot.x); bw.Write(spawnRot.y); bw.Write(spawnRot.z); bw.Write(spawnRot.w);
+                        bw.Write(claimAllUnowned);
+                        bw.Write(markImportedClaimed);
+                        for (int i = 0; i < 4; i++) bw.Write(starterRep[i]);
+                        bw.Write(grantStarterBoat);
+                        bw.Write(false);
+                        LegacyCharacterImport.WriteWalPayload(bw, legacyCharacter, _db.WorldId, preparedBeltItems);
+                    }, () =>
+                    {
+                        ApplyCompleteInitialSpawn(
+                            playerId, isSingle, clampedRegion, sceneKey, chosenCurrency,
+                            removeUntouchedStarterId, replaceUntouchedStarter, claimExistingUnowned, claimVesselId,
+                            createVessel, allocatedVesselId, allocatedBoatIndex, prefabIdx,
+                            vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring,
+                            spawnAboardVessel, spawnVesselId, spawnBoatIdx, spawnPos, spawnRot,
+                            claimAllUnowned, markImportedClaimed, starterRep, grantStarterBoat, false,
+                            skipSingleTreasuryStarterGrant: true);
+                        if (_db.Players.TryGetValue(playerId, out PlayerRecord spawnedPr))
+                            LegacyCharacterImport.ApplyToPlayer(_db, spawnedPr, legacyCharacter, preparedBeltItems, markerBytes, isSingle);
+                    });
+                }
+                else
+                {
+                    CommitCrewMutation(playerId, CrewMutationSubOp.CompleteInitialSpawn, nowUtcMs, bw =>
+                    {
+                        bw.Write(playerId.ToByteArray());
+                        bw.Write(isSingle);
+                        bw.Write(clampedRegion);
+                        bw.Write(sceneKey);
+                        for (int i = 0; i < 4; i++) bw.Write(chosenCurrency[i]);
+                        bw.Write(removeUntouchedStarterId.ToByteArray());
+                        bw.Write(replaceUntouchedStarter);
+                        bw.Write(claimExistingUnowned);
+                        bw.Write(claimVesselId.ToByteArray());
+                        bw.Write(createVessel);
+                        bw.Write(allocatedVesselId.ToByteArray());
+                        bw.Write(allocatedBoatIndex);
+                        bw.Write(prefabIdx);
+                        bw.Write(vesselPos.x); bw.Write(vesselPos.y); bw.Write(vesselPos.z);
+                        bw.Write(vesselRot.x); bw.Write(vesselRot.y); bw.Write(vesselRot.z); bw.Write(vesselRot.w);
+                        bw.Write(anchorSet);
+                        bw.Write(anchorLength);
+                        bw.Write(needsInitialDockMooring);
+                        bw.Write(spawnAboardVessel);
+                        bw.Write(spawnVesselId.ToByteArray());
+                        bw.Write(spawnBoatIdx);
+                        bw.Write(spawnPos.x); bw.Write(spawnPos.y); bw.Write(spawnPos.z);
+                        bw.Write(spawnRot.x); bw.Write(spawnRot.y); bw.Write(spawnRot.z); bw.Write(spawnRot.w);
+                        bw.Write(claimAllUnowned);
+                        bw.Write(markImportedClaimed);
+                        for (int i = 0; i < 4; i++) bw.Write(starterRep[i]);
+                        bw.Write(grantStarterBoat);
+                        bw.Write(claimPrivateImport && !_db.IsNewWorld);
+                    }, () => ApplyCompleteInitialSpawn(
+                        playerId, isSingle, clampedRegion, sceneKey, chosenCurrency,
+                        removeUntouchedStarterId, replaceUntouchedStarter, claimExistingUnowned, claimVesselId,
+                        createVessel, allocatedVesselId, allocatedBoatIndex, prefabIdx,
+                        vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring,
+                        spawnAboardVessel, spawnVesselId, spawnBoatIdx, spawnPos, spawnRot,
+                        claimAllUnowned, markImportedClaimed, starterRep, grantStarterBoat, claimPrivateImport && !_db.IsNewWorld));
+                }
 
                 if (createVessel && _db.Vessels.TryGetValue(allocatedVesselId, out VesselRecord createdV))
                     affectedVessel = createdV;
@@ -1252,6 +1335,75 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.GrantCoopGuideBelt:
                     ReplayGrantCoopGuideBelt(br);
                     break;
+                case CrewMutationSubOp.CompleteInitialSpawnWithLegacyCharacter:
+                {
+                    Guid playerId = new Guid(br.ReadBytes(16));
+                    bool isSingle = br.ReadBoolean();
+                    int region = br.ReadInt32();
+                    string sceneKey = br.ReadString();
+                    int[] starterCur = new[] { br.ReadInt32(), br.ReadInt32(), br.ReadInt32(), br.ReadInt32() };
+                    Guid removeStarter = new Guid(br.ReadBytes(16));
+                    bool replaceStarter = br.ReadBoolean();
+                    bool claimUnowned = br.ReadBoolean();
+                    Guid claimId = new Guid(br.ReadBytes(16));
+                    bool createV = br.ReadBoolean();
+                    Guid newVid = new Guid(br.ReadBytes(16));
+                    ushort newBIdx = br.ReadUInt16();
+                    int prefabIdx = br.ReadInt32();
+                    var vPos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    var vRot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    bool aSet = br.ReadBoolean();
+                    float aLen = br.ReadSingle();
+                    bool needsMoor = br.ReadBoolean();
+                    bool aboard = br.ReadBoolean();
+                    Guid sVid = new Guid(br.ReadBytes(16));
+                    ushort sBIdx = br.ReadUInt16();
+                    var sPos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    var sRot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    bool claimAll = br.ReadBoolean();
+                    bool markImp = br.ReadBoolean();
+                    int[] rep = new[] { br.ReadInt32(), br.ReadInt32(), br.ReadInt32(), br.ReadInt32() };
+                    bool grantStarter = br.ReadBoolean();
+                    bool claimPrivateImport = br.ReadBoolean();
+                    LegacyCharacterImport.ReadWalPayload(br, out LegacyCharacterImportDto legacyDto, out string markerWorldId, out List<ItemRecord> beltItems);
+                    if (br.BaseStream.Position != br.BaseStream.Length)
+                        throw new InvalidDataException("Trailing bytes in CompleteInitialSpawnWithLegacyCharacter WAL record.");
+                    if (playerId == Guid.Empty || !_db.Players.TryGetValue(playerId, out PlayerRecord pr) ||
+                        pr.HasCompletedInitialSpawn || LegacyCharacterImport.HasImported(_db, playerId) ||
+                        !WorldContentStarterBeltLedger.HasRoom(_db))
+                        throw new InvalidDataException("Invalid CompleteInitialSpawnWithLegacyCharacter WAL state.");
+                    int seenSlots = 0;
+                    var seenIds = new HashSet<uint>();
+                    for (int i = 0; i < beltItems.Count; i++)
+                    {
+                        ItemRecord bi = beltItems[i];
+                        if (bi == null || bi.ItemId == 0 || bi.ItemId > int.MaxValue || _db.Items.ContainsKey(bi.ItemId) ||
+                            !seenIds.Add(bi.ItemId) || bi.SlotKey >= LegacyCharacterImportDto.MaxBeltItems ||
+                            (seenSlots & (1 << bi.SlotKey)) != 0 ||
+                            bi.PrefabIndex <= 0 || bi.DaysInStorage < 0 ||
+                            float.IsNaN(bi.Health) || float.IsInfinity(bi.Health) ||
+                            float.IsNaN(bi.Amount) || float.IsInfinity(bi.Amount) ||
+                            bi.ExtraValues == null || bi.ExtraValues.Length != LegacyBeltItemDto.ExtraCount ||
+                            bi.Placement != ItemPlacementKind.PlayerBelt || bi.HolderPlayerId != playerId ||
+                            bi.OwnerPlayerId != playerId || bi.AccessMode != ItemAccessMode.Personal)
+                            throw new InvalidDataException("Invalid legacy belt item in WAL.");
+                        for (int e = 0; e < LegacyBeltItemDto.ExtraCount; e++)
+                        {
+                            if (float.IsNaN(bi.ExtraValues[e]) || float.IsInfinity(bi.ExtraValues[e]))
+                                throw new InvalidDataException("Invalid legacy belt item extra value in WAL.");
+                        }
+                        seenSlots |= 1 << bi.SlotKey;
+                    }
+                    byte[] markerBytes = LegacyCharacterImport.EncodeMarker(legacyDto.ProfileDigest, markerWorldId);
+                    ApplyCompleteInitialSpawn(
+                        playerId, isSingle, region, sceneKey, starterCur,
+                        removeStarter, replaceStarter, claimUnowned, claimId,
+                        createV, newVid, newBIdx, prefabIdx, vPos, vRot, aSet, aLen, needsMoor,
+                        aboard, sVid, sBIdx, sPos, sRot, claimAll, markImp, rep, grantStarter, claimPrivateImport,
+                        skipSingleTreasuryStarterGrant: true);
+                    LegacyCharacterImport.ApplyToPlayer(_db, pr, legacyDto, beltItems, markerBytes, isSingle);
+                    break;
+                }
                 case CrewMutationSubOp.GrantStarterItems:
                     ReplayStarterItems(br);
                     break;
@@ -1685,7 +1837,8 @@ namespace SailwindCoop.WorldServer
             bool markImportedClaimed = false,
             int[] starterReputation = null,
             bool grantStarterBoat = true,
-            bool claimPrivateImport = false)
+            bool claimPrivateImport = false,
+            bool skipSingleTreasuryStarterGrant = false)
         {
             if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr)) return;
 
@@ -1697,27 +1850,30 @@ namespace SailwindCoop.WorldServer
                 if (crew.LeaderPlayerId == Guid.Empty) crew.LeaderPlayerId = playerId;
                 pr.CrewId = crew.CrewId;
                 if (!crew.MemberPlayerIds.Contains(playerId)) crew.MemberPlayerIds.Add(playerId);
-                if (!crew.StarterGrantClaimed || replaceUntouchedStarter || markImportedClaimed)
+                if (!skipSingleTreasuryStarterGrant)
                 {
-                    for (int i = 0; i < 4; i++) crew.Treasury[i] = starterCurrency[i];
-                    crew.StarterGrantClaimed = true;
-                }
-                else
-                {
-                    bool anyOtherSpawned = false;
-                    foreach (var op in _db.Players.Values)
-                    {
-                        if (op.PlayerId != playerId && op.HasCompletedInitialSpawn)
-                        {
-                            anyOtherSpawned = true;
-                            break;
-                        }
-                    }
-                    bool treasuryEmpty = (crew.Treasury[0] | crew.Treasury[1] | crew.Treasury[2] | crew.Treasury[3]) == 0;
-                    if (!anyOtherSpawned && crew.OwnedVesselIds.Count == 0 && treasuryEmpty)
+                    if (!crew.StarterGrantClaimed || replaceUntouchedStarter || markImportedClaimed)
                     {
                         for (int i = 0; i < 4; i++) crew.Treasury[i] = starterCurrency[i];
                         crew.StarterGrantClaimed = true;
+                    }
+                    else
+                    {
+                        bool anyOtherSpawned = false;
+                        foreach (var op in _db.Players.Values)
+                        {
+                            if (op.PlayerId != playerId && op.HasCompletedInitialSpawn)
+                            {
+                                anyOtherSpawned = true;
+                                break;
+                            }
+                        }
+                        bool treasuryEmpty = (crew.Treasury[0] | crew.Treasury[1] | crew.Treasury[2] | crew.Treasury[3]) == 0;
+                        if (!anyOtherSpawned && crew.OwnedVesselIds.Count == 0 && treasuryEmpty)
+                        {
+                            for (int i = 0; i < 4; i++) crew.Treasury[i] = starterCurrency[i];
+                            crew.StarterGrantClaimed = true;
+                        }
                     }
                 }
                 pr.Currencies = new int[4];

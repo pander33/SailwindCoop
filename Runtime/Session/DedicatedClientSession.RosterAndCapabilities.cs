@@ -234,11 +234,50 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        internal bool ChooseBringLegacyCharacter()
+        {
+            if (!NeedsLegacyProfileDecision ||
+                PendingLegacyProfile == null ||
+                PendingLegacyProfile.Status != LegacyGuestProfileStatus.Readable ||
+                PendingLegacyProfile.Payload == null)
+                return false;
+            PendingLegacyDecision = LegacyProfileDecision.BringIt;
+            return true;
+        }
+
+        internal bool ChooseStartNewCharacter()
+        {
+            if (!NeedsLegacyProfileDecision)
+                return false;
+            PendingLegacyDecision = LegacyProfileDecision.StartNew;
+            return true;
+        }
+
         internal bool SelectSpawnOption(SpawnOptionDto opt)
         {
-            if (opt == null || State != DedicatedClientState.WaitingSpawnSelection)
+            if (opt == null || State != DedicatedClientState.WaitingSpawnSelection || NeedsLegacyProfileDecision)
                 return false;
+
+            LegacyCharacterImportDto legacyPayload = null;
+            if (PendingLegacyDecision == LegacyProfileDecision.BringIt &&
+                PendingLegacyProfile != null &&
+                PendingLegacyProfile.Status == LegacyGuestProfileStatus.Readable &&
+                PendingLegacyProfile.Payload != null)
+            {
+                legacyPayload = PendingLegacyProfile.Payload.Clone();
+                int nativeQuestLen = 0;
+                try { nativeQuestLen = Quests.instance?.currentQuests?.Length ?? 0; }
+                catch { nativeQuestLen = 0; }
+                Bootstrap.BindLegacyGuestPersonalSource(PendingLegacyProfile.PersonalSource, WorldId, WorldEpoch, nativeQuestLen);
+            }
+            else
+            {
+                Bootstrap.ClearLegacyGuestPersonalSource();
+            }
+
             PendingSpawnOptions = null;
+            PendingLegacyProfile = null;
+            PendingLegacyDecision = LegacyProfileDecision.NotApplicable;
             State = DedicatedClientState.LoadingBootstrap;
             Send(new SpawnSelectMsg
             {
@@ -246,6 +285,7 @@ namespace SailwindCoop.Runtime
                 Kind = opt.Kind,
                 Region = opt.Region,
                 VesselId = opt.VesselId,
+                LegacyCharacter = legacyPayload,
             }, DeliveryMethod.ReliableOrdered);
             return true;
         }

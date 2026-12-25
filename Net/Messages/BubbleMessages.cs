@@ -2126,13 +2126,312 @@ namespace SailwindCoop.Net
         }
     }
 
+    public sealed class LegacyBeltItemDto
+    {
+        public const int ExtraCount = 5;
+
+        public byte Slot; // 0..4
+        public int PrefabIndex;
+        public float Health;
+        public float Amount;
+        public bool IsSold;
+        public bool IsNailed;
+        public int DaysInStorage;
+        public float[] ExtraValues = new float[ExtraCount];
+
+        public LegacyBeltItemDto Clone()
+        {
+            var extras = new float[ExtraCount];
+            if (ExtraValues != null)
+                Array.Copy(ExtraValues, extras, Math.Min(ExtraCount, ExtraValues.Length));
+            return new LegacyBeltItemDto
+            {
+                Slot = Slot,
+                PrefabIndex = PrefabIndex,
+                Health = Health,
+                Amount = Amount,
+                IsSold = IsSold,
+                IsNailed = IsNailed,
+                DaysInStorage = DaysInStorage,
+                ExtraValues = extras,
+            };
+        }
+
+        private static void RequireFinite(float v, string name)
+        {
+            if (float.IsNaN(v) || float.IsInfinity(v))
+                throw new InvalidDataException("LegacyBeltItemDto." + name + " must be finite");
+        }
+
+        internal void Write(NetDataWriter w)
+        {
+            if (Slot >= LegacyCharacterImportDto.MaxBeltItems)
+                throw new InvalidDataException("LegacyBeltItemDto.Slot out of range");
+            if (PrefabIndex <= 0)
+                throw new InvalidDataException("LegacyBeltItemDto.PrefabIndex must be positive");
+            if (DaysInStorage < 0)
+                throw new InvalidDataException("LegacyBeltItemDto.DaysInStorage must be non-negative");
+            RequireFinite(Health, nameof(Health));
+            RequireFinite(Amount, nameof(Amount));
+            float[] extras = ExtraValues ?? new float[ExtraCount];
+            if (extras.Length != ExtraCount)
+                throw new InvalidDataException("LegacyBeltItemDto.ExtraValues must have length 5");
+            for (int i = 0; i < ExtraCount; i++)
+                RequireFinite(extras[i], "ExtraValues");
+
+            w.Put(Slot);
+            w.Put(PrefabIndex);
+            w.Put(Health);
+            w.Put(Amount);
+            byte flags = (byte)((IsSold ? 1 : 0) | (IsNailed ? 2 : 0));
+            w.Put(flags);
+            w.Put(DaysInStorage);
+            for (int i = 0; i < ExtraCount; i++)
+                w.Put(extras[i]);
+        }
+
+        internal static LegacyBeltItemDto Read(NetDataReader r)
+        {
+            if (r.AvailableBytes < 1 + 4 + 4 + 4 + 1 + 4 + ExtraCount * 4)
+                throw new InvalidDataException("Truncated LegacyBeltItemDto");
+            byte slot = r.GetByte();
+            int prefab = r.GetInt();
+            float health = r.GetFloat();
+            float amount = r.GetFloat();
+            byte flags = r.GetByte();
+            int days = r.GetInt();
+            if (slot >= LegacyCharacterImportDto.MaxBeltItems || prefab <= 0 || (flags & ~3) != 0 || days < 0)
+                throw new InvalidDataException("Invalid LegacyBeltItemDto values");
+            RequireFinite(health, nameof(Health));
+            RequireFinite(amount, nameof(Amount));
+            var extras = new float[ExtraCount];
+            for (int i = 0; i < ExtraCount; i++)
+            {
+                extras[i] = r.GetFloat();
+                RequireFinite(extras[i], "ExtraValues");
+            }
+            return new LegacyBeltItemDto
+            {
+                Slot = slot,
+                PrefabIndex = prefab,
+                Health = health,
+                Amount = amount,
+                IsSold = (flags & 1) != 0,
+                IsNailed = (flags & 2) != 0,
+                DaysInStorage = days,
+                ExtraValues = extras,
+            };
+        }
+    }
+
+    public sealed class LegacyCharacterImportDto
+    {
+        public const int CurrencyCount = 4;
+        public const int MaxReputationCount = 8;
+        public const int MaxBeltItems = 5;
+        public const int DigestBytes = 32;
+
+        public byte[] ProfileDigest = Array.Empty<byte>();
+        public int[] Currencies = new int[CurrencyCount];
+        public byte CurrentCurrency;
+        public int[] Reputation = Array.Empty<int>();
+        public float Food;
+        public float FoodDebt;
+        public float Water;
+        public float Sleep;
+        public float SleepDebt;
+        public float Vitamins;
+        public float Protein;
+        public float Alcohol;
+        public float TobaccoWhite;
+        public float TobaccoGreen;
+        public float TobaccoBlack;
+        public float TobaccoBrown;
+        public LegacyBeltItemDto[] BeltItems = Array.Empty<LegacyBeltItemDto>();
+
+        public LegacyCharacterImportDto Clone()
+        {
+            var cur = new int[CurrencyCount];
+            if (Currencies != null)
+                Array.Copy(Currencies, cur, Math.Min(CurrencyCount, Currencies.Length));
+            var rep = Reputation != null && Reputation.Length > 0 ? (int[])Reputation.Clone() : Array.Empty<int>();
+            var digest = ProfileDigest != null && ProfileDigest.Length > 0 ? (byte[])ProfileDigest.Clone() : Array.Empty<byte>();
+            LegacyBeltItemDto[] belt;
+            if (BeltItems == null || BeltItems.Length == 0)
+            {
+                belt = Array.Empty<LegacyBeltItemDto>();
+            }
+            else
+            {
+                belt = new LegacyBeltItemDto[BeltItems.Length];
+                for (int i = 0; i < BeltItems.Length; i++)
+                    belt[i] = BeltItems[i]?.Clone();
+            }
+            return new LegacyCharacterImportDto
+            {
+                ProfileDigest = digest,
+                Currencies = cur,
+                CurrentCurrency = CurrentCurrency,
+                Reputation = rep,
+                Food = Food,
+                FoodDebt = FoodDebt,
+                Water = Water,
+                Sleep = Sleep,
+                SleepDebt = SleepDebt,
+                Vitamins = Vitamins,
+                Protein = Protein,
+                Alcohol = Alcohol,
+                TobaccoWhite = TobaccoWhite,
+                TobaccoGreen = TobaccoGreen,
+                TobaccoBlack = TobaccoBlack,
+                TobaccoBrown = TobaccoBrown,
+                BeltItems = belt,
+            };
+        }
+
+        private static void RequireFinite(float v, string name)
+        {
+            if (float.IsNaN(v) || float.IsInfinity(v))
+                throw new InvalidDataException("LegacyCharacterImportDto." + name + " must be finite");
+        }
+
+        internal void Write(NetDataWriter w)
+        {
+            if (ProfileDigest == null || ProfileDigest.Length != DigestBytes)
+                throw new InvalidDataException("LegacyCharacterImportDto.ProfileDigest must be 32 bytes");
+            if (Currencies == null || Currencies.Length != CurrencyCount)
+                throw new InvalidDataException("LegacyCharacterImportDto.Currencies must have length 4");
+            if (CurrentCurrency >= CurrencyCount)
+                throw new InvalidDataException("LegacyCharacterImportDto.CurrentCurrency out of range");
+            int[] rep = Reputation ?? Array.Empty<int>();
+            if (rep.Length > MaxReputationCount)
+                throw new InvalidDataException("LegacyCharacterImportDto.Reputation exceeds limit");
+            RequireFinite(Food, nameof(Food));
+            RequireFinite(FoodDebt, nameof(FoodDebt));
+            RequireFinite(Water, nameof(Water));
+            RequireFinite(Sleep, nameof(Sleep));
+            RequireFinite(SleepDebt, nameof(SleepDebt));
+            RequireFinite(Vitamins, nameof(Vitamins));
+            RequireFinite(Protein, nameof(Protein));
+            RequireFinite(Alcohol, nameof(Alcohol));
+            RequireFinite(TobaccoWhite, nameof(TobaccoWhite));
+            RequireFinite(TobaccoGreen, nameof(TobaccoGreen));
+            RequireFinite(TobaccoBlack, nameof(TobaccoBlack));
+            RequireFinite(TobaccoBrown, nameof(TobaccoBrown));
+            LegacyBeltItemDto[] items = BeltItems ?? Array.Empty<LegacyBeltItemDto>();
+            if (items.Length > MaxBeltItems)
+                throw new InvalidDataException("LegacyCharacterImportDto.BeltItems exceeds limit");
+
+            int seenSlots = 0;
+            for (int i = 0; i < items.Length; i++)
+            {
+                LegacyBeltItemDto item = items[i];
+                if (item == null || item.Slot >= MaxBeltItems)
+                    throw new InvalidDataException("Invalid LegacyBeltItemDto slot");
+                int mask = 1 << item.Slot;
+                if ((seenSlots & mask) != 0)
+                    throw new InvalidDataException("Duplicate LegacyBeltItemDto slot");
+                seenSlots |= mask;
+            }
+
+            w.Put(ProfileDigest, 0, DigestBytes);
+            for (int i = 0; i < CurrencyCount; i++) w.Put(Currencies[i]);
+            w.Put(CurrentCurrency);
+            w.Put((byte)rep.Length);
+            for (int i = 0; i < rep.Length; i++) w.Put(rep[i]);
+            w.Put(Food);
+            w.Put(FoodDebt);
+            w.Put(Water);
+            w.Put(Sleep);
+            w.Put(SleepDebt);
+            w.Put(Vitamins);
+            w.Put(Protein);
+            w.Put(Alcohol);
+            w.Put(TobaccoWhite);
+            w.Put(TobaccoGreen);
+            w.Put(TobaccoBlack);
+            w.Put(TobaccoBrown);
+            w.Put((byte)items.Length);
+            for (int i = 0; i < items.Length; i++)
+                items[i].Write(w);
+        }
+
+        internal static LegacyCharacterImportDto Read(NetDataReader r)
+        {
+            if (r.AvailableBytes < DigestBytes + CurrencyCount * 4 + 1 + 1 + 12 * 4 + 1)
+                throw new InvalidDataException("Truncated LegacyCharacterImportDto");
+            var digest = new byte[DigestBytes];
+            r.GetBytes(digest, DigestBytes);
+            var currencies = new int[CurrencyCount];
+            for (int i = 0; i < CurrencyCount; i++) currencies[i] = r.GetInt();
+            byte currentCurrency = r.GetByte();
+            if (currentCurrency >= CurrencyCount)
+                throw new InvalidDataException("LegacyCharacterImportDto.CurrentCurrency out of range");
+            byte repLen = r.GetByte();
+            if (repLen > MaxReputationCount || r.AvailableBytes < repLen * 4 + 12 * 4 + 1)
+                throw new InvalidDataException("Invalid LegacyCharacterImportDto.Reputation count");
+            var rep = repLen == 0 ? Array.Empty<int>() : new int[repLen];
+            for (int i = 0; i < repLen; i++) rep[i] = r.GetInt();
+
+            float food = r.GetFloat(); RequireFinite(food, nameof(Food));
+            float foodDebt = r.GetFloat(); RequireFinite(foodDebt, nameof(FoodDebt));
+            float water = r.GetFloat(); RequireFinite(water, nameof(Water));
+            float sleep = r.GetFloat(); RequireFinite(sleep, nameof(Sleep));
+            float sleepDebt = r.GetFloat(); RequireFinite(sleepDebt, nameof(SleepDebt));
+            float vitamins = r.GetFloat(); RequireFinite(vitamins, nameof(Vitamins));
+            float protein = r.GetFloat(); RequireFinite(protein, nameof(Protein));
+            float alcohol = r.GetFloat(); RequireFinite(alcohol, nameof(Alcohol));
+            float tobWhite = r.GetFloat(); RequireFinite(tobWhite, nameof(TobaccoWhite));
+            float tobGreen = r.GetFloat(); RequireFinite(tobGreen, nameof(TobaccoGreen));
+            float tobBlack = r.GetFloat(); RequireFinite(tobBlack, nameof(TobaccoBlack));
+            float tobBrown = r.GetFloat(); RequireFinite(tobBrown, nameof(TobaccoBrown));
+
+            byte beltCount = r.GetByte();
+            if (beltCount > MaxBeltItems)
+                throw new InvalidDataException("LegacyCharacterImportDto.BeltItems exceeds limit");
+            var items = beltCount == 0 ? Array.Empty<LegacyBeltItemDto>() : new LegacyBeltItemDto[beltCount];
+            int seenSlots = 0;
+            for (int i = 0; i < beltCount; i++)
+            {
+                items[i] = LegacyBeltItemDto.Read(r);
+                int mask = 1 << items[i].Slot;
+                if ((seenSlots & mask) != 0)
+                    throw new InvalidDataException("Duplicate LegacyBeltItemDto slot");
+                seenSlots |= mask;
+            }
+            return new LegacyCharacterImportDto
+            {
+                ProfileDigest = digest,
+                Currencies = currencies,
+                CurrentCurrency = currentCurrency,
+                Reputation = rep,
+                Food = food,
+                FoodDebt = foodDebt,
+                Water = water,
+                Sleep = sleep,
+                SleepDebt = sleepDebt,
+                Vitamins = vitamins,
+                Protein = protein,
+                Alcohol = alcohol,
+                TobaccoWhite = tobWhite,
+                TobaccoGreen = tobGreen,
+                TobaccoBlack = tobBlack,
+                TobaccoBrown = tobBrown,
+                BeltItems = items,
+            };
+        }
+    }
+
     public sealed class SpawnOptionsMsg : INetMessage
     {
         public const int MaxOptions = 16;
+        public const int MaxExtraKnownPrefabs = 256;
 
         public byte CrewMode; // 0 = SoloTeams, 1 = SingleCrew
         public byte DefaultRegion;
         public SpawnOptionDto[] Options = Array.Empty<SpawnOptionDto>();
+        public bool AllowOldCharacters;
+        public int[] ExtraKnownPrefabs = Array.Empty<int>();
 
         public MsgType Type => MsgType.SpawnOptions;
 
@@ -2146,16 +2445,61 @@ namespace SailwindCoop.Net
             w.Put((ushort)options.Length);
             for (int i = 0; i < options.Length; i++)
                 (options[i] ?? new SpawnOptionDto()).Write(w);
+
+            int[] extra = ExtraKnownPrefabs ?? Array.Empty<int>();
+            if (extra.Length > MaxExtraKnownPrefabs)
+                throw new InvalidDataException("SpawnOptions ExtraKnownPrefabs exceeds limit");
+            byte flags = (byte)((AllowOldCharacters ? 1 : 0) | (extra.Length > 0 ? 2 : 0));
+            if (flags != 0)
+            {
+                w.Put(flags);
+                if (extra.Length > 0)
+                {
+                    w.Put((ushort)extra.Length);
+                    for (int i = 0; i < extra.Length; i++)
+                    {
+                        if (extra[i] <= 0)
+                            throw new InvalidDataException("SpawnOptions ExtraKnownPrefabs must be positive");
+                        w.Put(extra[i]);
+                    }
+                }
+            }
         }
 
         public void Deserialize(NetDataReader r)
         {
+            AllowOldCharacters = false;
+            ExtraKnownPrefabs = Array.Empty<int>();
             CrewMode = r.GetByte();
             DefaultRegion = r.GetByte();
             int count = BubbleWire.ReadCheckedCount(r, MaxOptions, 32);
             Options = count == 0 ? Array.Empty<SpawnOptionDto>() : new SpawnOptionDto[count];
             for (int i = 0; i < count; i++)
                 Options[i] = SpawnOptionDto.Read(r);
+
+            if (r.AvailableBytes > 0)
+            {
+                byte flags = r.GetByte();
+                if (flags == 0 || (flags & ~3) != 0)
+                    throw new InvalidDataException("Invalid SpawnOptions trailer flags");
+                AllowOldCharacters = (flags & 1) != 0;
+                if ((flags & 2) != 0)
+                {
+                    int extraCount = BubbleWire.ReadCheckedCount(r, MaxExtraKnownPrefabs, sizeof(int));
+                    if (extraCount <= 0)
+                        throw new InvalidDataException("Empty SpawnOptions ExtraKnownPrefabs");
+                    var extra = new int[extraCount];
+                    for (int i = 0; i < extraCount; i++)
+                    {
+                        extra[i] = r.GetInt();
+                        if (extra[i] <= 0)
+                            throw new InvalidDataException("Invalid SpawnOptions ExtraKnownPrefabs entry");
+                    }
+                    ExtraKnownPrefabs = extra;
+                }
+                if (r.AvailableBytes != 0)
+                    throw new InvalidDataException("Unexpected trailing bytes in SpawnOptions");
+            }
         }
     }
 
@@ -2165,6 +2509,7 @@ namespace SailwindCoop.Net
         public byte Kind;
         public byte Region;
         public Guid VesselId;
+        public LegacyCharacterImportDto LegacyCharacter;
 
         public MsgType Type => MsgType.SpawnSelect;
 
@@ -2174,14 +2519,29 @@ namespace SailwindCoop.Net
             w.Put(Kind);
             w.Put(Region);
             BubbleWire.PutGuid(w, VesselId);
+            if (LegacyCharacter != null)
+            {
+                w.Put((byte)1);
+                LegacyCharacter.Write(w);
+            }
         }
 
         public void Deserialize(NetDataReader r)
         {
+            LegacyCharacter = null;
             OptionId = r.GetByte();
             Kind = r.GetByte();
             Region = r.GetByte();
             VesselId = BubbleWire.ReadGuid(r);
+            if (r.AvailableBytes > 0)
+            {
+                byte tag = r.GetByte();
+                if (tag != 1)
+                    throw new InvalidDataException("Unsupported SpawnSelect trailer tag");
+                LegacyCharacter = LegacyCharacterImportDto.Read(r);
+                if (r.AvailableBytes != 0)
+                    throw new InvalidDataException("Unexpected trailing bytes in SpawnSelect");
+            }
         }
     }
 

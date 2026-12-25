@@ -23,6 +23,130 @@ namespace ProtocolSmoke
             },
         };
 
+        private static void TestLegacyCharacterWire(List<string> failures)
+        {
+            INetMessage RoundTrip(INetMessage msg)
+            {
+                var w = Protocol.Write(msg);
+                var r = new NetDataReader(w.Data, 0, w.Length);
+                return Protocol.ReadBody((MsgType)r.GetByte(), r);
+            }
+
+            // SpawnOptionsMsg without old character support emits no trailer.
+            var baseOpts = new SpawnOptionsMsg
+            {
+                CrewMode = 0,
+                DefaultRegion = 1,
+                Options = new[] { new SpawnOptionDto { OptionId = 1, Kind = 0, Region = 0, Title = "Al'Ankh" } },
+            };
+            var baseRead = RoundTrip(baseOpts) as SpawnOptionsMsg;
+            if (baseRead == null || baseRead.AllowOldCharacters || (baseRead.ExtraKnownPrefabs?.Length ?? 0) != 0)
+                failures.Add("SpawnOptionsMsg default trailer drift");
+
+            // SpawnOptionsMsg with AllowOldCharacters and ExtraKnownPrefabs round-trips.
+            var oldOpts = new SpawnOptionsMsg
+            {
+                CrewMode = 0,
+                DefaultRegion = 2,
+                Options = baseOpts.Options,
+                AllowOldCharacters = true,
+                ExtraKnownPrefabs = new[] { 9001, 9002 },
+            };
+            var oldRead = RoundTrip(oldOpts) as SpawnOptionsMsg;
+            if (oldRead == null || !oldRead.AllowOldCharacters || oldRead.ExtraKnownPrefabs == null ||
+                !oldRead.ExtraKnownPrefabs.SequenceEqual(new[] { 9001, 9002 }))
+                failures.Add("SpawnOptionsMsg AllowOldCharacters/ExtraKnownPrefabs did not round-trip");
+
+            // SpawnSelectMsg with full LegacyCharacterImportDto (including debts and 5 belt items).
+            var digest = Enumerable.Range(0, 32).Select(i => (byte)(i + 1)).ToArray();
+            var select = new SpawnSelectMsg
+            {
+                OptionId = 2,
+                Kind = 0,
+                Region = 1,
+                VesselId = Guid.Empty,
+                LegacyCharacter = new LegacyCharacterImportDto
+                {
+                    ProfileDigest = digest,
+                    Currencies = new[] { 1250, -340, 80, 0 },
+                    CurrentCurrency = 1,
+                    Reputation = new[] { 500, -25, 120, 0 },
+                    Food = 82.5f,
+                    FoodDebt = 95.0f,
+                    Water = 71.25f,
+                    Sleep = 64.5f,
+                    SleepDebt = 88.0f,
+                    Vitamins = 90.0f,
+                    Protein = 85.0f,
+                    Alcohol = 12.5f,
+                    TobaccoWhite = 0.4f,
+                    TobaccoGreen = 0.2f,
+                    TobaccoBlack = 0.1f,
+                    TobaccoBrown = 0.3f,
+                    BeltItems = new[]
+                    {
+                        new LegacyBeltItemDto
+                        {
+                            Slot = 0, PrefabIndex = 80, Health = 0.9f, Amount = 1f, IsSold = true, IsNailed = false, DaysInStorage = 3,
+                            ExtraValues = new[] { 1f, 2f, 3f, 4f, 5f },
+                        },
+                        new LegacyBeltItemDto
+                        {
+                            Slot = 4, PrefabIndex = 160, Health = 1f, Amount = 2.5f, IsSold = true, IsNailed = true, DaysInStorage = 0,
+                            ExtraValues = new[] { 0.5f, 0f, -1f, 0f, 0f },
+                        },
+                    },
+                },
+            };
+            byte[] encoded = Protocol.Write(select).CopyData();
+            var decoded = Protocol.ReadBody((MsgType)encoded[0], new NetDataReader(encoded, 1, encoded.Length)) as SpawnSelectMsg;
+            if (decoded == null || decoded.LegacyCharacter == null ||
+                !decoded.LegacyCharacter.ProfileDigest.SequenceEqual(digest) ||
+                !decoded.LegacyCharacter.Currencies.SequenceEqual(new[] { 1250, -340, 80, 0 }) ||
+                decoded.LegacyCharacter.CurrentCurrency != 1 ||
+                !decoded.LegacyCharacter.Reputation.SequenceEqual(new[] { 500, -25, 120, 0 }) ||
+                decoded.LegacyCharacter.Food != 82.5f || decoded.LegacyCharacter.Alcohol != 12.5f ||
+                decoded.LegacyCharacter.TobaccoBrown != 0.3f ||
+                decoded.LegacyCharacter.BeltItems.Length != 2 ||
+                decoded.LegacyCharacter.BeltItems[0].Slot != 0 || decoded.LegacyCharacter.BeltItems[0].PrefabIndex != 80 ||
+                decoded.LegacyCharacter.BeltItems[0].DaysInStorage != 3 ||
+                !decoded.LegacyCharacter.BeltItems[0].ExtraValues.SequenceEqual(new[] { 1f, 2f, 3f, 4f, 5f }) ||
+                decoded.LegacyCharacter.BeltItems[1].Slot != 4 || !decoded.LegacyCharacter.BeltItems[1].IsNailed)
+                failures.Add("SpawnSelectMsg LegacyCharacterImportDto did not round-trip");
+
+            // Truncated SpawnSelectMsg legacy payload must be rejected.
+            for (int cut = 1; cut < encoded.Length - 20; cut += 7)
+            {
+                int len = encoded.Length - cut;
+                if (Protocol.ReadBody((MsgType)encoded[0], new NetDataReader(encoded, 1, len)) != null)
+                {
+                    failures.Add("Truncated SpawnSelectMsg LegacyCharacter accepted at -" + cut);
+                    break;
+                }
+            }
+
+            // Invalid fields must fail serialization/deserialization.
+            byte[] trailingGarbage = encoded.Concat(new byte[] { 0xFF }).ToArray();
+            if (Protocol.ReadBody((MsgType)trailingGarbage[0], new NetDataReader(trailingGarbage, 1, trailingGarbage.Length)) != null)
+                failures.Add("SpawnSelectMsg with trailing garbage accepted");
+
+            // Corrupt tag byte after base SpawnSelectMsg must be rejected.
+            byte[] badTag = Protocol.Write(new SpawnSelectMsg { OptionId = 1 }).CopyData().Concat(new byte[] { 2 }).ToArray();
+            if (Protocol.ReadBody((MsgType)badTag[0], new NetDataReader(badTag, 1, badTag.Length)) != null)
+                failures.Add("SpawnSelectMsg with invalid trailer tag accepted");
+
+            // Non-finite needs must fail serialization.
+            bool threw = false;
+            try
+            {
+                var bad = select.LegacyCharacter.Clone();
+                bad.Food = float.NaN;
+                Protocol.Write(new SpawnSelectMsg { LegacyCharacter = bad });
+            }
+            catch (Exception) { threw = true; }
+            if (!threw) failures.Add("LegacyCharacterImportDto allowed NaN need");
+        }
+
         private static void TestPayoffWire(List<string> failures)
         {
             byte[] Encode(CargoTradeQuoteRequestMsg request)
@@ -406,7 +530,8 @@ namespace ProtocolSmoke
             DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 145) failures.Add("the WorldServer protocol is 145");
+            if (wireVersion != 146) failures.Add("the WorldServer protocol is 146");
+            TestLegacyCharacterWire(failures);
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
             Dedicated143WireGoldens.Run(failures);

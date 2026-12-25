@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text;
 using HarmonyLib;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using UnityEngine;
 
 namespace SailwindCoop.Runtime
@@ -62,6 +63,10 @@ namespace SailwindCoop.Runtime
         // Host setup always has five rows. Its compact, top-anchored caption must fit above row zero.
         private const int HostSetupBodyLines = 3;
         private const float HostSetupBodyY = 1.30f, HostSetupBodyScale = 0.0115f;
+        // Legacy 0.14.x character prompt has 1-2 bottom-aligned rows; compact top-anchored layout fits
+        // the question, 4 currencies, belt count, up to 5 unknown prefabs, or a full unreadable reason.
+        private const int LegacyPromptBodyLines = 8, LegacyPromptBodyWidth = 54;
+        private const float LegacyPromptBodyY = 1.30f, LegacyPromptBodyScale = 0.0112f;
 
         internal static readonly Color InkColor = Color.black;
         internal static readonly Color HintInkColor = Color.black;
@@ -90,6 +95,7 @@ namespace SailwindCoop.Runtime
         private TextMesh _body, _pauseTitle, _pauseBody;
         private TextAnchor _bodyAnchor;
         private bool _hostSetupLayout;
+        private bool _legacyPromptLayout;
         private readonly Row[] _rows = new Row[Rows];
         private readonly Row[] _pauseRows = new Row[PauseRows];
         private Row _primary;
@@ -1763,12 +1769,60 @@ namespace SailwindCoop.Runtime
 
         private string BuildSpawnSelection(SpawnOptionsMsg options, List<Entry> rows)
         {
+            var ded = _coop.Dedicated;
+            if (ded != null && ded.NeedsLegacyProfileDecision && ded.PendingLegacyProfile != null)
+            {
+                _legacyPromptLayout = true;
+                LegacyGuestReadResult legacy = ded.PendingLegacyProfile;
+                if (legacy.Status == LegacyGuestProfileStatus.Readable && legacy.Payload != null)
+                {
+                    rows.Add(new Entry(LegacyGuestCharacter.AnswerBringIt, () =>
+                    {
+                        if (ReferenceEquals(options, CurrentSpawnOptions()))
+                        {
+                            ded.ChooseBringLegacyCharacter();
+                            _spawnPageIndex = 0;
+                            Refresh();
+                        }
+                    }));
+                    rows.Add(new Entry(LegacyGuestCharacter.AnswerStartNew, () =>
+                    {
+                        if (ReferenceEquals(options, CurrentSpawnOptions()))
+                        {
+                            ded.ChooseStartNewCharacter();
+                            _spawnPageIndex = 0;
+                            Refresh();
+                        }
+                    }));
+                    string summary = LegacyGuestCharacter.PromptQuestion + "\n" +
+                        "Money: " + LegacyGuestCharacter.FormatMoneySummary(legacy.Payload.Currencies) + "\n" +
+                        "Belt items: " + LegacyGuestCharacter.FormatBeltSummary(legacy) +
+                        (legacy.UsedBackup ? " (from backup)" : "");
+                    string unknownWarning = LegacyGuestCharacter.FormatUnknownItemsWarning(legacy);
+                    if (!string.IsNullOrEmpty(unknownWarning))
+                        summary += "\n" + unknownWarning;
+                    return summary;
+                }
+
+                rows.Add(new Entry(LegacyGuestCharacter.AnswerStartNew, () =>
+                {
+                    if (ReferenceEquals(options, CurrentSpawnOptions()))
+                    {
+                        ded.ChooseStartNewCharacter();
+                        _spawnPageIndex = 0;
+                        Refresh();
+                    }
+                }));
+                return LegacyGuestCharacter.FormatUnreadableMessage(legacy.Error);
+            }
+
+            bool bringingOldCharacter = ded != null && ded.PendingLegacyDecision == LegacyProfileDecision.BringIt;
             var all = new List<Entry>();
             foreach (SpawnOptionDto option in options.Options ?? Array.Empty<SpawnOptionDto>())
             {
                 if (option == null) continue;
                 string label;
-                if (option.StarterAmount > 0)
+                if (option.StarterAmount > 0 && !bringingOldCharacter)
                 {
                     string currency = FormatCompactCurrencyLabel(option.CurrencyRegion);
                     string funds = "+" + option.StarterAmount + (string.IsNullOrEmpty(currency) ? "" : " " + currency);
@@ -1789,7 +1843,9 @@ namespace SailwindCoop.Runtime
             }
             PaginateEntries(all, rows, ref _spawnPageIndex, delta => { _spawnPageIndex += delta; Refresh(); });
             return "Choose your starting location\n" +
-                   (options.CrewMode == 1 ? "One crew for the whole server" : "Sail alone or form teams");
+                   (bringingOldCharacter
+                       ? "Bringing your earlier co-op character"
+                       : (options.CrewMode == 1 ? "One crew for the whole server" : "Sail alone or form teams"));
         }
 
         private void ShowSteamInvites(SteamInvitePicker picker)
@@ -2087,16 +2143,17 @@ namespace SailwindCoop.Runtime
         private void Show(string body, List<Entry> rows, Entry primary)
         {
             if (_pageTitle != null) _pageTitle.text = _heading;
-            // Explicitly restore the copied native layout when leaving Host setup or Help.
-            bool topAnchor = _hostSetupLayout || _helpLayout;
+            // Explicitly restore the copied native layout when leaving Host setup, Help, or Legacy prompt.
+            bool topAnchor = _hostSetupLayout || _helpLayout || _legacyPromptLayout;
             _body.anchor = topAnchor ? TextAnchor.UpperCenter : _bodyAnchor;
             Transform bodyTransform = _body.transform;
-            float bodyY = _helpLayout ? HelpBodyY : _hostSetupLayout ? HostSetupBodyY : BodyY;
-            float bodyScale = _helpLayout ? HelpBodyScale : _hostSetupLayout ? HostSetupBodyScale : BodyScale;
-            int bodyLines = _helpLayout ? HelpBodyLines : _hostSetupLayout ? HostSetupBodyLines : BodyLines;
+            float bodyY = _helpLayout ? HelpBodyY : _legacyPromptLayout ? LegacyPromptBodyY : _hostSetupLayout ? HostSetupBodyY : BodyY;
+            float bodyScale = _helpLayout ? HelpBodyScale : _legacyPromptLayout ? LegacyPromptBodyScale : _hostSetupLayout ? HostSetupBodyScale : BodyScale;
+            int bodyLines = _helpLayout ? HelpBodyLines : _legacyPromptLayout ? LegacyPromptBodyLines : _hostSetupLayout ? HostSetupBodyLines : BodyLines;
+            int bodyWidth = _legacyPromptLayout ? LegacyPromptBodyWidth : BodyWidth;
             bodyTransform.localPosition = new Vector3(bodyTransform.localPosition.x, bodyY, LabelZ);
             bodyTransform.localScale = Vector3.one * bodyScale;
-            _body.text = Wrap(WithPageNumber(body), BodyWidth, bodyLines);
+            _body.text = Wrap(WithPageNumber(body), bodyWidth, bodyLines);
             // What is always offered stays at the bottom; an open list grows downwards instead.
             int first = _rowsFromTop ? 0 : Rows - Mathf.Min(rows.Count, Rows);
             _layoutChanged = false;
