@@ -15,11 +15,27 @@ namespace SailwindCoop.Sync
             bool solidCargoSupport = false)
             => !pairIgnored && !heldVisual && (!itemBody || solidCargoSupport);
 
+        internal enum ItemSupportState : byte
+        {
+            None = 0,
+            Solid = 1,
+            PendingCheck = 2,
+        }
+
         // Stacked cargo resting on another free, non-floating, settled item on a low pier
-        // is supported above water and must not enter local Crest wave-bobbing.
+        // is supported above water and must not enter local Crest wave-bobbing. If the
+        // supporting item has not finished its own Crest check yet, defer until it does.
+        internal static ItemSupportState ClassifyItemSupport(
+            uint holderNetId, int inventorySlot, bool clientFloatingOnCrest, bool clientFloatChecked, bool onBoat)
+        {
+            if (holderNetId != 0 || inventorySlot >= 0 || clientFloatingOnCrest)
+                return ItemSupportState.None;
+            return (clientFloatChecked || onBoat) ? ItemSupportState.Solid : ItemSupportState.PendingCheck;
+        }
+
         internal static bool IsSettledItemSupport(
             uint holderNetId, int inventorySlot, bool clientFloatingOnCrest, bool clientFloatChecked, bool onBoat)
-            => holderNetId == 0 && inventorySlot < 0 && !clientFloatingOnCrest && (clientFloatChecked || onBoat);
+            => ClassifyItemSupport(holderNetId, inventorySlot, clientFloatingOnCrest, clientFloatChecked, onBoat) == ItemSupportState.Solid;
 
         internal static float Clearance(float centerOnNormal, float axisX, float axisY, float axisZ)
             => Math.Max(Skin, Math.Abs(axisX) + Math.Abs(axisY) + Math.Abs(axisZ) - centerOnNormal + Skin);

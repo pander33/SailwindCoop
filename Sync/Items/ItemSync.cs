@@ -480,6 +480,7 @@ namespace SailwindCoop.Sync
                 _pendingStates.Clear();
                 _pendingSpawns.Clear();
                 _spawnWait.Clear();
+                _solidCargo.Clear();
                 uint myNetId = SessionGateway.LocalNetId();
                 for (int i = 0; i < _items.Count; i++)
                 {
@@ -489,6 +490,10 @@ namespace SailwindCoop.Sync
                     if (tracked > e.Revision) e.Revision = tracked;
                     e.PuppetSettled = false;
                     e.PuppetSettledWorld = false;
+                    e.ClientFloatingOnCrest = false;
+                    e.ClientFloatChecked = false;
+                    e.ClientFloatProbeTries = 0;
+                    e.WasActive = false;
                     e.HasHostSentPose = false;
                     e.HaveLast = false;
                     e.DeferredFarSync = false;
@@ -2577,8 +2582,10 @@ namespace SailwindCoop.Sync
             return Mathf.Clamp(fallbackOffsetY, -0.60f, 0.45f);
         }
 
-        private static bool HasSolidSupportBelow(ShipItem item, ItemRigidbody irb, Vector3 worldPos)
+        private static bool HasSolidSupportBelow(ShipItem item, ItemRigidbody irb, Vector3 worldPos,
+            out bool pendingItemSupport)
         {
+            pendingItemSupport = false;
             int hits = Physics.RaycastNonAlloc(worldPos + Vector3.up * 0.35f, Vector3.down, _floatSupportHits, 0.95f, ~0, QueryTriggerInteraction.Ignore);
             Transform itemRoot = item != null ? item.transform : null;
             Transform proxyRoot = irb != null ? irb.transform : null;
@@ -2595,12 +2602,17 @@ namespace SailwindCoop.Sync
                 {
                     ShipItem supportItem = hitIrb != null ? hitIrb.GetShipItem() : hitShipItem;
                     if (supportItem != null && supportItem != item && Instance != null &&
-                        Instance._byItem.TryGetValue(supportItem, out var supportEntry) &&
-                        PendingDropContact.IsSettledItemSupport(
+                        Instance._byItem.TryGetValue(supportItem, out var supportEntry))
+                    {
+                        var supportState = PendingDropContact.ClassifyItemSupport(
                             supportEntry.HolderNetId, supportEntry.InventorySlot,
                             supportEntry.ClientFloatingOnCrest, supportEntry.ClientFloatChecked,
-                            supportItem.currentActualBoat != null))
-                        return true;
+                            supportItem.currentActualBoat != null);
+                        if (supportState == PendingDropContact.ItemSupportState.Solid)
+                            return true;
+                        if (supportState == PendingDropContact.ItemSupportState.PendingCheck)
+                            pendingItemSupport = true;
+                    }
                     continue;
                 }
                 if (ct.GetComponentInParent<CharacterController>() != null) continue;
@@ -2654,15 +2666,20 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            e.ClientFloatProbeTries = 0;
-            e.ClientFloatChecked = true;
             float offsetY = wireWorldPos.y - waterY;
             if (Mathf.Abs(offsetY) > ItemStreamPolicy.ClientCrestRevalidateBand ||
-                HasSolidSupportBelow(e.Item, irb, wireWorldPos))
+                HasSolidSupportBelow(e.Item, irb, wireWorldPos, out bool pendingItemSupport))
             {
+                e.ClientFloatProbeTries = 0;
+                e.ClientFloatChecked = true;
                 e.ClientFloatingOnCrest = false;
                 return;
             }
+            if (pendingItemSupport && ++e.ClientFloatProbeTries < 12)
+                return;
+
+            e.ClientFloatProbeTries = 0;
+            e.ClientFloatChecked = true;
 
             Vector3 checkUp = WaveUpFromNormal(normal);
             Quaternion checkWaveTilt = Quaternion.FromToRotation(Vector3.up, checkUp);
@@ -2710,11 +2727,15 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            e.ClientFloatProbeTries = 0;
             float offsetY = pos.y - waterY;
             bool inBand = offsetY >= ItemStreamPolicy.ClientCrestMinSurfaceOffset &&
                           offsetY <= ItemStreamPolicy.ClientCrestMaxSurfaceOffset;
-            bool solidBelow = inBand && HasSolidSupportBelow(e.Item, irb, pos);
+            bool pendingItemSupport = false;
+            bool solidBelow = inBand && HasSolidSupportBelow(e.Item, irb, pos, out pendingItemSupport);
+            if (!solidBelow && pendingItemSupport && ++e.ClientFloatProbeTries < 12)
+                return;
+
+            e.ClientFloatProbeTries = 0;
             bool canFloat = ItemStreamPolicy.IsClientCrestFloatCandidate(
                 e.HolderNetId, e.InventorySlot, worldFrame: e.RemotePose.Frame == CoordFrame.World,
                 e.RemotePose.CrateId, e.RemotePose.CargoPort, e.RemotePose.Attached, e.RemotePose.Nailed,

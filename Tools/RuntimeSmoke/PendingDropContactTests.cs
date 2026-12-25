@@ -42,14 +42,18 @@ internal static class PendingDropContactTests
                     !Accept(true, true, false, true),
                     "free solid cargo proxies should support stacked drops, while non-solid bodies, held visuals, and ignored pairs stay excluded");
             }));
-        test("client crest float support: settled non-floating item supports stacked cargo above water", () =>
+        test("client crest float support: settled non-floating item supports stacked cargo and unchecked item defers", () =>
             Program.WithRuntimeAssembly(asm =>
             {
                 var policy = asm.GetType("SailwindCoop.Sync.PendingDropContact");
                 var check = policy?.GetMethod("IsSettledItemSupport", BindingFlags.Static | BindingFlags.NonPublic);
-                Require(check != null, "no explicit settled-item support filter for client Crest float");
+                var classify = policy?.GetMethod("ClassifyItemSupport", BindingFlags.Static | BindingFlags.NonPublic);
+                Require(check != null && classify != null, "no explicit settled/pending item support classifier for client Crest float");
                 bool Supports(uint holderNetId, int inventorySlot, bool floatingOnCrest, bool floatChecked, bool onBoat) =>
                     (bool)check.Invoke(null, new object[] {holderNetId, inventorySlot, floatingOnCrest, floatChecked, onBoat});
+                byte Classify(uint holderNetId, int inventorySlot, bool floatingOnCrest, bool floatChecked, bool onBoat) =>
+                    Convert.ToByte(classify.Invoke(null, new object[] {holderNetId, inventorySlot, floatingOnCrest, floatChecked, onBoat}));
+                // ItemSupportState: None = 0, Solid = 1, PendingCheck = 2
                 Require(Supports(0, -1, false, true, false) &&
                     Supports(0, -1, false, false, true) &&
                     !Supports(0, -1, false, false, false) &&
@@ -57,8 +61,16 @@ internal static class PendingDropContactTests
                     !Supports(7, -1, false, true, false) &&
                     !Supports(0, 2, false, true, false),
                     "only free, unslotted, non-floating, settled (or boat-borne) items may count as solid support below");
+                Require(Classify(0, -1, false, true, false) == 1 &&
+                    Classify(0, -1, false, false, true) == 1 &&
+                    Classify(0, -1, false, false, false) == 2 &&
+                    Classify(0, -1, true, true, false) == 0 &&
+                    Classify(0, -1, true, false, false) == 0 &&
+                    Classify(7, -1, false, false, false) == 0 &&
+                    Classify(0, 2, false, false, false) == 0,
+                    "unchecked free world support items must classify as PendingCheck (2) so upper crates defer instead of bobbing");
             }));
-        test("leader promotion resets host stream baseline and preserves wall attachments on un-puppet", () =>
+        test("leader promotion resets host stream baseline, clears solid cargo, and preserves wall attachments on un-puppet", () =>
         {
             using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
             var sync = dll.MainModule.GetType("SailwindCoop.Sync.ItemSync");
@@ -71,11 +83,29 @@ internal static class PendingDropContactTests
             Require(ResetsBoolField("HasHostSentPose") &&
                 ResetsBoolField("HaveLast") &&
                 ResetsBoolField("DeferredFarSync") &&
+                ResetsBoolField("WasActive") &&
+                ResetsBoolField("ClientFloatingOnCrest") &&
+                ResetsBoolField("ClientFloatChecked") &&
                 ops.Any(i => i.OpCode.Code == Code.Stfld &&
                     i.Operand is FieldReference f && f.Name == "FarQuietSeconds" &&
                     i.Previous != null && i.Previous.OpCode.Code == Code.Ldc_R4 &&
                     Convert.ToSingle(i.Previous.Operand) == 0f),
-                "OnBubbleAuthorityChanged must reset HasHostSentPose, HaveLast, DeferredFarSync, and FarQuietSeconds on promotion");
+                "OnBubbleAuthorityChanged must reset host baseline and member Crest float state on promotion");
+
+            int clearSolidCargo = -1;
+            for (int i = 0; i + 1 < ops.Count; i++)
+            {
+                if (ops[i].OpCode.Code == Code.Ldsfld &&
+                    ops[i].Operand is FieldReference f && f.Name == "_solidCargo" &&
+                    ops[i + 1].Operand is MethodReference m && m.Name == "Clear")
+                {
+                    clearSolidCargo = i;
+                    break;
+                }
+            }
+            int firstSetPuppet = ops.ToList().FindIndex(i => (i.Operand as MethodReference)?.Name == "SetPuppet");
+            Require(clearSolidCargo >= 0 && firstSetPuppet > clearSolidCargo,
+                "OnBubbleAuthorityChanged must clear _solidCargo before SetPuppet so promoted leaders never keep remote-held cargo solid");
 
             var preserveUnpuppetCalls = ops.Where(i =>
                 i.Operand is MethodReference mr &&
@@ -95,8 +125,18 @@ internal static class PendingDropContactTests
             Require(clamp.Body.Instructions.Any(i => (i.Operand as MethodReference)?.Name == "SolidCargo"),
                 "TryClampPendingDropRay must check SolidCargo for stacked cargo support");
             var support = sync.Methods.Single(m => m.Name == "HasSolidSupportBelow");
-            Require(support.Body.Instructions.Any(i => (i.Operand as MethodReference)?.Name == "IsSettledItemSupport"),
-                "HasSolidSupportBelow must route item hits through PendingDropContact.IsSettledItemSupport");
+            Require(support.Body.Instructions.Any(i => (i.Operand as MethodReference)?.Name == "ClassifyItemSupport"),
+                "HasSolidSupportBelow must classify item hits through PendingDropContact.ClassifyItemSupport");
+            foreach (var floatMethodName in new[] { "EvaluateClientCrestFloat", "RevalidateClientCrestFloat" })
+            {
+                var m = sync.Methods.Single(x => x.Name == floatMethodName);
+                var mOps = m.Body.Instructions.ToList();
+                int supportIdx = mOps.FindIndex(i => (i.Operand as MethodReference)?.Name == "HasSolidSupportBelow");
+                int deferTriesIdx = mOps.FindIndex(supportIdx + 1, i =>
+                    i.OpCode.Code == Code.Ldfld && i.Operand is FieldReference f && f.Name == "ClientFloatProbeTries");
+                Require(supportIdx >= 0 && deferTriesIdx > supportIdx,
+                    floatMethodName + " must defer via ClientFloatProbeTries when HasSolidSupportBelow sees an unchecked item below");
+            }
         });
         test("pending drop contact: ordinary owner and guest releases use the same pier without false water or early contact", () =>
             Program.WithRuntimeAssembly(asm =>
