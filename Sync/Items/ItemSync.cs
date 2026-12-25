@@ -2395,9 +2395,9 @@ namespace SailwindCoop.Sync
             var coop = Runtime.CoopBehaviour.Instance;
             var boats = coop != null ? coop.Boats : null;
             Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
-            for (int i = 0; i < _items.Count; i++)
+            for (int i = 0; i < _heldEntries.Count; i++)
             {
-                var e = _items[i];
+                var e = _heldEntries[i];
                 if (e.Item == null || e.HeldSample == null || !e.Net.HasData) continue;
                 if (e.HolderNetId == 0 || e.HolderNetId == SessionGateway.LocalNetId()) continue;
                 if (InStove(e)) continue;
