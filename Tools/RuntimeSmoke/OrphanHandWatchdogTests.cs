@@ -270,22 +270,29 @@ public static class OrphanHandWatchdogTests
                 forcedOps[coreCallInForced - 1].OpCode.Code == Code.Ldc_I4_1,
                 "NotifyForcedLocalDrop must release HeldProbe before calling NotifyDropCore(..., ignoreSuppressed: true)");
 
-            // 3. NotifyDropCore handles both member (MoveProxyToItem + Drop + GameState.recovering vel guard)
-            //    and leader (ShouldReleaseLeaderDropToVanilla + SetPuppet(..., releaseToVanilla) + kinematic MoveProxyToItem).
+            // 3. NotifyDropCore handles both member (MoveProxyToItem + Drop + ForcedHandDrop.InProgress/recovering vel guard)
+            //    and leader (itemRigidbodyC + wallAttachment puppet detection + ShouldReleaseLeaderDropToVanilla +
+            //    EnsureDynamicColTimer + kinematic MoveProxyToItem with preserveCollisionMode).
             var coreOps = notifyCore.Body.Instructions.ToList();
             var leaderMoveCalls = coreOps.Where(i =>
                 i.Operand is MethodReference mr && mr.Name == "MoveProxyToItem" &&
                 i.Previous != null && i.Previous.OpCode.Code == Code.Ldc_I4_1).ToList();
             Require(coreOps.Any(i => (i.Operand as MethodReference)?.Name == "IsBubbleMember") &&
+                coreOps.Any(i => (i.Operand as MethodReference)?.Name == "get_InProgress") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "MoveProxyToItem") &&
                 coreOps.Any(i => (i.Operand as FieldReference)?.Name == "recovering") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "IsBubbleLeader") &&
+                coreOps.Any(i => (i.Operand as FieldReference)?.Name == "itemRigidbodyC") &&
+                coreOps.All(i => (i.Operand as MethodReference)?.Name != "GetItemRigidbody") &&
+                coreOps.Any(i => (i.Operand as FieldReference)?.Name == "PuppetApplied") &&
+                coreOps.Any(i => (i.Operand as MethodReference)?.Name == "get_detectCollisions") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "ShouldReleaseLeaderDropToVanilla") &&
+                coreOps.Any(i => (i.Operand as MethodReference)?.Name == "EnsureDynamicColTimer") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "SetHolder") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "SetPuppet") &&
                 coreOps.Any(i => (i.Operand as MethodReference)?.Name == "BuildState") &&
                 leaderMoveCalls.Count >= 1,
-                "NotifyDropCore must support both member and bubble-leader drop paths with kinematic safety and recovery guards");
+                "NotifyDropCore must support both member and bubble-leader drop paths with ForcedHandDrop.InProgress, safe itemRigidbodyC, wallAttachment puppet detection, EnsureDynamicColTimer, and kinematic safety");
 
             // 4. SendLocalHeldPose invokes StepOrphanHandWatchdog.
             Require(sendPose.Body.Instructions.Any(i => (i.Operand as MethodReference)?.Name == "StepOrphanHandWatchdog"),
@@ -302,9 +309,13 @@ public static class OrphanHandWatchdogTests
                 stepOps.Any(i => (i.Operand as MethodReference)?.Name == "CrateIdOf") &&
                 stepOps.Any(i => (i.Operand as MethodReference)?.Name == "CargoPortOf") &&
                 stepOps.Any(i => (i.Operand as MethodReference)?.Name == "InStove") &&
+                stepOps.Any(i => (i.Operand as MethodReference)?.Name == "GetCurrentBox") &&
+                stepOps.Any(i => (i.Operand as MethodReference)?.Name == "GetCurrentInventorySlot") &&
+                stepOps.Any(i => (i.Operand as FieldReference)?.Name == "inStove") &&
+                stepOps.Any(i => (i.Operand as MethodReference)?.Name == "IsHung") &&
                 stepOps.Any(i => (i.Operand as MethodReference)?.Name == "get_PendingDrop") &&
                 stepOps.Any(i => (i.Operand as MethodReference)?.Name == "NotifyForcedLocalDrop"),
-                "StepOrphanHandWatchdog must enforce all exclusions and recover via NotifyForcedLocalDrop");
+                "StepOrphanHandWatchdog must enforce all exclusions (including GetCurrentBox/GetCurrentInventorySlot/inStove/IsHung) and recover via NotifyForcedLocalDrop");
 
             // 6. ClearOrphanHandWatchdog is internal and clears _orphanHandWatchdog.
             Require(clearWatchdog.IsAssembly &&
