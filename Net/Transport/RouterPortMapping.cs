@@ -34,7 +34,7 @@ namespace SailwindCoop.Net
         private Task _worker = Task.CompletedTask;
         private Task _closing;
         private Task _renew = Task.CompletedTask;
-        private bool _disposed, _sharedAddress;
+        private bool _disposed, _sharedAddress, _renewalUnavailable;
         private int _port;
         private IPAddress _external;
         private Lease _lease;
@@ -58,7 +58,7 @@ namespace SailwindCoop.Net
             {
                 address = _external;
                 if (address != null) return RouterPortResult.Opened;
-                return _sharedAddress ? RouterPortResult.SharedAddress : RouterPortResult.Refused;
+                return _sharedAddress ? RouterPortResult.SharedAddress : _renewalUnavailable ? RouterPortResult.NoRouter : RouterPortResult.Refused;
             }
         }
 
@@ -163,28 +163,31 @@ namespace SailwindCoop.Net
                 while (true)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(lease.Duration / 2.0), _stop.Token).ConfigureAwait(false);
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-                    timeout.CancelAfter(4900);
-                    if (!CheckOwnership(lease, timeout.Token)) break;
-                    var external = ReadExternalAddress(lease, timeout.Token);
-                    if (!IsPublic(external))
+                    // Check the whole lease again after a missed reply, including ownership before
+                    // each Add. A timeout does not prove that the previous mapping has disappeared.
+                    for (int attempt = 0; ; ++attempt)
                     {
-                        lock (_gate) { _external = null; _sharedAddress = true; }
-                        try { DeleteIfStillOurs(lease, timeout.Token); }
-                        catch (Exception ex)
+                        try
                         {
-                            Log("External address is now shared; cleanup will retry: " + ex.Message);
-                            Cleanup(lease);
+                            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                            timeout.CancelAfter(4900);
+                            if (!RenewOnce(lease, timeout.Token)) return;
+                            break;
                         }
-                        Log("Gateway no longer has a public IPv4 address.");
-                        break;
-                    }
-                    if (!CheckOwnership(lease, timeout.Token)) break;
-                    Add(lease, timeout.Token);
-                    lock (_gate)
-                    {
-                        if (_disposed) return;
-                        _external = external;
+                        catch (Exception) when (!_stop.IsCancellationRequested)
+                        {
+                            if (lease.State == Ownership.None) return; // Definitive 718 conflict.
+                            if (attempt != 0)
+                            {
+                                lock (_gate) { _external = null; _renewalUnavailable = true; }
+                                Log("Gateway renewal could not be verified after retry; use manual forwarding.");
+                                return;
+                            }
+                            Log("Gateway renewal could not be verified; retrying.");
+                        }
+                        // Five seconds in production; keep the retry inside the half-lease margin
+                        // for short leases. Closing cancels the wait as well as an in-flight call.
+                        await Task.Delay(TimeSpan.FromSeconds(Math.Min(5.0, lease.Duration / 10.0)), _stop.Token).ConfigureAwait(false);
                     }
                 }
             }
@@ -195,6 +198,31 @@ namespace SailwindCoop.Net
             finally { lock (_gate) _external = null; }
         }
 
+        private bool RenewOnce(Lease lease, CancellationToken token)
+        {
+            if (!CheckOwnership(lease, token)) return false;
+            var external = ReadExternalAddress(lease, token, requireConfirmedV4: true);
+            if (!IsPublic(external))
+            {
+                lock (_gate) { _external = null; _sharedAddress = true; }
+                try { DeleteIfStillOurs(lease, token); }
+                catch (Exception ex)
+                {
+                    Log("External address is now shared; cleanup will retry: " + ex.Message);
+                    Cleanup(lease);
+                }
+                Log("Gateway no longer has a public IPv4 address.");
+                return false;
+            }
+            if (!CheckOwnership(lease, token)) return false;
+            Add(lease, token);
+            lock (_gate)
+            {
+                if (_disposed) return false;
+                _external = external;
+            }
+            return true;
+        }
         // The bounded Dispose wait may expire before the physical deletion. Return the actual
         // close task so another session cannot race a late deletion using the same IGD key.
         internal Task CloseAsync()
@@ -462,11 +490,17 @@ namespace SailwindCoop.Net
                 return xml;
             }
         }
-        private static IPAddress ReadExternalAddress(Lease lease, CancellationToken token)
+        private static IPAddress ReadExternalAddress(Lease lease, CancellationToken token, bool requireConfirmedV4 = false)
         {
             var value = (string)SoapCall(lease, "GetExternalIPAddress", token).Elements()
                 .SingleOrDefault(e => e.Name.LocalName == "NewExternalIPAddress");
-            IPAddress.TryParse((value ?? "").Trim(), out var external);
+            string literal = (value ?? "").Trim();
+            IPAddress.TryParse(literal, out var external);
+            // A successful initial Open keeps T14's conservative treatment of an empty reply.
+            // During renewal, only a real WAN IPv4 may revoke an existing permission as shared.
+            if (requireConfirmedV4 && (external == null || external.Equals(IPAddress.Any) || external.AddressFamily != AddressFamily.InterNetwork ||
+                !string.Equals(external.ToString(), literal, StringComparison.Ordinal)))
+                throw new InvalidDataException("Gateway did not provide a valid WAN IPv4 address.");
             return external;
         }
 

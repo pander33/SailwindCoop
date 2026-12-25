@@ -51,6 +51,14 @@ internal static partial class Program
         internal void ArriveDelete() { _rule.Owner = 0; Removed.TrySetResult(true); }
     }
 
+    private sealed class T15LoopbackMapping : IInternetMapping
+    {
+        private readonly RouterPortMapping _mapping;
+        internal T15LoopbackMapping(LoopbackIgd router) { _mapping = router.Mapper(leaseSeconds: 2); }
+        public Task<RouterPortResult> Open(int port) => _mapping.OpenAsync(port, System.Threading.CancellationToken.None);
+        public Task CloseAsync() => _mapping.CloseAsync();
+        public RouterPortResult ReadLease(out IPAddress address) => _mapping.ReadLease(out address);
+    }
     private static void RunOpenToInternetTests()
     {
         foreach (RouterPortResult outcome in Enum.GetValues(typeof(RouterPortResult)))
@@ -76,6 +84,52 @@ internal static partial class Program
                 session.Close(); session.Close();
                 Assert(!allowed && !router.Mapped && router.Withdrawn && session.State == InternetAccess.Closed &&
                     session.Text == "" && session.Endpoint == "", "idempotent close clears admission and private address");
+            });
+        foreach (bool recover in new[] { true, false })
+            Test("HostThisGame T15 lost renewal reply keeps guests and retries; recovery=" + recover, () =>
+            {
+                using var igd = new LoopbackIgd { DropAddressCount = recover ? 1 : int.MaxValue };
+                var session = new EmbeddedInternetSession(() => new T15LoopbackMapping(igd));
+                var ticket = new object(); int disconnects = 0;
+                bool Until(Func<bool> done) => System.Threading.SpinWait.SpinUntil(() => { session.Poll(ticket); return done(); }, 4200);
+                try
+                {
+                    Assert(session.TryOpen(ticket, 7777, open => { if (!open) ++disconnects; }) &&
+                        Until(() => session.State == InternetAccess.Open), "initial forwarding confirmed");
+                    Assert(Until(() => igd.DroppedAddressReplies > 0) && disconnects == 0 && igd.Mapped, "single missed reply is not a disconnect");
+                    if (recover)
+                    {
+                        Assert(Until(() => igd.Leases.Count >= 2) && session.State == InternetAccess.Open &&
+                            session.Endpoint != "" && disconnects == 0 && igd.DroppedAddressReplies == 1, "retry renews without toggling WAN");
+                    }
+                    else
+                    {
+                        Assert(Until(() => session.State == InternetAccess.OpenManually) &&
+                            igd.DroppedAddressReplies == 2 && disconnects == 0 && session.Endpoint == "" &&
+                            session.Text == "Forward UDP port 7777 to this computer in your router settings." &&
+                            igd.Mapped && igd.DeleteAttempts == 0, "bounded retry leaves admission and last mapping intact, without claiming verified reachability");
+                    }
+                }
+                finally { session.Close(); session.WaitForRemoval(); }
+                Assert(disconnects == 1 && !igd.Mapped && igd.Deletions == 1, "owner close still removes only its rule");
+            });
+        foreach (string invalid in new[] { null, "", "not-an-address", "2001:db8::1", "127", "0.0.0.0" })
+            Test("HostThisGame T15 unverifiable WAN IPv4 on renewal is not confirmed CGNAT: " + (invalid ?? "(missing element)"), () =>
+            {
+                using var igd = new LoopbackIgd();
+                var session = new EmbeddedInternetSession(() => new T15LoopbackMapping(igd));
+                var ticket = new object(); int disconnects = 0;
+                bool Until(Func<bool> done) => System.Threading.SpinWait.SpinUntil(() => { session.Poll(ticket); return done(); }, 4200);
+                try
+                {
+                    Assert(session.TryOpen(ticket, 7777, open => { if (!open) ++disconnects; }) &&
+                        Until(() => session.State == InternetAccess.Open), "initial forwarding confirmed");
+                    igd.Public = invalid;
+                    Assert(Until(() => session.State != InternetAccess.Open) && session.State == InternetAccess.OpenManually &&
+                        igd.AddressReads == 3 && disconnects == 0 && session.Endpoint == "" && igd.Mapped && igd.DeleteAttempts == 0,
+                        "unusable addresses must be retried, then require manual forwarding; no invented CGNAT confirmation");
+                }
+                finally { session.Close(); session.WaitForRemoval(); }
             });
         Test("HostThisGame T15 router publishes the shared renewal and clears the address in one snapshot", () =>
         {

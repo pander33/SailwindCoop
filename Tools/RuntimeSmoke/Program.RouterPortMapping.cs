@@ -179,7 +179,7 @@ internal static partial class Program
         internal static readonly string[] Services = { "WANIPConnection:2", "WANIPConnection:1", "WANPPPConnection:1" };
         private const string Prefix = "urn:schemas-upnp-org:service:";
         internal string Service = Services[0], Mode = "", Public = "93.184.216.34";
-        internal int Fault, Deletions, DeleteAttempts, OtherRequests, Reads;
+        internal int Fault, Deletions, DeleteAttempts, OtherRequests, Reads, AddressReads, DroppedAddressReplies, DropAddressCount;
         internal volatile bool CorrectMapping, Mapped, LocalOnly = true;
         internal readonly ConcurrentQueue<string> Searches = new ConcurrentQueue<string>(), Leases = new ConcurrentQueue<string>();
         private readonly UdpClient _search = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
@@ -268,7 +268,18 @@ internal static partial class Program
                 string name = call.Name.LocalName, values = "";
                 string Arg(string key) => call.Elements().Single(x => x.Name.LocalName == key).Value;
                 int error = 0;
-                if (name == "GetExternalIPAddress") values = "<NewExternalIPAddress>" + Public + "</NewExternalIPAddress>";
+                if (name == "GetExternalIPAddress")
+                {
+                    Interlocked.Increment(ref AddressReads);
+                    if (Mapped && Volatile.Read(ref DroppedAddressReplies) < Volatile.Read(ref DropAddressCount))
+                    {
+                        Interlocked.Increment(ref DroppedAddressReplies);
+                        // A broken/incomplete SOAP reply, not evidence that the lease or public address is gone.
+                        Send(stream, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n<");
+                        return;
+                    }
+                    values = Public == null ? "" : "<NewExternalIPAddress>" + Public + "</NewExternalIPAddress>";
+                }
                 else if (name == "AddPortMapping")
                 {
                     string lease = Arg("NewLeaseDuration");

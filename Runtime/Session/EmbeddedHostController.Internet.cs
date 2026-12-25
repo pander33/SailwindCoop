@@ -116,6 +116,15 @@ namespace SailwindCoop.Runtime
             // Even the first poll may observe a renewal newer than the completed Open task.
             var lease = _router.ReadLease(out var address);
             if (lease == RouterPortResult.SharedAddress) { StopForSharedAddress(); return; }
+            if (lease == RouterPortResult.NoRouter)
+            {
+                // Retry exhausted, not a confirmed loss of ownership. Keep the owner's
+                // admission decision and the lease handle for cleanup on explicit Close.
+                State = InternetAccess.OpenManually;
+                _shownAddress = null;
+                Endpoint = "";
+                return;
+            }
             if (lease != RouterPortResult.Opened || address == null) { Close(); return; }
             if (!address.Equals(_shownAddress))
             {
