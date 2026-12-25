@@ -163,8 +163,9 @@ internal static partial class Program
                     "no item is minted before initial spawn selection");
                 SendModWireMsg(host, sid, new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 });
                 var p = host.Database.Players[playerId];
-                Assert(p.HasCompletedInitialSpawn && p.BeltItemIds[0] != 0 &&
-                    host.Database.Items[p.BeltItemIds[0]].PrefabIndex == prefab &&
+                Assert(p.HasCompletedInitialSpawn && p.BeltItemIds[0] != 0 && p.BeltItemIds[1] != 0 &&
+                    CoopGuideScrollPolicy.IsGuide(host.Database.Items[p.BeltItemIds[0]].PrefabIndex, host.Database.Items[p.BeltItemIds[0]].Amount) &&
+                    host.Database.Items[p.BeltItemIds[1]].PrefabIndex == prefab &&
                     transport.Sent.Any(x => x.SessionId == sid && x.Msg is JoinBootstrapBeginMsg),
                     "SpawnSelect completes then baseline starts with authoritative belt");
                 SendModWireMsg(host, sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
@@ -180,28 +181,29 @@ internal static partial class Program
                 beforeCatchUpAck: () =>
                 {
                     var p = host.Database.Players[legacyFresh.PlayerId];
-                    Assert(!p.HasCompletedInitialSpawn && p.BeltItemIds[0] != 0 &&
-                        host.Database.Items[p.BeltItemIds[0]].PrefabIndex == prefab,
+                    Assert(!p.HasCompletedInitialSpawn && p.BeltItemIds[0] != 0 && p.BeltItemIds[1] != 0 &&
+                        CoopGuideScrollPolicy.IsGuide(host.Database.Items[p.BeltItemIds[0]].PrefabIndex, host.Database.Items[p.BeltItemIds[0]].Amount) &&
+                        host.Database.Items[p.BeltItemIds[1]].PrefabIndex == prefab,
                         "actual noninteractive first baseline gets starter even while legacy initial-spawn flag is false");
                 });
-            uint legacyGrant = host.Database.Players[legacyFresh.PlayerId].BeltItemIds[0];
+            uint legacyGrant = host.Database.Players[legacyFresh.PlayerId].BeltItemIds[1];
             Assert(!rejected && host.Database.Sidecars.ContainsKey(WorldContentStarterBeltLedger.Key(modId, key, legacyFresh.PlayerId)),
                 "legacy authenticated first baseline receives grant");
             host.OnPeerDisconnected(86, "continue with interactive spawn");
             AuthenticateModClient(host, transport, 87, legacyFresh, "LegacyFresh", new[] { registration }, out rejected, extraMode: feature,
                 configureSignedHello: (hello, _) => hello.SupportsInteractiveSpawn = true,
                 finishScopedBootstrap: () => SelectAndFinish(87, legacyFresh.PlayerId, false));
-            Assert(!rejected && host.Database.Players[legacyFresh.PlayerId].BeltItemIds[0] == legacyGrant &&
+            Assert(!rejected && host.Database.Players[legacyFresh.PlayerId].BeltItemIds[1] == legacyGrant &&
                 host.Database.Items.Values.Count(it => it.PrefabIndex == prefab && it.HolderPlayerId == legacyFresh.PlayerId) == 1,
                 "subsequent initial spawn preserves already issued item and never duplicates");
             AuthenticateModClient(host, transport, 81, a, "A", new[] { registration }, out rejected, extraMode: feature,
                 beforeCatchUpAck: () =>
                 {
-                    Assert(host.Database.Players[a.PlayerId].BeltItemIds[0] != 0 && host.Database.Sidecars.ContainsKey(markerA),
+                    Assert(host.Database.Players[a.PlayerId].BeltItemIds[1] != 0 && host.Database.Sidecars.ContainsKey(markerA),
                         "grant and entitlement committed before baseline/catchup completes");
                 });
             Assert(!rejected, "first authenticated player enters content world");
-            aGrant = host.Database.Players[a.PlayerId].BeltItemIds[0];
+            aGrant = host.Database.Players[a.PlayerId].BeltItemIds[1];
             Assert(host.Database.Items[aGrant].PrefabIndex == prefab && host.Database.Items[aGrant].HolderPlayerId == a.PlayerId &&
                 host.Database.Items[aGrant].Placement == ItemPlacementKind.PlayerBelt && host.Database.Items[aGrant].Amount == 1,
                 "one item in exact player's first free belt slot");
@@ -214,27 +216,34 @@ internal static partial class Program
         using (var host = new WorldServerHost(folder, transport, config))
         {
             Assert(host.Database.Items[aGrant].PrefabIndex == prefab &&
-                host.Database.Players[a.PlayerId].BeltItemIds[0] == aGrant &&
+                host.Database.Players[a.PlayerId].BeltItemIds[1] == aGrant &&
                 host.Database.Sidecars.ContainsKey(markerA), "WAL replay restores item + belt + marker together");
             // Model a subsequent legitimate drop and free-slot custody change before next admission.
             var transferred = host.Database.Items[aGrant];
             transferred.Placement = ItemPlacementKind.WorldShore;
             transferred.HolderPlayerId = Guid.Empty;
             transferred.OwnerPlayerId = b.PlayerId;
-            host.Database.Players[a.PlayerId].BeltItemIds[0] = 0;
+            host.Database.Players[a.PlayerId].BeltItemIds[1] = 0;
             var dropped = host.Database.Items[fullItem];
             dropped.Placement = ItemPlacementKind.WorldShore;
             dropped.HolderPlayerId = Guid.Empty;
             host.Database.Players[b.PlayerId].BeltItemIds[2] = 0;
+            uint another = host.Database.Players[b.PlayerId].BeltItemIds[4];
+            var otherDropped = host.Database.Items[another];
+            otherDropped.Placement = ItemPlacementKind.WorldShore;
+            otherDropped.HolderPlayerId = Guid.Empty;
+            host.Database.Players[b.PlayerId].BeltItemIds[4] = 0;
             Assert(host.WriteEmbeddedCheckpoint() != null, "drop custody saved");
             AuthenticateModClient(host, transport, 83, a, "A", new[] { registration }, out bool rejected, extraMode: HelloExtMsg.ModeFlagWorldContent);
-            Assert(!rejected && host.Database.Players[a.PlayerId].BeltItemIds[0] == 0 &&
+            Assert(!rejected && host.Database.Players[a.PlayerId].BeltItemIds[1] == 0 &&
                 host.Database.Items.Values.Count(it => it.PrefabIndex == prefab) == 3,
                 "reconnect after trade/loss cannot issue a second entitlement");
             AuthenticateModClient(host, transport, 84, b, "B", new[] { registration }, out rejected, extraMode: HelloExtMsg.ModeFlagWorldContent);
-            uint bGrant = host.Database.Players[b.PlayerId].BeltItemIds[2];
+            uint bGrant = host.Database.Players[b.PlayerId].BeltItemIds[4];
             Assert(!rejected && bGrant != 0 && bGrant != aGrant && host.Database.Items[bGrant].HolderPlayerId == b.PlayerId &&
-                host.Database.Sidecars.ContainsKey(markerB), "full belt retry grants only after its own slot becomes free");
+                CoopGuideScrollPolicy.IsGuide(host.Database.Items[host.Database.Players[b.PlayerId].BeltItemIds[2]].PrefabIndex,
+                    host.Database.Items[host.Database.Players[b.PlayerId].BeltItemIds[2]].Amount) &&
+                host.Database.Sidecars.ContainsKey(markerB), "full belt retry grants Guide in first free slot and its own content in next");
         }
         var marker = new System.Collections.Generic.Dictionary<string, string>
         { { WorldContentStarterBeltLedger.SoloMarkerPrefix + guid + "." + key, "24640" } };
@@ -242,7 +251,228 @@ internal static partial class Program
             WorldContentStarterBeltLedger.SoloImportError(marker, new[] { 80 }) == null &&
             WorldContentStarterBeltLedger.SoloImportError(new System.Collections.Generic.Dictionary<string,string>(), new[] { prefab }) == null,
             "only explicitly marked existing starter content is refused on Solo import");
+
+        VerifyMigratedStarterEntitlements(catalog, guid, key, prefab);
+        VerifyStarterPlacementPreference(tempRoot, json, catalog, prefab);
+        VerifyHeraldStarterPriority(tempRoot, guid, key, prefab);
     }
+
+    private static void VerifyHeraldStarterPriority(string tempRoot, string heraldGuid, string heraldKey, int heraldPrefab)
+    {
+        const string otherGuid = "examples.sailwind.secondary-starter";
+        // An identical product key from another mod must not acquire Herald's preference.
+        const string otherKey = "herald-scroll";
+        int otherPrefab = heraldPrefab - 1;
+        string folder = Path.Combine(tempRoot, "starter-belt-herald-priority");
+        Directory.CreateDirectory(folder);
+        string Package(string guid, string key, int prefab)
+        {
+            string number = prefab.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            uint config = ModConsumable.WorldContentFingerprint(new[] { "starter-belt:" + key });
+            uint prefabs = ModConsumable.WorldContentPrefabFingerprint(new[] { key + ":" + number + ":" + number + ":1" });
+            return @"{""guid"":""" + guid + @""",""version"":""1.0.0"",""schema"":1,""configFingerprint"":""" +
+                config.ToString("x8") + @""",""prefabFingerprint"":""" + prefabs.ToString("x8") +
+                @""",""products"":[{""kind"":""item"",""key"":""" + key + @""",""boxPrefab"":" + number +
+                @",""capacity"":1,""category"":""tools"",""starterBelt"":true}],""offers"":[]}";
+        }
+        // Write the lower prefab first too: ordering must not come from file insertion.
+        string file = Path.Combine(folder, WorldContentCatalog.FileName);
+        File.WriteAllText(file, @"{""schema"":3,""mods"":[" + Package(otherGuid, otherKey, otherPrefab) + "," +
+            Package(heraldGuid, heraldKey, heraldPrefab) + "]}");
+        var catalog = WorldContentCatalog.Read(file, ItemCatalogService.Default);
+        var registrations = catalog.Mods.Values.Select(mod => mod.Registration).ToArray();
+        var fresh = IdentityCrypto.GenerateIdentity();
+        var limited = IdentityCrypto.GenerateIdentity();
+        var issued = IdentityCrypto.GenerateIdentity();
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(folder, transport, new ServerConfig { WorldId = "starter-belt-herald-priority",
+            Port = 0, UseRealStarterWorld = false, ShareMods = false, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice });
+        host.Database.IsNewWorld = false;
+        PlayerRecord Player(Guid id, string name)
+        {
+            var player = host.Database.GetOrCreatePlayer(id, name, "");
+            player.HasCompletedInitialSpawn = true;
+            return player;
+        }
+        int PrefabAt(PlayerRecord player, int slot) => host.Database.Items[player.BeltItemIds[slot]].PrefabIndex;
+        string Receipt(Guid player, string guid, string key) => WorldContentStarterBeltLedger.Key(
+            ModIdHasher.ComputeModId(guid), key, player);
+        void GuideAt(PlayerRecord player, int slot) => Assert(player.BeltItemIds[slot] != 0 &&
+            CoopGuideScrollPolicy.IsGuide(PrefabAt(player, slot), host.Database.Items[player.BeltItemIds[slot]].Amount),
+            "Guide did not receive its first free slot");
+        var a = Player(fresh.PlayerId, "Fresh");
+        var b = Player(limited.PlayerId, "Limited");
+        var c = Player(issued.PlayerId, "Issued");
+        for (byte slot = 0; slot < 3; slot++)
+        {
+            uint id = host.Database.AllocateItemId();
+            host.Database.Items.Add(id, new ItemRecord { ItemId = id, PrefabIndex = 80, HolderPlayerId = b.PlayerId,
+                OwnerPlayerId = b.PlayerId, AccessMode = ItemAccessMode.Personal, Placement = ItemPlacementKind.PlayerBelt,
+                SlotKey = slot, Health = 1, Amount = 1 });
+            b.BeltItemIds[slot] = id;
+        }
+        // A prior release can have granted the other mod earlier. Admission must
+        // never reorder or replace its issued items to make the new preference true.
+        Assert(host.Economy.GrantCoopGuideBelt(c.PlayerId, 10) != null &&
+            host.Economy.GrantWorldContentStarterBelt(c.PlayerId, catalog, catalog.Prefabs[otherPrefab], 11) != null &&
+            host.Economy.GrantWorldContentStarterBelt(c.PlayerId, catalog, catalog.Prefabs[heraldPrefab], 12) != null,
+            "existing grant fixture");
+        uint[] existing = (uint[])c.BeltItemIds.Clone(), occupied = b.BeltItemIds.Take(3).ToArray();
+        Assert(host.WriteEmbeddedCheckpoint() != null, "starter priority fixture");
+        AuthenticateModClient(host, transport, 91, fresh, "Fresh", registrations, out bool rejected, extraMode: HelloExtMsg.ModeFlagWorldContent);
+        Assert(!rejected, "fresh priority admission");
+        GuideAt(a, 0);
+        Assert(PrefabAt(a, 1) == heraldPrefab && PrefabAt(a, 2) == otherPrefab,
+            "Herald must receive the first free slot after Guide, before the lower-ID starter");
+        AuthenticateModClient(host, transport, 92, limited, "Limited", registrations, out rejected, extraMode: HelloExtMsg.ModeFlagWorldContent);
+        Assert(!rejected && b.BeltItemIds.Take(3).SequenceEqual(occupied), "limited admission moved occupied belt items");
+        GuideAt(b, 3);
+        Assert(PrefabAt(b, 4) == heraldPrefab && host.Database.Sidecars.ContainsKey(Receipt(b.PlayerId, heraldGuid, heraldKey)) &&
+            !host.Database.Sidecars.ContainsKey(Receipt(b.PlayerId, otherGuid, otherKey)),
+            "last free slot after Guide belongs to Herald only; the other mod remains deferred");
+        AuthenticateModClient(host, transport, 93, issued, "Issued", registrations, out rejected, extraMode: HelloExtMsg.ModeFlagWorldContent);
+        Assert(!rejected && c.BeltItemIds.SequenceEqual(existing) && PrefabAt(c, 1) == otherPrefab &&
+            PrefabAt(c, 2) == heraldPrefab && host.Database.Items.Values.Count(it =>
+                it.HolderPlayerId == c.PlayerId && (it.PrefabIndex == heraldPrefab || it.PrefabIndex == otherPrefab)) == 2,
+            "already issued starter items moved or duplicated under the new preference");
+        // When an earlier space is later freed, the deferred entitlement may
+        // use it without displacing Herald at the occupied tail.
+        uint herald = b.BeltItemIds[4], dropped = b.BeltItemIds[1];
+        host.OnPeerDisconnected(92, "free a belt slot for deferred starter fixture");
+        b.BeltItemIds[1] = 0;
+        host.Database.Items[dropped].Placement = ItemPlacementKind.WorldShore;
+        host.Database.Items[dropped].HolderPlayerId = Guid.Empty;
+        Assert(host.WriteEmbeddedCheckpoint() != null, "deferred belt fixture");
+        AuthenticateModClient(host, transport, 94, limited, "Limited", registrations, out rejected, extraMode: HelloExtMsg.ModeFlagWorldContent);
+        Assert(!rejected && b.BeltItemIds[4] == herald && PrefabAt(b, 1) == otherPrefab &&
+            host.Database.Sidecars.ContainsKey(Receipt(b.PlayerId, otherGuid, otherKey)),
+            "deferred lower-ID starter did not resume without disturbing Herald");
+    }
+
+    private static void VerifyMigratedStarterEntitlements(WorldContentCatalog catalog, string guid, string key, int prefab)
+    {
+        Guid owner = Guid.NewGuid(), wrongOwner = Guid.NewGuid();
+        string mark = WorldContentStarterBeltLedger.SoloMarkerPrefix + guid + "." + key;
+        string receipt = WorldContentStarterBeltLedger.Key(ModIdHasher.ComputeModId(guid), key, owner);
+        WorldDatabase Genesis(int count)
+        {
+            var db = WorldDatabase.CreateDefault("starter-entitlement-import");
+            VanillaOwnerImport.Capture(db, new PlayerRecord { PlayerId = owner }, Array.Empty<MissionEntry>(), privateWallet: true);
+            for (int i = 0; i < count; i++)
+            {
+                uint id = db.AllocateItemId();
+                // More than one matching record is deliberately ambiguous. A migration must
+                // preserve every object's independent custody, not select or mint a new one.
+                db.Items.Add(id, new ItemRecord { ItemId = id, PrefabIndex = prefab, Placement = ItemPlacementKind.WorldShore,
+                    Health = .75f, Amount = 1, SceneKey = "shore:" + i, AccessMode = ItemAccessMode.Public });
+            }
+            return db;
+        }
+        foreach (bool marked in new[] { false, true })
+        foreach (int count in new[] { 0, 1, 2 })
+        {
+            var db = Genesis(count);
+            var markers = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal)
+                { { "other-mod-key", "unchanged" } };
+            if (marked) markers.Add(mark, prefab.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var itemIds = db.Items.Keys.ToArray();
+            WorldContentStarterBeltLedger.CaptureSoloEntitlements(db, owner, catalog, markers);
+            bool alreadyIssued = marked || count != 0;
+            Assert(WorldContentStarterBeltLedger.MatchesPin(db, catalog) && db.Sidecars.ContainsKey(receipt) == alreadyIssued &&
+                !db.Sidecars.ContainsKey(WorldContentStarterBeltLedger.Key(ModIdHasher.ComputeModId(guid), key, wrongOwner)),
+                "entitlement is bound to the exact selected owner, even if the original instance is unknown");
+            if (alreadyIssued)
+                Assert(db.Sidecars[receipt].SequenceEqual(new byte[4]), "native receipt does not guess the issued instance ID");
+            Assert(itemIds.SequenceEqual(db.Items.Keys) && db.Items.Values.All(item => item.Health == .75f &&
+                item.Placement == ItemPlacementKind.WorldShore && item.OwnerPlayerId == Guid.Empty),
+                "migration changed existing item records");
+            var exported = new System.Collections.Generic.Dictionary<string, string> { { "other-mod-key", "unchanged" } };
+            // Even when every matching item stays in the hosted world, the native entitlement remains.
+            WorldContentStarterBeltLedger.StampSoloExport(db, owner, catalog, exported, Array.Empty<int>());
+            Assert(exported.ContainsKey(mark) == alreadyIssued && exported["other-mod-key"] == "unchanged",
+                "write-back dropped marker or modified other mod data");
+            var next = Genesis(0);
+            WorldContentStarterBeltLedger.CaptureSoloEntitlements(next, owner, catalog, exported);
+            Assert(next.Sidecars.ContainsKey(receipt) == alreadyIssued, "rehosting lost the entitlement");
+        }
+        foreach (var invalid in new[]
+        {
+            new System.Collections.Generic.Dictionary<string, string> { { mark, (prefab + 1).ToString() } },
+            new System.Collections.Generic.Dictionary<string, string> { { mark.ToUpperInvariant(), prefab.ToString() } },
+            new System.Collections.Generic.Dictionary<string, string> { { mark + "-unknown", prefab.ToString() } },
+        })
+        {
+            var db = Genesis(1);
+            bool rejected = false;
+            try { WorldContentStarterBeltLedger.CaptureSoloEntitlements(db, owner, catalog, invalid); }
+            catch (InvalidDataException) { rejected = true; }
+            Assert(rejected && !db.Sidecars.ContainsKey(receipt) && !db.Sidecars.ContainsKey(WorldContentCatalog.PinKey),
+                "conflicting or noncanonical marker accepted");
+        }
+        foreach (bool wrongProfile in new[] { false, true })
+        {
+            var db = Genesis(1);
+            bool rejected = false;
+            try { WorldContentStarterBeltLedger.CaptureSoloEntitlements(db, wrongProfile ? wrongOwner : owner,
+                wrongProfile ? catalog : null, null); }
+            catch (InvalidDataException) { rejected = true; }
+            Assert(rejected && !db.Sidecars.ContainsKey(receipt), "missing catalog or wrong owner admitted");
+        }
+    }
+
+    private static void VerifyStarterPlacementPreference(string tempRoot, string json, WorldContentCatalog catalog, int prefab)
+    {
+        string folder = Path.Combine(tempRoot, "starter-belt-placement-preference");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, WorldContentCatalog.FileName), json);
+        using var host = new WorldServerHost(folder, new ModApiSmokeTransport(),
+            new ServerConfig { WorldId = "starter-belt-placement-preference", Port = 0, UseRealStarterWorld = false, ShareMods = false });
+        var product = catalog.Prefabs[prefab];
+        foreach (string scenario in new[] { "moved guide", "occupied tail", "guide absent", "guide dropped" })
+        {
+            var player = host.Database.GetOrCreatePlayer(Guid.NewGuid(), scenario, "");
+            if (scenario != "guide absent")
+            {
+                var guide = host.Economy.GrantCoopGuideBelt(player.PlayerId, 10);
+                Assert(guide != null && guide.SlotKey == 0, "guide setup");
+                player.BeltItemIds[0] = 0;
+                if (scenario == "guide dropped")
+                {
+                    guide.Placement = ItemPlacementKind.WorldShore;
+                    guide.HolderPlayerId = Guid.Empty;
+                }
+                else
+                {
+                    guide.SlotKey = 2;
+                    player.BeltItemIds[2] = guide.ItemId;
+                    uint id = host.Database.AllocateItemId();
+                    host.Database.Items.Add(id, new ItemRecord { ItemId = id, PrefabIndex = 80, HolderPlayerId = player.PlayerId,
+                        OwnerPlayerId = player.PlayerId, AccessMode = ItemAccessMode.Personal, Placement = ItemPlacementKind.PlayerBelt,
+                        SlotKey = 3, Health = 1, Amount = 1 });
+                    player.BeltItemIds[3] = id;
+                    if (scenario == "occupied tail")
+                    {
+                        uint last = host.Database.AllocateItemId();
+                        host.Database.Items.Add(last, new ItemRecord { ItemId = last, PrefabIndex = 80, HolderPlayerId = player.PlayerId,
+                            OwnerPlayerId = player.PlayerId, AccessMode = ItemAccessMode.Personal, Placement = ItemPlacementKind.PlayerBelt,
+                            SlotKey = 4, Health = 1, Amount = 1 });
+                        player.BeltItemIds[4] = last;
+                    }
+                }
+            }
+            // Persist each fixture's legitimate rearrangement before issuing the next grant.
+            Assert(host.WriteEmbeddedCheckpoint() != null, "placement fixture");
+            uint[] before = (uint[])player.BeltItemIds.Clone();
+            int expect = scenario == "moved guide" ? 4 : 0;
+            var grant = host.Economy.GrantWorldContentStarterBelt(player.PlayerId, catalog, product, 11);
+            Assert(grant != null && grant.SlotKey == expect &&
+                before.Where((id, i) => i != expect).SequenceEqual(player.BeltItemIds.Where((id, i) => i != expect)),
+                "starter placement overwrote, moved, or skipped the preferred free belt slot: " + scenario);
+            Assert(host.Economy.GrantWorldContentStarterBelt(player.PlayerId, catalog, product, 12) == null,
+                "the same entitlement minted twice");
+        }
+    }
+
     private static void TestWorldContentCatalog(string tempRoot)
     {
         string directory = Path.Combine(tempRoot, "world-content-v1");

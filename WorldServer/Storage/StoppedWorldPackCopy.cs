@@ -185,11 +185,12 @@ namespace SailwindCoop.WorldServer
 
             private FencedSoloImage(Written[] files) { _files = files; }
 
-            internal static FencedSoloImage Capture(CheckpointWriter lease, string[] verifiedGenerationFiles)
+            internal static FencedSoloImage Capture(CheckpointWriter lease, string[] verifiedGenerationFiles, string catalogDigest)
             {
                 string root = lease.RequireSoloImportStoppedLease();
                 var names = new[] { CheckpointWriter.WorldPackStageMarker, ConfigName,
                     CheckpointWriter.DurableCommandArchiveMarker, "template.save", StoppedWorldPackProof.SoloImportReceipt }
+                    .Concat(catalogDigest == null ? Array.Empty<string>() : new[] { WorldContentCatalog.FileName })
                     .Concat(verifiedGenerationFiles).Concat(new[] { PointerName }).ToArray();
                 RequireExactInventory(root, Directories(root), names);
                 var files = new List<Written>(names.Length);
@@ -198,6 +199,8 @@ namespace SailwindCoop.WorldServer
                 {
                     var file = ReadExactFile(root, name, Math.Min(PayloadLimit, remaining));
                     remaining -= file.Length;
+                    if (name == WorldContentCatalog.FileName && !string.Equals(file.Digest, catalogDigest, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("The Solo catalog changed while reading its exact image.");
                     files.Add(file);
                 }
                 var generationManifest = files.Single(f => f.Relative == Path.Combine(Generation, "manifest.json"));

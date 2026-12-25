@@ -161,7 +161,15 @@ namespace SailwindCoop.WorldServer
             if (!info.Exists || info.Length < 2 || info.Length > MaxDocumentBytes ||
                 (info.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("World content catalog is missing, linked or too large.");
-            byte[] raw = File.ReadAllBytes(path);
+            return Parse(File.ReadAllBytes(path), items);
+        }
+
+        // Staging receives the exact immutable bytes verified against the local registration.
+        // Do not reopen an untrusted authoring path between validation and genesis.
+        internal static WorldContentCatalog Parse(byte[] raw, ItemCatalogService items)
+        {
+            if (raw == null || raw.Length < 2 || raw.Length > MaxDocumentBytes || items == null)
+                throw new InvalidDataException("World content catalog is missing or too large.");
             var root = SimpleJson.ParseObject(new UTF8Encoding(false, true).GetString(raw));
             int schema = Integer(root, "schema", 1, 3);
             var result = new WorldContentCatalog { SchemaVersion = schema };

@@ -20,11 +20,12 @@ namespace SailwindCoop.Runtime
         {
             internal readonly Step Next;
             internal readonly string Text;
+            internal readonly string Error;
             internal readonly Approval Import;
             internal readonly FirstProfile NewProfile;
             internal readonly FirstProfile.HeldNative Commit;
-            internal Page(Step next, string text, Approval import = null, FirstProfile newProfile = null, FirstProfile.HeldNative commit = null)
-            { Next = next; Text = text; Import = import; NewProfile = newProfile; Commit = commit; }
+            internal Page(Step next, string text, Approval import = null, FirstProfile newProfile = null, FirstProfile.HeldNative commit = null, string error = null)
+            { Next = next; Text = text; Import = import; NewProfile = newProfile; Commit = commit; Error = error; }
 
             internal string Action => Next == Step.Inspect ? "Preview this save" :
                 Next == Step.SetUpProfile ? "Set up this co-op profile" : Next == Step.Stage ? "Create private copy" : Next == Step.Deliver ? "Add copy to my worlds" :
@@ -40,10 +41,18 @@ namespace SailwindCoop.Runtime
             private readonly int _slot, _profile;
             private readonly Guid _owner;
             private readonly string _publicKey;
+            private readonly byte[] _catalogBytes;
+            private readonly bool _catalogAware;
 
             private Source(int slot, int profile, string nativeRoot, string nativeSlot, string config,
                 string ownerKey, Guid owner, string publicKey, string ownedRoot)
+                : this(slot, profile, nativeRoot, nativeSlot, config, ownerKey, owner, publicKey, ownedRoot, false, null) { }
+
+            private Source(int slot, int profile, string nativeRoot, string nativeSlot, string config,
+                string ownerKey, Guid owner, string publicKey, string ownedRoot, bool catalogAware, byte[] catalogBytes)
             {
+                _catalogAware = catalogAware;
+                _catalogBytes = (byte[])catalogBytes?.Clone();
                 if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot ||
                     !LocalInstanceSlot.IsValidSlot(profile) || owner == Guid.Empty)
                     throw new InvalidDataException("Select an ordinary Solo slot and an existing local co-op profile.");
@@ -57,7 +66,7 @@ namespace SailwindCoop.Runtime
                     throw new InvalidDataException("The selected Solo slot or co-op profile does not match the game.");
             }
 
-            internal static Source FromMenu(int slot, LocalInstanceSlot.Lease lease, out FirstProfile setup, bool allowSetup = true)
+            internal static Source FromMenu(int slot, LocalInstanceSlot.Lease lease, out FirstProfile setup, bool allowSetup = true, bool catalogAware = false, byte[] catalogBytes = null, HostThisGameOwnerPin ownerPin = null)
             {
                 setup = null;
                 if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot ||
@@ -66,6 +75,7 @@ namespace SailwindCoop.Runtime
                 string config = Paths.ConfigPath;
                 if (!EmbeddedOwnerProfile.TryReadForListing(config, out var owner, out bool missing, out string error))
                     throw new InvalidDataException(error);
+                ownerPin?.RequireObserved(owner, missing);
                 if (missing)
                 {
                     if (!allowSetup) throw new InvalidDataException("This recovery code requires the original local co-op profile.");
@@ -74,7 +84,7 @@ namespace SailwindCoop.Runtime
                 }
                 if (owner == null || !owner.IsHeld(config)) throw new InvalidDataException("The selected co-op profile changed. Reopen From Solo.");
                 return new Source(slot, lease.Slot, UnityEngine.Application.persistentDataPath, SaveSlots.GetSlotSavePath(slot),
-                    config, owner.KeyPath, owner.PlayerId, owner.PublicKey, owner.WorldRoot);
+                    config, owner.KeyPath, owner.PlayerId, owner.PublicKey, owner.WorldRoot, catalogAware, catalogBytes);
             }
 
             private static string Number(int n) => n.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -175,9 +185,12 @@ namespace SailwindCoop.Runtime
                     // parent directories. The storage layer reserves the actual
                     // stage without replacing pre-existing content.
                     EnsureRoot(_stageRoot, current); EnsureRoot(_ownedRoot, current);
-                    using var planned = PreparedSoloWorldImport.PrepareForEmbedded(_nativeRoot, _primary, _slot,
-                        _configRoot, _profile, _owner, _stageRoot, "Solo " + CoopSettingsLogic.FormatSaveSlot(_slot),
-                        _ownedRoot, current);
+                    string name = "Solo " + CoopSettingsLogic.FormatSaveSlot(_slot);
+                    using var planned = !_catalogAware
+                        ? PreparedSoloWorldImport.PrepareForEmbedded(_nativeRoot, _primary, _slot, _configRoot,
+                            _profile, _owner, _stageRoot, name, _ownedRoot, current)
+                        : PreparedSoloWorldImport.PrepareForEmbeddedWithCatalog(_nativeRoot, _primary, _slot, _configRoot,
+                            _profile, _owner, _stageRoot, name, _ownedRoot, current, _catalogBytes);
                     var p = planned.Preview;
                     if (p.WorldId != a.WorldId || p.SourceDigest != a.Digest || p.SourcePathPin != a.PathPin)
                         throw new InvalidDataException("The Solo save changed after preview. Preview it again.");
@@ -227,15 +240,33 @@ namespace SailwindCoop.Runtime
 
         private readonly LocalInstanceSlot.Lease _lease;
         private readonly Func<bool> _selectionCurrent;
+        private readonly byte[] _catalogBytes;
+        private readonly bool _catalogAware;
+        private readonly HostThisGameOwnerPin _ownerPin;
         private volatile bool _closed;
         private static int _workerInUse;
         private Task<Page> _pending;
         internal Page Current { get; private set; }
         internal int Slot { get; private set; }
         internal bool Busy => _pending != null;
+        internal static bool OperationInFlight => Volatile.Read(ref _workerInUse) != 0;
         internal HostPreviewSoloImport(LocalInstanceSlot.Lease lease, Func<bool> selectionCurrent, int initialSlot)
+            : this(lease, selectionCurrent, initialSlot, false, null, null) { }
+
+        // Catalog authority is supplied only by the explicit T08 operation, captured in the loaded
+        // game. The worker never inspects Unity templates or guesses policy from saved prefab IDs.
+        internal HostPreviewSoloImport(LocalInstanceSlot.Lease lease, Func<bool> selectionCurrent, int initialSlot,
+            HostThisGameOwnerPin ownerPin, byte[] catalogBytes)
+            : this(lease, selectionCurrent, initialSlot, true, catalogBytes,
+                ownerPin ?? throw new ArgumentNullException(nameof(ownerPin))) { }
+
+        private HostPreviewSoloImport(LocalInstanceSlot.Lease lease, Func<bool> selectionCurrent, int initialSlot,
+            bool catalogAware, byte[] catalogBytes, HostThisGameOwnerPin ownerPin)
         {
             _lease = lease; _selectionCurrent = selectionCurrent;
+            _ownerPin = ownerPin;
+            _catalogAware = catalogAware;
+            _catalogBytes = (byte[])catalogBytes?.Clone();
             Slot = initialSlot >= CoopSettingsLogic.MinSaveSlot && initialSlot <= CoopSettingsLogic.MaxVanillaSaveSlot
                 ? initialSlot : CoopSettingsLogic.MinSaveSlot;
             Current = new Page(Step.Inspect, "Choose a Solo save to preview. Nothing will be written.");
@@ -273,7 +304,8 @@ namespace SailwindCoop.Runtime
             // allow reopening the menu to queue more unbounded background jobs.
             if (Interlocked.CompareExchange(ref _workerInUse, 1, 0) != 0)
             {
-                Current = new Page(shown.Next, "Another Solo operation is finishing. Try again shortly.", shown.Import, shown.NewProfile);
+                const string reason = "Another Solo operation is finishing. Try again shortly.";
+                Current = new Page(shown.Next, reason, shown.Import, shown.NewProfile, error: reason);
                 return;
             }
             bool queued = false;
@@ -282,7 +314,7 @@ namespace SailwindCoop.Runtime
                 bool prepareKey = shown.Next == Step.SetUpProfile;
                 if (prepareKey && shown.NewProfile == null) throw new InvalidDataException("Reopen the selected profile setup.");
                 FirstProfile setup = null;
-                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup, allowSetup: recover == null) : shown.Import?.Selected;
+                var source = shown.Next == Step.Inspect ? Source.FromMenu(Slot, _lease, out setup, allowSetup: recover == null, catalogAware: _catalogAware, catalogBytes: _catalogBytes, ownerPin: _ownerPin) : shown.Import?.Selected;
                 _pending = Task.Run(() =>
                 {
                     try
@@ -315,13 +347,14 @@ namespace SailwindCoop.Runtime
                 {
                     // Only the result of the user's prior explicit setup click
                     // carries custody. Poll never starts an import or creates a world.
-                    result.NewProfile.ConfirmOnMainThread(result.Commit, Slot, _lease, Live);
+                    var created = result.NewProfile.ConfirmOnMainThread(result.Commit, Slot, _lease, Live);
+                    _ownerPin?.AcceptCreated(created.KeyPath, created.PlayerId, created.PublicKey);
                     Current = new Page(Step.Inspect, "Local profile ready. Preview the Solo save again. No world was created or started.");
                 }
                 catch (Exception ex) { Current = Failure(ex); }
             }
         }
-        private static Page Failure(Exception ex) => new Page(Step.Inspect, "Import not confirmed: " + ex.Message);
+        private static Page Failure(Exception ex) => new Page(Step.Inspect, "Import not confirmed: " + ex.Message, error: ex.Message);
     }
 }
 #endif

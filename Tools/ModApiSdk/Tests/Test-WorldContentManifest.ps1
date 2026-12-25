@@ -199,6 +199,67 @@ try {
     Check ((Read-Summary $casePath).configFingerprint -ceq 'b26b15db') 'legacy schema does not interpret the new field'
     $example.schema = '3'
     Reject $example 'schema' 'schema 3 must be explicitly numeric'
+
+    # Golden rows shared with the host's schema-3 parser, not computed by the tool under test.
+    $scroll = [pscustomobject]@{ kind = 'item'; key = 'herald-scroll'; boxPrefab = 24640; starterBelt = $true }
+    $herald = [pscustomobject]@{
+        guid = 'com.pander33.sailwind.heraldchat.content'; version = '1.0.0'; schema = 2
+        configFingerprint = '418e40f0'; prefabFingerprint = '418c2b69'; products = @($scroll); offers = @()
+    }
+    $starterDoc = [pscustomobject]@{ schema = 3; mods = @($herald) }
+    Save-Example $starterDoc
+    $pins = Read-Summary $casePath
+    Check ($pins.configMatch -and $pins.prefabMatch -and [Convert]::ToUInt32($pins.configFingerprint,16) -eq 1099841776) 'starter-only Herald with no shops matches the actual registered policy and layout'
+    $herald.configFingerprint = '00000000'
+    Save-Example $starterDoc
+    $constants = (& $tool -ManifestPath $casePath -UpdateInPlace -EmitCSharp) -join [char]10
+    $updated = [IO.File]::ReadAllText($casePath) | ConvertFrom-Json
+    Check ($constants.Contains('ConfigFingerprint = 0x418e40f0u;') -and (Read-Summary $casePath).configMatch -and
+        $updated.mods[0].offers.Count -eq 0 -and $updated.mods[0].products[0].starterBelt -eq $true) 'starter-only update rewrites the right pin without inventing an offer'
+    $herald.configFingerprint = '418e40f0'
+
+    $extra = [pscustomobject]@{ kind = 'item'; key = 'another-tool'; boxPrefab = 24641; starterBelt = $false }
+    $herald.products = @($scroll,$extra)
+    Save-Example $starterDoc
+    Check ((Read-Summary $casePath).configMatch) 'explicit false does not grant another product or add a fingerprint row'
+    $extra.starterBelt = $true
+    Save-Example $starterDoc
+    $two = Read-Summary $casePath
+    $herald.products = @($extra,$scroll)
+    Save-Example $starterDoc
+    $swapped = Read-Summary $casePath
+    Check ($two.configFingerprint -ceq 'd40e4b5d' -and $swapped.configFingerprint -ceq $two.configFingerprint -and
+        $swapped.prefabFingerprint -ceq $two.prefabFingerprint) 'all starters are pinned in ordinal order, independent of input order'
+    $herald.products = @($scroll)
+    foreach ($bad in @('true',1,$null)) {
+        $scroll.starterBelt = $bad
+        Reject $starterDoc 'starterBelt' 'starterBelt rejects non-boolean JSON without rewriting the file'
+    }
+    $scroll.starterBelt = $false
+    Reject $starterDoc 'no offers' 'empty offers plus an explicitly disabled starter remain invalid'
+    $scroll.PSObject.Properties.Remove('starterBelt')
+    Reject $starterDoc 'no offers' 'empty offers with no starter remain invalid'
+    $scroll | Add-Member -NotePropertyName starterBelt -NotePropertyValue $true
+    $scroll | Add-Member -NotePropertyName capacity -NotePropertyValue 2
+    Reject $starterDoc 'starterBelt' 'a starter must have unit capacity'
+    $scroll.capacity = 1
+    $scroll | Add-Member -NotePropertyName unitPrefab -NotePropertyValue 24641
+    Reject $starterDoc 'starterBelt' 'a starter must have the same box and unit prefab'
+    $scroll.kind = 'consumable'
+    Reject $starterDoc 'starterBelt' 'a consumable cannot be elected as a starter'
+    $scroll.unitPrefab = 24640
+    $scroll.kind = 'cargo'
+    Reject $starterDoc 'starterBelt' 'cargo cannot be elected as a starter'
+
+    $example.schema = 3
+    $product | Add-Member -NotePropertyName starterBelt -NotePropertyValue $true
+    Save-Example $example
+    Check ((Read-Summary $casePath).configFingerprint -ceq 'd52e23c9') 'offer, repair recipe and starter all contribute to the same policy'
+    $product.starterBelt = $false
+    Save-Example $example
+    Check ((Read-Summary $casePath).configFingerprint -ceq '30e2ef92') 'false preserves all existing offer and repair terms'
+    $example.schema = 2
+    Reject $example 'starterBelt' 'starterBelt requires schema 3 even when set to false in a legacy catalog'
 } finally {
     [IO.File]::Delete($casePath)
 }

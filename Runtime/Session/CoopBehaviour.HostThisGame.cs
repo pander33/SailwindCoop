@@ -1,0 +1,505 @@
+#if EMBEDDED_HOST
+using System;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using BepInEx;
+using SailwindCoop.Sync;
+using SailwindCoop.ModApi;
+using SailwindCoop.WorldServer;
+using UnityEngine.SceneManagement;
+using Audience = SailwindCoop.Runtime.EmbeddedHostController.StandardOwnerAudience;
+
+namespace SailwindCoop.Runtime
+{
+    internal sealed class HostThisGameOptions
+    {
+        internal Audience Audience = Audience.DirectAndSteamFriends;
+        internal int Port, PlayerLimit = 4;
+        internal bool AdvertiseLan = true;
+        internal string Passcode = "";
+        internal HostThisGameSelection Selection;
+    }
+
+    // The selected co-op identity is separate from the UI/dice player-identity GUID.
+    // Pin only its public identity and exact regular primary, or an explicit key+backup vacancy.
+    // Promotion is allowed once, from the exact profile returned by our own FirstProfile commit.
+    internal sealed class HostThisGameOwnerPin
+    {
+        private readonly string _config, _path, _native;
+        private readonly int _profile;
+        private EmbeddedLocalOwnerPin _owner;
+        internal HostThisGameOwnerPin(string configRoot, string nativeRoot, int profile)
+        {
+            if (!LocalInstanceSlot.IsValidSlot(profile)) throw new ArgumentOutOfRangeException(nameof(profile));
+            _config = HostPreviewSoloImport.Source.CanonicalRoot(configRoot);
+            _native = HostPreviewSoloImport.Source.CanonicalRoot(nativeRoot);
+            _profile = profile;
+            _path = Path.Combine(_config, "SailwindCoop", LocalInstanceSlot.FormatSlotFileName("coop_identity.key", profile));
+            CheckDirectories();
+            if (Exists(_path)) _owner = EmbeddedLocalOwnerPin.ReadExactPrimary(_path);
+            else RequireVacantProfile();
+        }
+
+        private static bool Exists(string path) => StoppedWorldPackProof.MarkerExists(Path.GetDirectoryName(path), Path.GetFileName(path));
+        private void CheckDirectories()
+        {
+            EmbeddedOwnedWorld.RequireUnlinkedDirectory(_config, allowMissing: false);
+            EmbeddedOwnedWorld.RequireUnlinkedDirectory(Path.GetDirectoryName(_path), allowMissing: true);
+        }
+
+        private void RequireVacantProfile()
+        {
+            // The same read-only inventory used by the first-profile initializer. It reads no
+            // actual Solo save: stale co-op character/reset evidence must not authorize departure.
+            if (Exists(_path) || Exists(_path + ".bak") ||
+                !SlotCharacterReset.IsEmptyForNewOwner(Path.GetDirectoryName(_path), _native, _profile))
+                throw new InvalidDataException("The selected co-op identity requires recovery before hosting.");
+        }
+        private static InvalidDataException Changed() =>
+            new InvalidDataException("The selected local co-op identity changed. Open Host this game again.");
+
+        internal void RequireCurrent()
+        {
+            CheckDirectories();
+            if (_owner == null)
+            {
+                if (Exists(_path) || Exists(_path + ".bak")) throw Changed();
+                RequireVacantProfile();
+                return;
+            }
+            if (!Exists(_path)) throw Changed();
+            var actual = EmbeddedLocalOwnerPin.ReadExactPrimary(_path);
+            if (!_owner.MatchesSelection(_path, actual.PlayerId, actual.PublicKey)) throw Changed();
+        }
+
+        internal void RequireObserved(EmbeddedOwnerProfile observed, bool missing)
+        {
+            RequireCurrent();
+            if (_owner == null ? !missing || observed != null :
+                missing || observed == null || !_owner.MatchesSelection(observed.KeyPath, observed.PlayerId, observed.PublicKey))
+                throw Changed();
+        }
+
+        internal void AcceptCreated(string path, Guid actor, string publicKey)
+        {
+            if (_owner != null || !HostPreviewSoloImport.Source.SamePath(_path, path) || actor == Guid.Empty)
+                throw Changed();
+            CheckDirectories();
+            var created = EmbeddedLocalOwnerPin.ReadExactPrimary(_path);
+            if (!created.MatchesSelection(path, actor, publicKey)) throw Changed();
+            _owner = created;
+        }
+    }
+
+    // The title's global slot isn't the departing solo game. Keep the specific scene, native
+    // slot, profile lease and number of native quest definitions to which the player consented.
+    internal sealed class HostThisGameSelection
+    {
+        internal readonly int Slot, Scene, ProfileRevision, QuestCount;
+        internal readonly string ProfileGuid, ConfigRoot, SlotPath;
+        internal readonly LocalInstanceSlot.Lease Lease;
+        internal readonly byte[] CatalogBytes;
+        internal readonly HostThisGameOwnerPin OwnerPin;
+        internal HostThisGameSelection(CoopBehaviour coop, int slot, int quests, LocalInstanceSlot.Lease lease)
+        {
+            if (!HostThisGameFlow.IsNativeSoloSlot(slot)) throw new ArgumentOutOfRangeException(nameof(slot));
+            Lease = lease; Slot = slot; QuestCount = quests; Scene = SceneManager.GetActiveScene().handle;
+            ProfileRevision = coop.ClientProfileRevision; ProfileGuid = coop.LocalProfileGuid;
+            ConfigRoot = HostPreviewSoloImport.Source.CanonicalRoot(Paths.ConfigPath);
+            string native = HostPreviewSoloImport.Source.CanonicalRoot(UnityEngine.Application.persistentDataPath);
+            SlotPath = Path.Combine(native, "slot" + slot.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".save");
+            if (!HostPreviewSoloImport.Source.SamePath(SlotPath, SaveSlots.GetSlotSavePath(slot)))
+                throw new InvalidDataException("This is not the selected native solo save.");
+            OwnerPin = new HostThisGameOwnerPin(ConfigRoot, native, lease.Slot);
+            CatalogBytes = (byte[])ModApiRuntime.CaptureHostThisGameCatalog()?.Clone();
+        }
+    }
+
+    // A single CAS-backed T09 link, retained by the T05 target for only this server session.
+    // The target does not keep the scene, import, native SaveContainer or callback owner alive.
+    internal sealed class HostThisGameLink
+    {
+        private readonly string _config, _path;
+        private readonly int _slot;
+        private readonly HostedSlotLink _link;
+        private bool _reopenIdentical;
+
+        internal static HostThisGameLink ForSelection(HostThisGameSelection scope) =>
+            new HostThisGameLink(scope.ConfigRoot, HostThisGameFlow.NumberedSlot(scope.Slot), scope.Lease.Slot, scope.SlotPath);
+
+        internal HostThisGameLink(string config, int slot, int profile, string path)
+        {
+            _config = config; _path = path; _slot = slot;
+            _link = HostedSlotLink.Read(config, slot, profile) ?? new HostedSlotLink(slot, profile);
+        }
+
+        internal void CheckNoPendingLink()
+        {
+            // A successful replace can outlive its final marker write. This is a digest
+            // reconciliation, not T10: never restore a world, load a slot, or ask on title.
+            if (_link.State == HostedSlotState.Publishing && _link.CompleteIfPublished(CurrentDigest()))
+                _link.Write(_config);
+            if (_link.WorldId != Guid.Empty && (_link.State == HostedSlotState.Open || _link.State == HostedSlotState.Publishing))
+                throw new InvalidOperationException("The last hosted game has not been written back to this save. Resolve it before hosting again.");
+        }
+
+        internal void CheckNewWorld(Guid world)
+        {
+            if (_link.CreatedWorlds.Contains(world))
+                throw new InvalidOperationException("This hosted world already exists and may contain progress. It was not started.");
+            CheckNoPendingLink();
+        }
+
+        internal bool Start(Guid world, string digest, Func<bool> start)
+        {
+            // Delivery deliberately detaches from the original slot, but this operation will
+            // write back to that exact slot. Verify its digest one more time and hold the regular
+            // primary until the durable marker + owner gateway finish. Never re-create the
+            // personal snapshot from this later read or overwrite a replacement.
+            using var primary = PreparedSoloWorldImport.OpenPrimary(_path);
+            if (!string.Equals(PreparedSoloWorldImport.ReadSourceDigest(primary), digest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException(EmbeddedHostController.ChangedSlotMessage);
+            CheckNewWorld(world);
+            _link.Begin(world, digest);
+            _link.Write(_config); // No listener or owner connection without a durable Open.
+            try
+            {
+                if (start()) return true;
+            }
+            catch
+            {
+                Abandon();
+                throw;
+            }
+            Abandon(); return false;
+        }
+
+        // Couple the owner's personal data and write-back target to this exact accepted start.
+        // T06 binds the source before joining. T05 must not see the target unless that start succeeds.
+        internal bool StartOwner(Guid world, string digest, SaveContainer source, int nativeQuestCount,
+            Func<SaveContainer, int, bool> continueWorld, EmbeddedHostController host)
+        {
+            if (source == null || nativeQuestCount < 0 || (source.quests?.Length > 0 && nativeQuestCount == 0) ||
+                continueWorld == null || host == null) return false;
+            var target = new HostedSlotTarget { Slot = _slot, Path = _path, ConfigRoot = _config,
+                SourceDigest = digest, Publishing = Publishing, Published = Published };
+            if (!Start(world, digest, () => continueWorld(source, nativeQuestCount))) return false;
+            host.SlotTarget = target;
+            return true;
+        }
+
+        private void Abandon() { _link.Abandon(); _link.Write(_config); }
+
+        internal void Publishing(string digest)
+        {
+            // T05 holds the vanilla slot's writer lease here. Do not acquire another one.
+            string current = CurrentDigest();
+            if (_link.CompleteIfPublished(current))
+            {
+                // Both fingerprints agree when the previous projection was byte-for-byte
+                // identical to the predecessor. An interrupted attempt did not change this
+                // running world's source, so it may still stop and publish fresh progress.
+                _reopenIdentical = string.Equals(current, _link.SourceDigest, StringComparison.OrdinalIgnoreCase);
+                if (!_reopenIdentical)
+                {
+                    _link.Write(_config);
+                    throw new InvalidOperationException("The previous hosted save was already published.");
+                }
+            }
+            if (_reopenIdentical)
+            {
+                if (!string.Equals(current, _link.SourceDigest, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The native slot changed before the hosted save could be retried.");
+                if (_link.State == HostedSlotState.Closed)
+                {
+                    _link.Write(_config); // retry a previously interrupted close, if necessary
+                    _link.Begin(_link.WorldId, _link.SourceDigest);
+                }
+                _link.Write(_config); // same live session, never a new launch or a different world
+                _reopenIdentical = false;
+            }
+            _link.MarkPublishing(digest); _link.Write(_config);
+        }
+
+        private string CurrentDigest()
+        {
+            using var file = PreparedSoloWorldImport.OpenPrimary(_path);
+            using var sha = SHA256.Create();
+            return BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
+        }
+
+        internal void Published() { _link.MarkPublished(); _link.Write(_config); }
+    }
+
+    public sealed partial class CoopBehaviour
+    {
+        private HostThisGameFlow _hostThisGame;
+        private string _hostThisGameToast;
+        private bool _startingHostThisGameOwner;
+        private void ReportHostThisGameStatus(string text)
+        {
+            Notice(text);
+            Plugin.Logger?.LogInfo("[HostThisGame] " + text);
+            _notifications?.Remove(_hostThisGameToast);
+            _hostThisGameToast = text;
+            ShowToast(text, 8f); // also visible after the pause menu closes; never opens or changes a title page
+        }
+        private void CancelHostThisGameOnShutdown() => _hostThisGame?.Shutdown();
+
+        // A transport that is still starting or a retained guest copy is not a solo world.
+        private bool InHostThisGameMultiplayer => CurrentMainMenuExitMode != MainMenuExitMode.Solo ||
+            HasModMultiplayerWorldContext || _ownerJoin != null || _activeJoinTarget != null ||
+            _sessionJoinTarget != null || _retryJoinTarget != null || BorrowedTitleHoldsSaves ||
+            Dedicated?.State != DedicatedClientState.Idle || EmbeddedHost?.RetainsHostedWorld != false;
+
+        internal bool IsHostThisGameVisible => HostThisGameFlow.Offered && GameState.playing &&
+            new HostThisGameFlow.Conditions { Playing = true, Slot = SaveSlots.currentSlot, Coop = InHostThisGameMultiplayer }.Visible;
+
+        private HostThisGameFlow.Conditions ObserveSoloHost()
+        {
+            bool playing = GameState.playing;
+            return new HostThisGameFlow.Conditions {
+                Playing = playing, Coop = InHostThisGameMultiplayer, Slot = playing ? SaveSlots.currentSlot : -1,
+                Bed = GameState.inBed != null || GameState.sleeping, Shipyard = GameState.currentShipyard != null,
+                Recovering = GameState.recovering || LocalInstanceSlot.ActiveResetRequiresRecovery || EmbeddedHost?.RecoveryRequired == true,
+                Loading = GameState.currentlyLoading || GameState.changingStartRegion || _leavingWorld || _returningToMainMenu,
+                SaveBusy = _waitingForOwnSave || LocalSaveState.HostSaveBusy() || SavePatches.WorldSaveBusy,
+                ImportBusy = _menuUI?.PreviewSetup?.Import != null || HostPreviewSoloImport.OperationInFlight,
+                CanSave = SaveLoadManager.instance != null && SaveLoadManager.readyToSave,
+                Profile = LocalInstanceSlot.ReadActiveOwnerLease() != null,
+                QuestCount = playing && Quests.instance != null && Quests.instance.currentQuests != null
+                    ? Quests.instance.currentQuests.Length : -1
+            };
+        }
+
+        internal bool CanHostThisGame(out string reason)
+        {
+            try { reason = _hostThisGame?.Running == true ? "Hosting this game is already in progress." : ObserveSoloHost().Refusal; }
+            catch (Exception ex) { reason = "This solo game is not ready to host: " + ex.Message; }
+            return string.IsNullOrEmpty(reason);
+        }
+
+        internal HostThisGameOptions CaptureHostThisGameOptions(out string error)
+        {
+            if (!CanHostThisGame(out error)) return null;
+            try
+            {
+                var state = ObserveSoloHost();
+                var lease = LocalInstanceSlot.ReadActiveOwnerLease();
+                if (lease == null || state.Refusal != null) throw new InvalidOperationException(state.Refusal ?? "The local profile changed.");
+                if (SlotCharacterReset.HasPendingMarker(lease.LockPath)) throw new InvalidOperationException("Finish local profile recovery first.");
+                var selected = new HostThisGameSelection(this, state.Slot, state.QuestCount, lease);
+                HostPreviewSoloImport.RequireNoPending(selected);
+                HostThisGameLink.ForSelection(selected).CheckNoPendingLink();
+                return new HostThisGameOptions { Port = Plugin.Cfg.Port.Value, Selection = selected };
+            }
+            catch (Exception ex) { error = ex.Message; return null; }
+        }
+
+        internal bool TryHostThisGame(HostThisGameOptions options, out string error)
+        {
+            if (!CanHostThisGame(out error)) return false;
+            if (options == null) { error = "Confirm which solo game to host."; return false; }
+            try
+            {
+                // DevConsole callers may supply connection options directly. The menu always
+                // supplies its original captured selection; never replace a stale confirmation.
+                var scope = options.Selection ?? CaptureHostThisGameOptions(out error)?.Selection;
+                if (scope == null) return false;
+                var run = new SoloHostRun(this, scope, options);
+                if (!run.CanStart(out error)) return false;
+                return (_hostThisGame ??= new HostThisGameFlow(ReportHostThisGameStatus)).Begin(run, out error);
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+        }
+
+        internal HostThisGameStage HostThisGameStage => _hostThisGame?.Stage ?? HostThisGameStage.Idle;
+        internal string HostThisGameStatus => _hostThisGame?.Status ?? "";
+        private void TickHostThisGame() => _hostThisGame?.Tick();
+        internal void CancelHostThisGameForTitleAction()
+        {
+            if (!GameState.playing) HandleOtherTitleAction();
+        }
+
+        private void HandleOtherTitleAction()
+        {
+            if (_hostThisGame == null) return;
+            if (_hostThisGame.Stage == HostThisGameStage.Failed)
+            {
+                if (LastNotice == _hostThisGame.Status) ClearNotice();
+                _notifications?.Remove(_hostThisGameToast);
+                _hostThisGame.Shutdown(); // an explicit new action owns the next status
+            }
+            else _hostThisGame.Cancel("Another title action was selected. Hosting was cancelled.");
+        }
+
+        // Native New starts a camera animation before setting GameState.playing. Cancel on
+        // the accepted load itself, not just an eventually visible frame flag. Never
+        // intercept the native load started by our own canonical owner connection.
+        internal void CancelHostThisGameForNativeLoad()
+        {
+            if (!_startingHostThisGameOwner) HandleOtherTitleAction();
+        }
+
+        private sealed class SoloHostRun : HostThisGameFlow.IRun
+        {
+            private readonly CoopBehaviour _coop;
+            private readonly HostThisGameSelection _scope;
+            private readonly Audience _audience;
+            private readonly EmbeddedHostController.EmbeddedLanBindConfig _lan;
+            private readonly string _passcode;
+            private readonly HostThisGameLink _link;
+            private SaveContainer _personal;
+            private SharedPrefabRegistry.HostThisGamePrefabApproval _prefabApproval;
+
+            internal SoloHostRun(CoopBehaviour coop, HostThisGameSelection scope, HostThisGameOptions options)
+            {
+                _coop = coop; _scope = scope; _audience = options.Audience; _passcode = options.Passcode ?? "";
+                _lan = _audience == Audience.LanGuests || _audience == Audience.DirectAndSteamFriends
+                    ? new EmbeddedHostController.EmbeddedLanBindConfig(options.Port, options.AdvertiseLan, options.PlayerLimit) : default;
+                _link = HostThisGameLink.ForSelection(scope);
+            }
+
+            internal bool CanStart(out string error)
+            {
+                error = null;
+                if (!Current(true) || Quests.instance?.currentQuests?.Length != _scope.QuestCount)
+                    error = "The loaded slot, quest list or local profile changed. Open Host this game again.";
+                else if (!EmbeddedHostController.IsValidStandardOwnerStartOptions(_audience, _lan))
+                    error = "The host access, port or player limit is invalid.";
+                else if (SlotCharacterReset.HasPendingMarker(_scope.Lease.LockPath))
+                    error = "Finish local profile recovery first.";
+                else
+                {
+                    HostPreviewSoloImport.RequireNoPending(_scope);
+                    _link.CheckNoPendingLink();
+                }
+                return error == null;
+            }
+
+            private bool SameProfile() => LocalInstanceSlot.IsActiveOwnerLease(_scope.Lease) &&
+                string.Equals(_coop.LocalProfileGuid, _scope.ProfileGuid, StringComparison.Ordinal);
+
+            // TeardownSession("leave-world") bumps the UI revision exactly once. Switching
+            // away and back still cannot reuse the original owner lease. The worker must
+            // never read Unity objects, the current scene or the game's current slot.
+            private bool TitleProfileCurrent() => SameProfile() &&
+                Volatile.Read(ref _coop._clientProfileRevision) == unchecked(_scope.ProfileRevision + 1);
+
+            public bool Current(bool inSolo)
+            {
+                if (!inSolo) return TitleProfileCurrent();
+                return GameState.playing && SameProfile() && _coop.ClientProfileRevision == _scope.ProfileRevision &&
+                    SaveSlots.currentSlot == _scope.Slot && SceneManager.GetActiveScene().handle == _scope.Scene &&
+                    !_coop.InHostThisGameMultiplayer && RequireOwnerMatches() && RequireCatalogMatches();
+            }
+
+            private bool RequireOwnerMatches()
+            {
+                _scope.OwnerPin.RequireCurrent();
+                return true;
+            }
+
+            private bool RequireCatalogMatches()
+            {
+                // Capture again only on the confirmed save/departure path, while the actual Solo
+                // templates are available. No authoring or Unity inspection happens on the worker.
+                byte[] current = ModApiRuntime.CaptureHostThisGameCatalog();
+                byte[] approved = _scope.CatalogBytes;
+                if ((current == null && approved == null) ||
+                    (current != null && approved != null && current.SequenceEqual(approved))) return true;
+                throw new InvalidDataException("Local World Content changed. Reopen Host this game.");
+            }
+
+            public bool TitleIdle => _coop.IsOwnerAtIdleTitle() && _coop._menuUI?.PreviewSetup == null &&
+                !_coop.EmbeddedHost.RetainsHostedWorld && !_coop.EmbeddedHost.RecoveryRequired;
+
+            public void Save(Func<bool> saved, Action title, Action<string> failed) =>
+                _coop.SaveOwnWorldForHosting(saved, BeforeUnload, title, failed);
+
+            private bool BeforeUnload()
+            {
+                if (!Current(true)) return false;
+                // The exact post-save source is already captured. Check the installed native
+                // templates while the Solo scene still owns its prefab directory, not on the worker.
+                if (_personal != null)
+                {
+                    ModApiRuntime.RequireHostThisGameNativePrefabs(_personal, requireDirectory: true);
+                    _prefabApproval = ModApiRuntime.CaptureHostThisGamePrefabApproval(_personal);
+                }
+                return true;
+            }
+
+            public byte[] ReadSlot()
+            {
+                using var file = PreparedSoloWorldImport.OpenPrimary(_scope.SlotPath);
+                if (file.Length <= 0 || file.Length > 128L * 1024 * 1024)
+                    throw new InvalidDataException("The selected native save is empty or outside Solo import limits.");
+                using var input = new BinaryReader(file, Encoding.UTF8, leaveOpen: true);
+                int length = checked((int)file.Length);
+                var bytes = input.ReadBytes(length);
+                if (bytes.Length != length || file.ReadByte() != -1) throw new IOException("The native save changed while being read.");
+                return bytes;
+            }
+
+            public void SetSource(byte[] bytes) => _personal = WorldPackExporter.ReadTrustedLocalSave(bytes);
+            public HostThisGameFlow.IImport OpenImport() =>
+                new HostingImport(new HostPreviewSoloImport(_scope.Lease, TitleProfileCurrent, _scope.Slot, _scope.OwnerPin, _scope.CatalogBytes));
+
+            public void CheckNewWorld(Guid world) => _link.CheckNewWorld(world);
+
+            public bool Start(Guid world, string digest)
+            {
+                if (!TitleIdle || !Current(false)) return false;
+                _scope.OwnerPin.RequireCurrent();
+                ModApiRuntime.RequireHostThisGameCatalogCurrent(_scope.CatalogBytes);
+                ModApiRuntime.ReapplyHostThisGamePrefabApproval(_prefabApproval);
+                ModApiRuntime.RequireHostThisGameNativePrefabs(_personal, requireDirectory: false);
+                if (!_coop.HostActions.TryListOwnedWorlds(out var worlds, out string error))
+                    throw new InvalidOperationException(error);
+                var selected = worlds.SingleOrDefault(w => w.WorldGuid == world && w.CanContinue);
+                if (selected == null) throw new InvalidOperationException("The imported world is not available for Continue.");
+                bool Continue(SaveContainer source, int count)
+                {
+                    _scope.OwnerPin.RequireCurrent();
+                    _coop._startingHostThisGameOwner = true;
+                    try { return _coop.HostActions.TryStartContinue(selected, _audience, _lan, _passcode, source, count); }
+                    finally { _coop._startingHostThisGameOwner = false; }
+                }
+                return _link.StartOwner(world, digest, _personal, _scope.QuestCount, Continue, _coop.EmbeddedHost);
+            }
+        }
+
+        private sealed class HostingImport : HostThisGameFlow.IImport
+        {
+            private readonly HostPreviewSoloImport _native;
+            internal HostingImport(HostPreviewSoloImport native) { _native = native; }
+            public HostThisGameFlow.ImportPage Poll()
+            {
+                _native.Poll();
+                if (_native.Busy) return null;
+                var p = _native.Current;
+                var next = p.Next switch {
+                    HostPreviewSoloImport.Step.Inspect => HostThisGameFlow.ImportStep.Inspect,
+                    HostPreviewSoloImport.Step.SetUpProfile => HostThisGameFlow.ImportStep.SetUpProfile,
+                    HostPreviewSoloImport.Step.Stage => HostThisGameFlow.ImportStep.Stage,
+                    HostPreviewSoloImport.Step.Deliver => HostThisGameFlow.ImportStep.Deliver,
+                    HostPreviewSoloImport.Step.Activate => HostThisGameFlow.ImportStep.Activate,
+                    HostPreviewSoloImport.Step.Done => HostThisGameFlow.ImportStep.Done,
+                    _ => throw new InvalidDataException("Unknown Solo import step.") };
+                return new HostThisGameFlow.ImportPage(next, p.Import?.WorldId ?? Guid.Empty, p.Import?.Digest, p.Error);
+            }
+            public void Confirm()
+            {
+                Plugin.Logger?.LogInfo("[HostThisGame] Import step: " + _native.Current.Next);
+                _native.Confirm(_native.Current);
+                if (!_native.Busy) throw new InvalidOperationException(_native.Current.Error ?? "The Solo import was not accepted.");
+            }
+            public void Close() => _native.Close();
+        }
+    }
+}
+#endif

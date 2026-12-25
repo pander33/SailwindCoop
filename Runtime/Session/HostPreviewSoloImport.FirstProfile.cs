@@ -104,7 +104,7 @@ namespace SailwindCoop.Runtime
                     throw new InvalidDataException("This co-op profile is not empty. Recover its existing identity before importing.");
             }
 
-            internal void ConfirmOnMainThread(HeldNative confirmed, int slot, LocalInstanceSlot.Lease lease, Func<bool> current)
+            internal EmbeddedOwnerProfile ConfirmOnMainThread(HeldNative confirmed, int slot, LocalInstanceSlot.Lease lease, Func<bool> current)
             {
                 if (confirmed == null || !confirmed.IsHeld(this) || current == null || !current() || slot != _slot || !ReferenceEquals(lease, _lease) ||
                     !ReferenceEquals(CoopBehaviour.Instance?.Dedicated, _client) || !IdleWithoutActor(_client) ||
@@ -116,6 +116,7 @@ namespace SailwindCoop.Runtime
                 if (!current() || !_client.TryPrepareExplicitNewOwnerProfile(out var ready, requireCreated: true, expectedLease: _lease) || ready == null ||
                     !ready.IsHeld(_config) || !current())
                     throw new InvalidDataException("The profile could not be prepared as a new local identity. Reopen its current state.");
+                return ready;
             }
         }
     }

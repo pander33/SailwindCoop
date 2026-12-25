@@ -208,6 +208,9 @@ namespace SailwindCoop.Runtime
             if (preparation == null || !ReferenceEquals(_ownerPreparation, preparation)) return;
             var exact = _ownerAttempt;
             var link = _activeOwnerLink;
+            // This exact session is ending, including an involuntary disconnect. Its
+            // write-back permission never follows the next world. Do not close its disk link here.
+            SlotTarget = null;
             _ownerAttempt = null;
             _ownerPreparation = null;
             _activeOwnerLink = null;

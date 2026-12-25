@@ -11,6 +11,7 @@ namespace SailwindCoop.WorldServer
         internal readonly WorldDatabase World;
         internal readonly Guid Owner;
         internal readonly byte[] TemplateBytes;
+        internal WorldContentCatalog Catalog { get; set; }
 
         internal OwnerExportSource(WorldDatabase world, Guid owner, byte[] templateBytes)
         {
@@ -134,6 +135,17 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // Menu preview only: a detached read of the running world, never a prepared stop or checkpoint.
+        internal bool TryCaptureOwnerPreview(Ticket ticket, out OwnerExportSource source)
+        {
+            source = null;
+            if (!OwnsCandidate(ticket) || _host?.CanPumpEmbeddedWorld != true || _host.PreparingStop ||
+                _transport?.IsBoundEmbeddedOwnerLoopback != true) return false;
+            source = new OwnerExportSource(_host.CaptureVanillaExportSnapshot(shuttingDown: false),
+                _transport.RequiredLoopbackOwner.OwnerPlayerId, templateBytes: null);
+            return true;
+        }
+
         internal bool TryPollOwner(Ticket ticket, Func<bool> ownsAttempt)
             => TryPollOwner(ticket, ownsAttempt, null);
 
@@ -198,7 +210,8 @@ namespace SailwindCoop.WorldServer
             session.NetId == netId && session.PlayerId == player && session.IdentityPubKeyHex == publicKey;
 
         internal OwnerExportSource CaptureOwnerExport(Guid owner) =>
-            new OwnerExportSource(CaptureVanillaExportSnapshot(shuttingDown: false), owner, Checkpoints?.TemplateBytes);
+            new OwnerExportSource(CaptureVanillaExportSnapshot(shuttingDown: false), owner, Checkpoints?.TemplateBytes)
+            { Catalog = _worldContent };
 
         internal bool TrySaveEmbeddedOwner(EmbeddedWorldOrigin origin, ScopedJoinKey scope,
             BubbleCheckpointMsg vessels, PlayerCharacterStateMsg character, EmbeddedWallDeckRetention[] retainedWalls,

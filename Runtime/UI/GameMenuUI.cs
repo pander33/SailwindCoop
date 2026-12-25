@@ -99,7 +99,14 @@ namespace SailwindCoop.Runtime
         private readonly Row[] _rows = new Row[Rows];
         private readonly Row[] _pauseRows = new Row[PauseRows];
         private Row _primary;
+#if EMBEDDED_HOST
+        private Row _hostPrimary;
+        private Entry _hostPrimaryEntry;
+        private float _singlePrimaryWidth;
+#endif
         private Row _windowEntry;
+        private Row _teleportFooter;
+        private Transform _versionLabel;
 
         private Place _place = Place.Closed;
         private bool _pauseOpen;
@@ -161,6 +168,14 @@ namespace SailwindCoop.Runtime
                 postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterSettingsToGame))));
             hooks.Install(typeof(StartMenu), "ButtonClick", new[] { typeof(StartMenuButtonType) }, method => harmony.Patch(method,
                 prefix: new HarmonyMethod(typeof(GameMenuUI), nameof(BeforeMenuButtonClick))));
+#if EMBEDDED_HOST
+            // Bind the methods that actually begin a native title transition, not the
+            // earlier menu/slot/region-selection clicks which the player may back out of.
+            Action<MethodInfo> notifyNativeLoad = method => harmony.Patch(method,
+                postfix: new HarmonyMethod(typeof(GameMenuUI), nameof(AfterNativeTitleLoad)));
+            hooks.Install(typeof(StartMenu), "LoadGame", new[] { typeof(int) }, notifyNativeLoad);
+            hooks.Install(typeof(StartMenu), "StartNewGame", Type.EmptyTypes, notifyNativeLoad);
+#endif
             PatchHealth.Report("Game menu", hooks);
 
             // The game's key bindings (GameInput, in Oculus.VR) do not look
@@ -280,6 +295,17 @@ namespace SailwindCoop.Runtime
             }
             catch (Exception error) { Report(error); }
         }
+
+#if EMBEDDED_HOST
+        // Both native methods return void after scheduling the accepted transition.
+        // Leave the native operation in charge; a suppressed call is not a decision to load.
+        private static void AfterNativeTitleLoad(bool __runOriginal)
+        {
+            if (!__runOriginal) return;
+            try { CoopBehaviour.Instance?.CancelHostThisGameForNativeLoad(); }
+            catch (Exception error) { Report(error); }
+        }
+#endif
 
         private static bool BeforeMenuButtonClick(StartMenu __instance, StartMenuButtonType __0)
         {
@@ -480,7 +506,12 @@ namespace SailwindCoop.Runtime
             _quitOpenedFromPause = false;
             _lastPauseRowCount = -1;
             _settings?.Destroy();
-            _windowEntry = null;
+            _windowEntry = _teleportFooter = null;
+#if EMBEDDED_HOST
+            _hostPrimary = null;
+            _hostPrimaryEntry = default;
+#endif
+            _versionLabel = null;
             _pageTitle = null;
             _prevRow = _nextRow = null;
             _pagerShown = false;
@@ -806,7 +837,8 @@ namespace SailwindCoop.Runtime
             GameObject versionObj = UnityEngine.Object.Instantiate(_body.gameObject, page);
             versionObj.name = "version label";
             versionObj.SetActive(true);
-            versionObj.transform.localPosition = new Vector3(VersionX, VersionY, LabelZ);
+            _versionLabel = versionObj.transform;
+            _versionLabel.localPosition = new Vector3(VersionX, VersionY, LabelZ);
             // Preserve _body's native localRotation so TextMesh never renders mirrored.
             versionObj.transform.localScale = Vector3.one * VersionScale;
             TextMesh versionText = versionObj.GetComponent<TextMesh>();
@@ -820,6 +852,16 @@ namespace SailwindCoop.Runtime
 
             _primary = RowOf(page.Find("button recover").gameObject);
             Arrange(_primary.Root.transform, PrimaryY, 0.26f, 0.014f);
+#if EMBEDDED_HOST
+            // Match Join's blue native button, rather than the ordinary parchment row.
+            _singlePrimaryWidth = _primary.Button != null ? _primary.Button.transform.localScale.x : 1.7f;
+            _hostPrimary = Copy(recovery.transform.Find("button recover").gameObject, page, () => Press(_hostPrimary));
+            _hostPrimary.Root.name = "button host this game";
+            Arrange(_hostPrimary.Root.transform, PrimaryY, 0.26f, 0.012f);
+            _hostPrimary.Root.transform.localPosition = new Vector3(0.43f, PrimaryY, FrontZ);
+            SetWidth(_hostPrimary.Root.transform, 0.80f);
+            _hostPrimary.Root.SetActive(false);
+#endif
             backObj.transform.localPosition = new Vector3(0f, BackY, FrontZ);
 
             _windowEntry = Copy(rowSource, page, _window.Show);
@@ -829,6 +871,14 @@ namespace SailwindCoop.Runtime
             _windowEntry.Root.transform.localPosition = new Vector3(0.55f, BackY, FrontZ);
             SetWidth(_windowEntry.Root.transform, 0.56f);
             SetLabel(_windowEntry.Root, "More (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")");
+
+            _teleportFooter = Copy(rowSource, page, () => Press(_teleportFooter));
+            _teleportFooter.Root.name = "button teleport footer";
+            _teleportFooter.Root.transform.localScale = Vector3.one;
+            Arrange(_teleportFooter.Root.transform, BackY, 0.18f, 0.009f);
+            _teleportFooter.Root.transform.localPosition = new Vector3(-0.65f, BackY, FrontZ);
+            SetWidth(_teleportFooter.Root.transform, 0.50f);
+            _teleportFooter.Root.SetActive(false);
 
             BuildPager(rowSource, page);
 
@@ -1104,11 +1154,15 @@ namespace SailwindCoop.Runtime
 
         private void OpenMainMenuExitPrompt()
         {
-            if (_coop.ReturningToMainMenu) return;
+            if (_coop.ReturningToMainMenu || _confirmMainMenuExit != null) return;
             PlayUiSound(UISounds.buttonClick);
             _coop.ClearMainMenuExitError();
             _mainMenuPromptError = "";
             _confirmMainMenuExit = _coop.CaptureMainMenuExitApproval();
+#if EMBEDDED_HOST
+            _mainMenuHostedSlotNotice = _confirmMainMenuExit?.Mode == MainMenuExitMode.EmbeddedHost
+                ? _window.CaptureHostedSlotNotice() : "";
+#endif
             RefreshPausePage();
         }
 
@@ -1131,6 +1185,9 @@ namespace SailwindCoop.Runtime
                 {
                     case MainMenuExitMode.EmbeddedHost:
                         detail = "Save this world and return to the main menu?\nThis will disconnect everyone.";
+#if EMBEDDED_HOST
+                        if (_mainMenuHostedSlotNotice.Length != 0) detail += "\n" + _mainMenuHostedSlotNotice;
+#endif
                         label = "Save and End Session";
                         break;
                     case MainMenuExitMode.DedicatedGuest:
@@ -1158,7 +1215,11 @@ namespace SailwindCoop.Runtime
             _mainMenuPromptError = "";
             if (!_coop.TryReturnToMainMenu(_confirmMainMenuExit, out string error))
             {
-                _confirmMainMenuExit = _coop.CaptureMainMenuExitApproval();
+                var current = _coop.CaptureMainMenuExitApproval();
+#if EMBEDDED_HOST
+                if (!_confirmMainMenuExit.Matches(current)) _mainMenuHostedSlotNotice = "";
+#endif
+                _confirmMainMenuExit = current;
                 _mainMenuPromptError = error;
             }
             RefreshPausePage();
@@ -1587,6 +1648,9 @@ namespace SailwindCoop.Runtime
                 _spawnPageIndex = 0;
             }
             Entry primary = default(Entry);
+#if EMBEDDED_HOST
+            _hostPrimaryEntry = default;
+#endif
             string body;
             CoopMenuUI.Mode mode = _window.ViewMode;
             if (_confirmEndSession && (!HasCurrentEndSessionTarget() || (mode != CoopMenuUI.Mode.Hosting && mode != CoopMenuUI.Mode.Joined)))
@@ -1625,7 +1689,15 @@ namespace SailwindCoop.Runtime
             else
 #endif
 #if EMBEDDED_HOST
-            if (_window.RecoveryScope != null)
+            if (_window.ViewHostThisGameConfirmation != null)
+            {
+                body = HostThisGameConfirmation(rows, out primary);
+            }
+            else if (_window.ViewHostThisGameBusy && mode == CoopMenuUI.Mode.Connecting)
+            {
+                body = _window.ViewHostThisGameStatus;
+            }
+            else if (_window.RecoveryScope != null)
             {
                 var scope = _window.RecoveryScope;
                 body = _window.RecoveryText;
@@ -1755,6 +1827,9 @@ namespace SailwindCoop.Runtime
                 _windowEntry.Text.text = Clip("More (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")", 18);
 
             string message = _window.ViewMessage;
+#if EMBEDDED_HOST
+            if (_window.ViewHostThisGameConfirmation != null || _window.ViewHostThisGameBusy) message = "";
+#endif
             if (message.Length > 0 && body.IndexOf(message, StringComparison.Ordinal) < 0) body += "\n" + message;
             Show(body, rows, primary);
         }
@@ -1959,6 +2034,17 @@ namespace SailwindCoop.Runtime
 #endif
             rows.Add(SettingsEntry());
             string body = world ? "Choose a server to join." : "Join a server or host your own world.";
+#if EMBEDDED_HOST
+            if (world && _window.ViewHostThisGameVisible)
+            {
+                _hostPrimaryEntry = new Entry(CoopMenuUI.HostThisGameLabel, () => { _window.OpenHostThisGameConfirmation(); Refresh(); },
+                    _window.ViewCanHostThisGame);
+                if (!_window.ViewCanHostThisGame && _window.ViewHostThisGameReason.Length != 0)
+                    body = _window.ViewHostThisGameReason;
+            }
+            if (_window.ViewHostThisGameStatus.Length != 0)
+                body = _window.ViewHostThisGameStatus + "\n" + body;
+#endif
             return _window.ViewClientSlot > 0
                 ? "[Client #" + (_window.ViewClientSlot + 1) + ": " + _coop.LocalPlayerName + "] " + body : body;
         }
@@ -2154,14 +2240,35 @@ namespace SailwindCoop.Runtime
             bodyTransform.localPosition = new Vector3(bodyTransform.localPosition.x, bodyY, LabelZ);
             bodyTransform.localScale = Vector3.one * bodyScale;
             _body.text = Wrap(WithPageNumber(body), bodyWidth, bodyLines);
+            _layoutChanged = false;
+            // Reuse the exact existing entry (including its enabled state); other pages
+            // keep their original footer and never acquire a new teleport action.
+            int teleportIndex = rows.FindIndex(entry => entry.Action == (Action)TeleportToBoat);
+            Entry teleport = teleportIndex < 0 ? default(Entry) : rows[teleportIndex];
+            if (teleportIndex >= 0) rows.RemoveAt(teleportIndex);
+            Fill(_teleportFooter, teleport);
+            _versionLabel.localPosition = new Vector3(teleportIndex < 0 ? VersionX : -0.37f, VersionY, LabelZ);
+
             // What is always offered stays at the bottom; an open list grows downwards instead.
             int first = _rowsFromTop ? 0 : Rows - Mathf.Min(rows.Count, Rows);
-            _layoutChanged = false;
             for (int i = 0; i < Rows; i++)
             {
                 int index = i - first;
                 Fill(_rows[i], index >= 0 && index < rows.Count ? rows[index] : default(Entry));
             }
+#if EMBEDDED_HOST
+            bool paired = _hostPrimaryEntry.Label != null;
+            if (_hostPrimary.Root.activeSelf != paired)
+            {
+                // Both buttons share the same horizontal line and blue template.
+                // Restore the original single-button layout on every other page.
+                Arrange(_primary.Root.transform, PrimaryY, 0.26f, paired ? 0.012f : 0.014f);
+                _primary.Root.transform.localPosition = new Vector3(paired ? -0.43f : 0f, PrimaryY, FrontZ);
+                SetWidth(_primary.Root.transform, paired ? 0.80f : _singlePrimaryWidth);
+                _layoutChanged = true;
+            }
+            Fill(_hostPrimary, _hostPrimaryEntry);
+#endif
             Fill(_primary, primary);
             ShowPager();
             // Colliders of a paused world do not follow by themselves.

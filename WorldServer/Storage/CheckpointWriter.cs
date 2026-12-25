@@ -435,6 +435,7 @@ namespace SailwindCoop.WorldServer
             if (verifyEmbeddedStop && (_lockStream == null || _soloGenesis != null))
                 throw new InvalidOperationException("The final hosted checkpoint requires its running world's writer.");
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
+            RequireUniqueStarterProjectionNames(snapshot.Sidecars.Keys);
             // An earlier constructor cannot authorize writes after the
             // directory acquires an offline World Pack fence.
             RequireWorldPackMutation(snapshot);
@@ -463,9 +464,7 @@ namespace SailwindCoop.WorldServer
                 genFolderName = gen.ToString("D6", CultureInfo.InvariantCulture);
                 genDir = Path.Combine(_generationsDir, genFolderName);
             }
-            Directory.CreateDirectory(genDir);
             string sidecarDir = Path.Combine(genDir, "sidecars");
-            Directory.CreateDirectory(sidecarDir);
 
             byte[] worldBytes = snapshot.SerializeWorldState();
             byte[] profilesBytes = snapshot.SerializeProfiles(receipts);
@@ -473,6 +472,9 @@ namespace SailwindCoop.WorldServer
             // Serialization can materialize optional state sidecars. Never publish
             // a generation that the same packed-sidecar reader would reject.
             if (!HasSidecarRoom(snapshot, 0)) throw new InvalidDataException("Invalid checkpoint sidecar count.");
+            RequireUniqueStarterProjectionNames(snapshot.Sidecars.Keys);
+            Directory.CreateDirectory(genDir);
+            Directory.CreateDirectory(sidecarDir);
 
             WriteCheckpointEntry(Path.Combine(genDir, "world-state.bin"), worldBytes);
             WriteCheckpointEntry(Path.Combine(genDir, "profiles.bin"), profilesBytes);
@@ -1310,8 +1312,26 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // Only the reserved starter entitlement projections need a shorter disk name.
+        // sidecars.pack retains their exact semantic keys; existing readers and old
+        // generations never need to decode a projection filename.
+        private static void RequireUniqueStarterProjectionNames(IEnumerable<string> keys)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string key in keys)
+                if (WorldContentStarterBeltLedger.IsReserved(key) && !names.Add(SanitizeFileName(key)))
+                    throw new InvalidDataException("World Content starter entitlement filenames collide.");
+        }
+
         private static string SanitizeFileName(string key)
         {
+            if (WorldContentStarterBeltLedger.IsReserved(key))
+            {
+                // A dot is deliberately impossible in the generic sanitizer's output,
+                // preventing arbitrary ordinary sidecar keys from impersonating this
+                // namespace. Distinct reserved keys are collision-checked before writes.
+                return "wc-starter." + ComputeSha256Hex(Encoding.UTF8.GetBytes(key)).Substring(0, 32).ToLowerInvariant();
+            }
             if (string.IsNullOrEmpty(key)) return "sidecar";
             var sb = new StringBuilder(key.Length);
             for (int i = 0; i < key.Length; i++)

@@ -12,6 +12,23 @@ namespace SailwindCoop.Runtime
         private HostPreviewSetup _lanOptions;
         private MainMenuExitApproval _hostControlsPageScope;
         private bool _hostControlsOpen;
+        private string _mainMenuHostedSlotNotice = "";
+
+        private string HostThisGameConfirmation(List<Entry> rows, out Entry primary)
+        {
+            var shown = _window.ViewHostThisGameConfirmation;
+            _heading = CoopMenuUI.HostThisGameLabel;
+            _legacyPromptLayout = true;
+            rows.Add(new Entry("Cancel", () => { _window.CloseHostThisGameConfirmation(); Refresh(); }));
+            primary = new Entry(CoopMenuUI.HostThisGameLabel, () =>
+            {
+                // The automated departure must first observe the ready native title.
+                // Reopening this page early disables that native screen.
+                _window.ConfirmHostThisGame(shown);
+                Refresh();
+            });
+            return CoopMenuUI.HostThisGamePrompt;
+        }
 
         private void EditHostField(HostPreviewSetup setup, bool port)
         {
@@ -135,7 +152,10 @@ namespace SailwindCoop.Runtime
             {
                 rows.Add(Control("Yes, save and stop", HostPreviewCommand.Stop));
                 primary = Control("Cancel", HostPreviewCommand.Cancel);
-                return "Save and stop this world? All players will be disconnected.";
+                string notice = _window.PreviewStopNotice;
+                _legacyPromptLayout = notice.Length != 0;
+                return "Save and stop this world? All players will be disconnected." +
+                    (notice.Length == 0 ? "" : "\n" + notice);
             }
             if (_hostControlsPageScope?.Matches(scope) != true) { _hostControlsPage = 0; _hostControlsOpen = false; }
             _hostControlsPageScope = scope;

@@ -203,7 +203,27 @@ namespace SailwindCoop.Sync
             string directory, Guid worldId, string worldName, EmbeddedLocalOwnerPin owner, Action reserveApprovedStage,
             out string configDigest)
         {
-            var fleet = RequireFleetIdentity(trustedLocal); // before reserving the private staging directory
+            return StageVerifiedPrivateSoloCore(trustedLocal, sourceBytes, directory, worldId, worldName, owner,
+                reserveApprovedStage, null, catalogVerified: false, out configDigest);
+        }
+
+        internal static GenerationManifest StageVerifiedPrivateSoloWithCatalog(SaveContainer trustedLocal, byte[] sourceBytes,
+            string directory, Guid worldId, string worldName, EmbeddedLocalOwnerPin owner, Action reserveApprovedStage,
+            byte[] catalogBytes, out string configDigest)
+        {
+            return StageVerifiedPrivateSoloCore(trustedLocal, sourceBytes, directory, worldId, worldName, owner,
+                reserveApprovedStage, catalogBytes, catalogVerified: true, out configDigest);
+        }
+
+        private static GenerationManifest StageVerifiedPrivateSoloCore(SaveContainer trustedLocal, byte[] sourceBytes,
+            string directory, Guid worldId, string worldName, EmbeddedLocalOwnerPin owner, Action reserveApprovedStage,
+            byte[] catalogBytes, bool catalogVerified, out string configDigest)
+        {
+            var catalog = catalogBytes == null ? null : WorldContentCatalog.Parse(catalogBytes, ItemCatalogService.Default);
+            if (catalogVerified)
+                WorldContentStarterBeltLedger.ValidateSoloContent(catalog, trustedLocal.modData,
+                    trustedLocal.savedPrefabs?.Where(p => p != null).Select(p => p.prefabIndex));
+            var fleet = RequireFleetIdentity(trustedLocal, catalogVerified); // before reserving the private staging directory
             var cfg = new ServerConfig
             {
                 WorldId = worldId.ToString("N"), WorldDirectory = ".", WorldName = worldName,
@@ -213,20 +233,132 @@ namespace SailwindCoop.Sync
             var db = ConvertTrustedSolo(trustedLocal, sourceBytes, cfg.WorldId, Guid.Empty, 1UL,
                 fleet, privateOwnerTransfer: true, intendedPrivateRecipient: owner.PlayerId, out byte[] neutralTemplate);
             EmbeddedWorldOrigin.RecordNew(db, owner.PlayerId, owner.PublicKey);
+            if (catalogVerified)
+            {
+                RequireCatalogItemConservation(trustedLocal, db, catalog);
+                WorldContentStarterBeltLedger.CaptureSoloEntitlements(db, owner.PlayerId, catalog, trustedLocal.modData);
+            }
             var snapshot = db.CloneSnapshot();
             // The detached conversion may materialize additional sidecars.
             // Check their literal filenames before the controller can reserve
             // even an empty directory or emit its first durable fence.
             CheckpointWriter.RequireSoloImportPathBudget(directory, snapshot);
             reserveApprovedStage();
-            return CheckpointWriter.WriteFreshSoloImportGenesis(directory, snapshot, cfg, neutralTemplate, out configDigest);
+            return catalogVerified
+                ? CheckpointWriter.WriteFreshSoloImportGenesisWithCatalog(directory, snapshot, cfg, neutralTemplate, catalogBytes, out configDigest)
+                : CheckpointWriter.WriteFreshSoloImportGenesis(directory, snapshot, cfg, neutralTemplate, out configDigest);
         }
 
-        private static VanillaSaveImporter.FleetLayout RequireFleetIdentity(SaveContainer source)
+        // The general converter has legacy tolerances for malformed records, including silently
+        // dropping colliding belt rows and allocating substitute instance IDs. Neither is safe for
+        // an approved catalog item (or the native contents/containers brought along with it).
+        // This runs while the conversion is still detached, before reserving any stage.
+        private static void RequireCatalogItemConservation(SaveContainer source, WorldDatabase db, WorldContentCatalog catalog)
         {
-            string starterError = WorldContentStarterBeltLedger.SoloImportError(source.modData,
-                source.savedPrefabs?.Where(p => p != null).Select(p => p.prefabIndex));
-            if (starterError != null) throw new InvalidDataException(starterError);
+            if (catalog == null || source.savedPrefabs == null) return;
+            var rows = source.savedPrefabs.Where(row => row != null).ToArray();
+            var content = rows.Where(row => catalog.Prefabs.ContainsKey(row.prefabIndex)).ToArray();
+            if (content.Length == 0) return;
+            var byId = rows.ToLookup(row => row.instanceId);
+            var contents = rows.Where(row => row.crateId > 0).ToLookup(row => row.crateId);
+            bool Belt(SavePrefabData row) => CoopProfile.IsPersonalBelt(row) && row.crateId <= 0;
+            var beltSlots = rows.Where(Belt).ToLookup(row => row.inventorySlot);
+            var vessels = db.Vessels.Values.Where(vessel => vessel != null).ToLookup(vessel => vessel.PrefabIndex);
+            var affected = new HashSet<SavePrefabData>();
+            var pending = new Queue<SavePrefabData>(content);
+            // 1: on the current ancestry walk, 2: already verified all the way to
+            // the root. Reusing verified tails keeps large nested imports linear.
+            var ancestry = new Dictionary<int, byte>();
+            var path = new List<int>();
+            void Require(bool valid, string reason)
+            {
+                if (!valid) throw new InvalidDataException("World Content item conservation failed: " + reason + ".");
+            }
+            bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+            while (pending.Count != 0)
+            {
+                SavePrefabData row = pending.Dequeue();
+                if (!affected.Add(row)) continue;
+                string itemName = "native item " + row.instanceId;
+                Require(row.instanceId > 0 && byId[row.instanceId].Count() == 1, itemName + " has an ambiguous instance ID");
+                bool isBelt = Belt(row);
+                Require(row.inventorySlot >= -1 && (row.inventorySlot < 0 || row.inventorySlot >= 100 || isBelt) &&
+                    (!isBelt || row.inventorySlot < 5 && beltSlots[row.inventorySlot].Count() == 1),
+                    itemName + " has an invalid, occupied or contradictory belt slot");
+                float rotationNorm = row.rotation.x * row.rotation.x + row.rotation.y * row.rotation.y +
+                    row.rotation.z * row.rotation.z + row.rotation.w * row.rotation.w;
+                Require(Finite(row.itemHealth) && Finite(row.itemAmount) && Finite(row.extraValue0) &&
+                    Finite(row.extraValue1) && Finite(row.extraValue2) && Finite(row.extraValue3) && Finite(row.extraValue4) &&
+                    Finite(row.position.x) && Finite(row.position.y) && Finite(row.position.z) &&
+                    Finite(row.rotation.x) && Finite(row.rotation.y) && Finite(row.rotation.z) && Finite(row.rotation.w) &&
+                    Finite(rotationNorm),
+                    itemName + " has non-finite save values or an unrepresentable rotation norm");
+                Require(row.chartData == null, itemName + " has chart data not representable by the catalog transfer");
+                // Follow the entire connected container component. A lost ancestor or child would
+                // change the imported item's custody even if its own prefab and ID were unchanged.
+                if (row.crateId > 0)
+                {
+                    Require(byId[row.crateId].Count() == 1, itemName + " has an absent or ambiguous container");
+                    pending.Enqueue(byId[row.crateId].First());
+                }
+                foreach (var child in contents[row.instanceId]) pending.Enqueue(child);
+
+                path.Clear();
+                for (int id = row.instanceId; id > 0;)
+                {
+                    if (ancestry.TryGetValue(id, out byte state))
+                    {
+                        Require(state == 2, itemName + " has a cyclic container chain");
+                        break;
+                    }
+                    Require(byId[id].Count() == 1, itemName + " has an absent or ambiguous container chain");
+                    ancestry.Add(id, 1);
+                    path.Add(id);
+                    id = byId[id].First().crateId;
+                }
+                foreach (int id in path) ancestry[id] = 2;
+
+                Require(db.Items.TryGetValue((uint)row.instanceId, out var item) && item != null &&
+                    item.PrefabIndex == row.prefabIndex, itemName + " was discarded or renumbered");
+                bool inCrate = !isBelt && row.crateId > 0;
+                var matchingVessels = vessels[row.itemParentObject];
+                bool onDeck = !isBelt && row.itemParentObject > 0 && matchingVessels.Any();
+                Require(!onDeck || matchingVessels.Count() == 1, itemName + " has an ambiguous vessel");
+                var vessel = onDeck ? matchingVessels.First() : null;
+                ItemPlacementKind placement = isBelt ? ItemPlacementKind.PlayerBelt :
+                    inCrate ? ItemPlacementKind.Container : onDeck ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore;
+                string sceneKey = isBelt ? "" : VanillaSaveImporter.EncodeItemMetadataKey(
+                    !onDeck && row.itemParentObject > 0 ? row.itemParentObject : 0, row.inventorySlot >= 100 ? row.inventorySlot : -1);
+                byte slot = row.inventorySlot >= 0 && row.inventorySlot <= byte.MaxValue ? (byte)row.inventorySlot : (byte)0;
+                Require(item.Placement == placement && item.VesselId == (vessel?.VesselId ?? Guid.Empty) &&
+                    item.ParentItemId == (inCrate ? (uint)row.crateId : 0u) && item.SlotKey == slot &&
+                    item.SceneKey == sceneKey && item.HolderPlayerId == Guid.Empty,
+                    itemName + " lost its belt slot or container/scene placement");
+
+                var expectedRot = WorldPortCatalog.NormalizeOrIdentity(row.rotation);
+                if (onDeck) expectedRot = WorldPortCatalog.NormalizeOrIdentity(WorldPortCatalog.InverseOrIdentity(vessel.Rot) * expectedRot);
+                var rotation = item.LocalRot;
+                Require(item.LocalPos.x == row.position.x && item.LocalPos.y == row.position.y && item.LocalPos.z == row.position.z &&
+                    rotation.x == expectedRot.x && rotation.y == expectedRot.y && rotation.z == expectedRot.z && rotation.w == expectedRot.w &&
+                    item.Health == row.itemHealth && item.Amount == row.itemAmount && item.Nailed == row.isNailed &&
+                    item.IsSold == row.isSold && item.DaysInStorage == row.daysInStorage && item.MissionIndex == row.itemMissionIndex &&
+                    item.ExtraValues != null && item.ExtraValues.SequenceEqual(new[]
+                    { row.extraValue0, row.extraValue1, row.extraValue2, row.extraValue3, row.extraValue4 }),
+                    itemName + " changed its saved values");
+            }
+            Require(db.Items.Values.Count(item => item != null && catalog.Prefabs.ContainsKey(item.PrefabIndex)) == content.Length,
+                "catalog item count changed");
+        }
+
+        private static VanillaSaveImporter.FleetLayout RequireFleetIdentity(SaveContainer source, bool catalogVerified = false)
+        {
+            if (!catalogVerified)
+            {
+                string starterError = WorldContentStarterBeltLedger.SoloImportError(source.modData,
+                    source.savedPrefabs?.Where(p => p != null).Select(p => p.prefabIndex));
+                if (starterError != null) throw new InvalidDataException(starterError);
+            }
             string error = VanillaSaveImporter.ReadFleet(source.savedObjects,
                 o => new VanillaSaveImporter.FleetScene(o.sceneIndex, o.position, o.extraSetting, o.customization != null,
                     VanillaSaveImporter.HasTexture(o.texture, o.textures), o.extraValue, o.extraValue1), source.savedPrefabs,
@@ -622,6 +754,27 @@ namespace SailwindCoop.Sync
                 currentSlot, liveOverlay, VanillaExportState.ReadModData(db), db.CurrencyRates,
                 VanillaExportState.HasImportedCurrencyRates(db), crew?.SavedMissions ?? new List<MissionEntry>(),
                 ServerModCompatCoordinator.ReadVanillaMarketForExport(db), hostedOwner: true);
+        }
+
+        internal static byte[] BuildHostedSaveWithCatalog(OwnerExportView view, Guid owner, byte[] templateBytes, byte[] currentSlot,
+            LiveSceneExportOverlay liveOverlay, WorldContentCatalog catalog)
+        {
+            byte[] bytes = BuildHostedSave(view, owner, templateBytes, currentSlot, liveOverlay);
+            if (catalog == null)
+            {
+                if (view.Database.Sidecars.ContainsKey(WorldContentCatalog.PinKey))
+                    throw new InvalidDataException("The hosted World Content catalog is missing. Your save was not overwritten.");
+                return bytes;
+            }
+            var native = ReadTrustedLocalSave(bytes);
+            if (native.modData == null) native.modData = new Dictionary<string, string>(StringComparer.Ordinal);
+            WorldContentStarterBeltLedger.StampSoloExport(view.Database, owner, catalog, native.modData,
+                native.savedPrefabs?.Where(p => p != null).Select(p => p.prefabIndex));
+            using (var stream = new MemoryStream(bytes.Length))
+            {
+                new BinaryFormatter().Serialize(stream, native);
+                return stream.ToArray();
+            }
         }
 
         private static byte[] SynthesizeSaveBytesFromDatabase(

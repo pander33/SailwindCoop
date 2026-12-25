@@ -17,14 +17,14 @@ namespace SailwindCoop.WorldServer
         private readonly int _profileSlot;
         private readonly string _identityPathPin;
         internal readonly Guid WorldId, Owner;
-        internal readonly string Fingerprint, PrimaryConfigDigest;
+        internal readonly string Fingerprint, PrimaryConfigDigest, CatalogDigest;
 
         private SoloActiveProof(byte[] encoded, Guid world, Guid owner, int profileSlot, string identityPathPin,
-            string fingerprint, string configDigest)
+            string fingerprint, string configDigest, string catalogDigest)
         {
             _encoded = encoded; WorldId = world; Owner = owner;
             _profileSlot = profileSlot; _identityPathPin = identityPathPin;
-            Fingerprint = fingerprint; PrimaryConfigDigest = configDigest;
+            Fingerprint = fingerprint; PrimaryConfigDigest = configDigest; CatalogDigest = catalogDigest;
         }
 
         // Must remain identical to the already emitted SWSO1/SWSO2 UUID rule.
@@ -126,8 +126,8 @@ namespace SailwindCoop.WorldServer
             int length = (int)file.Length;
             byte[] encoded = reader.ReadBytes(length);
             var fields = Encoding.ASCII.GetString(encoded).Split('\n');
-            if (encoded.Length != length || file.ReadByte() != -1 || fields.Length != 14 || fields[0] != "SWSO2" ||
-                fields[13].Length != 0 || !CanonicalNumber(fields[1], out int slot) || slot > 5 ||
+            if (encoded.Length != length || file.ReadByte() != -1 || !SoloContentCatalogPin.IsCanonicalReceipt(fields) ||
+                 !CanonicalNumber(fields[1], out int slot) || slot > 5 ||
                 !CanonicalNumber(fields[2], out int profile) || profile > 63 ||
                 !Guid.TryParseExact(fields[3], "N", out var owner) ||
                 owner == Guid.Empty || fields[3] != owner.ToString("N") ||
@@ -141,7 +141,9 @@ namespace SailwindCoop.WorldServer
                 if (StoppedWorldPackProof.Digest(fields[i]) != fields[i])
                     throw new InvalidDataException(Refusal);
             // These slot ranges are the durable SWSO2 contract, not live UI configuration.
-            return new SoloActiveProof(encoded, world, owner, profile, fields[6], fields[11], fields[12]);
+            string catalogDigest = SoloContentCatalogPin.ReceiptDigest(fields);
+            using var heldCatalog = SoloContentCatalogPin.Hold(path, catalogDigest, fresh: false);
+            return new SoloActiveProof(encoded, world, owner, profile, fields[6], fields[11], fields[12], catalogDigest);
         }
 
         private static bool CanonicalNumber(string text, out int number) =>
@@ -166,6 +168,7 @@ namespace SailwindCoop.WorldServer
                 !EmbeddedWorldOrigin.TryDecode(originBytes, out var origin) || origin.WorldId != WorldId ||
                 origin.Epoch != InitialEpoch || origin.OwnerPlayerId != Owner)
                 throw new InvalidDataException("The selected Solo world does not match the recorded owner or initial world epoch.");
+            SoloContentCatalogPin.RequireDatabase(db, CatalogDigest, fresh: false);
         }
 
         internal void VerifySelectedCheckpoint(WorldDatabase db, GenerationManifest current)

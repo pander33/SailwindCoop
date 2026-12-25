@@ -1308,8 +1308,8 @@ namespace SailwindCoop.WorldServer
             if (MayClaimPrivateImport(session.PlayerId, session.IdentityPubKeyHex))
                 Economy.TryCompletePendingVanillaOwnerImport(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             Economy.EnsureHostCrew(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            GrantWorldContentStarterBeltBeforeBootstrap(session);
             GrantCoopGuideBeltBeforeBootstrap(session);
+            GrantWorldContentStarterBeltBeforeBootstrap(session);
             session.Stage = PeerJoinStage.LoadingBootstrap;
             session.LoadingStartedMs = nowMs;
             session.CatchUpQueue.Clear();

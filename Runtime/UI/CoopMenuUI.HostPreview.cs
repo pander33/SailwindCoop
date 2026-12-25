@@ -16,10 +16,10 @@ namespace SailwindCoop.Runtime
         private int _index;
         internal LocalInstanceSlot.Lease Lease => _lease;
         internal HostPreviewSoloImport Import;
-        internal Audience Audience { get; private set; }
+        internal Audience Audience { get; private set; } = Audience.DirectAndSteamFriends;
         internal bool Lan => Audience == Audience.LanGuests || Audience == Audience.DirectAndSteamFriends;
         internal bool Steam => Audience == Audience.SteamRelayOnly || Audience == Audience.DirectAndSteamFriends;
-        internal bool Advertise;
+        internal bool Advertise = true;
         internal string Port;
         internal string Passcode = "";
         internal int Limit = 4;
@@ -102,6 +102,18 @@ namespace SailwindCoop.Runtime
         private EmbeddedHostStatus _previewStatus;
         private bool _previewHosting;
         private MainMenuExitApproval _previewScope, _previewStop;
+        private string _previewStopNotice = "";
+
+        internal const string HostThisGameLabel = "Host this game";
+        internal const string HostThisGamePrompt = "Your game will be saved and reloaded, then opened to LAN and Steam friends. Save and stop writes the progress back to this save; the old one is kept as a backup.";
+        private HostThisGameOptions _hostThisGameConfirmation;
+        internal HostThisGameOptions ViewHostThisGameConfirmation { get; private set; }
+        internal bool ViewHostThisGameVisible { get; private set; }
+        internal bool ViewCanHostThisGame { get; private set; }
+        internal string ViewHostThisGameReason { get; private set; } = "";
+        internal string ViewHostThisGameStatus { get; private set; } = "";
+        internal bool ViewHostThisGameBusy { get; private set; }
+        internal string PreviewStopNotice => PreviewStopping ? _previewStopNotice : "";
         internal object RecoveryScope { get; private set; }
         internal string RecoveryText { get; private set; }
         private object _confirmRecoveryStop;
@@ -150,8 +162,42 @@ namespace SailwindCoop.Runtime
             _coop.Dedicated?.State == DedicatedClientState.Idle && _coop.EmbeddedHost?.RetainsHostedWorld == false &&
             !_coop.EmbeddedHost.RecoveryRequired && LocalInstanceSlot.ReadActiveOwnerLease() != null;
 
+        // Both menus confirm the exact options captured on the click, not whichever slot
+        // or profile happens to be current on the next Layout/Update.
+        internal void OpenHostThisGameConfirmation()
+        {
+            if (_hostThisGameConfirmation != null || !_coop.IsHostThisGameVisible) return;
+            _hostThisGameConfirmation = _coop.CaptureHostThisGameOptions(out string error);
+            _status = _hostThisGameConfirmation == null ? error : "";
+        }
+
+        internal bool ConfirmHostThisGame(HostThisGameOptions shown)
+        {
+            if (shown == null || !ReferenceEquals(shown, _hostThisGameConfirmation)) return false;
+            CloseHostThisGameConfirmation();
+            bool accepted = _coop.TryHostThisGame(shown, out string error);
+            _status = accepted ? "" : error;
+            return accepted;
+        }
+
+        internal bool CloseHostThisGameConfirmation()
+        {
+            bool open = _hostThisGameConfirmation != null;
+            _hostThisGameConfirmation = null;
+            return open;
+        }
+
         private void SnapshotHostPreview()
         {
+            var stage = _coop.HostThisGameStage;
+            ViewHostThisGameBusy = stage != HostThisGameStage.Idle && stage != HostThisGameStage.Failed;
+            ViewHostThisGameStatus = stage == HostThisGameStage.Idle ? "" : _coop.HostThisGameStatus ?? "";
+            ViewHostThisGameVisible = _coop.IsHostThisGameVisible && !ViewHostThisGameBusy;
+            string reason = "";
+            ViewCanHostThisGame = ViewHostThisGameVisible && _coop.CanHostThisGame(out reason);
+            ViewHostThisGameReason = reason ?? "";
+            if (!ViewHostThisGameVisible) CloseHostThisGameConfirmation();
+            ViewHostThisGameConfirmation = _hostThisGameConfirmation;
             RefreshRelayJoin();
             RecoveryScope = _coop.OwnerReconnectScope;
             if (!ReferenceEquals(RecoveryScope, _confirmRecoveryStop)) _confirmRecoveryStop = null;
@@ -186,6 +232,7 @@ namespace SailwindCoop.Runtime
             CloseHostSetup();
             CloseRelayJoin(_relayJoinWindow);
             if (!CanOfferHostPreview) return;
+            _coop.CancelHostThisGameForTitleAction();
             var lease = LocalInstanceSlot.ReadActiveOwnerLease();
             int revision = _coop.ClientProfileRevision;
             if (!_coop.HostActions.TryListOwnedWorlds(out var worlds, out _status)) return;
@@ -196,6 +243,7 @@ namespace SailwindCoop.Runtime
         internal bool CloseHostSetup()
         {
             bool open = _previewSetup != null || _previewStop != null;
+            open |= CloseHostThisGameConfirmation();
             open |= ClosePreviewRelayInvites();
             if (_previewSetup != null)
             {
@@ -204,6 +252,7 @@ namespace SailwindCoop.Runtime
             }
             _previewSetup = null;
             _previewStop = null;
+            _previewStopNotice = "";
             return open;
         }
 
@@ -221,6 +270,7 @@ namespace SailwindCoop.Runtime
         {
             if (setup == null || !ReferenceEquals(_previewSetup, setup) || setup.Import != null ||
                 !CanOfferHostPreview || !setup.IsCurrent(_coop)) return;
+            _coop.EmbeddedHost.ClearSlotTargetBeforeOrdinaryStart();
             ClosePreviewRelayInvites();
             setup.Import = new HostPreviewSoloImport(setup.Lease, () => setup.IsCurrent(_coop), SaveSlots.currentSlot);
         }
@@ -314,8 +364,10 @@ namespace SailwindCoop.Runtime
                         ? "Saved checkpoint " + generation : error;
                     break;
                 case HostPreviewCommand.ConfirmStop:
+                    if (_previewStop?.Matches(scope) == true) return;
                     ClosePreviewRelayInvites();
                     _previewStop = scope;
+                    _previewStopNotice = CaptureHostedSlotNotice();
                     break;
                 case HostPreviewCommand.Cancel: _previewStop = null; break;
                 case HostPreviewCommand.Stop:
@@ -324,6 +376,29 @@ namespace SailwindCoop.Runtime
                     _status = gateway.TryRequestSaveAndEndSession(out string failure) ? "Saving world..." : failure;
                     break;
             }
+        }
+
+        // Only called by a confirmation-opening action. Neither menu enumerates the
+        // world from its render/snapshot path, and a missing count must not block a stop.
+        internal string CaptureHostedSlotNotice()
+        {
+            var host = _coop.EmbeddedHost;
+            if (host?.SlotTarget == null) return "";
+            try
+            {
+                if (host.TryCountHostedSlotLeftBehind(out int boats, out int items) && (boats > 0 || items > 0))
+                    return boats.ToString(CultureInfo.InvariantCulture) + " boats and " +
+                        items.ToString(CultureInfo.InvariantCulture) + " items stay in the hosted world until you host this save again.";
+            }
+            catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] Could not count what stays in the hosted world: " + e.Message); }
+            return "";
+        }
+
+        private void DrawHostThisGameConfirmation(HostThisGameOptions shown)
+        {
+            GUILayout.Label(HostThisGamePrompt, _text);
+            if (GUILayout.Button(HostThisGameLabel, _primaryButton)) ConfirmHostThisGame(shown);
+            if (GUILayout.Button("Cancel", _smallButton)) CloseHostThisGameConfirmation();
         }
 
         private void DrawHostSetup()
@@ -404,6 +479,7 @@ namespace SailwindCoop.Runtime
             if (PreviewStopping)
             {
                 GUILayout.Label("Save and end this world for all players?", _text);
+                if (PreviewStopNotice.Length != 0) GUILayout.Label(PreviewStopNotice, _muted);
                 Button("Save and stop", HostPreviewCommand.Stop);
                 Button("Cancel", HostPreviewCommand.Cancel);
                 return;

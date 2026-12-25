@@ -105,9 +105,10 @@ foreach ($mod in $doc.mods) {
         throw "Mod '$guid': schema 3 products and offers must be JSON arrays."
     }
     if (!$mod.products -or $mod.products.Count -eq 0) { throw "Mod '$guid' has no products." }
-    if (!$mod.offers -or $mod.offers.Count -eq 0) { throw "Mod '$guid' has no offers." }
+    if (!$schema3 -and (!$mod.offers -or $mod.offers.Count -eq 0)) { throw "Mod '$guid' has no offers." }
 
     $productRows = @()
+    $configRows = @()
     $productKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $repairTargets = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $usedPrefabs = [Collections.Generic.HashSet[int]]::new()
@@ -152,10 +153,26 @@ foreach ($mod in $doc.mods) {
         }
         if ($cap -lt 1 -or $cap -gt 64) { throw "Product '$key' capacity ($cap) must be in 1..64." }
         if ($schema3 -and $kind -eq 'item' -and $box -eq $unit) { $null = $repairTargets.Add($key) }
+        # Mirror WorldContentCatalog.Parse: an elected starter is one durable item.
+        # A missing/false flag contributes no row and cannot replace a shop offer.
+        $starter = $p.PSObject.Properties['starterBelt']
+        if ($null -ne $starter -and $starter.Name -ceq 'starterBelt') {
+            if (!$schema3 -or $starter.Value -isnot [bool]) {
+                throw "Product '$key': starterBelt requires a JSON boolean in schema 3."
+            }
+            if ($starter.Value) {
+                if ($kind -ne 'item' -or $box -ne $unit -or $cap -ne 1) {
+                    throw "Product '$key': starterBelt requires one durable single-item prefab."
+                }
+                $configRows += "starter-belt:$key"
+            }
+        }
         $productRows += ('{0}:{1}:{2}:{3}' -f $key, $box, $unit, $cap)
     }
 
-    $offerRows = @()
+    if ($schema3 -and $mod.offers.Count -eq 0 -and $configRows.Count -eq 0) {
+        throw "Mod '$guid' has no offers or starter belt items."
+    }
     $offerKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($o in $mod.offers) {
         if ($schema3 -and !(Test-CatalogObject $o)) { throw 'Schema 3 offer entry must be a JSON object.' }
@@ -180,16 +197,16 @@ foreach ($mod in $doc.mods) {
         if ($cur -lt 0 -or $cur -gt 3) { throw "Offer '$okey' currency ($cur) must be 0..3." }
         if ($price -lt 1 -or $price -gt 10000000) { throw "Offer '$okey' price ($price) out of range." }
         if ($restock -lt 1000) { throw "Offer '$okey' restockMs ($restock) must be >= 1000." }
-        $offerRows += ('{0}:{1}:{2}:{3}:{4}:{5}' -f $okey, $pkey, $port, $cur, $price, $restock)
+        $configRows += ('{0}:{1}:{2}:{3}:{4}:{5}' -f $okey, $pkey, $port, $cur, $price, $restock)
     }
 
     $recipe = $mod.PSObject.Properties['worldOperation']
     if ($schema3 -and $null -ne $recipe) {
-        $offerRows += Get-RepairConfigRow $recipe.Value $repairTargets $guid
+        $configRows += Get-RepairConfigRow $recipe.Value $repairTargets $guid
     }
 
     $prefabFp = Get-RowFingerprint $productRows
-    $configFp = Get-RowFingerprint $offerRows
+    $configFp = Get-RowFingerprint $configRows
     $prefabHex = $prefabFp.ToString('x8')
     $configHex = $configFp.ToString('x8')
 
