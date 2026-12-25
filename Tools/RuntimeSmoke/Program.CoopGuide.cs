@@ -113,7 +113,13 @@ internal static partial class Program
                 "PreScrollLoad replays pending remote scroll state and refreshes lookText");
             Assert(Calls(Find("CoopGuideScrollPatches", "MakeMatteParchment"), "EnableKeyword"),
                 "MakeMatteParchment enables Standard shader off-keywords for matte parchment");
+            Assert(Calls(Find("CoopGuideScrollPatches", "PreAltActivate"), "NotifyItemStateChanged"),
+                "RMB roll/unroll syncs scroll open state to other players");
+            Assert(Calls(Find("CoopGuideScrollPatches", "TickHeldGuideInput"), "OpenURL"),
+                "Middle-click on held open guide opens full guide URL");
             var renderMethod = Find("CoopGuideScrollRenderer", "RenderAllPages");
+            Assert(Calls(renderMethod, "ConvertMaskToTransparentInk"),
+                "CoopGuideScrollRenderer converts ink mask to transparent alpha overlay");
             int clearTargetIdx = -1, releaseRtIdx = -1;
             for (int i = 0; i < renderMethod.Body.Instructions.Count; i++)
             {

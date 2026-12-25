@@ -15,10 +15,14 @@ namespace SailwindCoop.Runtime
         private const int TexSize = 768;
         private const int RenderLayer = 31;
         private const int WrapColumns = 38;
+        // Sepia ink matching Sailwind's vanilla manual pages, applied over a fully transparent background
+        // so the scroll mesh's own parchment texture shows directly beneath the writing.
+        private const byte InkR = 36;
+        private const byte InkG = 23;
+        private const byte InkB = 13;
 
         private static Font _font;
         private static bool _ownsFont;
-        private static Texture2D _parchment;
         private static Texture2D[] _pages;
         private static string _renderedSignature;
         private static volatile bool _dirty;
@@ -80,11 +84,10 @@ namespace SailwindCoop.Runtime
 
         private static Texture2D[] RenderAllPages(CoopGuideContent.GuidePage[] pages)
         {
-            EnsureFontAndParchment();
+            EnsureFont();
             var result = new Texture2D[pages.Length];
             GameObject rig = null;
             Camera cam = null;
-            Material backdropMat = null;
             RenderTexture rt = null;
             RenderTexture prevActive = RenderTexture.active;
             bool prevFog = RenderSettings.fog;
@@ -122,38 +125,27 @@ namespace SailwindCoop.Runtime
                 cam.farClipPlane = 10f;
                 cam.cullingMask = 1 << RenderLayer;
                 cam.clearFlags = CameraClearFlags.SolidColor;
-                cam.backgroundColor = new Color(0.87f, 0.79f, 0.63f, 1f);
+                // Render dark ink mask on pure white, then convert luminance into straight alpha
+                // with constant sepia ink RGB so the scroll's native texture shows through with zero fringes.
+                cam.backgroundColor = Color.white;
                 cam.allowHDR = false;
                 cam.allowMSAA = false;
                 cam.stereoTargetEye = StereoTargetEyeMask.None;
 
-                Shader unlit = Shader.Find("Unlit/Texture") ?? Shader.Find("Sprites/Default");
-                if (unlit != null && _parchment != null)
-                {
-                    var quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                    UnityEngine.Object.DestroyImmediate(quad.GetComponent<Collider>());
-                    quad.transform.SetParent(rig.transform, false);
-                    quad.transform.localPosition = new Vector3(0f, 0f, 2f);
-                    quad.transform.localScale = new Vector3(6f, 6f, 1f);
-                    quad.layer = RenderLayer;
-                    backdropMat = new Material(unlit) { mainTexture = _parchment };
-                    quad.GetComponent<MeshRenderer>().sharedMaterial = backdropMat;
-                }
-
-                Color inkDark = new Color(0.16f, 0.10f, 0.05f, 1f);
-                Color inkMuted = new Color(0.32f, 0.21f, 0.11f, 1f);
+                Color maskStrong = Color.black;
+                Color maskMuted = new Color(0.22f, 0.22f, 0.22f, 1f);
 
                 TextMesh titleTm = CreateText(rig.transform, "Title", new Vector3(-2.58f, 2.66f, 1f),
-                    TextAnchor.UpperLeft, TextAlignment.Left, 44, 0.058f, inkDark, FontStyle.Bold);
+                    TextAnchor.UpperLeft, TextAlignment.Left, 44, 0.058f, maskStrong, FontStyle.Bold);
                 TextMesh counterTm = CreateText(rig.transform, "Counter", new Vector3(2.58f, 2.62f, 1f),
-                    TextAnchor.UpperRight, TextAlignment.Right, 36, 0.052f, inkMuted, FontStyle.Normal);
+                    TextAnchor.UpperRight, TextAlignment.Right, 36, 0.052f, maskMuted, FontStyle.Normal);
                 TextMesh headingTm = CreateText(rig.transform, "Heading", new Vector3(-2.58f, 2.10f, 1f),
-                    TextAnchor.UpperLeft, TextAlignment.Left, 36, 0.054f, inkDark, FontStyle.Bold);
+                    TextAnchor.UpperLeft, TextAlignment.Left, 36, 0.054f, maskStrong, FontStyle.Bold);
                 TextMesh bodyTm = CreateText(rig.transform, "Body", new Vector3(-2.58f, 1.62f, 1f),
-                    TextAnchor.UpperLeft, TextAlignment.Left, 30, 0.048f, inkDark, FontStyle.Normal);
+                    TextAnchor.UpperLeft, TextAlignment.Left, 30, 0.048f, maskStrong, FontStyle.Normal);
                 bodyTm.lineSpacing = 1.20f;
                 TextMesh footerTm = CreateText(rig.transform, "Footer", new Vector3(0f, -2.66f, 1f),
-                    TextAnchor.LowerCenter, TextAlignment.Center, 28, 0.046f, inkMuted, FontStyle.Italic);
+                    TextAnchor.LowerCenter, TextAlignment.Center, 26, 0.040f, maskMuted, FontStyle.Italic);
 
                 rt = RenderTexture.GetTemporary(TexSize, TexSize, 16, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
                 cam.targetTexture = rt;
@@ -176,6 +168,7 @@ namespace SailwindCoop.Runtime
                     tex.wrapMode = TextureWrapMode.Clamp;
                     tex.filterMode = FilterMode.Bilinear;
                     tex.ReadPixels(new Rect(0, 0, TexSize, TexSize), 0, 0, false);
+                    ConvertMaskToTransparentInk(tex);
                     tex.Apply(true, false);
                     result[i] = tex;
                 }
@@ -197,11 +190,46 @@ namespace SailwindCoop.Runtime
                 RenderSettings.fog = prevFog;
                 RenderTexture.active = prevActive;
                 if (rt != null) RenderTexture.ReleaseTemporary(rt);
-                if (backdropMat != null) UnityEngine.Object.DestroyImmediate(backdropMat);
                 if (rig != null) UnityEngine.Object.DestroyImmediate(rig);
             }
 
             return result;
+        }
+
+        private static void ConvertMaskToTransparentInk(Texture2D tex)
+        {
+            Color32[] pixels = tex.GetPixels32();
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                Color32 p = pixels[i];
+                int lum = (p.r + p.g + p.b) / 3;
+                int alpha = 255 - lum;
+                if (alpha < 2) alpha = 0;
+                pixels[i] = new Color32(InkR, InkG, InkB, (byte)alpha);
+            }
+
+            // Subtle horizontal ink rules separating header/body and body/footer (no panel border).
+            DrawHorizontalRule(pixels, TexSize, yStart: 670, thickness: 2, xStart: 64, xEnd: TexSize - 64, alpha: 155);
+            DrawHorizontalRule(pixels, TexSize, yStart: 87, thickness: 2, xStart: 64, xEnd: TexSize - 64, alpha: 155);
+
+            tex.SetPixels32(pixels);
+        }
+
+        private static void DrawHorizontalRule(Color32[] pixels, int size, int yStart, int thickness, int xStart, int xEnd, byte alpha)
+        {
+            int yEnd = Math.Min(size, yStart + thickness);
+            int minX = Math.Max(0, xStart);
+            int maxX = Math.Min(size, xEnd);
+            for (int y = Math.Max(0, yStart); y < yEnd; y++)
+            {
+                int row = y * size;
+                for (int x = minX; x < maxX; x++)
+                {
+                    int idx = row + x;
+                    if (pixels[idx].a < alpha)
+                        pixels[idx] = new Color32(InkR, InkG, InkB, alpha);
+                }
+            }
         }
 
         // Loop until all 5 (size, style) buckets settle into the dynamic atlas with zero rebuilds,
@@ -225,7 +253,7 @@ namespace SailwindCoop.Runtime
                     _font.RequestCharactersInTexture(counters, 36, FontStyle.Normal);
                     _font.RequestCharactersInTexture(headings, 36, FontStyle.Bold);
                     _font.RequestCharactersInTexture(bodies, 30, FontStyle.Normal);
-                    _font.RequestCharactersInTexture(CoopGuideContent.Footer, 28, FontStyle.Italic);
+                    _font.RequestCharactersInTexture(CoopGuideContent.Footer, 26, FontStyle.Italic);
                     if (!rebuilt) break;
                 }
             }
@@ -255,7 +283,7 @@ namespace SailwindCoop.Runtime
             return tm;
         }
 
-        private static void EnsureFontAndParchment()
+        private static void EnsureFont()
         {
             if (_font == null)
             {
@@ -279,60 +307,6 @@ namespace SailwindCoop.Runtime
                     _font = Resources.GetBuiltinResource<Font>("Arial.ttf");
                 }
             }
-
-            if (_parchment == null)
-            {
-                _parchment = BuildParchmentBackdrop(384, 384);
-            }
-        }
-
-        private static Texture2D BuildParchmentBackdrop(int width, int height)
-        {
-            var tex = new Texture2D(width, height, TextureFormat.RGBA32, false);
-            tex.name = "CoopGuideParchmentBackdrop";
-            tex.hideFlags = HideFlags.HideAndDontSave;
-            tex.wrapMode = TextureWrapMode.Clamp;
-
-            var pixels = new Color32[width * height];
-            for (int y = 0; y < height; y++)
-            {
-                float ny = (float)y / (height - 1);
-                float edgeY = Mathf.Min(ny, 1f - ny);
-                for (int x = 0; x < width; x++)
-                {
-                    float nx = (float)x / (width - 1);
-                    float edgeX = Mathf.Min(nx, 1f - nx);
-                    float edge = Mathf.Min(edgeX, edgeY);
-
-                    float vignette = Mathf.Clamp01(edge / 0.08f);
-                    float grain = (((x * 73856093) ^ (y * 19349663)) & 255) / 255f - 0.5f;
-                    float shade = 0.88f + 0.12f * vignette + grain * 0.025f;
-
-                    float r = 0.89f * shade;
-                    float g = 0.80f * shade;
-                    float b = 0.63f * shade;
-
-                    bool outerBorder = (x == 12 || x == width - 13) && y >= 12 && y <= height - 13
-                        || (y == 12 || y == height - 13) && x >= 12 && x <= width - 13;
-                    bool headerRule = y == height - 52 && x >= 22 && x <= width - 23;
-                    bool footerRule = y == 42 && x >= 22 && x <= width - 23;
-                    if (outerBorder || headerRule || footerRule)
-                    {
-                        r *= 0.68f;
-                        g *= 0.63f;
-                        b *= 0.56f;
-                    }
-
-                    pixels[y * width + x] = new Color32(
-                        (byte)Mathf.Clamp(Mathf.RoundToInt(r * 255f), 0, 255),
-                        (byte)Mathf.Clamp(Mathf.RoundToInt(g * 255f), 0, 255),
-                        (byte)Mathf.Clamp(Mathf.RoundToInt(b * 255f), 0, 255),
-                        255);
-                }
-            }
-            tex.SetPixels32(pixels);
-            tex.Apply(false, true);
-            return tex;
         }
 
         internal static void Dispose()
@@ -343,11 +317,6 @@ namespace SailwindCoop.Runtime
                 for (int i = 0; i < _pages.Length; i++)
                     if (_pages[i] != null) UnityEngine.Object.Destroy(_pages[i]);
                 _pages = null;
-            }
-            if (_parchment != null)
-            {
-                UnityEngine.Object.Destroy(_parchment);
-                _parchment = null;
             }
             if (_ownsFont && _font != null)
             {

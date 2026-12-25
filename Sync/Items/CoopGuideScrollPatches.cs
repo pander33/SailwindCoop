@@ -13,7 +13,7 @@ namespace SailwindCoop.Sync
     /// - Supplies rendered pages before ShipItemScroll.OnLoad indexes past the vanilla directory.
     /// - Repairs LODGroup bounds when reconstructed hidden on a belt (scale 0).
     /// - Marks the guide opened on local pickup to dismiss the one-time belt notice.
-    /// - Opens the full guide URL on right-click while held locally.
+    /// - Rolls/unrolls the held scroll on right-click and opens the full guide URL on middle-click.
     /// - Prevents selling/destroying the zero-value guide at shopkeepers (vanilla and Economy Overhaul).
     /// </summary>
     internal static class CoopGuideScrollPatches
@@ -54,6 +54,8 @@ namespace SailwindCoop.Sync
                 m => harmony.Patch(m, postfix: new HarmonyMethod(typeof(CoopGuideScrollPatches), nameof(PostAddLodGroup))));
             hooks.Install(typeof(ShipItemScroll), "OnPickup", Type.EmptyTypes,
                 m => harmony.Patch(m, postfix: new HarmonyMethod(typeof(CoopGuideScrollPatches), nameof(PostScrollPickup))));
+            hooks.Install(typeof(ShipItemScroll), "OnScroll", new[] { typeof(float) },
+                m => harmony.Patch(m, prefix: new HarmonyMethod(typeof(CoopGuideScrollPatches), nameof(PreScrollWheel))));
             hooks.Install(typeof(ShipItem), "OnAltActivate", Type.EmptyTypes,
                 m => harmony.Patch(m, prefix: new HarmonyMethod(typeof(CoopGuideScrollPatches), nameof(PreAltActivate))));
             hooks.Install(typeof(Shopkeeper), "OnTriggerEnter", new[] { typeof(Collider) },
@@ -137,7 +139,7 @@ namespace SailwindCoop.Sync
                 FTutorial?.SetValue(__instance, false);
 
                 __instance.name = CoopGuideContent.Title;
-                __instance.description = "Right-click to open the full guide.";
+                __instance.description = "RMB: roll up. Middle-click: open full guide.";
                 __instance.value = 0;
 
                 bool held = __instance.held != null;
@@ -217,6 +219,21 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static bool PreScrollWheel(ShipItemScroll __instance)
+        {
+            try
+            {
+                if (!IsGuide(__instance)) return true;
+                if (FPageRenderer?.GetValue(__instance) is Renderer page && !page.enabled)
+                    return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[CoopGuide] PreScrollWheel failed: " + e.Message);
+            }
+            return true;
+        }
+
         private static bool PreAltActivate(ShipItem __instance)
         {
             try
@@ -226,13 +243,33 @@ namespace SailwindCoop.Sync
                 if (!__instance.sold || __instance.held == null || __instance.held.GetHeldItem() != __instance)
                     return true;
 
-                float now = Time.unscaledTime;
-                if (now - _lastOpenUrlAt >= OpenUrlCooldownSec)
+                var scroll = (ShipItemScroll)__instance;
+                var page = FPageRenderer?.GetValue(scroll) as Renderer;
+                var filter = FFilter?.GetValue(scroll) as MeshFilter ?? scroll.GetComponent<MeshFilter>();
+                var openMesh = FOpenMesh?.GetValue(scroll) as Mesh;
+                var closedMesh = FClosedMesh?.GetValue(scroll) as Mesh;
+
+                bool currentlyOpen = page != null && page.enabled;
+                if (currentlyOpen)
                 {
-                    _lastOpenUrlAt = now;
-                    try { UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1f); } catch { }
-                    Application.OpenURL(CoopGuideContent.GuideUrl);
+                    page.enabled = false;
+                    if (filter != null && closedMesh != null) filter.sharedMesh = closedMesh;
+                    if (FArrowUp?.GetValue(scroll) is GameObject up) up.SetActive(false);
+                    if (FArrowDown?.GetValue(scroll) is GameObject down) down.SetActive(false);
+                    try { UISoundPlayer.instance?.PlayCloseSound(); } catch { }
                 }
+                else
+                {
+                    if (page != null) page.enabled = true;
+                    if (filter != null && openMesh != null) filter.sharedMesh = openMesh;
+                    int cur = FCurrentPage?.GetValue(scroll) is int c ? c : 0;
+                    int count = FPageCount?.GetValue(scroll) is int n ? n : 0;
+                    if (FArrowUp?.GetValue(scroll) is GameObject up) up.SetActive(cur > 0);
+                    if (FArrowDown?.GetValue(scroll) is GameObject down) down.SetActive(cur < count - 1);
+                    try { UISoundPlayer.instance?.PlayOpenSound(); } catch { }
+                }
+
+                ItemSync.Instance?.NotifyItemStateChanged(scroll, currentlyOpen ? "guide-roll" : "guide-unroll");
                 return false;
             }
             catch (Exception e)
@@ -240,6 +277,29 @@ namespace SailwindCoop.Sync
                 Plugin.Logger?.LogWarning("[CoopGuide] PreAltActivate failed: " + e.Message);
                 return true;
             }
+        }
+
+        internal static void TickHeldGuideInput(bool inputAllowed)
+        {
+            if (!inputAllowed || InteractionContext.Suppressed) return;
+            if (!GameState.playing || GameState.currentlyLoading || GameState.inCursorMenu || GameState.inBed != null)
+                return;
+            if (!Input.GetMouseButtonDown(2)) return;
+
+            ShipItem held = ItemSync.Instance?.LocalHeldItem;
+            if (!(held is ShipItemScroll scroll) || !IsGuide(scroll) ||
+                !scroll.sold || scroll.held == null || scroll.held.GetHeldItem() != scroll)
+                return;
+
+            // Only open the browser while the scroll is unrolled for reading.
+            if (FPageRenderer?.GetValue(scroll) is Renderer page && !page.enabled)
+                return;
+
+            float now = Time.unscaledTime;
+            if (now - _lastOpenUrlAt < OpenUrlCooldownSec) return;
+            _lastOpenUrlAt = now;
+            try { UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1f); } catch { }
+            Application.OpenURL(CoopGuideContent.GuideUrl);
         }
 
         private static ShipItem ResolveColliderItem(Collider other)

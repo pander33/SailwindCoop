@@ -976,6 +976,16 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger.ReportError("[Coop] Money hand failed", e, ref _moneyHandFailures);
             }
 
+            try
+            {
+                bool guideInputAllowed = !CoopMenuOpen && !_emoteWheel.IsOpen && !_moneyHand.IsOffering;
+                CoopGuideScrollPatches.TickHeldGuideInput(guideInputAllowed);
+            }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.LogWarning("[CoopGuide] Held guide input failed: " + e.Message);
+            }
+
             try { TickSteamJoin(); }
             catch (System.Exception e)
             {
