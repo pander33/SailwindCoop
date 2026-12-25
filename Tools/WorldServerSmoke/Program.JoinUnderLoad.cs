@@ -18,7 +18,7 @@ internal static partial class Program
         try
         {
             var elapsed = Stopwatch.StartNew();
-            Console.WriteLine("load_s trade_s first retry1 retry2 retry3 failed buys sales applied_cut");
+            Console.WriteLine("load_s trade_s first retry1 retry2 retry3 failed buys sales refreshes");
             foreach (int load in new[] { 20, 40, 90 })
                 foreach (int period in new[] { 2, 10, 30 })
                     MeasureJoinCell(root.FullName, load, period);
@@ -66,8 +66,7 @@ internal static partial class Program
             player.SupportPos = port.Anchor;
         }
         host.Economy.ResolveActiveWallet(host.Database.Players[trader.PlayerId], out _)[0] = 100000000;
-        int cuts = 0;
-        host.LogSink = line => { if (line.Contains("Resnapshot cause=applied-cut ")) cuts++; };
+        int refreshes = 0;
 
         bool Join(uint sid, ClientIdentity identity, Action loadScene)
         {
@@ -83,13 +82,29 @@ internal static partial class Program
                 ScopedSceneReady(host, key);
                 Assert(ScopedAuthorityWire.TryFence(Msg(ScopedAuthorityOp.JoinFence), out var fence) &&
                     fence.Key.Equals(key), "missing scoped scene fence");
-                int before = cuts;
                 loadScene?.Invoke();
                 ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
-                live = Msg(ScopedAuthorityOp.LiveGranted) != null;
+                var refreshEnv = Msg(ScopedAuthorityOp.JoinRefresh);
+                var grantEnv = Msg(ScopedAuthorityOp.LiveGranted);
                 bool reset = ScopedAuthorityWire.TryKey(Msg(ScopedAuthorityOp.Resnapshot), out var replacement) && replacement.Equals(key);
-                Assert(live != reset && (host.Sessions.ById[sid].Stage == PeerJoinStage.Playing) == live &&
-                    cuts == before + (reset ? 1 : 0), "unclassified response; not a trade-induced resnapshot");
+                live = grantEnv != null;
+                if (refreshEnv != null)
+                {
+                    Assert(ScopedAuthorityWire.TryFence(refreshEnv, out var refreshFence) &&
+                        refreshFence.Key.Equals(key) && refreshFence.Bubble == fence.Bubble && refreshFence.Epoch == fence.Epoch &&
+                        ScopedAuthorityWire.TryFence(grantEnv, out var grantedFence) && grantedFence.Equals(refreshFence) &&
+                        wire.Sent.Count(x => x.SessionId == sid && x.Msg is JoinBootstrapEndMsg e && e.Ok) == 2 &&
+                        wire.Sent.Count(x => x.SessionId == sid && x.Msg is CatchUpBarrierMsg) == 6,
+                        "invalid refresh sequence under load");
+                    refreshes++;
+                }
+                else if (live)
+                {
+                    Assert(ScopedAuthorityWire.TryFence(grantEnv, out var grantedFence) && grantedFence.Equals(fence),
+                        "quiet grant fence mismatch");
+                }
+                Assert(live && !reset && host.Sessions.ById[sid].Stage == PeerJoinStage.Playing,
+                    "join under load must admit without resnapshot");
             });
             Assert(!denied, "unexpected handshake rejection: " + string.Join("; ", wire.Disconnects.Select(x => x.Detail)));
             return live;
@@ -156,7 +171,7 @@ internal static partial class Program
             }
             counts[attempt]++;
         }
-        Assert(counts.Sum() == 20 && buys > 0 && sales > 0, "20 classified joins and both types of trade required");
-        Console.WriteLine($"{load,6} {period,7} {string.Join(" ", counts)} {buys} {sales} {cuts}");
+        Assert(counts.Sum() == 20 && counts[0] == 20 && buys > 0 && sales > 0, "all 20 joins must succeed on the first attempt with both types of trade");
+        Console.WriteLine($"{load,6} {period,7} {string.Join(" ", counts)} {buys} {sales} {refreshes}");
     }
 }

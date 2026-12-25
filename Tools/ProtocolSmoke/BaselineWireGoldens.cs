@@ -117,7 +117,7 @@ namespace ProtocolSmoke
             CheckFlagSlots<HelloExtClientFeatures>(failures);
             CheckUniqueIds<WorldAdminSubType>(failures);
             int version = Protocol.Version;
-            if (version != 146) failures.Add("WorldServer baseline transport contract changed");
+            if (version != 147) failures.Add("WorldServer baseline transport contract changed");
         }
 
         private static void CheckFlagSlots<T>(List<string> failures) where T : Enum

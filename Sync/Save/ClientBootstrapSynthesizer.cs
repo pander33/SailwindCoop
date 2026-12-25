@@ -220,6 +220,7 @@ namespace SailwindCoop.Sync
         private int _bootstrapRawBytes;
         private uint _bootstrapCrc32;
         private byte[] _cachedTemplateBytes;
+        private bool _refreshReceived;
 
         public string CacheRootDir => Path.Combine(Paths.BepInExRootPath, "cache", "SailwindCoop", "templates");
         public bool TemplateReady => _cachedTemplateBytes != null;
@@ -394,6 +395,7 @@ namespace SailwindCoop.Sync
             _templateChunks.Clear();
             _cachedTemplateBytes = null;
             BootstrapReady = false;
+            _refreshReceived = false;
             LastError = "";
             if (ack.TemplateRawBytes <= 0 || ack.TemplateRawBytes > MaxTemplateBytes || string.IsNullOrEmpty(_expectedTemplateSha))
             {
@@ -498,6 +500,112 @@ namespace SailwindCoop.Sync
                 _bootstrapChunks.Clear();
                 LastError = "Invalid world bootstrap chunk.";
             }
+        }
+
+        internal bool OnJoinRefreshBegin(JoinBootstrapBeginMsg msg)
+        {
+            if (msg == null || msg.SessionId != _bootstrapSessionId || !TemplateReady ||
+                !BootstrapReady || _refreshReceived || _bootstrapChunks.Active ||
+                msg.TotalBytes <= 0 || msg.TotalBytes > MaxPackedBytes ||
+                msg.RawBytes < msg.TotalBytes || msg.RawBytes > MaxRawBytes ||
+                !JoinChunkBuffer.ValidCount(msg.TotalBytes, msg.ChunkCount))
+            {
+                _bootstrapChunks.Clear();
+                LastError = "Invalid world bootstrap header.";
+                return false;
+            }
+            _bootstrapBaselineTick = msg.BaselineTick;
+            _bootstrapRawBytes = msg.RawBytes;
+            _bootstrapCrc32 = msg.PayloadCrc32;
+            _bootstrapChunks.Begin(msg.TotalBytes, msg.ChunkCount);
+            LastError = "";
+            return true;
+        }
+
+        internal bool OnJoinRefreshChunk(JoinBootstrapChunkMsg msg)
+        {
+            if (msg == null || msg.SessionId != _bootstrapSessionId || !BootstrapReady || _refreshReceived ||
+                !_bootstrapChunks.Append(msg.ChunkIndex, msg.Data))
+            {
+                _bootstrapChunks.Clear();
+                LastError = "Invalid world bootstrap chunk.";
+                return false;
+            }
+            return true;
+        }
+
+        internal bool OnJoinRefreshEnd(JoinBootstrapEndMsg msg, out JoinBootstrapData decoded)
+        {
+            decoded = null;
+            if (msg == null || msg.SessionId != _bootstrapSessionId || msg.BaselineTick != _bootstrapBaselineTick ||
+                !msg.Ok || !BootstrapReady || _refreshReceived)
+            {
+                _bootstrapChunks.Clear();
+                LastError = msg != null && !msg.Ok && !string.IsNullOrEmpty(msg.Error)
+                    ? msg.Error : "Invalid world bootstrap end.";
+                return false;
+            }
+
+            byte[] raw;
+            try
+            {
+                if (!_bootstrapChunks.FinishPayload(_bootstrapRawBytes, out raw))
+                    raw = null;
+            }
+            catch (Exception e)
+            {
+                LastError = "Bootstrap decompression failed: " + e.Message;
+                return false;
+            }
+
+            if (raw == null)
+            {
+                LastError = "Incomplete bootstrap chunks";
+                return false;
+            }
+
+            if (Crc32.Compute(raw) != _bootstrapCrc32)
+            {
+                LastError = "Bootstrap CRC-32 mismatch";
+                return false;
+            }
+
+            try
+            {
+                decoded = JoinBootstrapCodec.Decode(raw);
+            }
+            catch (Exception e)
+            {
+                decoded = null;
+                LastError = "Bootstrap decode failed: " + e.Message;
+                return false;
+            }
+
+            if (_expectedWorldEpoch != 0UL && !MatchesDedicatedBootstrap(decoded, _expectedWorldId, _expectedWorldEpoch))
+            {
+                decoded = null;
+                LastError = "Dedicated world changed during loading. Rejoin to load the latest world.";
+                return false;
+            }
+
+            if (decoded?.Player == null || decoded.BaselineTick != _bootstrapBaselineTick ||
+                decoded.Player.PlayerId == Guid.Empty || decoded.Player.PlayerId != LastBootstrap?.Player?.PlayerId)
+            {
+                decoded = null;
+                LastError = "Invalid world bootstrap identity or baseline.";
+                return false;
+            }
+            _refreshReceived = true;
+            LastError = "";
+            return true;
+        }
+
+        internal void AcceptRefreshBootstrap(JoinBootstrapData refresh)
+        {
+            if (refresh == null) return;
+            LastBootstrap = refresh;
+            AppliedBaselineTick = refresh.BaselineTick;
+            _deferredSceneItems = null;
         }
 
         public bool OnJoinBootstrapEnd(JoinBootstrapEndMsg msg, int coopSlot, Action<INetMessage, DeliveryMethod> send)
@@ -1792,6 +1900,68 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal static bool TryResolveFreshJoinSpawnPose(
+            JoinBootstrapData bootstrap,
+            out Vector3 worldPos,
+            out Quaternion worldRot,
+            out ushort targetBoatIndex)
+        {
+            targetBoatIndex = 0;
+            PlayerRecord player = bootstrap?.Player;
+            worldPos = player != null ? player.SupportPos : Vector3.zero;
+            worldRot = player != null ? SanitizeRotation(player.SupportRot) : Quaternion.identity;
+            if (bootstrap == null || player == null)
+                return false;
+
+            if (player.SupportKind == SupportAnchorKind.Vessel)
+            {
+                bool matchedVessel = false;
+                if (bootstrap.Vessels != null)
+                {
+                    for (int i = 0; i < bootstrap.Vessels.Count; i++)
+                    {
+                        VesselRecord vr = bootstrap.Vessels[i];
+                        if (vr != null && (vr.VesselId == player.SupportVesselId ||
+                            (player.SupportBoatIndex > 0 && vr.BoatIndex == player.SupportBoatIndex)))
+                        {
+                            Vector3 hullLocal = HasValidDeckOffset(player.SupportPos)
+                                ? player.SupportPos
+                                : new Vector3(0f, 2f, 0f);
+                            ResolveVesselSpawnPose(vr, hullLocal, player.SupportRot, out worldPos, out worldRot);
+                            targetBoatIndex = vr.BoatIndex;
+                            matchedVessel = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matchedVessel)
+                {
+                    ResolveFallbackPierPose(player.SupportSceneKey, out worldPos, out worldRot);
+                    targetBoatIndex = 0;
+                    return true;
+                }
+            }
+            else if (!WorldServerHost.IsFinite(worldPos) || worldPos == Vector3.zero)
+            {
+                ResolveFallbackPierPose(player.SupportSceneKey, out worldPos, out worldRot);
+                targetBoatIndex = 0;
+                return true;
+            }
+
+            return true;
+        }
+
+        private static void ResolveFallbackPierPose(string supportSceneKey, out Vector3 dockPos, out Quaternion dockRot)
+        {
+            int region = 0;
+            if (!string.IsNullOrEmpty(supportSceneKey))
+            {
+                if (supportSceneKey.IndexOf("Emerald", StringComparison.OrdinalIgnoreCase) >= 0) region = 1;
+                else if (supportSceneKey.IndexOf("Aestrin", StringComparison.OrdinalIgnoreCase) >= 0) region = 2;
+            }
+            WorldDatabase.GetRegionStarterSpec(region, out _, out _, out _, out dockPos, out dockRot, out _, out _, out _, out _, out _);
+        }
+
         private static bool HasValidDeckOffset(Vector3 pos)
         {
             if (float.IsNaN(pos.x) || float.IsNaN(pos.y) || float.IsNaN(pos.z) ||
@@ -2119,6 +2289,7 @@ namespace SailwindCoop.Sync
             _bootstrapRawBytes = 0;
             _bootstrapCrc32 = 0u;
             BootstrapReady = false;
+            _refreshReceived = false;
             LastBootstrap = null;
             _deferredSceneItems = null;
             LastSynthesizedSaveBytes = null;

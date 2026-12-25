@@ -53,11 +53,14 @@ namespace SailwindCoop.WorldServer
                 ScopedAuthorityWire.Key(ScopedAuthorityOp.JoinBegin, s.ScopedJoin));
         }
 
-        // Keep the advertised cut immutable. Advance a separate server proof
-        // cursor across contiguous writes proven invisible or reliably projected.
-        private bool VerifyScopedJoinCut(WorldClientSession s) => RequiresScopedAuthorityV1 &&
+        // Split join scope identity (immutable per join) from journal proof so an
+        // unproven write settles via one in-place refresh at JoinApplied rather than
+        // restarting the scene load.
+        private bool VerifyScopedJoinScope(WorldClientSession s) => RequiresScopedAuthorityV1 &&
             s.ScopedJoin.IsValid && s.ScopedJoin.Run == _scopedRunId && s.ScopedJoin.Session == s.SessionId &&
-            s.ScopedJoin.Subscription == s.SubscriptionId && s.ScopedJoin.WorldEpoch == Database.WorldEpoch &&
+            s.ScopedJoin.Subscription == s.SubscriptionId && s.ScopedJoin.WorldEpoch == Database.WorldEpoch;
+
+        private bool TryProveScopedJoinJournal(WorldClientSession s) =>
             Economy.TryAdvanceScopedPrivateJoinCut(s.PlayerId, ref s.ScopedCoveredOperation, ref s.ScopedCoveredRevision);
 
         private bool VerifyScopedBootstrapReady(WorldClientSession s, ClientBootstrapReadyMsg ready)
@@ -66,19 +69,24 @@ namespace SailwindCoop.WorldServer
             if (NativeLampSocketRuntime && !s.NativeLampModeConfirmed) return false;
             if (s.ScopedResnapshotSent || ready.SessionId != s.ScopedJoin.Session ||
                 ready.AppliedBaselineTick != s.ScopedJoin.Tick) return false;
-            if (VerifyScopedJoinCut(s)) return true;
-            RequestScopedResnapshot(s, "bootstrap-cut");
-            return false;
+            if (!VerifyScopedJoinScope(s))
+            {
+                RequestScopedResnapshot(s, "bootstrap-cut");
+                return false;
+            }
+            TryProveScopedJoinJournal(s);
+            return true;
         }
 
         private bool PublishScopedJoinFence(WorldClientSession s, uint interactive, uint market, uint bulk)
         {
             if (!RequiresScopedAuthorityV1) return true;
-            if (s.ScopedResnapshotSent || !VerifyScopedJoinCut(s))
+            if (s.ScopedResnapshotSent || !VerifyScopedJoinScope(s))
             {
                 RequestScopedResnapshot(s, "fence-cut");
                 return false;
             }
+            TryProveScopedJoinJournal(s);
             var fence = new ScopedJoinFence(s.ScopedJoin, s.Routing.BubbleId, s.Routing.BubbleEpoch, interactive, market, bulk);
             if (!fence.IsValid)
             {
@@ -196,7 +204,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if (s.Stage != PeerJoinStage.WaitingCatchUpAck) return;
-            if (!VerifyScopedJoinCut(s))
+            if (!VerifyScopedJoinScope(s))
             {
                 RequestScopedResnapshot(s, "applied-cut");
                 return;
@@ -210,9 +218,14 @@ namespace SailwindCoop.WorldServer
             // A replaced cut is not recoverable that way, so check scope first.
             if (NativeLampSocketRuntime && !HasAppliedNativeLampScope(s)) return;
             if (!ContinueEmbeddedReadyJoin(s)) return;
-            s.ScopedGrantSent = true;
-            SendScopedLiveGrant(s, applied);
-            CompleteJoinAdmission(s, CurrentLogicMs());
+            if (TryProveScopedJoinJournal(s))
+            {
+                s.ScopedGrantSent = true;
+                SendScopedLiveGrant(s, applied);
+                CompleteJoinAdmission(s, CurrentLogicMs());
+                return;
+            }
+            SendScopedJoinRefresh(s, applied);
         }
 
         private void SendScopedLiveGrant(WorldClientSession s, ScopedJoinFence fence) =>

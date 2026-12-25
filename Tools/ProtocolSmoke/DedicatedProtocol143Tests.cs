@@ -18,8 +18,8 @@ namespace ProtocolSmoke
             INetMessage Decode(byte[] packet)
                 => Protocol.ReadBody((MsgType)packet[0], new NetDataReader(packet, 1, packet.Length));
 
-            Assert(Protocol.CanJoinAdvertised(146, worldServer: true) && !Protocol.CanJoinAdvertised(145, worldServer: true) &&
-                !Protocol.CanJoinAdvertised(146, worldServer: false) && !Protocol.CanJoinAdvertised(145, worldServer: false),
+            Assert(Protocol.CanJoinAdvertised(147, worldServer: true) && !Protocol.CanJoinAdvertised(146, worldServer: true) &&
+                !Protocol.CanJoinAdvertised(147, worldServer: false) && !Protocol.CanJoinAdvertised(146, worldServer: false),
                 "only a WorldServer of this version can be joined");
             var probe = new HelloExtMsg
             {

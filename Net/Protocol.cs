@@ -67,7 +67,8 @@ namespace SailwindCoop.Net
         // 144: signed key exchange before login (198..199) and encrypted datagrams.
         // 145: built-in Co-op Guide scroll on player belt (prefab 91, reserved amount 100).
         // 146: one-time 0.14.x guest character import in SpawnOptions and SpawnSelect.
-        public const int Version = 146; // Dedicated / EmbeddedHost.
+        // 147: scoped join refresh on a loaded scene (ScopedAuthorityOp.JoinRefresh = 212).
+        public const int Version = 147; // Dedicated / EmbeddedHost.
         internal const int DedicatedFieldsVersion = 143;
         /// <summary>Can this build join an advertised host? Only a WorldServer of the same version.</summary>
         internal static bool CanJoinAdvertised(int version, bool worldServer) => worldServer && version == Version;

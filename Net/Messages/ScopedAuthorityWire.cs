@@ -13,6 +13,7 @@ namespace SailwindCoop.Net
         LeasePrepare = 205,
         LeaseReady = 206,
         LeaseGranted = 207,
+        JoinRefresh = 212,
     }
 
     // One authenticated connection and immutable bootstrap cut. The routing
@@ -129,8 +130,9 @@ namespace SailwindCoop.Net
         internal const int MaxQueuedMessages = 4096;
         internal const int MaxQueuedBytes = 8 * 1024 * 1024;
 
-        internal static bool IsScoped(ushort op) => op >= (ushort)ScopedAuthorityOp.JoinBegin &&
-            op <= (ushort)ScopedAuthorityOp.LeaseGranted;
+        internal static bool IsScoped(ushort op) =>
+            (op >= (ushort)ScopedAuthorityOp.JoinBegin && op <= (ushort)ScopedAuthorityOp.LeaseGranted) ||
+            op == (ushort)ScopedAuthorityOp.JoinRefresh;
         internal static bool FromClient(ushort op) => op == (ushort)ScopedAuthorityOp.JoinApplied ||
             op == (ushort)ScopedAuthorityOp.LeaseReady;
 

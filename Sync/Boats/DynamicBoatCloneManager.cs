@@ -36,6 +36,9 @@ namespace SailwindCoop.Sync
 
         private static readonly Dictionary<int, CloneEntry> _clones = new Dictionary<int, CloneEntry>();
         private static readonly BoatPrototypePool _prototypePool = new BoatPrototypePool();
+        // Only a berth conflict expires when its occupying hull moves. Storage needs an explicit restore.
+        private static readonly HashSet<ushort> _conflictHiddenStarters = new HashSet<ushort>();
+        private static readonly ushort[] StarterIndices = { 10, 40, 90 };
         private static readonly Dictionary<ushort, bool> _hiddenStoredVanillaBoats = new Dictionary<ushort, bool>();
         private static bool _anySaveLoadedInScene;
         private static int _nextOverflowChildSlot = OverflowChildSlotStart;
@@ -99,6 +102,7 @@ namespace SailwindCoop.Sync
             SaveLoadManager slm = SaveLoadManager.instance;
             var hidden = new List<KeyValuePair<ushort, bool>>(_hiddenStoredVanillaBoats);
             _hiddenStoredVanillaBoats.Clear();
+            _conflictHiddenStarters.Clear();
             if (slm != null)
             {
                 for (int i = 0; i < hidden.Count; i++)
@@ -121,6 +125,7 @@ namespace SailwindCoop.Sync
 
         private static bool UnhideStoredVanillaVessel(ushort boatIndex, SaveableObject so)
         {
+            _conflictHiddenStarters.Remove(boatIndex);
             bool wasTracked = _hiddenStoredVanillaBoats.TryGetValue(boatIndex, out bool prevKinematic);
             if (wasTracked)
                 _hiddenStoredVanillaBoats.Remove(boatIndex);
@@ -148,10 +153,8 @@ namespace SailwindCoop.Sync
                 return;
             var coopInst = Runtime.CoopBehaviour.Instance;
             var shipyard = coopInst != null ? coopInst.Shipyard : null;
-            int[] starterIndices = new[] { 10, 40, 90 };
-            for (int si = 0; si < starterIndices.Length; si++)
+            foreach (ushort sceneIdx in StarterIndices)
             {
-                int sceneIdx = starterIndices[si];
                 if (sceneIdx == excludeBoatIndex)
                     continue;
                 SaveableObject so = SaveLoadManager.instance.GetObject(sceneIdx);
@@ -164,15 +167,24 @@ namespace SailwindCoop.Sync
                 float dx = realPos.x - vanillaReal.x;
                 float dz = realPos.z - vanillaReal.z;
                 // Only hide when occupying the same pier berth (< 7m); Neverdin Berth 0 & 1 are 8.1m apart across the pier.
-                if (dx * dx + dz * dz < 7.0f * 7.0f)
-                    HideStoredVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
+                if (SameStarterBerth(dx, dz))
+                    HideForStarterConflict(sceneIdx, so, pb, shipyard);
             }
+        }
+
+        private static bool SameStarterBerth(float dx, float dz) => dx * dx + dz * dz < 7f * 7f;
+
+        private static void HideForStarterConflict(ushort index, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
+        {
+            if (_hiddenStoredVanillaBoats.ContainsKey(index)) return;
+            HideStoredVanillaVessel(index, so, pb, shipyard);
+            _conflictHiddenStarters.Add(index);
         }
 
         internal static void HideConflictingUnownedStarterVanillaVessels(IList<VesselRecord> vessels)
         {
             if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading ||
-                vessels == null || vessels.Count == 0 || !CoordSpace.Ready)
+                vessels == null || !CoordSpace.Ready)
                 return;
             var activeVanilla = new HashSet<int>();
             for (int i = 0; i < vessels.Count; i++)
@@ -183,31 +195,19 @@ namespace SailwindCoop.Sync
             }
             var coopInst = Runtime.CoopBehaviour.Instance;
             var shipyard = coopInst != null ? coopInst.Shipyard : null;
-            int[] starterIndices = new[] { 10, 40, 90 };
-            for (int si = 0; si < starterIndices.Length; si++)
+            foreach (ushort sceneIdx in StarterIndices)
             {
-                int sceneIdx = starterIndices[si];
                 if (activeVanilla.Contains(sceneIdx))
                     continue;
                 SaveableObject so = SaveLoadManager.instance.GetObject(sceneIdx);
-                if (so == null || !so.gameObject.activeSelf)
-                    continue;
+                if (so == null) continue;
                 PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
-                if (pb != null && pb.isHouse)
-                    continue;
-                Vector3 vanillaReal = CoordSpace.LocalToReal(so.transform.position);
-                for (int vi = 0; vi < vessels.Count; vi++)
-                {
-                    VesselRecord other = vessels[vi];
-                    if (other == null || other.IsStored || other.BoatIndex == sceneIdx) continue;
-                    float dx = other.RealPos.x - vanillaReal.x;
-                    float dz = other.RealPos.z - vanillaReal.z;
-                    if (dx * dx + dz * dz < 7.0f * 7.0f)
-                    {
-                        HideStoredVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
-                        break;
-                    }
-                }
+                if (pb != null && pb.isHouse) continue;
+                bool conflict = HasActiveStarterConflict(sceneIdx, so, vessels);
+                if (conflict && so.gameObject.activeSelf)
+                    HideForStarterConflict(sceneIdx, so, pb, shipyard);
+                else if (!conflict && _conflictHiddenStarters.Contains(sceneIdx) && UnhideStoredVanillaVessel(sceneIdx, so))
+                    ShipyardSync.SetPurchaseUiVisible(pb, true);
             }
         }
 
@@ -218,6 +218,7 @@ namespace SailwindCoop.Sync
         {
             if (so == null || boatIndex == 0 || boatIndex >= FirstClonedSceneIndex)
                 return;
+            _conflictHiddenStarters.Remove(boatIndex);
             UnownAndResetVanillaVessel(boatIndex, so, pb, shipyard);
             ShipyardSync.SetPurchaseUiVisible(pb, false);
             Rigidbody rb = so.GetComponent<Rigidbody>();

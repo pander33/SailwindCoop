@@ -88,7 +88,8 @@ namespace SailwindCoop.WorldServer
             {
                 if (session.Stage != PeerJoinStage.LoadingBootstrap || session.NativeLampModeConfirmed ||
                     !session.ScopedJoin.Equals(mode) || session.ScopedResnapshotSent) return;
-                if (!VerifyScopedJoinCut(session)) { RequestScopedResnapshot(session, "native-lamp-cut"); return; }
+                if (!VerifyScopedJoinScope(session)) { RequestScopedResnapshot(session, "native-lamp-cut"); return; }
+                TryProveScopedJoinJournal(session);
                 session.NativeLampModeConfirmed = true;
                 SendJoinBootstrapAtCut(session, session.ScopedJoin.Tick);
                 return;

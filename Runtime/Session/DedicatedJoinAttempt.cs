@@ -45,6 +45,7 @@ namespace SailwindCoop.Runtime
     {
         private readonly Func<double> _now;
         private double _deadline;
+        private bool _liveGrantRenewed;
 
         internal long Ticket { get; private set; }
         internal long NextTicket => checked(Ticket + 1);
@@ -62,6 +63,7 @@ namespace SailwindCoop.Runtime
             if (Pending) throw new InvalidOperationException("The previous join must be ended first.");
             Ticket = NextTicket;
             Pending = true;
+            _liveGrantRenewed = false;
             Enter(DedicatedJoinPhase.Connecting, double.PositiveInfinity);
             return Ticket;
         }
@@ -111,6 +113,16 @@ namespace SailwindCoop.Runtime
         internal bool RequestLiveGrant(long ticket)
         {
             if (!IsCurrent(ticket) || Phase != DedicatedJoinPhase.ApplyingCatchUp) return false;
+            _liveGrantRenewed = false;
+            Enter(DedicatedJoinPhase.AwaitingLiveGrant, 30);
+            return true;
+        }
+
+        internal bool RenewLiveGrantWait(long ticket)
+        {
+            if (!IsCurrent(ticket) || Phase != DedicatedJoinPhase.AwaitingLiveGrant || _liveGrantRenewed)
+                return false;
+            _liveGrantRenewed = true;
             Enter(DedicatedJoinPhase.AwaitingLiveGrant, 30);
             return true;
         }

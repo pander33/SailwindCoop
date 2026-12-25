@@ -530,7 +530,7 @@ namespace ProtocolSmoke
             DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             int wireVersion = Protocol.Version;
-            if (wireVersion != 146) failures.Add("the WorldServer protocol is 146");
+            if (wireVersion != 147) failures.Add("the WorldServer protocol is 147");
             TestLegacyCharacterWire(failures);
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
@@ -548,6 +548,7 @@ namespace ProtocolSmoke
                 PeerExt.ChannelFor(MsgType.MooringCarryCancel) != PeerExt.ChannelFor(MsgType.MooringCarryRequest))
                 failures.Add("Native 1.0.3 mooring cancel bytes, direction or ordered channel drift");
             ScopedAuthorityProtocolTests.Run(failures);
+            JoinRefreshWireTests.Run(failures);
             ModWorldOperationProtocolTests.Run(failures);
             NativeLampSocketWireTests.Run(failures);
             NativeLampSocketProjectionTests.Run(failures);

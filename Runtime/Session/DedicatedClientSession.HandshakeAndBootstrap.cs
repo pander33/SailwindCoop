@@ -172,9 +172,13 @@ namespace SailwindCoop.Runtime
             _inPlaceDisconnectedAt = 0.0;
         }
 
-        private static void ApplyBootstrapPlayerInPlace(PlayerRecord player)
+        private static void ApplyBootstrapPlayerInPlace(PlayerRecord player, bool strict = false)
         {
-            if (player == null) return;
+            if (player == null)
+            {
+                if (strict) throw new InvalidOperationException("Missing refresh player.");
+                return;
+            }
             try
             {
                 PlayerNeeds.food = SanitizeNeed(player.Food, PlayerNeeds.food, 0f, 100f);
@@ -209,11 +213,11 @@ namespace SailwindCoop.Runtime
                 if (player.Reputation != null && player.Reputation.Length > 0)
                 {
                     int[] existingRep = null;
-                    try { existingRep = PlayerReputation.GetSaveData(); } catch { }
+                    try { existingRep = PlayerReputation.GetSaveData(); } catch when (!strict) { }
                     int repLen = existingRep != null && existingRep.Length > 0 ? existingRep.Length : 4;
                     int[] rep = new int[repLen];
                     Array.Copy(player.Reputation, rep, Math.Min(repLen, player.Reputation.Length));
-                    try { PlayerReputation.LoadReputation(rep); } catch { }
+                    try { PlayerReputation.LoadReputation(rep); } catch when (!strict) { }
                 }
 
                 if (global::Port.ports != null)
@@ -223,7 +227,7 @@ namespace SailwindCoop.Runtime
                         : null;
                 }
             }
-            catch (Exception e)
+            catch (Exception e) when (!strict)
             {
                 Plugin.Logger?.LogWarning("[Dedicated] ApplyBootstrapPlayerInPlace failed: " + e.Message);
             }
@@ -355,22 +359,36 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case JoinBootstrapBeginMsg jbBegin:
-                    if (State != DedicatedClientState.LoadingBootstrap || jbBegin.SessionId != SessionId)
+                    if (jbBegin.SessionId != SessionId)
                         break;
-                    Bootstrap.OnJoinBootstrapBegin(jbBegin);
-                    StopOnTransferError();
+                    if (State == DedicatedClientState.LoadingBootstrap)
+                    {
+                        Bootstrap.OnJoinBootstrapBegin(jbBegin);
+                        StopOnTransferError();
+                    }
+                    else if (State == DedicatedClientState.WaitingLiveGrant && SupportsScopedAuthorityV1)
+                        HandleScopedRefreshBootstrapBegin(jbBegin);
                     break;
 
                 case JoinBootstrapChunkMsg jbChunk:
-                    if (State != DedicatedClientState.LoadingBootstrap || jbChunk.SessionId != SessionId)
+                    if (jbChunk.SessionId != SessionId)
                         break;
-                    Bootstrap.OnJoinBootstrapChunk(jbChunk);
-                    StopOnTransferError();
+                    if (State == DedicatedClientState.LoadingBootstrap)
+                    {
+                        Bootstrap.OnJoinBootstrapChunk(jbChunk);
+                        StopOnTransferError();
+                    }
+                    else if (State == DedicatedClientState.WaitingLiveGrant && SupportsScopedAuthorityV1)
+                        HandleScopedRefreshBootstrapChunk(jbChunk);
                     break;
 
                 case JoinBootstrapEndMsg jbEnd:
-                    if (State == DedicatedClientState.LoadingBootstrap && jbEnd.SessionId == SessionId)
+                    if (jbEnd.SessionId != SessionId)
+                        break;
+                    if (State == DedicatedClientState.LoadingBootstrap)
                         HandleJoinBootstrapEnd(jbEnd);
+                    else if (State == DedicatedClientState.WaitingLiveGrant && SupportsScopedAuthorityV1)
+                        HandleScopedRefreshBootstrapEnd(jbEnd);
                     break;
 
                 case CatchUpBarrierMsg barrier:

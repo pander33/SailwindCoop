@@ -549,16 +549,31 @@ internal static partial class Program
                 Assert(!Roster().SequenceEqual(roster), "a new member of the global roster is not invisible");
 
             ScopedSceneReady(host, first);
-            if (!allow)
-            {
-                Assert(ScopedSent(wire, first.Session, ScopedAuthorityOp.Resnapshot).Length == 1 &&
-                    ScopedSent(wire, first.Session, ScopedAuthorityOp.LiveGranted).Length == 0,
-                    "shared, plugin-visible or direct profile edits must still reject the old cut");
-                return;
-            }
             var fence = ScopedFence(wire, first);
             ScopedSend(host, first.Session, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+            if (!allow)
+            {
+                var refreshes = ScopedSent(wire, first.Session, ScopedAuthorityOp.JoinRefresh);
+                var grants = ScopedSent(wire, first.Session, ScopedAuthorityOp.LiveGranted);
+                Assert(ScopedSent(wire, first.Session, ScopedAuthorityOp.Resnapshot).Length == 0 &&
+                    refreshes.Length == 1 && ScopedAuthorityWire.TryFence(refreshes[0], out var refreshFence) &&
+                    grants.Length == 1 && ScopedAuthorityWire.TryFence(grants[0], out var grantedFence) &&
+                    grantedFence.Equals(refreshFence) && viewer.Stage == PeerJoinStage.Playing,
+                    "shared, plugin-visible or direct profile edits must settle via one refresh and admit");
+                var refreshed = JoinBootstrapCodec.Decode(ExtractRefreshBootstrapRaw(wire, first.Session, expectedBootstrapIndex: 1));
+                Assert(refreshed.DomainRevision == host.Database.DomainRevision,
+                    "refresh snapshot must contain the committed domain revision");
+                if (mode == ServerConfig.CrewModeSingleCrew)
+                {
+                    var sentRoster = wire.Sent.Where(p => p.SessionId == first.Session).Select(p => p.Msg)
+                        .OfType<CrewRosterStateMsg>().LastOrDefault();
+                    Assert(sentRoster != null && sentRoster.Members.Any(m => m.PlayerId == id.PlayerId),
+                        "shared-crew refresh admission must include the newly created teammate in the roster");
+                }
+                return;
+            }
             Assert(ScopedSent(wire, first.Session, ScopedAuthorityOp.Resnapshot).Length == 0 &&
+                ScopedSent(wire, first.Session, ScopedAuthorityOp.JoinRefresh).Length == 0 &&
                 ScopedSent(wire, first.Session, ScopedAuthorityOp.LiveGranted).Length == 1,
                 "the unchanged cut admits the first player despite the second player's authenticated private profile");
         }
@@ -660,16 +675,26 @@ internal static partial class Program
 
         // A genuine wallet operation has not been proven invisible, even from
         // the same producer. Replaying a known private record after it cannot
-        // hide the revision gap in front of it.
+        // hide the revision gap in front of it, so admission sends one refresh
+        // containing the wallet write instead of restarting the load.
         var mixed = ScopedBegin(host, cfg, wire, 61, new Vector3(18000, 0, 18000));
         WriteOtherProfile();
         ulong beforeWallet = host.Database.LastOperationId;
+        int treasuryBefore = host.Economy.ResolveActiveWallet(host.Database.Players[producer.PlayerId], out _)[0];
         ScopedSend(host, producerSid, new WalletDeltaMsg { Seq = 0x80000001u, Delta = new[] { 10, 0, 0, 0 } });
         Assert(host.Database.LastOperationId == beforeWallet + 1, "wallet traffic must perform a genuine committed operation");
         WriteOtherProfile();
         ScopedSceneReady(host, mixed);
-        Assert(ScopedSent(wire, 61, ScopedAuthorityOp.Resnapshot).Length == 1 &&
-            ScopedSent(wire, 61, ScopedAuthorityOp.LiveGranted).Length == 0, "an unknown mixed cut is still closed");
+        var mixedFence = ScopedFence(wire, mixed);
+        ScopedSend(host, 61, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, mixedFence));
+        Assert(ScopedSent(wire, 61, ScopedAuthorityOp.Resnapshot).Length == 0 &&
+            ScopedSent(wire, 61, ScopedAuthorityOp.JoinRefresh).Length == 1 &&
+            ScopedSent(wire, 61, ScopedAuthorityOp.LiveGranted).Length == 1 &&
+            host.Sessions.ById[61].Stage == PeerJoinStage.Playing,
+            "an unknown mixed cut must settle with one refresh and admission");
+        var mixedRefresh = JoinBootstrapCodec.Decode(ExtractRefreshBootstrapRaw(wire, 61, expectedBootstrapIndex: 1));
+        Assert(mixedRefresh.Player.Currencies[0] == treasuryBefore + 10,
+            "the mixed-cut refresh must contain the committed wallet delta");
         host.OnPeerDisconnected(61, "smoke-fresh-snapshot");
 
         var own = ScopedBegin(host, cfg, wire, 62, new Vector3(23000, 0, 23000));
@@ -680,9 +705,14 @@ internal static partial class Program
             "durable write to the joining profile after the fence");
         WriteOtherProfile();
         ScopedSend(host, 62, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ownFence));
-        Assert(ScopedSent(wire, 62, ScopedAuthorityOp.Resnapshot).Length == 1 &&
-            ScopedSent(wire, 62, ScopedAuthorityOp.LiveGranted).Length == 0,
-            "visible own profile does not have post-cut native projection proof");
+        Assert(ScopedSent(wire, 62, ScopedAuthorityOp.Resnapshot).Length == 0 &&
+            ScopedSent(wire, 62, ScopedAuthorityOp.JoinRefresh).Length == 1 &&
+            ScopedSent(wire, 62, ScopedAuthorityOp.LiveGranted).Length == 1 &&
+            ownJoiner.Stage == PeerJoinStage.Playing,
+            "visible own profile change must settle with one refresh and admission");
+        var ownRefresh = JoinBootstrapCodec.Decode(ExtractRefreshBootstrapRaw(wire, 62, expectedBootstrapIndex: 1));
+        Assert(ownRefresh.Player.Reputation[0] == 50,
+            "the own-profile refresh must contain the committed reputation write");
     }
 
     private static void TestScopedFinalDeadline()
