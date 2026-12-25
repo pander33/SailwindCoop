@@ -468,10 +468,8 @@ namespace SailwindCoop.WorldServer
                  sp.HolderNetId == 0 || !_sessionsByNetId.TryGetValue(sp.HolderNetId, out var releasedHolder) ||
                  releasedHolder.PlayerId != existing.HolderPlayerId)) return false;
             bool freight = sp.FreightId != Guid.Empty;
-            if (freight && (operatorDebugOnly || !leaderSess.SupportsBoundMissionCargo || existing != null ||
-                sp.IsSnapshot || sp.IsBaselineItem || sp.StarterItem || sp.AuthorRequester != 0 || sp.CrateId != 0 ||
-                sp.InventorySlot >= 0 || sp.CargoPort >= 0 || sp.MissionIndex < 0 || sp.MissionIndex >= 5 ||
-                IsManagedConsumablePrefab(leaderSess, sp.PrefabIndex))) return false;
+            if (freight && (operatorDebugOnly || existing != null || !ValidBoundFreightSpawnShape(leaderSess, sp) ||
+                RemainingFreightIssue(leaderSess, sp) <= 0)) return false;
             if (BlocksLegacyManagedCarrier(existing, sp.CargoPort)) return false;
             if (EoCargoCondition.Tagged(sp.Extras) && (operatorDebugOnly ||
                 !AcceptCondition(leaderSess.ModFeatures, sp.PrefabIndex, sp.Extras, existing, sp.Revision))) return false;
@@ -540,7 +538,9 @@ namespace SailwindCoop.WorldServer
                 if (HasSceneStorageParent(existing.SceneKey)) return false;
             }
 
-            if (iid < 0x80000000u && iid >= Database.NextItemId)
+            // Bound freight advances this allocator only in the same WAL commit
+            // that creates the registered item, including on replay.
+            if (!freight && iid < 0x80000000u && iid >= Database.NextItemId)
                 Database.NextItemId = iid + 1u;
 
             ItemPlacementKind placement = ItemPlacementKind.WorldShore;
@@ -702,8 +702,7 @@ namespace SailwindCoop.WorldServer
             if (freight)
             {
                 if (!Database.Players.TryGetValue(leaderSess.PlayerId, out var author) ||
-                    !leaderSess.SpawningFreight[sp.MissionIndex].Matches(leaderSess, sp.FreightId) &&
-                    !leaderSess.SpawningFreight[sp.MissionIndex].ContinuesAfterDemotion(leaderSess, sp.FreightId) ||
+                    !leaderSess.SpawningFreight[sp.MissionIndex].OwnsIssue(leaderSess, sp.FreightId) ||
                     !Economy.RegisterFreight(author, rec, sp.FreightId, wallNowMs, out bool complete)) return false;
                 if (complete) leaderSess.SpawningFreight[sp.MissionIndex] = default;
                 rec = Database.Items[iid];

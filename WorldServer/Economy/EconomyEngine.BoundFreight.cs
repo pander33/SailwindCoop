@@ -63,6 +63,16 @@ namespace SailwindCoop.WorldServer
 
         internal Guid FreightId(Guid crew, int slot) => ReadFreight(_db, crew, slot)?.Id ?? Guid.Empty;
 
+        // Count all issued identities, not just live crates: delivered goods
+        // still fill their original issue and cannot be minted again.
+        internal int RemainingFreight(Guid crew, int slot, Guid generation, int prefab)
+        {
+            var f = ReadFreight(_db, crew, slot);
+            return f != null && f.Id == generation && f.Accepted.GoodPrefabIndex == prefab &&
+                _db.Crews.TryGetValue(crew, out var owner) && owner.SavedMissions.Any(f.Matches)
+                ? f.Accepted.GoodCount - f.Items.Count : 0;
+        }
+
         internal Guid ProjectFreight(Guid crew, MissionEntry entry, out uint[] liveItems)
         {
             liveItems = Array.Empty<uint>();

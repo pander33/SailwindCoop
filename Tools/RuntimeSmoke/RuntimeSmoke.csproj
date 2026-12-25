@@ -32,6 +32,7 @@
     <Compile Include="..\..\Sync\Dice\LiarDiceGame.cs" Link="LiarDiceGame.cs" />
     <Compile Include="..\..\Sync\Dice\DiceJournal.cs" Link="DiceJournal.cs" />
     <Compile Include="..\..\Sync\Economy\DogPurchaseJournal.cs" Link="DogPurchaseJournal.cs" />
+    <Compile Include="..\..\Sync\Economy\NativeFreightIssuance.cs" Link="NativeFreightIssuance.cs" />
     <Compile Include="..\..\Sync\Economy\ConsumableEscrow.cs" Link="ConsumableEscrow.cs" />
     <Compile Include="..\..\Sync\Economy\TradeSaleJournal.cs" Link="TradeSaleJournal.cs" />
     <Compile Include="..\..\Sync\Boats\SailRepairQueue.cs" Link="SailRepairQueue.cs" />

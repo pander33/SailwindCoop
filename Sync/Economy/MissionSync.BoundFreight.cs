@@ -1,5 +1,5 @@
 using System;
-using System.Runtime.CompilerServices;
+
 using SailwindCoop.Net;
 using UnityEngine;
 
@@ -7,15 +7,7 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class MissionSync
     {
-        private sealed class NativeFreight
-        {
-            internal Guid Crew;
-            internal Guid Id = Guid.NewGuid();
-            internal bool Submitted;
-        }
-
-        private ConditionalWeakTable<Mission, NativeFreight> _accepts = new ConditionalWeakTable<Mission, NativeFreight>();
-        private ConditionalWeakTable<GameObject, NativeFreight> _nativeGoods = new ConditionalWeakTable<GameObject, NativeFreight>();
+        private NativeFreightIssuance<Mission, GameObject> _nativeFreight = new NativeFreightIssuance<Mission, GameObject>();
         private Guid[] _freightIds = new Guid[Slots];
         private Guid _freightProjectionCrew;
         private readonly Guid[] _cancelPending = new Guid[Slots];
@@ -77,8 +69,8 @@ namespace SailwindCoop.Sync
             if (good == null) return true;
             int nativeSlot = good.GetMissionIndex();
             if (!IsBoundFreightSlot(nativeSlot)) return true;
-            if (_nativeGoods.TryGetValue(good.gameObject, out var native) && native.Crew == _journalCrew &&
-                native.Id == _freightIds[nativeSlot])
+            var native = _nativeFreight.FindGood(good.gameObject, _journalCrew);
+            if (native != null && native.Issue.Id == _freightIds[nativeSlot])
             {
                 bound = true;
                 return true;
@@ -130,8 +122,7 @@ namespace SailwindCoop.Sync
 
         private void ClearFreight()
         {
-            _accepts = new ConditionalWeakTable<Mission, NativeFreight>();
-            _nativeGoods = new ConditionalWeakTable<GameObject, NativeFreight>();
+            _nativeFreight = new NativeFreightIssuance<Mission, GameObject>();
             _freightIds = new Guid[Slots];
             _cargoProjection.Clear();
             _freightProjectionCrew = Guid.Empty;
@@ -143,8 +134,7 @@ namespace SailwindCoop.Sync
             if (_journalCrew == Guid.Empty || Runtime.CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster?.CrewId != _journalCrew ||
                 PostalExpansionCompat.SyncEnabled || mission.goodCount < 1 || mission.goodCount > 256 ||
                 FreightProjectionPending || !CanPrepareFreightRoute(mission)) return;
-            _accepts.Remove(mission);
-            _accepts.Add(mission, new NativeFreight { Crew = _journalCrew });
+            _nativeFreight.Begin(mission, _journalCrew);
         }
 
         // Port.DoSpawnGoods registers the first crate inside AcceptMission, then
@@ -152,31 +142,43 @@ namespace SailwindCoop.Sync
         // Mission even if a server projection rebuilds the five Unity slots.
         private void TrackFreight(Mission mission, GameObject good)
         {
-            if (!_accepts.TryGetValue(mission, out var f) || f.Crew != _journalCrew) return;
-            int slot = mission.missionIndex;
-            if (slot < 0 || slot >= Slots) return;
+            if (!SessionGateway.IsDedicatedPlaying) return;
+            var f = _nativeFreight.FindIssue(mission, _journalCrew);
+            if (f == null) return;
             if (!f.Submitted)
             {
+                if (!SessionGateway.IsBubbleLeader()) return;
+                int slot = mission.missionIndex;
+                if (slot < 0 || slot >= Slots) return;
                 // Before the first submission a current disallowance still
                 // permits native/unbound acceptance. After that boundary never
                 // rewrite the ongoing native spawn as unbound.
                 if (!BoundFreightAvailable || FreightProjectionPending || !CanPrepareFreightRoute(mission))
                 {
-                    _accepts.Remove(mission);
+                    _nativeFreight.Forget(mission);
                     return;
                 }
                 if (PlayerMissions.missions?[slot] != mission || Array.Exists(_serverBase, m => m.MissionIndex == slot)) return;
-                f.Submitted = true;
+                f.Submit(slot);
                 _freightIds[slot] = f.Id;
                 // Same reliable ordered channel as the subsequent spawn events.
                 SendCrewMissionSnapshot(CrewMissionOp.AcceptOrUpdateSlot, slot: (byte)slot, freightId: f.Id);
             }
-            _nativeGoods.Remove(good);
-            _nativeGoods.Add(good, f);
+            // Keep each distinct callback's original issue, even if the native
+            // mission list has since been rebuilt or the issue was cancelled.
+            // Extra/retired goods must stay tagged so the server can take them back.
+            _nativeFreight.Track(f, good);
         }
 
-        internal Guid FreightFor(ShipItem item) => SessionGateway.IsDedicatedPlaying && item != null &&
-            _nativeGoods.TryGetValue(item.gameObject, out var f) && f.Crew == _journalCrew ? f.Id : Guid.Empty;
+        private NativeFreightIssuance<Mission, GameObject>.Good NativeFreightFor(ShipItem item) =>
+            SessionGateway.IsDedicatedPlaying && item != null ? _nativeFreight.FindGood(item.gameObject, _journalCrew) : null;
+
+        internal Guid FreightFor(ShipItem item) => NativeFreightFor(item)?.Issue.Id ?? Guid.Empty;
+        internal int FreightSlotFor(ShipItem item) => NativeFreightFor(item)?.Issue.Slot ?? -1;
+        internal bool HasUnpublishedFreight(ShipItem item) => NativeFreightFor(item)?.PendingPublication == true;
+        internal void MarkFreightSent(ShipItem item) => NativeFreightFor(item)?.MarkSent();
+        internal bool ProtectNativeFreight(ShipItem item, bool serverKnown, bool tombstone) =>
+            NativeFreightFor(item)?.ProtectFromPrune(serverKnown, tombstone) == true;
 
         private void RequestFreightCancel(int slot)
         {

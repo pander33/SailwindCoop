@@ -862,7 +862,7 @@ namespace SailwindCoop.Sync
 
         internal void OnMissionRegisterGood(Mission mission, GameObject goodObj)
         {
-            if (mission == null || goodObj == null || !SessionGateway.IsBubbleLeader()) return;
+            if (mission == null || goodObj == null) return;
             TrackFreight(mission, goodObj);
         }
 
