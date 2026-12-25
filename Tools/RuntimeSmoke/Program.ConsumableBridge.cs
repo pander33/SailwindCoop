@@ -27,6 +27,50 @@ internal static partial class Program
                    !WorldContentSlotPolicy.TryResolve(3, box, unit, 8, true, 1, out _),
                 "distinct slot operation confusion");
         });
+        Test("WorldContent: authority mirrors a released scroll without crossing the consumable scalar fence", () =>
+        {
+            // Herald-24640 is a registered same-slot, non-consumable item. A
+            // distinct box or unit may be managed by the server's receipt path.
+            var policy = typeof(WorldContentSlotPolicy).GetMethod("AllowsScrollPresentation",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            Assert(policy != null, "leader currently discards ScrollOpen on WorldContent State and Drop along with the protected amount");
+            bool Accept(bool fresh, bool exact, bool negotiated, bool box, int id, int unit, int capacity = 1) =>
+                (bool)policy.Invoke(null, new object[] { fresh, exact, negotiated, box, id, unit, capacity });
+            Assert(Accept(true, true, true, true, 24640, 24640), "validated single-scroll roll/drop presentation");
+            Assert(!Accept(false, true, true, true, 24640, 24640) &&
+                   !Accept(true, false, true, true, 24640, 24640) &&
+                   !Accept(true, true, false, true, 24640, 24640),
+                "stale holder revision, non-matching native item and unnegotiated template cannot apply");
+            Assert(!Accept(true, true, true, true, 24641, 24642) &&
+                   !Accept(true, true, true, false, 24642, 24642) &&
+                   !Accept(true, true, true, true, 24640, 24640, capacity: 8),
+                "distinct consumable box and unit or multi-amount same-slot product remain protected");
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var sync = dll.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            var accepted = sync.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest");
+            var code = accepted.Body.Instructions.ToList();
+            int apply = code.FindIndex(i => i.Operand is MethodReference m && m.Name == "TryApplyWorldContentScrollPresentation");
+            int freshness = code.FindIndex(i => i.Operand is MethodReference m && m.Name == "CanApplyHolderScalars");
+            int epoch = code.FindIndex(i => i.Operand is MethodReference m && m.Name == "SupersedesClientScalars");
+            int consumable = code.FindIndex(freshness + 1, i => i.Operand is MethodReference m && m.Name == "IsConsumableItem");
+            Assert(freshness >= 0 && epoch > freshness && consumable > epoch && apply > consumable,
+                "accepted remote State/Drop freshness fence must precede the dedicated visual path");
+            var route = sync.Methods.Single(m => m.Name == "TryApplyWorldContentScrollPresentation");
+            bool Calls(MethodDefinition method, string target) =>
+                method.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == target);
+            Assert(Calls(route, "CanMirrorWorldContentScroll") && Calls(route, "ApplyInstruments") &&
+                    !Calls(route, "ApplyScalarState") && !Calls(route, "Apply"),
+                "leader mirrors only native scroll instruments from exact registered content, never client scalar or food/fuel state");
+            var writes = route.Body.Instructions.Where(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld)
+                .Select(i => ((FieldReference)i.Operand).Name).OrderBy(n => n).ToArray();
+            Assert(writes.SequenceEqual(new[] { "HasScroll", "ScrollOpen", "ScrollPage" }),
+                "the new presentation details must expose only native scroll fields to ApplyInstruments");
+            var api = dll.MainModule.GetType("SailwindCoop.ModApi.ModApiRuntime");
+            var proof = api.Methods.Single(m => m.Name == "CanMirrorWorldContentScroll");
+            Assert(Calls(proof, "AllowsScrollPresentation") && Calls(proof, "IsWorldContentItem") &&
+                   proof.Body.Instructions.Any(i => i.Operand is TypeReference t && t.Name == "ShipItemScroll"),
+                "Guide/manual and unrelated prefab numeric IDs never use this exception");
+        });
         Test("Classic supply: guest payment survives disconnect and reconciles exactly once", () =>
         {
             var journal = new ConsumableEscrow();

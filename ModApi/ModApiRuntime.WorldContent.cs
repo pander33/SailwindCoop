@@ -332,6 +332,15 @@ namespace SailwindCoop.ModApi
             ContentSlots.TryGetValue(id, out var slot) && slot.Template != null && item != null &&
             item.GetType() == slot.ItemType;
 
+        internal static bool CanMirrorWorldContentScroll(int id, ShipItem item, bool freshHolderState)
+        {
+            if (!(item is ShipItemScroll) || !ContentSlots.TryGetValue(id, out var slot)) return false;
+            var saved = item.GetComponent<SaveablePrefab>();
+            return WorldContentSlotPolicy.AllowsScrollPresentation(freshHolderState,
+                saved != null && saved.prefabIndex == id && IsWorldContentItem(id, item),
+                slot.Owner.Negotiated, slot.IsBox, id, slot.Unit, slot.Capacity);
+        }
+
         internal static int WorldContentBoxCapacity(int id) =>
             ContentSlots.TryGetValue(id, out var slot) && id != slot.Unit ? slot.Capacity : 0;
 
