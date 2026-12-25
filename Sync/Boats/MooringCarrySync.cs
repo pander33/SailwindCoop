@@ -64,10 +64,23 @@ namespace SailwindCoop.Sync
         }
         internal void NotifyCarry(PickupableItem item, bool held)
         {
-            if (InteractionContext.Suppressed || !SessionGateway.IsGameplayConnected() || !CoordSpace.Ready) return;
+            if (InteractionContext.Suppressed) return;
+            NotifyCarryCore(item, held);
+        }
+
+        internal static void ForceNotifyDrop(PickupableItem item)
+        {
+            if (item == null || item.held != null) return;
+            Instance?.NotifyCarryCore(item, held: false);
+        }
+
+        private void NotifyCarryCore(PickupableItem item, bool held)
+        {
+            if (item == null || !SessionGateway.IsGameplayConnected() || !CoordSpace.Ready) return;
             if (_fleet != null)
-            { foreach (var c in _fleet.Values) if (c.LocateCarry(item, out var unused)) { c.NotifyCarry(item, held); return; } return; }
+            { foreach (var c in _fleet.Values) if (c.LocateCarry(item, out var unused)) { c.NotifyCarryCore(item, held); return; } return; }
             if (!LocateCarry(item, out var carry)) return;
+            if (!held && item.held != null) return;
             if (held && carry.Part == 0)
             {
                 if (_pendingThrows.TryGetValue(carry.Index, out var previousThrow) && previousThrow.NativeFence != null)

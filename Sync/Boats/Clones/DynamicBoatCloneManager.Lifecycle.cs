@@ -9,7 +9,7 @@ namespace SailwindCoop.Sync
 {
     internal static partial class DynamicBoatCloneManager
     {
-        public static bool RemoveClone(int cloneSceneIndex)
+        public static bool RemoveClone(int cloneSceneIndex, bool notifyNetwork = true)
         {
             if (!_clones.TryGetValue(cloneSceneIndex, out CloneEntry entry) || entry == null)
                 return false;
@@ -20,7 +20,7 @@ namespace SailwindCoop.Sync
                 ? _slmCurrentObjects.GetValue(slm) as SaveableObject[]
                 : null;
             var removedHorizons = new HashSet<BoatHorizon>();
-            DestroyCloneEntry(entry, currentObjects, Refs.charController, removedHorizons);
+            DestroyCloneEntry(entry, currentObjects, Refs.charController, removedHorizons, notifyNetwork);
             _clones.Remove(cloneSceneIndex);
             PruneHorizonSwitcher(removedHorizons);
             BoatLocator.ForceRescan();
@@ -28,7 +28,7 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        public static void PruneClonesNotInManifests(ICollection<int> keepClonedSceneIndices)
+        public static void PruneClonesNotInManifests(ICollection<int> keepClonedSceneIndices, bool notifyNetwork = false)
         {
             if (_clones.Count == 0)
                 return;
@@ -53,7 +53,7 @@ namespace SailwindCoop.Sync
             {
                 int idx = toRemove[i];
                 if (_clones.TryGetValue(idx, out CloneEntry entry) && entry != null)
-                    DestroyCloneEntry(entry, currentObjects, cc, removedHorizons);
+                    DestroyCloneEntry(entry, currentObjects, cc, removedHorizons, notifyNetwork);
                 _clones.Remove(idx);
             }
             PruneHorizonSwitcher(removedHorizons);
@@ -188,7 +188,7 @@ namespace SailwindCoop.Sync
                     {
                         bool wasHidden = UnhideStoredVanillaVessel((ushort)sceneIdx, so);
                         if (so.extraSetting)
-                            UnownAndResetVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
+                            UnownAndResetVanillaVessel((ushort)sceneIdx, so, pb, shipyard, notifyNetwork: false);
                         else if (wasHidden)
                             ShipyardSync.SetPurchaseUiVisible(pb, true);
                     }
@@ -231,7 +231,7 @@ namespace SailwindCoop.Sync
                 ushort idx = plan.Removed[i];
                 if (idx >= FirstClonedSceneIndex)
                 {
-                    if (!RemoveClone(idx) && SaveLoadManager.instance.GetObject(idx) != null)
+                    if (!RemoveClone(idx, notifyNetwork: false) && SaveLoadManager.instance.GetObject(idx) != null)
                         throw new InvalidOperationException("Failed to remove clone " + idx);
                     continue;
                 }
@@ -247,7 +247,7 @@ namespace SailwindCoop.Sync
                 {
                     bool wasHidden = UnhideStoredVanillaVessel(idx, so);
                     if (so.extraSetting)
-                        UnownAndResetVanillaVessel(idx, so, pb, shipyard);
+                        UnownAndResetVanillaVessel(idx, so, pb, shipyard, notifyNetwork: false);
                     else if (wasHidden)
                         ShipyardSync.SetPurchaseUiVisible(pb, true);
                 }
@@ -333,11 +333,16 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static void UnownAndResetVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
+        internal static void UnownAndResetVanillaVessel(
+            ushort boatIndex,
+            SaveableObject so,
+            PurchasableBoat pb,
+            ShipyardSync shipyard,
+            bool notifyNetwork = true)
         {
             if (so == null) return;
             EnsureReflection();
-            EvacuateAndDisembarkVessel(boatIndex, so.transform, null);
+            EvacuateAndDisembarkVessel(boatIndex, so.transform, null, notifyNetwork: notifyNetwork);
             BoatCloneMooringAnchorBinder.UnmoorAndResetAnchor(boatIndex, so);
             if (shipyard != null)
                 shipyard.UnownSceneVessel(so, pb);
@@ -346,8 +351,18 @@ namespace SailwindCoop.Sync
             BoatGenerationBook.Session.Set(boatIndex, 0u);
         }
 
-        internal static void DropHeldItemsForVessel(Transform body, Transform walkCol = null, bool forceAll = false)
+        internal static void DropHeldItemsForVessel(
+            Transform body,
+            Transform walkCol = null,
+            bool forceAll = false,
+            bool notifyNetwork = true)
         {
+            if (forceAll)
+            {
+                ForcedHandDrop.DropAllLocalHeld(notifyNetwork);
+                return;
+            }
+
             Transform anchorObjTr = null;
             if (body != null)
             {
@@ -363,20 +378,23 @@ namespace SailwindCoop.Sync
 
             try
             {
-                using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                GoPointer[] pointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
+                for (int i = 0; i < pointers.Length; i++)
                 {
-                    GoPointer[] pointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
-                    for (int i = 0; i < pointers.Length; i++)
+                    GoPointer pointer = pointers[i];
+                    if (pointer == null) continue;
+                    PickupableItem held = pointer.GetHeldItem();
+                    if (held == null) continue;
+                    bool underBody = IsUnderTransform(held.transform, body);
+                    bool underWalkCol = IsUnderTransform(held.transform, walkCol);
+                    bool underAnchor = anchorObjTr != null && IsUnderTransform(held.transform, anchorObjTr);
+                    bool belongsToBoatMooring = false;
+                    if (!underBody && !underWalkCol && !underAnchor && body != null)
                     {
-                        GoPointer pointer = pointers[i];
-                        if (pointer == null) continue;
-                        PickupableItem held = pointer.GetHeldItem();
-                        if (held == null) continue;
-                        bool dropHeld = forceAll ||
-                                        IsUnderTransform(held.transform, body) ||
-                                        IsUnderTransform(held.transform, walkCol) ||
-                                        (anchorObjTr != null && IsUnderTransform(held.transform, anchorObjTr));
-                        if (!dropHeld && body != null && held is PickupableBoatMooringRope heldRope)
+                        PickupableBoatMooringRope heldRope = held as PickupableBoatMooringRope;
+                        if (heldRope == null && held is MooringRopeLengthAdjuster heldAdjuster)
+                            heldRope = heldAdjuster.mooringRope;
+                        if (heldRope != null)
                         {
                             BoatMooringRopes bm = body.GetComponent<BoatMooringRopes>();
                             if (bm == null) bm = body.GetComponentInChildren<BoatMooringRopes>(true);
@@ -384,14 +402,19 @@ namespace SailwindCoop.Sync
                             {
                                 for (int r = 0; r < bm.ropes.Length; r++)
                                 {
-                                    if (bm.ropes[r] == heldRope) { dropHeld = true; break; }
+                                    if (bm.ropes[r] == heldRope) { belongsToBoatMooring = true; break; }
                                 }
                             }
                         }
-                        if (dropHeld)
-                        {
-                            try { held.OnDrop(); pointer.DropItem(); } catch { }
-                        }
+                    }
+                    if (ForcedHandDropPolicy.ShouldDropVesselHeldItem(
+                        forceAll: false,
+                        underBody: underBody,
+                        underWalkCol: underWalkCol,
+                        underAnchor: underAnchor,
+                        belongsToBoatMooring: belongsToBoatMooring))
+                    {
+                        ForcedHandDrop.DropPointerItem(pointer, held, notifyNetwork);
                     }
                 }
             }
@@ -404,14 +427,18 @@ namespace SailwindCoop.Sync
             Transform walkCol,
             bool forceDisembarkAll = false,
             Vector3? placeLocalPos = null,
-            Quaternion? placeRot = null)
-            => EvacuateVesselCore(boatIndex, body, walkCol, forceDisembarkAll, placeLocalPos, placeRot, dropHeld: true);
+            Quaternion? placeRot = null,
+            bool notifyNetwork = true)
+            => EvacuateVesselCore(boatIndex, body, walkCol, forceDisembarkAll, placeLocalPos, placeRot, notifyNetwork, dropHeld: true);
 
         internal static void ProjectNativeRescueShore(Vector3 placeLocalPos, Quaternion placeRot)
-            => EvacuateVesselCore(0, null, null, true, placeLocalPos, placeRot, dropHeld: false);
+        {
+            DropHeldItemsForVessel(null, null, forceAll: true, notifyNetwork: true);
+            EvacuateVesselCore(0, null, null, true, placeLocalPos, placeRot, notifyNetwork: true, dropHeld: false);
+        }
 
         private static void EvacuateVesselCore(ushort boatIndex, Transform body, Transform walkCol,
-            bool forceDisembarkAll, Vector3? placeLocalPos, Quaternion? placeRot, bool dropHeld)
+            bool forceDisembarkAll, Vector3? placeLocalPos, Quaternion? placeRot, bool notifyNetwork, bool dropHeld)
         {
             EnsureReflection();
             if (walkCol == null && body != null)
@@ -422,7 +449,7 @@ namespace SailwindCoop.Sync
             if (boatIndex != 0)
                 ShipyardSync.ReleaseControls(boatIndex);
 
-            if (dropHeld) DropHeldItemsForVessel(body, walkCol, forceDisembarkAll);
+            if (dropHeld) DropHeldItemsForVessel(body, walkCol, forceDisembarkAll, notifyNetwork);
 
             Transform worldParent = Refs.shiftingWorld;
             if (body != null || walkCol != null)
@@ -535,13 +562,15 @@ namespace SailwindCoop.Sync
             CloneEntry entry,
             SaveableObject[] currentObjects,
             CharacterController cc,
-            HashSet<BoatHorizon> removedHorizons)
+            HashSet<BoatHorizon> removedHorizons,
+            bool notifyNetwork = true)
         {
             _ = cc;
             EvacuateAndDisembarkVessel(
                 (ushort)entry.SceneIndex,
                 entry.Body != null ? entry.Body.transform : null,
-                entry.WalkCol != null ? entry.WalkCol.transform : null);
+                entry.WalkCol != null ? entry.WalkCol.transform : null,
+                notifyNetwork: notifyNetwork);
 
             if (entry.Body != null)
             {
@@ -674,7 +703,7 @@ namespace SailwindCoop.Sync
             {
                 CloneEntry entry = kv.Value;
                 if (entry == null) continue;
-                DestroyCloneEntry(entry, currentObjects, cc, removedHorizons);
+                DestroyCloneEntry(entry, currentObjects, cc, removedHorizons, notifyNetwork: false);
             }
 
             _clones.Clear();

@@ -544,7 +544,7 @@ namespace SailwindCoop.Runtime
                         Boats?.ReleaseBoat(soldBody != null ? soldBody : soldHull);
                     if (msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
                     {
-                        DynamicBoatCloneManager.RemoveClone(msg.BoatIndex);
+                        DynamicBoatCloneManager.RemoveClone(msg.BoatIndex, notifyNetwork: true);
                     }
                     else if (SaveLoadManager.instance != null && msg.BoatIndex > 0)
                     {
@@ -554,14 +554,14 @@ namespace SailwindCoop.Runtime
                             if (string.Equals(msg.ErrorReason, "stored", System.StringComparison.OrdinalIgnoreCase))
                                 DynamicBoatCloneManager.HideStoredVanillaVessel(msg.BoatIndex, so, so.GetComponent<PurchasableBoat>(), Shipyard);
                             else
-                                DynamicBoatCloneManager.UnownAndResetVanillaVessel(msg.BoatIndex, so, so.GetComponent<PurchasableBoat>(), Shipyard);
+                                DynamicBoatCloneManager.UnownAndResetVanillaVessel(msg.BoatIndex, so, so.GetComponent<PurchasableBoat>(), Shipyard, notifyNetwork: true);
                         }
                         else if (soldBody != null)
-                            DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
+                            DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null, notifyNetwork: true);
                     }
                     else if (msg.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex && soldBody != null)
                     {
-                        DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
+                        DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null, notifyNetwork: true);
                     }
                     BoatLocator.ForceRescan();
                     if (!string.Equals(msg.ErrorReason, "reset", System.StringComparison.OrdinalIgnoreCase) &&
@@ -593,7 +593,7 @@ namespace SailwindCoop.Runtime
                     if (body != null)
                     {
                         ShipyardSync.ReleaseControls(msg.BoatIndex);
-                        DynamicBoatCloneManager.DropHeldItemsForVessel(body, hull);
+                        DynamicBoatCloneManager.DropHeldItemsForVessel(body, hull, forceAll: false, notifyNetwork: true);
 
                         Mooring?.UnmoorAll(msg.BoatIndex, hull);
                         BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>();

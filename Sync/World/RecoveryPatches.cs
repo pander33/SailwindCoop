@@ -215,6 +215,9 @@ namespace SailwindCoop.Sync
                         boat == 0 ? 0u : BoatGenerationBook.Session.Get(boat));
                 }
                 catch (Exception ex) { Report(ex); }
+                if (ForcedHandDropPolicy.ShouldDropOnPreRecover(SessionGateway.IsConnected(), hasNativeSession: true,
+                    nativeRescueStarted: native.HoldsNativeRescueWallet))
+                    PatchGuard.Run(DropHeldForRecovery, Report);
                 // The native menu sets recovering before calling us. A refused start /
                 // status-only rejoin must not strand that flag or its input capture.
                 if (!native.HoldsNativeRescueWallet && GameState.recovering)
@@ -235,6 +238,9 @@ namespace SailwindCoop.Sync
             // Capture before vanilla recovery or our own disembark clears the occupied hull.
             if (SessionGateway.IsDedicatedActive)
                 PatchGuard.Run(CaptureIncidentVessel, Report);
+            if (ForcedHandDropPolicy.ShouldDropOnPreRecover(SessionGateway.IsConnected(), hasNativeSession: false,
+                nativeRescueStarted: false))
+                PatchGuard.Run(DropHeldForRecovery, Report);
             return true;
         }
 
@@ -338,6 +344,9 @@ namespace SailwindCoop.Sync
             catch { return null; }
         }
 
+        private static void DropHeldForRecovery()
+            => ForcedHandDrop.DropAllLocalHeld(notifyNetwork: true);
+
         private static void ForceDisembarkAndPlacePlayer(RecoveryPort port)
         {
             DynamicBoatCloneManager.EvacuateAndDisembarkVessel(
@@ -346,7 +355,8 @@ namespace SailwindCoop.Sync
                 null,
                 forceDisembarkAll: true,
                 placeLocalPos: port != null ? (Vector3?)port.transform.position : null,
-                placeRot: port != null ? (Quaternion?)port.transform.rotation : null);
+                placeRot: port != null ? (Quaternion?)port.transform.rotation : null,
+                notifyNetwork: true);
         }
 
         /// <summary>Dedicated admin debug teleport: place the local player only after
@@ -361,6 +371,8 @@ namespace SailwindCoop.Sync
             _dedicatedWaitDeadline = 0f;
             _dedicatedStepsPastReset = 0;
             _share = -1f;
+            if (SessionGateway.IsConnected())
+                PatchGuard.Run(DropHeldForRecovery, Report);
             ForceDisembarkAndPlacePlayer(port);
         }
 

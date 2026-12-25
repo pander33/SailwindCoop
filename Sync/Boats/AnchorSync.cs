@@ -186,8 +186,19 @@ namespace SailwindCoop.Sync
         public void NotifyDrop(Anchor anchor, Vector3 throwVelocity = default(Vector3))
         {
             if (InteractionContext.Suppressed) return;
-            if (_fleet != null) { ForAnchor(anchor)?.NotifyDrop(anchor, throwVelocity); return; }
-            if (!Connected || anchor != _anchor) return;
+            NotifyDropCore(anchor, throwVelocity);
+        }
+
+        internal static void ForceNotifyDrop(Anchor anchor)
+        {
+            if (anchor == null || anchor.held != null) return;
+            Instance?.NotifyDropCore(anchor, default(Vector3));
+        }
+
+        private void NotifyDropCore(Anchor anchor, Vector3 throwVelocity)
+        {
+            if (_fleet != null) { ForAnchor(anchor)?.NotifyDropCore(anchor, throwVelocity); return; }
+            if (!Connected || anchor != _anchor || LocalHeld) return;
             _holder = 0;
             _remoteHeldPose = null;
             _hasRemoteRopeLength = false;
