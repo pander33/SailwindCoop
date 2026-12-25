@@ -368,7 +368,7 @@ namespace SailwindCoop.Runtime
                 if (!ClientBootstrapSynthesizer.TryResolveFreshJoinSpawnPose(refresh, out Vector3 worldPos, out Quaternion worldRot, out _))
                     throw new InvalidOperationException("Cannot resolve refreshed player support.");
                 DynamicBoatCloneManager.EvacuateAndDisembarkVessel(
-                    0, null, null, forceDisembarkAll: true, placeLocalPos: CoordSpace.RealToLocal(worldPos), placeRot: worldRot);
+                    0, null, null, forceDisembarkAll: true, placeLocalPos: CoordSpace.RealToLocal(worldPos), placeRot: worldRot, notifyNetwork: false);
                 ConsumeRefreshedSpawnGrant();
             }
             ApplyBootstrapPlayerInPlace(refresh.Player, strict: true);

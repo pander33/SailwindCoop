@@ -1,0 +1,253 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+public static class RecoveryHandReleaseTests
+{
+    public static void Run() => Run((name, body) => body());
+
+    public static void Run(Action<string, Action> test)
+    {
+        test("forced hand drop policy: resolves silent, hook-notified, and suppressed-fallback modes", () =>
+            Program.WithRuntimeAssembly(asm =>
+            {
+                var policy = asm.GetType("SailwindCoop.Sync.ForcedHandDropPolicy");
+                Require(policy != null, "SailwindCoop.Sync.ForcedHandDropPolicy missing");
+
+                var resolve = policy.GetMethod("ResolveDropMode", BindingFlags.Static | BindingFlags.NonPublic);
+                var wrapRemote = policy.GetMethod("ShouldWrapRemoteApply", BindingFlags.Static | BindingFlags.NonPublic);
+                var fallback = policy.GetMethod("ShouldInvokeSuppressedFallback", BindingFlags.Static | BindingFlags.NonPublic);
+                var vesselItem = policy.GetMethod("ShouldDropVesselHeldItem", BindingFlags.Static | BindingFlags.NonPublic);
+                var preRecover = policy.GetMethod("ShouldDropOnPreRecover", BindingFlags.Static | BindingFlags.NonPublic);
+                var notifyEvict = policy.GetMethod("ShouldNotifyNetworkOnEviction", BindingFlags.Static | BindingFlags.NonPublic);
+                Require(resolve != null && wrapRemote != null && fallback != null &&
+                        vesselItem != null && preRecover != null && notifyEvict != null,
+                    "ForcedHandDropPolicy methods missing");
+
+                // ForcedDropMode: SilentLocal = 0, NotifyThroughHooks = 1, NotifySuppressedFallback = 2
+                byte Mode(bool notify, bool suppressed) =>
+                    Convert.ToByte(resolve.Invoke(null, new object[] { notify, suppressed }));
+                Require(Mode(false, false) == 0 && Mode(false, true) == 0 &&
+                        Mode(true, false) == 1 && Mode(true, true) == 2,
+                    "ResolveDropMode must map !notify -> SilentLocal, notify+!suppressed -> NotifyThroughHooks, notify+suppressed -> NotifySuppressedFallback");
+
+                Require((bool)wrapRemote.Invoke(null, new object[] { false }) &&
+                        !(bool)wrapRemote.Invoke(null, new object[] { true }),
+                    "RemoteApply wrapper must only be used when notifyNetwork is false");
+
+                Require(!(bool)fallback.Invoke(null, new object[] { false, false }) &&
+                        !(bool)fallback.Invoke(null, new object[] { false, true }) &&
+                        !(bool)fallback.Invoke(null, new object[] { true, false }) &&
+                        (bool)fallback.Invoke(null, new object[] { true, true }),
+                    "Suppressed fallback must run only when notifyNetwork && contextSuppressed");
+
+                bool VesselDrop(bool forceAll, bool body, bool walkCol, bool anchor, bool mooring) =>
+                    (bool)vesselItem.Invoke(null, new object[] { forceAll, body, walkCol, anchor, mooring });
+                Require(!VesselDrop(false, false, false, false, false) &&
+                        VesselDrop(true, false, false, false, false) &&
+                        VesselDrop(false, true, false, false, false) &&
+                        VesselDrop(false, false, true, false, false) &&
+                        VesselDrop(false, false, false, true, false) &&
+                        VesselDrop(false, false, false, false, true),
+                    "ShouldDropVesselHeldItem must match forceAll or any vessel/anchor/mooring ownership");
+
+                bool PreRecover(bool connected, bool hasNative, bool started) =>
+                    (bool)preRecover.Invoke(null, new object[] { connected, hasNative, started });
+                Require(!PreRecover(false, false, false) &&
+                        !PreRecover(false, true, true) &&
+                        PreRecover(true, false, false) &&
+                        !PreRecover(true, true, false) &&
+                        PreRecover(true, true, true),
+                    "PreRecover must drop for connected legacy/host recoveries and started native rescues, never for solo or refused native rescues");
+
+                Require((bool)notifyEvict.Invoke(null, new object[] { false }) &&
+                        !(bool)notifyEvict.Invoke(null, new object[] { true }),
+                    "Live gameplay evictions must notify network; bootstrap/teardown must stay silent");
+            }));
+
+        test("forced hand drop coordinator: clears throw power, exposes ShipItem hook, and dispatches suppressed fallbacks", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var dropType = dll.MainModule.GetType("SailwindCoop.Sync.ForcedHandDrop");
+            Require(dropType != null, "SailwindCoop.Sync.ForcedHandDrop missing");
+
+            var hook = dropType.Fields.SingleOrDefault(f => f.Name == "OnSuppressedShipItemDrop");
+            Require(hook != null && hook.IsStatic && hook.FieldType is GenericInstanceType git &&
+                    git.ElementType.FullName == "System.Action`2" &&
+                    git.GenericArguments.Count == 2 &&
+                    git.GenericArguments[0].Name == "GoPointer" &&
+                    git.GenericArguments[1].Name == "ShipItem",
+                "ForcedHandDrop.OnSuppressedShipItemDrop must be static Action<GoPointer, ShipItem>");
+
+            var cctor = dropType.Methods.Single(m => m.Name == ".cctor");
+            Require(cctor.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "currentThrowPower"),
+                "ForcedHandDrop must cache GoPointer.currentThrowPower FieldInfo");
+
+            var dropPtr = dropType.Methods.Single(m => m.Name == "DropPointerItem");
+            Require(Calls(dropPtr, "ResolveDropMode") &&
+                    Calls(dropPtr, "get_Suppressed") &&
+                    Calls(dropPtr, "SetValue") &&
+                    Calls(dropPtr, "Begin") &&
+                    Calls(dropPtr, "ReleasePointerLocal") &&
+                    Calls(dropPtr, "NotifySuppressedDrop"),
+                "DropPointerItem must zero throw power, branch on ForcedHandDropPolicy.ResolveDropMode, and invoke suppressed fallback");
+
+            var releaseLocal = dropType.Methods.Single(m => m.Name == "ReleasePointerLocal");
+            Require(Calls(releaseLocal, "OnDrop") && Calls(releaseLocal, "DropItem") && !Calls(releaseLocal, "Begin"),
+                "ReleasePointerLocal must call OnDrop and DropItem without wrapping in RemoteApply");
+
+            var notifySuppressed = dropType.Methods.Single(m => m.Name == "NotifySuppressedDrop");
+            Require(notifySuppressed.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "OnSuppressedShipItemDrop") &&
+                    Calls(notifySuppressed, "ForceNotifyDrop"),
+                "NotifySuppressedDrop must dispatch ShipItem hook, AnchorSync.ForceNotifyDrop, and MooringSync.ForceNotifyDrop");
+            var forceDropTargets = notifySuppressed.Body.Instructions
+                .Where(i => i.Operand is MethodReference mr && mr.Name == "ForceNotifyDrop")
+                .Select(i => ((MethodReference)i.Operand).DeclaringType.Name)
+                .Distinct()
+                .ToList();
+            Require(forceDropTargets.Contains("AnchorSync") && forceDropTargets.Contains("MooringSync"),
+                "NotifySuppressedDrop must target both AnchorSync.ForceNotifyDrop and MooringSync.ForceNotifyDrop");
+
+            var anchorSync = dll.MainModule.GetType("SailwindCoop.Sync.AnchorSync");
+            var anchorNotify = anchorSync.Methods.Single(m => m.Name == "NotifyDrop");
+            var anchorForce = anchorSync.Methods.Single(m => m.Name == "ForceNotifyDrop");
+            var anchorCore = anchorSync.Methods.Single(m => m.Name == "NotifyDropCore");
+            Require(Calls(anchorNotify, "get_Suppressed") && Calls(anchorNotify, "NotifyDropCore") &&
+                    !Calls(anchorForce, "get_Suppressed") && Calls(anchorForce, "NotifyDropCore") &&
+                    !Calls(anchorCore, "get_Suppressed"),
+                "AnchorSync.ForceNotifyDrop must bypass InteractionContext.Suppressed via NotifyDropCore while NotifyDrop stays guarded");
+
+            var mooringSync = dll.MainModule.GetType("SailwindCoop.Sync.MooringSync");
+            var mooringNotify = mooringSync.Methods.Single(m => m.Name == "NotifyCarry");
+            var mooringForce = mooringSync.Methods.Single(m => m.Name == "ForceNotifyDrop");
+            var mooringCore = mooringSync.Methods.Single(m => m.Name == "NotifyCarryCore");
+            Require(Calls(mooringNotify, "get_Suppressed") && Calls(mooringNotify, "NotifyCarryCore") &&
+                    !Calls(mooringForce, "get_Suppressed") && Calls(mooringForce, "NotifyCarryCore") &&
+                    !Calls(mooringCore, "get_Suppressed"),
+                "MooringSync.ForceNotifyDrop must bypass InteractionContext.Suppressed via NotifyCarryCore while NotifyCarry stays guarded");
+        });
+
+        test("vessel lifecycle: DropHeldItemsForVessel removes RemoteApply wrapper and routes silent vs live callers", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var cloneMgr = dll.MainModule.GetType("SailwindCoop.Sync.DynamicBoatCloneManager");
+
+            var dropVessel = cloneMgr.Methods.Single(m => m.Name == "DropHeldItemsForVessel");
+            Require(!Calls(dropVessel, "Begin") &&
+                    !Calls(dropVessel, "DropItem") &&
+                    Calls(dropVessel, "DropAllLocalHeld") &&
+                    Calls(dropVessel, "DropPointerItem") &&
+                    Calls(dropVessel, "ShouldDropVesselHeldItem"),
+                "DropHeldItemsForVessel must not wrap DropItem in InteractionContext.Begin(RemoteApply) and must delegate to ForcedHandDrop");
+
+            var nativeShore = cloneMgr.Methods.Single(m => m.Name == "ProjectNativeRescueShore");
+            var shoreCalls = FindCalls(nativeShore, "DropHeldItemsForVessel");
+            Require(shoreCalls.Count == 1 &&
+                    LastBoolArg(nativeShore, shoreCalls[0]) == true &&
+                    BoolArgBefore(nativeShore, shoreCalls[0], 1) == true,
+                "ProjectNativeRescueShore must call DropHeldItemsForVessel(..., forceAll: true, notifyNetwork: true)");
+            int shoreDropIdx = nativeShore.Body.Instructions.IndexOf(shoreCalls[0]);
+            int shoreEvacIdx = nativeShore.Body.Instructions.IndexOf(FindCalls(nativeShore, "EvacuateVesselCore").Single());
+            Require(shoreDropIdx < shoreEvacIdx,
+                "ProjectNativeRescueShore must drop held items before evacuating/teleporting the player");
+
+            var clearAll = cloneMgr.Methods.Single(m => m.Name == "ClearAllClones");
+            var clearDestroyCalls = FindCalls(clearAll, "DestroyCloneEntry");
+            Require(clearDestroyCalls.Count == 1 && LastBoolArg(clearAll, clearDestroyCalls[0]) == false,
+                "ClearAllClones teardown must pass notifyNetwork: false");
+
+            var joinReconcile = cloneMgr.Methods.Single(m => m.Name == "ReconcileJoinRefreshInPlace");
+            var jrRemove = FindCalls(joinReconcile, "RemoveClone");
+            var jrUnown = FindCalls(joinReconcile, "UnownAndResetVanillaVessel");
+            Require(jrRemove.Count == 1 && LastBoolArg(joinReconcile, jrRemove[0]) == false &&
+                    jrUnown.Count == 1 && LastBoolArg(joinReconcile, jrUnown[0]) == false,
+                "ReconcileJoinRefreshInPlace must pass notifyNetwork: false to RemoveClone and UnownAndResetVanillaVessel");
+
+            var vanillaReconcile = cloneMgr.Methods.Single(m => m.Name == "ReconcileVanillaVesselsInPlace");
+            var vrUnown = FindCalls(vanillaReconcile, "UnownAndResetVanillaVessel");
+            Require(vrUnown.Count == 1 && LastBoolArg(vanillaReconcile, vrUnown[0]) == false,
+                "ReconcileVanillaVesselsInPlace must pass notifyNetwork: false to UnownAndResetVanillaVessel");
+        });
+
+        test("recovery and dispatch wiring: PreRecover drops before teleport, Dispatch notifies, JoinRefresh stays silent", () =>
+        {
+            using var dll = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+
+            var recovery = dll.MainModule.GetType("SailwindCoop.Sync.RecoveryPatches");
+            var preRecover = recovery.Methods.Single(m => m.Name == "PreRecover");
+            var dropHelper = recovery.Methods.Single(m => m.Name == "DropHeldForRecovery");
+            var dropHelperCalls = FindCalls(dropHelper, "DropAllLocalHeld");
+            Require(dropHelperCalls.Count == 1 && LastBoolArg(dropHelper, dropHelperCalls[0]) == true,
+                "RecoveryPatches.DropHeldForRecovery must invoke ForcedHandDrop.DropAllLocalHeld(notifyNetwork: true)");
+
+            var preRecoverOps = preRecover.Body.Instructions.ToList();
+            int beginNative = preRecoverOps.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "BeginNativeRescue");
+            int firstRet = preRecoverOps.FindIndex(beginNative + 1, i => i.OpCode.Code == Code.Ret);
+            int nativePolicyCheck = preRecoverOps.FindIndex(beginNative + 1, i => i.Operand is MethodReference mr && mr.Name == "ShouldDropOnPreRecover");
+            int nativeDropRef = preRecoverOps.FindIndex(beginNative + 1, i => i.Operand is MethodReference mr && mr.Name == "DropHeldForRecovery");
+            int legacyPolicyCheck = preRecoverOps.FindIndex(firstRet + 1, i => i.Operand is MethodReference mr && mr.Name == "ShouldDropOnPreRecover");
+            int legacyDropRef = preRecoverOps.FindIndex(firstRet + 1, i => i.Operand is MethodReference mr && mr.Name == "DropHeldForRecovery");
+            Require(beginNative >= 0 && nativePolicyCheck > beginNative && nativeDropRef > nativePolicyCheck && nativeDropRef < firstRet &&
+                    legacyPolicyCheck > firstRet && legacyDropRef > legacyPolicyCheck,
+                "PreRecover must guard and invoke DropHeldForRecovery in both native rescue (after BeginNativeRescue) and legacy/host recovery paths");
+
+            var debugTp = recovery.Methods.Single(m => m.Name == "DebugPrepareTeleport");
+            var debugOps = debugTp.Body.Instructions.ToList();
+            int dbgDrop = debugOps.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "DropHeldForRecovery");
+            int dbgDisembark = debugOps.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "ForceDisembarkAndPlacePlayer");
+            Require(dbgDrop >= 0 && dbgDisembark > dbgDrop,
+                "DebugPrepareTeleport must drop held items before ForceDisembarkAndPlacePlayer");
+
+            var forceDisembark = recovery.Methods.Single(m => m.Name == "ForceDisembarkAndPlacePlayer");
+            var fdEvac = FindCalls(forceDisembark, "EvacuateAndDisembarkVessel");
+            Require(fdEvac.Count == 1 && LastBoolArg(forceDisembark, fdEvac[0]) == true,
+                "ForceDisembarkAndPlacePlayer must pass notifyNetwork: true");
+
+            var dedicated = dll.MainModule.GetType("SailwindCoop.Runtime.DedicatedClientSession");
+            var joinRefresh = dedicated.Methods.Single(m => m.Name == "ApplyScopedRefreshSnapshot");
+            var jrEvac = FindCalls(joinRefresh, "EvacuateAndDisembarkVessel");
+            Require(jrEvac.Count == 1 && LastBoolArg(joinRefresh, jrEvac[0]) == false,
+                "DedicatedClientSession.ApplyScopedRefreshSnapshot must pass notifyNetwork: false");
+
+            var coop = dll.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
+            var dispatch = coop.Methods.Single(m => m.Name == "HandleVesselLifecycleState");
+            var dRemove = FindCalls(dispatch, "RemoveClone");
+            var dUnown = FindCalls(dispatch, "UnownAndResetVanillaVessel");
+            var dEvac = FindCalls(dispatch, "EvacuateAndDisembarkVessel");
+            var dDrop = FindCalls(dispatch, "DropHeldItemsForVessel");
+            Require(dRemove.Count == 1 && LastBoolArg(dispatch, dRemove[0]) == true &&
+                    dUnown.Count == 1 && LastBoolArg(dispatch, dUnown[0]) == true &&
+                    dEvac.Count == 2 && dEvac.All(c => LastBoolArg(dispatch, c) == true) &&
+                    dDrop.Count == 1 && LastBoolArg(dispatch, dDrop[0]) == true,
+                "CoopBehaviour.HandleVesselLifecycleState must pass notifyNetwork: true for all live vessel removal/recovery hand drops");
+        });
+    }
+
+    private static bool Calls(MethodDefinition method, string targetName)
+        => method.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == targetName);
+
+    private static List<Instruction> FindCalls(MethodDefinition method, string targetName)
+        => method.Body.Instructions.Where(i => i.Operand is MethodReference mr && mr.Name == targetName).ToList();
+
+    private static bool? LastBoolArg(MethodDefinition method, Instruction call)
+        => BoolArgBefore(method, call, 0);
+
+    private static bool? BoolArgBefore(MethodDefinition method, Instruction call, int stepsBackFromLastArg)
+    {
+        var cur = call.Previous;
+        for (int i = 0; i < stepsBackFromLastArg && cur != null; i++)
+            cur = cur.Previous;
+        if (cur == null) return null;
+        if (cur.OpCode.Code == Code.Ldc_I4_1) return true;
+        if (cur.OpCode.Code == Code.Ldc_I4_0) return false;
+        return null;
+    }
+
+    private static void Require(bool ok, string error)
+    {
+        if (!ok) throw new InvalidOperationException(error);
+    }
+}
