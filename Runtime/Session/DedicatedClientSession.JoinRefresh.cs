@@ -220,6 +220,7 @@ namespace SailwindCoop.Runtime
 #endif
             ClearInPlaceJoin();
             ReportJoinResult(ready);
+            CompletePublishedLegacyGuestPersonalSource(ticket);
             if (!IsPublishedJoin(ticket)) return;
             CoopBehaviour.Instance?.Items?.FlushDeferredDedicatedBeltConsumes();
             if (wasInPlace) OnInPlaceReconnectCompleted?.Invoke(this);

@@ -242,6 +242,8 @@ namespace SailwindCoop.Runtime
                 PendingLegacyProfile.Payload == null)
                 return false;
             PendingLegacyDecision = LegacyProfileDecision.BringIt;
+            Bootstrap.BindLegacyGuestPersonalSource(
+                PendingLegacyProfile.PersonalSource, WorldId, WorldEpoch, PlayerId, ReadNativeQuestLength());
             return true;
         }
 
@@ -250,7 +252,14 @@ namespace SailwindCoop.Runtime
             if (!NeedsLegacyProfileDecision)
                 return false;
             PendingLegacyDecision = LegacyProfileDecision.StartNew;
+            Bootstrap.ClearLegacyGuestPersonalSource(WorldId, WorldEpoch, PlayerId);
             return true;
+        }
+
+        private static int ReadNativeQuestLength()
+        {
+            try { return Quests.instance?.currentQuests?.Length ?? 0; }
+            catch { return 0; }
         }
 
         internal bool SelectSpawnOption(SpawnOptionDto opt)
@@ -265,14 +274,12 @@ namespace SailwindCoop.Runtime
                 PendingLegacyProfile.Payload != null)
             {
                 legacyPayload = PendingLegacyProfile.Payload.Clone();
-                int nativeQuestLen = 0;
-                try { nativeQuestLen = Quests.instance?.currentQuests?.Length ?? 0; }
-                catch { nativeQuestLen = 0; }
-                Bootstrap.BindLegacyGuestPersonalSource(PendingLegacyProfile.PersonalSource, WorldId, WorldEpoch, nativeQuestLen);
+                Bootstrap.BindLegacyGuestPersonalSource(
+                    PendingLegacyProfile.PersonalSource, WorldId, WorldEpoch, PlayerId, ReadNativeQuestLength());
             }
             else
             {
-                Bootstrap.ClearLegacyGuestPersonalSource();
+                Bootstrap.ClearLegacyGuestPersonalSource(WorldId, WorldEpoch, PlayerId);
             }
 
             PendingSpawnOptions = null;

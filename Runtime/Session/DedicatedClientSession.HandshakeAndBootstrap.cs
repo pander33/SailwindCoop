@@ -63,6 +63,7 @@ namespace SailwindCoop.Runtime
             RestoreBootstrapMushroom();
             _lastScopedRun = Guid.Empty;
             ReportJoinResult(ready);
+            CompletePublishedLegacyGuestPersonalSource(ticket);
             if (!IsPublishedJoin(ticket)) return;
             CoopBehaviour.Instance?.Items?.FlushDeferredDedicatedBeltConsumes();
             if (wasInPlace)
@@ -318,13 +319,13 @@ namespace SailwindCoop.Runtime
 
                 case SpawnOptionsMsg spawnOpts:
                     if (!_joinAttempt.Pending) break;
+                    Bootstrap.ClearLegacyGuestPersonalSource(WorldId, WorldEpoch, PlayerId);
                     if (InPlaceReconnectMode)
                     {
                         EndLink("fast-reconnect-spawn-choice", "Character requires spawn selection; reloading to rejoin.",
                             DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
                         break;
                     }
-                    Bootstrap.ClearLegacyGuestPersonalSource();
                     PendingSpawnOptions = spawnOpts;
                     if (spawnOpts.AllowOldCharacters)
                     {

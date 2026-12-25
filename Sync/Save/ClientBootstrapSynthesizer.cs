@@ -60,36 +60,55 @@ namespace SailwindCoop.Sync
 
         private sealed class LegacyGuestPersonalSource
         {
-            internal SaveContainer Save;
+            internal LegacyGuestPersonalSnapshot Snapshot;
             internal string WorldId;
             internal ulong Epoch;
-            internal int NativeQuestLength;
+            internal Guid PlayerId;
         }
-        private LegacyGuestPersonalSource _legacyGuestPersonalSource;
+        private readonly List<LegacyGuestPersonalSource> _legacyGuestPersonalSources =
+            new List<LegacyGuestPersonalSource>();
 
-        internal void BindLegacyGuestPersonalSource(SaveContainer source, string worldId, ulong epoch, int nativeQuestLength = 0)
+        internal void BindLegacyGuestPersonalSource(
+            SaveContainer source, string worldId, ulong epoch, Guid playerId, int nativeQuestLength = 0)
         {
-            ClearLegacyGuestPersonalSource();
-            if (source == null || string.IsNullOrEmpty(worldId) || epoch == 0) return;
-            _legacyGuestPersonalSource = new LegacyGuestPersonalSource
+            if (string.IsNullOrEmpty(worldId) || epoch == 0UL || playerId == Guid.Empty)
+                return;
+            ClearLegacyGuestPersonalSource(worldId, epoch, playerId);
+            if (source == null) return;
+            _legacyGuestPersonalSources.Add(new LegacyGuestPersonalSource
             {
-                Save = source,
+                Snapshot = new LegacyGuestPersonalSnapshot(source, nativeQuestLength),
                 WorldId = worldId,
                 Epoch = epoch,
-                NativeQuestLength = nativeQuestLength,
-            };
+                PlayerId = playerId,
+            });
         }
 
-        private LegacyGuestPersonalSource TakeLegacyGuestPersonalSource(string worldId, ulong epoch)
+        private LegacyGuestPersonalSource GetLegacyGuestPersonalSource(string worldId, ulong epoch, Guid playerId)
         {
-            var source = _legacyGuestPersonalSource;
-            ClearLegacyGuestPersonalSource();
-            return source != null && source.WorldId == worldId && source.Epoch == epoch ? source : null;
+            if (string.IsNullOrEmpty(worldId) || epoch == 0UL || playerId == Guid.Empty)
+                return null;
+            for (int i = 0; i < _legacyGuestPersonalSources.Count; i++)
+            {
+                var source = _legacyGuestPersonalSources[i];
+                if (source.Epoch == epoch && source.PlayerId == playerId &&
+                    string.Equals(source.WorldId, worldId, StringComparison.Ordinal))
+                    return source;
+            }
+            return null;
         }
 
-        internal void ClearLegacyGuestPersonalSource()
+        internal void ClearLegacyGuestPersonalSource(string worldId, ulong epoch, Guid playerId)
         {
-            _legacyGuestPersonalSource = null;
+            if (string.IsNullOrEmpty(worldId) || epoch == 0UL || playerId == Guid.Empty)
+                return;
+            for (int i = _legacyGuestPersonalSources.Count - 1; i >= 0; i--)
+            {
+                var source = _legacyGuestPersonalSources[i];
+                if (source.Epoch == epoch && source.PlayerId == playerId &&
+                    string.Equals(source.WorldId, worldId, StringComparison.Ordinal))
+                    _legacyGuestPersonalSources.RemoveAt(i);
+            }
         }
 
         private const string NeutralTemplateMarker = "SW_NEUTRAL_TEMPLATE_V1";
@@ -236,6 +255,7 @@ namespace SailwindCoop.Sync
         }
         private ulong _expectedWorldEpoch;
         private string _expectedWorldId = "";
+        private Guid _expectedPlayerId;
         public long AppliedBaselineTick { get; private set; }
         public string LastError { get; private set; } = "";
         public bool SkipDiskStage { get; set; }
@@ -259,7 +279,7 @@ namespace SailwindCoop.Sync
             {
                 try
                 {
-                    if (!string.IsNullOrEmpty(UnityEngine.Application.persistentDataPath))
+                    if (SafeHasUnityPersistentDataPath())
                         baseTarget = TryGetDefaultSlotTargetPath();
                 }
                 catch
@@ -284,6 +304,10 @@ namespace SailwindCoop.Sync
 
             CleanupOrphanStagedJoinFiles(dir, slotSaveFileName, staged);
         }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool SafeHasUnityPersistentDataPath()
+            => !string.IsNullOrEmpty(UnityEngine.Application.persistentDataPath);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static string TryGetDefaultSlotTargetPath()
@@ -390,6 +414,7 @@ namespace SailwindCoop.Sync
             _expectedTemplateSha = ack.TemplateSha256 ?? "";
             _expectedWorldEpoch = ack.WorldEpoch;
             _expectedWorldId = ack.WorldId ?? "";
+            _expectedPlayerId = ack.PlayerId;
             _bootstrapSessionId = ack.SessionId;
             _bootstrapChunks.Clear();
             _templateChunks.Clear();
@@ -624,7 +649,6 @@ namespace SailwindCoop.Sync
                 return false;
             }
             var ownerSource = canonical?.Save;
-            var legacyGuestSource = TakeLegacyGuestPersonalSource(_expectedWorldId, _expectedWorldEpoch);
             if (msg == null || msg.SessionId != _bootstrapSessionId || msg.BaselineTick != _bootstrapBaselineTick || !msg.Ok)
             {
                 LastError = msg != null && !msg.Ok && !string.IsNullOrEmpty(msg.Error)
@@ -677,6 +701,13 @@ namespace SailwindCoop.Sync
                 SendBootstrapFailure(send);
                 return false;
             }
+            Guid bootstrapPlayerId = decoded?.Player?.PlayerId ?? Guid.Empty;
+            LegacyGuestPersonalSource legacyGuestSource = null;
+            if (canonical == null && bootstrapPlayerId != Guid.Empty &&
+                _expectedPlayerId != Guid.Empty && _expectedPlayerId == bootstrapPlayerId)
+            {
+                legacyGuestSource = GetLegacyGuestPersonalSource(decoded.WorldId, decoded.WorldEpoch, bootstrapPlayerId);
+            }
             LastBootstrap = decoded;
             _deferredSceneItems = null;
 
@@ -693,7 +724,7 @@ namespace SailwindCoop.Sync
                     if (canonical != null)
                         synthesizedContainer.quests = OwnerPersonalOverlay.CopyQuests(ownerSource.quests, synthesizedContainer.quests, canonical.NativeQuestLength);
                     else if (legacyGuestSource != null)
-                        LegacyGuestCharacter.ApplyPersonalFields(synthesizedContainer, legacyGuestSource.Save, legacyGuestSource.NativeQuestLength);
+                        legacyGuestSource.Snapshot.ApplyTo(synthesizedContainer);
                     synthesized = CompleteJoinSaveBytes(synthesizedContainer, deferred, ownerSource);
                     _deferredSceneItems = deferred;
                 }
@@ -709,7 +740,7 @@ namespace SailwindCoop.Sync
                 bool unityAvailable = false;
                 try
                 {
-                    unityAvailable = !string.IsNullOrEmpty(UnityEngine.Application.persistentDataPath);
+                    unityAvailable = SafeHasUnityPersistentDataPath();
                 }
                 catch
                 {
@@ -1124,6 +1155,7 @@ namespace SailwindCoop.Sync
             sc.quests = null;
             sc.playerKnownPrices = null;
             sc.currencyDayLogs = null;
+            sc.dayLogs = new DaySheet[21];
             sc.foodDebt = 100f;
             sc.sleepDebt = 100f;
             sc.tobaccoWhite = 0f;
@@ -2277,12 +2309,12 @@ namespace SailwindCoop.Sync
         public void Reset()
         {
             ClearOwnerPersonalSource();
-            ClearLegacyGuestPersonalSource();
             _templateChunks.Clear();
             _bootstrapChunks.Clear();
             _expectedTemplateSha = "";
             _expectedWorldEpoch = 0UL;
             _expectedWorldId = "";
+            _expectedPlayerId = Guid.Empty;
             _bootstrapSessionId = 0UL;
             _bootstrapBaselineTick = 0L;
             _cachedTemplateBytes = null;

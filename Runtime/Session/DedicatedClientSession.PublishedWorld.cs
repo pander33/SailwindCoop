@@ -13,5 +13,11 @@ namespace SailwindCoop.Runtime
         private bool IsPublishedJoin(long ticket) =>
             JoinTicket == ticket && HasPublishedWorldSession && IsConnected &&
             ReferenceEquals(CoopBehaviour.Instance?.Dedicated, this);
+
+        private void CompletePublishedLegacyGuestPersonalSource(long ticket)
+        {
+            if (JoinTicket == ticket && HasPublishedWorldSession)
+                Bootstrap.ClearLegacyGuestPersonalSource(WorldId, WorldEpoch, PlayerId);
+        }
     }
 }

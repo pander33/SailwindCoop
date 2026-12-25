@@ -48,6 +48,46 @@ namespace SailwindCoop.Sync
     }
 
     /// <summary>
+    /// Detached in-memory snapshot containing only the six allowed Rule 4 local journal fields
+    /// (never wallet, needs, belt items, active missions or modData).
+    /// </summary>
+    internal sealed class LegacyGuestPersonalSnapshot
+    {
+        internal readonly LoggedMission[] LoggedMissions;
+        internal readonly TradeReceipt[] TradeReceipts;
+        internal readonly int[] Quests;
+        internal readonly PriceReport[] PlayerKnownPrices;
+        internal readonly DaySheet[][] CurrencyDayLogs;
+        internal readonly DaySheet[] DayLogs;
+        internal readonly int NativeQuestLength;
+
+        internal LegacyGuestPersonalSnapshot(SaveContainer source, int nativeQuestLength)
+        {
+            NativeQuestLength = nativeQuestLength;
+            if (source == null) return;
+            if (source.loggedMissions != null) LoggedMissions = OwnerPersonalOverlay.Copy(source.loggedMissions);
+            if (source.tradeReceipts != null) TradeReceipts = OwnerPersonalOverlay.Copy(source.tradeReceipts);
+            if (source.quests != null) Quests = OwnerPersonalOverlay.CopyQuests(source.quests, null, nativeQuestLength);
+            if (source.playerKnownPrices != null) PlayerKnownPrices = OwnerPersonalOverlay.Copy(source.playerKnownPrices);
+            if (source.currencyDayLogs != null) CurrencyDayLogs = OwnerPersonalOverlay.Copy(source.currencyDayLogs);
+            if (source.dayLogs != null) DayLogs = OwnerPersonalOverlay.CopyLegacy(source.dayLogs);
+        }
+
+        internal void ApplyTo(SaveContainer hosted)
+        {
+            LegacyGuestCharacter.ApplyFieldValues(
+                hosted,
+                LoggedMissions,
+                TradeReceipts,
+                Quests,
+                PlayerKnownPrices,
+                CurrencyDayLogs,
+                DayLogs,
+                NativeQuestLength);
+        }
+    }
+
+    /// <summary>
     /// Read-only reader for the 0.14.x local guest profile (<c>coop_profile.dat</c> and <c>.bak</c>).
     /// Never modifies or deletes either file. Produces a bounded <see cref="LegacyCharacterImportDto"/>
     /// for the server and applies local-only personal journals/receipts/prices/quests on the guest PC
@@ -197,14 +237,46 @@ namespace SailwindCoop.Sync
         /// <summary>
         /// Applies the guest's local-only 0.14.x journals, trade receipts, day logs, known prices and quests
         /// onto the synthesized join <see cref="SaveContainer"/> using T06's field rules.
+        /// Journals already saved on this PC for this world win over the old profile.
         /// Active missions (<c>savedMissions</c>), wallet, needs, tobacco, modData and prefabs are never copied.
         /// </summary>
         public static void ApplyPersonalFields(SaveContainer hosted, SaveContainer legacyProfile, int nativeQuestLength = 0)
         {
             if (hosted == null || legacyProfile == null) return;
-            OwnerPersonalOverlay.CopyDiskFields(hosted, legacyProfile);
-            if (nativeQuestLength > 0 && legacyProfile.quests != null)
-                hosted.quests = OwnerPersonalOverlay.CopyQuests(legacyProfile.quests, hosted.quests, nativeQuestLength);
+            ApplyFieldValues(
+                hosted,
+                legacyProfile.loggedMissions,
+                legacyProfile.tradeReceipts,
+                legacyProfile.quests,
+                legacyProfile.playerKnownPrices,
+                legacyProfile.currencyDayLogs,
+                legacyProfile.dayLogs,
+                nativeQuestLength);
+        }
+
+        internal static void ApplyFieldValues(
+            SaveContainer hosted,
+            LoggedMission[] loggedMissions,
+            TradeReceipt[] tradeReceipts,
+            int[] quests,
+            PriceReport[] playerKnownPrices,
+            DaySheet[][] currencyDayLogs,
+            DaySheet[] dayLogs,
+            int nativeQuestLength)
+        {
+            if (hosted == null) return;
+            if (loggedMissions != null && !OwnerPersonalOverlay.HasContent(hosted.loggedMissions))
+                hosted.loggedMissions = OwnerPersonalOverlay.Copy(loggedMissions);
+            if (tradeReceipts != null && !OwnerPersonalOverlay.HasContent(hosted.tradeReceipts))
+                hosted.tradeReceipts = OwnerPersonalOverlay.Copy(tradeReceipts);
+            if (quests != null && !OwnerPersonalOverlay.HasContent(hosted.quests))
+                hosted.quests = OwnerPersonalOverlay.CopyQuests(quests, hosted.quests, nativeQuestLength);
+            if (playerKnownPrices != null && !OwnerPersonalOverlay.HasContent(hosted.playerKnownPrices))
+                hosted.playerKnownPrices = OwnerPersonalOverlay.Copy(playerKnownPrices);
+            if (currencyDayLogs != null && !OwnerPersonalOverlay.HasContent(hosted.currencyDayLogs))
+                hosted.currencyDayLogs = OwnerPersonalOverlay.Copy(currencyDayLogs);
+            if (dayLogs != null && !OwnerPersonalOverlay.HasContent(hosted.dayLogs))
+                hosted.dayLogs = OwnerPersonalOverlay.CopyLegacy(dayLogs);
         }
 
         public static string ResolveUnityItemName(int prefabIndex)
