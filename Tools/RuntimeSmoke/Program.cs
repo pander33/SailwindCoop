@@ -3269,6 +3269,10 @@ internal static partial class Program
             });
             Test("BoatDamageSync drives kinematic client bilge water visuals while ControlsSync keeps all HingeJoint nodes",
                 VerifyBilgeWaterVisualSyncWiring);
+            Test("LocalInstanceSlot reads before startup do not claim a profile or override -coop-slot", () =>
+                Child("coop-init-early-read", Path.Combine(dir, "slot-early-read")));
+            Test("LocalInstanceSlot reclaims a crashed client without stealing a live slot", () =>
+                VerifySlotAfterCrash(Path.Combine(dir, "slot-crash")));
             Test("LocalInstanceSlot allocates unique persistent slots across concurrent local copies", () => {
                 string slotDir = Path.Combine(dir, "instance-slots");
                 using (var lease0 = LocalInstanceSlot.AcquireInDirectory(slotDir))
@@ -6109,12 +6113,58 @@ internal static partial class Program
         }
     }
 
+    private static void VerifySlotAfterCrash(string root)
+    {
+        Directory.CreateDirectory(root);
+        string locks = Path.Combine(root, "locks");
+        string ready = Path.Combine(root, "ready");
+        var start = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,
+            "coop-init-hold \"" + root + "\"") { UseShellExecute = false, CreateNoWindow = true };
+        using (var child = Process.Start(start))
+        {
+            try
+            {
+                var elapsed = Stopwatch.StartNew();
+                while (!File.Exists(ready) && !child.HasExited && elapsed.ElapsedMilliseconds < 10000)
+                    System.Threading.Thread.Sleep(20);
+                Assert(File.Exists(ready) && !child.HasExited, "child did not acquire the slot");
+                bool acquired = LocalInstanceSlot.TryAcquireSpecificInDirectory(locks, 2, out var other, out _);
+                other?.Dispose();
+                Assert(!acquired, "a live client lost its slot");
+            }
+            finally
+            {
+                if (!child.HasExited) child.Kill();
+                Assert(child.WaitForExit(5000), "slot holder did not exit");
+            }
+        }
+        Child("coop-init-reopen", root);
+    }
+
     private static void RunLocalInstanceInitChildStage(string stage, string cliRoot)
     {
         string lck = Path.Combine(cliRoot, "locks");
         string cfgd = Path.Combine(cliRoot, "cfg");
         string savd = Path.Combine(cliRoot, "sav");
-        if (stage == "coop-init-fallback-busy")
+        if (stage == "coop-init-early-read" || stage == "coop-init-hold" || stage == "coop-init-reopen")
+        {
+            if (stage == "coop-init-early-read")
+            {
+                _ = LocalInstanceSlot.CurrentSlot;
+                if (LocalInstanceSlot.ReadActiveOwnerLease() != null) Environment.Exit(24);
+            }
+            int assigned = LocalInstanceSlot.InitializeFromCommandLine(
+                new[] { "Sailwind.exe", "-coop-slot", "2" }, lck, cfgd, savd);
+            var lease = LocalInstanceSlot.ReadActiveOwnerLease();
+            if (assigned != 2 || lease?.Slot != 2 || lease.LockPath != Path.Combine(lck, "slot-2.lock"))
+                Environment.Exit(25);
+            if (stage == "coop-init-hold")
+            {
+                File.WriteAllText(Path.Combine(cliRoot, "ready"), "ready");
+                System.Threading.Thread.Sleep(15000);
+            }
+        }
+        else if (stage == "coop-init-fallback-busy")
         {
             int assigned = LocalInstanceSlot.InitializeFromCommandLine(
                 new[] { "Sailwind.exe", "-coop-slot", "1", "-coop-fresh", "-coop-name", "Override" },

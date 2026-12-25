@@ -97,8 +97,7 @@ namespace SailwindCoop.Runtime
         private static volatile bool _activeResetRequiresRecovery;
         internal static bool ActiveResetRequiresRecovery => _activeResetRequiresRecovery;
 
-        // Snapshot the live lease without lazily assigning a slot. The owner
-        // does disk work outside Gate and compares this exact token afterwards.
+        // The owner does disk work outside Gate and compares this exact token afterwards.
         internal static Lease ReadActiveOwnerLease()
         {
             lock (Gate) return _processLease?.HasLock == true && !_activeResetRequiresRecovery ? _processLease : null;
@@ -117,7 +116,7 @@ namespace SailwindCoop.Runtime
         }
 
 #if EMBEDDED_OWNER_UNITY_QA
-        // Read the active lease, not CurrentSlot which may lazily allocate one.
+        // A slot number alone does not prove ownership.
         // The opaque reference can be compared later but is never exported.
         internal static bool WithActivePrivateQaLease(Func<int, string, object, bool> observe)
         {
@@ -133,17 +132,14 @@ namespace SailwindCoop.Runtime
         /// <summary>Optional display name override supplied on the process command line (<c>-coop-name</c>).</summary>
         public static string StartupNameOverride { get; private set; }
 
-        /// <summary>0-based slot for the current process (0 = primary instance).</summary>
+        /// <summary>0-based slot, or the primary default before startup. Reading never claims a profile.</summary>
         public static int CurrentSlot
         {
             get
             {
-                lock (Gate)
-                {
-                    if (_processLease == null)
-                        _processLease = AcquireInDirectory(DefaultLockDirectory());
-                    return _processLease.Slot;
-                }
+                // Plugin.Awake selects the slot after parsing -coop-slot. An earlier read must
+                // not preempt that choice or take a real lease in an offline assembly load.
+                lock (Gate) return _processLease?.Slot ?? 0;
             }
         }
 
