@@ -124,6 +124,18 @@ namespace SailwindCoop.Sync
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
         }
 
+        private void ResetLocalDropTransientState(ShipItem item)
+        {
+            if (_pendingHeldItem == item) _pendingHeldItem = null;
+            if (_rowingOar?.Item == item) FlushOarStroke();
+            if (item is ShipItemTotem dropTotem)
+            {
+                dropTotem.amount = 0f;
+                ItemComponents.ApplyRemoteTotemCharge(dropTotem, 0f);
+                ItemComponents.ResetTotemCasting(dropTotem);
+            }
+        }
+
         public void NotifyDrop(GoPointer pointer, PickupableItem pickup, Vector3 throwVelocity, bool surfacePlaced = false)
         {
             if (InteractionContext.Suppressed) return;
@@ -133,31 +145,56 @@ namespace SailwindCoop.Sync
             if (item == null || PaidCartNativeHooks.InProgress(item)) return;
             ForgetPublicScrollPresentationForItem(item);
             bool isMember = SessionGateway.IsBubbleMember();
-            if (_pendingHeldItem == item) _pendingHeldItem = null;
-            if (_rowingOar?.Item == item) FlushOarStroke();
+            ResetLocalDropTransientState(item);
             if (_suppressNextDrop.Remove(item))
             {
                 Remember("local drop suppressed '" + item.name + "'");
                 return;
             }
 
-            if (item is ShipItemTotem dropTotem)
-            {
-                dropTotem.amount = 0f;
-                ItemComponents.ApplyRemoteTotemCharge(dropTotem, 0f);
-                ItemComponents.ResetTotemCasting(dropTotem);
-            }
-
             int personalSlot = PersonalInventorySlotOf(item);
             if (personalSlot >= 0)
             {
                 // Item dropped into a personal belt slot → it becomes player-local (see ClaimItemToBelt).
+                ForgetOrphanHandItem(item);
                 ClaimItemToBelt(item, personalSlot);
                 return;
             }
 
             RefreshItems(force: true);
-            if (!_byItem.TryGetValue(item, out var e))
+            if (!_byItem.TryGetValue(item, out var e) ||
+                (isMember && (!_hostIds.Contains(e.InstanceId) || _localClaimed.Contains(e.InstanceId))))
+            {
+                if (isMember && _pendingClientItems.Contains(item))
+                    PreparePendingBeforeBindDrop(item);
+                _localHeld.Remove(item);
+                ForgetOrphanHandItem(item);
+                return;
+            }
+
+            NotifyDropCore(pointer, item, e, throwVelocity, surfacePlaced, ignoreSuppressed: false);
+        }
+
+        internal void NotifyForcedLocalDrop(GoPointer pointer, ShipItem item)
+        {
+            if (item == null || !IsConnectedSession) return;
+            HeldProbe.ReleaseIfHolding(item);
+            ForgetOrphanHandItem(item);
+            ForgetPublicScrollPresentationForItem(item);
+            bool isMember = SessionGateway.IsBubbleMember();
+            ResetLocalDropTransientState(item);
+            _suppressNextDrop.Remove(item);
+
+            int personalSlot = PersonalInventorySlotOf(item);
+            if (personalSlot >= 0)
+            {
+                ClaimItemToBelt(item, personalSlot);
+                return;
+            }
+
+            RefreshItems(force: true);
+            if (!_byItem.TryGetValue(item, out var e) ||
+                (isMember && (!_hostIds.Contains(e.InstanceId) || _localClaimed.Contains(e.InstanceId))))
             {
                 if (isMember && _pendingClientItems.Contains(item))
                     PreparePendingBeforeBindDrop(item);
@@ -165,22 +202,22 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            if (isMember && (!_hostIds.Contains(e.InstanceId) || _localClaimed.Contains(e.InstanceId)))
-            {
-                if (_pendingClientItems.Contains(item))
-                    PreparePendingBeforeBindDrop(item);
-                _localHeld.Remove(item);
-                return;
-            }
+            NotifyDropCore(pointer, item, e, Vector3.zero, surfacePlaced: false, ignoreSuppressed: true);
+        }
 
+        private void NotifyDropCore(GoPointer pointer, ShipItem item, ItemEntry e, Vector3 throwVelocity, bool surfacePlaced, bool ignoreSuppressed)
+        {
+            bool isMember = SessionGateway.IsBubbleMember();
             var stagedDedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
-            if (stagedDedicated?.CanCaptureStagedLeaderFreightPickup == true &&
+            if (!ignoreSuppressed &&
+                stagedDedicated?.CanCaptureStagedLeaderFreightPickup == true &&
                 !Runtime.AtomicMissionHandInClient.IsOwnFreightNativeRelease(pointer != null,
                     pointer != null && pointer.GetHeldItem() == item, LocalHand(item)) &&
                 MissionSync.Instance?.IsStagedGoldRockFreightPickup(item, e.InstanceId, e.PrefabIndex) == true)
                 return; // A cancelled or intercepted native Drop must not publish a synthetic loose replica.
 
             _localHeld.Remove(item);
+            ForgetOrphanHandItem(item);
             e.InventorySlot = -1;
             if (item is ShipItemOar dropOar) RecordRemoteOarAmount(dropOar, -1f);
 
@@ -210,6 +247,12 @@ namespace SailwindCoop.Sync
                 {
                     msg.Vel = Vector3.zero;   // BuildPose saw the hand→wall teleport as a velocity spike
                 }
+                else if (ignoreSuppressed)
+                {
+                    // Forced drop / orphan hand recovery: avoid leaking a stale hand-motion or
+                    // teleport-delta velocity spike from BuildPose/RealItemVelocity.
+                    msg.Vel = Vector3.zero;
+                }
                 else if (!surfacePlaced && throwVelocity.sqrMagnitude > 0.0001f)
                 {
                     // T-throw: the item was a kinematic puppet while held, so vanilla's deferred
@@ -228,21 +271,21 @@ namespace SailwindCoop.Sync
                 if (auth != null) _ownShoreDrops.Remember(msg, e, coop.Dedicated, SessionGateway.LocalNetId(),
                     auth.ActiveBubbleId, auth.ActiveBubbleEpoch, auth.LeaderNetId == 0, Time.unscaledTime,
                     coop.Dedicated.JoinTicket, GetTrackedRevision(e.InstanceId));
-            SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            SetHolder(e, SessionGateway.LocalNetId());  // keep ApplyRemote off until the host sends the free state
-            ResetItemPose(e);
-            if (!placedAttach && !surfacePlaced)
-            {
-                e.PendingDrop = true;
-                e.PendingDropFrame = msg.Frame;
-                e.PendingDropBoatIndex = msg.BoatIndex;
-                e.PendingDropPos = msg.Pos;
-                e.PendingDropRot = msg.Rot;
-                e.PendingDropVel = msg.Vel;
-                e.DropShape = DropProxyFootprint.Capture(item);
-                e.PendingDropUntil = Time.unscaledTime + 0.60f;
-            }
-            SetPuppet(item, true);    // wait for the host's authoritative free pose
+                SessionGateway.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                SetHolder(e, SessionGateway.LocalNetId());  // keep ApplyRemote off until the host sends the free state
+                ResetItemPose(e);
+                if (!placedAttach && !surfacePlaced)
+                {
+                    e.PendingDrop = true;
+                    e.PendingDropFrame = msg.Frame;
+                    e.PendingDropBoatIndex = msg.BoatIndex;
+                    e.PendingDropPos = msg.Pos;
+                    e.PendingDropRot = msg.Rot;
+                    e.PendingDropVel = msg.Vel;
+                    e.DropShape = DropProxyFootprint.Capture(item);
+                    e.PendingDropUntil = Time.unscaledTime + 0.60f;
+                }
+                SetPuppet(item, true);    // wait for the host's authoritative free pose
                 Remember("out drop #" + e.Index + " '" + item.name + "' " + PoseLabel(msg.Frame, msg.BoatIndex, msg.Pos));
             }
             else if (SessionGateway.IsBubbleLeader())
@@ -260,14 +303,21 @@ namespace SailwindCoop.Sync
                     if (!PublishLegacyHookAttachment(e, nativeHook)) _pendingLegacyLampHooks[item] = nativeHook;
                     return;
                 }
+                var preProxy = item.GetItemRigidbody();
+                bool wasPuppet = preProxy != null && !preProxy.enabled;
                 // The host's own copy may still be a puppet from when a client carried it (a lantern
                 // a client hung on a hook keeps that state while hanging): its ItemRigidbody is off,
                 // so the game would never make it fall. The host's drop gives it back to the game.
-                if (!EnterCrateContents(item, "host drop")) SetPuppet(item, false);
+                bool enteredCrate = EnterCrateContents(item, "host drop");
+                if (!enteredCrate) SetPuppet(item, false);
                 // F-place: only the proxy is at the attach pose yet — adopt it so the broadcast carries
                 // the wall pose instead of the hand pose (vanilla would sync the visual next FixedUpdate).
                 bool placedAttach = IsProxyAttached(item);
                 if (placedAttach) MoveItemToProxy(item);
+                // A forced drop of a formerly-puppeted item (e.g., promoted from member) has a stale
+                // proxy pose; sync the proxy to the item instead of snapping the item to the stale proxy.
+                else if (ignoreSuppressed && wasPuppet && !enteredCrate)
+                    MoveProxyToItem(item, kinematic: false, Vector3.zero);
                 // The same tilt the client's drop puts back (see above): the release happens right after
                 // the item was turned to the camera's pitch. The host's own game goes on from the proxy,
                 // whose rotation is upright, but this one state carried the tilt, and every client
@@ -1376,37 +1426,48 @@ namespace SailwindCoop.Sync
         private int _seenHeldFrame = -1;
         private void SendLocalHeldPose(float dt)
         {
-            if (!IsClientSession) return;
+            if (!IsConnectedSession) return;
+            bool isClient = IsClientSession;
             var held = HeldItem() as ShipItem;
-            // Every frame, not at the pose rate: what the player saw last frame, after every
-            // LateUpdate (see NotifyDrop).
-            _seenHeld = held; _seenHeldFrame = Time.frameCount;
-            if (held != null) _seenHeldRot = held.transform.rotation;
+            if (isClient)
+            {
+                // Every frame, not at the pose rate: what the player saw last frame, after every
+                // LateUpdate (see NotifyDrop).
+                _seenHeld = held; _seenHeldFrame = Time.frameCount;
+                if (held != null) _seenHeldRot = held.transform.rotation;
+            }
             float interval = 1f / Mathf.Max(1f, HeldPoseHz);
             _heldPoseTimer += dt;
             if (_heldPoseTimer < interval) return;
+            float totalTimer = _heldPoseTimer;
             _heldPoseTimer %= interval;
+            float stepDt = Mathf.Min(totalTimer - _heldPoseTimer, 0.2f);
 
-            if (held != null) StreamLocalPose(held);
-
-            // Items the local player tucked into a personal belt slot (GPButtonInventorySlot) are no longer
-            // pointer-held — vanilla parents them to a slot transform on the body. Without continuing to
-            // stream their pose the host puppet would freeze at the pickup spot ("hangs in the air"). Keep
-            // them riding the client's avatar by streaming the belt-local pose every tick; the host already
-            // thinks the actor holds them (set at Pickup), so the Pose updates keep applying.
-            // Also streams an item in hand that HeldItem() missed (it may read a different GoPointer).
-            if (_localHeld.Count > 0)
+            if (isClient)
             {
-                uint myNetId = SessionGateway.LocalNetId();
-                _poseScratch.Clear();
-                foreach (var kv in _localHeld)
-                    if (kv.Value == myNetId) _poseScratch.Add(kv.Key);
-                foreach (var it in _poseScratch)
+                if (held != null) StreamLocalPose(held);
+
+                // Items the local player tucked into a personal belt slot (GPButtonInventorySlot) are no longer
+                // pointer-held — vanilla parents them to a slot transform on the body. Without continuing to
+                // stream their pose the host puppet would freeze at the pickup spot ("hangs in the air"). Keep
+                // them riding the client's avatar by streaming the belt-local pose every tick; the host already
+                // thinks the actor holds them (set at Pickup), so the Pose updates keep applying.
+                // Also streams an item in hand that HeldItem() missed (it may read a different GoPointer).
+                if (_localHeld.Count > 0)
                 {
-                    if (it == null || it == held) continue;
-                    if (InPersonalInventory(it) || it.held != null) StreamLocalPose(it);
+                    uint myNetId = SessionGateway.LocalNetId();
+                    _poseScratch.Clear();
+                    foreach (var kv in _localHeld)
+                        if (kv.Value == myNetId) _poseScratch.Add(kv.Key);
+                    foreach (var it in _poseScratch)
+                    {
+                        if (it == null || it == held) continue;
+                        if (InPersonalInventory(it) || it.held != null) StreamLocalPose(it);
+                    }
                 }
             }
+
+            StepOrphanHandWatchdog(held, stepDt);
         }
 
         /// <summary>Send one unreliable Pose for a locally-carried item (hand or belt).</summary>
