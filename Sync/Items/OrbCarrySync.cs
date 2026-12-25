@@ -88,7 +88,19 @@ namespace SailwindCoop.Sync
         private static bool Local(WindTotemOrb orb) => orb != null && orb.held != null && orb.held.GetHeldItem() == orb;
         internal void NotifyOrb(WindTotemOrb orb, bool held)
         {
-            if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready) return;
+            if (InteractionContext.Suppressed) return;
+            NotifyOrbCore(orb, held);
+        }
+
+        internal static void ForceNotifyOrbDrop(WindTotemOrb orb)
+        {
+            if (orb == null || orb.held != null) return;
+            Instance?.NotifyOrbCore(orb, held: false);
+        }
+
+        private void NotifyOrbCore(WindTotemOrb orb, bool held)
+        {
+            if (orb == null || !IsConnectedSession || !CoordSpace.Ready) return;
             var carry = BindOrb(orb); if (carry == null) return;
             if (!held && ReferenceEquals(_windOrb, orb)) ResetWindInputStream();
             RestoreOrb(carry); carry.Holder = held ? SessionGateway.LocalNetId() : 0; carry.Pose.Clear(); carry.ParentPose.Clear(); carry.HasLastPush = false; carry.Quiet = false;

@@ -593,7 +593,7 @@ namespace SailwindCoop.Runtime
                     if (body != null)
                     {
                         ShipyardSync.ReleaseControls(msg.BoatIndex);
-                        DynamicBoatCloneManager.DropHeldItemsForVessel(body, hull, forceAll: false, notifyNetwork: true);
+                        DynamicBoatCloneManager.DropHeldItemsForVessel(body, null, forceAll: false, notifyNetwork: true);
 
                         Mooring?.UnmoorAll(msg.BoatIndex, hull);
                         BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>();

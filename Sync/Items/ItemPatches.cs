@@ -253,7 +253,7 @@ namespace SailwindCoop.Sync
                 __state = new DropState
                 {
                     Item = item,
-                    SurfacePlaced = IsSurfacePlacement(pointedAt, item),
+                    SurfacePlaced = !ForcedHandDrop.InProgress && IsSurfacePlacement(pointedAt, item),
                 };
             }
             catch { __state = new DropState(); }

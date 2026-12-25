@@ -366,6 +366,11 @@ namespace SailwindCoop.Sync
             Transform anchorObjTr = null;
             if (body != null)
             {
+                if (walkCol == null)
+                {
+                    var embCol = body.GetComponentInChildren<BoatEmbarkCollider>(true);
+                    if (embCol != null) walkCol = embCol.walkCollider;
+                }
                 SaveableObject so = body.GetComponent<SaveableObject>();
                 if (so == null) so = body.GetComponentInParent<SaveableObject>();
                 if (so != null && so.anchor != null) anchorObjTr = so.anchor.transform;

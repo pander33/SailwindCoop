@@ -54,6 +54,11 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo ShipItemInRangeOfWallField =
             typeof(ShipItem).GetField("inRangeOfWall", BindingFlags.Instance | BindingFlags.NonPublic);
 
+        private static int _inProgressDepth;
+
+        /// <summary>True while <see cref="DropPointerItem"/> is executing a forced local drop.</summary>
+        internal static bool InProgress => _inProgressDepth > 0;
+
         /// <summary>
         /// Bound by ItemSync to dispatch a ShipItem drop notification when a forced local drop executes
         /// inside an outer <see cref="InteractionSource.RemoteApply"/> scope.
@@ -74,18 +79,26 @@ namespace SailwindCoop.Sync
             }
 
             ForcedDropMode mode = ForcedHandDropPolicy.ResolveDropMode(notifyNetwork, InteractionContext.Suppressed);
-            if (mode == ForcedDropMode.SilentLocal)
+            _inProgressDepth++;
+            try
             {
-                using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                if (mode == ForcedDropMode.SilentLocal)
                 {
-                    ReleasePointerLocal(pointer, held);
+                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                    {
+                        ReleasePointerLocal(pointer, held);
+                    }
+                    return;
                 }
-                return;
-            }
 
-            ReleasePointerLocal(pointer, held);
-            if (mode == ForcedDropMode.NotifySuppressedFallback && pointer.GetHeldItem() != held)
-                NotifySuppressedDrop(pointer, held);
+                ReleasePointerLocal(pointer, held);
+                if (mode == ForcedDropMode.NotifySuppressedFallback && pointer.GetHeldItem() != held)
+                    NotifySuppressedDrop(pointer, held);
+            }
+            finally
+            {
+                _inProgressDepth--;
+            }
         }
 
         internal static void DropAllLocalHeld(bool notifyNetwork)
@@ -133,6 +146,11 @@ namespace SailwindCoop.Sync
             {
                 try { MooringSync.ForceNotifyDrop(held); }
                 catch (Exception e) { Plugin.Logger?.LogWarning("[ForcedHandDrop] Suppressed Mooring drop failed: " + e.Message); }
+            }
+            else if (held is WindTotemOrb orb)
+            {
+                try { WindTotemSync.ForceNotifyOrbDrop(orb); }
+                catch (Exception e) { Plugin.Logger?.LogWarning("[ForcedHandDrop] Suppressed WindTotemOrb drop failed: " + e.Message); }
             }
         }
     }
